@@ -18,9 +18,10 @@
 **Spec:** GitHub issue #308 (`gh issue view 308 </dev/null`), design `docs/superpowers/specs/2026-12-09-rig-lsp-design.md` section 1 and "Settled after a builder's read", and `docs/rig-spec.md`. These change:
 - 9.2 (`:5430-5444`), rewritten: its first paragraph says the compiler gives up on the declaration it was in, and the body's case becomes a paragraph of its own (Tasks 1-3);
 - 7.13's last sentence about broken operators (`:4910`): an operator with a syntax error in its body is no longer given up (Task 1);
-- 2.13's failed `#load` (`:309`): one in a statement skipped after its error is passed over too (Task 1).
+- 2.13's failed `#load` (`:309`): one in a statement skipped after its error is passed over too (Task 1);
+- the sentences that say a mistake gives the declaration up where the mistake can be in a body: 2.7's "After any of these the declaration is given up" (`:180`, a misplaced directive where a value goes, a local constant's `#library`), 7.12's "Each gives the declaration up" (`:4673`), 7.13's "Each mistake gives the declaration up" (`:4910`) and 9.2's scope-directive "anywhere else the declaration is given up" (`:5444`): each says that in a body the statement is lost instead (Task 1).
 
-Nothing else in the spec changes. 6.12's `defer x := f();` message, 6.1's local procedure messages (`:2040`) and 9.4's limits keep their words: only what follows them changes, which 9.2 says.
+Nothing else in the spec changes. 6.12's `defer x := f();` message, 4.1's local procedure messages (`:2040`) and 9.4's limits keep their words: only what follows them changes, which 9.2 says.
 
 ## Global Constraints
 
@@ -28,7 +29,7 @@ Nothing else in the spec changes. 6.12's `defer x := f();` message, 6.1's local 
   - Branch `issue/308-body-recovery`, worktree `C:\dev\rig-wt\308` (WSL: `~/rig-wt/308`).
   - This plan is the first commit, as `docs/superpowers/plans/2026-12-09-body-recovery.md`.
 - **Unchanged:**
-  - Top-level recovery: what a declaration that fails outside a body becomes, and where the top level resumes (`parser.cpp:3551-3591`, `3800-3864`).
+  - Top-level recovery: what a declaration that fails outside a body becomes, and where the top level resumes (`parser.cpp:3551-3591`, `3800-3856`).
   - Every message's words. A message may appear where it didn't, because the body it is in is no longer dropped, but no message changes its text.
   - The lexer. An unterminated string already ends at its line (spec 2.10), an unterminated block comment at the end of the file (`lexer.cpp:82-102`).
   - Lowering, the interpreter, the backend: none of them ever sees an `Ast_Error`, since a program with an error is never lowered and a body with one never runs (Decision 5).
@@ -47,7 +48,7 @@ Nothing else in the spec changes. 6.12's `defer x := f();` message, 6.1's local 
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-308` on Windows, `~/rig-scratch/cache-308` on Linux.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\308`):
     ```powershell
-    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\308\build.bat
+    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:VCToolsInstallDir = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\'; cmd /c C:\dev\rig-wt\308\build.bat
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-308"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js
     ```
@@ -77,18 +78,18 @@ Nothing else in the spec changes. 6.12's `defer x := f();` message, 6.1's local 
 
 The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy of the repository without `.git`, with this plan's three tasks roughly written, built on Windows (debug). None of the probe files is in the repository: the tasks write out what they need.
 
-1. **How a body is parsed today.** `parse_procedure_rest` reads the body with `parse_block` (`parser.cpp:2675-2682`), which reads statements with `parse_statements` (`:1837-1890`). Each `parse_` function returns null after reporting its error (`parser.cpp:3-8`). `parse_statements` returns false at the first statement that fails (`:1881-1885`), so the null travels up through every block to `parse_declaration` (`:3338-3387`). `parse_top_level_declaration` (`:3800-3864`) then keeps a broken entry, an `Ast_Proc` with `is_broken` and only its name (`broken_entry`, `:3767-3780`), and skips to the next declaration (`skip_to_next_declaration`, `:3551-3591`). The header says it: "the parser has no recovery inside a body" (`parser.h:216-221`), and the recovery paragraphs (`parser.h:559-597`). The exceptions: a misplaced `#load`, `#import` or `#scope_` directive is skipped and the body kept (`parse_statements`, `:1865-1878`, `parser.h:425-441`, `:470-472`).
-2. **Where a block never closed ends.** At the end of the file, or at a declaration only the top level has, in column 1 (`starts_declaration`, `parser.cpp:1039-1065`), `parse_statements` reports `expected '}'`, takes the block to end before the run of column-1 declarations right before (`run`, `:1838-1857`), sets `p->resume` and returns false (`:1842-1849`). The declaration is given up and the top level resumes there (`:3814-3821`). `parse_switch` does the same before a `case` (`:1316-1322`) and after a `#through` (`:1344-1348`).
+1. **How a body is parsed today.** `parse_procedure_rest` reads the body with `parse_block` (`parser.cpp:2675-2682`), which reads statements with `parse_statements` (`:1837-1885`). Each `parse_` function returns null after reporting its error (`parser.cpp:3-8`). `parse_statements` returns false at the first statement that fails (`:1877-1880`), so the null travels up through every block to `parse_declaration` (`:3338-3387`). `parse_top_level_declaration` (`:3800-3856`) then keeps a broken entry, an `Ast_Proc` with `is_broken` and only its name (`broken_entry`, `:3767-3780`), and skips to the next declaration (`skip_to_next_declaration`, `:3551-3591`). The header says it: "the parser has no recovery inside a body" (`parser.h:216-221`), and the recovery paragraphs (`parser.h:559-597`). The exceptions: a misplaced `#load`, `#import` or `#scope_` directive is skipped and the body kept (`parse_statements`, `:1856-1870`, `parser.h:425-441`, `:470-472`).
+2. **Where a block never closed ends.** At the end of the file, or at a declaration only the top level has, in column 1 (`starts_declaration`, `parser.cpp:1039-1048`), `parse_statements` reports `expected '}'`, takes the block to end before the run of column-1 declarations right before (`run`, `:1838-1857`), sets `p->resume` and returns false (`:1842-1849`). The declaration is given up and the top level resumes there (`:3818-3825`). `parse_switch` does the same before a `case` (`:1314-1325`) and after a `#through` (`:1346-1350`).
 3. **Spec 9.2** (`docs/rig-spec.md:5430-5444`): "After a syntax error the compiler gives up on the declaration it was in and goes on at the next one, ... The declaration given up on keeps its name when the text still looks like a declaration of it, and nothing more is reported about it or its uses, so one mistake gives one message." Nothing in it is about a body but the block never closed.
 4. **A value with no type is accepted silently by every use.** Probed on `main`: after `a, b := nope();` and `N :: nope2;`, every one of `a + b`, `N + 1`, `[N]int`, `for 0..N`, `if a`, `while b`, `for i: 0..a`, `for a`, `if a == { case 1; }`, `defer print(a)`, `push_context a`, `x: int = a`, `a = 5`, `a += 1`, `a.x = 1`, `a[0] = 1`, `a.*`, `*a`, `cast(int) a`, `-a`, `a(1)` and `q: Any = a` says nothing; only the two `unknown identifier`s are reported. The mechanism is the type left null: `check_var_value` (`checker.cpp:1039-1061`) gives the variable its value's type, null after an error; `check_convert` returns true for a null type (`check_expr.cpp:881-883`); `check_named` returns the variable's type (`check_expr.cpp:1206`). A failed `#run`'s value is the same (`has_failed_run`, `check_run.cpp:737-764`): it has no value, and what needs it checks `has_failed_run` before saying a value must be known (`checker.cpp:57`, `1165`, `1189`, `3379`). So an `Ast_Error` with no type needs nothing new from the expressions that use it.
-5. **"Unreachable" is no error in Rig.** `reaches_end` (`checker.cpp:3598-3603`): "a statement after a return or a `while true` is never run, but isn't an error either". The only flow error is `'f' must return a value on every path, and this one reaches its end` (`checker.cpp:3704-3709`).
-6. **A failed `#if` in a body** already makes every later unknown name silent: `first->failed` sets `c->lost_a_local` (`checker.cpp:2914`), which `report_undeclared` reads (`check_expr.cpp:1157`). In a generic's body the name walk has `any_field` for the same purpose (`check_generic.cpp:2953`, `2995`).
-7. **What runs a body.** `walk_proc` refuses a procedure that `is_broken` or `had_errors` (`check_run.cpp:214`); `check_reached_body` returns `!proc->had_errors` (`checker.cpp:3755-3769`); `check_body` sets `had_errors` from the error count (`checker.cpp:3711`); a generic's `had_errors` from its name walk (`check_generic.cpp:3204`), and an instance of a generic with errors isn't checked (`checker.cpp:3648-3652`). A body whose statements are recovered silently reports no error during `check_body`, so without a mark a `#run` would lower and run an `Ast_Error`.
+5. **"Unreachable" is no error in Rig.** `reaches_end` (`checker.cpp:3601-3609`): "a statement after a return or a `while true` is never run, but isn't an error either". The only flow error is `'f' must return a value on every path, and this one reaches its end` (`checker.cpp:3701-3708`).
+6. **A failed `#if` in a body** already makes every later unknown name silent: `first->failed` sets `c->lost_a_local` (`checker.cpp:2914`), which `report_undeclared` reads (`check_expr.cpp:1157`). In a generic's body the name walk has `any_field` for the same purpose (`check_generic.cpp:2953`, `2994`).
+7. **What runs a body.** `walk_proc` refuses a procedure that `is_broken` or `had_errors` (`check_run.cpp:214`); `check_reached_body` returns `!proc->had_errors` (`checker.cpp:3755-3769`); `check_body` sets `had_errors` from the error count (`checker.cpp:3711`); a generic's `had_errors` from its name walk (`check_generic.cpp:3203`), and an instance of a generic with errors isn't checked (`checker.cpp:3648-3652`). A body whose statements are recovered silently reports no error during `check_body`, so without a mark a `#run` would lower and run an `Ast_Error`.
 8. **Lexer errors.** A refused token is a `TOKEN_ERROR`, reported by the lexer; `error_expected` says nothing more at one (`parser.cpp:124-134`). An unterminated string runs to the end of its line, so the next line is lexed as usual; an unterminated block comment runs to the end of the file. Probed on `main`: `s := "abc;` then `y: int = "s";` reports only `unterminated string literal`, `g`'s type error in another procedure after it too. Rig has no character literal (spec 2.11).
-9. **Consumers of the diagnostics.** `rig check --stdin` and `--stdin-for` run the same loader, parser and checker as `rig build` (`driver.cpp`). The VS Code extension reads every `FILE:LINE:COL: error: ...` line of a file (`editors/vscode/diagnostics.js:52-71`), and `editors/vscode/test/check.js:457-488` checks that against every `tests/errors/*.err`, so the new cases are checked there too with no change. Prototype: `RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js`, all 188 checks pass with the new `.err` files.
+9. **Consumers of the diagnostics.** `rig check --stdin` and `--stdin-for` run the same loader, parser and checker as `rig build` (`driver.cpp`). The VS Code extension reads every `FILE:LINE:COL: error: ...` line of a file (`editors/vscode/diagnostics.js:48-74`), and `editors/vscode/test/check.js:457-488` checks that against every `tests/errors/*.err`, so the new cases are checked there too with no change. Prototype: `RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js`, all 188 checks pass with the new `.err` files.
 10. **Other walkers of a body.** `ast_dump` and `ast_clone` (`ast.cpp:244`, `859`) switch over every kind and assert at the end (`ast.cpp:1255`); so do `check_expression` (`check_expr.cpp:5190`) and `walk_names` (`check_generic.cpp:212-240`). `names_statement` (`check_generic.cpp:3090-3182`) walks a generic's body. `reach`'s statements (`check_run.cpp:380-460`) and lowering only see bodies with no errors.
 11. **The prototype**, Tasks 1-3 as written below, against `main`'s tests:
-    - `bin/unit-tests`: 39 tests fail, every one an expectation this plan changes (Appendix A). 37 are in `test_parser.cpp`: dumps where `(broken NAME)` becomes the procedure with its body, and five message changes (Decision 9). Two are in `test_checker.cpp` (Task 2).
+    - `bin/unit-tests`: 39 tests fail, every one an expectation this plan changes (Appendix A). 37 are in `test_parser.cpp`: dumps where `(broken NAME)` becomes the procedure with its body, and message changes (Decisions 9 and 10). Two are in `test_checker.cpp`: `a_broken_main_is_still_main` (Task 1, its body is closed) and `calls_to_a_broken_procedure_are_not_reported` (Task 2).
     - `bin/run-tests`: `tests/errors/load_in_a_broken_body` and `tests/errors/syntax_and_type_errors` change, built and under `rig check`; nothing else, the spec's examples, `examples/`, the projects' `errors/` and `tests/debug` included. 1977 passed before the new cases.
     - The nine new `tests/errors` cases below give exactly the `.err` each task lists.
 12. **`x := foo.` followed by a line** reads the next line's first name as the field: `x := v.` then `b := 2;` is `v.b`, then `:=`, `expected ';', found ':='` at `b`'s line (`main` and prototype agree on the message). Hence Decision 2's going back to a line the statement ran into.
@@ -97,7 +98,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 ## Decisions
 
 1. **One node, and no error operands.**
-   - `Ast_Error` (`AST_ERROR`, after `AST_LIBRARY` in `ast.h:43-99`) is either a statement of a block, or the `value` of an `Ast_Var`, `Ast_Const` or `Ast_Multi_Var` whose statement failed. Nothing else holds one.
+   - `Ast_Error` (`AST_ERROR`, after `AST_LIBRARY` in `ast.h:43-99`) is either a statement of a block, or the `value` of an `Ast_Var`, `Ast_Const` or `Ast_Multi_Var` whose statement failed, or (Task 3) the `value` of an `Ast_Case` whose value failed. Nothing else holds one.
    - Its fields: `Position end` (the last token skipped), `Ast *partial` (the expression read before the error: the operand of a `.` with no name after it, or the left operand of a binary operator with none after it; the innermost one when several), `Array<Ast_Var *> declares` and `bool might_declare` (Decision 4).
    - `check_expression` gives it no type and says nothing (Fact 4). So "an expression whose operand is an error node is not checked further" holds by construction: the statement holding the error is the node itself, and a use of what it declared sees a value with no type.
    - **`partial` is kept, never checked or walked.** Checking it could run a `#run` inside a statement already reported, or say a second error about one statement (`x := undeclared.`: the issue reports one per statement). Completion (#314) types it when it needs `foo`'s type; the tree keeps `foo` for it now. When the recovery goes back to an earlier line (Decision 2), `partial` is dropped: it may hold tokens of the line read again.
@@ -108,23 +109,23 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
      - the token after a `;` outside its braces and groups;
      - the `}` that closes the block (a `}` its braces don't open), whatever groups are open;
      - a `case` or `#through` outside its braces, in a switch's case;
-     - the first token of a line at or left of the statement's first token, outside its braces, but a `)`, a `]` or an `else`, which go on with what came before; groups don't count, as at the top level (`parser.h:540-542`'s rule, `count_open`);
+     - the first token of a line at or left of the statement's first token, outside its braces, but a `)`, a `]` or an `else`, which go on with what came before; groups don't count, as at the top level (`skip_to_next_declaration`'s rule, `parser.cpp:3543-3545`: a call's or a value's parentheses left open don't count, `count_open`);
      - the end of the file.
    - At least one token is skipped. A `#load` or `#import` skipped names a file the program then lacks (`p->lost_a_file`), as the top level's skipping does.
 3. **A broken declaration declares its names** (Task 1). The statement's first tokens decide:
    - `IDENT ':'` or `IDENT ':='`: an `Ast_Var`, its `type_expr` the type written when `parse_variable` read it whole before the error, its `value` the `Ast_Error`. `x: Vec2 = ;` keeps `Vec2`, so `x.z` is still `'Vec2' has no field 'z'`.
-   - `IDENT '::'`: an `Ast_Const`, its `value` the `Ast_Error`, its `end` the error's. A local procedure, struct, union or enum (`parse_local_declaration`, `:1162-1189`) is this case: its braces are skipped with it and its name has no type, so `helper();` and `p: Point;` say nothing more.
+   - `IDENT '::'`: an `Ast_Const`, its `value` the `Ast_Error`, its `end` the error's. A local procedure, struct, union or enum (`parse_local_declaration`, `:1162-1186`) is this case: its braces are skipped with it and its name has no type, so `helper();` and `p: Point;` say nothing more.
    - `IDENT {',' IDENT} ':='`: an `Ast_Multi_Var`, each name an `Ast_Var`, its `value` the `Ast_Error`.
 4. **What any other broken statement declares.**
    - Every name followed by `:`, `:=` or `::` among its tokens, outside its braces and groups, with the names before a `:=` in a list (`a, b :=`), is in `declares`, as an `Ast_Var` with no type; but none in a `for`'s header, whose iterator is the loop's. So `defer x := 1;` (refused, spec 6.12) still declares `x`, and so does `x y := 2;` `y`. The checker declares each where the statement is.
    - One that starts with `#if` has `might_declare`: its branches might have declared anything a body's `#if` declares, so the checker sets `lost_a_local` (Fact 6), and a generic's name walk sets `any_field`.
 5. **A procedure with a syntax error** (`Ast_Proc.syntax_error`, set by the parser for a body, a `#modify` block's or a top-level `#run { }`'s in which a statement failed or a block was never closed):
-   - `check_body` reports no missing `return` for it (`checker.cpp:3702`).
+   - `check_body` reports no missing `return` for it (`checker.cpp:3701`).
    - `check_body` and `check_generic_names` set `had_errors` for it, so a `#run` reaching it doesn't run (Fact 7), and what needs the `#run`'s value says nothing more (`has_failed_run`); a generic with one makes no instance whose errors would be its own again.
    - Rig reports no unreachable code (Fact 5), so nothing else is suppressed.
    - The good statements of such a body are checked as any, so an expression `#run` in one of them runs while checking, as in a body with a type error elsewhere (spec 7.8). Before this plan such a body was never checked, so its `#run`s never ran.
-6. **A block never closed keeps its procedure** (Task 2). Where `parse_statements` reports `expected '}'` (Fact 2), it keeps the statements before the column-1 run (dropping those of the run, which the top level reads again), sets `p->resume`, counts the error (`p->recovered`) and returns true. Every enclosing `parse_statements`, `parse_switch` and the body's callers stop where they are, reading no `}`; the block's `end` is the token it ends before; `parse_top_level_declaration` keeps the declaration and resumes at `p->resume`. This is "a block missing its `}` ends where the top-level recovery already ends one", with the procedure checked. Its signature is now known, so its calls are checked: `syntax_and_type_errors`' `'greet' takes 0 arguments, but 1 was given` is a real error that the broken entry hid. A struct's fields never closed still give the struct up (unchanged).
-7. **A broken `case` keeps its switch** (Task 3). A `case` whose value or `;` fails is skipped with `statement_end` (Decision 2, in a case) and gets an `Ast_Error` as its value; its statements are read after it. The checker gives that value no type, so the switch says nothing of values it doesn't cover (a `#complete` enum's, `checker.cpp:3383-3426`, `cases_fine` false), and a tagged union's switch takes it as no member, silently (`checker.cpp:3187`). The other `parse_switch` errors (`expected 'case'` before the first, the `#through` ones) still give the switch up, as a statement.
+6. **A block never closed keeps its procedure** (Task 2). Where `parse_statements` reports `expected '}'` (Fact 2), it keeps the statements before the column-1 run (dropping those of the run, which the top level reads again), sets `p->resume`, counts the error (`p->recovered`) and returns true. Every enclosing `parse_statements`, `parse_switch` and the body's callers stop where they are, reading no `}`; the block's `end` is the token it ends before; `parse_top_level_declaration` keeps the declaration and resumes at `p->resume`. This is "a block missing its `}` ends where the top-level recovery already ends one", with the procedure checked. Its signature is now known, so its calls are checked, as Task 1 already does for a body whose `}` is there (`syntax_and_type_errors`' `'greet' takes 0 arguments, but 1 was given`, a real error that the broken entry hid: `greet`'s body is closed, so that is Task 1's). A struct's fields never closed still give the struct up (unchanged).
+7. **A broken `case` keeps its switch** (Task 3). A `case` whose value or `;` fails is skipped with `statement_end` (Decision 2, in a case) and gets an `Ast_Error` as its value; its statements are read after it. The checker gives that value no type, so the switch says nothing of values it doesn't cover (a `#complete` enum's, `checker.cpp:3401-3427`, `cases_fine` false), and a tagged union's switch takes it as no member, silently (`checker.cpp:3187`). The other `parse_switch` errors (`expected 'case'` before the first, the `#through` ones) still give the switch up, as a statement.
 8. **One message a place.** A statement read again can say a mistake again: after the recovery goes back to a line (Decision 2), and when a column-1 statement that failed in a body never closed is read again at the top level (`main :: () {` then `counter := 1 2;` in column 1 then `f :: () {}`). `parse_into` withdraws every message it added at the place of one it added before (`diag_withdraw`, `diag.cpp`). Prototype: `counter := 1 2;` says `3:14: expected ';', found integer literal` once, with `3:1: expected '}', found identifier 'counter'`.
 9. **What the recovery gets wrong, accepted.** Each is a mistake whose braces or brackets don't balance; the rules above read them as written:
    - `#if A }` (a `}` typed for `{`): that `}` closes the body, so the body's own `}` is stray at the top level: `2:11: expected '{', found '}'` and `3:1: expected identifier, found '}'` (`parse_if_directive_errors`, `test_parser.cpp:3577-3578`).
@@ -134,7 +135,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 10. **New messages that are real errors**, which the dropped body hid:
     - A `#load` or `#import` in a body after a broken statement is `#load can only be at the top level` (`parse_load_inside_a_broken_body`, `parse_import_misplaced`, `tests/errors/load_in_a_broken_body`).
     - A body really never closed, ended by `#run {` or an `#if` in column 1 after a broken statement, is `expected '}'` there (`parse_run_after_a_body_never_closed`, `parse_if_directive_in_column_1_resumes`).
-    - A call of a procedure whose body never closed is checked against its signature (`calls_to_a_broken_procedure_are_not_reported`, `a_broken_main_is_still_main`, `tests/errors/syntax_and_type_errors`).
+    - A procedure whose body has a syntax error (Task 1) or was never closed (Task 2) is kept, so its signature is checked, and its calls against it (Task 1: `a_broken_main_is_still_main`, `tests/errors/syntax_and_type_errors`; Task 2: `calls_to_a_broken_procedure_are_not_reported`).
 
 ## Review Focus
 
@@ -153,28 +154,30 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
   - `Ast_Kind` (`:43-99`): `AST_ERROR` after `AST_LIBRARY`, and the header (`:3-22`): a statement or a declaration's value that failed to parse;
   - `struct Ast_Error` (Decision 1), with its comment, before `Ast_Push_Context` (`:1100`);
   - `Ast_Proc`: `bool syntax_error;` after `is_broken` (`:282`), and the struct's comment (`:227-234`): a body with a syntax error is kept, marked.
-- Modify `src/ast.cpp`: `dump_bare` (`:244`, the `AST_ERROR` case after `AST_LIBRARY`'s, `:805-816`), `ast_clone` (`:859`, before the `AST_ENUM` group at `:1250`; and `syntax_error` copied with the other `Ast_Proc` fields, `:879-905`).
+- Modify `src/ast.cpp`: `dump_bare` (`:244`, the `AST_ERROR` case after `AST_LIBRARY`'s, `:805-816`), `ast_clone` (`:859`, before the `AST_ENUM` group at `:1249`; and `syntax_error` copied with the other `Ast_Proc` fields, `:862-896`).
 - Modify `src/parser.cpp`:
   - the header (`:1-8`): a failed statement in a body doesn't give the declaration up;
-  - `Parser` (`:12-56`): `s64 recovered; s64 statement; Ast *partial; s64 partial_of; Ast_Type *broken_type; s64 broken_type_of;`, each commented, and their initial values in `parse_into` (`:3941`: `0, -1, nullptr, -1, nullptr, -1`);
+  - the other comments that say a statement's error gives the body or the declaration up: `report_too_deep` (`:236-240`), `parse_defer` (`:1584-1588`), `skip_misplaced_load` (`:1750-1753`), `parse_block_rest` (`:1806-1809`, "or a statement fails and the body is given up");
+  - `Parser` (`:12-59`): `s64 recovered; s64 statement; Ast *partial; s64 partial_of; Ast_Type *broken_type; s64 broken_type_of;`, each commented, and their initial values in `parse_into` (`:3941`: `0, -1, nullptr, -1, nullptr, -1`);
   - `parse_postfix`'s missing field name (`:678-681`) and `parse_expression`'s missing right operand (`:884-886`) set `p->partial` (and `partial_of = p->statement`) when it is null;
   - `parse_variable` (`:1131-1133`): after the type is read, `p->broken_type`, `p->broken_type_of`;
-  - new, after `parse_block_rest` (`:1826-1831`): `first_on_line`, `starts_a_statement`, `statement_end`, `recover_statement` (Interfaces), with `statement_end` declared before `parse_switch` (`:1267-1268`) for Task 3;
-  - `parse_statements` (`:1837-1890`);
+  - new, after `parse_block_rest` (`:1826-1831`): `begins_line`, `starts_a_statement`, `statement_end`, `recover_statement` (Interfaces), with `statement_end` declared before `parse_switch` (`:1267-1268`) for Task 3;
+  - `parse_statements` (`:1837-1885`);
   - new `parse_body`, used by `parse_modify` (`:2426-2430`), `parse_procedure_rest` (`:2675-2680`) and `parse_run` (`:3219-3223`);
   - `parse_into` (`:3939-3951`): Decision 8.
 - Modify `src/parser.h`: `:207-221` (a too-deep statement: now that statement is lost, its names declared), `:387-400` (a deferred declaration: the procedure isn't given up), `:425-441` (a `#load` where a statement starts: "anywhere else, the declaration is given up" holds outside a body only), `:559-597` (a new paragraph on statement recovery: Decisions 2-4 and 8, and that the body's procedure is kept and marked).
 - Modify `src/check_expr.cpp`: `check_expression` (`:5188-5190`): `case AST_ERROR`.
-- Modify `src/checker.cpp`: `check_statement` (`:3431-3463`): `case AST_ERROR`; `check_body` (`:3702`, `:3711`), with its comment (`:3624-3638`); `check_tagged_switch` (`:3187`) for Task 3 is not here.
-- Modify `src/check_generic.cpp`: `walk_names` (`:212-213`), `names_statement` (`:3180-3181`), `check_generic_names` (`:3204`).
+- Modify `src/checker.cpp`: `check_statement` (`:3431-3463`): `case AST_ERROR`; `check_body` (`:3701`, `:3711`), with its comment (`:3624-3638`); `check_tagged_switch` (`:3187`) for Task 3 is not here.
+- Modify `src/check_generic.cpp`: `walk_names` (`:212-213`), `names_statement` (`:3180-3181`), `check_generic_names` (`:3203`).
 - Modify `src/check.h:118-122` (`lost_a_local`: a broken `#if` statement sets it too).
-- Modify `docs/rig-spec.md`: 9.2 (`:5440`), 7.13 (`:4910`), 2.13 (`:309`).
+- Modify `docs/rig-spec.md`: 9.2 (`:5440`, `:5444`), 7.13 (`:4910`), 7.12 (`:4673`), 2.13 (`:309`), 2.7 (`:180`).
 - Create `tests/errors/body_recovery_{declarations,headers,defer,nested,lines,if_directive,run}.rig` and `.err`.
 - Modify `tests/errors/load_in_a_broken_body.rig` (its comment) and `.err`.
-- Test: `tests/unit/test_parser.cpp` (new tests at the end; the Task 1 expectations of Appendix A), `tests/unit/test_checker.cpp` (new tests after `a_broken_declaration_without_a_name_might_be_main`).
+- Modify `tests/errors/syntax_and_type_errors.err`: `greet`'s body is closed, its broken statement ends at its `}`, so `greet` is kept and its call checked in this task.
+- Test: `tests/unit/test_parser.cpp` (new tests at the end; the Task 1 expectations of Appendix A), `tests/unit/test_checker.cpp` (new tests after `a_broken_declaration_without_a_name_might_be_main`; `a_broken_main_is_still_main`, `:228-236`, whose body is closed).
 
 **Interfaces** (all `static` in `src/parser.cpp`):
-- `bool first_on_line(Parser *p, s64 i)`: token `i` is the first on its line.
+- `bool begins_line(Parser *p, s64 i)`: token `i` is the first on its line. (Not `first_on_line`: `parser.cpp:3634` has a `Token_Kind first_on_line(Parser *, s64, s64, const Token_Kind *, s64)` already.)
 - `bool starts_a_statement(Parser *p, s64 i)`: the tokens from `i` start a declaration or a keyword's statement (Decision 2's list).
 - `s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case)`: the token the body goes on at, for the statement that began at token `start` and failed at token `failed` (Decision 2); sets `p->lost_a_file` for a `#load` or `#import` in `[start, end)`. Always `> start`.
 - `Ast *recover_statement(Parser *p, s64 start, bool in_case)`: after the statement that began at `start` failed, its error said: moves `p->next` to `statement_end`, counts `p->recovered`, and returns the `Ast_Var`, `Ast_Const`, `Ast_Multi_Var` or `Ast_Error` that stands for it (Decisions 1, 3, 4). `partial` is taken only when `p->partial_of == start` and the end isn't before `failed`; the type only when `p->broken_type_of == start`.
@@ -197,17 +200,19 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
       - `"#if A == {\n        n := 1;\n    }"` -> `(block (error (might_declare)))`, `2:11: expected '{', found '=='\n`;
       - `"for i: 0.. {\n        g(i);\n    }\n    h();"` -> `(block (error) (call h))`, `2:16: expected an expression, found '{'\n` (no `(declares i)`).
     - `TEST(body_recovery_ends_a_statement)` (Decision 2):
-      - at its `;`: `"x := [(1; y := 1), 2;\n    g();"` -> `(block (var x _ (error)) (call g))`, `2:13: expected ')', found ';'\n` (the `;` inside the parentheses doesn't end it);
+      - at its `;`: `"x := (1; y := 1); g();"` -> `(block (var x _ (error)) (call g))`, `2:12: expected ')', found ';'\n` (the `;` inside the parentheses doesn't end it, the one after them does: `g();` on the same line is the next statement);
       - at the next line: `"f(1;\n    g();"` -> `(block (error) (call g))`, `2:8: expected ')', found ';'\n`;
       - going back to a line it ran into: `"x := foo.\n    y := 2;"` -> `(block (var x _ (error)) (var y _ (int 2)))`, `3:7: expected ';', found ':='\n`;
       - with the braces it opened: `"if (n == ) {\n        g();\n    }\n    h();"` -> `(block (error (name n)) (call h))`, `2:14: expected an expression, found ')'\n`;
       - an `else` doesn't end it: `"if x {\n    } else y {\n    }\n    h();"` -> `(block (error) (call h))`, `3:12: expected '{', found identifier 'y'\n`;
       - at the block's `}`: `parse_src` of `"f :: () -> int {\n    x := ;\n}\n"` -> `(proc f (params) (returns int) (block (var x _ (error))))\n`, `2:10: expected an expression, found ';'\n`;
-      - a skipped `#load`: `parse_src` of `"f :: () {\n    x := 1 #load \"a.rig\";\n}\n"` -> `file->lost_a_file` set, `file->loads.count` 0.
-    - `TEST(body_recovery_marks_the_procedure)`: `parse_src` of `"f :: () { x := ; }\ng :: () { y := 1; }\n"`: `f`'s `syntax_error` true, `g`'s false; and of `"#run { x := ; }\n"`, the run's procedure's true; and of `"m :: (a: $T) #modify { x := ; } {}\n"`, the `#modify` procedure's true.
-    - `TEST(body_recovery_says_one_message_a_place)` (Decision 8): `parse_src` of `"f :: () {\n    x := foo(1,\n    b c);\n}\n"` gives one message, `3:7: expected ')', found identifier 'c'\n`. (Without the withdrawal the statement read again from `b` says `3:7: expected ';', found identifier 'c'` too.) Check the exact text against the build in Step 3 and keep it.
-  - **`tests/unit/test_checker.cpp`**, after `a_broken_declaration_without_a_name_might_be_main`:
-    - `TEST(a_broken_declaration_is_used_silently)`: `check_errors` of a program whose `f :: () -> int` declares `x := 1 +;`, `v: Vec2 = ;`, `N :: ;`, then uses `x + 1`, `v.x`, `v.z`, `[N]int`, `return x;`: exactly the three syntax errors and `'Vec2' has no field 'z'`.
+      - a skipped `#load` (the tree read with `src` and `parse`, as `parse_load_inside_a_broken_body` does, since `parse_src` returns only the dump): `"f :: () {\n    x := 1 2 #load \"a.rig\";\n}\n"` -> `2:12: expected ';', found integer literal\n` alone, `file->lost_a_file` set, `file->loads.count` 0 (the `#load` is after the error, so it is skipped unreported, and `statement_end` alone marks the file lost).
+    - `TEST(body_recovery_marks_the_procedure)`, each tree read with `src` and `parse`: of `"f :: () { x := ; }\ng :: () { y := 1; }\n"`, `f`'s `syntax_error` true, `g`'s false; of `"#run { x := ; }\n"`, the run's procedure's (`file->runs[0]->proc`) true; and of `"m :: (a: $T) #modify { x := ; } {}\n"`, the `#modify` procedure's (`modify->proc`) true.
+    - `TEST(body_recovery_says_one_message_a_place)` (Decision 8):
+      - `parse_src` of `"f :: () {\n    x := foo(1,\n    b c);\n}\n"` gives one message, `3:7: expected ')', found identifier 'c'\n`. (Decision 2 doesn't go back to `b c);`, which starts no declaration: the `)` closes the group and the `;` after it ends the statement, so this holds without the withdrawal too.)
+      - the withdrawal itself: `"main :: () {\n    x := 1;\ncounter := 1 2;\nf :: () {}\n"`, its errors sorted (`diag_sort`), are `3:1: expected '}', found identifier 'counter'\n3:14: expected ';', found integer literal\n`: the column-1 statement fails in the body (recovered), then the body is found never closed before it, and the top level reads it again, saying `3:14` a second time, which `parse_into` withdraws. This happens with Task 1 alone (the dump is Task 2's test). So does `parse_load_starting_the_next_line`'s last case (`:2554-2558`), whose misplaced `#load` is said by the failed statement and again by the body's `report_misplaced_loads`.
+  - **`tests/unit/test_checker.cpp`**, after `a_broken_declaration_without_a_name_might_be_main`, each with `check_source` (`helpers.cpp`: parsed, checked, sorted; `check_errors` asserts the parse had no error) and a `main :: () {}` (else `a procedure called 'main' is needed`):
+    - `TEST(a_broken_declaration_is_used_silently)`: a program whose `f :: () -> int` declares `x := 1 +;`, `v: Vec2 = ;`, `N :: ;`, then uses `x + 1`, `v.x`, `v.z`, `[N]int`, `return x;` (in statements that are no error of their own, `y := x + 1;`, `w := v.x;`): exactly the three syntax errors and `'Vec2' has no field 'z'`.
     - `TEST(a_syntax_error_says_no_missing_return)`: `f :: () -> int { x := ; }` gives only `expected an expression, found ';'`.
     - `TEST(a_syntax_error_stops_a_run)`: `f :: () -> int { x := ; return 1; }` and `N :: #run f();` and `a: [N]int;` in `main`: only the syntax error.
   - **`tests/errors`**, each `.rig` with its comment, each `.err` exactly as here (paths as the runner gives them):
@@ -334,7 +339,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
     - `body_recovery_nested.rig`:
       ```rig
       // A procedure, a struct, an enum or a union declared in a body is refused
-      // (spec 6.1), its braces skipped, and its name declared as a constant with
+      // (spec 4.1), its braces skipped, and its name declared as a constant with
       // no value, so its uses say nothing more.
       #import "Basic";
 
@@ -478,6 +483,19 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
             #load "load/other_main.rig";
             ^
     ```
+  - **`tests/errors/syntax_and_type_errors.err`** becomes (`greet`'s `puts("Hello")` misses its `;` before the `}` that closes its body, so the broken statement ends there and `greet` is kept):
+    ```text
+    tests/errors/syntax_and_type_errors.rig:4:5: error: 'greet' takes 0 arguments, but 1 was given
+            greet("everyone");
+            ^
+    tests/errors/syntax_and_type_errors.rig:5:10: error: argument 1 of 'puts' has type 'int', which can't be converted to '*u8'
+            puts(42);
+                 ^
+    tests/errors/syntax_and_type_errors.rig:10:1: error: expected ';', found '}'
+        }
+        ^
+    ```
+  - **`tests/unit/test_checker.cpp`, `a_broken_main_is_still_main`** (its body `{ x ( }` is closed, so `main` is kept and its signature checked): the second check becomes `"IDENT:main :: ( IDENT:x : ) { }"`, expected `1:11: expected a type, found ')'\n`, the comment: "Nor is its signature checked: a signature that fails is lost with the rest." (A body that fails is now kept, and its signature checked: Decision 5.)
 
 - [ ] **Step 2: Run them to see them fail.** On `main`'s code, each new `tests/errors` case gives only its first syntax error; the unit tests fail on their dumps (`(broken f)`).
 
@@ -493,7 +511,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 - [ ] **Step 5: The spec.**
   - **9.2** (`:5440`). The paragraph's second sentence becomes: "After a syntax error outside a procedure's body, the compiler gives up on the declaration it was in and goes on at the next one, ..." (the rest of the paragraph as it is). After the paragraph, a new one:
 
-    > In a procedure's body, a syntax error loses one statement, not the procedure. The statement is skipped to its end: the token after the next `;` outside the braces, parentheses and brackets it opened, the `}` that closes its block, or the next line whose first token is at or left of the statement's first one, outside the braces it opened (but a line starting with `)`, `]` or `else`, which goes on with what came before), whichever comes first. A line the statement ran into before its error, starting at or left of it with a declaration or a keyword's statement, is its end too, so `x := foo.` followed by `y := 2;` keeps `y`. Only the statement's first error is reported, and the rest of the body is checked, so its later errors are reported, type errors included, and nothing the broken statement caused is. A statement that starts as a declaration still declares its names: `x := 1 +;`, `x: Vec2 = ;`, `N :: ;` and `a, b := ;` each declare theirs, a variable with its type when one was written; a name with no type is accepted by every use silently, as a variable whose value has an error is. So is a name any other broken statement would have declared, one followed by `:`, `:=` or `::` outside its braces and parentheses but in a `for`'s header (`defer x := 1;` declares `x`); and after a broken `#if` no name in the rest of the body is reported as unknown, as after an `#if` whose condition has an error (section 4.9). A procedure, a struct, a union or an enum declared in a body (section 6.1) is skipped whole, its name declared with no type. A procedure with a syntax error in its body is never reported as missing a `return`, and never runs while compiling: a `#run` that reaches it has no value, and what needs that value says nothing more (section 7.8); a generic one makes no instance (section 7.11). A token the lexer refused is the statement's error: an unterminated string runs to the end of its line (section 2.10), so the next line is read as the next statement.
+    > In a procedure's body, a syntax error loses one statement, not the procedure. The statement is skipped to its end: the token after the next `;` outside the braces, parentheses and brackets it opened, the `}` that closes its block, or the next line whose first token is at or left of the statement's first one, outside the braces it opened (but a line starting with `)`, `]` or `else`, which goes on with what came before), whichever comes first. A line the statement ran into before its error, starting at or left of it with a declaration or a keyword's statement, is its end too, so `x := foo.` followed by `y := 2;` keeps `y`. Only the statement's first error is reported, and the rest of the body is checked, so its later errors are reported, type errors included, and nothing the broken statement caused is. A statement that starts as a declaration still declares its names: `x := 1 +;`, `x: Vec2 = ;`, `N :: ;` and `a, b := ;` each declare theirs, a variable with its type when one was written; a name with no type is accepted by every use silently, as a variable whose value has an error is. So is a name any other broken statement would have declared, one followed by `:`, `:=` or `::` outside its braces and parentheses but in a `for`'s header (`defer x := 1;` declares `x`); and after a broken `#if` no name in the rest of the body is reported as unknown, as after an `#if` whose condition has an error (section 4.9). A procedure, a struct, a union or an enum declared in a body (section 4.1) is skipped whole, its name declared with no type. A procedure with a syntax error in its body is never reported as missing a `return`, and never runs while compiling: a `#run` that reaches it has no value, and what needs that value says nothing more (section 7.8); a generic one makes no instance (section 7.11). A token the lexer refused is the statement's error: an unterminated string runs to the end of its line (section 2.10), so the next line is read as the next statement.
 
     Then this example, which the spec's test checks:
     ````text
@@ -522,8 +540,10 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
     (The source and caret lines are indented by four spaces in the spec's `text` block, as 9.1's are.) Probed: `main` says only the first; the prototype says both.
   - **7.13** (`:4910`): the sentence "A declaration given up on, of an operator that can be declared, a syntax error in its body too, says nothing more ..." loses ", a syntax error in its body too"; its example becomes a signature's mistake, `operator * :: (a: Vec2, b: Vec2) -> Vec2 #c_call { ... }`, which the parser gives up (`operator_syntax_mistakes` has the message). An operator with a syntax error in its body is kept: its uses find it, and say nothing more either.
   - **2.13** (`:309`): "One in a declaration given up after an earlier error (section 9.2) is passed over with it" becomes "One in a declaration given up after an earlier error, or in a statement of a body skipped after its error (section 9.2), is passed over with it".
+  - **2.7** (`:180`) "After any of these the declaration is given up, its name kept when it has one (section 9.2)", **7.12** (`:4673`) "Each gives the declaration up (section 9.2)", **7.13** (`:4910`) "Each mistake gives the declaration up (section 9.2)" and **9.2**'s scope-directive paragraph (`:5444`) "anywhere else the declaration is given up": each adds that in a body only the statement is lost (`, or in a body the statement`), since each of those mistakes can be in a body (a local constant's `#library`, `x := #modify;`, `operator` starting a statement, a scope directive where a value goes).
 
 - [ ] **Step 6: Update the unit tests' expectations** (Appendix A, the entries marked Task 1). Each test's comment that says the body or the procedure is given up after a statement's error is rewritten to say the statement is lost and the body kept (`local_procedure_is_reported`, `recovery_skips_the_rest_of_a_body`, `parse_defer_refuses_a_declaration`, `push_context_errors`, `parse_load_inside_a_broken_body`, ...). `parse_if_directive_errors` (`:3577-3578`) and `parses_types_where_values_go` (`:4680-4681`) get Decision 9's second messages, with a comment saying why.
+  - Two `test_checker.cpp` tests keep passing but stop testing what their comments say, since the declaration they meant as broken now has its syntax error in a closed body and is kept: the generic `get :: ($T: Type) -> int { x := 1 return 0; }` (`:13512-13518`, "A generic the parser gave up on is a broken entry") and the operators of `:17964-17988` ("One the parser gave up on says its syntax error alone"). For the generic, move its mistake into the signature, so it is still given up, and take the messages the build gives; for the operators, rewrite the comment to say what 7.13 now says (an operator with a syntax error in its body is kept, its uses find it and say nothing more), keeping the inputs, and pin an operator given up in its signature (7.13's new example, `#c_call`) in a case of its own, so a broken operator's silent uses stay tested.
 
 - [ ] **Step 7: Run everything on Windows.** All pass. Then commit, push, Linux:
   ```bash
@@ -540,22 +560,20 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 - Modify `src/parser.cpp`:
   - `parse_statements` (`:1838-1849`): Decision 6, keeping `run_statements`, the block's statement count when the run began, to drop the run's statements; after each statement, stop when `p->resume >= 0`; the failure path no longer returns false when `p->resume >= 0` (the statement holding the block never closed ends the block too);
   - `parse_block_rest` (`:1826-1831`): `block->end` is `peek(p)->pos` without reading a `}` when `p->resume >= 0`;
-  - `parse_switch` (`:1316-1322`, `:1344-1348`, `:1366-1369`): where the braces were never closed, count `p->recovered`, keep the cases read and return the switch, its `end` the token it ends before;
-  - `parse_top_level_declaration` (`:3812-3821`): a declaration returned with `p->resume >= 0` is kept, `p->next = p->resume`, `p->resume = -1`;
+  - `parse_switch` (`:1314-1325`, `:1346-1350`, `:1361-1365`): where the braces were never closed (before a `case`, after a `#through`, or a case's statements ending with `p->resume >= 0`), count `p->recovered`, keep the cases read and return the switch, its `end` the token it ends before;
+  - `parse_top_level_declaration` (`:3815-3825`): a declaration returned with `p->resume >= 0` is kept, `p->next = p->resume`, `p->resume = -1`;
   - an unterminated block comment ran to the end of the file and said so: at the end of the file right after a `TOKEN_ERROR`, `parse_statements` says no `expected '}'` (one message for one mistake, Fact 8).
 - Modify `src/parser.h`: `:574-593` ("A body never closed ends ...": the procedure is kept, its statements up to there its body) and `:595-597`.
 - Modify `docs/rig-spec.md` 9.2: in the paragraph on bodies (Task 1), after "A procedure, a struct, a union or an enum declared in a body ... with no type.": "A block whose `}` is missing ends where a body never closed ends (above), and its procedure is kept: its other statements are checked, and so are its calls."; and the first paragraph's "A body, a struct or an enum whose `}` is missing ends before ..." stays, as it says where.
 - Create `tests/errors/body_recovery_unclosed.rig` and `.err`.
-- Modify `tests/errors/syntax_and_type_errors.err`.
-- Test: `tests/unit/test_parser.cpp` (new test; Appendix A's Task 2 entries), `tests/unit/test_checker.cpp` (`calls_to_a_broken_procedure_are_not_reported`, `:207-216`; `a_broken_main_is_still_main`, `:228-236`).
+- Test: `tests/unit/test_parser.cpp` (new test; Appendix A's Task 2 entries), `tests/unit/test_checker.cpp` (`calls_to_a_broken_procedure_are_not_reported`, `:207-216`). (`a_broken_main_is_still_main` and `tests/errors/syntax_and_type_errors` change in Task 1: their bodies are closed.)
 
-**Interfaces:** none new. `parse_statements` keeps its `bool`, now false only when Task 3's switch gives up.
+**Interfaces:** none new. `parse_statements` keeps its `bool`, though after this task nothing makes it false: a failed statement is recovered (Task 1) and a block never closed ends the block, told by `p->resume >= 0` (Task 3's switch that gives up returns null from `parse_switch`, a failed statement). Its callers may drop the check, or the bool may go; the implementer's choice.
 
 - [ ] **Step 1: Write the failing tests**
   - `tests/unit/test_parser.cpp`, `TEST(a_body_never_closed_keeps_its_procedure)`: `parse_src` of `"f :: () {\n    if x {\n        g();\n\nmain :: () {}\n"` -> `(proc f (params) (block (if (name x) (block (call g)))))\n(proc main (params) (block))\n`, errors `5:1: expected '}', found identifier 'main'\n`; and of `"main :: () {\n    x := 1;\ncounter := 1 2;\nf :: () {}\n"` -> `(proc main (params) (block (var x _ (int 1))))\n(broken counter)\n(proc f (params) (block))\n`, errors (sorted) `3:1: expected '}', found identifier 'counter'\n3:14: expected ';', found integer literal\n` (Decision 8: once).
   - `tests/unit/test_checker.cpp`:
     - `calls_to_a_broken_procedure_are_not_reported`: `g`'s signature broken in place of its body never closed, `"IDENT:g :: ( IDENT:x : ) { }"`, so it is still a broken entry; expected `1:41: unknown identifier 'nope'\n2:11: expected a type, found ')'\n` (the column from `toks`' two columns a token; check it against the build). Its comment keeps saying what it tests.
-    - `a_broken_main_is_still_main`, second check: `"IDENT:main :: ( IDENT:x : ) { }"`, expected `1:11: expected a type, found ')'\n`, the comment: "Nor is its signature checked: a signature that fails is lost with the rest." (A body that fails is now kept, and its signature checked: Decision 6.)
     - new `TEST(a_body_never_closed_is_checked)`: the old first input of `calls_to_a_broken_procedure_are_not_reported`, `g :: ( ) {` never closed: `1:19: 'g' takes 0 arguments, but 2 were given\n1:33: only a call can be a statement, for now\n1:37: 'g' takes 0 arguments, but 1 was given\n1:41: unknown identifier 'nope'\n2:11: expected '}', found end of file\n`.
   - `tests/errors/body_recovery_unclosed.rig`:
     ```rig
@@ -588,23 +606,10 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
             unclosed("one");
                      ^
     ```
-  - `tests/errors/syntax_and_type_errors.err` becomes:
-    ```text
-    tests/errors/syntax_and_type_errors.rig:4:5: error: 'greet' takes 0 arguments, but 1 was given
-            greet("everyone");
-            ^
-    tests/errors/syntax_and_type_errors.rig:5:10: error: argument 1 of 'puts' has type 'int', which can't be converted to '*u8'
-            puts(42);
-                 ^
-    tests/errors/syntax_and_type_errors.rig:10:1: error: expected ';', found '}'
-        }
-        ^
-    ```
-    (`greet`'s `puts("Hello")` misses its `;` before the `}`: Task 1 keeps `greet` already, and this file changes in Task 1. Move it to Task 1's Step 1 if the build says so at Task 1's Step 7; the prototype had both tasks.)
 
 - [ ] **Step 2: Run them to see them fail.**
 
-- [ ] **Step 3: The parser** (Decision 6), with the comments of `parse_statements` (`:1793-1825`) rewritten: the block ends there and is kept; the statements of the run are read again at the top level and dropped from the block.
+- [ ] **Step 3: The parser** (Decision 6), with `parse_block_rest`'s comment on a block never closed (`:1789-1825`, which `parse_statements` carries out) rewritten: the block ends there and is kept; the statements of the run are read again at the top level and dropped from the block.
 
 - [ ] **Step 4: The spec** (Files) and `parser.h`.
 
@@ -622,7 +627,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 ### Task 3: A broken case keeps its switch
 
 **Files:**
-- Modify `src/parser.cpp`: `parse_switch` (`:1325-1340`): Decision 7; its comment (`:1270-1295`).
+- Modify `src/parser.cpp`: `parse_switch` (`:1327-1339`): Decision 7; its comment (`:1270-1295`).
 - Modify `src/checker.cpp`: `check_tagged_switch` (`:3187`): a value that is an `AST_ERROR` is no member, said nowhere: `laid_out && k->value->kind != AST_ERROR ? tagged_member_named(...) : -1`, with a comment.
 - Modify `src/parser.h:89-93` (the switch's grammar note: a case whose value fails keeps its statements).
 - Modify `docs/rig-spec.md` 9.2's body paragraph: after the procedure sentence, "A `case` whose value has an error keeps its statements, which are checked, and the switch says nothing of the values it doesn't cover (section 6.14)."
@@ -685,7 +690,7 @@ The probes used `C:\dev\rig\bin\rig.exe` (main's build) and a prototype: a copy 
 
 ## Appendix A: unit-test expectations that change
 
-From the prototype (Fact 11), as `bin/unit-tests` printed them (`got`); `\n` is a line break. The line numbers are `main`'s. Task 2's entries are the inputs whose body is never closed (an `expected '}'` among the test's errors, or a source ending inside a body); all others are Task 1's, but `a_switch_never_closed_ends_before_a_declaration`, Task 2's. Where Task 1 lands alone, Task 2's entries stay `(broken NAME)` until Task 2. A dump holding `(error)` gets its partial or its declared names as Decision 1 says; the prototype's exact output is given.
+From the prototype (Fact 11), as `bin/unit-tests` printed them (`got`); `\n` is a line break. The line numbers are `main`'s. Task 2's entries are the inputs whose body is never closed (an `expected '}'` among the test's errors, or a source ending inside a body); all others are Task 1's, but `a_switch_never_closed_ends_before_a_declaration`, Task 2's. Where Task 1 lands alone, Task 2's entries stay `(broken NAME)` until Task 2; but the rest of such an entry may change in Task 1 already: a statement recovered before the body is found never closed now lets the `expected '}'` be said (`:3040`, `:3475`), and a top-level `#run { }` read after it recovers its own statements (`:3039`'s `(run (block (var y _ (error))))`). At Task 1, take those parts from the build when they match the entry. A dump holding `(error)` gets its partial or its declared names as Decision 1 says; the prototype's exact output is given.
 
 `test_parser.cpp`, `parser_recovers_at_next_declaration`:
 - `:112` -> `(proc a (params) (block (error)))\n(broken b)\n(proc c (params) (block (call g)))\n`
@@ -817,7 +822,7 @@ From the prototype (Fact 11), as `bin/unit-tests` printed them (`got`); `\n` is 
 - `:3578` -> `2:11: expected '{', found '}'\n3:1: expected identifier, found '}'\n`
 
 `test_parser.cpp`, `parse_if_directives_nested_too_deeply`:
-- `:3616` -> `(proc main (params) (block (#if (name A) (block (#if (name A ... (the 1000 nested #if blocks, `(const helper (error))` innermost)`
+- `:3616` -> `(proc main (params) (block (#if (name A) (block (#if (name A ... (999 nested #if statements, the 1000th, whose `{` is too deep, `(error (might_declare))` innermost: Decision 4; the source holds no `helper`; check the exact dump against the build)`
 - `:3630` -> `count_of(dump, "(block (broken f))")` is 0: `f` is kept, the too-deep block its statement that failed; the check becomes `count_of(dump, "(proc f (params) (block (error)))")` is 1 (check the exact dump against the build)
 
 `test_parser.cpp`, `parse_defer_refuses_a_declaration`:
