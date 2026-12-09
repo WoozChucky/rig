@@ -29,8 +29,8 @@
 ## Global Constraints
 
 - **Base:** `main` at `ca71a698`. Every line number below was checked there.
-  - Branch `issue/266-gs-tls`, worktree `C:\dev\rig-wt\266` (WSL: `~/rig-wt/266`).
-  - This plan is the first commit, as `docs/superpowers/plans/2026-12-09-gs-and-tls.md`.
+  - Branch `issue/266-windows-gs-tls`, worktree `C:\dev\rig-wt\266` (WSL: `~/rig-wt/266`).
+  - This plan is the first commit, as `docs/superpowers/plans/2026-12-09-windows-gs-tls.md`.
 - **No Visual Studio and no Windows SDK in any new test.**
   - The runner uses only the pinned `clang++.exe`, `--driver-mode=cl` included, and the `lld-link.exe` beside rig.
   - `cl.exe`'s output is reproduced in hand-written assembly. Its shapes were read off real `cl.exe` objects while planning (Fact 5).
@@ -61,7 +61,7 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; cmd /c C:\dev\rig-wt\266\build.bat
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-266"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     ```
-  - **Linux** (WSL, `~/rig-wt/266`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/266 issue/266-gs-tls`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/266`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/266 issue/266-windows-gs-tls`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
@@ -96,7 +96,7 @@ On Linux they used `~/rig/bin` (an older build from 2026-12-03; Linux's runtime 
    - **`mainCRTStartup`** (`windows.c:170-216`) does, in order:
      1. sets the printf and scanf options;
      2. `_set_app_type`;
-     3. the narrow argv and the narrow environment (`__fastfail(FAST_FAIL_FATAL_APP_EXIT)` on failure, `:194`);
+     3. the narrow argv and the narrow environment (`__fastfail(FAST_FAIL_FATAL_APP_EXIT)` on failure, `:203-204`);
      4. the UTF-8 arguments;
      5. `exit(main(...))` inside `__try`/`__except(_seh_filter_exe(...))`.
 
@@ -130,7 +130,7 @@ On Linux they used `~/rig/bin` (an older build from 2026-12-03; Linux's runtime 
    - **The result stays in `rax` across the check:** `cl.exe` sets `eax` before it calls `__security_check_cookie` and returns right after (`with_try`: `mov $-1,%eax` at `0x2d`, the check at `0x3e`, `ret`). So the check must change no register but the flags.
 6. **The DLLs' exports** (`runtime/ucrtbase.def`, `kernel32.def`):
    - `ucrtbase.dll` exports `__C_specific_handler` (`:34`) and `__report_gsfailure` (`:102`). It exports nothing of `__security_*`, `__GSHandlerCheck*`, `__report_rangecheckfailure` or `_tls_*`.
-   - `kernel32.dll` exports `GetSystemTimeAsFileTime` (`:804`), `GetCurrentThreadId` (`:591`), `GetCurrentProcessId` (`:587`), `GetTickCount64` (`:839`), `QueryPerformanceCounter` (`:1163`), `RaiseException` (`:1186`), `CreateThread` (`:280`), `ResumeThread`, `WaitForSingleObject` (`:1583`) and `GetExitCodeThread` (`:625`).
+   - `kernel32.dll` exports `GetSystemTimeAsFileTime` (`:804`), `GetCurrentThreadId` (`:591`), `GetCurrentProcessId` (`:587`), `GetTickCount64` (`:839`), `QueryPerformanceCounter` (`:1163`), `RaiseException` (`:1186`), `CreateThread` (`:280`), `ResumeThread` (`:1297`), `WaitForSingleObject` (`:1583`), `CloseHandle` (`:166`) and `GetExitCodeThread` (`:625`).
 7. **Visual Studio's own cookie** (`vcruntime\gs_support.c`, `gs_cookie.c`, read for semantics only):
    - **The default** is `0x00002B992DDFA232`.
    - **`__security_init_cookie`** returns at once when the cookie isn't the default; a comment there says modern loaders set it. Otherwise it XORs together:
@@ -203,7 +203,7 @@ On Linux they used `~/rig/bin` (an older build from 2026-12-03; Linux's runtime 
     - **C initialisers:**
       - Rig's start-up runs none. A clang `__attribute__((constructor))` (`.CRT$XCU`), compiled at `-O0`, is silently not run on Windows (`ctor 0`). At `-O2` LLVM folded it into a constant (`ctor 1`).
       - On Linux glibc runs it (`ctor 1`).
-      - There is no open issue for it.
+      - Filed since, with the wide specifiers, as #303 (**Settled by the maintainer**).
     - **C++'s handlers**, `__GSHandlerCheck_EH`/`_EH4`, and `__dyn_tls_init`: only C++ objects name them, and Rig links C.
 15. **Docs that name what changes:**
     - `build.bat:145-158` (the runtime's comment) and `:160-163`;
@@ -211,7 +211,8 @@ On Linux they used `~/rig/bin` (an older build from 2026-12-03; Linux's runtime 
     - `scripts/get_raylib.bat:35-37` ("-fno-stack-protector, whose checks would need Visual Studio's own runtime library");
     - `site/features.md:62` (C interop);
     - spec `:6167`, `:6169`, `:6175`, `:6289`;
-    - `CONTRIBUTING.md:108`.
+    - `CONTRIBUTING.md:108`;
+    - `src/link.cpp:126-128`, the comment over the runtime on the link line, which lists the runtime's parts (the line itself stays as it is).
 
 ## Decisions
 
@@ -284,14 +285,14 @@ On Linux they used `~/rig/bin` (an older build from 2026-12-03; Linux's runtime 
 - Modify:
   - `runtime/windows.c`:
     - the header comment (`:1-21`) names `windows_gs.c` and `windows_tls.c`;
-    - `mainCRTStartup`'s comment (`:170-195`) and body (`:196`): `__security_init_cookie();` first, declared with the others (`:23-44`).
+    - `mainCRTStartup`'s comment (`:170-195`) and body (`:196`): `__security_init_cookie();` first, declared with the others (`:26-45`).
   - `build.bat`:
     - the comment (`:145-158`): the two objects of their own, and why the runtime has no protector itself (Global Constraints);
     - `:161-163`: compile `windows_gs.c` (Task 2 adds `windows_tls.c`) and add it to `/lib`.
   - `scripts/get_llvm.bat:14-16`: the runtime's sources.
   - `scripts/get_raylib.bat:35-37`. The new reason: "and -fno-stack-protector: the DLL is linked without rig_runtime.lib, whose stack protector a protected object would need (spec 10.6), and the static library is compiled as the DLL is."
   - `tests/runner.cpp`:
-    - the new tests after `sdk_stdio_test` (`:1993`);
+    - the new tests after `sdk_stdio_test`, below its `#endif` (`:1991`);
     - the header text after the SDK sentence (`:96-103`);
     - the reports after `:12745`, inside the `#ifdef _WIN32`.
   - `tests/run/own_start_names.rig` and `.out`.
@@ -368,6 +369,7 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
       - `aligned(int (*f)(void), int smash) -> int`: Fact 5's aligned shape, with `.seh_pushreg %rbp` and `.seh_stackalloc 0xb0`. After the prologue: `leaq 0x60(%rsp), %rbp; andq $-0x40, %rbp`. The cookie is `^ rsp` at `0x40(%rbp)`; data `.long 0x44, 0x60, 0x40`.
       - `try(int (*f)(void), int smash, int inside) -> int`: the `__try` shape, with `subq $0x88`, the cookie at `0x70(%rsp)`, and `__GSHandlerCheck_SEH`.
         - With `inside`, `f` is called between `.Ltry_begin` and `.Ltry_end` and the function returns `f()`. Its `__except` target returns -1.
+        - An instruction (a `nop`, as `cl.exe` and LLVM put there) follows that call before `.Ltry_end`: the frame's `ControlPc`, which `__C_specific_handler` looks up in the scope table with `Begin <= pc < End`, is the call's return address, which must fall inside the scope.
         - Without `inside`, `f` is called at a second call site outside the scope.
         - Data: `.long 1; .long .Ltry_begin@IMGREL; .long .Ltry_end@IMGREL; .long 1; .long .Lexcept@IMGREL; .long 0x71`.
       - `range(int i) -> int`: `cmpl $16, %ecx; jae → jmp __report_rangecheckfailure; movl %ecx, %eax; retq`.
@@ -410,7 +412,7 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
     - **Header text** (`:96-103`): a sentence for these tests, in the style of the `sdk_stdio_test` one.
 
 - [ ] **Step 2: Run them to see them fail**
-  - `build.bat`, then `run-tests`. Every new report fails at the build with `lld-link: error: undefined symbol: __security_cookie` (also `__security_check_cookie`, `__GSHandlerCheck`, `__GSHandlerCheck_SEH`, `__report_rangecheckfailure`). `tests/run/own_start_names` fails on the missing `4 5` (built and interpreted).
+  - `build.bat`, then `run-tests`. Every new report fails at the build with `lld-link: error: undefined symbol: __security_cookie` (also `__security_check_cookie`, `__GSHandlerCheck`, `__GSHandlerCheck_SEH`, `__report_rangecheckfailure`). `tests/run/own_start_names` already passes, built and interpreted: the runtime has no such names yet, and the test pins that they stay the program's own once Step 3 adds them.
 
 - [ ] **Step 3: Implement `runtime/windows_gs.c`** (Interfaces; Decisions 2-4).
   - **Its header comment says:**
@@ -503,7 +505,7 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
     - **`libraries`:** `lib/guarded both lib/guarded.c stack-protector`.
     - **`builds`:** `:` and `--dynamic guarded : guarded`.
     - **`lib/guarded.c`.** No headers. Its comment covers the case's machinery: the per-host thread functions, and `RIG_TEST_EXPORT`.
-      - `RIG_TEST_EXPORT int guarded_sum(int n)`: as `rig_test_gs_sum` (Task 1), protected.
+      - `RIG_TEST_EXPORT int guarded_sum(int n)`: as `rig_test_gs_sum` (Task 1), protected. Its `fill` is `static` and `__attribute__((noinline))`: Linux's clang refuses `__declspec` without `-fdeclspec`.
       - `RIG_TEST_EXPORT int guarded_cookie_set(void)`:
         - Windows: `extern unsigned long long __security_cookie`, neither `0x2B992DDFA232` nor 0. That is the program's cookie statically, and the DLL's own dynamically.
         - Linux: `%fs:0x28` (`__asm__ volatile ("movq %%fs:0x28, %0" : "=r"(v))`) isn't 0.
@@ -546,10 +548,11 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
     - the run is `unit-tests --interpret smash.rig --c-library smash.dll`;
     - expected stdout `kept\n` (the compiler flushed it before the library's call), status `(s32)0xC0000409`, empty stderr;
     - **Report:** "a #run whose library's stack cookie check fails ends the compiler at once".
+  - **The runner's machinery these tests need,** written with them: `Case_Library.stack_protector`, `read_case_libraries`' words, `compile_case_c`'s flag and `c_library`'s `stack_protector` parameter (its five callers passing `false`). `rig_runtime.lib` on the two DLL links waits for Step 3.
 
 - [ ] **Step 2: Run them to see them fail**
   - **Windows:**
-    - the case fails building `lib/guarded` (`undefined symbol: _tls_index`);
+    - the case fails building `lib/guarded`'s DLL (`undefined symbol: _tls_index`, and Task 1's `__security_cookie` and `__security_check_cookie`, as its link has no `rig_runtime.lib` yet);
     - `tls_callbacks_test` fails linking (`undefined symbol: _tls_used`);
     - `c_stack_cookie_test` fails linking the DLL (`undefined symbol: __security_cookie`) until `c_library` adds `rig_runtime.lib`.
   - **Linux:** the case passes already (Fact 11). That is the point: it pins that Linux needs nothing.
@@ -563,7 +566,7 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
     - why none of it may be a COMDAT (Global Constraints);
     - that C++'s `__dyn_tls_init` isn't here.
   - **`build.bat`:** compile it and add it to `/lib`.
-  - **The runner changes** in **Files**, with comments:
+  - **The rest of the runner changes** in **Files** (`rig_runtime.lib` after `fltused` in `c_library` and `build_case_library`), with comments, Step 1's included:
     - the `libraries` word: compiled with the stack protector (`-fstack-protector-strong`, what clang-cl's and Visual Studio's `/GS` turn on);
     - every test DLL links `rig_runtime.lib`, whose stack protector and thread-local storage objects a DLL's C may need (spec 10.6). Only the names left undefined take its members, and `c_fltused.obj` keeps the start-up's out.
 
@@ -571,7 +574,7 @@ __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
   - **Spec, a bullet after Task 1's:**
     > - Thread-local storage's parts, which a C `_Thread_local` or `__declspec(thread)` variable is reached through: `_tls_index`, and `_tls_used`, the thread-local storage directory, which the linker makes the program's. Its data runs from `_tls_start` (section `.tls`) to `_tls_end` (`.tls$ZZZ`), around the objects' own `.tls$` data. Its callbacks are those an object puts between `__xl_a` (`.CRT$XLA`) and `__xl_z` (`.CRT$XLZ`), which the system calls as the process and each thread start and end. The system gives each thread, the first and every one made later, its own copy of the variables, as they were when the program was linked, aligned as they ask. Only a program whose C uses thread-local storage, or names `_tls_used`, has the directory.
   - **Spec, a paragraph after the list:**
-    > The stack protector's and thread-local storage's parts are objects of their own in `rig_runtime.lib`, which need nothing of the start-up. So a DLL linked by `lld-link /dll /noentry` with `rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` takes them too, as the repository's tests link their C. Having no start-up to call `__security_init_cookie`, it has its cookie set by the system when it is loaded, through the load configuration. A library's DLL that a `#run` loads gets its thread-local storage and its cookie the same way (section 10.8).
+    > The stack protector's and thread-local storage's parts are objects of their own in `rig_runtime.lib`, which need nothing of the start-up. So a DLL linked by `lld-link /dll /noentry` with `rig_runtime.lib`, `ucrtbase.lib` and `kernel32.lib` takes them too, as the repository's tests link their C. Such a DLL defines `_fltused` itself (`int _fltused = 0x9875;`) when its C uses floating point, as those tests do: the runtime's is in the start-up's object, which names `main`, so taking it would stop the link with `undefined symbol: main`. Having no start-up to call `__security_init_cookie`, it has its cookie set by the system when it is loaded, through the load configuration. A library's DLL that a `#run` loads gets its thread-local storage and its cookie the same way (section 10.8).
   - **Spec `:6175`:**
     - after Task 1's "so C compiled with `/GS` links" add "and thread-local storage's, so C with `_Thread_local` variables does";
     - "Three things" becomes "Two things";
