@@ -594,7 +594,7 @@ struct Lowering {
     // argument's copy, a view, an Any, the array a call's '..' arguments
     // are gathered into, a #caller_location, a piece slot. The language
     // promises each only until the end of the statement holding it (spec
-    // 5.10, 3.16), so once the statement ends its slot is free, and a later
+    // 5.10), so once the statement ends its slot is free, and a later
     // statement takes it again for a temporary of the same type, size and
     // alignment (emit_temporary_bytes): unoptimised, nothing else shares
     // stack slots, and a frame holding one slot per temporary lowered grew
@@ -1630,9 +1630,8 @@ static s32 lower_value(Lowering *l, Ast *e, Type *to) {
 //
 // The copy is a slot of its own (emit_slot), never one the statements after
 // this one share (emit_temporary): an Any kept in a variable points at it
-// after its statement. The language promises the copy only to the end of
-// that statement (spec 3.16), but programs read one later
-// (tests/run/basic_print_values, issue #301).
+// after its statement. The language promises the copy until the procedure
+// returns (spec 3.16, issue #301).
 static s32 lower_value_address(Lowering *l, Ast *e, bool place) {
     if (place) return lower_address(l, e);
     s32 copy = emit_slot(l, e->type);
@@ -1658,7 +1657,7 @@ static s32 lower_value_address(Lowering *l, Ast *e, bool place) {
 // the Any past its statement, a variable, keeps a copy of it. A value's
 // copy is a slot of the procedure's frame, one per conversion lowered,
 // filled again each time it runs (lower_value_address): the language
-// promises it only to the end of the statement holding the conversion.
+// promises it until the procedure returns (spec 3.16).
 static s32 lower_any(Lowering *l, Ast *e, Type *any) {
     RIG_ASSERT(type_is_aggregate(any) && any->size == ANY_SIZE);
     s32 value = lower_value_address(l, e, e->to_any == ANY_PLACE);
