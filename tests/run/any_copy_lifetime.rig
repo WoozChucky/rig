@@ -1,0 +1,30 @@
+// An Any of a value that isn't a place points at a copy of the value, which
+// lasts until the procedure that converted it returns (spec 3.16, issue
+// #301): an Any kept in a variable is read after its statement. A
+// conversion that runs again, on a loop's next turn, fills the same copy
+// again here, so an Any kept from an earlier turn sees the last value (the
+// spec allows it, without promising it).
+// The same compiled and interpreted.
+#import "Basic";
+
+twice :: (n: int) -> int { return n * 2; }
+
+LIMIT :: 5;
+
+main :: () {
+    a : Any = 7;
+    b : Any = "top";
+    c : Any = twice(21);
+    d : Any = LIMIT;
+    e := cast(Any) 2.5;
+    // Statements that convert other values in between don't reuse the copies.
+    print("{} {}\n", 100, "other");
+    print("{} {} {} {} {}\n", a, b, c, d, e);
+
+    kept : Any;
+    for 1..3 {
+        x : Any = it * 10;
+        if it == 1 { kept = x; }
+    }
+    print("{}\n", kept);
+}
