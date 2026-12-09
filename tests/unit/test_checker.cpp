@@ -308,6 +308,45 @@ TEST(a_broken_declaration_is_used_silently) {
     arena_free(&a);
 }
 
+TEST(a_broken_header_s_block_is_checked) {
+    // A header that failed in a body (issue #308) is given up alone, its
+    // block checked: its real errors are said, and nothing the header
+    // caused. A for's body has the names the header would have declared,
+    // with no type; a switch's cases each have an `it`, as a tagged union's
+    // switch's would.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Shape :: union #tagged { circle: float; square: int; }\n"
+                           "f :: (n: int, s: Shape) {\n"
+                           "    if (n == ) { a: int = \"if\"; }\n"
+                           "    while n > { b: int = \"while\"; }\n"
+                           "    for i: 0.. { c: string = i; d: int = \"for\"; }\n"
+                           "    for k 0..9 { e: string = k; g: int = \"for k\"; }\n"
+                           "    for v, w: s { h: string = v; j: string = w; }\n"
+                           "    if s. == { case .circle; k: string = it; }\n"
+                           "}\n"
+                           "main :: () {}\n"),
+              "3:14: expected an expression, found ')'\n"
+              "3:27: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "4:15: expected an expression, found '{'\n"
+              "4:26: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "5:16: expected an expression, found '{'\n"
+              "5:42: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "6:11: expected ':' after the iterator's name, as in for i: 0..9\n"
+              "6:42: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "7:10: expected ':' after the iterator's name, as in for i: 0..9\n"
+              "8:11: expected a field's name, found '=='\n");
+    // A generic's names are walked so too.
+    CHECK_STR(check_source(&a, "g :: (v: $T) { for k 0..9 { w := k + v; } }\nmain :: () { g(1); }\n"),
+              "1:22: expected ':' after the iterator's name, as in for i: 0..9\n");
+    // An iterator's name missing might have been any name, in a generic too.
+    CHECK_STR(check_source(&a, "f :: () { for : 0..9 { w := i; } }\nmain :: () {}\n"),
+              "1:15: expected an expression, found ':'\n");
+    CHECK_STR(check_source(&a, "g :: (v: $T) { for : 0..9 { w := i + v; } }\nmain :: () { g(1); }\n"),
+              "1:20: expected an expression, found ':'\n");
+    arena_free(&a);
+}
+
 TEST(a_syntax_error_says_no_missing_return) {
     // The broken statement might have returned.
     Arena a = arena_make();
@@ -358,16 +397,26 @@ TEST(a_generic_with_a_syntax_error_makes_no_instance) {
                            "generic :: (a: $T) -> T { b := a +; return b; }\n"
                            "main :: () { s: string = generic(1); }\n"),
               "1:35: expected an expression, found ';'\n");
-    // Nor about a call that would be wrong besides: its arguments aren't
-    // counted against the generic's parameters (check_generic_call).
+    // But a call that is wrong besides says so, as a call of a procedure
+    // with a syntax error does: its arguments are counted against the
+    // generic's parameters before check_instance makes no instance
+    // (check_generic_call), whether the call comes before the generic, its
+    // body's names not walked yet, or after it.
     CHECK_STR(check_source(&a,
                            "main :: () { s: string = generic(1, 2); }\n"
                            "generic :: (a: $T) -> T { b := a +; return b; }\n"),
+              "1:26: 'generic' takes 1 argument, but 2 were given\n"
               "2:35: expected an expression, found ';'\n");
     CHECK_STR(check_source(&a,
                            "generic :: (a: $T) -> T { b := a +; return b; }\n"
                            "main :: () { s: string = generic(1, 2); }\n"),
-              "1:35: expected an expression, found ';'\n");
+              "1:35: expected an expression, found ';'\n"
+              "2:26: 'generic' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_source(&a,
+                           "once :: (a: int) -> int { b := a +; return b; }\n"
+                           "main :: () { once(1, 2); }\n"),
+              "1:35: expected an expression, found ';'\n"
+              "2:14: 'once' takes 1 argument, but 2 were given\n");
     CHECK_STR(check_source(&a,
                            "V :: struct { x: int; }\n"
                            "main :: () { v: V; s: string = v + 1; }\n"

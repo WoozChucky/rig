@@ -2960,7 +2960,7 @@ struct Name_Walk {
     bool any_field;       // a using parameter: a name may be any of its fields, which depend on T; or a
                           // broken #if statement walked (Ast_Error.might_declare): from there on, a
                           // name may be one its branches declared. Either way none is unknown
-    s64 others;          // the errors said by the own checks of the generic structs the walk needed
+    s64 others;           // the errors said by the own checks of the generic structs the walk needed
                           // (at_body_name): theirs, never the generic's
 };
 
@@ -3156,7 +3156,16 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         s64 outer = w->names.count;
         array_add(&w->names, loop->iterator->name);
         array_add(&w->names, loop->index->name);
+        // A header that failed to parse declares what it would have, or
+        // might have declared any name, as checker.cpp's check_for says.
+        bool outer_any = w->any_field;
+        if (loop->sequence && loop->sequence->kind == AST_ERROR) {
+            Ast_Error *error = (Ast_Error *)loop->sequence;
+            for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
+            w->any_field |= error->might_declare;
+        }
         names_statements(w, loop->body);
+        w->any_field = outer_any;
         w->names.count = outer;
         return;
     }
@@ -3219,10 +3228,12 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
     array_free(&declared);
     names_statements(&w, generic->body);
     array_free(&w.names);
-    // A syntax error in its body (Ast_Proc.syntax_error) is one of its
-    // errors too, though the walk said nothing more: no instance's body is
-    // then checked (checker.cpp's check_body), which would say the body's
-    // other errors again, once an instance.
-    generic->had_errors |= c->diag->error_count - w.others != errors || generic->syntax_error;
+    // A syntax error in its body (Ast_Proc.syntax_error) isn't counted:
+    // that generic makes no instance whatever (check_instance), so no
+    // instance's body says the body's other errors again, and its calls'
+    // arguments are still counted against its parameters
+    // (check_expr.cpp's check_generic_call), as a broken procedure's are,
+    // whether written before the walk or after it.
+    generic->had_errors |= c->diag->error_count - w.others != errors;
     c->diag->context = outer_context;
 }

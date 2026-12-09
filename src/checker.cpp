@@ -3024,7 +3024,19 @@ static void check_for(Checker *c, Ast_For *loop) {
         declare(c, loop->iterator->name, loop->iterator);
     }
     declare(c, loop->index->name, loop->index);
+    // A header that failed to parse (an Ast_Error for what the loop goes
+    // over, spec 9.2) declares the names it would have, `for i 0..9 {` i,
+    // each a guess, with no type; one whose iterator's name is missing
+    // (`for : 0..9 {`, Ast_Error.might_declare) might have named any, so
+    // no name in the body is unknown.
+    bool outer_lost = c->lost_a_local;
+    if (is_broken_value(loop->sequence)) {
+        Ast_Error *error = (Ast_Error *)loop->sequence;
+        for (s64 i = 0; i < error->declares.count; i++) declare(c, error->declares[i]->name, error->declares[i]);
+        if (error->might_declare) c->lost_a_local = true;
+    }
     check_loop_body(c, loop, loop->body);
+    c->lost_a_local = outer_lost;
     pop_scope(c);
 }
 
@@ -3418,7 +3430,18 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             }
             cases_fine &= fine;
         }
-        check_scoped_block(c, k->block);
+        push_scope(c);
+        // A switched value that failed to parse (spec 9.2) might have been a
+        // tagged union's, whose cases each have an `it`: declared here as a
+        // guess, with no type, its uses say nothing more.
+        if (is_broken_value(s->value)) {
+            Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
+            it->name = str("it");
+            it->is_guess = true;
+            declare(c, it->name, it);
+        }
+        check_block(c, k->block);
+        pop_scope(c);
     }
 
     if (complete) {
@@ -3677,9 +3700,9 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 //
 // A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
 // its broken statements given up (an Ast_Error, or a declaration whose
-// value is one), and its broken switch cases' values, so its other errors
-// are said. A broken statement might
-// have returned, and so might the statements after a '}' it's missing,
+// value is one), and its broken headers' expressions and switch cases'
+// values, so its other errors are said. A broken statement might have
+// returned, and so might the statements after a '}' the body is missing,
 // read as the top level's, so the body isn't said to reach its end
 // without a return. And it has errors, the parser's, whether its check
 // says more or not: no #run runs it.
