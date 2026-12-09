@@ -2440,6 +2440,31 @@ TEST(a_c_call_procedure_builds_its_memory_result_in_place) {
     }
 }
 
+TEST(a_c_call_procedures_returned_local_keeps_its_slot) {
+    // Issue #274: a #c_call procedure's result pointer is C's sret
+    // (Ir_Proc.c_abi), with no result$ for a debugger to find a local
+    // through, so a local it returns keeps a slot of its own, which return
+    // copies into %0, the sret pointer, on both targets.
+    const char *source = "Big :: struct { a: s64; b: s64; c: s64; d: s64; e: s64; f: s64; g: s64; h: s64; }\n"
+                         "twice :: (m: Big) -> Big #c_call {\n"
+                         "    t := m;\n"
+                         "    t.a = 2;\n"
+                         "    return t;\n"
+                         "}\n"
+                         "main :: () { }\n";
+    Target targets[] = {TARGET_WINDOWS_X64, TARGET_LINUX_X64};
+    for (Target target : targets) {
+        Arena a = arena_make();
+        String twice = proc_ir(ir_print_debug(&a, lower_source(&a, source, target)), "twice");
+        CHECK(contains(twice, "proc @twice(ptr sret, "));
+        CHECK(contains(twice, "  ; var t Big slot %"));
+        CHECK(!contains(twice, " result %0"));
+        CHECK(contains(twice, "  copy %0, %"));
+        CHECK(contains(twice, ", 64  ; 5:5 s0\n"));
+        arena_free(&a);
+    }
+}
+
 TEST(an_array_add_builds_a_literal_item_in_its_temporary) {
     // Issue #274: array_add's item is a temporary of its own, so a literal
     // item is built straight into it, with no temporary of the literal's

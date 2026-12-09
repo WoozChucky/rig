@@ -97,6 +97,15 @@ deferred_matrix :: (v: Matrix) -> Matrix #c_call {
     return r;
 }
 
+// A local returned with no defer, through the hidden pointer (a Matrix, on
+// both hosts): that pointer is C's, with no result$, so the local keeps a
+// slot of its own, which return copies into it (spec 10.4).
+named_matrix :: (v: Matrix) -> Matrix #c_call {
+    r := v;
+    r.m0 += 100;
+    return r;
+}
+
 // A struct named in a #c_call type inside its own declaration, before its
 // layout is known (Review Focus 4 of the plan).
 Node :: struct { value: int; visit: (n: Node) -> int #c_call; }
@@ -195,6 +204,7 @@ main :: () {
 
     show_vector2("defer", deferred_vector2(.{1, 2}));
     show_matrix("defer", deferred_matrix(.{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}));
+    show_matrix("named", named_matrix(.{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}));
 
     n := Node.{21, visit_node};
     printf("node %lld\n", n.visit(n));
