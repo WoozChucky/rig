@@ -210,9 +210,41 @@ TEST(calls_to_a_broken_procedure_are_not_reported) {
     Arena a = arena_make();
     CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( ) { IDENT:g ( ) ; IDENT:g ( INT:1 , STRING:x ) ; IDENT:g ; "
                                      "IDENT:g ( IDENT:nope ) ; } | "
+                                     "IDENT:g :: ( IDENT:x : ) { }"),
+              "1:41: unknown identifier 'nope'\n"
+              "2:11: expected a type, found ')'\n");
+    arena_free(&a);
+}
+
+TEST(a_body_never_closed_is_checked) {
+    // g's body is never closed, but its signature is whole: g is kept, and
+    // its calls are checked against it.
+    Arena a = arena_make();
+    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( ) { IDENT:g ( ) ; IDENT:g ( INT:1 , STRING:x ) ; IDENT:g ; "
+                                     "IDENT:g ( IDENT:nope ) ; } | "
                                      "IDENT:g :: ( ) {"),
+              "1:19: 'g' takes 0 arguments, but 2 were given\n"
+              "1:33: only a call can be a statement, for now\n"
+              "1:37: 'g' takes 0 arguments, but 1 was given\n"
               "1:41: unknown identifier 'nope'\n"
               "2:11: expected '}', found end of file\n");
+    arena_free(&a);
+}
+
+TEST(a_body_never_closed_never_runs) {
+    // Its statements after the end are the top level's, N's included, so f
+    // has a syntax error: it isn't said to be missing a return, and never
+    // runs while compiling, where it would divide by zero. N has no value,
+    // and b's type says nothing more.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: () -> int {\n"
+                                 "    a := 0;\n"
+                                 "    if a == 0 {\n"
+                                 "        return 1 / a;\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { b: [N]int; }\n"),
+              "5:1: expected '}', found identifier 'N'\n");
     arena_free(&a);
 }
 

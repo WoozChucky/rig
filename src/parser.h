@@ -590,7 +590,19 @@
 // isn't reported. A struct is taken to end before the #loads in column 1
 // right before that point, the same way, but not before fields in column 1:
 // a field is written as a global is, so they stay its fields. Without them,
-// "expected '}'" is reported where the end was found.
+// "expected '}'" is reported where the end was found; but not at the end
+// of the file right after a token the lexer refused, which said what's
+// wrong (a block comment never closed runs to the end of the file, the
+// '}' with it). The body ends there, and so does every block and switch of
+// it still open, each kept with what was read before that point, the
+// column-1 declarations dropped: the procedure is kept, a top-level #run {
+// } too, so its other statements are checked, and its calls against its
+// signature. It's marked as having a syntax error (Ast_Proc.syntax_error),
+// as after a statement's error (below): the statements after the end
+// might have returned, and the body is never run while compiling. A
+// #modify block never closed gives its declaration up, the body or the
+// fields after it never read; and a struct never closed is given up, a
+// broken entry, as an enum is.
 //
 // Inside a body, an error gives up the statement, not the procedure (spec
 // 9.2): the statement is an Ast_Error in its block, and the parser goes on
@@ -623,7 +635,9 @@
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is
-// known to be declared, so its uses aren't reported as unknown.
+// known to be declared, so its uses aren't reported as unknown, and a
+// procedure whose body has a syntax error, or was never closed, is kept,
+// so the rest of its body is checked, and its calls.
 
 #pragma once
 

@@ -680,8 +680,9 @@ TEST(load_failure_loses_a_file) {
     // zero byte; a #load with no string, its quotes forgotten or never
     // closed, which names no file the parser could keep; and one in a body,
     // among a struct's fields, after a signature or where a ';' should be,
-    // which only the top level can have, reported or passed over with a body
-    // given up after another error, in column 1 or not; and one passed over
+    // which only the top level can have, reported, in column 1 or not, or
+    // passed over with a statement skipped after another error (`x := 1
+    // #load "b.rig";`); and one passed over
     // after stray tokens, on the way to a declaration later on its line
     // (`* #load "b.rig"; main :: ...`). So does a loaded file's #load that
     // fails, and a failure stays recorded when a file parsed later has none.

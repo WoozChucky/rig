@@ -3,12 +3,14 @@
 // Each parse_ function reads one rule and returns its node, or null after
 // reporting an error. In a body, a null travels up to the statement it's
 // in, which alone is given up: parse_statements skips it to its end and
-// goes on with the next one (recover_statement), the body kept. Anywhere
-// else, it travels up to parse_declaration, which gives up on that
-// declaration; parse_top_level_declaration keeps a broken entry (its name
-// alone) and skips to the next one. When only stray tokens came before a
-// declaration on the same line (`*greet :: () {}`), it resumes at that
-// declaration instead, without an entry.
+// goes on with the next one (recover_statement), the body kept; and a
+// block never closed ends where the top level resumes, the body with it,
+// kept too (parse_block_rest). Anywhere else, a null travels up to
+// parse_declaration, which gives up on that declaration;
+// parse_top_level_declaration keeps a broken entry (its name alone) and
+// skips to the next one. When only stray tokens came before a declaration
+// on the same line (`*greet :: () {}`), it resumes at that declaration
+// instead, without an entry.
 
 #include "parser.h"
 
@@ -1310,8 +1312,9 @@ static bool is_assignment_operator(Token_Kind kind) {
 }
 
 static Ast_Block *parse_block(Parser *p);
-static bool parse_statements(Parser *p, Ast_Block *block, bool in_case);
+static void parse_statements(Parser *p, Ast_Block *block, bool in_case);
 static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case);
+static void end_never_closed(Parser *p);
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
 // case   = 'case' [expression] ';' statement* ['#through' ';']
@@ -1333,8 +1336,10 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case);
 // (error_expected_or_load). The end of the file, or a declaration only
 // the top level has at the start of a line (starts_declaration), where a
 // 'case' or the '}' should be, before the first case or after a #through,
-// means the braces were never closed: "expected '}'", and the top level
-// resumes there, as in a block (parse_block_rest).
+// means the braces were never closed: "expected '}'", the switch ends
+// there, kept with the cases read, and the top level resumes there, as
+// after a block never closed (parse_block_rest). So does a case's
+// statements found never closed, that case the last.
 //
 // The braces are one block level (MAX_DEPTH), counted at the '{' as
 // parse_block counts; each case's block is inside that level, as an if's
@@ -1356,18 +1361,18 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     p->blocks++;
     reach_in_body(p, body_blocks(p));
     bool fine = true;
-    while (fine && peek(p)->kind != TOKEN_RBRACE) {
+    while (fine && peek(p)->kind != TOKEN_RBRACE && p->resume < 0) {
         if (peek(p)->kind != TOKEN_CASE) {
             // The end of the file, or a procedure's declaration at the
             // start of a line, means the braces were never closed, as in
-            // a block (parse_block_rest): the top level resumes there.
+            // a block (parse_block_rest): the switch ends there, with the
+            // cases read, and the top level resumes there.
             if (peek(p)->kind == TOKEN_EOF || starts_declaration(p)) {
-                error_expected(p, token_kind_name(TOKEN_RBRACE));
-                p->resume = p->next;
+                end_never_closed(p);
             } else {
                 error_expected_or_load(p, "'case'");
+                fine = false;
             }
-            fine = false;
             break;
         }
         Token *word = advance(p);  // the 'case'
@@ -1384,16 +1389,16 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
             break;
         }
         k->block = ast_new<Ast_Block>(p->arena, AST_BLOCK, word->pos);
-        fine = parse_statements(p, k->block, true);
-        if (fine && is_directive(peek(p), "through")) {
+        // Statements found never closed end the switch too (the loop's
+        // p->resume), this case its last.
+        parse_statements(p, k->block, true);
+        if (p->resume < 0 && is_directive(peek(p), "through")) {
             Token *through = advance(p);
             k->through = through->pos;
             fine = expect(p, TOKEN_SEMICOLON) != nullptr;
             if (fine && (peek(p)->kind == TOKEN_EOF || starts_declaration(p))) {
                 // The braces were never closed, as before a case above.
-                error_expected(p, token_kind_name(TOKEN_RBRACE));
-                p->resume = p->next;
-                fine = false;
+                end_never_closed(p);
             } else if (fine && peek(p)->kind == TOKEN_RBRACE) {
                 diag_error(p->diag, through->pos, "#through can't end the last case: there's no case after it");
                 fine = false;
@@ -1406,7 +1411,9 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     }
     p->blocks--;
     if (!fine) return nullptr;
-    s->end = advance(p)->pos;
+    // Never closed, the switch ends at the token the top level resumes at,
+    // with no '}' read, as a block does (parse_block_rest).
+    s->end = p->resume >= 0 ? peek(p)->pos : advance(p)->pos;
     for (s64 i = 0; i < s->cases.count; i++) s->cases[i]->block->end = s->end;
     return s;
 }
@@ -1840,23 +1847,32 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // column 1: starts_declaration), before the '}' means the block was never
 // closed: an if's '}' forgotten, say. Everything up to there has been read as
 // the block's statements, globals in column 1 included, which belong after
-// the body; read as its locals, they'd be lost with it, and every use of them
-// unknown. So the block is taken to end before the run of statements in
-// column 1 that declare something (declares_in_column_1) right before the
-// end, at this block's own level: "expected '}'" is reported at the first of
-// them, and the top level resumes there (p->resume), reading them again as
-// globals and constants. Without such a run, it's reported at the end itself,
-// where the top level resumes. A local that wasn't indented, followed by any
-// other statement, starts no run, so only the declarations next to the end
-// are taken.
+// the body; read as its locals, they'd be unknown to the rest of the
+// program, and every use of them there reported. So the block is taken to
+// end before the run of statements in column 1 that declare something
+// (declares_in_column_1) right before the end, at this block's own level:
+// "expected '}'" is reported at the first of them, and the top level
+// resumes there (p->resume), reading them again as globals and constants,
+// so they're dropped from the block. Without such a run, it's reported at
+// the end itself, where the top level resumes. A local that wasn't
+// indented, followed by any other statement, starts no run, so only the
+// declarations next to the end are taken.
+//
+// The block ends there, with no '}' read, and is kept with the statements
+// before it, as is every block it's in, each ending there too, up to the
+// body: its procedure is kept, so its other statements are checked, and
+// its calls against its signature (parse_top_level_declaration). It counts
+// as having a syntax error (end_never_closed), so it never runs while
+// compiling, and it isn't said to be missing a return, which the
+// statements after the end might have been.
 //
 // A #load in the run, in column 1, is read again at the top level too, as
 // the load it was meant to be: the file it names is loaded. So it's only
 // reported as misplaced (report_misplaced_loads) once known to stay in the
 // block: when a statement or a load not in column 1 ends the run, or the
-// block closes, or a block in a statement after them is found never closed
-// and the body given up. Diagnostics are sorted by position before they're
-// shown, so reporting it later changes nothing.
+// block closes, or a block in a statement of the run is found never closed,
+// the statement staying in the block. Diagnostics are sorted by position
+// before they're shown, so reporting it later changes nothing.
 // One not in column 1 never starts a run, and is reported at once; unless
 // it's in a block of a statement in the run (an #if's branch), which is
 // read again at the top level with the run: it's held with the run's loads
@@ -1873,8 +1889,10 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // is the end itself (starts_declaration).
 static Ast_Block *parse_block_rest(Parser *p, Token *open) {
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
-    if (!parse_statements(p, block, false)) return nullptr;
-    block->end = advance(p)->pos;
+    parse_statements(p, block, false);
+    // A block never closed ends at the token the top level resumes at,
+    // which is the top level's: no '}' is read.
+    block->end = p->resume >= 0 ? peek(p)->pos : advance(p)->pos;
     return block;
 }
 
@@ -2160,33 +2178,57 @@ static bool just_said_at(Parser *p, Position at) {
     return last.file == at.file && last.line == at.line && last.col == at.col;
 }
 
+// Ends the braces of a block or a switch never closed at the next token,
+// the end of the file or a declaration only the top level has
+// (parse_block_rest): "expected '}'" there, where the top level resumes
+// (p->resume), and the body it's in counts as having a syntax error
+// (p->recovered), so it never runs while compiling and isn't said to be
+// missing a return: its statements after the end are the top level's. One
+// message a place: nothing is said when a statement that failed right
+// there (`x := [1` at the end of the file) said its error already, nor at
+// the end of the file right after a token the lexer refused, which said
+// what's wrong: a block comment never closed runs to the end of the file,
+// and its '}' with it.
+static void end_never_closed(Parser *p) {
+    Token *t = peek(p);
+    bool after_lexer_error = t->kind == TOKEN_EOF && p->next > 0 && p->tokens[p->next - 1].kind == TOKEN_ERROR;
+    if (!just_said_at(p, t->pos) && !after_lexer_error) error_expected(p, token_kind_name(TOKEN_RBRACE));
+    p->resume = p->next;
+    p->recovered++;
+}
+
 // The statements of a block, or of a switch's case (`in_case`), into
 // `block`, as parse_block_rest says, up to the '}', which is left for the
 // caller to read. A case's statements stop before a 'case' or a '#through'
 // too (parse_switch). A statement that fails is given up alone, its error
-// said, and the next one read (recover_statement). False when a block was
-// found never closed (p->resume set), in a statement or this one: the body
-// it's in is given up, and the top level resumes where it ended.
-static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
+// said, and the next one read (recover_statement). When the block is found
+// never closed (p->resume set), in a statement of it or before the next
+// one, it ends there too, with no '}' to read: every block it's in ends
+// there, each of them kept, up to the body, whose procedure is kept, and
+// the top level resumes there.
+static void parse_statements(Parser *p, Ast_Block *block, bool in_case) {
     s64 run = -1;               // where the run of column-1 declarations up to here starts, or -1
+    s64 run_statements = 0;     // the block's statements before the run
     Array<Token *> loads = {};  // the run's loads, not reported yet
     while (peek(p)->kind != TOKEN_RBRACE) {
         if (in_case && (peek(p)->kind == TOKEN_CASE || is_directive(peek(p), "through"))) break;
         if (peek(p)->kind == TOKEN_EOF || starts_declaration(p)) {
-            // The run's loads are the top level's, read again there.
+            // The run's statements and loads are the top level's, read
+            // again there, so the block ends before them.
             array_free(&loads);
-            if (run >= 0) p->next = run;
-            // One message a place: a statement that failed right there (`x
-            // := [1` at the end of the file) said its error there already.
-            if (!just_said_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
-            p->resume = p->next;
-            return false;
+            if (run >= 0) {
+                p->next = run;
+                block->statements.count = run_statements;
+            }
+            end_never_closed(p);
+            return;
         }
         if (!declares_in_column_1(p)) {
             report_misplaced_loads(p, &loads);
             run = -1;
         } else if (run < 0) {
             run = p->next;
+            run_statements = block->statements.count;
         }
         if (is_load_or_import(peek(p))) {
             array_add(&loads, skip_misplaced_load(p));
@@ -2216,17 +2258,21 @@ static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
         p->partial = nullptr;
         Ast *statement = parse_statement(p);
         p->held_loads = held_loads;
-        if (!statement && p->resume < 0) statement = recover_statement(p, start, in_case);
+        // A block never closed in it ends it with its blocks, kept, so a
+        // statement is null only after its own error.
+        if (!statement) {
+            RIG_ASSERT(p->resume < 0);
+            statement = recover_statement(p, start, in_case);
+        }
         p->statement = outer_statement;
         p->partial = nullptr;
-        if (!statement) {
-            report_misplaced_loads(p, &loads);
-            return false;
-        }
         array_add(&block->statements, statement);
+        // A block of the statement was never closed: this one ends there
+        // too, the statement its last. The statement stays in it, so the
+        // loads the run held for it stay misplaced, reported below.
+        if (p->resume >= 0) break;
     }
     report_misplaced_loads(p, &loads);
-    return true;
 }
 
 // block = '{' statement* '}'
@@ -2255,9 +2301,10 @@ static Ast_Block *parse_block(Parser *p) {
 // (parse_modify) or a top-level #run { }'s (parse_run). It knows its
 // procedure (Ast_Block.proc), and the procedure the levels it reaches
 // (Ast_Proc.body_levels) and whether a statement of it failed, which was
-// given up and the body kept (Ast_Proc.syntax_error): such a procedure
-// never runs while compiling. Null when the body was never closed or isn't
-// there, its error said.
+// given up and the body kept, or a block of it was never closed, which
+// ends it where the top level resumes (Ast_Proc.syntax_error): such a
+// procedure never runs while compiling. Null when the body isn't there,
+// its error said.
 static Ast_Block *parse_body(Parser *p, Ast_Proc *proc) {
     p->body_deepest = 0;
     s64 recovered = p->recovered;
@@ -2804,10 +2851,13 @@ static void error_modify_not_generic(Parser *p, Token *directive) {
 // A generic's #modify block, after its signature or its parameters, at the
 // '#modify' (parse_modify), into *modify: false, the declaration given up,
 // after the block's error, or a second #modify after it, "'#modify' is
-// written twice", at the second.
+// written twice", at the second. Or when the block was never closed
+// (p->resume set): what the declaration goes on with, the procedure's body
+// or the struct's fields, is never read, so it's given up too, a broken
+// entry where the top level resumes (parse_top_level_declaration).
 static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
     *modify = parse_modify(p);
-    if (!*modify) return false;
+    if (!*modify || p->resume >= 0) return false;
     if (is_directive(peek(p), "modify")) {
         diag_error(p->diag, peek(p)->pos, "'#modify' is written twice");
         return false;
@@ -4168,10 +4218,18 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 start = p->next;
     p->declaration = start;
     Ast *decl = parse_declaration(p);
-    if (!decl && p->resume >= 0) {
-        // A body or a struct never closed said where the top level goes
-        // on (parse_block_rest, parse_members), inside its braces, so
-        // after start; the declaration it was in is broken.
+    if (decl && p->resume >= 0) {
+        // A body never closed ended where the top level goes on
+        // (parse_block_rest), inside its braces, so after start, and
+        // nothing was read after it; its procedure is kept, its statements
+        // up to there its body.
+        RIG_ASSERT(p->resume > start && p->next == p->resume);
+        p->resume = -1;
+    } else if (!decl && p->resume >= 0) {
+        // A struct never closed said where the top level goes on
+        // (parse_members), inside its braces, so after start; the
+        // declaration it was in is broken, as is one whose #modify block
+        // was never closed (parse_generic_modify).
         RIG_ASSERT(p->resume > start);
         decl = broken_entry(p, start);
         p->next = p->resume;
