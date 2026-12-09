@@ -1989,8 +1989,9 @@ static bool declaration_at(Parser *p, s64 i) {
 // expression goes on with such a line, so the statement ended before it,
 // its ';' forgotten: `x := foo.` then `y := 2;` read foo.y and failed at
 // the ':=', and y's line is read again, as the statement it is. Any other
-// line may go on with the statement (`x := a` then `b c;` at the same
-// indent is one statement, failed at c), so it isn't gone back to.
+// line may go on with the statement (`x := a.` then `b c;` at the same
+// indent is one statement, read as a.b and failed at c), so it isn't gone
+// back to.
 //
 // From `failed` on:
 // - the token after a ';' outside the braces and groups it opened, its own

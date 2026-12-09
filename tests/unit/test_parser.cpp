@@ -5987,6 +5987,9 @@ TEST(body_recovery_keeps_the_statements_after_an_error) {
         {"x := a + f(1 2);", "(block (var x _ (error)))", "2:18: expected ')', found integer literal\n"},
         // The type an earlier statement was declared with isn't this one's.
         {"v: Vec2;\n    x := ;", "(block (var v Vec2) (var x _ (error)))", "3:10: expected an expression, found ';'\n"},
+        // Nor is the statement a block in it holds this one's: the
+        // expression is kept after a block read whole before it.
+        {"if x { g(); } else if a + {\n    }", "(block (error (name a)))", "2:31: expected an expression, found '{'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

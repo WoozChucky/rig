@@ -358,6 +358,16 @@ TEST(a_generic_with_a_syntax_error_makes_no_instance) {
                            "generic :: (a: $T) -> T { b := a +; return b; }\n"
                            "main :: () { s: string = generic(1); }\n"),
               "1:35: expected an expression, found ';'\n");
+    // Nor about a call that would be wrong besides: its arguments aren't
+    // counted against the generic's parameters (check_generic_call).
+    CHECK_STR(check_source(&a,
+                           "main :: () { s: string = generic(1, 2); }\n"
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"),
+              "2:35: expected an expression, found ';'\n");
+    CHECK_STR(check_source(&a,
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"
+                           "main :: () { s: string = generic(1, 2); }\n"),
+              "1:35: expected an expression, found ';'\n");
     CHECK_STR(check_source(&a,
                            "V :: struct { x: int; }\n"
                            "main :: () { v: V; s: string = v + 1; }\n"
@@ -13037,6 +13047,10 @@ static void tree_parts(Ast *n, Array<Ast *> *nodes, Array<const void *> *buffers
         tree_parts(((Ast_Case *)n)->value, nodes, buffers);
         tree_parts(((Ast_Case *)n)->block, nodes, buffers);
         break;
+    case AST_ERROR:
+        tree_parts(((Ast_Error *)n)->partial, nodes, buffers);
+        tree_list(((Ast_Error *)n)->declares, nodes, buffers);
+        break;
     default: break;  // a leaf
     }
 }
@@ -13050,7 +13064,8 @@ static bool same_place(Position p, Position q) {
 // it, and the levels it counted: its pos and start, and what its kind keeps
 // besides, a directive's place, a '..', an '=', an '==', a '}', a
 // '#through', a literal's field names and theirs, a .NAME's name, a module's
-// type's qualifier (J in J.Value). A message about an instance's code
+// type's qualifier (J in J.Value), the last token a broken statement
+// skipped. A message about an instance's code
 // points where one about the generic's would.
 static bool same_places(Ast *to, Ast *from) {
     if (!same_place(to->pos, from->pos) || !same_place(to->start, from->start)) return false;
@@ -13101,6 +13116,7 @@ static bool same_places(Ast *to, Ast *from) {
                same_place(t->end, f->end);
     }
     case AST_CASE: return same_place(((Ast_Case *)to)->through, ((Ast_Case *)from)->through);
+    case AST_ERROR: return same_place(((Ast_Error *)to)->end, ((Ast_Error *)from)->end);
     default: return true;
     }
 }
@@ -13284,6 +13300,60 @@ TEST(clones_keep_scopes_and_qualifiers) {
         CHECK_EQ(w->qualifier_pos.col, 18);
         CHECK_STR(((Ast_Proc *)copies[0])->results[0]->qualifier, "J");
         CHECK_STR(((Ast_Var *)copies[2])->type_expr->qualifier, "J");
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(clones_keep_what_a_broken_statement_kept) {
+    // Issue #308: a body with a syntax error is copied as any other, though
+    // no instance is made of a generic with one. The copy keeps its
+    // procedure's syntax_error, each broken statement's (error) with the
+    // expression read before the error, the names it declares and whether
+    // it might declare any, and a broken declaration's name is still a
+    // guess (is_guess); it dumps as the original does and shares no node
+    // and no Array's buffer with it.
+    Arena a = arena_make();
+    Token_List *list = src("f :: () { x := a.; defer y := 1; #if A == { } }\n"
+                           "g :: (v: $T) -> T { w := v +; return w; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "1:18: expected a field's name, found ';'\n"
+                                         "1:26: a deferred statement can't declare anything: its block ends "
+                                         "when it runs\n"
+                                         "1:40: expected '{', found '=='\n"
+                                         "2:29: expected an expression, found ';'\n");
+    CHECK_EQ(file->procs.count, 2);
+    for (s64 n = 0; n < file->procs.count; n++) {
+        Ast_Proc *original = file->procs[n];
+        Ast_Proc *copy = (Ast_Proc *)ast_clone(&a, original);
+        CHECK_STR(ast_dump_node(&a, copy), string_cstr(&a, ast_dump_node(&a, original)));
+        CHECK(original->syntax_error && copy->syntax_error);
+        Ast *first = copy->body->statements[0];
+        CHECK(first->kind == AST_VAR && ((Ast_Var *)first)->is_guess);
+        Array<Ast *> original_nodes = {}, copy_nodes = {};
+        Array<const void *> original_buffers = {}, copy_buffers = {};
+        tree_parts(original, &original_nodes, &original_buffers);
+        tree_parts(copy, &copy_nodes, &copy_buffers);
+        CHECK_EQ(copy_nodes.count, original_nodes.count);
+        CHECK_EQ(copy_buffers.count, original_buffers.count);
+        for (s64 i = 0; i < copy_nodes.count && i < original_nodes.count; i++) {
+            CHECK_EQ(copy_nodes[i]->kind, original_nodes[i]->kind);
+            if (copy_nodes[i]->kind == original_nodes[i]->kind) {
+                CHECK(same_places(copy_nodes[i], original_nodes[i]));
+            }
+            for (s64 k = 0; k < original_nodes.count; k++) CHECK(copy_nodes[i] != original_nodes[k]);
+        }
+        for (s64 i = 0; i < copy_buffers.count; i++) {
+            for (s64 k = 0; k < original_buffers.count; k++) CHECK(copy_buffers[i] != original_buffers[k]);
+        }
+        array_free(&original_nodes);
+        array_free(&copy_nodes);
+        array_free(&original_buffers);
+        array_free(&copy_buffers);
+    }
+    if (file->procs.count == 2) {
+        CHECK_STR(ast_dump_node(&a, ast_clone(&a, file->procs[0])),
+                  "(proc f (params) (block (var x _ (error (name a))) (error (declares y)) (error (might_declare))))");
     }
     token_list_free(list);
     arena_free(&a);

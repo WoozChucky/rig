@@ -206,8 +206,10 @@ struct Ast_Proc;
 
 struct Ast_Block : Ast {
     Array<Ast *> statements;
-    Position end;    // its '}': where a procedure that runs off its end is reported
-    Ast_Proc *proc;  // a procedure's body (a top-level #run { }'s too): its procedure, set by the parser;
+    Position end;    // its '}': where a procedure that runs off its end is reported; for a block never
+                     // closed, the token the top level resumes at, no '}' read (parser.cpp's
+                     // parse_block_rest, end_never_closed)
+    Ast_Proc *proc; // a procedure's body (a top-level #run { }'s too): its procedure, set by the parser;
                      // null for any other block
 };
 
@@ -942,8 +944,8 @@ struct Ast_If : Ast {
 // that member inside the case. pos is the 'case'.
 struct Ast_Case : Ast {
     Ast *value;         // null for `case;`, the default; an Ast_Error when it failed to parse
-    Ast_Block *block;   // its statements; pos the 'case', end the switch's '}', where the jump out of
-                        // the case is (spec 10.7)
+    Ast_Block *block;   // its statements; pos the 'case', end the switch's end (Ast_Switch.end), where
+                        // the jump out of the case is (spec 10.7)
     Position through;   // the '#through' that ends it; line 0 when none
     s32 member;         // in a tagged union's switch (spec 3.20): the index of the member it names;
                         // -1 for case;
@@ -962,7 +964,8 @@ struct Ast_Switch : Ast {
     bool is_complete;         // #complete
     Position complete;        // the '#complete', when is_complete
     Array<Ast_Case *> cases;  // in source order, `case;` among them
-    Position end;             // the '}'
+    Position end;             // the '}'; for a switch never closed, the token the top level resumes
+                              // at, no '}' read (parser.cpp's parse_switch, end_never_closed)
     // The checker's (checker.cpp's check_switch):
     Ast_Case *default_case;   // the `case;`, or null
     bool checks_no_case;      // a value no case has stops the program (#complete without case;, or
