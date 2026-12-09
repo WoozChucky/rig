@@ -37,7 +37,7 @@ Nothing else in the spec changes. 3.16 (`:954`) still says an `Any`'s copy lasts
   - Messages, and every `.out`/`.err` under `tests/`, except the four debugger expectations Task 2 names.
   - README, `site/` and the modules' READMEs: none of them describes frames or temporaries.
 - **Shapes and numbers.** All measurements are bytes of stack a recursion level takes. They come from `tests/build/stack_frames/frames.rig` (Task 1 writes it out in full), built unoptimised.
-  - A bound is set from the Windows number, which is the larger one, plus at least 32 bytes of headroom.
+  - A bound is set from the Windows number, which is the larger one, plus at least 32 bytes of headroom. (After the review, the bounds became each system's own number plus 32, `#if OS == .WINDOWS`, since CI runs only on Linux.)
   - The test prints the same lines on both hosts.
 - **Repository rules:**
   - `docs/rig-spec.md` is the spec.
@@ -84,7 +84,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
    | shape | main | after Task 1 | after Task 2 | after Task 3 | after Task 4 | clang `-O0` |
    |---|---|---|---|---|---|---|
    | `forward` (the issue's: `v, ok := forward(d - 1); return v, ok;`) | 400 / 368 | 304 / 272 | 192 / 160 | 192 / 160 | 96 / 64 | 96 / 64 |
-   | `single` (`-> Json_Value`, `v := single(d - 1); return v;`) | 400 / 368 | 304 / 272 | 192 / 160 | 192 / 160 | 112 / 80 | 80 / 48 |
+   | `single` (`-> Json_Value`, `v := single(d - 1); return v;`) | 400 / 368 | 304 / 272 | 192 / 160 | 192 / 160 | 96 / 64 | 80 / 48 |
    | `literals` (a literal returned on each way out) | 624 / 592 | 336 / 304 | 240 / 208 | 240 / 208 | 240 / 208 | 240 / 208 |
    | `chatty` (eight `say("...")` statements) | 336 / 304 | 208 / 176 | 208 / 176 | 96 / 64 | 96 / 64 | — |
    | `parse_value` (a recursive parser of nested arrays) | 1232 / 1184 | 704 / 656 | 512 / 464 | 464 / 416 | 464 / 416 | — |
@@ -93,10 +93,10 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
    - The clang column is the same C, compiled `-O0 -g`, with the `bool` result returned through a pointer. In it:
      - `return (Value){...}` is built straight into the `sret` memory;
      - `Value v = f(...)` passes `&v` as the `sret` pointer;
-     - clang also applies NRVO, so `v` itself lives in the caller's `sret` memory. Task 4 does the same. `forward` then matches clang; the 32 bytes `single` still has over clang are slots C has no counterpart for, the context's among them (spec 7.10), and alignment (not broken down further).
+     - clang also applies NRVO, so `v` itself lives in the caller's `sret` memory. Task 4 does the same. `forward` then matches clang; the 16 bytes `single` still has over clang are slots C has no counterpart for, the context's among them (spec 7.10), and alignment (not broken down further).
      - `literals` and `parse_value` return a literal on some way out, so their variables are no NRVO candidates, in clang either.
    - **The issue's 752** was a larger procedure than `forward`. A fuller parser (bool, number and error branches, `sprint` for a message) measured 1648 / 1600 on main, and 576 / 528 with Tasks 1-3 (Task 4 doesn't apply: it returns literals too).
-   - **Optimised (`optimize = true`), Windows:** `literals` 208 → 160 and the fuller parser 640 → 512. `forward` stays at 160.
+   - **Optimised (`optimize = true`), Windows:** `literals` 208 → 160 and the fuller parser 640 → 512 with Tasks 1-3; `forward` stays at 160 until Task 4, which brings it to 64.
 2. **Where `forward`'s 400 bytes go** (the IR, dumped with `ir_print` from the probe build). The slots are:
    - the context's slot (8), `depth`'s (8), `marker` (1) and `ok` (1);
    - `v` (96);
@@ -816,7 +816,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and `~/rig/bin/rig` (main's builds) and
   - **The unit tests** that fail on a returned local's slot, if any: update each expected text, and check that each change is only that. (Neither of the two this step once named is one: `struct_result_goes_through_a_hidden_pointer`'s `split` returns a parameter, which Task 4 leaves alone, and `a_runtime_error_call_is_a_panic` changes in Task 1.)
   - **Expected:**
     - all pass;
-    - `tests/build/stack_frames` at 96 and 112 for `forward` and `single`;
+    - `tests/build/stack_frames` at 96 and 96 for `forward` and `single`;
     - `tests/debug/returned_variable` passes under cdb, and every other `tests/debug` case as after Task 2.
   - **Mutation checks,** each made, built and run, then undone:
     - **`find_returned_locals` ignoring `defer`:** `nrvo defer` prints 2.

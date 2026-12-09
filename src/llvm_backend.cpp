@@ -1873,8 +1873,8 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 // - A local the procedure returns, living in an aggregate result's memory
 //   (IR_VAR_RESULT, issue #274: lowering's find_returned_locals), has no
 //   slot of its own: it's declared on that result's result$ slot, the one
-//   above, as the variable at the address the slot holds. How differs by
-//   system, as each one's debuggers read it right (measured with a Pair
+//   above, which holds its address. How differs by system, as each one's
+//   debuggers read it right (measured with a Pair
 //   of four ints, `q := make(5);`, stopped at make's `return p;`):
 //   - On Linux it's the value there, of the local's own type, the
 //     declare's expression DW_OP_deref, as clang declares a C variable
@@ -1887,9 +1887,9 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //     `?? p->c = 42` writes q.c. Declared by value with DW_OP_deref,
 //     LLVM writes it as CodeView's S_DEFRANGE_REGISTER_REL_INDIR: cdb's dx
 //     reads that right, but its ?? reads `p.a` and fails at `p.b` with a
-//     memory access error, and `?? p.c = 42` writes somewhere else; and
-//     Visual Studio's debugger doesn't read it at all, so p would be
-//     missing from its Variables view.
+//     memory access error, and `?? p.c = 42` writes somewhere else. (Nor,
+//     as the parameter's paragraph above says, does Visual Studio's
+//     debugger read that record, though it wasn't tried for this local.)
 // - The context (spec 7.10) is a variable in a slot (IR_VAR_SLOT) named
 //   context, artificial too (Ir_Var.artificial): in a procedure that takes
 //   it, the hidden parameter after the result pointers, its ArgNo the one
