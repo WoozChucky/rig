@@ -631,14 +631,15 @@
 // any (Ast_Error.might_declare). Each name is a guess, which gives way to
 // a declaration of it in its block, before or after it, silently. A
 // switch's case whose value or ';' fails is skipped the same way, from its
-// value (from its 'case' when the value's first token failed, so that
-// token, maybe the switch's '}', isn't skipped), and kept, the Ast_Error
-// its value and its statements read after it, so the switch is kept too. The procedure is kept, marked
-// (Ast_Proc.syntax_error), so the checker says nothing of its missing
-// return and never runs it; a message said again, the same text at the
-// same place, as by a statement read again, is dropped. A misplaced #load
-// or #import the skipping passes over isn't reported, but its file is
-// lost, as above.
+// value (but not at all when the value's first token is one the case ends
+// at, the switch's '}', a case, a #through, the end of the file or a
+// declaration only the top level has in column 1), and kept, the
+// Ast_Error its value and its statements read after it, so the switch is
+// kept too. The procedure is kept, marked (Ast_Proc.syntax_error), so the
+// checker says nothing of its missing return and never runs it; a message
+// said again, the same text at the same place, as by a statement read
+// again, is dropped. A misplaced #load or #import the skipping passes over
+// isn't reported, but its file is lost, as above.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is

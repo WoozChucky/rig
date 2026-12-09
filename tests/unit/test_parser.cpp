@@ -6291,6 +6291,27 @@ TEST(a_broken_case_keeps_its_switch) {
     CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case a.;\n        g();\n    }\n}\n", &errors),
               "(proc f (params (x int)) (block (switch (name x) (case (error (name a)) (block (call g))))))\n");
     CHECK_STR(errors, "3:12: expected a field's name, found ';'\n");
+    // It goes back to a line it ran into, which starts a declaration, as a
+    // statement does: a.y isn't the value, and the case keeps y.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case a.\n        y := 2;\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (var y _ (int 2)))))))\n");
+    CHECK_STR(errors, "4:11: expected ';', found ':='\n");
+    // A value that fails at its first token skips from there, so the case's
+    // first statement, written under it, is kept and checked.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case )\n        y := 2;\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (var y _ (int 2)))))))\n");
+    CHECK_STR(errors, "3:10: expected an expression, found ')'\n");
+    // Where a body never closed ends, the switch and the body end too, and
+    // the top level reads the declaration there: one the value ran into
+    // (`case 1 2`), and one the value began, its 'case' alone on its line.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1 2\nmain :: () {}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)))))\n"
+              "(proc main (params) (block))\n");
+    CHECK_STR(errors, "3:12: expected ';', found integer literal\n4:1: expected '}', found identifier 'main'\n");
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case\nmain :: () {}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)))))\n"
+              "(proc main (params) (block))\n");
+    CHECK_STR(errors, "4:6: expected ';', found '::'\n4:1: expected '}', found identifier 'main'\n");
     // The other mistakes of a switch still give it up, as a statement that
     // failed.
     CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    g();\n    }\n    h();\n}\n", &errors),

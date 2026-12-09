@@ -1126,7 +1126,9 @@ struct Ast_Defer : Ast {
 // `N :: ;` or `a, b := ;`: an Ast_Var, an Ast_Const or an Ast_Multi_Var
 // then stands for the statement, so its names are still declared, and the
 // error is its value. Or the value of a switch's case that failed, `case 1
-// 2;` (Ast_Case.value), the case kept with its statements. Nothing else
+// 2;` (Ast_Case.value), the case kept with its statements: pos is the
+// value's first token, or the 'case' when nothing was skipped (`case }`,
+// the '}' the switch's), and it then spans the 'case' alone. Nothing else
 // holds one: no expression has one as an operand.
 //
 // The checker gives it no type and says nothing of it, and a value with no

@@ -61,18 +61,20 @@ struct Parser {
     // VISIBILITY_EXPORT before any. A Parser reads one file, so each file
     // starts public (parse_top_level_declaration).
     Visibility visibility;
-    // How many statements of bodies failed and were recovered so far
-    // (recover_statement), and blocks and switches found never closed
-    // (end_never_closed): a body read while it went up has a syntax error
-    // (parse_body, Ast_Proc.syntax_error).
+    // How many statements of bodies and switches' case values failed and
+    // were recovered so far (recover_statement, recover_case_value), and
+    // blocks and switches found never closed (end_never_closed): a body
+    // read while it went up has a syntax error (parse_body,
+    // Ast_Proc.syntax_error).
     s64 recovered;
-    // The first token of the statement of a body being read, the innermost
-    // (parse_statements); -1 outside any.
+    // The first token of the statement of a body being read, or of a
+    // switch's case value, the innermost (parse_statements, parse_switch);
+    // -1 outside any.
     s64 statement;
-    // The expression read before the error in the statement being read,
-    // the innermost (keep_partial), and that statement (its first token,
-    // p->statement then): what an Ast_Error keeps for an editor
-    // (Ast_Error.partial). Null, and -1, until a statement fails so.
+    // The expression read before the error in the statement or case value
+    // being read, the innermost (keep_partial), and that statement (its
+    // first token, p->statement then): what an Ast_Error keeps for an
+    // editor (Ast_Error.partial). Null, and -1, until one fails so.
     Ast *partial;
     s64 partial_of;
     // The type the last variable read was declared with, read whole
@@ -2192,15 +2194,22 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
 // (parse_switch), and the switch with it (spec 9.2). It counts from the
 // value's first token, so a line left of that ends it when its ';' is
 // forgotten: the case's first statement, written under it (`case .A` then
-// `g();`). But one that failed at that token itself counts from the
-// 'case', so that token, which may be the switch's '}' or the next 'case'
-// (`case }`), isn't skipped with it. The expression read before the error
-// is kept, as a statement's error keeps it (recover_statement).
+// `g();`, or `case )` then `g();`). But nothing is skipped when that token
+// is one the case ends at, which statement_end, counting from it, would
+// skip: the switch's '}', the next 'case', a '#through' (`case }`), the
+// end of the file or a declaration only the top level has, in column 1
+// (`case` alone on its line, then `main :: () {`), where a body never
+// closed ends. The case's statements then read it, and the error spans
+// the 'case' alone. The expression read before the error is kept, as a
+// statement's error keeps it (recover_statement).
 static Ast *recover_case_value(Parser *p, s64 start) {
     RIG_ASSERT(p->resume < 0);  // no expression holds a block
     s64 failed = p->next;
-    s64 from = failed == start ? start - 1 : start;
-    s64 end = statement_end(p, from, failed, true);
+    Token *first = &p->tokens[start];
+    bool ends_case = first->kind == TOKEN_RBRACE || first->kind == TOKEN_CASE || is_directive(first, "through") ||
+                     first->kind == TOKEN_EOF || declaration_at(p, start);
+    s64 from = ends_case ? start - 1 : start;
+    s64 end = ends_case ? start : statement_end(p, start, failed, true);
     p->next = end;
     p->recovered++;
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
@@ -2368,11 +2377,11 @@ static Ast_Block *parse_block(Parser *p) {
 // The body of `proc` (parse_block): a procedure's, a #modify block's
 // (parse_modify) or a top-level #run { }'s (parse_run). It knows its
 // procedure (Ast_Block.proc), and the procedure the levels it reaches
-// (Ast_Proc.body_levels) and whether a statement of it failed, which was
-// given up and the body kept, or a block of it was never closed, which
-// ends it where the top level resumes (Ast_Proc.syntax_error): such a
-// procedure never runs while compiling. Null when the body isn't there,
-// its error said.
+// (Ast_Proc.body_levels) and whether a statement of it or a switch's case
+// value in it failed, which was given up and the body kept, or a block of
+// it was never closed, which ends it where the top level resumes
+// (Ast_Proc.syntax_error): such a procedure never runs while compiling.
+// Null when the body isn't there, its error said.
 static Ast_Block *parse_body(Parser *p, Ast_Proc *proc) {
     p->body_deepest = 0;
     s64 recovered = p->recovered;
