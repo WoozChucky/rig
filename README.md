@@ -102,7 +102,7 @@ The full list, with examples, is on [the website's Features page](https://woozch
 
 ## Status
 
-Rig is early. Milestones 1 to 5 of 8 (hello world, the core language, compile-time execution, the Basic module, the rest of the type system) are done; the latest release is [Rig 0.5.0](https://github.com/WoozChucky/rig/releases/latest). Milestone 6, libraries, is under way. The [roadmap](https://github.com/WoozChucky/rig/issues/85) has the milestones and where each stands.
+Rig is early. Milestones 1 to 6 of 8 (hello world, the core language, compile-time execution, the Basic module, the rest of the type system, libraries) are done; the latest release is [Rig 0.6.0](https://github.com/WoozChucky/rig/releases/latest). Milestone 7, tools, is under way, `rig test` already in 0.6.0. The [roadmap](https://github.com/WoozChucky/rig/issues/85) has the milestones and where each stands.
 
 ## Quick start
 
