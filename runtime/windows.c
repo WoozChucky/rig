@@ -2,8 +2,9 @@
 // objects and Windows' DLLs (spec 10.6): its start-up, with the printf and
 // scanf families' options it sets, the stack probe, floating point's mark,
 // C's exit handlers and msvcrt.lib's other names. windows_stdio.c has the
-// printf family, windows_gs.c the stack protector, and windows_tls.c
-// thread-local storage, each compiled into objects of their own.
+// printf family, windows_gs.c the stack protector (one object for each of
+// its parts), and windows_tls.c thread-local storage, each in objects of
+// its own.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio

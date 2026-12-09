@@ -2772,9 +2772,9 @@ static String gs_program(Arena *a, String rig, String *program) {
 // process's debugger as exception 0xC0000409, STATUS_STACK_BUFFER_OVERRUN,
 // whose first parameter is the code, before it ends the process with that
 // status. Every exception goes back to the program unhandled, as if no
-// debugger were there, but the breakpoint the system stops a new debuggee
-// at, which is passed over. {} with *code set when the program ends with
-// 0xC0000409 after reporting one, otherwise why not.
+// debugger were there, but a breakpoint, such as the one the system stops
+// a new debuggee at, which is passed over. {} with *code set when the
+// program ends with 0xC0000409 after reporting one, otherwise why not.
 static String fast_fail_code(Arena *a, String program, const char *scenario, u64 *code) {
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
     HANDLE null_device = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
@@ -2822,6 +2822,7 @@ static String fast_fail_code(Arena *a, String program, const char *scenario, u64
                 *code = (u64)record.ExceptionInformation[0];
                 reported = true;
             }
+            // Breakpoints, the system's first among them, are passed over.
             if (record.ExceptionCode != EXCEPTION_BREAKPOINT) answer = DBG_EXCEPTION_NOT_HANDLED;
         }
         bool ended = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT;
@@ -3079,17 +3080,18 @@ static String gs_init_test(Arena *a, String rig) {
 // libraries often does. With `load_config`, its own load configuration,
 // _load_config_used, naming the runtime's cookie: the program prints its
 // protected function's sum, 45, and that the cookie is set. Otherwise its
-// own cookie, 0x1234, and check, which counts its calls and ends nothing:
-// it prints the sum, how many calls its check counted when the C called it
-// with a cookie that isn't the cookie, 1 (clang's code calls the check
-// only when its own comparison fails, and the runtime's would have ended
-// the program), its cookie, kept by the system and by the start-up's
-// __security_init_cookie, as it isn't the default, and whether the
-// runtime's load configuration names it, which the C reads. Either links beside the runtime's parts, which collided
-// with it when they were one object (spec 10.6). The program with its own
-// cookie has the runtime's load configuration, as every program has, and
-// no thread-local storage directory, having no thread-local storage
-// (pe_directories). {} when all holds, otherwise why not.
+// own cookie, 0x1234, and check, which counts its calls given a cookie
+// that isn't the cookie and ends nothing: it prints the sum, how many
+// calls its check counted when the C called it with a cookie that isn't
+// the cookie, 1 (the runtime's check would have ended the program), its
+// cookie, kept by the system and by the start-up's __security_init_cookie,
+// as it isn't the default, and whether the runtime's load configuration
+// names it, which the C reads. Either links beside the runtime's parts,
+// which collided with it when they were one object (spec 10.6). The
+// program with its own cookie has the runtime's load configuration, as
+// every program has, and no thread-local storage directory, having no
+// thread-local storage (pe_directories). {} when all holds, otherwise why
+// not.
 static String gs_own_parts_test(Arena *a, String rig, bool load_config) {
     const char *name = load_config ? "gs_own_load_config" : "gs_own_cookie";
     const char *own =
@@ -3107,16 +3109,20 @@ static String gs_own_parts_test(Arena *a, String rig, bool load_config) {
               "_Static_assert(sizeof(Load_Config) == 112, \"the load configuration up to SEHandlerCount\");\n"
               "const Load_Config _load_config_used = {.Size = sizeof(Load_Config), .SecurityCookie = "
               "&__security_cookie};\n"
-              "\n"
-              "// The check is the runtime's, so nothing counts its calls.\n"
-              "static int checks;\n"
-              "void __security_check_cookie(unsigned long long cookie);\n"
-            : "// A cookie and a check of the C's own: the check counts its calls.\n"
+            : "// A cookie and a check of the C's own: the check counts its calls\n"
+              "// given a cookie that isn't the cookie, whether or not the\n"
+              "// protected function's own comparison comes first.\n"
               "unsigned long long __security_cookie = 0x1234;\n"
               "static int checks;\n"
               "void __security_check_cookie(unsigned long long cookie) {\n"
-              "    (void)cookie;\n"
-              "    checks++;\n"
+              "    if (cookie != __security_cookie) checks++;\n"
+              "}\n"
+              "\n"
+              "// The check called with a cookie that isn't the cookie: the calls\n"
+              "// counted, as the C's own check returns.\n"
+              "int rig_test_own_checks(void) {\n"
+              "    __security_check_cookie(__security_cookie ^ 1);\n"
+              "    return checks;\n"
               "}\n"
               "\n"
               "// The runtime's load configuration (winnt.h's\n"
@@ -3151,13 +3157,6 @@ static String gs_own_parts_test(Arena *a, String rig, bool load_config) {
                                      "    int sum = 0;\n"
                                      "    for (int i = 0; i < n && i < 64; i++) sum += b[i];\n"
                                      "    return sum;\n"
-                                     "}\n"
-                                     "\n"
-                                     "// The check called with a cookie that isn't the cookie: the calls\n"
-                                     "// counted, when the C's own check is called and returns.\n"
-                                     "int rig_test_own_checks(void) {\n"
-                                     "    __security_check_cookie(__security_cookie ^ 1);\n"
-                                     "    return checks;\n"
                                      "}\n"
                                      "\n"
                                      "unsigned long long rig_test_own_cookie(void) {\n"
@@ -14215,6 +14214,11 @@ int main(int argc, char **argv) {
     setenv("RIG_BASIC_TEST_EMPTY", "", 1);
     setenv("RIG_BASIC_TEST_UTF8", "\xE6\x97\xA5\xE6\x9C\xAC caf\xC3\xA9", 1);  // 日本 café
     setenv("RIG_BASIC_TEST_\xE6\x97\xA5\xE6\x9C\xAC", "x", 1);                 // RIG_BASIC_TEST_日本
+    // Older glibc (2.35, say) writes a fatal error such as "*** stack
+    // smashing detected ***" to /dev/tty when it can open one, so it reaches
+    // the program's stderr, where c_stack_cookie_test looks for it, only
+    // with LIBC_FATAL_STDERR_ set.
+    setenv("LIBC_FATAL_STDERR_", "1", 1);
 #endif
     Arena a = arena_make();
     Array<String> args = os_arguments(&a, argc, argv);
