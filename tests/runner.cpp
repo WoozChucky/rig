@@ -2019,20 +2019,29 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 //     default /GS, for what only cl.exe's code calls: __GSHandlerCheck,
 //     the language handler of each frame with a cookie, which checks it as
 //     an exception passes the frame, in cl.exe's three shapes (a plain
-//     frame, one with a frame pointer, and one aligned to 64 bytes);
+//     frame, one with a frame pointer, and one aligned to 64 bytes, its
+//     cookie above the aligned base or below it);
 //     __GSHandlerCheck_SEH, a __try's, which checks it and then has
-//     ucrtbase.dll's __C_specific_handler find the __except; and
+//     ucrtbase.dll's __C_specific_handler find the __except, or run the
+//     __finally as the exception unwinds the frame; and
 //     __report_rangecheckfailure, which cl.exe calls when an index it
 //     checks is outside its array. Each frame keeps a function's result in
 //     rax, or xmm0, across __security_check_cookie, as cl.exe's do, and
 //     can flip its cookie's low bit, a smash.
 //   - gs_driver.obj, a test's own C (c_compile_command), with no stack
 //     protector: it raises an exception through those frames and catches
-//     it outside them, in a __try with __except (1).
+//     it outside them, in a __try with __except (1), and asks the system
+//     whether the runtime's functions have unwind information.
 // gs.rig runs the scenario its argument names (gs_run_test): "ok", the
-// checks passing, "cookie", the cookie in hex, or a smash, which prints
-// "before", flushed, smashes a cookie (or calls the range check with an
-// index outside it), and then would print "after".
+// checks passing, "cookie", the cookie in hex, or a smash, which registers
+// an exit handler that prints "exit handler ran", prints "before",
+// flushed, and "unflushed", left in stdout's buffer, smashes a cookie (or
+// calls the range check with an index outside it), and then would print
+// "after". A failed check that ended the program by way of exit would run
+// the handler and flush "unflushed".
+// clang-cl, as cl.exe does, adds the flags in the CL and _CL_ environment
+// variables to its command line: CL=/GS- would turn off the protector this
+// tests. So both are unset while it compiles, and put back after.
 static String gs_program(Arena *a, String rig, String *program) {
     static String built_program, failure;
     static bool built = false;
@@ -2216,6 +2225,40 @@ static String gs_program(Arena *a, String rig, String *program) {
         "    .text\n"
         "    .seh_endproc\n"
         "\n"
+        "# int rig_test_cl_aligned_below(int (*f)(void), int smash): the same\n"
+        "# shape, rbp 0x80 above the stack pointer before it is aligned, with\n"
+        "# the cookie below it, at -0x10(%rbp). The offset is signed, as in\n"
+        "# Visual Studio's handler: -0x10 with flag 4, 0xfffffff4.\n"
+        "    .globl rig_test_cl_aligned_below\n"
+        "    .def rig_test_cl_aligned_below; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_aligned_below\n"
+        "rig_test_cl_aligned_below:\n"
+        "    pushq %rbp\n"
+        "    .seh_pushreg %rbp\n"
+        "    subq $0xb0, %rsp\n"
+        "    .seh_stackalloc 0xb0\n"
+        "    .seh_endprologue\n"
+        "    leaq 0x80(%rsp), %rbp\n"
+        "    andq $-0x40, %rbp\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, -0x10(%rbp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, -0x10(%rbp)\n"
+        "1:  callq *%rcx\n"
+        "    movq -0x10(%rbp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0xb0, %rsp\n"
+        "    popq %rbp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 0xfffffff4, 0x80, 0x40\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
         "# int rig_test_cl_try(int (*f)(void), int smash, int inside): a frame\n"
         "# with a __try, whose __except (1) gives -1. With inside, f is called in\n"
         "# the __try, and the nop after the call keeps its return address, the\n"
@@ -2265,6 +2308,57 @@ static String gs_program(Arena *a, String rig, String *program) {
         "    .text\n"
         "    .seh_endproc\n"
         "\n"
+        "# int rig_test_cl_finally(int (*f)(void), int smash): a frame with a\n"
+        "# __try whose __finally sets rig_test_finally_ran. f is called in the\n"
+        "# __try, the nop after the call keeping its return address inside the\n"
+        "# scope. The __finally's body is copied after the __try, for when f\n"
+        "# returns, and is a function of its own, .Lfinally, for when an\n"
+        "# exception unwinds the frame. The data is the scope table, one scope\n"
+        "# (its start, its end, that function, and 0, as it has no __except),\n"
+        "# then 0x62 with flag 2: __C_specific_handler is called while an\n"
+        "# exception unwinds, to run the __finally, not while it is dispatched.\n"
+        "    .globl rig_test_cl_finally\n"
+        "    .def rig_test_cl_finally; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_finally\n"
+        "rig_test_cl_finally:\n"
+        "    subq $0x78, %rsp\n"
+        "    .seh_stackalloc 0x78\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x60(%rsp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x60(%rsp)\n"
+        "1:\n"
+        ".Lfinally_begin:\n"
+        "    callq *%rcx\n"
+        "    nop\n"
+        ".Lfinally_end:\n"
+        "    movl $1, rig_test_finally_ran(%rip)\n"
+        "    movq 0x60(%rsp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0x78, %rsp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck_SEH, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 1\n"
+        "    .long .Lfinally_begin@IMGREL\n"
+        "    .long .Lfinally_end@IMGREL\n"
+        "    .long .Lfinally@IMGREL\n"
+        "    .long 0\n"
+        "    .long 0x62\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# The __finally, which __C_specific_handler calls as an exception\n"
+        "# unwinds rig_test_cl_finally's frame, given that the frame ends\n"
+        "# abnormally and where it is.\n"
+        ".Lfinally:\n"
+        "    movl $1, rig_test_finally_ran(%rip)\n"
+        "    retq\n"
+        "\n"
         "# int rig_test_cl_range(int i): i, checked against an array of 16, as\n"
         "# cl.exe checks an index it can't prove in bounds.\n"
         "    .globl rig_test_cl_range\n"
@@ -2286,7 +2380,22 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "double rig_test_cl_frame_double(double (*f)(void));\n"
                     "int rig_test_cl_framed(int (*f)(void), int smash);\n"
                     "int rig_test_cl_aligned(int (*f)(void), int smash);\n"
+                    "int rig_test_cl_aligned_below(int (*f)(void), int smash);\n"
                     "int rig_test_cl_try(int (*f)(void), int smash, int inside);\n"
+                    "int rig_test_cl_finally(int (*f)(void), int smash);\n"
+                    "\n"
+                    "// Set by rig_test_cl_finally's __finally.\n"
+                    "int rig_test_finally_ran;\n"
+                    "\n"
+                    "// kernel32's: the entry of the image's .pdata whose function holds pc,\n"
+                    "// or 0 when none does, a function without unwind information.\n"
+                    "void *RtlLookupFunctionEntry(unsigned long long pc, unsigned long long *image_base, void *history);\n"
+                    "\n"
+                    "// The runtime's.\n"
+                    "void __security_init_cookie(void);\n"
+                    "void __security_check_cookie(unsigned long long cookie);\n"
+                    "int __GSHandlerCheck(void *record, void *frame, void *context, void *dc);\n"
+                    "int __GSHandlerCheck_SEH(void *record, void *frame, void *context, void *dc);\n"
                     "\n"
                     "static int raise_it(void) {\n"
                     "    RaiseException(0xE0000001, 0, 0, 0);\n"
@@ -2311,7 +2420,8 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "\n"
                     "// 1 when an exception raised in a cl.exe frame of the shape asked for\n"
                     "// (0 plain, 1 with a frame pointer, 2 aligned, 3 with a __try it\n"
-                    "// passes) is caught here, outside it; 0 when none is.\n"
+                    "// passes, 4 aligned with its cookie below the aligned base, 5 with a\n"
+                    "// __try and __finally) is caught here, outside it; 0 when none is.\n"
                     "int rig_test_through(int shape, int smash) {\n"
                     "    __try {\n"
                     "        if (shape == 0) {\n"
@@ -2320,13 +2430,36 @@ static String gs_program(Arena *a, String rig, String *program) {
                     "            rig_test_cl_framed(raise_it, smash);\n"
                     "        } else if (shape == 2) {\n"
                     "            rig_test_cl_aligned(raise_it, smash);\n"
-                    "        } else {\n"
+                    "        } else if (shape == 3) {\n"
                     "            rig_test_cl_try(raise_it, smash, 0);\n"
+                    "        } else if (shape == 4) {\n"
+                    "            rig_test_cl_aligned_below(raise_it, smash);\n"
+                    "        } else {\n"
+                    "            rig_test_cl_finally(raise_it, smash);\n"
                     "        }\n"
                     "        return 0;\n"
                     "    } __except (1) {\n"
                     "        return 1;\n"
                     "    }\n"
+                    "}\n"
+                    "\n"
+                    "// 1 when an exception raised in a cl.exe frame with a __try and\n"
+                    "// __finally is caught here, outside it, and the __finally ran as the\n"
+                    "// exception unwound the frame; 0 otherwise.\n"
+                    "int rig_test_cl_unwound(void) {\n"
+                    "    rig_test_finally_ran = 0;\n"
+                    "    return rig_test_through(5, 0) == 1 && rig_test_finally_ran == 1;\n"
+                    "}\n"
+                    "\n"
+                    "// 1 when each of the runtime's /GS functions that has a frame has\n"
+                    "// unwind information, so the system, and a debugger, can walk the\n"
+                    "// stack through it.\n"
+                    "int rig_test_gs_unwind_info(void) {\n"
+                    "    unsigned long long base;\n"
+                    "    return RtlLookupFunctionEntry((unsigned long long)__security_init_cookie, &base, 0) &&\n"
+                    "           RtlLookupFunctionEntry((unsigned long long)__security_check_cookie, &base, 0) &&\n"
+                    "           RtlLookupFunctionEntry((unsigned long long)__GSHandlerCheck, &base, 0) &&\n"
+                    "           RtlLookupFunctionEntry((unsigned long long)__GSHandlerCheck_SEH, &base, 0);\n"
                     "}\n"
                     "\n"
                     "// -1 when the cl.exe frame's own __except handles an exception raised\n"
@@ -2349,7 +2482,15 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "rig_test_cl_value_double :: () -> float64 #foreign libc;\n"
                 "rig_test_through :: (shape: s32, smash: s32) -> s32 #foreign libc;\n"
                 "rig_test_cl_handled :: () -> s32 #foreign libc;\n"
+                "rig_test_cl_unwound :: () -> s32 #foreign libc;\n"
+                "rig_test_gs_unwind_info :: () -> s32 #foreign libc;\n"
                 "rig_test_cl_range :: (i: s32) -> s32 #foreign libc;\n"
+                "atexit :: (f: () #c_call) -> s32 #foreign libc;\n"
+                "\n"
+                "exit_handler :: () #c_call {\n"
+                "    printf(\"exit handler ran\\n\");\n"
+                "    fflush(null);\n"
+                "}\n"
                 "\n"
                 "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
                 "caught :: (shape: s32) -> *u8 { if rig_test_through(shape, 0) == 1 { return \"caught\"; } "
@@ -2374,17 +2515,25 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "        printf(\"cl.exe frame: an exception passes it: %s\\n\", caught(0));\n"
                 "        printf(\"cl.exe frame with a frame pointer: an exception passes it: %s\\n\", caught(1));\n"
                 "        printf(\"cl.exe frame aligned to 64 bytes: an exception passes it: %s\\n\", caught(2));\n"
+                "        printf(\"cl.exe frame with its cookie below the aligned base: an exception passes it: %s\\n\",\n"
+                "               caught(4));\n"
                 "        printf(\"cl.exe __try: an exception inside it: %s\\n\", handled());\n"
                 "        printf(\"cl.exe __try: an exception passing it: %s\\n\", caught(3));\n"
+                "        printf(\"cl.exe __try/__finally: an exception passing it runs the __finally: %s\\n\",\n"
+                "               yes(rig_test_cl_unwound() == 1));\n"
                 "        printf(\"cl.exe range check: %d\\n\", rig_test_cl_range(3));\n"
+                "        printf(\"the runtime's /GS functions have unwind information: %s\\n\",\n"
+                "               yes(rig_test_gs_unwind_info() == 1));\n"
                 "        return;\n"
                 "    }\n"
                 "    if scenario == \"cookie\" {\n"
                 "        printf(\"%llx\\n\", rig_test_gs_cookie());\n"
                 "        return;\n"
                 "    }\n"
+                "    atexit(exit_handler);\n"
                 "    printf(\"before\\n\");\n"
                 "    fflush(null);\n"
+                "    printf(\"unflushed\\n\");\n"
                 "    if scenario == \"smash_c\" {\n"
                 "        rig_test_gs_sum(80);\n"
                 "    } else if scenario == \"smash_frame\" {\n"
@@ -2395,6 +2544,10 @@ static String gs_program(Arena *a, String rig, String *program) {
                 "        rig_test_through(2, 1);\n"
                 "    } else if scenario == \"smash_try\" {\n"
                 "        rig_test_through(3, 1);\n"
+                "    } else if scenario == \"smash_aligned_below\" {\n"
+                "        rig_test_through(4, 1);\n"
+                "    } else if scenario == \"smash_finally\" {\n"
+                "        rig_test_through(5, 1);\n"
                 "    } else if scenario == \"range\" {\n"
                 "        rig_test_cl_range(16);\n"
                 "    }\n"
@@ -2412,7 +2565,15 @@ static String gs_program(Arena *a, String rig, String *program) {
         for (const char *flag : flags) array_add(&argv, str(flag));
         array_add(&argv, clang_cl_c);
         array_add(&argv, string_printf(a, "-Fo" STR_FMT, STR_ARG(clang_cl_object)));
+        Saved_Variable saved[2] = {{"CL", false, {}}, {"_CL_", false, {}}};
+        for (Saved_Variable &variable : saved) {
+            variable.set = os_environment(a, str(variable.name), &variable.value);
+            variable_set(a, variable.name, nullptr);
+        }
         why = c_build_step(a, "clang-cl", argv);
+        for (const Saved_Variable &variable : saved) {
+            variable_set(a, variable.name, variable.set ? string_cstr(a, variable.value) : nullptr);
+        }
     }
     if (!why.count) {
         Array<String> argv = {};
@@ -2474,9 +2635,12 @@ static String gs_run_test(Arena *a, String rig, const char *scenario, const char
 // Windows' loader or the start-up set it; __security_init_cookie keeping
 // it and setting a default one; 42, from eax, and 2.5, from xmm0, kept
 // across the check of a cl.exe frame; an exception passing each of cl.exe's
-// three frames, its cookie checked, and caught outside it; one raised
-// inside the __try handled by its own __except, and one passing it caught
-// outside it; and an index inside the range check's array given back.
+// three frames, and an aligned one whose cookie is below its aligned base,
+// its cookie checked, and caught outside it; one raised inside the __try
+// handled by its own __except, and one passing it caught outside it; one
+// passing a __try with a __finally running the __finally; an index inside
+// the range check's array given back; and the runtime's /GS functions
+// with a frame, the handlers among them, having unwind information.
 static const char *GS_OK =
     "clang-cl /GS: sum 45\n"
     "the stack cookie is set: yes\n"
@@ -2485,9 +2649,12 @@ static const char *GS_OK =
     "cl.exe frame: an exception passes it: caught\n"
     "cl.exe frame with a frame pointer: an exception passes it: caught\n"
     "cl.exe frame aligned to 64 bytes: an exception passes it: caught\n"
+    "cl.exe frame with its cookie below the aligned base: an exception passes it: caught\n"
     "cl.exe __try: an exception inside it: handled\n"
     "cl.exe __try: an exception passing it: caught\n"
-    "cl.exe range check: 3\n";
+    "cl.exe __try/__finally: an exception passing it runs the __finally: yes\n"
+    "cl.exe range check: 3\n"
+    "the runtime's /GS functions have unwind information: yes\n";
 
 // gs.exe cookie twice (gs_program): each run prints its cookie, one line
 // of hex, which must be neither the default, 2b992ddfa232, nor what the
@@ -13282,7 +13449,8 @@ int main(int argc, char **argv) {
     report("a C object built with clang-cl's defaults (/GS) links, and cl.exe's /GS frames pass their checks",
            gs_run_test(&a, rig, "ok", GS_OK, 0), &passed, &failed);
     report("each run of a program has its own stack cookie", gs_cookie_test(&a, rig), &passed, &failed);
-    const char *smashes[] = {"smash_c", "smash_frame", "smash_framed", "smash_aligned", "smash_try", "range"};
+    const char *smashes[] = {"smash_c",   "smash_frame",   "smash_framed", "smash_aligned", "smash_aligned_below",
+                             "smash_try", "smash_finally", "range"};
     for (const char *scenario : smashes) {
         report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
                gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409), &passed, &failed);

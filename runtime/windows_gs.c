@@ -3,9 +3,13 @@
 //
 // /GS is Visual Studio's stack protector, on by default in cl.exe and in
 // clang-cl, which compiles C as cl.exe does (clang's own driver turns it on
-// with -fstack-protector-strong). A function it protects, one with an array
-// in its frame, or a local whose address is taken, keeps a copy of
-// __security_cookie there, XORed with its stack pointer, below its return
+// with -fstack-protector-strong). A function it protects keeps a copy of
+// __security_cookie in its frame: in cl.exe, one with a buffer there (an
+// array of more than two elements, and more than 4 bytes, that aren't
+// pointers, a struct of more than 8 bytes holding no pointer, _alloca's
+// memory, or a struct holding a buffer); in clang-cl, as
+// -fstack-protector-strong, one with any array, or a local whose address
+// is taken. The copy is XORed with its stack pointer, below its return
 // address, and before it returns calls __security_check_cookie with that
 // copy XORed back: an overrun of the array that reached the return address
 // changed the copy on its way, and the program ends at once rather than
@@ -26,7 +30,11 @@
 // Compiled without the stack protector, as the whole runtime is
 // (build.bat): __security_init_cookie changes the cookie under the live
 // frames of its callers, so none of them may hold a copy of it, the
-// start-up included.
+// start-up included. And, unlike the rest of the runtime, with unwind
+// information for each function: an unwind that starts under a handler,
+// as __C_specific_handler's does, goes through the handler's frame, and a
+// debugger walks the stack through it to the frame whose cookie failed
+// its check.
 
 typedef unsigned long long u64;
 
@@ -56,8 +64,10 @@ typedef struct {
 
 // What Windows gives a language handler about the frame it handles
 // (winnt.h's DISPATCHER_CONTEXT, of which only the start is read): where
-// the function is, the image it is in, its entry, the frame, and the data
-// its unwind information has after the handler's address, HandlerData.
+// control is in the function (ControlPc, the return address of the call
+// the exception came through), the image it is in, its entry, the frame,
+// and the data its unwind information has after the handler's address,
+// HandlerData.
 typedef struct {
     u64 ControlPc;
     u64 ImageBase;
@@ -70,8 +80,9 @@ typedef struct {
 } Dispatcher_Context;
 
 // ucrtbase.dll's: the language handler of a function with a __try, which
-// finds the __except whose scope holds where the frame is and runs its
-// filter, and its __finally blocks as the exception unwinds.
+// finds the __except whose scope holds where control is in the frame
+// (ControlPc) and runs its filter, and its __finally blocks as the
+// exception unwinds.
 int __C_specific_handler(void *record, void *frame, void *context, Dispatcher_Context *dc);
 
 // Visual Studio's default cookie, the value the cookie has until it is
@@ -163,7 +174,9 @@ _Noreturn void __report_rangecheckfailure(void) {
 // with the cookie's data `data`, and ends the program when the frame's
 // copy isn't the cookie. The first word, its low three bits aside, is
 // where the copy is: its offset from the frame, or, with GS_ALIGNED, from
-// (frame + data[1]) & -data[2]. The copy was XORed with the frame, plus,
+// (frame + data[1]) & -data[2]. The three words are signed, as Visual
+// Studio's handler reads them (each a LONG), so the copy may be below
+// the aligned base. The copy was XORed with the frame, plus,
 // when the function's unwind information names a frame register, that
 // register's offset from the frame: the information's fourth byte, the
 // register in its low half and the offset, in units of 16, in its high
@@ -182,7 +195,7 @@ static void gs_check(void *frame, Dispatcher_Context *dc, const unsigned *data) 
     const unsigned char *unwind = (const unsigned char *)(dc->ImageBase + dc->FunctionEntry->unwind);
     u64 key = (u64)frame;
     if (unwind[3] & 0x0F) key += (u64)(unwind[3] >> 4) * 16;
-    __security_check_cookie(*(const u64 *)(base + (data[0] & ~7u)) ^ key);
+    __security_check_cookie(*(const u64 *)(base + (int)(data[0] & ~7u)) ^ key);
 }
 
 // The language handler cl.exe names for a function with a cookie and no
@@ -201,7 +214,11 @@ int __GSHandlerCheck(void *record, void *frame, void *context, Dispatcher_Contex
 // four words a scope, and after it the cookie's. It checks the cookie,
 // then has __C_specific_handler find the __except, or run the __finally
 // blocks, when the cookie's data asks for it at this stage: GS_EHANDLER
-// while the exception is dispatched, GS_UHANDLER while it unwinds.
+// while the exception is dispatched, GS_UHANDLER while it unwinds. When a
+// filter says to handle the exception, __C_specific_handler unwinds the
+// stack to its __except from where it is, through this handler's frame
+// when the call left it there: so the runtime's functions have unwind
+// information (build.bat), whatever the call is compiled as.
 int __GSHandlerCheck_SEH(void *record, void *frame, void *context, Dispatcher_Context *dc) {
     const unsigned *scopes = dc->HandlerData;
     const unsigned *data = scopes + 1 + scopes[0] * 4;
