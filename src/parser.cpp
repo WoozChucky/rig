@@ -2179,12 +2179,27 @@ static bool just_said_at(Parser *p, Position at) {
     return last.file == at.file && last.line == at.line && last.col == at.col;
 }
 
-// Whether the next token is the end of the file right after a token the
-// lexer refused, which said what's wrong: a block comment never closed runs
+// Withdraws every message said from index `first` of d's messages on.
+static void withdraw_since(Diagnostics *d, s64 first) {
+    if (d->messages.count == first) return;
+    Array<bool> withdraw = {};
+    for (s64 i = 0; i < d->messages.count; i++) array_add(&withdraw, i >= first);
+    diag_withdraw(d, withdraw.data);
+    array_free(&withdraw);
+}
+
+// Whether the next token is the end of the file right after a block comment
+// never closed, which the lexer refused from its "/*" and said so: it runs
 // to the end of the file, and any '}' after it with it, so no "expected
-// '}'" is said there (end_never_closed, parse_top_level_block).
-static bool at_end_after_lexer_error(Parser *p) {
-    return peek(p)->kind == TOKEN_EOF && p->next > 0 && p->tokens[p->next - 1].kind == TOKEN_ERROR;
+// '}'" is said there (end_never_closed, parse_top_level_block). Any other
+// token the lexer refused, a string never closed (it ends at its line) or
+// a character, swallows no '}': one missing after it is a mistake of its
+// own, and said.
+static bool at_end_in_comment(Parser *p) {
+    if (peek(p)->kind != TOKEN_EOF || p->next == 0) return false;
+    Token *last = &p->tokens[p->next - 1];
+    return last->kind == TOKEN_ERROR && last->text.count >= 2 && last->text.data[0] == '/' &&
+           last->text.data[1] == '*';
 }
 
 // Ends the braces of a block or a switch never closed at the next token,
@@ -2195,11 +2210,11 @@ static bool at_end_after_lexer_error(Parser *p) {
 // missing a return: its statements after the end are the top level's. One
 // message a place: nothing is said when a statement that failed right
 // there (`x := [1` at the end of the file) said its error already, nor at
-// the end of the file right after a token the lexer refused
-// (at_end_after_lexer_error).
+// the end of the file right after a block comment never closed
+// (at_end_in_comment).
 static void end_never_closed(Parser *p) {
     Token *t = peek(p);
-    if (!just_said_at(p, t->pos) && !at_end_after_lexer_error(p)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+    if (!just_said_at(p, t->pos) && !at_end_in_comment(p)) error_expected(p, token_kind_name(TOKEN_RBRACE));
     p->resume = p->next;
     p->recovered++;
 }
@@ -2214,18 +2229,25 @@ static void end_never_closed(Parser *p) {
 // there, each of them kept, up to the body, whose procedure is kept, and
 // the top level resumes there.
 static void parse_statements(Parser *p, Ast_Block *block, bool in_case) {
-    s64 run = -1;               // where the run of column-1 declarations up to here starts, or -1
-    s64 run_statements = 0;     // the block's statements before the run
-    Array<Token *> loads = {};  // the run's loads, not reported yet
+    s64 run = -1;                  // where the run of column-1 declarations up to here starts, or -1
+    s64 run_statements = 0;        // the block's statements before the run
+    s64 run_said = 0;              // the messages said before the run
+    bool run_lost_a_file = false;  // p->lost_a_file before the run
+    Array<Token *> loads = {};     // the run's loads, not reported yet
     while (peek(p)->kind != TOKEN_RBRACE) {
         if (in_case && (peek(p)->kind == TOKEN_CASE || is_directive(peek(p), "through"))) break;
         if (peek(p)->kind == TOKEN_EOF || starts_declaration(p)) {
             // The run's statements and loads are the top level's, read
-            // again there, so the block ends before them.
+            // again there, so the block ends before them. What reading them
+            // as statements said is taken back, and a file it found lost
+            // (a misplaced #load, or one passed over): the top level says
+            // what's wrong in them as it reads them, which may differ.
             array_free(&loads);
             if (run >= 0) {
                 p->next = run;
                 block->statements.count = run_statements;
+                withdraw_since(p->diag, run_said);
+                p->lost_a_file = run_lost_a_file;
             }
             end_never_closed(p);
             return;
@@ -2236,6 +2258,8 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case) {
         } else if (run < 0) {
             run = p->next;
             run_statements = block->statements.count;
+            run_said = p->diag->messages.count;
+            run_lost_a_file = p->lost_a_file;
         }
         if (is_load_or_import(peek(p))) {
             array_add(&loads, skip_misplaced_load(p));
@@ -4323,8 +4347,8 @@ static bool reported_at(Parser *p, Position pos) {
 // with no name (its caller's recovery); unless an error was reported at
 // that very place already, a body never closed inside the branch, which
 // is then the one message for the one mistake, or the end of the file
-// comes right after a token the lexer refused, a block comment never
-// closed, which said what's wrong (at_end_after_lexer_error).
+// comes right after a block comment never closed, which the lexer said ran
+// over the '}' (at_end_in_comment).
 //
 // A branch is a block for MAX_DEPTH, counted in p->blocks with a body's:
 // the stages that walk the branches recurse into each, and into the bodies
@@ -4343,7 +4367,7 @@ static Ast_Block *parse_top_level_block(Parser *p) {
     while (peek(p)->kind != TOKEN_RBRACE) {
         Token *t = peek(p);
         if (t->kind == TOKEN_EOF) {
-            if (!reported_at(p, t->pos) && !at_end_after_lexer_error(p)) {
+            if (!reported_at(p, t->pos) && !at_end_in_comment(p)) {
                 error_expected(p, token_kind_name(TOKEN_RBRACE));
             }
             block = nullptr;
@@ -4360,12 +4384,11 @@ static Ast_Block *parse_top_level_block(Parser *p) {
 
 // Withdraws each message the parser said from index `first` of d's messages
 // on that it said before there, the same text at the same place. The
-// parser reads a statement twice where a broken one is read again: from a
-// line it ran into, which statement_end goes back to, or at the top level,
-// where a body never closed ends before column-1 declarations that were
-// read as its statements (parse_block_rest), a misplaced #load among them
-// reported both by the statement that failed at it and by the body. The
-// mistake is one, so its message is said once, the first time.
+// parser reads a statement twice where a broken one is read again from a
+// line it ran into, which statement_end goes back to. The mistake is one,
+// so its message is said once, the first time. (The column-1 declarations
+// a body never closed ends before, read as its statements and then at the
+// top level, take back what they said as statements: parse_statements.)
 static void withdraw_repeated(Diagnostics *d, s64 first) {
     if (d->messages.count - first < 2) return;
     // The messages said so far, each its place and its text: two different

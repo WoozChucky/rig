@@ -6192,6 +6192,31 @@ TEST(a_body_never_closed_keeps_its_procedure) {
               "3:1: expected '}', found identifier 'counter'\n"
               "3:14: expected ';', found integer literal\n");
     token_list_free(list);
+    // What the dropped statements said in the body is taken back, and the
+    // top level says what's wrong as it reads them: N's #import is the top
+    // level's and kept, and y's #load too, after its own error, so the
+    // program lacks no file (the body's #import and #load were misplaced,
+    // and statement_end passed over the second #load); helper's '()' is no
+    // expression at the top level, which never reads it.
+    const char *dropped[][2] = {
+        {"main :: () {\n    x := 1;\nN :: #import \"Basic\";\nf :: () { nope(); }\n",
+         "3:1: expected '}', found identifier 'N'\n"},
+        {"main :: () {\n    x := 1;\ny := 1\n#load \"b.rig\";\nf :: () { z := B; nope(); }\n",
+         "3:1: expected '}', found identifier 'y'\n4:1: expected ';', found directive\n"},
+        {"main :: () {\n    x := 1;\nhelper := () { }\nf :: () { }\n",
+         "3:1: expected '}', found identifier 'helper'\n3:8: expected '::', found ':='\n"},
+        {"main :: () {\n    x := 1;\ny := (1 2\n    #load \"b.rig\";\nf :: () { nope(); }\n",
+         "3:1: expected '}', found identifier 'y'\n3:9: expected ')', found integer literal\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof dropped / sizeof dropped[0]); i++) {
+        list = src(dropped[i][0]);
+        file = parse(list->tokens, &a, &list->diag);
+        diag_sort(&list->diag);
+        CHECK_STR(messages(&a, &list->diag), dropped[i][1]);
+        CHECK(!file->lost_a_file);
+        CHECK_EQ(file->loads.count, i == 2 ? 0 : 1);
+        token_list_free(list);
+    }
     // A block comment never closed runs to the end of the file, the body's
     // '}' with it: the lexer said so, its TOKEN_ERROR the file's last, and
     // that's the one message, in a top-level #if's branch too, whose '}'
@@ -6201,6 +6226,15 @@ TEST(a_body_never_closed_keeps_its_procedure) {
     CHECK_STR(errors, "3:1: unterminated block comment\n");
     lex_and_parse(&a, "#if true {\nf :: () {\n    x := 1;\n/* never closed\n", &errors);
     CHECK_STR(errors, "4:1: unterminated block comment\n");
+    // Any other mistake the lexer finds on the last line swallows no '}':
+    // a string ends at its line, and a refused character is one. The '}'
+    // is missing all the same, a mistake of its own.
+    lex_and_parse(&a, "main :: () {\n    s := \"abc\n", &errors);
+    CHECK_STR(errors, "2:10: unterminated string literal\n3:1: expected '}', found end of file\n");
+    lex_and_parse(&a, "main :: () {\n    x := 1;\n    y := 2 @\n", &errors);
+    CHECK_STR(errors, "3:12: unexpected character '@'\n4:1: expected '}', found end of file\n");
+    lex_and_parse(&a, "#if A {\nx := 1 @\n", &errors);
+    CHECK_STR(errors, "2:8: unexpected character '@'\n3:1: expected '}', found end of file\n");
     // A switch never closed ends there too, with the cases read, and so
     // does every block it's in.
     CHECK_STR(parse_src(&a,
@@ -6212,9 +6246,12 @@ TEST(a_body_never_closed_keeps_its_procedure) {
               "(proc main (params) (block))\n");
     CHECK_STR(errors, "7:1: expected '}', found identifier 'main'\n");
     // But a #modify block never closed gives its generic up: its body was
-    // never read.
+    // never read, nor a generic struct's fields.
     CHECK_STR(parse_src(&a, "m :: (a: $T) #modify {\n    x := 1;\nmain :: () {}\n", &errors),
               "(broken m)\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'main'\n");
+    CHECK_STR(parse_src(&a, "S :: struct (T: Type) #modify {\n    x := 1;\nmain :: () {}\n", &errors),
+              "(broken S)\n(proc main (params) (block))\n");
     CHECK_STR(errors, "3:1: expected '}', found identifier 'main'\n");
     arena_free(&a);
 }

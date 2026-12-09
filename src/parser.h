@@ -544,8 +544,8 @@
 // closes the branch, so a mistake inside it doesn't swallow what follows
 // the #if; and the end of the file before that '}' is "expected '}'"
 // there (unless a body never closed in the branch said so already, or the
-// file ends right after a token the lexer refused, a block comment never
-// closed, which said what's wrong), the whole #if given up as a broken entry
+// file ends in a block comment never closed, which the lexer said ran over
+// the '}'), the whole #if given up as a broken entry
 // with no name. Otherwise the recovery treats an #if as it treats a #run: it
 // resumes at one that starts a line outside any braces, and after a
 // signature it's where the body's '{' should be; one in column 1 is among
@@ -592,9 +592,9 @@
 // right before that point, the same way, but not before fields in column 1:
 // a field is written as a global is, so they stay its fields. Without them,
 // "expected '}'" is reported where the end was found; but not at the end
-// of the file right after a token the lexer refused, which said what's
-// wrong (a block comment never closed runs to the end of the file, the
-// '}' with it). The body ends there, and so does every block and switch of
+// of the file right after a block comment never closed, which the lexer
+// reported: it runs to the end of the file, the '}' with it (a string
+// never closed ends at its line, and swallows no '}'). The body ends there, and so does every block and switch of
 // it still open, each kept with what was read before that point, the
 // column-1 declarations dropped: the procedure is kept, a top-level #run {
 // } too, so its other statements are checked, and its calls against its
