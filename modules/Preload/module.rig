@@ -525,8 +525,11 @@ Resizable_Array :: struct {
 // as, and its element's size in bytes, which only the caller's T says;
 // lowering passes the size as a constant, add's and insert's item by the
 // address of a copy of its own, so an item that is one of the array's own
-// elements is read before the array grows or its elements move, and pop
-// the address its last element is copied to, the built-in's result.
+// elements is read before the array grows or its elements move (or, a
+// local variable whose address the program never takes, by its own
+// address, since it is never one of the array's elements: lower.cpp's
+// item_in_place), and pop the address its last element is copied to, the
+// built-in's result.
 // Lowering checks the pointer and resize's count first, at the built-in's
 // name, and the index and pop's count too unless bounds checks are off
 // (#no_abc, --no-bounds-checks; spec 7.7), when an index outside the array

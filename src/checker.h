@@ -1554,9 +1554,9 @@
 //   of Type; a value naming nothing is checked as a value, "unknown
 //   identifier 'Missing'".
 // - What lowering may rely on: an alias has no code. Lowering records none
-//   for a debugger (lower.cpp's is_shown_constant, lower_statement), adds no
-//   debug type for one, and a #run's walk takes one as nothing to reach
-//   (check_run.cpp's walk_node).
+//   for a debugger (lower.cpp's is_shown_constant, lower_statement_body),
+//   adds no debug type for one, and a #run's walk takes one as nothing to
+//   reach (check_run.cpp's walk_node).
 //
 // Generic structs (issue #227, spec 3.23).
 // - A struct with parameters, `Map :: struct (K: Type, V: Type) { ... }`
@@ -2066,6 +2066,24 @@ void check_decider_free(Checker *c);
 // (and says why not), and lowering asks it what an array converted to a
 // view is seen through (lower_view_of): the array itself, or a copy of it.
 bool expr_is_place(Ast *e);
+
+// Marks the variable `place` (a place, expr_is_place) is part of as one
+// whose address becomes a value of the program (Ast_Var.address_taken,
+// issue #274; a global's too, harmlessly), so lowering never writes a
+// call's result or builds a literal straight into it, never passes it as
+// a built-in's item where it is, and never lets it live in the result's
+// memory when the procedure returns it: that value might reach it while
+// it's being written, or after its block. Called at each way an
+// address escapes: *e (check_unary); an array place seen as a view,
+// converted (check_convert, a cast too) or spread (..e); an Any of a place
+// (convert_to_any); push_context of a place; 'for *' over an array place
+// (check_sequence); a switch on a tagged union place, whose cases' it is
+// the member in it (check_tagged_switch); an array place's .data
+// (check_sequence_member); and x op= e calling a declared op=, which is
+// given *x (choose_assign_operator), a *x check_unary never sees. A place
+// through a pointer or in a view's elements is no variable's own memory,
+// and marks nothing.
+void mark_address_taken(Ast *place);
 
 // The name of the constant holding data that e, checked, is part of: e
 // itself naming one (Ast_Const.is_data), or a field (a struct's, not through

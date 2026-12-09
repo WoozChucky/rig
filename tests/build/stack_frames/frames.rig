@@ -1,0 +1,219 @@
+// How much stack a level of recursion takes in an unoptimised build
+// (issue #274): procedures that return aggregates, in the shapes whose
+// frames grew, each measured as the distance between a local's address
+// at two depths of the same recursion. Then forward's frame in the
+// interpreter, measured by a #run while compiling. Each line says the
+// frame is within its bound, how big it is, or that it wasn't measured.
+//
+// Given the argument `bytes`, each line says the frame's size instead, so
+// the numbers can be read on any build of the compiler: `frames bytes` for
+// the build's, `bin/unit-tests --interpret frames.rig -- bytes` for the
+// interpreter's, and a build program's workspace with `optimize` for an
+// optimised build's.
+#import "Basic";
+
+Json_Member :: struct { name: string; value: Json_Value; }
+Json_Object :: struct { members: [..]Json_Member; index: [6]int; }
+Json_Value :: union #tagged {     // 96 bytes, as rig-json's
+    none: void;
+    boolean: bool;
+    number: float64;
+    text: string;
+    array: [..]Json_Value;
+    object: Json_Object;
+}
+
+OUTER :: 300;
+INNER :: 200;
+outer_at: s64;
+inner_at: s64;
+
+// Each shape's bound: its frame on this system, as measured, and 32 bytes
+// of room, so a frame that grows past it is a regression. Linux's frames
+// are 32 bytes smaller than Windows'. The interpreter's frame is the same
+// on both.
+#if OS == .WINDOWS {
+    FORWARD_BOUND :: 128;      // 96
+    SINGLE_BOUND :: 128;       // 96
+    LITERALS_BOUND :: 272;     // 240
+    CHATTY_BOUND :: 128;       // 96
+    PARSE_VALUE_BOUND :: 496;  // 464
+} else {
+    FORWARD_BOUND :: 96;       // 64
+    SINGLE_BOUND :: 96;        // 64
+    LITERALS_BOUND :: 240;     // 208
+    CHATTY_BOUND :: 96;        // 64
+    PARSE_VALUE_BOUND :: 448;  // 416
+}
+INTERPRETED_FORWARD_BOUND :: 288;  // 256
+
+// Whether to print each frame's size (the argument `bytes`), not whether
+// it is within its bound.
+sizes := false;
+
+note :: (depth: int, at: s64) {
+    if depth == OUTER { outer_at = at; }
+    if depth == INNER { inner_at = at; }
+}
+
+// The bytes a level the last recursion took, from the addresses it noted,
+// 0 when it didn't note both: both are cleared, so a shape that never
+// reaches a depth, or counts its depth some other way, can't be measured
+// with the last one's. A stack that grows down, the compiled program's,
+// gives a positive number; the interpreter's grows up, and gives a
+// negative one.
+measured :: () -> int {
+    bytes := 0;
+    if outer_at != 0 && inner_at != 0 { bytes = (outer_at - inner_at) / (OUTER - INNER); }
+    outer_at = 0;
+    inner_at = 0;
+    return bytes;
+}
+
+// A shape's line.
+report :: (name: string, bytes: int, bound: int) {
+    if sizes {
+        if bytes == 0 {
+            print("{}: not measured\n", name);
+        } else {
+            print("{}: {} bytes a level\n", name, abs(bytes));
+        }
+    } else if bytes <= 0 {
+        print("{}: not measured\n", name);
+    } else if bytes <= bound {
+        print("{}: within its bound\n", name);
+    } else {
+        print("{}: {} bytes a level, more than {}\n", name, bytes, bound);
+    }
+}
+
+// The issue's shape: a literal returned at the bottom, and a call's two
+// results declared, then returned. It pins the literal's temporary, the
+// call's result temporary and the copies into the variables, and v's own
+// slot: v lives in forward's result memory, so the call is given forward's
+// own result pointer.
+forward :: (depth: int) -> Json_Value, bool {
+    marker: u8;
+    note(depth, cast(s64) *marker);
+    if depth == 0 { return .{number = 1}, true; }
+    v, ok := forward(depth - 1);
+    return v, ok;
+}
+
+// One aggregate result, the hidden result pointer alone (C's sret): it
+// pins the same temporaries and v's slot, with no scalar result beside
+// them.
+single :: (depth: int) -> Json_Value {
+    marker: u8;
+    note(depth, cast(s64) *marker);
+    if depth == 0 { return .{number = 1}; }
+    v := single(depth - 1);
+    return v;
+}
+
+// A literal returned on each way out, so every one of them is built where
+// the caller wants it, never in a temporary of its own.
+literals :: (depth: int) -> Json_Value, bool {
+    marker: u8;
+    note(depth, cast(s64) *marker);
+    if depth == 0 { return .{number = 1}, true; }
+    elements: [..]Json_Value;
+    child, ok := literals(depth - 1);
+    if !ok { return .none, false; }
+    return .{array = elements}, true;
+}
+
+// A statement's temporaries: each say passes a string literal's view, a
+// temporary that lasts only to the end of its statement, eight of them,
+// which share one slot.
+said := 0;
+say :: (s: string) { said += s.count; }
+chatty :: (depth: int) -> int {
+    marker: u8;
+    note(depth, cast(s64) *marker);
+    say("one");
+    say("two");
+    say("three");
+    say("four");
+    say("five");
+    say("six");
+    say("seven");
+    say("eight");
+    if depth == 0 { return 0; }
+    return chatty(depth - 1) + 1;
+}
+
+// A recursive parser of nested arrays, of the shape rig-json had: all of
+// the above at once, literals returned, a call's results declared, string
+// literals passed, and an element added to an array.
+Parser :: struct { text: string; position: int; depth: int; message: string; }
+
+peek :: (p: *Parser) -> u8 {
+    if p.position >= p.text.count { return 0; }
+    return p.text[p.position];
+}
+
+fail :: (p: *Parser, message: string) {
+    if p.message.count == 0 { p.message = message; }
+}
+
+parse_value :: (p: *Parser) -> Json_Value, bool {
+    marker: u8;
+    note(OUTER - p.depth, cast(s64) *marker);
+    c := peek(p);
+    if c == "["[0] {
+        p.position += 1;
+        p.depth += 1;
+        elements: [..]Json_Value;
+        while true {
+            element, ok := parse_value(p);
+            if !ok { return .none, false; }
+            array_add(*elements, element);
+            c = peek(p);
+            if c == ","[0] { p.position += 1; continue; }
+            if c == "]"[0] { p.position += 1; break; }
+            fail(p, "expected ',' or ']' after an array's element");
+            return .none, false;
+        }
+        p.depth -= 1;
+        return .{array = elements}, true;
+    }
+    if c == "1"[0] {
+        p.position += 1;
+        return .{number = 1}, true;
+    }
+    fail(p, sprint("unexpected byte {}", c));
+    return .none, false;
+}
+
+// forward's frame in the interpreter, which runs a #run's code (spec
+// 10.8): its stack grows up, so the sign is turned round, and a frame
+// is positive there as the compiled program's is.
+interpreted_forward :: () -> int {
+    forward(OUTER);
+    return -measured();
+}
+INTERPRETED_FORWARD :: #run interpreted_forward();
+
+main :: () {
+    args := get_command_line_arguments();
+    sizes = args.count == 2 && args[1] == "bytes";
+    forward(OUTER);
+    report("forward", measured(), FORWARD_BOUND);
+    single(OUTER);
+    report("single", measured(), SINGLE_BOUND);
+    literals(OUTER);
+    report("literals", measured(), LITERALS_BOUND);
+    chatty(OUTER);
+    report("chatty", measured(), CHATTY_BOUND);
+    b: String_Builder;
+    builder_init(*b);
+    for 0..OUTER { append_string(*b, "["); }
+    append_string(*b, "1");
+    for 0..OUTER { append_string(*b, "]"); }
+    p: Parser;
+    p.text = builder_to_string(*b);
+    parse_value(*p);
+    report("parse_value", measured(), PARSE_VALUE_BOUND);
+    report("forward, interpreted", INTERPRETED_FORWARD, INTERPRETED_FORWARD_BOUND);
+}

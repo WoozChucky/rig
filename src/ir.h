@@ -16,7 +16,11 @@
 // back into registers when it optimises. A value used outside its own block
 // must come from a block that runs before it on every path (one that
 // dominates it), and from a lower-numbered block: the backend translates the
-// blocks in order.
+// blocks in order. But an IR_LOCAL's value, its slot's address, is the
+// frame's from the call's start (the backend's allocas are all in the entry
+// block, the interpreter lays the slots out at the call), so lowering may
+// use one slot again in a later statement, in any block (lower.cpp's
+// temporaries).
 //
 // Types are sizes only: i1 (a bool, or a comparison's result), i8 i16 i32
 // i64, ptr, and the floats f32 and f64 (IEEE 754's single and double, C's
@@ -179,9 +183,13 @@
 //   on entry, and every use reads it, so a debugger that changes it changes
 //   what the program reads), an aggregate parameter as the pointer it's
 //   passed as, but a #c_call procedure's, which C passes by value, in a
-//   slot of its own its prologue fills (lower.cpp's lower_body); a tagged
-//   union's case's it as a slot holding the member's address, a *M, as an
-//   aggregate parameter is described as its pointer (lower.cpp's
+//   slot of its own its prologue fills (lower.cpp's lower_body); a local
+//   the procedure returns, when it lives in an aggregate result's memory,
+//   the caller's (issue #274), as that result's hidden pointer, with no
+//   IR_LOCAL of its own (IR_VAR_RESULT, lower.cpp's find_returned_locals),
+//   which the backend describes through result$; a tagged union's case's
+//   it as a slot holding the member's address, a *M, as an aggregate
+//   parameter is described as its pointer (lower.cpp's
 //   lower_tagged_case). And the context (spec 7.10), which the source
 //   doesn't declare, so it's artificial (Ir_Var.artificial): the
 //   hidden parameter, the first parameter after the result pointers (arg 1,
@@ -533,6 +541,9 @@ enum Ir_Var_Kind : u8 {
                       // Ir_Var.constant; value is unused (-1)
     IR_VAR_GLOBAL,    // a constant in read-only data (data, or a pointer to a literal): value
                       // is its const.N's index in Ir_Module.globals
+    IR_VAR_RESULT,    // a local the procedure returns, living in an aggregate result's memory, the
+                      // caller's (issue #274, lower.cpp's find_returned_locals), with no IR_LOCAL
+                      // of its own: value is that result's hidden pointer, a ptr parameter, %k
 };
 
 // A variable a debugger shows: a parameter, a local, a for's iterator or
@@ -885,7 +896,7 @@ String ir_print(Arena *a, Ir_Module *m);
 //   proc @sum(i64, ptr) -> i64 {
 //     ; source sum at 1:2:1, body 1:2:34           (in sums.rig, the second: F:L:C)
 //     ; scope 1 in 0 at 1:4:5                      (a scope from 1, in its parent)
-//     ; var n int slot %2 arg 1 in 0 at 1:2:9      (KIND: slot, address, constant or global)
+//     ; var n int slot %2 arg 1 in 0 at 1:2:9      (KIND: slot, address, result, constant or global)
 //     ; var a []int address %1 arg 2 in 0 at 1:2:17
 //     ; var x int slot %3 in 0 at 1:3:5
 //     ; var STEP int constant 2 in 1 at 1:5:9

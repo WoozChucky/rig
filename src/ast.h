@@ -469,6 +469,18 @@ struct Ast_Var : Ast {
                             // or a constant they need starts a level below
     bool had_errors;        // a global's check (checker.cpp's resolve_global) reported an error: a
                             // #run reaching it doesn't run
+    bool address_taken;     // its address becomes a value of the program somewhere (*v, a view of it,
+                            // an Any of it, ...: check_expr.cpp's mark_address_taken), so something
+                            // other than its name may reach it. Only when a local's is false does
+                            // lowering give a call's result or a literal the variable's own memory
+                            // (lower.cpp's AST_VAR and lower_multi_var, issue #274), since a result
+                            // is written only where nothing the callee reads can reach, pass it to
+                            // a built-in that takes an item (array_add, array_insert) where it is
+                            // (item_in_place), or let it live in the result's memory when the
+                            // procedure returns it (find_returned_locals), where a pointer kept
+                            // past its block would see a later return write; a global's is set too
+                            // but never read. An instance's copy (ast_clone) starts false and is
+                            // marked as the instance's own body is checked
 };
 
 // A constant: `N :: e;`. Its type is e's (untyped when e is). The checker

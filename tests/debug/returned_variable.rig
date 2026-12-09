@@ -1,0 +1,24 @@
+// A debugger's view of a local the procedure returns (bin/run-tests runs
+// it under gdb with returned_variable.gdb and under cdb with
+// returned_variable.cdb). Every return in p's scope gives p, so p has no
+// memory of its own: it lives in the caller's memory for the result, the
+// one result$ points at (spec 10.4, issue #274), here main's q. gdb shows
+// p by value, as any local, its address result$, and cdb as a pointer to
+// it, result$ itself, as it shows a struct parameter (spec 10.7); on both,
+// what a debugger writes into p is in main's q while make still runs.
+
+// 32 bytes, so C and Rig return it in memory on both systems.
+Pair :: struct { a: int; b: int; c: int; d: int; }
+puts :: (s: *u8) -> s32 #foreign libc;
+
+make :: (n: int) -> Pair {
+    p: Pair;
+    p.a = n;
+    p.b = n + 1;
+    return p;
+}
+
+main :: () {
+    q := make(5);
+    puts("made");
+}

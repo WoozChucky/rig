@@ -1,16 +1,16 @@
-28:     s := Vector2.{v.x * k, v.y * k};
+31:     s := Vector2.{v.x * k, v.y * k};
 struct Vector2 v = struct Vector2
 float k = 3
 ?? v.y
 float 2
-38:     t := m;
+41:     t := m;
 struct Matrix * m = 0x
 struct Matrix t = struct Matrix
 ?? m->m15
 float 16
 ?? m.m15
 Type is not struct/class/union for operator
-61:     n : s64 = u.i;
+64:     n : s64 = u.i;
 union UIF u = union UIF
 struct Tagged16 * s = 0x
 ?? u.i

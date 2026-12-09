@@ -1,0 +1,9 @@
+// The frames of an unoptimised build, the default, which is what issue
+// #274 is about: frames.rig built as rig build builds a file, its
+// executable taking the file's name.
+#import "Compiler";
+
+#run {
+    w := create_workspace("frames");
+    add_build_file(w, "frames.rig");
+}

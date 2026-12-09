@@ -2,15 +2,15 @@ break_at_allocation!Basic::memory_debugger_break
 break_at_allocation!Basic::alloc+
 break_at_allocation!Basic::sprint+
 break_at_allocation!make_name+
-[@ROOT@\tests\debug\break_at_allocation.rig @ 10]
+[@ROOT@\tests\debug\break_at_allocation.rig @ 14]
 break_at_allocation!main+
-[@ROOT@\tests\debug\break_at_allocation.rig @ 21]
+[@ROOT@\tests\debug\break_at_allocation.rig @ 26]
 break_at_allocation!Basic::memory_debugger_bad_call+
 break_at_allocation!Basic::free+
 break_at_allocation!main+
-[@ROOT@\tests\debug\break_at_allocation.rig @ 24]
+[@ROOT@\tests\debug\break_at_allocation.rig @ 28]
 break_at_allocation!Basic::memory_debugger_break
 break_at_allocation!Basic::memory_debugger_allocator_proc+
 break_at_allocation!Basic::resize+
 break_at_allocation!main+
-[@ROOT@\tests\debug\break_at_allocation.rig @ 27]
+[@ROOT@\tests\debug\break_at_allocation.rig @ 31]

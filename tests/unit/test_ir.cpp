@@ -770,7 +770,8 @@ TEST(and_evaluates_its_right_side_only_when_needed) {
     // a && check(): check() is called only when a is true, in a block of its
     // own that only the branch on a reaches; a || check(), only when a is
     // false. The result goes through a stack slot, stored on both paths and
-    // loaded where they meet.
+    // loaded where they meet: a temporary of its statement's, which the
+    // next statement's || takes again (issue #274).
     Arena a = arena_make();
     String ir = ir_print(&a, lower_source(&a,
                                           "check :: () -> bool { return true; }\n"
@@ -798,19 +799,18 @@ TEST(and_evaluates_its_right_side_only_when_needed) {
               "  %6 = load i1 %3\n"
               "  store i1 %6, %2\n"
               "  %7 = local i1\n"
-              "  %8 = local i1\n"
-              "  %9 = load i1 %0\n"
-              "  store i1 %9, %8\n"
-              "  branch %9, b4, b3\n"
+              "  %8 = load i1 %0\n"
+              "  store i1 %8, %3\n"
+              "  branch %8, b4, b3\n"
               "b3:\n"
-              "  %10 = call @check()\n"
-              "  store i1 %10, %8\n"
+              "  %9 = call @check()\n"
+              "  store i1 %9, %3\n"
               "  jump b4\n"
               "b4:\n"
-              "  %11 = load i1 %8\n"
-              "  store i1 %11, %7\n"
-              "  %12 = const i32 0\n"
-              "  ret %12\n"
+              "  %10 = load i1 %3\n"
+              "  store i1 %10, %7\n"
+              "  %11 = const i32 0\n"
+              "  ret %11\n"
               "}\n");
     arena_free(&a);
 }
@@ -2177,10 +2177,12 @@ TEST(uninitialised_struct_isnt_zeroed) {
 
 TEST(struct_result_goes_through_a_hidden_pointer) {
     // Each aggregate result is a ptr parameter before the visible ones, into
-    // which return copies the value; the IR's results are the scalar ones.
-    // The caller passes a fresh temporary and copies it into the target
-    // after the call. A literal is built in a temporary, zeroed first, then
-    // copied.
+    // which return writes the value; the IR's results are the scalar ones.
+    // The caller passes memory nothing the callee reads can reach: here
+    // each declared variable's own slot, as neither's address is ever taken
+    // (issue #274), so nothing is copied after the call. A returned literal
+    // is built straight into the result pointer, zeroed first; a returned
+    // parameter is copied there.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "Vec2 :: struct { x: float; y: float; }\n"
@@ -2200,16 +2202,14 @@ TEST(struct_result_goes_through_a_hidden_pointer) {
               "b0:\n"
               "  %2 = local i64\n"
               "  store i64 %1, %2\n"
-              "  %3 = local 8 align 4\n"
-              "  zero %3, 8\n"
-              "  %4 = load i64 %2\n"
-              "  %5 = sitofp i64 %4 to f32\n"
-              "  store f32 %5, %3\n"
-              "  %6 = const i64 4\n"
-              "  %7 = ptradd %3, %6\n"
-              "  %8 = const f32 2\n"
-              "  store f32 %8, %7\n"
-              "  copy %0, %3, 8\n"
+              "  zero %0, 8\n"
+              "  %3 = load i64 %2\n"
+              "  %4 = sitofp i64 %3 to f32\n"
+              "  store f32 %4, %0\n"
+              "  %5 = const i64 4\n"
+              "  %6 = ptradd %0, %5\n"
+              "  %7 = const f32 2\n"
+              "  store f32 %7, %6\n"
               "  ret\n"
               "}\n");
     CHECK_STR(proc_ir(ir, "split"),
@@ -2223,21 +2223,854 @@ TEST(struct_result_goes_through_a_hidden_pointer) {
               "proc @main() -> i32 {\n"
               "b0:\n"
               "  %0 = local 8 align 4\n"
-              "  %1 = local 8 align 4\n"
-              "  %2 = const i64 3\n"
-              "  call @make(%1, %2)\n"
-              "  copy %0, %1, 8\n"
-              "  %3 = local i1\n"
+              "  %1 = const i64 3\n"
+              "  call @make(%0, %1)\n"
+              "  %2 = local i1\n"
+              "  %3 = local 8 align 4\n"
+              "  %4 = local 8 align 4\n"
+              "  copy %4, %0, 8\n"
+              "  %5 = call @split(%3, %4)\n"
+              "  store i1 %5, %2\n"
+              "  %6 = const i32 0\n"
+              "  ret %6\n"
+              "}\n");
+    arena_free(&a);
+}
+
+TEST(a_return_builds_its_literal_in_the_result) {
+    // Issue #274: a returned literal is built in the result pointer's
+    // memory, the caller's, which nothing the literal's values read can
+    // reach, so it needs no temporary of its own nor a copy. Beside a
+    // scalar result too: pair's Vec2 is its only result pointer, %0.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Vec2 :: struct { x: float; y: float; }\n"
+                                          "make :: (x: int) -> Vec2 {\n"
+                                          "    return Vec2.{cast(float) x, 2};\n"
+                                          "}\n"
+                                          "pair :: (x: int) -> bool, Vec2 {\n"
+                                          "    return true, .{1, 2};\n"
+                                          "}\n"
+                                          "main :: () { }\n"));
+    String make = proc_ir(ir, "make");
+    CHECK(!contains(make, "local 8 align 4"));
+    CHECK(!contains(make, "copy %0"));
+    CHECK_STR(make,
+              "proc @make(ptr, i64) {\n"
+              "b0:\n"
+              "  %2 = local i64\n"
+              "  store i64 %1, %2\n"
+              "  zero %0, 8\n"
+              "  %3 = load i64 %2\n"
+              "  %4 = sitofp i64 %3 to f32\n"
+              "  store f32 %4, %0\n"
+              "  %5 = const i64 4\n"
+              "  %6 = ptradd %0, %5\n"
+              "  %7 = const f32 2\n"
+              "  store f32 %7, %6\n"
+              "  ret\n"
+              "}\n");
+    CHECK_STR(proc_ir(ir, "pair"),
+              "proc @pair(ptr, i64) -> i1 {\n"
+              "b0:\n"
+              "  %2 = local i64\n"
+              "  store i64 %1, %2\n"
+              "  %3 = const i1 1\n"
+              "  zero %0, 8\n"
+              "  %4 = const f32 1\n"
+              "  store f32 %4, %0\n"
+              "  %5 = const i64 4\n"
+              "  %6 = ptradd %0, %5\n"
+              "  %7 = const f32 2\n"
+              "  store f32 %7, %6\n"
+              "  ret %3\n"
+              "}\n");
+    arena_free(&a);
+}
+
+TEST(a_return_passes_its_result_pointer_on) {
+    // Issue #274: a returned call's result goes straight into the caller's
+    // memory: the call is given the procedure's own result pointer, %0, as
+    // its result pointer, with no temporary of again's and no copy.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Vec2 :: struct { x: float; y: float; }\n"
+                                          "make :: (x: int) -> Vec2 { return .{cast(float) x, 2}; }\n"
+                                          "again :: (x: int) -> Vec2 { return make(x); }\n"
+                                          "main :: () { }\n"));
+    String again = proc_ir(ir, "again");
+    CHECK(contains(again, "call @make(%0, "));
+    CHECK(!contains(again, "local 8 align 4"));
+    CHECK(!contains(again, "copy"));
+    arena_free(&a);
+}
+
+TEST(a_fresh_argument_is_passed_as_its_own_copy) {
+    // Issue #274: an aggregate argument is passed as a copy of the
+    // caller's, which the callee only reads. A literal, a call's result and
+    // a string literal are built in a temporary that nothing else sees, the
+    // caller's copy already, so each is passed as it is: one Vec2 slot and
+    // one string slot each, and no copy, given or a default left out.
+    // Variables are still copied.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Vec2 :: struct { x: float; y: float; }\n"
+                                          "make :: (x: int) -> Vec2 { return .{cast(float) x, 2}; }\n"
+                                          "use :: (v: Vec2, s: string) -> float { return v.x; }\n"
+                                          "with_literal :: () { use(Vec2.{1, 2}, \"hi\"); }\n"
+                                          "with_call :: () { use(make(1), \"hi\"); }\n"
+                                          "with_variables :: () { v: Vec2; s: string; use(v, s); }\n"
+                                          "pad :: (v: Vec2 = .{1, 2}, s: string = \"hi\") -> float { return v.y; }\n"
+                                          "with_defaults :: () { pad(); }\n"
+                                          "main :: () { }\n"));
+    String literal = proc_ir(ir, "with_literal");
+    CHECK_EQ(count_of(literal, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(literal, "local 16 align 8"), 1);
+    CHECK(!contains(literal, "copy"));
+    String call = proc_ir(ir, "with_call");
+    CHECK_EQ(count_of(call, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(call, "local 16 align 8"), 1);
+    CHECK(!contains(call, "copy"));
+    CHECK_EQ(count_of(proc_ir(ir, "with_variables"), "copy %"), 2);
+    // A default value left out is worked out at the call, a literal or a
+    // string literal passed as it is too.
+    String defaults = proc_ir(ir, "with_defaults");
+    CHECK_EQ(count_of(defaults, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(defaults, "local 16 align 8"), 1);
+    CHECK(!contains(defaults, "copy"));
+    arena_free(&a);
+}
+
+TEST(made_literals_and_operator_results_go_in_place) {
+    // Issue #274: a literal the checker made, Shape.empty, is built in the
+    // result pointer as a written one is, with no 48-byte temporary of its
+    // own and no copy; a declared operator's call is a call too, given the
+    // result pointer, %0, when returned, and passed in its own temporary,
+    // one Vec2 slot and no copy, as an argument: a binary one's and a unary
+    // one's.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_source(&a,
+                                          "Vec2 :: struct { x: float; y: float; }\n"
+                                          "Shape :: union #tagged { empty: void; cells: [5]s64; }\n"
+                                          "operator + :: (a: Vec2, b: Vec2) -> Vec2 { return .{a.x + b.x, a.y + b.y}; }\n"
+                                          "operator - :: (v: Vec2) -> Vec2 { return .{-v.x, -v.y}; }\n"
+                                          "use :: (v: Vec2) -> float { return v.x; }\n"
+                                          "nothing :: () -> Shape { return Shape.empty; }\n"
+                                          "add :: (a: Vec2, b: Vec2) -> Vec2 { return a + b; }\n"
+                                          "neg :: (v: Vec2) -> Vec2 { return -v; }\n"
+                                          "use_add :: (a: Vec2, b: Vec2) -> float { return use(a + b); }\n"
+                                          "use_neg :: (v: Vec2) -> float { return use(-v); }\n"
+                                          "main :: () { }\n"));
+    String nothing = proc_ir(ir, "nothing");
+    CHECK(contains(nothing, "  zero %0, 48\n"));
+    CHECK(!contains(nothing, "local 48"));
+    CHECK(!contains(nothing, "copy"));
+    // a's and b's copies are the operator's arguments; its result goes
+    // straight into add's own.
+    String add = proc_ir(ir, "add");
+    CHECK(contains(add, "call @operator$add$Vec2$Vec2(%0, "));
+    CHECK_EQ(count_of(add, "local 8 align 4"), 2);
+    CHECK(!contains(add, "copy %0"));
+    String neg = proc_ir(ir, "neg");
+    CHECK(contains(neg, "call @operator$sub$Vec2(%0, "));
+    CHECK_EQ(count_of(neg, "local 8 align 4"), 1);
+    CHECK(!contains(neg, "copy %0"));
+    // The result's temporary, %2, is use's argument as it is.
+    String use_add = proc_ir(ir, "use_add");
+    CHECK(contains(use_add, "  call @operator$add$Vec2$Vec2(%2, %3, %4)\n"
+                            "  %5 = call @use(%2)\n"));
+    CHECK_EQ(count_of(use_add, "local 8 align 4"), 3);
+    CHECK(!contains(use_add, "copy %2"));
+    String use_neg = proc_ir(ir, "use_neg");
+    CHECK(contains(use_neg, "  call @operator$sub$Vec2(%1, %2)\n"
+                            "  %3 = call @use(%1)\n"));
+    CHECK_EQ(count_of(use_neg, "local 8 align 4"), 2);
+    CHECK(!contains(use_neg, "copy %1"));
+    arena_free(&a);
+}
+
+TEST(a_returned_c_result_goes_in_place) {
+    // Issue #274: a Rig procedure returning a C function's result. Big's
+    // 64 bytes C returns through a hidden pointer (sret) on both targets:
+    // the procedure's own result pointer, %0, is passed as it, with no
+    // temporary and no copy. Div's 8 C returns in a register, stored into
+    // a piece slot, which is then copied into %0.
+    const char *source = "Big :: struct { a: s64; b: s64; c: s64; d: s64; e: s64; f: s64; g: s64; h: s64; }\n"
+                         "Div :: struct { quot: s32; rem: s32; }\n"
+                         "big :: (x: s64) -> Big #foreign libc;\n"
+                         "div :: (a: s32, b: s32) -> Div #foreign libc;\n"
+                         "by_big :: (x: s64) -> Big { return big(x); }\n"
+                         "by_div :: (a: s32, b: s32) -> Div { return div(a, b); }\n"
+                         "main :: () { }\n";
+    Target targets[] = {TARGET_WINDOWS_X64, TARGET_LINUX_X64};
+    for (Target target : targets) {
+        Arena a = arena_make();
+        String ir = ir_print(&a, lower_source(&a, source, target));
+        String by_big = proc_ir(ir, "by_big");
+        CHECK(contains(by_big, "  call @big(%0, %3)\n"));
+        CHECK(!contains(by_big, "local 64"));
+        CHECK(!contains(by_big, "copy"));
+        CHECK(contains(proc_ir(ir, "by_div"), "  %7 = call @div(%5, %6)\n"
+                                              "  %8 = local 8 align 8\n"
+                                              "  store i64 %7, %8\n"
+                                              "  copy %0, %8, 8\n"));
+        arena_free(&a);
+    }
+}
+
+TEST(a_c_call_procedure_builds_its_memory_result_in_place) {
+    // Issue #274: a #c_call procedure's 64-byte result, which C returns in
+    // memory on both targets, is built straight into C's sret pointer, %0,
+    // as a Rig procedure's literal is into its result pointer.
+    const char *source = "Big :: struct { a: s64; b: s64; c: s64; d: s64; e: s64; f: s64; g: s64; h: s64; }\n"
+                         "build :: (x: s64) -> Big #c_call {\n"
+                         "    return .{x, 2, 3, 4, 5, 6, 7, 8};\n"
+                         "}\n"
+                         "main :: () { }\n";
+    Target targets[] = {TARGET_WINDOWS_X64, TARGET_LINUX_X64};
+    for (Target target : targets) {
+        Arena a = arena_make();
+        String build = proc_ir(ir_print(&a, lower_source(&a, source, target)), "build");
+        CHECK(contains(build, "proc @build(ptr sret, i64) {\n"));
+        CHECK(contains(build, "  zero %0, 64\n"));
+        CHECK(contains(build, ", %0\n"));  // a, stored at 0
+        CHECK(!contains(build, "local 64"));
+        CHECK(!contains(build, "copy %0"));
+        arena_free(&a);
+    }
+}
+
+TEST(a_c_call_procedures_returned_local_keeps_its_slot) {
+    // Issue #274: a #c_call procedure's result pointer is C's sret
+    // (Ir_Proc.c_abi), with no result$ for a debugger to find a local
+    // through, so a local it returns keeps a slot of its own, which return
+    // copies into %0, the sret pointer, on both targets.
+    const char *source = "Big :: struct { a: s64; b: s64; c: s64; d: s64; e: s64; f: s64; g: s64; h: s64; }\n"
+                         "twice :: (m: Big) -> Big #c_call {\n"
+                         "    t := m;\n"
+                         "    t.a = 2;\n"
+                         "    return t;\n"
+                         "}\n"
+                         "main :: () { }\n";
+    Target targets[] = {TARGET_WINDOWS_X64, TARGET_LINUX_X64};
+    for (Target target : targets) {
+        Arena a = arena_make();
+        String twice = proc_ir(ir_print_debug(&a, lower_source(&a, source, target)), "twice");
+        CHECK(contains(twice, "proc @twice(ptr sret, "));
+        CHECK(contains(twice, "  ; var t Big slot %"));
+        CHECK(!contains(twice, " result %0"));
+        CHECK(contains(twice, "  copy %0, %"));
+        CHECK(contains(twice, ", 64  ; 5:5 s0\n"));
+        arena_free(&a);
+    }
+}
+
+TEST(an_array_add_builds_a_literal_item_in_its_temporary) {
+    // Issue #274: array_add's item is a temporary made for it alone, so a
+    // literal item is built straight into it, with no temporary of the
+    // literal's and no copy.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                              "main :: () {\n"
+                                                              "    a: [..]Vec2;\n"
+                                                              "    array_add(*a, Vec2.{1, 2});\n"
+                                                              "}\n")),
+                          "main");
+    CHECK_EQ(count_of(main, "local 8 align 4"), 1);
+    CHECK(!contains(main, "copy"));
+    arena_free(&a);
+}
+
+// The procedures the declaration tests below call (issue #274).
+#define MAKES_VEC2                                 \
+    "Vec2 :: struct { x: float; y: float; }\n"     \
+    "make :: (x: int) -> Vec2 {\n"                 \
+    "    return Vec2.{cast(float) x, 2};\n"        \
+    "}\n"                                          \
+    "split :: (v: Vec2) -> bool, Vec2 {\n"         \
+    "    return true, v;\n"                        \
+    "}\n"                                          \
+    "swap :: (a: Vec2, b: Vec2) -> Vec2, Vec2 {\n" \
+    "    return b, a;\n"                           \
+    "}\n"
+
+TEST(a_declaration_takes_its_calls_result_in_place) {
+    // Issue #274: a variable whose address the program never takes is
+    // memory nothing the callee reads can reach, so a declaration gives the
+    // call its own slot as the result pointer, and nothing is copied after
+    // the call: v's slot, %0, is make's; w's, %3, split's (v copied as its
+    // argument, as any variable is). A literal is built in its variable's
+    // slot, u's %6, with no temporary of its own.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    v := make(3);\n"
+                                                                   "    ok, w := split(v);\n"
+                                                                   "    u := Vec2.{1, 2};\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK_STR(main,
+              "proc @main() -> i32 {\n"
+              "b0:\n"
+              "  %0 = local 8 align 4\n"
+              "  %1 = const i64 3\n"
+              "  call @make(%0, %1)\n"
+              "  %2 = local i1\n"
+              "  %3 = local 8 align 4\n"
+              "  %4 = local 8 align 4\n"
+              "  copy %4, %0, 8\n"
+              "  %5 = call @split(%3, %4)\n"
+              "  store i1 %5, %2\n"
+              "  %6 = local 8 align 4\n"
+              "  zero %6, 8\n"
+              "  %7 = const f32 1\n"
+              "  store f32 %7, %6\n"
+              "  %8 = const i64 4\n"
+              "  %9 = ptradd %6, %8\n"
+              "  %10 = const f32 2\n"
+              "  store f32 %10, %9\n"
+              "  %11 = const i32 0\n"
+              "  ret %11\n"
+              "}\n");
+    arena_free(&a);
+}
+
+TEST(a_variable_whose_address_is_taken_gets_its_result_through_a_temporary) {
+    // Issue #274: once the program takes v's address, a pointer to it may
+    // reach the callee (a loop's next turn passing the previous turn's v),
+    // so the result goes into a temporary, %1, copied into v after the
+    // call, as before.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    v := make(3);\n"
+                                                                   "    p := *v;\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK(contains(main, "  %0 = local 8 align 4\n"
+                         "  %1 = local 8 align 4\n"
+                         "  %2 = const i64 3\n"
+                         "  call @make(%1, %2)\n"
+                         "  copy %0, %1, 8\n"));
+    arena_free(&a);
+}
+
+TEST(a_name_whose_address_is_taken_gets_its_result_through_a_temporary) {
+    // Issue #274: the same holds for a multiple declaration's name: once
+    // the program takes w's address, split's result for it goes into a
+    // temporary, %4, copied into w's slot, %3, after the call.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    v := make(3);\n"
+                                                                   "    ok, w := split(v);\n"
+                                                                   "    q := *w;\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK_STR(main,
+              "proc @main() -> i32 {\n"
+              "b0:\n"
+              "  %0 = local 8 align 4\n"
+              "  %1 = const i64 3\n"
+              "  call @make(%0, %1)\n"
+              "  %2 = local i1\n"
+              "  %3 = local 8 align 4\n"
               "  %4 = local 8 align 4\n"
               "  %5 = local 8 align 4\n"
-              "  %6 = local 8 align 4\n"
-              "  copy %6, %0, 8\n"
-              "  %7 = call @split(%5, %6)\n"
-              "  store i1 %7, %3\n"
-              "  copy %4, %5, 8\n"
+              "  copy %5, %0, 8\n"
+              "  %6 = call @split(%4, %5)\n"
+              "  store i1 %6, %2\n"
+              "  copy %3, %4, 8\n"
+              "  %7 = local ptr\n"
+              "  store ptr %3, %7\n"
               "  %8 = const i32 0\n"
               "  ret %8\n"
               "}\n");
+    arena_free(&a);
+}
+
+TEST(a_literal_declared_into_a_variable_whose_address_is_taken_gets_a_temporary) {
+    // Issue #274: a literal's values may read what a pointer from the
+    // block's last run points at, the variable itself (`cur := Pair.{prev.b,
+    // ...}; prev = *cur;` in a loop), so once the program takes u's address
+    // the literal is built in a temporary, %1, and copied into u's slot, %0.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    u := Vec2.{1, 2};\n"
+                                                                   "    p := *u;\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK_STR(main,
+              "proc @main() -> i32 {\n"
+              "b0:\n"
+              "  %0 = local 8 align 4\n"
+              "  %1 = local 8 align 4\n"
+              "  zero %1, 8\n"
+              "  %2 = const f32 1\n"
+              "  store f32 %2, %1\n"
+              "  %3 = const i64 4\n"
+              "  %4 = ptradd %1, %3\n"
+              "  %5 = const f32 2\n"
+              "  store f32 %5, %4\n"
+              "  copy %0, %1, 8\n"
+              "  %6 = local ptr\n"
+              "  store ptr %0, %6\n"
+              "  %7 = const i32 0\n"
+              "  ret %7\n"
+              "}\n");
+    arena_free(&a);
+}
+
+TEST(an_assignment_gets_its_result_through_a_temporary) {
+    // Issue #274: an assignment's target may be what the callee reads
+    // (cur = step(*cur), a, b = swap(b, a)), so its results still go into
+    // temporaries of their own, copied into the targets after the call.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                   "    v: Vec2;\n"
+                                                                   "    v = make(3);\n"
+                                                                   "    a: Vec2;\n"
+                                                                   "    b: Vec2;\n"
+                                                                   "    a, b = swap(b, a);\n"
+                                                                   "}\n")),
+                          "main");
+    CHECK(contains(main, "  %1 = local 8 align 4\n"
+                         "  %2 = const i64 3\n"
+                         "  call @make(%1, %2)\n"
+                         "  copy %0, %1, 8\n"));
+    // The first result's temporary is v's result's, %1, taken again.
+    CHECK(contains(main, "  %5 = local 8 align 4\n"
+                         "  %6 = local 8 align 4\n"
+                         "  copy %6, %4, 8\n"
+                         "  %7 = local 8 align 4\n"
+                         "  copy %7, %3, 8\n"
+                         "  call @swap(%1, %5, %6, %7)\n"
+                         "  copy %3, %1, 8\n"
+                         "  copy %4, %5, 8\n"));
+    arena_free(&a);
+}
+
+TEST(array_add_passes_a_local_item_where_it_is) {
+    // Issue #274: array_add's item is copied so that one of the array's own
+    // elements is read before the helper grows the array. A local whose
+    // address the program never takes is never one of them, nor can the
+    // allocator reach it, so it's passed where it is: v's slot, with no
+    // slot of the item's own. An element, and a local whose address is
+    // taken, are still copied.
+    Arena a = arena_make();
+    String in_place = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                  "main :: () {\n"
+                                                                  "    a: [..]Vec2;\n"
+                                                                  "    v := Vec2.{1, 2};\n"
+                                                                  "    array_add(*a, v);\n"
+                                                                  "}\n")),
+                              "main");
+    CHECK_EQ(count_of(in_place, "local 8 align 4"), 1);
+    CHECK(!contains(in_place, "copy"));
+    String copied = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                "main :: () {\n"
+                                                                "    a: [..]Vec2;\n"
+                                                                "    w: Vec2;\n"
+                                                                "    q := *w;\n"
+                                                                "    array_add(*a, a[0]);\n"
+                                                                "    array_add(*a, w);\n"
+                                                                "}\n")),
+                            "main");
+    // w's slot, and one item's copy, which the two statements share.
+    CHECK_EQ(count_of(copied, "local 8 align 4"), 2);
+    CHECK_EQ(count_of(copied, "copy %"), 2);
+    // A global, which any procedure the helper calls may change, a case's
+    // it, which is the member inside the switched union, and a using
+    // parameter's field, which lies where the pointer points, are copied
+    // too, so each item keeps its value from the call.
+    String ir = ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                    "Shape :: union #tagged { v: Vec2; n: int; }\n"
+                                                    "Holder :: struct { v: Vec2; }\n"
+                                                    "g: Vec2;\n"
+                                                    "global :: (a: *[..]Vec2) { array_add(a, g); }\n"
+                                                    "member :: (s: *Shape, a: *[..]Vec2) {\n"
+                                                    "    if s.* == { case .v; array_add(a, it); case; }\n"
+                                                    "}\n"
+                                                    "field :: (using h: *Holder, a: *[..]Vec2) { array_add(a, v); }\n"
+                                                    "main :: () {}\n"));
+    const char *procs[] = {"global", "member", "field"};
+    for (s64 i = 0; i < 3; i++) {
+        String proc = proc_ir(ir, procs[i]);
+        CHECK_EQ(count_of(proc, "local 8 align 4"), 1);
+        CHECK_EQ(count_of(proc, "copy %"), 1);
+    }
+    arena_free(&a);
+}
+
+TEST(a_returned_local_lives_in_the_result) {
+    // Issue #274: a local that every return in its scope gives as the
+    // result lives in the result's memory, the caller's, %0: no slot of its
+    // own, zeroed there, written there, and returned with no copy. A
+    // debugger finds it there, a result variable at %0.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "make :: (x: int) -> Vec2 {\n"
+                                                "    p: Vec2;\n"
+                                                "    p.x = cast(float) x;\n"
+                                                "    return p;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String make = proc_ir(ir, "make");
+    CHECK(!contains(make, "local 8 align 4"));
+    CHECK(!contains(make, "copy"));
+    CHECK(contains(make, "  ; var p Vec2 result %0 in 0 at 3:5\n"));
+    CHECK(contains(make, "b0:\n"
+                         "  %2 = local i64\n"
+                         "  store i64 %1, %2\n"
+                         "  zero %0, 8  ; 3:5 s0\n"
+                         "  %3 = load i64 %2  ; 4:5 s0\n"
+                         "  %4 = sitofp i64 %3 to f32  ; 4:5 s0\n"
+                         "  store f32 %4, %0  ; 4:5 s0\n"
+                         "  ret  ; 5:5 s0\n"
+                         "}\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_takes_its_own_result) {
+    // Issue #274: each local lives in the result its returns give it as,
+    // two's a in the first Vec2's, %0, and b in the second's, %1. A local
+    // given as two results takes the first, and is copied into the second.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "two :: () -> bool, Vec2, Vec2 {\n"
+                                                "    a: Vec2;\n"
+                                                "    b: Vec2;\n"
+                                                "    return true, a, b;\n"
+                                                "}\n"
+                                                "same :: () -> Vec2, Vec2 {\n"
+                                                "    a: Vec2;\n"
+                                                "    return a, a;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String two = proc_ir(ir, "two");
+    CHECK(contains(two, "  ; var a Vec2 result %0 in 0 at 3:5\n"));
+    CHECK(contains(two, "  ; var b Vec2 result %1 in 0 at 4:5\n"));
+    CHECK(!contains(two, "local 8 align 4"));
+    CHECK(!contains(two, "copy"));
+    String same = proc_ir(ir, "same");
+    CHECK(contains(same, "  ; var a Vec2 result %0 in 0 at 8:5\n"));
+    CHECK(!contains(same, "local 8 align 4"));
+    CHECK(contains(same, "  copy %1, %0, 8  ; 9:5 s0\n"));
+    arena_free(&a);
+}
+
+TEST(a_return_before_a_locals_declaration_doesnt_count) {
+    // Issue #274: r isn't alive at a return before its declaration, so the
+    // literal that return builds in the result doesn't keep r out of it.
+    Arena a = arena_make();
+    String either = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                "either :: (c: bool) -> Vec2 {\n"
+                                                                "    if c { return .{9, 9}; }\n"
+                                                                "    r: Vec2;\n"
+                                                                "    return r;\n"
+                                                                "}\n"
+                                                                "main :: () { }\n")),
+                            "either");
+    CHECK(contains(either, "  ; var r Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(!contains(either, "local 8 align 4"));
+    CHECK(!contains(either, "copy"));
+    arena_free(&a);
+}
+
+TEST(a_local_some_return_in_its_scope_doesnt_give_keeps_its_slot) {
+    // Issue #274: a return in r's scope builds a literal in the result
+    // while r is alive, so r keeps a slot of its own, copied into the
+    // result by the return that gives it.
+    Arena a = arena_make();
+    String keeps = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                               "keeps :: (c: bool) -> Vec2 {\n"
+                                                               "    r: Vec2;\n"
+                                                               "    if c { return .{1, 1}; }\n"
+                                                               "    return r;\n"
+                                                               "}\n"
+                                                               "main :: () { }\n")),
+                           "keeps");
+    CHECK(contains(keeps, "  ; var r Vec2 slot %3 in 0 at 3:5\n"));
+    CHECK(contains(keeps, "  %3 = local 8 align 4  ; 3:5 s0\n"));
+    CHECK(contains(keeps, "  copy %0, %3, 8  ; 5:5 s0\n"));
+    arena_free(&a);
+}
+
+TEST(a_local_some_return_in_a_block_in_its_scope_doesnt_give_keeps_its_slot) {
+    // Issue #274: r's scope is every block inside the statements after its
+    // declaration too: an else's, an else if's, a loop's body, any of a
+    // switch's cases, a push_context's and a block statement. A return there building a
+    // literal that reads r, or a defer there, keeps r in a slot of its own.
+    // A local declared in an if's or a loop's body is considered in its
+    // own block's scope, and lives in the result.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                          "in_else :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if c { } else { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_while :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    while c { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_for :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    for 0..1 { if c { return .{r.y, r.x}; } }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_case :: (k: int) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if k == { case 1; case 2; return .{r.y, r.x}; case; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_push :: () -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    push_context context { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_block :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    { if c { return .{r.y, r.x}; } }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "in_defer :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    while c { defer r.x = 2; return r; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "if_body :: (c: bool) -> Vec2 {\n"
+                                                          "    if c { r: Vec2; return r; }\n"
+                                                          "    return .{1, 1};\n"
+                                                          "}\n"
+                                                          "loop_body :: (c: bool) -> Vec2 {\n"
+                                                          "    while c { r: Vec2; return r; }\n"
+                                                          "    return .{1, 1};\n"
+                                                          "}\n"
+                                                          "in_else_if :: (c: bool) -> Vec2 {\n"
+                                                          "    r: Vec2;\n"
+                                                          "    if c { } else if !c { return .{r.y, r.x}; }\n"
+                                                          "    return r;\n"
+                                                          "}\n"
+                                                          "main :: () { }\n"));
+    const char *kept[] = {"in_else", "in_else_if", "in_while", "in_for",
+                          "in_case", "in_push",    "in_block", "in_defer"};
+    for (s64 i = 0; i < (s64)(sizeof(kept) / sizeof(kept[0])); i++) {
+        String p = proc_ir(ir, kept[i]);
+        CHECK(contains(p, "  ; var r Vec2 slot %"));
+        CHECK(contains(p, " = local 8 align 4  ; "));
+    }
+    CHECK(contains(proc_ir(ir, "if_body"), "  ; var r Vec2 result %0 in 1 at 38:12\n"));
+    CHECK(contains(proc_ir(ir, "loop_body"), "  ; var r Vec2 result %0 in 1 at 42:15\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_with_a_defer_or_its_address_taken_keeps_its_slot) {
+    // Issue #274: a defer in r's scope runs after the return has given r,
+    // and may change it, which mustn't change what was returned; a pointer
+    // to r may outlive r's block, and read it while a later return writes
+    // the result. Either keeps r in a slot of its own. A defer before r's
+    // declaration is outside its scope, and can't name it.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "g: int;\n"
+                                                "deferred :: () -> Vec2 {\n"
+                                                "    r: Vec2;\n"
+                                                "    defer r.x = 2;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "pointed :: () -> Vec2 {\n"
+                                                "    r: Vec2;\n"
+                                                "    p := *r;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "early :: () -> Vec2 {\n"
+                                                "    defer g = 1;\n"
+                                                "    r: Vec2;\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    String deferred = proc_ir(ir, "deferred");
+    CHECK(contains(deferred, "  ; var r Vec2 slot %1 in 0 at 4:5\n"));
+    CHECK(contains(deferred, "  copy %0, %1, 8  ; 6:5 s0\n"));
+    String pointed = proc_ir(ir, "pointed");
+    CHECK(contains(pointed, "  ; var r Vec2 slot %1 in 0 at 9:5\n"));
+    CHECK(contains(pointed, "  copy %0, %1, 8  ; 11:5 s0\n"));
+    String early = proc_ir(ir, "early");
+    CHECK(contains(early, "  ; var r Vec2 result %0 in 0 at 15:5\n"));
+    CHECK(!contains(early, "local 8 align 4"));
+    CHECK(!contains(early, "copy"));
+    arena_free(&a);
+}
+
+TEST(a_taken_if_branchs_local_is_in_scope_after_it) {
+    // Issue #274: a taken #if branch makes no block of its own (spec 4.9),
+    // so r, declared in it, is alive until the body ends: the literal
+    // returned after the #if is in its scope, and keeps r out of the result.
+    // Without that return, r lives in the result.
+    Arena a = arena_make();
+    String ir = ir_print_debug(&a, lower_source(&a,
+                                                "Vec2 :: struct { x: float; y: float; }\n"
+                                                "kept :: (c: bool) -> Vec2 {\n"
+                                                "    #if true { r: Vec2; }\n"
+                                                "    if c { return .{1, 1}; }\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "placed :: () -> Vec2 {\n"
+                                                "    #if true { r: Vec2; }\n"
+                                                "    return r;\n"
+                                                "}\n"
+                                                "main :: () { }\n"));
+    CHECK(contains(proc_ir(ir, "kept"), "  ; var r Vec2 slot %3 in 0 at 3:16\n"));
+    CHECK(contains(proc_ir(ir, "placed"), "  ; var r Vec2 result %0 in 0 at 8:16\n"));
+    arena_free(&a);
+}
+
+TEST(a_returned_local_passes_its_result_pointer_down) {
+    // Issue #274, the issue's shape: v lives in forward's result memory, so
+    // the call declaring it is given forward's own result pointer, %0, and
+    // the frame has no Vec2 of its own, neither v nor a temporary.
+    Arena a = arena_make();
+    String forward = proc_ir(ir_print_debug(&a, lower_source(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                                                                 "forward :: (d: int) -> Vec2, bool {\n"
+                                                                 "    if d == 0 { return .{1, 1}, true; }\n"
+                                                                 "    v, ok := forward(d - 1);\n"
+                                                                 "    return v, ok;\n"
+                                                                 "}\n"
+                                                                 "main :: () { }\n")),
+                             "forward");
+    CHECK(contains(forward, "  ; var v Vec2 result %0 in 0 at 4:5\n"));
+    CHECK(contains(forward, "call @forward(%0, "));
+    CHECK(!contains(forward, "local 8 align 4"));
+    CHECK(!contains(forward, "copy"));
+    arena_free(&a);
+}
+
+// The procedures the temporaries' tests below call (issue #274).
+#define USES_VEC2                                                \
+    "Vec2 :: struct { x: float; y: float; }\n"                   \
+    "use :: (v: Vec2, s: string) -> float { return v.x; }\n"     \
+    "both :: (a: Vec2, b: Vec2) -> float { return a.x + b.x; }\n" \
+    "near :: (v: Vec2) -> bool { return v.x < 1; }\n"            \
+    "xs :: (v: Vec2) -> [2]int { return .[1, 2]; }\n"
+
+TEST(temporaries_are_shared_between_statements) {
+    // Issue #274: a statement's temporaries last until it ends, so the next
+    // statement takes the same slots for its own: one Vec2 slot, %0, for
+    // both literals, and one string slot, %6, for both views, each passed
+    // to both calls.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, USES_VEC2 "main :: () {\n"
+                                                                  "    use(Vec2.{1, 2}, \"a\");\n"
+                                                                  "    use(Vec2.{3, 4}, \"b\");\n"
+                                                                  "}\n")),
+                          "main");
+    CHECK_EQ(count_of(main, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(main, "local 16 align 8"), 1);
+    CHECK_EQ(count_of(main, "call @use(%0, %6)"), 2);
+    arena_free(&a);
+}
+
+TEST(only_a_temporary_made_the_same_way_is_taken_again) {
+    // Issue #274: a later statement takes a free slot again only for a
+    // temporary of the same IR type, size and alignment. Every scalar
+    // temporary has a size and an alignment of 0, so the && slot, %6, an i1,
+    // is no slot for the int array_pop gives back, %15, an i64 of its own
+    // beside x's and n's slots; nor is the Vec2 literal's, aligned to 4, one
+    // for the W literal's, 8 bytes too but aligned to 8.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_with_preload(&a, USES_VEC2 "yes :: () -> bool { return true; }\n"
+                                                                        "W :: struct { n: int; }\n"
+                                                                        "wide :: (w: W) -> int { return w.n; }\n"
+                                                                        "main :: () {\n"
+                                                                        "    a: [..]int;\n"
+                                                                        "    x := yes() && yes();\n"
+                                                                        "    n := array_pop(*a);\n"
+                                                                        "    use(Vec2.{1, 2}, \"a\");\n"
+                                                                        "    wide(W.{1});\n"
+                                                                        "}\n")),
+                          "main");
+    CHECK(contains(main, "  %6 = local i1\n"));
+    CHECK(contains(main, "  %15 = local i64\n"));
+    CHECK(contains(main, "  call @__array_pop(%13, %4, %14, %15)\n"));
+    CHECK_EQ(count_of(main, "local i1"), 2);
+    CHECK_EQ(count_of(main, "local i64"), 2);
+    CHECK_EQ(count_of(main, "local 8 align 4"), 1);
+    CHECK_EQ(count_of(main, "local 8 align 8"), 1);
+    arena_free(&a);
+}
+
+TEST(a_statements_temporaries_are_its_own) {
+    // Issue #274: two temporaries of one statement are never the same slot,
+    // however alike: both literals are alive until the call of both.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, USES_VEC2 "main :: () {\n"
+                                                                  "    both(Vec2.{1, 2}, Vec2.{3, 4});\n"
+                                                                  "}\n")),
+                          "main");
+    CHECK_EQ(count_of(main, "local 8 align 4"), 2);
+    arena_free(&a);
+}
+
+TEST(a_compound_statements_header_keeps_its_temporaries) {
+    // Issue #274: an if's condition, or a for's range, is worked out by the
+    // statement holding the block, so its temporaries last until the whole
+    // statement ends: the literal near is given, %0, isn't the one the
+    // block's use is given, %6. The for takes the if's slots again once the
+    // if has ended, in a block of its own: its literal is xs's, %0, and the
+    // [2]int xs returns goes into %12, the if's block's view. Then they're
+    // held while the for's block runs, whose literals are %6 again, and
+    // whose views a slot of their own, %36: each of its two statements frees
+    // only its own, so the second can't take the range's array, which the
+    // loop reads again on its next turn.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print(&a, lower_source(&a, USES_VEC2 "main :: () {\n"
+                                                                  "    if near(Vec2.{1, 2}) { use(Vec2.{3, 4}, \"a\"); }\n"
+                                                                  "    for xs(Vec2.{5, 6}) {\n"
+                                                                  "        use(Vec2.{7, 8}, \"b\");\n"
+                                                                  "        use(Vec2.{9, 10}, \"c\");\n"
+                                                                  "    }\n"
+                                                                  "}\n")),
+                          "main");
+    CHECK_EQ(count_of(main, "local 8 align 4"), 2);
+    CHECK_EQ(count_of(main, "local 16 align 8"), 2);
+    CHECK(contains(main, "  %5 = call @near(%0)\n"));
+    CHECK(contains(main, "  %16 = call @use(%6, %12)\n"));
+    CHECK(contains(main, "  call @xs(%12, %0)\n"));
+    CHECK(contains(main, "  %40 = call @use(%6, %36)\n"));
+    CHECK_EQ(count_of(main, "call @use(%6, %36)\n"), 2);
+    arena_free(&a);
+}
+
+TEST(a_view_or_an_anys_copy_keeps_its_own_slot) {
+    // Issue #274: what a variable may still see after its statement never
+    // comes from the shared temporaries. The array a view of a call's result
+    // sees (view_of_copy, spec 5.17) is one of its own for each view, and so
+    // is the copy an Any of a value points at (lower_value_address): two
+    // `local i64`. The call's result itself, %3, and the views' and the
+    // Anys' own 16 bytes, which are copied into the variables, are shared.
+    Arena a = arena_make();
+    String ir = ir_print(&a, lower_with_preload(&a, "pair :: () -> [2]int { return .[1, 2]; }\n"
+                                                    "views :: () {\n"
+                                                    "    s : []int = pair();\n"
+                                                    "    t : []int = pair();\n"
+                                                    "}\n"
+                                                    "anys :: () {\n"
+                                                    "    a : Any = 1;\n"
+                                                    "    b : Any = 2;\n"
+                                                    "}\n"
+                                                    "main :: () {}\n"));
+    String views = proc_ir(ir, "views");
+    CHECK(contains(views, "  %5 = local 16 align 8\n"
+                          "  copy %5, %3, 16\n"));
+    CHECK(contains(views, "  %12 = local 16 align 8\n"
+                          "  copy %12, %3, 16\n"));
+    CHECK_EQ(count_of(views, "call @pair(%3, "), 2);
+    String anys = proc_ir(ir, "anys");
+    CHECK_EQ(count_of(anys, "local i64"), 2);
+    CHECK_EQ(count_of(anys, "  copy %2, %5, 16\n"), 1);
+    CHECK_EQ(count_of(anys, "  copy %9, %5, 16\n"), 1);
     arena_free(&a);
 }
 
@@ -2593,6 +3426,9 @@ TEST(view_of_a_literal_or_a_result_sees_a_copy) {
     // view's temporary, so `w = .[w[1], w[0]];` in a loop reads the old
     // view whole before the copy lands. A call's array result going into a
     // view is copied out of the hidden temporary too, which stays fresh.
+    // The literal's temporary, %1, and the view's, %7, last only to the end
+    // of the first statement, so the call's result and its view take them
+    // again (issue #274); the arrays the views see, %6 and %14, never are.
     Arena a = arena_make();
     String ir = ir_print(&a, lower_source(&a,
                                           "two :: () -> [2]int, int { r : [2]int; return r, 1; }\n"
@@ -2624,20 +3460,18 @@ TEST(view_of_a_literal_or_a_result_sees_a_copy) {
               "  %11 = local i64\n"
               "  %12 = const i64 0\n"
               "  store i64 %12, %11\n"
-              "  %13 = local 16 align 8\n"
-              "  %14 = call @two(%13)\n"
-              "  %15 = local 16 align 8\n"
-              "  copy %15, %13, 16\n"
-              "  %16 = local 16 align 8\n"
-              "  %17 = const i64 2\n"
-              "  store i64 %17, %16\n"
-              "  %18 = const i64 8\n"
-              "  %19 = ptradd %16, %18\n"
-              "  store ptr %15, %19\n"
-              "  copy %0, %16, 16\n"
-              "  store i64 %14, %11\n"
-              "  %20 = const i32 0\n"
-              "  ret %20\n"
+              "  %13 = call @two(%1)\n"
+              "  %14 = local 16 align 8\n"
+              "  copy %14, %1, 16\n"
+              "  %15 = const i64 2\n"
+              "  store i64 %15, %7\n"
+              "  %16 = const i64 8\n"
+              "  %17 = ptradd %7, %16\n"
+              "  store ptr %14, %17\n"
+              "  copy %0, %7, 16\n"
+              "  store i64 %13, %11\n"
+              "  %18 = const i32 0\n"
+              "  ret %18\n"
               "}\n");
     arena_free(&a);
 }
@@ -3139,6 +3973,43 @@ TEST(a_declaration_that_hides_a_name_starts_a_scope) {
                       "  store i64 %20, %18  ; 12:9 s5\n"));
     // The return, after the block, is in g's scope again.
     CHECK(contains(f, "  ret %24  ; 14:5 s1\n"));
+    arena_free(&a);
+}
+
+TEST(a_hiding_declaration_built_in_place_works_out_its_value_in_the_outer_scope) {
+    // Issue #274: a call's result or a literal declared into a variable goes
+    // straight into its slot, but where the declaration hides a name, the
+    // call and the literal's code are still in the scope around it, as a
+    // scalar's initializer is (a_declaration_that_hides_a_name_starts_a_scope):
+    // they read the outer p and q, which a debugger shows there, not the
+    // inner ones, half written. Only the variables are in the new scopes.
+    Arena a = arena_make();
+    String main = proc_ir(ir_print_debug(&a, lower_source(&a, MAKES_VEC2 "main :: () {\n"
+                                                                         "    p := make(1);\n"
+                                                                         "    {\n"
+                                                                         "        p := make(cast(int) p.x);\n"
+                                                                         "    }\n"
+                                                                         "    q := Vec2.{1, 2};\n"
+                                                                         "    {\n"
+                                                                         "        q := Vec2.{q.y, q.x};\n"
+                                                                         "    }\n"
+                                                                         "}\n")),
+                          "main");
+    CHECK(contains(main, "  ; var p Vec2 slot %0 in 0 at 12:5\n"
+                         "  ; var p Vec2 slot %2 in 2 at 14:9\n"
+                         "  ; var q Vec2 slot %5 in 0 at 16:5\n"
+                         "  ; var q Vec2 slot %10 in 4 at 18:9\n"));
+    // The inner p's call, given its slot, %2, reads the outer p, %0, in
+    // scope 1, around p's scope, 2.
+    CHECK(contains(main, "  %3 = load f32 %0  ; 14:9 s1\n"
+                         "  %4 = fptosi.sat f32 %3 to i64  ; 14:9 s1\n"
+                         "  call @make(%2, %4)  ; 14:9 s1\n"));
+    // The inner q's literal is zeroed and built in its slot, %10, from the
+    // outer q, %5, in scope 3, around q's scope, 4.
+    CHECK(contains(main, "  zero %10, 8  ; 18:9 s3\n"));
+    CHECK(contains(main, "  store f32 %16, %15  ; 18:9 s3\n"));
+    CHECK(!contains(main, " s2\n"));
+    CHECK(!contains(main, " s4\n"));
     arena_free(&a);
 }
 
@@ -3709,7 +4580,7 @@ TEST(compiler_made_procedures_have_no_source) {
     String entry = proc_ir(ir, "main");
     CHECK(contains(entry, "  call @__rig_bounds_failed(%6, %7, %3, %4, %8)  ; 4:6 s0\n"
                           "  unreachable  ; 4:6 s0\n"));
-    CHECK(contains(entry, "  %41 = call @__rig_string_equal(%19, %22, %28, %31)  ; 6:5 s0\n"));
+    CHECK(contains(entry, "  %40 = call @__rig_string_equal(%19, %22, %27, %30)  ; 6:5 s0\n"));
     // Their Ir_Procs say so too.
     Ir_Module *m = lower_source(&a, "main :: () { s := \"x\"; if s == \"y\" { } }\n");
     Ir_Proc *helper = m->procs[m->procs.count - 1];
@@ -4964,29 +5835,27 @@ TEST(a_runtime_error_call_is_a_panic) {
                  "  store i64 %2, %1\n"
                  "  %3 = const i64 8\n"
                  "  %4 = ptradd %1, %3\n"
-                 "  store ptr %0, %4\n"
-                 "  %5 = local 16 align 8\n"  // the argument's copy
-                 "  copy %5, %1, 16\n"
-                 "  %6 = const i64 26\n"
-                 "  %7 = load i64 %5\n"  // its count
-                 "  %8 = const i64 8\n"
-                 "  %9 = ptradd %5, %8\n"
-                 "  %10 = load ptr %9\n"  // its data
-                 "  %11 = const i64 0\n"  // a count below 0, or null data, taken as 0
-                 "  %12 = cmp slt i64 %7, %11\n"
-                 "  %13 = const ptr 0\n"
-                 "  %14 = cmp eq ptr %10, %13\n"
-                 "  %15 = or i1 %12, %14\n"
-                 "  %16 = select i64 %15, %11, %7\n"
-                 "  %17 = const i1 1\n"
-                 "  branch %17, b1, b2\n"
+                 "  store ptr %0, %4\n"  // the literal's view, passed as it is
+                 "  %5 = const i64 26\n"
+                 "  %6 = load i64 %1\n"  // its count
+                 "  %7 = const i64 8\n"
+                 "  %8 = ptradd %1, %7\n"
+                 "  %9 = load ptr %8\n"  // its data
+                 "  %10 = const i64 0\n"  // a count below 0, or null data, taken as 0
+                 "  %11 = cmp slt i64 %6, %10\n"
+                 "  %12 = const ptr 0\n"
+                 "  %13 = cmp eq ptr %9, %12\n"
+                 "  %14 = or i1 %11, %13\n"
+                 "  %15 = select i64 %14, %10, %6\n"
+                 "  %16 = const i1 1\n"
+                 "  branch %16, b1, b2\n"
                  "b1:\n"
-                 "  panic %10, %16\n"
+                 "  panic %9, %15\n"
                  "b2:\n"
                  "  ret\n"
                  "}\n");
     CHECK(!contains(f, "call @__runtime_error"));
-    // ir_print doesn't show the prefix's length: it's message_start, %6.
+    // ir_print doesn't show the prefix's length: it's message_start, %5.
     Ir_Instr *panic = nullptr;
     for (s64 i = 0; i < m->procs.count; i++) {
         Ir_Proc *p = m->procs[i];
@@ -4998,7 +5867,7 @@ TEST(a_runtime_error_call_is_a_panic) {
     if (panic) {
         CHECK(panic->op == IR_PANIC);
         CHECK_EQ(panic->target, -1);
-        CHECK_EQ(panic->c, 6);
+        CHECK_EQ(panic->c, 5);
     }
     arena_free(&a);
 }
@@ -5562,7 +6431,9 @@ TEST(variadic_arguments_are_gathered_into_a_temporary) {
     // the arguments after the fixed ones are built element by element into
     // a [N]T temporary, as an array literal is, and a view of it, in a
     // temporary of its own, is passed with no second copy: it is the
-    // caller's fresh copy already. With none, the view is zeroed.
+    // caller's fresh copy already. With none, the view is zeroed. Each is a
+    // temporary of its statement's (issue #274): the second statement's
+    // [2]int takes the first's view's 16 bytes, %2, again.
     Arena a = arena_make();
     String ir = ir_print(&a, lower_source(&a,
                                           "sum :: (first: int, rest: ..int) -> int { return first; }\n"
@@ -5581,23 +6452,22 @@ TEST(variadic_arguments_are_gathered_into_a_temporary) {
               "  store i64 %3, %0\n"
               "  %4 = local i64\n"
               "  %5 = const i64 1\n"
-              "  %6 = local 16 align 8\n"
-              "  %7 = const i64 2\n"
-              "  store i64 %7, %6\n"
-              "  %8 = const i64 8\n"
-              "  %9 = ptradd %6, %8\n"
-              "  %10 = const i64 3\n"
-              "  store i64 %10, %9\n"
-              "  %11 = local 16 align 8\n"
-              "  %12 = const i64 2\n"
-              "  store i64 %12, %11\n"
-              "  %13 = const i64 8\n"
-              "  %14 = ptradd %11, %13\n"
-              "  store ptr %6, %14\n"
-              "  %15 = call @sum(%5, %11)\n"
-              "  store i64 %15, %4\n"
-              "  %16 = const i32 0\n"
-              "  ret %16\n"
+              "  %6 = const i64 2\n"
+              "  store i64 %6, %2\n"
+              "  %7 = const i64 8\n"
+              "  %8 = ptradd %2, %7\n"
+              "  %9 = const i64 3\n"
+              "  store i64 %9, %8\n"
+              "  %10 = local 16 align 8\n"
+              "  %11 = const i64 2\n"
+              "  store i64 %11, %10\n"
+              "  %12 = const i64 8\n"
+              "  %13 = ptradd %10, %12\n"
+              "  store ptr %2, %13\n"
+              "  %14 = call @sum(%5, %10)\n"
+              "  store i64 %14, %4\n"
+              "  %15 = const i32 0\n"
+              "  ret %15\n"
               "}\n");
     arena_free(&a);
 }
@@ -5626,24 +6496,23 @@ TEST(a_default_after_the_dots_is_passed_after_the_view) {
               "  store i64 %4, %0\n"
               "  %5 = local i64\n"
               "  %6 = const i64 1\n"
-              "  %7 = local 16 align 8\n"
-              "  %8 = const i64 2\n"
-              "  store i64 %8, %7\n"
-              "  %9 = const i64 8\n"
-              "  %10 = ptradd %7, %9\n"
-              "  %11 = const i64 3\n"
-              "  store i64 %11, %10\n"
-              "  %12 = local 16 align 8\n"
-              "  %13 = const i64 2\n"
-              "  store i64 %13, %12\n"
-              "  %14 = const i64 8\n"
-              "  %15 = ptradd %12, %14\n"
-              "  store ptr %7, %15\n"
-              "  %16 = const i64 10\n"
-              "  %17 = call @sum(%6, %12, %16)\n"
-              "  store i64 %17, %5\n"
-              "  %18 = const i32 0\n"
-              "  ret %18\n"
+              "  %7 = const i64 2\n"
+              "  store i64 %7, %2\n"
+              "  %8 = const i64 8\n"
+              "  %9 = ptradd %2, %8\n"
+              "  %10 = const i64 3\n"
+              "  store i64 %10, %9\n"
+              "  %11 = local 16 align 8\n"
+              "  %12 = const i64 2\n"
+              "  store i64 %12, %11\n"
+              "  %13 = const i64 8\n"
+              "  %14 = ptradd %11, %13\n"
+              "  store ptr %2, %14\n"
+              "  %15 = const i64 10\n"
+              "  %16 = call @sum(%6, %11, %15)\n"
+              "  store i64 %16, %5\n"
+              "  %17 = const i32 0\n"
+              "  ret %17\n"
               "}\n");
     arena_free(&a);
 }
@@ -6113,8 +6982,11 @@ TEST(an_any_holds_a_places_address_or_a_copys) {
     // Converting to Any (spec 3.16): the value's address first, then the
     // Any's 16 bytes, its type's description's address at 0 and the value's
     // at 8. n is a place, so the Any holds n's own slot, %4; 7 isn't, so it's
-    // put into a temporary of its own, an i64 slot, whose address the Any
-    // holds. Each Any is then passed as any struct argument is, copied.
+    // put into a slot of its own, an i64 one, %13 (lower_value_address),
+    // whose address the Any holds. Each Any is then passed as any struct
+    // argument is, copied. The Any and the argument's copy of it are
+    // temporaries of their statement's, which the second statement takes
+    // again, %7 and %11 (issue #274).
     Arena a = arena_make();
     String ir = ir_print(&a, lower_with_preload(&a, "show :: (a: Any) { }\n"
                                                     "main :: () {\n"
@@ -6147,17 +7019,15 @@ TEST(an_any_holds_a_places_address_or_a_copys) {
               "  %13 = local i64\n"
               "  %14 = const i64 7\n"
               "  store i64 %14, %13\n"
-              "  %15 = local 16 align 8\n"
-              "  %16 = addr @type_info.0\n"
-              "  store ptr %16, %15\n"
-              "  %17 = const i64 8\n"
-              "  %18 = ptradd %15, %17\n"
-              "  store ptr %13, %18\n"
-              "  %19 = local 16 align 8\n"
-              "  copy %19, %15, 16\n"
-              "  call @show(%12, %19)\n"
-              "  %20 = const i32 0\n"
-              "  ret %20\n"
+              "  %15 = addr @type_info.0\n"
+              "  store ptr %15, %7\n"
+              "  %16 = const i64 8\n"
+              "  %17 = ptradd %7, %16\n"
+              "  store ptr %13, %17\n"
+              "  copy %11, %7, 16\n"
+              "  call @show(%12, %11)\n"
+              "  %18 = const i32 0\n"
+              "  ret %18\n"
               "}\n");
     arena_free(&a);
 }
@@ -6450,10 +7320,10 @@ TEST(the_context_comes_after_the_result_pointers) {
                                                     "}\n"));
     CHECK(contains(ir, "proc @make(ptr, ptr, i64) {\n"));
     CHECK(contains(ir, "proc @both(ptr, ptr, ptr, i64) {\n"));
-    CHECK(contains(proc_ir(ir, "main"), "  %5 = local 16 align 8\n"
-                                        "  %6 = load ptr %2\n"
-                                        "  %7 = const i64 1\n"
-                                        "  call @make(%5, %6, %7)\n"));
+    CHECK(contains(proc_ir(ir, "main"), "  %4 = local 16 align 8\n"
+                                        "  %5 = load ptr %2\n"
+                                        "  %6 = const i64 1\n"
+                                        "  call @make(%4, %5, %6)\n"));
     arena_free(&a);
 }
 
@@ -7071,154 +7941,163 @@ TEST(an_array_procedure_calls_its_preload_helper) {
                          "  %40 = const i1 1\n"
                          "  %41 = xor i1 %39, %40\n"
                          "  branch %41, b7, b8\n"));
+    // The pop's result goes into a temporary of the statement's, the slot
+    // that was the add's item's, %7, which the add's statement has freed
+    // (issue #274).
     CHECK(contains(main, "b8:\n"
                          "  %42 = local i64\n"
                          "  %43 = load ptr %2\n"
                          "  %44 = const i64 8\n"
-                         "  %45 = local i64\n"
-                         "  %46 = const ptr 0\n"
-                         "  %47 = cmp eq ptr %4, %46\n"
-                         "  branch %47, b9, b10\n"));
+                         "  %45 = const ptr 0\n"
+                         "  %46 = cmp eq ptr %4, %45\n"
+                         "  branch %46, b9, b10\n"));
     // The pop's count, loaded once, is the bounds check's, which fails a
     // count below 0 too, so no check of its own follows; then the data
     // check, and the count past allocated, in an array that owns memory
-    // (%67, allocated above 0).
+    // (%66, allocated above 0).
     CHECK(contains(main, "b10:\n"
-                         "  %48 = load i64 %4\n"
-                         "  %49 = const i64 1\n"
-                         "  %50 = sub i64 %48, %49\n"
-                         "  %51 = cmp uge i64 %50, %48\n"
-                         "  %52 = const i64 0\n"
-                         "  %53 = cmp slt i64 %48, %52\n"
-                         "  %54 = or i1 %51, %53\n"
-                         "  branch %54, b11, b12\n"));
-    CHECK(contains(main, "  call @__rig_bounds_failed(%55, %56, %50, %48, %57)\n"
+                         "  %47 = load i64 %4\n"
+                         "  %48 = const i64 1\n"
+                         "  %49 = sub i64 %47, %48\n"
+                         "  %50 = cmp uge i64 %49, %47\n"
+                         "  %51 = const i64 0\n"
+                         "  %52 = cmp slt i64 %47, %51\n"
+                         "  %53 = or i1 %50, %52\n"
+                         "  branch %53, b11, b12\n"));
+    CHECK(contains(main, "  call @__rig_bounds_failed(%54, %55, %49, %47, %56)\n"
                          "  unreachable\n"
                          "b12:\n"
-                         "  %58 = const i64 8\n"
-                         "  %59 = ptradd %4, %58\n"
-                         "  %60 = load ptr %59\n"
-                         "  %61 = const i64 16\n"
-                         "  %62 = ptradd %4, %61\n"
-                         "  %63 = load i64 %62\n"
-                         "  %64 = const i64 0\n"
-                         "  %65 = cmp sgt i64 %48, %64\n"
-                         "  %66 = const i64 0\n"
-                         "  %67 = cmp sgt i64 %63, %66\n"
-                         "  %68 = or i1 %65, %67\n"
-                         "  %69 = const ptr 0\n"
-                         "  %70 = cmp eq ptr %60, %69\n"
-                         "  %71 = and i1 %68, %70\n"
-                         "  branch %71, b13, b14\n"));
+                         "  %57 = const i64 8\n"
+                         "  %58 = ptradd %4, %57\n"
+                         "  %59 = load ptr %58\n"
+                         "  %60 = const i64 16\n"
+                         "  %61 = ptradd %4, %60\n"
+                         "  %62 = load i64 %61\n"
+                         "  %63 = const i64 0\n"
+                         "  %64 = cmp sgt i64 %47, %63\n"
+                         "  %65 = const i64 0\n"
+                         "  %66 = cmp sgt i64 %62, %65\n"
+                         "  %67 = or i1 %64, %66\n"
+                         "  %68 = const ptr 0\n"
+                         "  %69 = cmp eq ptr %59, %68\n"
+                         "  %70 = and i1 %67, %69\n"
+                         "  branch %70, b13, b14\n"));
     CHECK(contains(main, "b14:\n"
-                         "  %72 = cmp sgt i64 %48, %63\n"
-                         "  %73 = and i1 %67, %72\n"
-                         "  branch %73, b15, b16\n"
+                         "  %71 = cmp sgt i64 %47, %62\n"
+                         "  %72 = and i1 %66, %71\n"
+                         "  branch %72, b15, b16\n"
                          "b15:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb16:\n"
-                         "  call @__array_pop(%43, %4, %44, %45)\n"
-                         "  %74 = load i64 %45\n"
-                         "  store i64 %74, %42\n"));
+                         "  call @__array_pop(%43, %4, %44, %7)\n"
+                         "  %73 = load i64 %7\n"
+                         "  store i64 %73, %42\n"));
     // The reserve's data check comes right after its count's load: no
     // check of the count below 0, nor past allocated.
     CHECK(contains(main, "b18:\n"
-                         "  %80 = load i64 %4\n"
-                         "  %81 = const i64 8\n"
-                         "  %82 = ptradd %4, %81\n"));
-    CHECK(contains(main, "  %94 = and i1 %91, %93\n"
-                         "  branch %94, b19, b20\n"
+                         "  %79 = load i64 %4\n"
+                         "  %80 = const i64 8\n"
+                         "  %81 = ptradd %4, %80\n"));
+    CHECK(contains(main, "  %93 = and i1 %90, %92\n"
+                         "  branch %93, b19, b20\n"
                          "b19:\n"
                          "  panic @str."));
+    // Its place is the add's, %28, filled again: each place is a temporary
+    // of its statement's, which the statements after it share.
     CHECK(contains(main, "\nb20:\n"
-                         "  %95 = local 32 align 8\n"));
-    CHECK(contains(main, "  %106 = call @__array_reserve(%75, %4, %76, %77, %95)\n"
-                         "  %107 = const i1 1\n"
-                         "  %108 = xor i1 %106, %107\n"
-                         "  branch %108, b21, b22\n"));
+                         "  %94 = const i64 8\n"
+                         "  store i64 %94, %28\n"));
+    CHECK(contains(main, "  %104 = call @__array_reserve(%74, %4, %75, %76, %28)\n"
+                         "  %105 = const i1 1\n"
+                         "  %106 = xor i1 %104, %105\n"
+                         "  branch %106, b21, b22\n"));
     // The resize's array count below 0, its data check, then the count it
     // was given.
     CHECK(contains(main, "b24:\n"
-                         "  %114 = load i64 %4\n"
-                         "  %115 = const i64 0\n"
-                         "  %116 = cmp slt i64 %114, %115\n"
-                         "  branch %116, b25, b26\n"
+                         "  %112 = load i64 %4\n"
+                         "  %113 = const i64 0\n"
+                         "  %114 = cmp slt i64 %112, %113\n"
+                         "  branch %114, b25, b26\n"
                          "b25:\n"
                          "  panic @str."));
-    CHECK(contains(main, "  %130 = and i1 %127, %129\n"
-                         "  branch %130, b27, b28\n"
+    CHECK(contains(main, "  %128 = and i1 %125, %127\n"
+                         "  branch %128, b27, b28\n"
                          "b27:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb28:\n"
-                         "  %131 = const i64 0\n"
-                         "  %132 = cmp slt i64 %111, %131\n"
-                         "  branch %132, b29, b30\n"
+                         "  %129 = const i64 0\n"
+                         "  %130 = cmp slt i64 %109, %129\n"
+                         "  branch %130, b29, b30\n"
                          "b29:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb30:\n"
-                         "  %133 = local 32 align 8\n"));
-    CHECK(contains(main, "  %144 = call @__array_resize(%109, %4, %110, %111, %133)\n"
-                         "  %145 = const i1 1\n"
-                         "  %146 = xor i1 %144, %145\n"
-                         "  branch %146, b31, b32\n"));
+                         "  %131 = const i64 8\n"
+                         "  store i64 %131, %28\n"));
+    CHECK(contains(main, "  %141 = call @__array_resize(%107, %4, %108, %109, %28)\n"
+                         "  %142 = const i1 1\n"
+                         "  %143 = xor i1 %141, %142\n"
+                         "  branch %143, b31, b32\n"));
     // The insert's bounds check, against the count plus one, then its data
-    // check, and no check of the count past allocated.
-    CHECK(contains(main, "  %156 = add i64 %154, %155\n"
-                         "  %157 = cmp uge i64 %149, %156\n"));
-    CHECK(contains(main, "  %177 = and i1 %174, %176\n"
-                         "  branch %177, b37, b38\n"
+    // check, and no check of the count past allocated. Its item's copy is
+    // the add's, %7, too.
+    CHECK(contains(main, "  %152 = add i64 %150, %151\n"
+                         "  %153 = cmp uge i64 %146, %152\n"));
+    CHECK(contains(main, "  %173 = and i1 %170, %172\n"
+                         "  branch %173, b37, b38\n"
                          "b37:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb38:\n"
-                         "  %178 = local 32 align 8\n"));
-    CHECK(contains(main, "  %189 = call @__array_insert(%147, %4, %148, %149, %150, %178)\n"));
+                         "  %174 = const i64 8\n"
+                         "  store i64 %174, %28\n"));
+    CHECK(contains(main, "  %184 = call @__array_insert(%144, %4, %145, %146, %7, %28)\n"));
     // Each remove's bounds check, data check and count past allocated.
-    CHECK(contains(main, "  %218 = and i1 %215, %217\n"
-                         "  branch %218, b45, b46\n"
+    CHECK(contains(main, "  %213 = and i1 %210, %212\n"
+                         "  branch %213, b45, b46\n"
                          "b45:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb46:\n"
-                         "  %219 = cmp sgt i64 %197, %210\n"
-                         "  %220 = and i1 %214, %219\n"
-                         "  branch %220, b47, b48\n"
+                         "  %214 = cmp sgt i64 %192, %205\n"
+                         "  %215 = and i1 %209, %214\n"
+                         "  branch %215, b47, b48\n"
                          "b47:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb48:\n"
-                         "  call @__array_remove_ordered(%192, %4, %193, %194)\n"));
-    CHECK(contains(main, "  %247 = and i1 %244, %246\n"
-                         "  branch %247, b53, b54\n"
+                         "  call @__array_remove_ordered(%187, %4, %188, %189)\n"));
+    CHECK(contains(main, "  %242 = and i1 %239, %241\n"
+                         "  branch %242, b53, b54\n"
                          "b53:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb54:\n"
-                         "  %248 = cmp sgt i64 %226, %239\n"
-                         "  %249 = and i1 %243, %248\n"
-                         "  branch %249, b55, b56\n"
+                         "  %243 = cmp sgt i64 %221, %234\n"
+                         "  %244 = and i1 %238, %243\n"
+                         "  branch %244, b55, b56\n"
                          "b55:\n"
                          "  panic @str."));
     CHECK(contains(main, "\nb56:\n"
-                         "  call @__array_remove_unordered(%221, %4, %222, %223)\n"));
+                         "  call @__array_remove_unordered(%216, %4, %217, %218)\n"));
     // The reset and the free check the pointer, and nothing else.
-    CHECK(contains(main, "  call @__array_remove_unordered(%221, %4, %222, %223)\n"
-                         "  %250 = load ptr %2\n"
-                         "  %251 = const i64 8\n"
-                         "  %252 = const ptr 0\n"
-                         "  %253 = cmp eq ptr %4, %252\n"
-                         "  branch %253, b57, b58\n"));
+    CHECK(contains(main, "  call @__array_remove_unordered(%216, %4, %217, %218)\n"
+                         "  %245 = load ptr %2\n"
+                         "  %246 = const i64 8\n"
+                         "  %247 = const ptr 0\n"
+                         "  %248 = cmp eq ptr %4, %247\n"
+                         "  branch %248, b57, b58\n"));
     CHECK(contains(main, "b58:\n"
-                         "  call @__array_reset(%250, %4, %251)\n"
-                         "  %254 = load ptr %2\n"
-                         "  %255 = const i64 8\n"
-                         "  %256 = const ptr 0\n"
-                         "  %257 = cmp eq ptr %4, %256\n"
-                         "  branch %257, b59, b60\n"));
+                         "  call @__array_reset(%245, %4, %246)\n"
+                         "  %249 = load ptr %2\n"
+                         "  %250 = const i64 8\n"
+                         "  %251 = const ptr 0\n"
+                         "  %252 = cmp eq ptr %4, %251\n"
+                         "  branch %252, b59, b60\n"));
     CHECK(contains(main, "b60:\n"
-                         "  %258 = local 32 align 8\n"));
-    CHECK(contains(main, "  call @__array_free(%254, %4, %255, %258)\n"));
+                         "  %253 = const i64 8\n"
+                         "  store i64 %253, %28\n"));
+    CHECK(contains(main, "  call @__array_free(%249, %4, %250, %28)\n"));
     // Each of the seven loads allocated, at offset 16, for its data check,
-    // and each of the five places puts its line there; only the pop and
-    // the removes check the count past allocated.
+    // and each of the five places puts its line there, all five in one
+    // slot; only the pop and the removes check the count past allocated.
     CHECK(count_of(main, "= const i64 16\n") == 7 + 5);
-    CHECK(count_of(main, "= local 32 align 8\n") == 5);
+    CHECK(count_of(main, "= local 32 align 8\n") == 1);
     CHECK(count_of(main, "panic @str.") == 9 + 7 + 2 + 3 + 4 + 1);  // null, data, below 0, past, no memory, resize's
     String quiet = proc_ir(ir_print(&a, lower_with_preload(&a, "main :: () #no_abc {\n"
                                                                "    a : [..]int;\n"
@@ -7249,64 +8128,67 @@ TEST(an_array_procedure_calls_its_preload_helper) {
     // The pop's count below 0, then its data check and its count past
     // allocated.
     CHECK(contains(quiet, "\nb10:\n"
-                          "  %48 = load i64 %4\n"
-                          "  %49 = const i64 0\n"
-                          "  %50 = cmp slt i64 %48, %49\n"
-                          "  branch %50, b11, b12\n"
+                          "  %47 = load i64 %4\n"
+                          "  %48 = const i64 0\n"
+                          "  %49 = cmp slt i64 %47, %48\n"
+                          "  branch %49, b11, b12\n"
                           "b11:\n"
                           "  panic @str."));
-    CHECK(contains(quiet, "  %64 = and i1 %61, %63\n"
-                          "  branch %64, b13, b14\n"
+    CHECK(contains(quiet, "  %63 = and i1 %60, %62\n"
+                          "  branch %63, b13, b14\n"
                           "b13:\n"
                           "  panic @str."));
     CHECK(contains(quiet, "\nb14:\n"
-                          "  %65 = cmp sgt i64 %48, %56\n"
-                          "  %66 = and i1 %60, %65\n"
-                          "  branch %66, b15, b16\n"
+                          "  %64 = cmp sgt i64 %47, %55\n"
+                          "  %65 = and i1 %59, %64\n"
+                          "  branch %65, b15, b16\n"
                           "b15:\n"
                           "  panic @str."));
     CHECK(contains(quiet, "\nb16:\n"
-                          "  call @__array_pop(%43, %4, %44, %45)\n"));
-    CHECK(contains(quiet, "  %87 = and i1 %84, %86\n"
-                          "  branch %87, b19, b20\n"
+                          "  call @__array_pop(%43, %4, %44, %7)\n"));
+    CHECK(contains(quiet, "  %86 = and i1 %83, %85\n"
+                          "  branch %86, b19, b20\n"
                           "b19:\n"
                           "  panic @str."));
     CHECK(contains(quiet, "\nb20:\n"
-                          "  %88 = local 32 align 8\n"));
-    CHECK(contains(quiet, "  %99 = call @__array_reserve(%68, %4, %69, %70, %88)\n"));
+                          "  %87 = const i64 8\n"
+                          "  store i64 %87, %28\n"));
+    CHECK(contains(quiet, "  %97 = call @__array_reserve(%67, %4, %68, %69, %28)\n"));
     CHECK(contains(quiet, "\nb28:\n"
-                          "  %124 = const i64 0\n"
-                          "  %125 = cmp slt i64 %104, %124\n"
-                          "  branch %125, b29, b30\n"
+                          "  %122 = const i64 0\n"
+                          "  %123 = cmp slt i64 %102, %122\n"
+                          "  branch %123, b29, b30\n"
                           "b29:\n"
                           "  panic @str."));
     CHECK(contains(quiet, "\nb30:\n"
-                          "  %126 = local 32 align 8\n"));
-    CHECK(contains(quiet, "  %137 = call @__array_resize(%102, %4, %103, %104, %126)\n"));
+                          "  %124 = const i64 8\n"
+                          "  store i64 %124, %28\n"));
+    CHECK(contains(quiet, "  %134 = call @__array_resize(%100, %4, %101, %102, %28)\n"));
     CHECK(contains(quiet, "\nb34:\n"
-                          "  %147 = load i64 %4\n"
-                          "  %148 = const i64 0\n"
-                          "  %149 = cmp slt i64 %147, %148\n"
-                          "  branch %149, b35, b36\n"
+                          "  %143 = load i64 %4\n"
+                          "  %144 = const i64 0\n"
+                          "  %145 = cmp slt i64 %143, %144\n"
+                          "  branch %145, b35, b36\n"
                           "b35:\n"
                           "  panic @str."));
     CHECK(contains(quiet, "\nb38:\n"
-                          "  %164 = local 32 align 8\n"));
-    CHECK(contains(quiet, "  %175 = call @__array_insert(%140, %4, %141, %142, %143, %164)\n"));
+                          "  %160 = const i64 8\n"
+                          "  store i64 %160, %28\n"));
+    CHECK(contains(quiet, "  %170 = call @__array_insert(%137, %4, %138, %139, %7, %28)\n"));
     CHECK(contains(quiet, "\nb42:\n"
-                          "  %183 = load i64 %4\n"
-                          "  %184 = const i64 0\n"
-                          "  %185 = cmp slt i64 %183, %184\n"
-                          "  branch %185, b43, b44\n"));
+                          "  %178 = load i64 %4\n"
+                          "  %179 = const i64 0\n"
+                          "  %180 = cmp slt i64 %178, %179\n"
+                          "  branch %180, b43, b44\n"));
     CHECK(contains(quiet, "\nb48:\n"
-                          "  call @__array_remove_ordered(%178, %4, %179, %180)\n"));
+                          "  call @__array_remove_ordered(%173, %4, %174, %175)\n"));
     CHECK(contains(quiet, "\nb50:\n"
-                          "  %207 = load i64 %4\n"
-                          "  %208 = const i64 0\n"
-                          "  %209 = cmp slt i64 %207, %208\n"
-                          "  branch %209, b51, b52\n"));
+                          "  %202 = load i64 %4\n"
+                          "  %203 = const i64 0\n"
+                          "  %204 = cmp slt i64 %202, %203\n"
+                          "  branch %204, b51, b52\n"));
     CHECK(contains(quiet, "\nb56:\n"
-                          "  call @__array_remove_unordered(%202, %4, %203, %204)\n"));
+                          "  call @__array_remove_unordered(%197, %4, %198, %199)\n"));
     CHECK(!contains(quiet, "__rig_bounds_failed"));
     CHECK(count_of(quiet, "= const i64 16\n") == 7 + 4);
     CHECK(count_of(quiet, "panic @str.") == 7 + 7 + 6 + 3 + 4 + 1);
@@ -7321,7 +8203,8 @@ TEST(a_call_fills_in_its_own_place) {
     // bytes of a constant global, "test.rig" (str.N below), and the line and
     // column of the callee's name, 4:10 and 5:14. It's the caller's fresh
     // copy already, so it's passed as it is. The two calls share the path's
-    // bytes, one copy per file.
+    // bytes, one copy per file, and the place's 32 bytes too: the second
+    // statement takes the first's temporary, %6, again (issue #274).
     Arena a = arena_make();
     Ir_Module *m = lower_with_preload(&a, "here :: (loc: Source_Code_Location = #caller_location) -> int {\n"
                                           "    return loc.line; }\n"
@@ -7372,26 +8255,25 @@ TEST(a_call_fills_in_its_own_place) {
              "  %%18 = local i64\n"
              "  %%19 = const i64 1\n"
              "  %%20 = load ptr %%2\n"
-             "  %%21 = local 32 align 8\n"
-             "  %%22 = const i64 8\n"
-             "  store i64 %%22, %%21\n"
-             "  %%23 = addr @" STR_FMT "\n"
-             "  %%24 = const i64 8\n"
-             "  %%25 = ptradd %%21, %%24\n"
-             "  store ptr %%23, %%25\n"
-             "  %%26 = const i64 5\n"
-             "  %%27 = const i64 16\n"
-             "  %%28 = ptradd %%21, %%27\n"
-             "  store i64 %%26, %%28\n"
-             "  %%29 = const i64 14\n"
-             "  %%30 = const i64 24\n"
-             "  %%31 = ptradd %%21, %%30\n"
-             "  store i64 %%29, %%31\n"
-             "  %%32 = call @here(%%20, %%21)\n"
-             "  %%33 = add i64 %%19, %%32\n"
-             "  store i64 %%33, %%18\n"
-             "  %%34 = const i32 0\n"
-             "  ret %%34\n"
+             "  %%21 = const i64 8\n"
+             "  store i64 %%21, %%6\n"
+             "  %%22 = addr @" STR_FMT "\n"
+             "  %%23 = const i64 8\n"
+             "  %%24 = ptradd %%6, %%23\n"
+             "  store ptr %%22, %%24\n"
+             "  %%25 = const i64 5\n"
+             "  %%26 = const i64 16\n"
+             "  %%27 = ptradd %%6, %%26\n"
+             "  store i64 %%25, %%27\n"
+             "  %%28 = const i64 14\n"
+             "  %%29 = const i64 24\n"
+             "  %%30 = ptradd %%6, %%29\n"
+             "  store i64 %%28, %%30\n"
+             "  %%31 = call @here(%%20, %%6)\n"
+             "  %%32 = add i64 %%19, %%31\n"
+             "  store i64 %%32, %%18\n"
+             "  %%33 = const i32 0\n"
+             "  ret %%33\n"
              "}\n",
              STR_ARG(m->globals[path].name), STR_ARG(m->globals[path].name));
     CHECK_STR(proc_ir(ir_print(&a, m), "main"), expected);
@@ -7445,27 +8327,28 @@ TEST(a_builtin_passes_its_place) {
     CHECK(contains(main, expected));
     snprintf(expected, sizeof expected,
              "b12:\n"
-             "  %%64 = local 32 align 8\n"
-             "  %%65 = const i64 8\n"
-             "  store i64 %%65, %%64\n"
-             "  %%66 = addr @" STR_FMT "\n"
-             "  %%67 = const i64 8\n"
-             "  %%68 = ptradd %%64, %%67\n"
-             "  store ptr %%66, %%68\n"
-             "  %%69 = const i64 5\n"
-             "  %%70 = const i64 16\n"
-             "  %%71 = ptradd %%64, %%70\n"
-             "  store i64 %%69, %%71\n"
-             "  %%72 = const i64 5\n"
-             "  %%73 = const i64 24\n"
-             "  %%74 = ptradd %%64, %%73\n"
-             "  store i64 %%72, %%74\n"
-             "  %%75 = call @__array_add(%%41, %%4, %%42, %%43, %%64)\n",
+             "  %%64 = const i64 8\n"
+             "  store i64 %%64, %%27\n"
+             "  %%65 = addr @" STR_FMT "\n"
+             "  %%66 = const i64 8\n"
+             "  %%67 = ptradd %%27, %%66\n"
+             "  store ptr %%65, %%67\n"
+             "  %%68 = const i64 5\n"
+             "  %%69 = const i64 16\n"
+             "  %%70 = ptradd %%27, %%69\n"
+             "  store i64 %%68, %%70\n"
+             "  %%71 = const i64 5\n"
+             "  %%72 = const i64 24\n"
+             "  %%73 = ptradd %%27, %%72\n"
+             "  store i64 %%71, %%73\n"
+             "  %%74 = call @__array_add(%%41, %%4, %%42, %%43, %%27)\n",
              STR_ARG(m->globals[path].name));
     CHECK(contains(main, expected));
-    // Two places, and the pop's call ends at its result's temporary.
-    CHECK(count_of(main, "= local 32 align 8\n") == 2);
-    CHECK(contains(main, "  call @__array_pop(%79, %4, %80, %81)\n"));
+    // The two places share one temporary, the reserve's, %27, which the
+    // add's statement takes again (issue #274); and the pop's call ends at
+    // its result's temporary, the add's item's, %43, taken again too.
+    CHECK(count_of(main, "= local 32 align 8\n") == 1);
+    CHECK(contains(main, "  call @__array_pop(%78, %4, %79, %43)\n"));
     arena_free(&a);
 }
 
@@ -7969,9 +8852,9 @@ TEST(baked_arguments_have_no_code) {
     String main = proc_ir(ir, "main");
     // Each call's line holds its whole argument list, closed (helpers.cpp's
     // line_with gives the whole line).
-    CHECK(contains(line_with(main, "call @ring$N$3$T$int("), "call @ring$N$3$T$int(%2)"));
+    CHECK(contains(line_with(main, "call @ring$N$3$T$int("), "call @ring$N$3$T$int(%1)"));
     CHECK(contains(line_with(main, "call @get$T$Position("), "call @get$T$Position(%0)"));
-    CHECK(contains(line_with(main, "call @get_then$T$Position("), "call @get_then$T$Position(%0, %6)"));
+    CHECK(contains(line_with(main, "call @get_then$T$Position("), "call @get_then$T$Position(%0, %5)"));
     CHECK_STR(line_with(ir, "proc @ring$N$3$T$int("), "proc @ring$N$3$T$int(ptr) {");
     CHECK(contains(proc_ir(ir, "ring$N$3$T$int"), "const i64 3"));
     arena_free(&a);
@@ -8199,8 +9082,8 @@ TEST(symmetric_operands_are_worked_out_left_to_right) {
     // f() * v calls the #symmetric operator*(Vec2, float32) with its
     // operands swapped, but works them out as written (spec 5.18): f's
     // call first, then v's copy, the argument an aggregate is passed as;
-    // then the operator's call, after its result's slot and the context,
-    // v's copy before f's result.
+    // then the operator's call, after its result's slot, d's own (issue
+    // #274), and the context, v's copy before f's result.
     Arena a = arena_make();
     String ir = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
                                                            "operator * :: (v: Vec2, s: float) -> Vec2 #symmetric "
@@ -8208,15 +9091,14 @@ TEST(symmetric_operands_are_worked_out_left_to_right) {
                                                            "f :: () -> float { return 2; }\n"
                                                            "main :: () { v := Vec2.{1, 2}; d := f() * v; }\n")),
                         "main");
-    CHECK(contains(ir, "  %10 = local 8 align 4\n"  // d
-                       "  %11 = local 8 align 4\n"  // the operator's result
-                       "  %12 = load ptr %2\n"      // the context, for the operator
-                       "  %13 = load ptr %2\n"      // and for f
-                       "  %14 = call @f(%13)\n"
-                       "  %15 = local 8 align 4\n"  // v's copy
-                       "  copy %15, %4, 8\n"
-                       "  call @operator$mul$Vec2$float32(%11, %12, %15, %14)\n"
-                       "  copy %10, %11, 8\n"));
+    CHECK(contains(ir, "  %9 = local 8 align 4\n"   // d, the operator's result
+                       "  %10 = load ptr %2\n"      // the context, for the operator
+                       "  %11 = load ptr %2\n"      // and for f
+                       "  %12 = call @f(%11)\n"
+                       "  %13 = local 8 align 4\n"  // v's copy
+                       "  copy %13, %4, 8\n"
+                       "  call @operator$mul$Vec2$float32(%9, %10, %13, %12)\n"));
+    CHECK(!contains(ir, "copy %9"));
     arena_free(&a);
 }
 
@@ -8427,43 +9309,43 @@ TEST(ir_passes_structs_to_c_on_linux) {
     CHECK(contains(ir, "foreign proc @big(ptr sret, ptr byval(64))\n"));
     CHECK(contains(ir, "foreign proc @mixed(i64, f64) -> f64, i64\n"));
     CHECK(m->target == TARGET_LINUX_X64 && m->uses_c_abi);
-    // a in %0, b in %6, each aligned to 4 only, so each is copied into a
+    // a in %0, b in %5, each aligned to 4 only, so each is copied into a
     // piece slot, aligned to 8, before its f64 is loaded: a load assumes
     // its scalar's alignment.
-    CHECK(contains(ir, "  %12 = local 8 align 4\n"  // c
+    CHECK(contains(ir, "  %10 = local 8 align 4\n"  // c
+                       "  %11 = local 8 align 8\n"
+                       "  copy %11, %0, 8\n"
+                       "  %12 = load f64 %11\n"
                        "  %13 = local 8 align 8\n"
-                       "  copy %13, %0, 8\n"
+                       "  copy %13, %5, 8\n"
                        "  %14 = load f64 %13\n"
-                       "  %15 = local 8 align 8\n"
-                       "  copy %15, %6, 8\n"
-                       "  %16 = load f64 %15\n"
-                       "  %17 = call @add(%14, %16)\n"
-                       "  %18 = local 8 align 8\n"  // the result's piece slot
-                       "  store f64 %17, %18\n"
-                       "  copy %12, %18, 8\n"));
-    // m in %19: the result's temporary, then m's copy, its address passed,
+                       "  %15 = call @add(%12, %14)\n"
+                       "  %16 = local 8 align 8\n"  // the result's piece slot
+                       "  store f64 %15, %16\n"
+                       "  copy %10, %16, 8\n"));
+    // m in %17: n's own slot, the result's pointer through sret (issue
+    // #274: n's address is never taken), then m's copy, its address passed,
     // aligned to 8 though a Matrix is to 4: the call's byval says align 8,
     // which promises the pointer is.
-    CHECK(contains(ir, "  %20 = local 64 align 4\n"  // n
-                       "  %21 = local 64 align 4\n"  // the result, through sret
-                       "  %22 = local 64 align 8\n"  // m's copy, byval
-                       "  copy %22, %19, 64\n"
-                       "  call @big(%21, %22)\n"
-                       "  copy %20, %21, 64\n"));
-    // i in %23, aligned to 8: its pieces loaded from 0 and 8 where it is,
+    CHECK(contains(ir, "  %18 = local 64 align 4\n"  // n, the result
+                       "  %19 = local 64 align 8\n"  // m's copy, byval
+                       "  copy %19, %17, 64\n"
+                       "  call @big(%18, %19)\n"));
+    CHECK(!contains(ir, "copy %18"));
+    // i in %20, aligned to 8: its pieces loaded from 0 and 8 where it is,
     // the result's stored into a piece slot there.
-    CHECK(contains(ir, "  %24 = local 16 align 8\n"  // d
-                       "  %25 = load i64 %23\n"
-                       "  %26 = const i64 8\n"
-                       "  %27 = ptradd %23, %26\n"
-                       "  %28 = load f64 %27\n"
-                       "  %29, %30 = call @mixed(%25, %28)\n"
-                       "  %31 = local 16 align 8\n"
-                       "  store f64 %29, %31\n"
-                       "  %32 = const i64 8\n"
-                       "  %33 = ptradd %31, %32\n"
-                       "  store i64 %30, %33\n"
-                       "  copy %24, %31, 16\n"));
+    CHECK(contains(ir, "  %21 = local 16 align 8\n"  // d
+                       "  %22 = load i64 %20\n"
+                       "  %23 = const i64 8\n"
+                       "  %24 = ptradd %20, %23\n"
+                       "  %25 = load f64 %24\n"
+                       "  %26, %27 = call @mixed(%22, %25)\n"
+                       "  %28 = local 16 align 8\n"
+                       "  store f64 %26, %28\n"
+                       "  %29 = const i64 8\n"
+                       "  %30 = ptradd %28, %29\n"
+                       "  store i64 %27, %30\n"
+                       "  copy %21, %28, 16\n"));
     arena_free(&a);
 }
 
@@ -8480,35 +9362,34 @@ TEST(ir_passes_structs_to_c_on_windows) {
     CHECK(contains(ir, "foreign proc @mixed(ptr sret, ptr)\n"));
     CHECK(!contains(ir, "byval"));
     String main = proc_ir(ir, "main");
-    // a in %0, b in %6, each aligned to 4 only, copied into a piece slot,
+    // a in %0, b in %5, each aligned to 4 only, copied into a piece slot,
     // aligned to 8, before its i64 is loaded; the result's i64 stored into
     // one of its own.
-    CHECK(contains(main, "  %12 = local 8 align 4\n"  // c
+    CHECK(contains(main, "  %10 = local 8 align 4\n"  // c
+                         "  %11 = local 8 align 8\n"
+                         "  copy %11, %0, 8\n"
+                         "  %12 = load i64 %11\n"
                          "  %13 = local 8 align 8\n"
-                         "  copy %13, %0, 8\n"
+                         "  copy %13, %5, 8\n"
                          "  %14 = load i64 %13\n"
-                         "  %15 = local 8 align 8\n"
-                         "  copy %15, %6, 8\n"
-                         "  %16 = load i64 %15\n"
-                         "  %17 = call @add(%14, %16)\n"
-                         "  %18 = local 8 align 8\n"
-                         "  store i64 %17, %18\n"
-                         "  copy %12, %18, 8\n"));
-    // m in %19 and i in %23: the result's temporary, through sret, then the
-    // argument's own copy, whose address is passed, so C, which may write
-    // what it's given, never reaches m or i.
-    CHECK(contains(main, "  %20 = local 64 align 4\n"  // n
-                         "  %21 = local 64 align 4\n"  // the result, through sret
-                         "  %22 = local 64 align 4\n"  // m's copy
-                         "  copy %22, %19, 64\n"
-                         "  call @big(%21, %22)\n"
-                         "  copy %20, %21, 64\n"));
-    CHECK(contains(main, "  %24 = local 16 align 8\n"  // d
-                         "  %25 = local 16 align 8\n"  // the result, through sret
-                         "  %26 = local 16 align 8\n"  // i's copy
-                         "  copy %26, %23, 16\n"
-                         "  call @mixed(%25, %26)\n"
-                         "  copy %24, %25, 16\n"));
+                         "  %15 = call @add(%12, %14)\n"
+                         "  %16 = local 8 align 8\n"
+                         "  store i64 %15, %16\n"
+                         "  copy %10, %16, 8\n"));
+    // m in %17 and i in %20: the result's pointer, through sret, the
+    // variable's own slot (issue #274: neither's address is taken), then
+    // the argument's own copy, whose address is passed, so C, which may
+    // write what it's given, never reaches m or i.
+    CHECK(contains(main, "  %18 = local 64 align 4\n"  // n, the result
+                         "  %19 = local 64 align 4\n"  // m's copy
+                         "  copy %19, %17, 64\n"
+                         "  call @big(%18, %19)\n"));
+    CHECK(contains(main, "  %21 = local 16 align 8\n"  // d, the result
+                         "  %22 = local 16 align 8\n"  // i's copy
+                         "  copy %22, %20, 16\n"
+                         "  call @mixed(%21, %22)\n"));
+    CHECK(!contains(main, "copy %18"));
+    CHECK(!contains(main, "copy %21"));
     arena_free(&a);
 }
 
@@ -8612,12 +9493,13 @@ TEST(ir_lowers_c_call_bodies_by_value) {
                             "  %2 = local 8 align 8\n"
                             "  store i64 %0, %2\n"));
     // r, the caller's copy, copied into a slot of its own; the literal
-    // copied through the sret pointer, %0.
+    // built through the sret pointer, %0 (issue #274).
     CHECK(contains(windows, "proc @grow(ptr sret, ptr) {\n"
                             "b0:\n"
                             "  %2 = local 16 align 4\n"
-                            "  copy %2, %1, 16\n"));
-    CHECK(contains(windows, "  copy %0, %3, 16\n"
+                            "  copy %2, %1, 16\n"
+                            "  zero %0, 16\n"));
+    CHECK(contains(windows, "  store f32 %26, %21\n"
                             "  ret\n"));
     // A call through a #c_call value passes what the procedure takes: v's
     // literal, in %4, aligned to 4, copied into a piece slot and loaded as
@@ -8724,19 +9606,18 @@ static const char *const C_CALL_MATRIX_VALUE = "Matrix :: struct { m: [16]float3
 
 TEST(ir_calls_c_call_values_with_their_own_signature) {
     // A call through a #c_call value passes what C takes, and its signature
-    // says so, for the backend's function type: the result's temporary
-    // first, through sret, then m's copy, byval on Linux, aligned to 8 as
-    // byval's align says, by reference on Windows, aligned as a Matrix is.
-    // f is in %0 and m in %2.
-    const char *passed = "  %3 = local 64 align 4\n"  // n
-                         "  %4 = load ptr %0\n"
-                         "  %5 = local 64 align 4\n";  // the result, through sret
-    const char *copied[] = {"  %6 = local 64 align 8\n"  // m's copy
-                            "  copy %6, %2, 64\n",
-                            "  %6 = local 64 align 4\n"
-                            "  copy %6, %2, 64\n"};
-    const char *called = "  call %4(%5, %6)\n"
-                         "  copy %3, %5, 64\n";
+    // says so, for the backend's function type: the result's pointer
+    // first, through sret, n's own slot (issue #274: n's address is never
+    // taken), then m's copy, byval on Linux, aligned to 8 as byval's align
+    // says, by reference on Windows, aligned as a Matrix is. f is in %0 and
+    // m in %2.
+    const char *passed = "  %3 = local 64 align 4\n"  // n, the result
+                         "  %4 = load ptr %0\n";
+    const char *copied[] = {"  %5 = local 64 align 8\n"  // m's copy
+                            "  copy %5, %2, 64\n",
+                            "  %5 = local 64 align 4\n"
+                            "  copy %5, %2, 64\n"};
+    const char *called = "  call %4(%3, %5)\n";
     Arena a = arena_make();
     Target targets[] = {TARGET_LINUX_X64, TARGET_WINDOWS_X64};
     s64 byvals[] = {64, 0};
@@ -8746,6 +9627,7 @@ TEST(ir_calls_c_call_values_with_their_own_signature) {
         CHECK(contains(ir, passed));
         CHECK(contains(ir, copied[i]));
         CHECK(contains(ir, called));
+        CHECK(!contains(ir, "copy %3"));
         Ir_Instr *call = first_indirect_call(ir_proc_named(m, "main"));
         CHECK(call != nullptr);
         if (!call) continue;

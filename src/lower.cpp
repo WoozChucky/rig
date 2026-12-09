@@ -23,10 +23,28 @@
 // - Every local variable (Ast_Var) is a stack slot, an IR_LOCAL, in its
 //   procedure, stored to where it's declared: its value, or zero (spec 6.4:
 //   variables start zeroed), or nothing at all for ---. Reading it is an
-//   IR_LOAD, assigning it an IR_STORE. A tagged union's case's it (spec
-//   3.20) is the one exception: it is the member's address in the
-//   switched union, not a slot holding a value of its own; its slot holds
-//   that address, for a debugger (lower_tagged_case).
+//   IR_LOAD, assigning it an IR_STORE. There are two exceptions. A tagged
+//   union's case's it (spec 3.20) is the member's address in the switched
+//   union, not a slot holding a value of its own; its slot holds that
+//   address, for a debugger (lower_tagged_case). And a local the procedure
+//   returns may live in its result's memory, the caller's, its slot that
+//   result's hidden pointer ("A struct parameter" below,
+//   find_returned_locals).
+// - Temporaries (issue #274). What a statement works out in memory along
+//   the way, a call's result, a literal, an argument's copy, a view, an
+//   Any, a call's gathered '..' arguments, is a stack slot too, an IR_LOCAL
+//   the statement holds until it ends: the language promises none of them
+//   past that (spec 5.10, 3.16). Then the statements after it take the
+//   same slots again for their own, each a slot of the same IR type, or of
+//   the same size and alignment (Lowering.temporaries, emit_temporary), so
+//   a procedure's frame holds as many as one statement needs at once, not
+//   one for every temporary lowered: unoptimised, nothing else shares stack
+//   slots. A statement holding others (an if, a loop, a switch, a
+//   push_context) holds its header's, its condition's, range's or value's,
+//   until all of it ends (lower_statement). What may be read after its
+//   statement has a slot of its own (emit_slot), as a variable has: the
+//   array a view of a temporary sees (spec 5.17, view_of_copy), and the copy
+//   an Any of a value points at (lower_value_address).
 // - Parameters. A scalar parameter arrives as a value, %0 to %(count-1)
 //   (after the hidden ones for struct results and the context's, below).
 //   Parameters are read-only, so the value could be used as it is; but a
@@ -158,16 +176,40 @@
 //   scalar; p.x through a pointer checks p first, as p.* does.
 // - A struct parameter is a ptr to a copy the caller makes in a temporary
 //   of its own, so the callee only reads it and nothing the callee does
-//   changes it. A struct result is a hidden ptr parameter, one per struct
-//   result in result order, before the visible ones; return copies the
-//   value into it, and the IR's results are the scalar results only. The
-//   caller passes a temporary for each, never the place the result is
-//   going, and copies it there after the call (lower_call_results): so
-//   `g1, g2 = f();` gives the right answer even when f returns g2, g1. The
-//   temporary stays fresh: it's copied out wherever its value goes, even
-//   into a view (view_of_copy), so nothing the callee reads points at it. A
-//   literal is built in a temporary too, and copied: `v = Vec2.{v.y, v.x};`
-//   reads v whole before writing it.
+//   changes it. A literal, a call's result or a string literal passed as an
+//   argument is the caller's copy already: the temporary it was built in,
+//   which nothing else sees (is_fresh_value). A struct result is a hidden
+//   ptr parameter, one per struct result in result order, before the
+//   visible ones, and the IR's results are the scalar results only. It
+//   points at memory of the caller's that the callee can't reach
+//   otherwise: return writes there, building a literal there or passing it
+//   on as a returned call's own result pointer, and copies anything else
+//   there (lower_value_into). The caller passes a temporary of the
+//   statement's for each (emit_temporary), never a place the callee may
+//   read, and copies it to where the result is going after the call
+//   (lower_call_results): so `g1, g2 = f();` gives the right answer even
+//   when f returns g2, g1. Only memory nothing the callee reads can reach
+//   is passed instead (lower_value_into): a returned call is given the
+//   returning procedure's own result pointer, a call that is array_add's
+//   item the item's temporary, and a call a declaration takes, `v :=
+//   make(3);` or `ok, w := split(v);`, the variable a declaration gives it
+//   to, when the program never takes that variable's address
+//   (Ast_Var.address_taken): no pointer to it then exists for the callee
+//   to read it through, a pointer kept from a loop's previous turn
+//   included. A literal such a declaration takes is built in the variable
+//   too. The temporary stays fresh, as nothing else ever points at it:
+//   it's copied out into any other variable or view (view_of_copy), and
+//   passed as it is only as a later call's argument, which that callee
+//   only reads. A literal put into a place the program can name, an
+//   assignment's target, is built in a temporary too, and copied: `v =
+//   Vec2.{v.y, v.x};` reads v whole before writing it. And a local the
+//   procedure returns lives in the memory its result pointer points at,
+//   with no slot of its own, when every return in its scope gives it as
+//   that result, no defer is in its scope and its address is never taken
+//   (find_returned_locals, C compilers' "named return value
+//   optimisation"): `return v;` then copies nothing, and `v, ok :=
+//   forward(d - 1);` passes the caller's memory down as forward's own
+//   result pointer.
 // - Structs to and from C (issue #236, spec 7.6). A foreign procedure, a
 //   #c_call one and a call through a #c_call value have C's signature
 //   (Ir_Proc.c_abi), not Rig's: a struct, a union or a tagged union
@@ -184,15 +226,16 @@
 //   the pieces, one or two IR results. A call loads an argument's pieces
 //   at offsets 0 and 8 of its value once it's worked out, or passes a
 //   copy's address (pass_c_argument), and stores a result's pieces into a
-//   temporary of its own, the call's value; a #c_call body stores each
+//   temporary of the statement's, the call's value; a #c_call body stores each
 //   aggregate parameter C passes into a slot of its own in its prologue,
 //   which a debugger shows by value (receive_c_parameter), and its return
 //   copies an aggregate result C takes in registers into a temporary and
-//   loads the pieces from it after the defers (lower_statement's
-//   AST_RETURN). Every such temporary is a piece slot, its size rounded up
-//   to 8 on Linux, aligned to 8 (emit_piece_slot), so a piece's load or
-//   store never reaches past it and is aligned as its scalar; an argument
-//   is copied into one first when its own bytes aren't so: on Linux one
+//   loads the pieces from it after the defers (lower_statement_body's
+//   AST_RETURN). Every such temporary, and the prologue's slot, is a piece
+//   slot, its size rounded up to 8 on Linux, aligned to 8
+//   (emit_piece_temporary, emit_piece_slot), so a piece's load or store
+//   never reaches past it and is aligned as its scalar; an argument is
+//   copied into one first when its own bytes aren't so: on Linux one
 //   whose size isn't a multiple of 8, so its last piece reads none of the
 //   bytes after it (on Windows a piece is exactly the aggregate's size),
 //   and on either one aligned below its piece, a Vector2's 4 under an f64's
@@ -211,35 +254,39 @@
 //   a view of the array itself when it's a place, so a procedure given it
 //   changes it, or when it's a constant or a part of one, its read-only
 //   global; otherwise of a temporary of the view's own, the array copied
-//   into it once it's worked out (lower_view_of, view_of_copy). A literal is
-//   built element by element in a temporary of its own, and a view never
-//   sees that temporary, nor a call's result's: running the same place again
-//   in a loop can't rebuild what an old view still reads. A call's '..'
-//   arguments one by one (spec 5.10) are built the same way, into a [N]T
-//   temporary of their own, but the callee's view sees it: it is filled
-//   before the call and read by it alone. It is a slot of the caller's
-//   frame, one per call lowered (a call in deferred code is lowered at each
-//   way out, and gets one each time), filled again each time the call runs
+//   into it once it's worked out (lower_view_of, view_of_copy), a slot no
+//   later statement takes for its own temporaries, as spec 5.17 keeps it
+//   until the procedure returns. A literal is built element by element in a
+//   statement's temporary, and a view never sees that temporary, nor a
+//   call's result's: running the same place again in a loop can't rebuild
+//   what an old view still reads. A call's '..' arguments one by one (spec
+//   5.10) are built the same way, into a [N]T temporary of their own, but
+//   the callee's view sees it: it is filled before the call and read by it
+//   alone. It is a temporary of the statement holding the call, a slot of
+//   the caller's frame that the statements after it take again for their
+//   own (the header's "Temporaries"), filled again each time the call runs
 //   (lower_variadic_argument), so a view kept past the call may see it
-//   rebuilt, or dangle once the caller returns; the language promises it
-//   only until the end of the statement holding the call (spec 5.10). A
-//   spread, ..e, is an array, a resizable array or a view argument as any
-//   other (lower_variadic_argument). for over an array, a resizable array,
-//   a view or a string takes its data and count once, then counts an index
-//   up to the count (lower_for_sequence). A global view of a literal, or of
-//   an array constant, points at a global array of its own (constant_bytes).
+//   rebuilt, or overwritten by a later statement, or dangle once the
+//   caller returns; the language promises it only until the end of the
+//   statement holding the call (spec 5.10). A spread, ..e, is an array, a
+//   resizable array or a view argument as any other
+//   (lower_variadic_argument). for over an array, a resizable array, a view
+//   or a string takes its data and count once, then counts an index up to
+//   the count (lower_for_sequence). A global view of a literal, or of an
+//   array constant, points at a global array of its own (constant_bytes).
 // - A resizable array, [..]T (spec 3.17), is an aggregate of 40 bytes
 //   whose first 16 are a view's, its count and data, then allocated at 16
 //   and allocator, Preload's Allocator, at 24. Indexing, for, .count and
 //   .data read it as a view (type_has_view_fields). Where it meets a []T
 //   (an argument, a spread, an assignment, a cast, a multi-assign), its
-//   count and data are read there, into a view slot of its own
+//   count and data are read there, into a view temporary of the statement's
 //   (lower_view_of_resizable); its elements lie elsewhere, so unlike an
 //   array's view (view_of_copy) nothing more is copied. A call of a
 //   built-in procedure (array_add, ...) is a call of Preload's helper
 //   (__array_add, ...), given the element's size and an item by the address
-//   of a copy, with the checks that need the call's T or place around it,
-//   at the built-in's name (lower_builtin_call).
+//   of a copy, or of a local variable whose address the program never takes
+//   (item_in_place), with the checks that need the call's T or place around
+//   it, at the built-in's name (lower_builtin_call).
 // - A string (spec 3.8) is a view of bytes, laid out as one: s[i], .count,
 //   .data and for are a view's. A literal's bytes are a constant global of
 //   their own, str.N, one per literal however often it's reached
@@ -253,17 +300,18 @@
 //   (constant_bytes).
 // - Any (issue #153, spec 3.16) is a struct of Preload's, 16 bytes: a
 //   description's address, then a value's. Where the checker converted a
-//   value to one (Ast.to_any), it's built in a slot of its own, the value's
-//   address worked out first: a place's own, its checks included, so the
-//   Any sees the place change and writing through it changes the place; or
-//   a copy's, a temporary of the value's type the value is put into
-//   (lower_value_address). Then the Any's slot gets the value's type's
-//   description's address and the value's (lower_any). An Any going where
-//   an Any goes is copied as any struct is, never converted again. Both
-//   slots are the procedure's, one per conversion lowered, filled again
-//   each time it runs: a copy lives as long as the procedure's frame, but
-//   the language promises it only to the end of the statement holding the
-//   conversion.
+//   value to one (Ast.to_any), it's built in a temporary of the statement's,
+//   the value's address worked out first: a place's own, its checks
+//   included, so the Any sees the place change and writing through it
+//   changes the place; or a copy's, a slot of the value's type the value is
+//   put into (lower_value_address). Then the Any's slot gets the value's
+//   type's description's address and the value's (lower_any). An Any going
+//   where an Any goes is copied as any struct is, never converted again.
+//   The Any's slot is shared with the statements after its own (the
+//   header's "Temporaries"); the copy's is the procedure's, one per
+//   conversion lowered, filled again each time it runs: a copy lives as long
+//   as the procedure's frame, but the language promises it only to the end
+//   of the statement holding the conversion.
 // - Types' descriptions (issue #153, spec 3.16, 5.19). type_info(T) is the
 //   address of T's description, a read-only global, type_info.N, laid out
 //   as Preload's struct for T's kind (types.h's TYPE_INFO_* constants).
@@ -289,7 +337,7 @@
 //   block it leaves (lower_defers): at a block's end its own, down to its
 //   mark, if control gets there (leave_block); at a return all of them,
 //   down to mark 0, after its values are worked out and its aggregates
-//   copied into the caller's temporaries; and at a break or a continue
+//   written into the caller's result memory; and at a break or a continue
 //   those since its loop's body began, down to the body's mark. Then the
 //   block drops its registrations. So the code grows by a copy per way out,
 //   with no flag tested at run time, and the interpreter, which runs the
@@ -321,24 +369,24 @@
 // - What a debugger needs (ir.h's "Debug information") is kept as the code
 //   is lowered: each instruction is stamped with the position and scope of
 //   the statement being lowered (Lowering.pos and scope, emit_in);
-//   lower_statement moves to each statement's first token, a loop or an if
-//   back to its keyword for its own code (but the jumps out of an if's
+//   lower_statement_body moves to each statement's first token, a loop or an
+//   if back to its keyword for its own code (but the jumps out of an if's
 //   blocks, at their '}'), a switch to its `if` (but the jumps out of its
-//   cases, at its '}', and a #through's, at the #through), a failing check
-//   to the check. A call's default values are all at the statement holding
-//   the call, their failing checks too (emitted_at): a default may be
-//   written in another file. While compiling, a failure in them is at its
-//   own place still (fail_in_place). Each block that's a scope adds an
-//   Ir_Scope (lower_scoped_block, lower_push_context, the loops, which are
-//   one, and a switch's cases), and so does a declaration that hides a
-//   name a debugger shows, for the rest of its block (lower_statement).
+//   cases, at its '}', and a #through's, at the #through), a failing check to
+//   the check. A call's default values are all at the statement holding the
+//   call, their failing checks too (emitted_at): a default may be written in
+//   another file. While compiling, a failure in them is at its own place
+//   still (fail_in_place). Each block that's a scope adds an Ir_Scope
+//   (lower_scoped_block, lower_push_context, the loops, which are one, and a
+//   switch's cases), and so does a declaration that hides a name a debugger
+//   shows, for the rest of its block (lower_statement_body).
 //   Each local variable (an iterator and it_index too) and parameter adds
 //   an Ir_Var (add_local_var, and the parameters in lower_body; a global
 //   is an Ir_Global instead), and so does each constant a debugger shows
 //   (add_constant), a top-level one in the module's constants (ir_lower):
 //   not one naming a procedure, unless it hides a name a debugger shows,
 //   nor one in a block no debugger can stop in, or hiding a name after
-//   code that can't go on (lower_statements, lower_statement).
+//   code that can't go on (lower_statements, lower_statement_body).
 //   So does the context, an artificial one: the hidden parameter, arg 1, or
 //   main's and a run's slot, a local (lower_body), or a push_context's
 //   slot, a local of its block's scope at its keyword (lower_push_context).
@@ -463,6 +511,35 @@ struct Loop {
     s64 defers;  // l->defers.count when the loop's body began: what a break or continue leaves
 };
 
+// A slot of the procedure being lowered that statements share for their
+// temporaries (emit_temporary_bytes): its IR_LOCAL's value, its address, and
+// what it was made as, the IR_LOCAL's type (IR_VOID for bytes), size and
+// alignment (0 for a scalar's), which a temporary taken again must match.
+struct Temporary {
+    s32 slot;
+    Ir_Type type;
+    s64 size;
+    u32 align;
+    bool held;  // a statement being lowered took it, and it's not free until that statement ends
+};
+
+// A local the procedure being lowered returns that lives in an aggregate
+// result's memory, with no slot of its own (issue #274, NRVO): its
+// declaration, and that result's hidden pointer, the parameter %pointer,
+// which is the variable's slot wherever lowering uses it
+// (find_returned_locals). That memory is safe for it: it's the caller's,
+// which no code of the procedure reaches any other way, a temporary of the
+// caller's, a variable whose address the caller never takes, or the
+// caller's own result memory passed on, in turn one of those (the header's
+// "A struct parameter"). So the procedure sees the local change only
+// through its name, as in a slot of its own, and the caller looks at that
+// memory only once the procedure has returned; only a debugger, stopped in
+// the procedure, sees the caller's variable change as the local does.
+struct Returned_Local {
+    Ast_Var *var;
+    s32 pointer;
+};
+
 struct Lowering {
     Arena *arena;
     Diagnostics *diag;        // the source files' paths, which runtime errors name, and the one error
@@ -513,6 +590,34 @@ struct Lowering {
     Array<Loop> loops;        // the loops around the statement being lowered, innermost last
     Array<Deferred> defers;   // the defers reached in the blocks being lowered, in the order reached,
                               // the outermost block's first (lower_defers)
+    // A statement's temporaries (issue #274): a call's result, a literal, an
+    // argument's copy, a view, an Any, the array a call's '..' arguments
+    // are gathered into, a #caller_location, a piece slot. The language
+    // promises each only until the end of the statement holding it (spec
+    // 5.10, 3.16), so once the statement ends its slot is free, and a later
+    // statement takes it again for a temporary of the same type, size and
+    // alignment (emit_temporary_bytes): unoptimised, nothing else shares
+    // stack slots, and a frame holding one slot per temporary lowered grew
+    // with every statement. What may be read after its statement keeps a
+    // slot of its own, never one of these (emit_slot, emit_piece_slot or a
+    // plain IR_LOCAL): a variable, the array a view of a temporary sees
+    // (spec 5.17, view_of_copy), the copy an Any of a value points at
+    // (lower_value_address), a loop's, a switch's and a push_context's
+    // slots. A statement holds what it takes until it ends, what its header
+    // takes included (an if's or a while's condition, a for's range, a
+    // switch's value), so the statements inside it never take those
+    // (lower_statement). `temporaries` are the procedure's, emptied
+    // where a procedure's lowering is set up (lower_body, ir_lower_run); a
+    // body ends with nothing held, as every statement frees what it took,
+    // but #run e's operand, lowered outside any statement, holds its own
+    // until the next set-up.
+    Array<Temporary> temporaries;  // every shared slot of the procedure being lowered, in the order made
+    Array<s32> held;               // indexes into temporaries of those held, in the order taken
+    // The locals the procedure being lowered returns that live in its
+    // results' memory (Returned_Local), found before its body is lowered
+    // (lower_body's find_returned_locals); none in a #run e's procedure
+    // (ir_lower_run).
+    Array<Returned_Local> returned_locals;
     bool repeating;           // lowering deferred code again, a copy after its first (lower_deferred):
                               // lowering's one error was reported at the first, so it isn't again
     bool bounds_checks;       // whether a[i] is checked against a's count: rig build's
@@ -541,11 +646,11 @@ struct Lowering {
     s64 described;                          // describing's next to fill
     s32 type_info_count;                    // the type_info.N made so far
     // Where the instructions being emitted come from (ir.h's "Debug
-    // information"): every one emitted gets them. lower_statement sets pos
-    // to each statement's; a loop, an if and a failing check set it to the
-    // place that stands for their own code, a block that's a scope sets
-    // scope while its statements are lowered, and a declaration that hides
-    // a name a debugger shows (lower_statement's AST_VAR and AST_CONST,
+    // information"): every one emitted gets them. lower_statement_body sets
+    // pos to each statement's; a loop, an if and a failing check set it to
+    // the place that stands for their own code, a block that's a scope sets
+    // scope while its statements are lowered, and a declaration that hides a
+    // name a debugger shows (lower_statement_body's AST_VAR and AST_CONST,
     // lower_multi_var) sets it to the scope it starts, until the end of its
     // block. While a call's default values are lowered, filled_at stands in
     // for pos (emitted_at), but for a failure on demand (fail_in_place).
@@ -558,7 +663,7 @@ struct Lowering {
     s32 scope;                // an index in proc->scopes; -1 in the procedures the compiler makes
     s32 block_scope;          // the scope of the block whose statements are being lowered (lower_block),
                               // which a hiding declaration's doesn't replace: where a constant that
-                              // hides nothing is recorded (lower_statement's AST_CONST)
+                              // hides nothing is recorded (lower_statement_body's AST_CONST)
     bool is_entry;            // the procedure being lowered is Rig's main, C's main: its returns
                               // give C's int, 0
     // The context (spec 7.10): Preload's declarations of it, from the tree
@@ -727,10 +832,23 @@ static s32 new_scope(Lowering *l, Position pos) {
     return (s32)(l->proc->scopes.count - 1);
 }
 
+// The hidden result pointer local `var` lives at, when it's one the
+// procedure being lowered returns in a result's memory (Returned_Local);
+// -1 for any other.
+static s32 returned_local_pointer(Lowering *l, Ast_Var *var) {
+    for (s64 i = 0; i < l->returned_locals.count; i++) {
+        if (l->returned_locals[i].var == var) return l->returned_locals[i].pointer;
+    }
+    return -1;
+}
+
 // Records the variable `decl` (an Ast_Var: a local, an iterator, it_index)
-// living in the stack slot %slot, declared in `scope`.
+// living in the stack slot %slot, declared in `scope`; or, for a local the
+// procedure returns in a result's memory, at that result's pointer, %slot
+// too (IR_VAR_RESULT, returned_local_pointer).
 static void add_local_var(Lowering *l, Ast_Var *decl, s32 slot, s32 scope) {
-    array_add(&l->proc->vars, Ir_Var{decl->name, decl->type, decl->pos, scope, IR_VAR_SLOT, slot, 0, 0, false, {}});
+    Ir_Var_Kind kind = returned_local_pointer(l, decl) >= 0 ? IR_VAR_RESULT : IR_VAR_SLOT;
+    array_add(&l->proc->vars, Ir_Var{decl->name, decl->type, decl->pos, scope, kind, slot, 0, 0, false, {}});
 }
 
 // Records the variable context (spec 7.10), a *Context the compiler made,
@@ -756,7 +874,7 @@ static Type *debug_constant_type(Type *t) {
 // Whether a debugger shows constant `c` (ir.h's "Constants"): a number, a
 // bool, null or data, but not one naming a procedure, which a debugger
 // knows by the procedure's own name (unless it hides a name a debugger
-// shows: lower_statement), nor an alias (spec 3.22), which is a type, no
+// shows: lower_statement_body), nor an alias (spec 3.22), which is a type, no
 // value, and adds no debug type of its own: the type is its own.
 static bool is_shown_constant(Ast_Const *c) { return !c->alias && !c->proc && (c->is_constant || c->is_data); }
 
@@ -765,10 +883,10 @@ static String debug_scope_at(Lowering *l, Position pos);
 // Records constant `c` for a debugger (ir.h's "Constants"), declared in
 // `scope` of the procedure being lowered, or at the top level when scope is
 // -1: a number, a bool or null as its bits; data, a pointer to a literal,
-// or a procedure (one that hides a name: lower_statement), as its read-only
-// const.N, which resolve_constant_globals finds once every body is lowered
-// (a use later in the body may make it, and it then keeps the number such a
-// use gives it). Nothing on demand: a compile-time module is never
+// or a procedure (one that hides a name: lower_statement_body), as its
+// read-only const.N, which resolve_constant_globals finds once every body is
+// lowered (a use later in the body may make it, and it then keeps the number
+// such a use gives it). Nothing on demand: a compile-time module is never
 // compiled, so nothing describes it.
 static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
     if (l->on_demand) return;
@@ -791,13 +909,13 @@ static void add_constant(Lowering *l, Ast_Const *c, s32 scope) {
 // a debugger shows here: a global variable, a top-level constant, a
 // procedure, a parameter, or a local or a constant of the current scope or
 // of one around it (one of a block that has ended is visible no more).
-// Such a declaration starts a scope of its own (lower_statement says why).
-// Any procedure's name counts, though a debugger knows some by no such
+// Such a declaration starts a scope of its own (lower_statement_body says
+// why). Any procedure's name counts, though a debugger knows some by no such
 // name (a #compiler one has no code, a foreign one may have another C name:
-// Preload's __free is C's free): a scope that hides nothing is harmless.
-// On demand, a global or a procedure no body has used yet isn't seen, nor
-// any constant, which that lowering doesn't record; that changes only the
-// scopes, which a compile-time module, never compiled, gives no debugger.
+// Preload's __free is C's free): a scope that hides nothing is harmless. On
+// demand, a global or a procedure no body has used yet isn't seen, nor any
+// constant, which that lowering doesn't record; that changes only the scopes,
+// which a compile-time module, never compiled, gives no debugger.
 static bool hides_a_name(Lowering *l, String name) {
     if (table_get(&l->shown_names, name)) return true;
     for (s64 i = 0; i < l->proc->vars.count; i++) {
@@ -1111,6 +1229,43 @@ static s32 emit_slot(Lowering *l, Type *t) {
     return local->result;
 }
 
+// A temporary of the statement being lowered (Lowering.temporaries): a slot
+// of IR type `type`, or of `size` bytes aligned to `align` when `type` is
+// IR_VOID, held until the statement ends; its address. A free one made the
+// same way by an earlier statement is taken again; only when there's none
+// is a new IR_LOCAL made, in the current block: an IR_LOCAL is the frame's
+// from the call's start (ir.h), so a later statement may use it in any
+// block. A linear search: the pool only ever holds as many slots of a kind
+// as one statement needs at once.
+static s32 emit_temporary_bytes(Lowering *l, Ir_Type type, s64 size, u32 align) {
+    for (s64 i = 0; i < l->temporaries.count; i++) {
+        Temporary *t = &l->temporaries[i];
+        if (t->held || t->type != type || t->size != size || t->align != align) continue;
+        t->held = true;
+        array_add(&l->held, (s32)i);
+        return t->slot;
+    }
+    Ir_Instr *local = emit(l, IR_LOCAL, type);
+    local->constant = (u64)size;
+    local->align = align;
+    array_add(&l->temporaries, Temporary{local->result, type, size, align, true});
+    array_add(&l->held, (s32)(l->temporaries.count - 1));
+    return local->result;
+}
+
+// A temporary for a value of type t, a slot as emit_slot makes one, but
+// shared with the statements after this one (emit_temporary_bytes): only
+// for what the language promises until the end of its statement. What
+// lasts longer never comes from here but has a slot of its own (emit_slot,
+// emit_piece_slot or a plain IR_LOCAL): a variable's slot, the array a view
+// of a temporary sees (view_of_copy), the copy an Any of a value points at
+// (lower_value_address), a loop's, a switch's and a push_context's slots,
+// and a #c_call parameter's (receive_c_parameter).
+static s32 emit_temporary(Lowering *l, Type *t) {
+    if (!type_is_aggregate(t)) return emit_temporary_bytes(l, ir_type_of(t), 0, 0);
+    return emit_temporary_bytes(l, IR_VOID, t->size, (u32)t->align);
+}
+
 // The value %value, of type t, put into the memory at %to: a scalar
 // stored, an aggregate (%value the address of its bytes) copied whole. The
 // copy is a memmove, so `a = a;` and `x = p.*;` with p pointing at x copy
@@ -1217,6 +1372,15 @@ static s32 emit_piece_slot(Lowering *l, Type *t) {
     return local->result;
 }
 
+// The same, as a temporary of the statement being lowered, shared with the
+// statements after it (emit_temporary_bytes): a call's argument or result,
+// or a return's result, which C passes in pieces. Only a #c_call
+// parameter's, which lives for the whole body, is a slot of its own
+// (receive_c_parameter).
+static s32 emit_piece_temporary(Lowering *l, Type *t) {
+    return emit_temporary_bytes(l, IR_VOID, c_piece_bytes(l->target, t), 8);
+}
+
 // A #c_call procedure's aggregate parameter of type t, which C passes by
 // value as `part`: a slot of its own, filled in the prologue, where the
 // body reads it and a debugger shows it by value, as clang's -O0 keeps an
@@ -1307,8 +1471,8 @@ static s32 load_view_data(Lowering *l, s32 view) {
 }
 
 // A view of type t (a view or a string) of `count` elements at %data, built
-// in a temporary of its own (the view's value is its address, as every
-// aggregate's):
+// in a temporary of the statement's (emit_temporary; the view's value is
+// its address, as every aggregate's):
 //
 //     %v = local 16 align 8
 //     %n = const i64 COUNT
@@ -1317,7 +1481,7 @@ static s32 load_view_data(Lowering *l, s32 view) {
 //     %d = ptradd %v, %8
 //     store ptr %data, %d
 static s32 emit_view(Lowering *l, Type *t, s64 count, s32 data) {
-    s32 view = emit_slot(l, t);
+    s32 view = emit_temporary(l, t);
     emit_store(l, IR_I64, emit_constant(l, IR_I64, (u64)count), emit_field_address(l, view, VIEW_COUNT_OFFSET));
     emit_store(l, IR_PTR, data, emit_field_address(l, view, VIEW_DATA_OFFSET));
     return view;
@@ -1355,7 +1519,10 @@ static s32 literal_bytes(Lowering *l, Ast_String *literal) {
 // temporaries out of every view's reach, fresh for the next call. A
 // parameter (the caller's copy), a loop's iterator or a cast is copied for
 // the same reason, and so writing through the view can't change what
-// mustn't change.
+// mustn't change. The copy is a slot of its own (emit_slot), never one the
+// statements after this one share (emit_temporary): a view of a temporary
+// is valid until the procedure returns (spec 5.17), so a view kept in a
+// variable sees its array after its statement.
 static s32 view_of_copy(Lowering *l, Type *array, s32 value) {
     s32 data = emit_slot(l, array);
     emit_put(l, array, value, data);
@@ -1377,14 +1544,15 @@ static s32 lower_view_of(Lowering *l, Ast *e) {
     return view_of_copy(l, e->type, lower_expr(l, e));
 }
 
-// The []T a [..]T converts to (spec 3.17): a view slot of its own holding
-// the array's count and data, read now. `array` is the [..]T's address
-// (its value, as every aggregate's). The elements lie elsewhere, so the
-// view sees them where they are, whatever the array is (a place, a call's
-// result, a parameter): nothing is copied but the two. The view is read
-// where the conversion is, as v[f()] reads v before f runs: it doesn't see
-// a later change of the array's count, and is invalid once the array grows
-// or is freed, its memory given back (a memory error, spec 8.6).
+// The []T a [..]T converts to (spec 3.17): a view temporary of the
+// statement's (emit_temporary) holding the array's count and data, read
+// now. `array` is the [..]T's address (its value, as every aggregate's).
+// The elements lie elsewhere, so the view sees them where they are,
+// whatever the array is (a place, a call's result, a parameter): nothing
+// is copied but the two. The view is read where the conversion is, as
+// v[f()] reads v before f runs: it doesn't see a later change of the
+// array's count, and is invalid once the array grows or is freed, its
+// memory given back (a memory error, spec 8.6).
 //
 //     %v = local 16 align 8
 //     %n = load i64 %array             (its count, at 0)
@@ -1396,7 +1564,7 @@ static s32 lower_view_of(Lowering *l, Ast *e) {
 //     %vd = ptradd %v, %offset
 //     store ptr %d, %vd
 static s32 lower_view_of_resizable(Lowering *l, Type *resizable, s32 array) {
-    s32 view = emit_slot(l, type_view_of(resizable->element));
+    s32 view = emit_temporary(l, type_view_of(resizable->element));
     s32 count = load_view_count(l, array);
     s32 data = load_view_data(l, array);
     emit_store(l, IR_I64, count, emit_field_address(l, view, VIEW_COUNT_OFFSET));
@@ -1459,6 +1627,12 @@ static s32 lower_value(Lowering *l, Ast *e, Type *to) {
 //     %t = local i64             (a copy of 7)
 //     %7 = const i64 7
 //     store i64 %7, %t
+//
+// The copy is a slot of its own (emit_slot), never one the statements after
+// this one share (emit_temporary): an Any kept in a variable points at it
+// after its statement. The language promises the copy only to the end of
+// that statement (spec 3.16), but programs read one later
+// (tests/run/basic_print_values, issue #301).
 static s32 lower_value_address(Lowering *l, Ast *e, bool place) {
     if (place) return lower_address(l, e);
     s32 copy = emit_slot(l, e->type);
@@ -1466,11 +1640,12 @@ static s32 lower_value_address(Lowering *l, Ast *e, bool place) {
     return copy;
 }
 
-// e's value as an Any of struct type `any` (e->to_any set): a slot of its
-// own holding e's type's description's address (type_info_global) at
-// ANY_TYPE_OFFSET and lower_value_address's at ANY_VALUE_OFFSET; its
-// address. The value's address is worked out first, a place's checks and
-// a copy's value included, then the Any is filled (spec 3.16):
+// e's value as an Any of struct type `any` (e->to_any set): a temporary of
+// the statement's (emit_temporary) holding e's type's description's
+// address (type_info_global) at ANY_TYPE_OFFSET and lower_value_address's
+// at ANY_VALUE_OFFSET; its address. The value's address is worked out
+// first, a place's checks and a copy's value included, then the Any is
+// filled (spec 3.16):
 //
 //     %a = local 16 align 8
 //     %d = addr @type_info.N
@@ -1479,13 +1654,15 @@ static s32 lower_value_address(Lowering *l, Ast *e, bool place) {
 //     %v = ptradd %a, %8
 //     store ptr %value, %v
 //
-// The Any's slot, and a copy's, are slots of the procedure's frame, one per
-// conversion lowered, filled again each time it runs: the language promises
-// the copy only to the end of the statement holding the conversion.
+// The Any's slot is shared with the statements after this one: what keeps
+// the Any past its statement, a variable, keeps a copy of it. A value's
+// copy is a slot of the procedure's frame, one per conversion lowered,
+// filled again each time it runs (lower_value_address): the language
+// promises it only to the end of the statement holding the conversion.
 static s32 lower_any(Lowering *l, Ast *e, Type *any) {
     RIG_ASSERT(type_is_aggregate(any) && any->size == ANY_SIZE);
     s32 value = lower_value_address(l, e, e->to_any == ANY_PLACE);
-    s32 slot = emit_slot(l, any);
+    s32 slot = emit_temporary(l, any);
     Ir_Instr *description = emit(l, IR_ADDR, IR_PTR);
     description->target = type_info_global(l, e->type);
     emit_store(l, IR_PTR, description->result, emit_field_address(l, slot, ANY_TYPE_OFFSET));
@@ -1544,12 +1721,12 @@ static String runtime_error_prefix(Lowering *l, Position at) {
 // what a default #caller_location is at a call that leaves its parameter
 // out (lower_call_results), and what a built-in procedure that can reach
 // the allocator passes its helper (lower_builtin_call). The address of a
-// temporary of its own, filled here. file views the path messages name
-// `at`'s file by, as runtime_error_prefix's PATH does, so a place and a
-// runtime error at it name the same file; its bytes are a constant global,
-// one per file (Lowering.path_globals), made the first time. line and
-// column are `at`'s, counted from 1 (spec 2.2). Each field is put at its
-// offset in Preload's struct, `file: string; line: int; column: int;`, 32
+// temporary of the statement's (emit_temporary), filled here. file views the
+// path messages name `at`'s file by, as runtime_error_prefix's PATH does, so
+// a place and a runtime error at it name the same file; its bytes are a
+// constant global, one per file (Lowering.path_globals), made the first time.
+// line and column are `at`'s, counted from 1 (spec 2.2). Each field is put at
+// its offset in Preload's struct, `file: string; line: int; column: int;`, 32
 // bytes:
 //
 //     %p = local 32 align 8
@@ -1569,7 +1746,7 @@ static s32 lower_source_location(Lowering *l, Position at) {
     while (l->path_globals.count <= at.file) array_add(&l->path_globals, -1);
     String path = l->diag->files[at.file].path;
     if (l->path_globals[at.file] < 0) l->path_globals[at.file] = add_bytes(l, path);
-    s32 place = emit_slot(l, t);
+    s32 place = emit_temporary(l, t);
     s32 file = emit_field_address(l, place, t->fields[0].offset);
     s32 count = emit_constant(l, IR_I64, (u64)path.count);
     emit_store(l, IR_I64, count, emit_field_address(l, file, VIEW_COUNT_OFFSET));
@@ -1918,7 +2095,7 @@ static Ir_Pred ir_pred_of(Token_Kind op, Type *t) {
 // right]); the IR has no phis, so a stack slot holds it instead, which
 // LLVM's mem2reg turns back into a phi when it optimises.
 static s32 lower_logical(Lowering *l, Ast_Binary *b) {
-    s32 slot = emit(l, IR_LOCAL, IR_I1)->result;
+    s32 slot = emit_temporary(l, &type_bool);
     s32 left = lower_value(l, b->left, &type_bool);
     emit_store(l, IR_I1, left, slot);
     s32 test = l->block;
@@ -2249,20 +2426,21 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
     }
 }
 
-// A struct literal, T.{a, b} or T.{y = b}, built in a temporary of its
-// own: zeroed first (the fields not given are zero, and so is the padding
-// between fields, which a copy then carries along), then each value given
-// put into its field, in the order written. Its value is the temporary's
-// address, copied from wherever it's used, a view's own temporary included
-// (view_of_copy). Never built in the place it's going, nor where anything
-// else can read it: `v = Vec2.{v.y, v.x};` reads v's fields before the copy
-// writes v.
+// A struct literal, T.{a, b} or T.{y = b}, built in the memory at %at:
+// zeroed first (the fields not given are zero, and so is the padding
+// between fields, which any copy of the value carries along), then each
+// value given put into its field, in the order written. Returns at. The
+// memory is a temporary of the statement's (lower_literal), or memory of
+// the caller's that nothing the values read can reach (lower_value_into: a
+// result pointer, an item's temporary, or the slot of the variable a
+// declaration declares, whose address the program never takes), never a
+// place the values may read: `v = Vec2.{v.y, v.x};` reads v's fields
+// before the copy writes v.
 //
-//     %t = local 8 align 4
-//     zero %t, 8
-//     store f32 %a, %t           (x, at 0)
+//     zero %at, 8
+//     store f32 %a, %at          (x, at 0)
 //     %4 = const i64 4
-//     %5 = ptradd %t, %4
+//     %5 = ptradd %at, %4
 //     store f32 %b, %5           (y, at 4)
 //
 // An array literal, T.[a, b] or .[a, b], is built the same way, element by
@@ -2276,52 +2454,61 @@ static void literal_parts(Ast_Literal *literal, Array<Literal_Part> *parts) {
 // index of the member it holds (Ast_Literal.tag), stored at 0 as the tag's
 // type, then that member's value, if it has one, at the members' offset:
 //
-//     %t = local 12 align 4      (Shape.{circle = c})
-//     zero %t, 12
+//     zero %at, 12               (Shape.{circle = c})
 //     %0 = const i8 0
-//     store i8 %0, %t            (the tag)
+//     store i8 %0, %at           (the tag)
 //     %4 = const i64 4
-//     %5 = ptradd %t, %4
+//     %5 = ptradd %at, %4
 //     copy %5, %c, 4             (circle, at 4)
 //
 // A literal whose names reach through anonymous members holds the
 // checker's groups, literals of the members' anonymous types
-// (Ast_Literal.written): it's still built in one temporary, zeroed once,
-// its values stored through the groups at their whole paths' offsets
+// (Ast_Literal.written): it's still built in one place, zeroed once, its
+// values stored through the groups at their whole paths' offsets
 // (literal_parts), in the order the program wrote them, not the groups'.
-static s32 lower_literal(Lowering *l, Ast_Literal *literal) {
+static s32 lower_literal_into(Lowering *l, Ast_Literal *literal, s32 at) {
     Type *t = literal->type;  // the checker gave an untyped literal the type it met
     if (literal->is_array) {
-        s32 temporary = emit_slot(l, t);
         for (s64 i = 0; i < literal->values.count; i++) {
-            s32 address = emit_field_address(l, temporary, i * t->element->size);
+            s32 address = emit_field_address(l, at, i * t->element->size);
             emit_put(l, t->element, lower_value(l, literal->values[i], t->element), address);
         }
-        return temporary;
+        return at;
     }
-    s32 temporary = emit_slot(l, t);
-    emit_zero(l, t, temporary);
+    emit_zero(l, t, at);
     if (t->is_tagged) {
         Ir_Type tag = ir_type_of(t->tag_type);
-        emit_store(l, tag, emit_constant(l, tag, (u64)literal->tag), temporary);
+        emit_store(l, tag, emit_constant(l, tag, (u64)literal->tag), at);
     }
     if (literal->written.count) {
         Array<Literal_Part> parts = {};
         literal_parts(literal, &parts);
         for (s64 i = 0; i < parts.count; i++) {
             Literal_Part *part = &parts[i];
-            s32 address = emit_field_address(l, temporary, part->offset);
+            s32 address = emit_field_address(l, at, part->offset);
             emit_put(l, part->type, lower_value(l, part->value, part->type), address);
         }
         array_free(&parts);
-        return temporary;
+        return at;
     }
     for (s64 i = 0; i < literal->values.count; i++) {
         Type_Field *field = &t->fields[literal->fields[i]];
-        s32 address = emit_field_address(l, temporary, field->offset);
+        s32 address = emit_field_address(l, at, field->offset);
         emit_put(l, field->type, lower_value(l, literal->values[i], field->type), address);
     }
-    return temporary;
+    return at;
+}
+
+// A literal built in a temporary of the statement's (emit_temporary), a
+// slot of its type (lower_literal_into); its value, as every aggregate's,
+// is the temporary's address, copied from wherever it's used, a view's
+// own temporary included (view_of_copy):
+//
+//     %t = local 8 align 4       (a Vec2)
+//     zero %t, 8
+//     ...
+static s32 lower_literal(Lowering *l, Ast_Literal *literal) {
+    return lower_literal_into(l, literal, emit_temporary(l, literal->type));
 }
 
 // A Type value (spec 7.12), which only a #modify block's code has, held as
@@ -2713,10 +2900,12 @@ static Ir_Proc *signature_of(Lowering *l, Type *t) {
 }
 
 // An argument's value, worked out, passed as a parameter of type t: an
-// aggregate copied into a temporary of its own, whose address is passed.
+// aggregate copied into a temporary, whose address is passed. The callee
+// reads it only while the call runs, so it's the statement's, shared with
+// the statements after it (emit_temporary).
 static s32 pass_argument(Lowering *l, s32 value, Type *t) {
     if (!type_is_aggregate(t)) return value;
-    s32 copy = emit_slot(l, t);
+    s32 copy = emit_temporary(l, t);
     emit_put(l, t, value, copy);
     return copy;
 }
@@ -2735,17 +2924,17 @@ static s32 lower_argument(Lowering *l, Ast *arg, Type *t) {
 // - a scalar: the value itself;
 // - pieces: each loaded right away, at offset 0 or 8, so they are the value
 //   as it is now, whatever the arguments after it change. The value is
-//   copied first into a piece slot (emit_piece_slot), aligned to 8, unless
-//   its own bytes hold each piece whole and aligned as the piece's scalar
-//   is, which a load assumes (an i64 or f64 to 8, an i32 to 4). So on
+//   copied first into a piece slot (emit_piece_temporary), aligned to 8,
+//   unless its own bytes hold each piece whole and aligned as the piece's
+//   scalar is, which a load assumes (an i64 or f64 to 8, an i32 to 4). So on
 //   Linux an aggregate whose size isn't a multiple of 8 is copied, the size
 //   rounded up to 8, and its last piece's load reads nothing past the
 //   value's own bytes: an S3 of 3 bytes, an element of an array of them, is
 //   never loaded with its neighbour's bytes. And so is one aligned below
 //   its piece, on either system: a Vector2, aligned to 4, read as one f64
 //   or i64;
-// - a reference: a copy in a temporary of its own, as a Rig procedure's
-//   aggregate argument is (pass_argument), its address passed;
+// - a reference: a copy in a temporary of the statement's, as a Rig
+//   procedure's aggregate argument is (pass_argument), its address passed;
 // - memory: the same, but the temporary aligned to 8 at least, whatever
 //   t's alignment: the call copies it again, onto the stack, and its
 //   byval's align 8 (llvm_backend.cpp's mark_c_parameters) promises LLVM
@@ -2758,7 +2947,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
         s32 from = value;
         s64 bytes = c_piece_bytes(l->target, t);
         if (bytes != t->size || t->align < (bytes < 8 ? bytes : 8)) {
-            from = emit_piece_slot(l, t);
+            from = emit_piece_temporary(l, t);
             emit_put(l, t, value, from);
         }
         for (s32 i = 0; i < part.piece_count; i++) {
@@ -2767,10 +2956,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
         return;
     }
     case C_PASS_MEMORY: {
-        Ir_Instr *local = emit(l, IR_LOCAL, IR_VOID);
-        local->constant = (u64)t->size;
-        local->align = (u32)(t->align < 8 ? 8 : t->align);
-        s32 copy = local->result;
+        s32 copy = emit_temporary_bytes(l, IR_VOID, t->size, (u32)(t->align < 8 ? 8 : t->align));
         emit_put(l, t, value, copy);
         array_add(args, copy);
         return;
@@ -2799,31 +2985,52 @@ static void add_argument(Lowering *l, const C_Part *c_params, s64 k, s32 value, 
 //   e seen as a view (lower_view_of: a place's own elements, a constant's
 //   read-only data, a temporary copy otherwise), a [..]T e as the view of
 //   its count and data read at the spread (lower_view_of_resizable, nothing
-//   copied), and the view's 16 bytes copied into a slot of their own, its
-//   elements never.
+//   copied), and the view's 16 bytes copied into a temporary
+//   (pass_argument), its elements never.
 // - The arguments one by one: built into a temporary of the checker's
 //   [N]T (Ast_Call.gathered), element by element at i * SIZE, each
 //   converted to T, as an array literal is (lower_literal); then the view
-//   of it, in a temporary of its own, passed as it is: the caller's fresh
-//   copy already, which nothing else sees. Both are slots of the caller's
-//   frame, one per call in the source, filled again each time the call
-//   runs (emit_slot).
+//   of it, in a second temporary, passed as it is: the caller's fresh copy
+//   already, which nothing else sees. Both are temporaries of the
+//   statement holding the call, shared with the statements after it
+//   (emit_temporary): the language promises the array only until that
+//   statement ends (spec 5.10).
 // - None, a [0]T: a view zeroed, its count 0 and its data null.
 static s32 lower_variadic_argument(Lowering *l, Ast_Call *call, s64 fixed, Type *view) {
     Ast *last = call->args.count > fixed ? call->args[call->args.count - 1] : nullptr;
     if (last && last->kind == AST_SPREAD) return lower_argument(l, ((Ast_Spread *)last)->operand, view);
     Type *array = call->gathered, *t = view->element;
     if (array->count == 0) {
-        s32 empty = emit_slot(l, view);
+        s32 empty = emit_temporary(l, view);
         emit_zero(l, view, empty);
         return empty;
     }
-    s32 temporary = emit_slot(l, array);
+    s32 temporary = emit_temporary(l, array);
     for (s64 i = fixed; i < call->args.count; i++) {
         s32 address = emit_field_address(l, temporary, (i - fixed) * t->size);
         emit_put(l, t, lower_value(l, call->args[i], t), address);
     }
     return emit_view(l, view, array->count, temporary);
+}
+
+static bool is_fresh_value(Ast *e, Type *t);
+static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at);
+
+// Whether a built-in's item e, of the element type `element`, can be passed
+// where it is (issue #274): a local variable's name, no using parameter's
+// field (Ast_Name.through), of exactly that type, held by no Any
+// (Ast.to_any), whose address the program never takes
+// (Ast_Var.address_taken). Its slot is then memory nothing but its name
+// reaches: never inside the array, nor where the allocator writes. Not a
+// global, which any procedure may change, nor a case's it
+// (Ast_Var.is_case_member), which is the member inside the switched union,
+// memory of another variable's.
+static bool item_in_place(Ast *e, Type *element) {
+    if (e->kind != AST_NAME || e->type != element || e->to_any != ANY_NONE) return false;
+    Ast_Name *name = (Ast_Name *)e;
+    if (name->through || name->decl->kind != AST_VAR) return false;
+    Ast_Var *var = (Ast_Var *)name->decl;
+    return !var->is_global && !var->is_case_member && !var->address_taken;
 }
 
 // A built-in procedure's call (spec 3.17): a call of the helper of
@@ -2834,11 +3041,17 @@ static s32 lower_variadic_argument(Lowering *l, Ast_Call *call, s64 fixed, Type 
 // - The caller's current context, which the helper takes as any Rig
 //   procedure does; then the arguments, left to right, as a call's: the
 //   array's pointer, then an index or a count, an int, then an item,
-//   converted to T and put into a temporary of its own, whose address goes.
-//   The item is always a copy, so one that is the array's own element is
-//   read before the helper grows the array or moves its elements, and the
-//   helper takes any T by its address and size. array_pop's result gets a
-//   temporary of T, whose address goes where an item's would.
+//   converted to T and put into a statement's temporary, whose address
+//   goes (a literal built there, a call given it as its result pointer:
+//   lower_value_into). The item is a copy, so one that is the array's own
+//   element is read before the helper grows the array or moves its
+//   elements, and the helper takes any T by its address and size. But a
+//   local variable of type T whose address the program never takes
+//   (item_in_place) is passed where it is (issue #274): it's never one of
+//   the array's elements, nor can the allocator the helper calls reach it,
+//   and the helper only reads it.
+//   array_pop's result gets a temporary of T, whose address goes where an
+//   item's would.
 // - The checks, each at the built-in's name, the place its message names
 //   (emit_runtime_check, emit_bounds_check): the pointer, for null, always.
 //   When bounds are checked (not under #no_abc or --no-bounds-checks, spec
@@ -2941,9 +3154,11 @@ static void lower_builtin_call(Lowering *l, Ast_Call *call, Array<s32> *results)
     array_add(&args, emit_constant(l, IR_I64, (u64)element->size));
     s32 index = -1;  // the index or the count, an i64
     for (s64 i = 1; i < call->args.count; i++) {
-        if (entry->takes_item && i == call->args.count - 1) {
-            s32 copy = emit_slot(l, element);
-            emit_put(l, element, lower_value(l, call->args[i], element), copy);
+        if (entry->takes_item && i == call->args.count - 1 && item_in_place(call->args[i], element)) {
+            array_add(&args, lower_address(l, call->args[i]));
+        } else if (entry->takes_item && i == call->args.count - 1) {
+            s32 copy = emit_temporary(l, element);
+            lower_value_into(l, call->args[i], element, copy);
             array_add(&args, copy);
         } else {
             index = lower_value(l, call->args[i], signature->params[i]);
@@ -2952,7 +3167,7 @@ static void lower_builtin_call(Lowering *l, Ast_Call *call, Array<s32> *results)
     }
     s32 popped = -1;
     if (entry->returns_item) {
-        popped = emit_slot(l, element);
+        popped = emit_temporary(l, element);
         array_add(&args, popped);
     }
     emit_null_check(l, array, at);
@@ -3137,10 +3352,18 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 // - A call through a procedure value works the value out first, the
 //   procedure called.
 // - Then a temporary for each aggregate result, passed as the hidden
-//   parameters, before the arguments: the callee's return copies the result
-//   there. Never the place the result is going, which the callee might read
-//   (f returning g2, g1 for `g1, g2 = f();`): the caller copies the
-//   temporaries there once the call is done.
+//   parameters, before the arguments: the callee's return writes the result
+//   there. Never a place the callee might read (f returning g2, g1 for
+//   `g1, g2 = f();`): the caller copies the temporaries there once the
+//   call is done. `into`, when given, has an
+//   entry for each result: an address there is passed for that aggregate
+//   result in place of a temporary (a Rig result's pointer, or a C sret's),
+//   and is its value in `results`; -1 asks for a temporary. Its caller
+//   makes sure nothing the callee reads can reach that memory
+//   (lower_value_into: the returning procedure's own result pointer, a
+//   temporary of the caller's own, or the slot of a variable the call's
+//   declaration declares, whose address the program never takes:
+//   lower_statement_body's AST_VAR, lower_multi_var).
 // - Then, when the callee takes the context (spec 7.10: a procedure with a
 //   body but a #c_call one or main, takes_context; through a value, one of
 //   a type that isn't #c_call, type_takes_context), the caller's current
@@ -3152,15 +3375,18 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   an aggregate one is copied into a temporary as soon as it's worked
 //   out, and the temporary's address passed. So the callee's parameter is
 //   the value as it was then, whatever happens to the variable it came
-//   from (the callee may change the global it was given). A #symmetric
-//   operator's swapped use (Ast_Call.reversed, spec 7.13) works its
-//   args[1], the left operand as written, out before its args[0], and
-//   passes the two in the parameters' order. With `first` >= 0, the left
-//   operand of x = x op e (Ast_Assign.derived, spec 7.13), args[0] or a
-//   reversed call's args[1], isn't lowered from the tree: `first` is x's
-//   value, read at the place the store goes to, and passed as an argument
-//   worked out first is, an aggregate copied before the other is worked
-//   out. Any other call passes -1.
+//   from (the callee may change the global it was given). A literal, a
+//   call's result or a string literal given to a Rig procedure
+//   (is_fresh_value) is passed as the temporary it was built in, which
+//   nothing else sees: the caller's copy already. A #symmetric operator's
+//   swapped use (Ast_Call.reversed, spec 7.13) works its args[1], the left
+//   operand as written, out before its args[0], and passes the two in the
+//   parameters' order. With `first` >= 0, the left operand of x = x op e
+//   (Ast_Assign.derived, spec 7.13), args[0] or a reversed call's args[1],
+//   isn't lowered from the tree: `first` is x's value, read at the place
+//   the store goes to, and passed as an argument worked out first is, an
+//   aggregate copied before the other is worked out. Any other call passes
+//   -1.
 // - A '..T' parameter (spec 5.10) is a []T one, passed after the fixed
 //   arguments, those of the parameters before it: a spread's view, copied
 //   as any view argument is, or the view of a [N]T temporary the other
@@ -3169,20 +3395,21 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   procedure value, whose '..T' parameter is its type's last (spec 3.15).
 // - Then, in a direct call that leaves parameters out (spec 5.10, 7.2),
 //   each one's default value, in parameter order, passed as an argument
-//   is: its code is the caller's, worked out again at each call, after the
-//   arguments given, its context the caller's current one. The parameters
-//   after a '..T' one (issue #197) are always left out, and passed after
-//   the view, the gathered arguments worked out before them. All of it, the
-//   defaults its own calls fill in too, is at the statement holding the
-//   outermost such call (Lowering.filling, emitted_at), whatever file the
-//   default is written in; a runtime check in it still names its own place
-//   in its message (runtime_error_prefix), and while compiling its failure
-//   is there too (fail_in_place). Its bounds checks follow the #no_abc of
-//   the procedure declaring it. A default that is #caller_location is the
-//   place of the call leaving it out, its callee's name, in a temporary
-//   Source_Code_Location of its own (lower_source_location); so in another
-//   default, `= here()`, it's that inner call's place, where the default
-//   is written, whichever call leaves the outer default out.
+//   is (a fresh one as it is): its code is the caller's, worked out again
+//   at each call, after the arguments given, its context the caller's
+//   current one. The parameters after a '..T' one (issue #197) are always
+//   left out, and passed after the view, the gathered arguments worked out
+//   before them. All of it, the defaults its own calls fill in too, is at
+//   the statement holding the outermost such call (Lowering.filling,
+//   emitted_at), whatever file the default is written in; a runtime check
+//   in it still names its own place in its message (runtime_error_prefix),
+//   and while compiling its failure is there too (fail_in_place). Its
+//   bounds checks follow the #no_abc of the procedure declaring it. A
+//   default that is #caller_location is the place of the call leaving it
+//   out, its callee's name, in a temporary Source_Code_Location of its own
+//   (lower_source_location); so in another default, `= here()`, it's that
+//   inner call's place, where the default is written, whichever call
+//   leaves the outer default out.
 // - Through a procedure value, right before the call, a null value is a
 //   runtime error at the call's '(' (spec 8.4: "null procedure call"); then
 //   the call of the value, as the procedure it holds expects to be called
@@ -3214,11 +3441,11 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //   is worked out, or a copy's address, or nothing (pass_c_argument); a
 //   result C returns in memory through a temporary, the hidden first
 //   argument, as a Rig procedure's; and one in registers stored, once the
-//   call is done, into a piece slot of its own that is the call's value
-//   (emit_piece_slot). So a direct call of a foreign or #c_call procedure
-//   names its callee before its arguments (proc_index_of, which on demand
-//   declares it), and a call through a value makes its signature then
-//   (signature_of), once.
+//   call is done, into a piece slot that is the call's value
+//   (emit_piece_temporary). So a direct call of a foreign or #c_call
+//   procedure names its callee before its arguments (proc_index_of, which
+//   on demand declares it), and a call through a value makes its signature
+//   then (signature_of), once.
 // - The scalar results are the call's values, consecutive (ir_emit_call).
 //
 // (The calls below but the first are of procedures that take no context,
@@ -3230,11 +3457,23 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                %7 = call @twice(%5, %6)
 //                                store i64 %7, %4
 //
-//     v := make(3);              %0 = local 8 align 4      (v)
-//                                %1 = local 8 align 4      (the result)
+//     v := make(3);              %0 = local 8 align 4      (v, its address never taken:
+//                                %1 = const i64 3          its slot is the result pointer)
+//                                call @make(%0, %1)
+//
+//     v = make(3);               %1 = local 8 align 4      (the result; v in %0)
 //                                %2 = const i64 3
 //                                call @make(%1, %2)
 //                                copy %0, %1, 8
+//
+//     return make(x);            %3 = load i64 %2          (in again :: (x: int) -> Vec2, x in
+//                                call @make(%0, %3)        the slot %2: again's own result
+//                                ret                       pointer, %0, passed on)
+//
+//     length(Vec2.{3, 4});       %0 = local 8 align 4      (the literal, passed as it is)
+//                                zero %0, 8
+//                                ...
+//                                %5 = call @length(%0)
 //
 //     sum(1, 2, 3);              %0 = const i64 1          (sum :: (first: int, rest: ..int) -> int)
 //                                %1 = local 16 align 8     (the [2]int)
@@ -3287,7 +3526,7 @@ static void lower_runtime_error_call(Lowering *l, Ast_Call *call, Array<s32> arg
 //                                branch %4, fail, ok       (emit_runtime_check)
 //                              ok:
 //                                call %1(%2)
-static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results, s32 first) {
+static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results, s32 first, const s32 *into = nullptr) {
     if (call->builtin) {
         lower_builtin_call(l, call, results);
         return;
@@ -3311,11 +3550,15 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     } else if (!proc && callee->is_c_call) {
         c = signature;
     }
+    // c_params is null for a Rig callee, and for a C one only when it has
+    // no parameters: so where an argument has its parameter, as in the
+    // loops below, !c_params means a Rig callee.
     const C_Part *c_params = c ? c->c_params : nullptr;
     Array<s32> args = {};  // the call instruction keeps it
     for (s64 i = 0; i < count; i++) {
         Type *t = call_result_type(call, i);
-        if (c ? c->sret : type_is_aggregate(t)) array_add(&args, emit_slot(l, t));
+        if (!(c ? c->sret : type_is_aggregate(t))) continue;
+        array_add(&args, into && into[i] >= 0 ? into[i] : emit_temporary(l, t));
     }
     s32 hidden = (s32)args.count;
     // The caller's current context, when the callee takes it: loaded once,
@@ -3354,7 +3597,13 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
                 continue;
             }
             Type *t = proc ? proc->params[i]->type : callee->params[i];
-            add_argument(l, c_params, i, i == 0 && first >= 0 ? first : lower_value(l, call->args[i], t), t, &args);
+            if (i == 0 && first >= 0) {
+                add_argument(l, c_params, i, first, t, &args);
+            } else if (!c_params && is_fresh_value(call->args[i], t)) {
+                array_add(&args, lower_value(l, call->args[i], t));
+            } else {
+                add_argument(l, c_params, i, lower_value(l, call->args[i], t), t, &args);
+            }
         }
     }
     if (view) array_add(&args, lower_variadic_argument(l, call, fixed, view));
@@ -3383,10 +3632,12 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         for (s64 i = first_left_out; i < params; i++) {
             Ast *value = proc->params[i]->default_value;
             Type *t = proc->params[i]->type;
-            if (value->kind == AST_CALLER_LOCATION && !c) {
+            if (value->kind == AST_CALLER_LOCATION && !c_params) {
                 array_add(&args, lower_source_location(l, call->callee->pos));
             } else if (value->kind == AST_CALLER_LOCATION) {
                 pass_c_argument(l, lower_source_location(l, call->callee->pos), t, c_params[i], &args);
+            } else if (!c_params && is_fresh_value(value, t)) {
+                array_add(&args, lower_value(l, value, t));
             } else {
                 add_argument(l, c_params, i, lower_value(l, value, t), t, &args);
             }
@@ -3438,9 +3689,9 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
     }
     if (c && count > 0 && !c->sret && type_is_aggregate(call_result_type(call, 0))) {
         // A C result in registers, its pieces stored into a piece slot
-        // (emit_piece_slot) that is the call's value.
+        // (emit_piece_temporary) that is the call's value.
         Type *t = call_result_type(call, 0);
-        s32 slot = emit_piece_slot(l, t);
+        s32 slot = emit_piece_temporary(l, t);
         for (s32 i = 0; i < c->results.count; i++) {
             emit_store(l, c->results[i].type, next + i, emit_field_address(l, slot, 8 * i));
         }
@@ -3466,6 +3717,94 @@ static s32 lower_call(Lowering *l, Ast_Call *call) {
     s32 first = results.count ? results[0] : -1;
     array_free(&results);
     return first;
+}
+
+// The literal e is, if it is one: one written (AST_LITERAL), or the one
+// the checker made for a tagged union's member that holds nothing, written
+// as a value, Shape.empty (Ast_Member.made), or .empty meeting a tagged
+// union (Ast_Dot_Name.made). Null for anything else.
+static Ast_Literal *made_literal(Ast *e) {
+    if (e->kind == AST_LITERAL) return (Ast_Literal *)e;
+    if (e->kind == AST_MEMBER) return ((Ast_Member *)e)->made;
+    if (e->kind == AST_DOT_NAME) return ((Ast_Dot_Name *)e)->made;
+    return nullptr;
+}
+
+// The call e is, if its value is that call's one result: a call written,
+// or the one the checker made for a declared operator (spec 7.13), a unary
+// one's or a binary one's, but a != worked out from == (Ast_Binary.negated),
+// whose value is the result flipped. Null for anything else, a call with
+// no result or more than one, and a built-in's, whose result is array_pop's
+// own temporary (lower_builtin_call).
+static Ast_Call *aggregate_call(Ast *e) {
+    Ast_Call *call = nullptr;
+    if (e->kind == AST_CALL) {
+        call = (Ast_Call *)e;
+    } else if (e->kind == AST_UNARY) {
+        call = ((Ast_Unary *)e)->call;
+    } else if (e->kind == AST_BINARY && !((Ast_Binary *)e)->negated) {
+        call = ((Ast_Binary *)e)->call;
+    }
+    if (!call || call->builtin || call_result_count(call) != 1) return nullptr;
+    return call;
+}
+
+// Whether e's value, lowered at type t, is fresh: a temporary of e's own,
+// made for it as it's worked out, which nothing else has seen and nothing
+// else will (issue #274). That is an aggregate of e's own type, not a
+// constant's read-only global, nor an Any's copy, built where e is
+// lowered: a literal (made_literal) in its temporary, a call's result
+// (aggregate_call) in the temporary the call is given, a string literal's
+// view (emit_view). Such a value needs no copy to be the caller's own: an
+// argument is passed as it is (lower_call_results), and lower_value_into
+// builds a literal, or has a call put its result, straight where the
+// value is going. Anything else, a variable, a parameter (the caller's
+// copy, which the callee only reads), a field or an element, is memory
+// something else may read or write, and is copied.
+static bool is_fresh_value(Ast *e, Type *t) {
+    if (!type_is_aggregate(t) || e->type != t || e->is_constant || e->to_any != ANY_NONE) return false;
+    return made_literal(e) || aggregate_call(e) || e->kind == AST_STRING;
+}
+
+// e's value, of type t, put into the memory at %at, which the caller makes
+// sure nothing e reads can reach (issue #274): a result pointer, memory of
+// the caller's that the procedure's code can't reach any other way, an
+// item's temporary, or the slot of a variable its declaration declares
+// whose address the program never takes (Ast_Var.address_taken). Never an
+// assignment's target, which e may read while it's worked out: `v =
+// Vec2.{v.y, v.x};`, or `cur = step(*cur);`, whose callee reads cur while
+// it builds its result. So when e is a fresh (is_fresh_value) literal or
+// call (made_literal, aggregate_call) it's worked out there, its
+// temporary and copy left out, and the value is the same: a literal is
+// built there (lower_literal_into), and a call given it as its result
+// pointer (lower_call_results' `into`), the call's result copied there
+// only when it came back elsewhere, a C result in registers, in its piece
+// slot. Anything else is worked out as it is and put there (emit_put): a
+// scalar stored, an aggregate copied, a string literal's view too, fresh
+// as it is, from the temporary emit_view builds it in; but a local that
+// lives at %at already, one the procedure returns in that result's memory
+// (find_returned_locals), is there, and isn't copied.
+//
+//     return Vec2.{x, 2};        zero %0, 8                (built in the result pointer, %0)
+//                                ...
+//     return make(x);            call @make(%0, %3)        (its result pointer passed on)
+//     return p;                                            (p, living at %0: nothing)
+static void lower_value_into(Lowering *l, Ast *e, Type *t, s32 at) {
+    if (is_fresh_value(e, t)) {
+        if (Ast_Literal *literal = made_literal(e)) {
+            lower_literal_into(l, literal, at);
+            return;
+        }
+        if (Ast_Call *call = aggregate_call(e)) {
+            Array<s32> results = {};
+            lower_call_results(l, call, &results, -1, &at);
+            if (results[0] != at) emit_put(l, t, results[0], at);
+            array_free(&results);
+            return;
+        }
+    }
+    s32 value = lower_value(l, e, t);
+    if (value != at) emit_put(l, t, value, at);
 }
 
 static void lower_block(Lowering *l, Ast_Block *block, Ast_Proc *source);
@@ -3557,7 +3896,7 @@ static void leave_block(Lowering *l, s64 mark, Ast_Proc *source) {
 // statement, an if's or an else's, or a switch's case. Its statements run
 // in a new scope inside the current one, starting at its '{', a case's at
 // its `case` (and in those its hiding declarations start inside it:
-// lower_statement); then its defers, if control gets to its end
+// lower_statement_body); then its defers, if control gets to its end
 // (leave_block); then the current scope is the one around it again.
 static void lower_scoped_block(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     s32 outer = l->scope;
@@ -3727,11 +4066,12 @@ static s32 no_case_proc(Lowering *l);
 // this switch's own globals, as a bounds check's start is
 // (emit_bounds_check); only the value is known at run time, and
 // __rig_no_case writes it, signed or unsigned as t, the enum's integer type
-// or the tag's type, is. The buffer is this block's: the two texts and 38
-// bytes ("no case for value " is 18, a number at most 20), so __rig_no_case
-// needs no size of its own, and is the same for every program. Its
-// instructions are at l->pos, the switch's `if` (a switch is a statement,
-// never in a call's default value, whose code emitted_at puts elsewhere).
+// or the tag's type, is. The buffer is a temporary of the switch's
+// (emit_temporary_bytes), of the two texts and 38 bytes ("no case for
+// value " is 18, a number at most 20), so __rig_no_case needs no size of
+// its own, and is the same for every program. Its instructions are at
+// l->pos, the switch's `if` (a switch is a statement, never in a call's
+// default value, whose code emitted_at puts elsewhere).
 // Neither --no-bounds-checks nor #no_abc leaves it out: it's no bounds
 // check.
 static s32 emit_no_case(Lowering *l, Ast_Switch *s, Type *t, s32 value) {
@@ -3739,11 +4079,9 @@ static s32 emit_no_case(Lowering *l, Ast_Switch *s, Type *t, s32 value) {
     String tail = string_printf(l->arena, " of '" STR_FMT "'\n", STR_ARG(type_name(l->arena, s->value->type)));
     s32 fail = new_block(l);
     l->block = fail;
-    Ir_Instr *buffer = emit(l, IR_LOCAL, IR_VOID);
-    buffer->constant = (u64)(where.count + tail.count + 38);
-    buffer->align = 1;
+    s32 buffer = emit_temporary_bytes(l, IR_VOID, where.count + tail.count + 38, 1);
     Array<s32> args = {};  // the call keeps it
-    array_add(&args, buffer->result);
+    array_add(&args, buffer);
     Ir_Instr *start = emit(l, IR_ADDR, IR_PTR);
     start->target = add_bytes(l, where);
     array_add(&args, start->result);
@@ -3761,8 +4099,8 @@ static s32 emit_no_case(Lowering *l, Ast_Switch *s, Type *t, s32 value) {
 
 // Where the first of a block's statements that has code of its own is
 // (statement_position), into `at`: a defer, a constant and an #if add none
-// (lower_statement), but an #if's taken branch may. False, `at` untouched,
-// when none has.
+// (lower_statement_body), but an #if's taken branch may. False, `at`
+// untouched, when none has.
 static bool first_code_position(Ast_Block *block, Position *at) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
@@ -4260,7 +4598,16 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 // q, r := f(); a slot per name, as a variable's declaration makes, then
 // the call (lower_call_results), each result put into its name's slot: a
 // scalar stored, an aggregate copied from its temporary. Each name has its
-// result's own type, so nothing is converted.
+// result's own type, so nothing is converted. An aggregate name whose
+// address the program never takes (Ast_Var.address_taken, issue #274) is
+// memory nothing the callee reads can reach, so its slot is the call's
+// result pointer for it (lower_call_results' `into`), and nothing is
+// copied after the call; one whose address is taken gets its result
+// through a temporary, as a single declaration does (lower_statement_body).
+// A name the procedure returns in a result's memory (find_returned_locals)
+// has no slot of its own: its slot is that result's pointer, %k, which
+// the call is given in turn, so `v, ok := forward(d - 1);` passes
+// forward's own result pointer down.
 //
 //     %q = local i64
 //     %r = local i64
@@ -4268,26 +4615,39 @@ static void lower_jump(Lowering *l, Ast_Jump *jump, Ast_Proc *source) {
 //     store i64 %v, %q
 //     store i64 %v+1, %r
 //
+//     ok, w := split(v);         %2 = local i1             (ok; v, a Vec2, in %0)
+//                                %3 = local 8 align 4      (w)
+//                                %4 = local 8 align 4      (v's copy, the argument)
+//                                copy %4, %0, 8
+//                                %5 = call @split(%3, %4)  (w's slot, its result pointer)
+//                                store i1 %5, %2
+//
 // When one of the names hides a name a debugger shows (hides_a_name),
 // they're all in a scope of their own from the stores on, as a single
-// declaration is (lower_statement).
+// declaration is (lower_statement_body).
 static void lower_multi_var(Lowering *l, Ast_Multi_Var *multi) {
     Position at = l->pos;
     bool hides = false;
     for (s64 i = 0; i < multi->vars.count; i++) hides = hides || hides_a_name(l, multi->vars[i]->name);
-    Array<s32> slots = {};
+    Array<s32> slots = {}, into = {};
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
-        s32 slot = emit_slot(l, var->type);
+        s32 pointer = returned_local_pointer(l, var);
+        s32 slot = pointer >= 0 ? pointer : emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
         array_add(&slots, slot);
+        array_add(&into, type_is_aggregate(var->type) && !var->address_taken ? slot : -1);
     }
     Array<s32> results = {};
-    lower_call_results(l, (Ast_Call *)multi->value, &results, -1);  // the checker made sure it's such a call
+    lower_call_results(l, (Ast_Call *)multi->value, &results, -1, into.data);  // the checker made sure it's such a call
     if (hides) place(l, at, new_scope(l, at));
     for (s64 i = 0; i < multi->vars.count; i++) add_local_var(l, multi->vars[i], slots[i], l->scope);
-    for (s64 i = 0; i < multi->vars.count; i++) emit_put(l, multi->vars[i]->type, results[i], slots[i]);
+    for (s64 i = 0; i < multi->vars.count; i++) {
+        if (into[i] >= 0 && results[i] == slots[i]) continue;  // there already
+        emit_put(l, multi->vars[i]->type, results[i], slots[i]);
+    }
     array_free(&results);
+    array_free(&into);
     array_free(&slots);
 }
 
@@ -4327,7 +4687,7 @@ static void lower_multi_assign(Lowering *l, Ast_Assign *assign) {
 // its (first) name, which is its pos; an assignment's is its first target's
 // start (its pos is the operator), an expression statement's (a call) its
 // start (its pos is the '('); every other statement's pos is its keyword
-// (an #if's, its '#if', though nothing is ever at it: lower_statement).
+// (an #if's, its '#if', though nothing is ever at it: lower_statement_body).
 static Position statement_position(Ast *s) {
     switch (s->kind) {
     case AST_ASSIGN: return ((Ast_Assign *)s)->targets[0]->start;
@@ -4361,7 +4721,7 @@ static void emit_entry_return(Lowering *l) {
 // default values have all their code at the statement holding the call
 // (emitted_at), a failing check's too when the program is lowered whole; on
 // demand a failure's code stays at its own place (fail_in_place).
-static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
+static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
     l->pos = statement_position(s);
     switch (s->kind) {
     case AST_VAR: {
@@ -4379,14 +4739,34 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         Ast_Var *var = (Ast_Var *)s;
         Position at = l->pos;
         bool hides = hides_a_name(l, var->name);
-        s32 slot = emit_slot(l, var->type);
+        // A local the procedure returns in a result's memory
+        // (find_returned_locals) has no slot of its own: its slot is that
+        // result's pointer, %k, zeroed, or given its value or its call's
+        // result, there as in any slot (issue #274).
+        s32 pointer = returned_local_pointer(l, var);
+        s32 slot = pointer >= 0 ? pointer : emit_slot(l, var->type);
         array_add(&l->locals, {var, slot});
-        s32 value = var->value ? lower_value(l, var->value, var->type) : -1;
+        // A fresh value (is_fresh_value) is worked out in the slot itself
+        // (lower_value_into: a literal built there, a call given it as its
+        // result pointer, a string literal's view copied there from
+        // emit_view's temporary), unless the program takes the variable's
+        // address (Ast_Var.address_taken, issue #274): then a pointer kept
+        // from the block's last run may be what the value reads while it is
+        // written, a callee's (`cur := step(prev); prev = *cur;` in a loop)
+        // or a literal's own (`cur := Pair.{prev.b, prev.a}; prev = *cur;`),
+        // so the value is worked out in a temporary and copied.
+        bool in_place = var->value && !var->address_taken && is_fresh_value(var->value, var->type);
+        s32 value = -1;
+        if (in_place) {
+            lower_value_into(l, var->value, var->type, slot);
+        } else if (var->value) {
+            value = lower_value(l, var->value, var->type);
+        }
         if (hides) place(l, at, new_scope(l, at));
         add_local_var(l, var, slot, l->scope);
-        if (var->value) {
+        if (var->value && !in_place) {
             emit_put(l, var->type, value, slot);
-        } else if (!var->is_uninitialized) {
+        } else if (!var->value && !var->is_uninitialized) {
             emit_zero(l, var->type, slot);
         }
         break;
@@ -4463,16 +4843,21 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         break;
     }
     case AST_RETURN: {
-        // Each aggregate value is copied into its hidden parameter as soon
-        // as it's worked out (the caller's temporary, which nothing else can
-        // reach); the scalar ones are the ret's values. Then every defer
-        // registered runs (spec 6.12), after the values: what they change is
-        // no longer what's returned. The ret stays at the return. A #c_call
+        // Each aggregate value is written into its hidden parameter as it's
+        // worked out (lower_value_into): memory of the caller's, which
+        // nothing else reaches but a local the procedure returns that lives
+        // there (find_returned_locals). A literal is built there, a call
+        // whose result is returned is given it as its own result pointer,
+        // such a local is there already, and anything else is copied there.
+        // The scalar ones are the ret's values. Then every defer registered
+        // runs (spec 6.12), after the values: what they change is no longer
+        // what's returned. The ret stays at the return. A #c_call
         // procedure's aggregate result that C takes in registers (its IR
         // results are its pieces) is copied into a piece slot instead
-        // (emit_piece_slot), and its pieces loaded from there after the
-        // defers, the ret's values; one C takes in memory is copied into the
-        // sret pointer, parameter 0, as a Rig procedure's is.
+        // (emit_piece_temporary, held while the defers' copies are lowered,
+        // as this statement's), and its pieces loaded from there after the
+        // defers, the ret's values; one C takes in memory is written into
+        // the sret pointer, parameter 0, as a Rig procedure's is.
         Ast_Return *ret = (Ast_Return *)s;
         if (l->is_entry) {
             lower_defers(l, 0, source);
@@ -4483,13 +4868,13 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
         s32 hidden = 0, pieces = -1;
         for (s64 i = 0; i < ret->values.count; i++) {
             Type *t = source->results[i]->type;
-            s32 value = lower_value(l, ret->values[i], t);
             if (!type_is_aggregate(t)) {
-                array_add(&values, value);
+                array_add(&values, lower_value(l, ret->values[i], t));
             } else if (!l->proc->c_abi || l->proc->sret) {
-                emit_put(l, t, value, hidden++);
+                lower_value_into(l, ret->values[i], t, hidden++);
             } else {
-                pieces = emit_piece_slot(l, t);
+                s32 value = lower_value(l, ret->values[i], t);
+                pieces = emit_piece_temporary(l, t);
                 emit_put(l, t, value, pieces);
             }
         }
@@ -4532,20 +4917,33 @@ static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
     }
 }
 
+// A statement (lower_statement_body), then the temporaries it took freed
+// for the statements after it (Lowering.temporaries). A statement holding
+// others (an if, a loop, a switch, a push_context, a block, an #if's taken
+// branch) holds its own, its header's included, until all of them are
+// lowered, and a return, a break or a continue holds its own while the
+// copies of deferred code it runs are lowered (lower_defers): each
+// statement inside frees only what it took itself, so `held` is a stack.
+static void lower_statement(Lowering *l, Ast *s, Ast_Proc *source) {
+    s64 mark = l->held.count;
+    lower_statement_body(l, s, source);
+    for (s64 i = mark; i < l->held.count; i++) l->temporaries[l->held[i]].held = false;
+    l->held.count = mark;
+}
+
 // The block's statements in order. Once the IR block has ended (as after a
 // return, a break or a continue, or after a block, an if or a push_context
 // that always ends in one: lower_scoped_block, lower_if and
-// lower_push_context leave the IR block they end in current), the rest
-// can't run: they aren't lowered, and couldn't be, since nothing may follow
-// a terminator. Only their constants are, a taken #if branch's too, since
-// they need no code: the block's scope has code before them, where a
-// debugger shows them as it shows any of the block's names (ir.h's
-// "Constants"). One that hides a name isn't recorded (lower_statement): its
-// own scope would have no code, so a debugger shows the name it hides over
-// the whole block. A nested block's constants aren't lowered: that block's
-// scope has no code for a debugger to stop in. A taken #if branch's
-// statements are lowered this way alone, in the block around it
-// (lower_statement).
+// lower_push_context leave the IR block they end in current), the rest can't
+// run: they aren't lowered, and couldn't be, since nothing may follow a
+// terminator. Only their constants are, a taken #if branch's too, since they
+// need no code: the block's scope has code before them, where a debugger
+// shows them as it shows any of the block's names (ir.h's "Constants"). One
+// that hides a name isn't recorded (lower_statement_body): its own scope
+// would have no code, so a debugger shows the name it hides over the whole
+// block. A nested block's constants aren't lowered: that block's scope has no
+// code for a debugger to stop in. A taken #if branch's statements are lowered
+// this way alone, in the block around it (lower_statement_body).
 static void lower_statements(Lowering *l, Ast_Block *block, Ast_Proc *source) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
@@ -5752,6 +6150,203 @@ static void emit_startup_context(Lowering *l, bool saves_command_line, Position 
     add_context_var(l, pos, 0, slot, 0);
 }
 
+// The statements of `block` in the order they run, each a statement of the
+// block itself: a taken #if branch's in its place, as the #if makes no
+// block of its own (spec 4.9; lower_statement_body's AST_IF_DIRECTIVE), so
+// a variable the branch declares is in scope after the #if too, until the
+// block ends, and so is what it holds.
+static void block_statements(Ast_Block *block, Array<Ast *> *out) {
+    for (s64 i = 0; i < block->statements.count; i++) {
+        Ast *s = block->statements[i];
+        if (s->kind != AST_IF_DIRECTIVE) {
+            array_add(out, s);
+        } else if (Ast_Block *taken = ((Ast_If_Directive *)s)->taken) {
+            block_statements(taken, out);
+        }
+    }
+}
+
+// The blocks statement s holds, each a scope of its own: a block
+// statement, an if's and its elses', a loop's body, a switch's cases', a
+// push_context's. A defer's isn't among them: deferred code holds no
+// return (check_return), and declares nothing a return names.
+static void inner_blocks(Ast *s, Array<Ast_Block *> *out) {
+    switch (s->kind) {
+    case AST_BLOCK: array_add(out, (Ast_Block *)s); break;
+    case AST_IF: {
+        Ast_If *branch = (Ast_If *)s;
+        array_add(out, branch->then_block);
+        if (branch->else_part) inner_blocks(branch->else_part, out);  // a block, or the next if
+        break;
+    }
+    case AST_WHILE: array_add(out, ((Ast_While *)s)->body); break;
+    case AST_FOR: array_add(out, ((Ast_For *)s)->body); break;
+    case AST_SWITCH: {
+        Ast_Switch *sw = (Ast_Switch *)s;
+        for (s64 i = 0; i < sw->cases.count; i++) array_add(out, sw->cases[i]->block);
+        break;
+    }
+    case AST_PUSH_CONTEXT: array_add(out, ((Ast_Push_Context *)s)->block); break;
+    default: break;
+    }
+}
+
+// What statements[first..] hold, and every block inside them: their
+// returns, and whether a defer is among them.
+struct Scope_Contents {
+    Array<Ast_Return *> returns;
+    bool defers;
+};
+
+static void scope_contents(Array<Ast *> statements, s64 first, Scope_Contents *out) {
+    for (s64 i = first; i < statements.count; i++) {
+        Ast *s = statements[i];
+        if (s->kind == AST_RETURN) array_add(&out->returns, (Ast_Return *)s);
+        if (s->kind == AST_DEFER) out->defers = true;
+        Array<Ast_Block *> blocks = {};
+        inner_blocks(s, &blocks);
+        for (s64 k = 0; k < blocks.count; k++) {
+            Array<Ast *> inner = {};
+            block_statements(blocks[k], &inner);
+            scope_contents(inner, 0, out);
+            array_free(&inner);
+        }
+        array_free(&blocks);
+    }
+}
+
+// The local e names by itself, of type t, as a return's value: its name
+// alone (not a using parameter's field, Ast_Name.through), held by no Any;
+// null for any other value.
+static Ast_Var *returned_name(Ast *e, Type *t) {
+    if (e->kind != AST_NAME || e->type != t || e->to_any != ANY_NONE) return nullptr;
+    Ast_Name *name = (Ast_Name *)e;
+    if (name->through || !name->decl || name->decl->kind != AST_VAR) return nullptr;
+    Ast_Var *var = (Ast_Var *)name->decl;
+    return var->is_global ? nullptr : var;
+}
+
+// Whether local `var`, declared just before statements[first] in their
+// block, lives in a result's memory (find_returned_locals' rule), and
+// which: the first aggregate result that every return in its scope,
+// statements[first..] and every block inside them, gives it as. It's
+// recorded with that result's hidden pointer (Lowering.returned_locals).
+static void consider_returned_local(Lowering *l, Ast_Proc *source, Ast_Var *var, Array<Ast *> statements,
+                                    s64 first) {
+    if (var->address_taken) return;
+    Scope_Contents scope = {};
+    scope_contents(statements, first, &scope);
+    if (!scope.defers && scope.returns.count > 0) {
+        s32 pointer = 0;  // results[k]'s hidden pointer, counting the aggregate results before it
+        for (s64 k = 0; k < source->results.count; k++) {
+            Type *t = source->results[k]->type;
+            if (!type_is_aggregate(t)) continue;
+            bool gives = var->type == t;
+            for (s64 i = 0; gives && i < scope.returns.count; i++) {
+                Ast_Return *ret = scope.returns[i];
+                gives = k < ret->values.count && returned_name(ret->values[k], t) == var;
+            }
+            if (gives) {
+                array_add(&l->returned_locals, Returned_Local{var, pointer});
+                break;
+            }
+            pointer++;
+        }
+    }
+    array_free(&scope.returns);
+}
+
+// The declarations among `statements`, and in every block inside them,
+// of the locals in `named`, each considered (consider_returned_local) with
+// the statements after it in its block, its scope.
+static void consider_declarations(Lowering *l, Ast_Proc *source, Array<Ast *> statements, Array<Ast_Var *> *named) {
+    for (s64 i = 0; i < statements.count; i++) {
+        Ast *s = statements[i];
+        Array<Ast_Var *> declared = {};
+        if (s->kind == AST_VAR) array_add(&declared, (Ast_Var *)s);
+        if (s->kind == AST_MULTI_VAR) {
+            Array<Ast_Var *> &vars = ((Ast_Multi_Var *)s)->vars;
+            for (s64 k = 0; k < vars.count; k++) array_add(&declared, vars[k]);
+        }
+        for (s64 k = 0; k < declared.count; k++) {
+            for (s64 n = 0; n < named->count; n++) {
+                if ((*named)[n] != declared[k]) continue;
+                consider_returned_local(l, source, declared[k], statements, i + 1);
+                break;
+            }
+        }
+        array_free(&declared);
+        Array<Ast_Block *> blocks = {};
+        inner_blocks(s, &blocks);
+        for (s64 k = 0; k < blocks.count; k++) {
+            Array<Ast *> inner = {};
+            block_statements(blocks[k], &inner);
+            consider_declarations(l, source, inner, named);
+            array_free(&inner);
+        }
+        array_free(&blocks);
+    }
+}
+
+// The locals of procedure `source` that live in its results' memory
+// (issue #274, as C compilers' "named return value optimisation"), into
+// Lowering.returned_locals: a local `v` lives in the memory of the result
+// at position k, an aggregate one, the caller's, the one its hidden pointer
+// points at (%0 for the first aggregate result, %1 for the second,
+// counting the aggregate ones only), with no slot of its own, so `return
+// v;` copies nothing, and a call declaring it is given that pointer as its
+// result pointer, `v, ok := forward(d - 1);` passing the caller's memory
+// down. When all of these hold:
+// - The procedure is a Rig one. A C signature's sret pointer (Ir_Proc.c_abi)
+//   is C's, with no result$ for a debugger to find the local through.
+// - v is a local declared with :=, : or a multiple declaration, of result
+//   k's type (an iterator, a case's it or a global never is).
+// - Every return in v's scope gives v itself, by its name, as result k,
+//   and there is at least one. v's scope is the statements after its
+//   declaration in its block, a taken #if branch's among them
+//   (block_statements), and every block inside them. So no return writes
+//   the result while v is alive but with v already there: `r: Vec2; if c
+//   { return .{1, 1}; } return r;` keeps r out, as the literal would
+//   overwrite r. A return outside the scope, before the declaration or
+//   after v's block, may give anything: v isn't alive there (`if c {
+//   return .{9, 9}; } r: Vec2; return r;` puts r in the result). This is
+//   clang's rule.
+// - No defer is in v's scope. A return works its values out and then runs
+//   the defers (spec 6.12), so `defer r.x = 2;` must not change what was
+//   returned, and with r in the result's memory it would.
+// - v's address is never taken (Ast_Var.address_taken). A pointer kept
+//   past v's block is valid until the procedure returns (spec 8.6), and a
+//   return outside the scope writing the result would change what it
+//   reads: `{ r := Pair.{1, 2}; keep = *r; if c { return r; } } return
+//   .{keep.b, keep.a};` would build the literal over r and read zeroes.
+// - With `return v, v;`, v takes the first result only; the second is
+//   copied from it.
+// Two locals living in one result have scopes that don't overlap: when one
+// holds the other's returns, those don't give it. A first walk keeps only
+// the locals some return names, so the second, which looks at each one's
+// scope, looks at few.
+static void find_returned_locals(Lowering *l, Ast_Proc *source) {
+    l->returned_locals.count = 0;
+    if (l->proc->c_abi || result_pointers(l->proc, source) == 0) return;
+    Array<Ast *> body = {};
+    block_statements(source->body, &body);
+    Scope_Contents all = {};
+    scope_contents(body, 0, &all);
+    Array<Ast_Var *> named = {};
+    for (s64 i = 0; i < all.returns.count; i++) {
+        Ast_Return *ret = all.returns[i];
+        for (s64 k = 0; k < ret->values.count && k < source->results.count; k++) {
+            Type *t = source->results[k]->type;
+            Ast_Var *var = type_is_aggregate(t) ? returned_name(ret->values[k], t) : nullptr;
+            if (var) array_add(&named, var);
+        }
+    }
+    if (named.count > 0) consider_declarations(l, source, body, &named);
+    array_free(&named);
+    array_free(&all.returns);
+    array_free(&body);
+}
+
 // The body of procedure `source` (not a foreign or #compiler one), lowered
 // into module->procs[index]: the procedure declare_proc made for it, the
 // run.N of a #run { } (ir_lower_run, `is_run`), or the modify.N of a
@@ -5761,6 +6356,8 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     l->proc = l->module->procs[index];
     l->block = ir_new_block(l->arena, l->proc);
     l->locals.count = 0;
+    l->temporaries.count = 0;
+    l->held.count = 0;
     l->defers.count = 0;
     l->checking_bounds = l->bounds_checks && !source->no_bounds_checks;
     l->is_entry = source->is_program_main;
@@ -5870,6 +6467,7 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
         }
     }
     if (from == CONTEXT_STARTUP) emit_startup_context(l, !is_run && takes_command_line(l, source), source->pos);
+    find_returned_locals(l, source);
     place(l, source->body->pos, body_scope);
     lower_block(l, source->body, source);
     if (!ir_block_has_ended(l->proc, l->block)) {
@@ -5888,7 +6486,9 @@ static void lower_body(Lowering *l, Ast_Proc *source, s32 index, bool is_run) {
     }
     // The body's own registrations, mark 0, dropped as every block drops
     // its own (leave_block, which can't serve here: it would copy them
-    // before an unreachable too).
+    // before an unreachable too). Every statement freed the temporaries it
+    // took, the deferred ones copied here at the '}' included.
+    RIG_ASSERT(l->held.count == 0);
     l->defers.count = 0;
     l->is_entry = false;
     l->context = -1;
@@ -5911,6 +6511,9 @@ static void release_lowering(Lowering *l) {
     array_free(&l->describing);
     array_free(&l->pending_constants);
     array_free(&l->locals);
+    array_free(&l->temporaries);
+    array_free(&l->held);
+    array_free(&l->returned_locals);
     array_free(&l->loops);
     array_free(&l->defers);
     array_free(&l->path_globals);
@@ -6153,6 +6756,12 @@ s32 ir_lower_run(Lowering *l, Ast_Run *run) {
         l->proc = p;
         l->block = ir_new_block(l->arena, p);
         l->locals.count = 0;
+        // The operand is no statement: the temporaries it takes stay held
+        // until the next procedure's set-up empties them
+        // (Lowering.temporaries).
+        l->temporaries.count = 0;
+        l->held.count = 0;
+        l->returned_locals.count = 0;
         l->checking_bounds = true;
         l->is_entry = false;
         l->scope = -1;

@@ -1269,9 +1269,10 @@ static Debug_Type debug_enum(Backend *b, Type *t) {
 // never passed or returned in registers. A struct, array, view, resizable
 // array or string parameter is a pointer to the caller's copy, so its type
 // here is a pointer to the aggregate. An aggregate result isn't returned
-// at all: the caller passes a pointer to a temporary, which `return`
-// copies the value into, a hidden parameter before the visible ones (one
-// per aggregate result, in order).
+// at all: the caller passes a pointer to its memory for the result (a
+// temporary, or the variable the call declares: spec 10.4), which
+// `return` writes the value into, a hidden parameter before the visible
+// ones (one per aggregate result, in order).
 // So the list is the result's type first, the one scalar result when
 // there's exactly one, and none (null) otherwise: no scalar result, or
 // several, which LLVM returns together in a way no C type describes; then
@@ -1865,9 +1866,30 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   digits and '_'), but which both debuggers take in an expression (gdb's
 //   `print result$`, cdb's `?? result$`), where gdb would take $result for
 //   one of its own convenience variables. (What it points at, the caller's
-//   temporary, holds the result once `return` has copied it there.) It's
-//   artificial (DW_AT_artificial): made by the compiler, not declared in
-//   the source.
+//   memory for the result, holds the result once `return` has written it
+//   there, or, when a local the procedure returns lives there, as that
+//   local changes: below.) It's artificial (DW_AT_artificial): made by the
+//   compiler, not declared in the source.
+// - A local the procedure returns, living in an aggregate result's memory
+//   (IR_VAR_RESULT, issue #274: lowering's find_returned_locals), has no
+//   slot of its own: it's declared on that result's result$ slot, the one
+//   above, which holds its address. How differs by system, as each one's
+//   debuggers read it right (measured with a Pair of four ints, `q :=
+//   make(5);`, stopped at make's `return p;`):
+//   - On Linux it's the value there, of the local's own type, the
+//     declare's expression DW_OP_deref, as clang declares a C variable
+//     living in its sret memory: gdb's `info locals` shows `p = {a = 5, b
+//     = 6, ...}`, `print p.b` is 6, `&p` is result$, and `set var p.c =
+//     42` writes main's q.c.
+//   - On Windows it's a pointer to its type in the slot, with no
+//     expression, as an aggregate parameter is (above): cdb's `dv /t` is
+//     `struct Pair * p = 0x...`, result$'s value, and `?? p->b` is 6;
+//     `?? p->c = 42` writes q.c. Declared by value with DW_OP_deref,
+//     LLVM writes it as CodeView's S_DEFRANGE_REGISTER_REL_INDIR: cdb's dx
+//     reads that right, but its ?? reads `p.a` and fails at `p.b` with a
+//     memory access error, and `?? p.c = 42` writes somewhere else. (Nor,
+//     as the parameter's paragraph above says, does Visual Studio's
+//     debugger read that record, though it wasn't tried for this local.)
 // - The context (spec 7.10) is a variable in a slot (IR_VAR_SLOT) named
 //   context, artificial too (Ir_Var.artificial): in a procedure that takes
 //   it, the hidden parameter after the result pointers, its ArgNo the one
@@ -1902,27 +1924,31 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     if (!body->scopes) return;
     LLVMContextRef c = b->context;
     LLVMBuilderRef builder = body->builder;
-    // The slots of the aggregate parameters' addresses and of the result
-    // pointers first, every alloca together at the top, then the stores into
+    // The slots of the result pointers and of the aggregate parameters'
+    // addresses first, every alloca together at the top, then the stores into
     // them. The result pointers are the IR's first parameters, %0 on (spec
-    // 10.4). A constant has no storage here.
+    // 10.4). A local living in a result's memory has no slot of its own:
+    // it's declared on its result pointer's. A constant has no storage here.
+    s64 pointers = result_pointers(p);
+    LLVMValueRef *pointer_slots = arena_new_array<LLVMValueRef>(a, pointers ? pointers : 1);
+    for (s64 i = 0; i < pointers; i++) {
+        RIG_ASSERT(i < p->params.count && p->params[i].type == IR_PTR);
+        pointer_slots[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
+    }
     LLVMValueRef *storage = arena_new_array<LLVMValueRef>(a, p->vars.count ? p->vars.count : 1);
     for (s64 i = 0; i < p->vars.count; i++) {
         Ir_Var *v = &p->vars[i];
         if (v->kind == IR_VAR_CONSTANT || v->kind == IR_VAR_GLOBAL) continue;
-        if (v->kind == IR_VAR_SLOT && !v->by_reference) {
+        if (v->kind == IR_VAR_RESULT) {
+            RIG_ASSERT(v->value >= 0 && v->value < pointers);
+            storage[i] = pointer_slots[v->value];
+        } else if (v->kind == IR_VAR_SLOT && !v->by_reference) {
             storage[i] = value(body, v->value);
         } else {
             RIG_ASSERT(v->kind == IR_VAR_SLOT ||
                        (v->value >= 0 && v->value < p->params.count && p->params[v->value].type == IR_PTR));
             storage[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
         }
-    }
-    s64 pointers = result_pointers(p);
-    LLVMValueRef *pointer_slots = arena_new_array<LLVMValueRef>(a, pointers ? pointers : 1);
-    for (s64 i = 0; i < pointers; i++) {
-        RIG_ASSERT(i < p->params.count && p->params[i].type == IR_PTR);
-        pointer_slots[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
     }
     for (s64 i = 0; i < p->vars.count; i++) {
         // An aggregate parameter's address, or a referenced one's own slot's.
@@ -1970,8 +1996,18 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
         }
         // An aggregate parameter: a pointer in its slot (see above). A
         // visible parameter's ArgNo counts the result pointers before it,
-        // and its v->arg the context before it too.
+        // and its v->arg the context before it too. A local living in a
+        // result's memory, on result$'s slot (see above): on Windows a
+        // pointer to its type, as an aggregate parameter is; on Linux its
+        // type, at the address the slot holds, DW_OP_deref (DWARF's 0x06).
+        LLVMMetadataRef expression = plain;
         if (v->kind == IR_VAR_ADDRESS) type = debug_pointer(b, type);
+        if (v->kind == IR_VAR_RESULT && b->target == TARGET_WINDOWS_X64) {
+            type = debug_pointer(b, type);
+        } else if (v->kind == IR_VAR_RESULT) {
+            u64 deref = 0x06;
+            expression = LLVMDIBuilderCreateExpression(b->debug, &deref, 1);
+        }
         // AlwaysPreserve: kept even if LLVM finds no use of it (an optimiser
         // could drop a variable that's never read; a debugger still shows
         // it). One the compiler made, the context (spec 7.10: the hidden
@@ -1993,7 +2029,8 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
             LLVMValueRef bits = LLVMConstInt(LLVMInt64TypeInContext(c), debug_constant_bits(v->type, v->constant), 0);
             LLVMDIBuilderInsertDbgValueRecordAtEnd(b->debug, bits, variable, plain, location, body->blocks[0]);
         } else {
-            LLVMDIBuilderInsertDeclareRecordAtEnd(b->debug, storage[i], variable, plain, location, body->blocks[0]);
+            LLVMDIBuilderInsertDeclareRecordAtEnd(b->debug, storage[i], variable, expression, location,
+                                                  body->blocks[0]);
         }
     }
 }

@@ -8,12 +8,12 @@ dt aggregates!both
 dt aggregates!sum
 dt aggregates!pairs
 dt aggregates!split
-bp `aggregates.rig:16`
+bp `aggregates.rig:20`
 g
 dv /t
 ?? result$
 bc *
-bp `aggregates.rig:50`
+bp `aggregates.rig:54`
 g
 .call aggregates!make(&q, context, 9)
 g
@@ -34,16 +34,16 @@ g
 .call aggregates!split(&z, context, 4)
 g
 ?? z
-bp `aggregates.rig:36`
+bp `aggregates.rig:40`
 g
 dv /t
 ?? p->b
 .call aggregates!twice(context, 4)
 g
-bp `aggregates.rig:64`
+bp `aggregates.rig:68`
 g
 dv /t
-bp `aggregates.rig:69`
+bp `aggregates.rig:73`
 g
 dv /t
 q

@@ -3062,11 +3062,11 @@ TEST(llvm_procedure_values_are_function_pointers) {
     arena_free(&a);
 }
 
-// The slot variable `node` ("!30") is declared on: "%2" from
-// "#dbg_declare(ptr %2, !30, !DIExpression(), !31)"; {} for none.
-static String declared_slot(Arena *a, String text, String node) {
-    String declare =
-        line_with(text, string_cstr(a, string_printf(a, ", " STR_FMT ", !DIExpression(), !", STR_ARG(node))));
+// The slot variable `node` ("!30") is declared on, with `expression`: "%2"
+// from "#dbg_declare(ptr %2, !30, !DIExpression(), !31)"; {} for none.
+static String declared_slot(Arena *a, String text, String node, const char *expression = "!DIExpression()") {
+    String declare = line_with(
+        text, string_cstr(a, string_printf(a, ", " STR_FMT ", %s, !", STR_ARG(node), expression)));
     s64 from = index_of(declare, "#dbg_declare(ptr ");
     if (node.count == 0 || from < 0) return {};
     from += (s64)strlen("#dbg_declare(ptr ");
@@ -3188,6 +3188,62 @@ TEST(llvm_describes_c_signatures_by_value) {
         // apply, a global of the #c_call type, is a pointer to a subroutine
         // type of the same list as scale's.
         CHECK_STR(pointed_signature(&a, text, "apply", true), string_cstr(&a, scale_types));
+    }
+    arena_free(&a);
+}
+
+TEST(a_returned_local_is_described_through_result) {
+    // Issue #274: p, which make returns, lives in the caller's memory, so
+    // it's declared on result$'s own slot, the one holding the result
+    // pointer. On Linux by value, through the pointer (DW_OP_deref), as
+    // clang declares a C variable living in its sret memory: gdb shows the
+    // struct. On Windows as the pointer itself, a pointer to Vec2 with no
+    // expression, as an aggregate parameter is: cdb's ?? misplaces a field
+    // of a variable declared through a pointer, and Visual Studio's debugger
+    // leaves such a variable out (declare_variables). In two, after a scalar
+    // result, a is declared on result$1's slot and b on result$2's.
+    Arena a = arena_make();
+    const char *source = "Vec2 :: struct { x: float; y: float; }\n"
+                         "make :: (x: int) -> Vec2 {\n"
+                         "    p: Vec2;\n"
+                         "    p.x = cast(float) x;\n"
+                         "    return p;\n"
+                         "}\n"
+                         "two :: () -> bool, Vec2, Vec2 {\n"
+                         "    a: Vec2;\n"
+                         "    b: Vec2;\n"
+                         "    return true, a, b;\n"
+                         "}\n"
+                         "main :: () { q := make(1); ok, s, t := two(); }\n";
+    for (int t = 0; t < 2; t++) {
+        String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
+        String make = function_body(&a, text, "make");
+        String vec2 = defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Vec2\""));
+        String result = line_with(text, "!DILocalVariable(name: \"result$\", arg: 1, ");
+        String p = line_with(text, "!DILocalVariable(name: \"p\", scope: ");
+        CHECK(make.count > 0 && vec2.count > 0 && result.count > 0 && p.count > 0);
+        String result_slot = declared_slot(&a, make, defined_node(result));
+        CHECK(result_slot.count > 0);
+        if (t == TARGET_LINUX_X64) {
+            CHECK(string_eq(declared_slot(&a, make, defined_node(p), "!DIExpression(DW_OP_deref)"), result_slot));
+            CHECK(string_eq(attached(&a, p, "type:"), vec2));
+        } else {
+            CHECK(string_eq(declared_slot(&a, make, defined_node(p)), result_slot));
+            CHECK(string_eq(attached(&a, p, "type:"), pointer_node(&a, text, vec2)));
+            CHECK(!contains(text, "DW_OP_deref"));
+        }
+        String two = function_body(&a, text, "two");
+        String result1 = line_with(text, "!DILocalVariable(name: \"result$1\", arg: 1, ");
+        String result2 = line_with(text, "!DILocalVariable(name: \"result$2\", arg: 2, ");
+        String va = line_with(text, "!DILocalVariable(name: \"a\", scope: ");
+        String vb = line_with(text, "!DILocalVariable(name: \"b\", scope: ");
+        CHECK(two.count > 0 && result1.count > 0 && result2.count > 0 && va.count > 0 && vb.count > 0);
+        String slot1 = declared_slot(&a, two, defined_node(result1));
+        String slot2 = declared_slot(&a, two, defined_node(result2));
+        CHECK(slot1.count > 0 && slot2.count > 0 && !string_eq(slot1, slot2));
+        const char *expression = t == TARGET_LINUX_X64 ? "!DIExpression(DW_OP_deref)" : "!DIExpression()";
+        CHECK(string_eq(declared_slot(&a, two, defined_node(va), expression), slot1));
+        CHECK(string_eq(declared_slot(&a, two, defined_node(vb), expression), slot2));
     }
     arena_free(&a);
 }
