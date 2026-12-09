@@ -26,13 +26,13 @@ split  int64 (
 Pair*,
 Context*,
 int64)
-16:     p := Pair.{n, n + 1};
+20:     p := Pair.{n, n + 1};
 struct Pair * result$ = 0x
 struct Context * context = 0x
 int64 n = 0n5
 ?? result$
 struct Pair * 0x
-50:     s := sum(q);
+54:     s := sum(q);
 ?? q
 a                : 0n9
 b                : 0n10
@@ -55,18 +55,18 @@ int64 0n12
 ?? z
 a                : 0n4
 b                : 0n5
-36:     s := p.a + p.b;
+40:     s := p.a + p.b;
 struct Context * context = 0x
 struct Pair * p = 0x
 int64 0n10
 .call returns:
 int64 0n8
-64:     p := Pair.{n, n + 1};
+68:     p := Pair.{n, n + 1};
 struct Pair * result$1 = 0x
 struct Pair * result$2 = 0x
 struct Context * context = 0x
 int64 n = 0n2
-69:     p := Pair.{n, n + 1};
+73:     p := Pair.{n, n + 1};
 struct Pair * result$ = 0x
 struct Context * context = 0x
 int64 n = 0n4

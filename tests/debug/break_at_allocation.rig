@@ -3,7 +3,11 @@
 // break_at_allocation.cdb; issue #159): Basic's memory debugger numbers its
 // allocations, and calls memory_debugger_break when it makes the one its
 // break_at names, and at each bad free or resize, so the stack there shows
-// every caller, the program's own lines among them.
+// every caller, the program's own lines among them. A call whose result
+// goes straight into the variable its line declares (main's of
+// make_name, into second) is its statement's last instruction, as a call
+// with no result is, so cdb's k names main's next line, as it does for
+// clang's C; gdb's bt names the call's own.
 #import "Basic";
 
 make_name :: () -> string {
@@ -18,7 +22,7 @@ main :: () {
     debugged.allocator = memory_debugger_allocator(*debugger);
     push_context debugged {
         first := make_name();
-        second := make_name();  // make_name writes second itself: the call is the line's last code, so cdb's k names the next line
+        second := make_name();
         free(first.data);
         free(first.data);
         free(second.data);

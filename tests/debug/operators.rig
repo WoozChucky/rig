@@ -20,7 +20,10 @@
 // match themselves too, and stops there (gdb stops in each by its name
 // quoted). cdb's breakpoint stops at a procedure's first instruction,
 // before its parameters are stored, so its script steps to the body's
-// first line before reading them.
+// first line before reading them. A call whose result goes straight into
+// the variable its line declares (main's 2 * b, into c) is its
+// statement's last instruction, so cdb's k names main's next line, as it
+// does for clang's C; gdb's bt names the call's own.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 Vec2 :: struct { x: int; y: int; }
@@ -51,7 +54,7 @@ operator - :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
 main :: () {
     a := Vec2.{1, 2};
     b := a + Vec2.{3, 4};
-    c := 2 * b;  // operator* writes c itself: the call is the line's last code, so cdb's k names the next line, as in C
+    c := 2 * b;
     less := a < c;
     p: Vec(2) = .{.[5, 6]};
     d := p - p;

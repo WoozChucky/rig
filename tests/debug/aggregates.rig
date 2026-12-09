@@ -8,7 +8,11 @@
 // two), and returns nothing (split: its int); then the context, a *Context
 // (spec 7.10). So a debugger calls one as the program does, given them all
 // (sum(context, &q), make(&q, context, 7)), and shows no made-up value on
-// leaving it. words's variables are named as C++'s keywords, names in C.
+// leaving it. A call whose result goes straight into the variable its
+// line declares (main's of make, little, name and both) is its
+// statement's last instruction, so gdb's finish shows main at the next
+// line, as it does for clang's C. words's variables are named as C++'s
+// keywords, names in C.
 Pair :: struct { a: int; b: int; }
 Small :: struct { a: s32; b: s32; }
 
@@ -43,7 +47,7 @@ twice :: (n: int) -> int {
 }
 
 main :: () {
-    q := make(5);  // make writes q itself: the call is the line's last code, so finish stops at the next line, as in C
+    q := make(5);
     l := little(7);
     w := name(1);
     b := both(3);

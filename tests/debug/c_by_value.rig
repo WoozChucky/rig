@@ -14,7 +14,10 @@
 // a register, is the struct (v.y). A union and a tagged union are shown by
 // value the same way (pick's u and s): a UIF in a register on both, a
 // Tagged16 in two on Linux, and on Windows by a pointer to a copy, which
-// cdb shows as the pointer (struct Tagged16 * s, s->i).
+// cdb shows as the pointer (struct Tagged16 * s, s->i). A call whose
+// result goes straight into the variable its line declares (main's of
+// twice, into t) is its statement's last instruction, so gdb's finish
+// shows main at the next line, as it does for clang's C.
 Vector2 :: struct { x: float32; y: float32; }
 Rectangle :: struct { x: float32; y: float32; width: float32; height: float32; }
 Matrix :: struct {
@@ -47,7 +50,7 @@ main :: () {
     m := Matrix.{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 16};
     s := scale(v, 3);
     g := grow(r);
-    t := twice(m);  // twice writes t itself: the call is the line's last code, so finish stops at the next line, as in C
+    t := twice(m);
     u := UIF.{i = 41};
     sh := Tagged16.{i = -7};
     n := pick(u, sh);
