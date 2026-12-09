@@ -181,15 +181,15 @@ A page on the docs site, `site/editors.md`, says how to use `rig lsp` from Neovi
 
 ## Issues, in order
 
-1. **Recovery inside a procedure's body** (section 1).
-2. **What an editor asks of the front end**: ends, written types, members, generic bodies, scopes, comments, modules (section 2).
-3. **`rig lsp-check` and the index** (section 3), with `run_compile_time_code` and overlays.
-4. **`rig lsp`: the server, documents, programs and diagnostics** (section 4).
-5. **VS Code on `rig lsp`** (section 6): `vscode-languageclient`, the bundle, the live check replaced. Lands right after 4, so the extension never has two ways of checking.
-6. **Navigation**: hover, definition, type definition, references, highlights, document and workspace symbols (section 5).
-7. **Completion, signature help and inlay hints** (section 5).
-8. **Rename** (section 5).
-9. **Other editors** (section 7).
+1. #308 **Recovery inside a procedure's body** (section 1).
+2. #309 **What an editor asks of the front end**: ends, written types, members, generic bodies, scopes, comments, modules (section 2).
+3. #310 **`rig lsp-check` and the index** (section 3), with `run_compile_time_code` and overlays.
+4. #311 **`rig lsp`: the server, documents, programs and diagnostics** (section 4).
+5. #312 **VS Code on `rig lsp`** (section 6): `vscode-languageclient`, the bundle, the live check replaced. Lands right after 4, so the extension never has two ways of checking.
+6. #313 **Navigation**: hover, definition, type definition, references, highlights, document and workspace symbols (section 5).
+7. #314 **Completion, signature help and inlay hints** (section 5).
+8. #315 **Rename** (section 5).
+9. #316 **Other editors** (section 7).
 
 Milestone 7's other issues (#260 debug info as C++ namespaces, #174 benchmarks, #133 the debugger's locals from their declaration) stay in the milestone, after these.
 
