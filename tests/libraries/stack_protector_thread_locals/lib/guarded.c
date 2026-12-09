@@ -1,7 +1,7 @@
 // guarded.c: the C of tests/libraries/stack_protector_thread_locals'
 // library, built by the runner both ways with the stack protector (the
 // stack-protector word of its libraries line: -fstack-protector-strong,
-// what clang-cl's and Visual Studio's /GS turn on), and with thread-local
+// what clang-cl's /GS turns on), and with thread-local
 // variables. On Windows the protector's cookie and check, and the
 // thread-local storage, are Rig's runtime's, rig_runtime.lib's: the
 // program's when it links this statically, the DLL's own when it is

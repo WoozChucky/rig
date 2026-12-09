@@ -99,25 +99,32 @@
 // functions as COMDATs, as the runtime's are: it links though the program
 // calls functions of the family the C doesn't define, and C and the
 // program share one set of options, which the start-up sets
-// (sdk_stdio_test), twice, the C as an
-// object and inside a static library; on Windows too, rig build of a
-// program given C compiled with clang-cl's defaults, /GS on, and assembly
-// shaped as cl.exe /GS compiles C, with its frames' handlers (gs_program),
-// run once for each scenario: its functions pass their stack cookie
-// checks, an exception passing their frames too, and a smashed cookie, or
-// a failed range check, ends the program at once, with 0xC0000409, nothing
-// printed after it (gs_run_test); and run twice, each run with a cookie of
-// its own (gs_cookie_test); on Windows too, rig build of a program given C
-// with a TLS callback and no thread-local variable, which the system calls
-// once for the process's start, and once each for a thread's start and end
-// (tls_callbacks_test); and bin/unit-tests --interpret of one whose #run
+// (sdk_stdio_test), twice, the C as an object and inside a static library;
+// on Windows too, rig build of a program given C compiled with clang-cl's
+// defaults, /GS on, and assembly shaped as cl.exe /GS compiles C, with its
+// frames' handlers (gs_program), run once for each scenario: its functions
+// pass their stack cookie checks, an exception passing their frames too,
+// and a smashed cookie, or a failed range check, ends the program at once,
+// with 0xC0000409, nothing printed after it, and __fastfail given the
+// check's own code, which the runner reads as the program's debugger
+// (gs_run_test, fast_fail_code); and run twice, each run with a cookie of
+// its own (gs_cookie_test); of one whose C's TLS callback puts the default
+// back in the cookie before the start-up, which sets it again, each run
+// to its own (gs_init_test); of one whose C brings its own cookie and
+// check, and of one whose C brings its own load configuration, each
+// linked beside the runtime's parts (gs_own_parts_test); of one without C,
+// which has a load configuration and no TLS directory
+// (plain_directories_test); and of one given C with a TLS callback and no
+// thread-local variable, which the system calls once for the process's
+// start, and once each for a thread's start and end (tls_callbacks_test).
+// Then, on either system, bin/unit-tests --interpret of one whose #run
 // calls a --c-library's C, compiled with the stack protector, that smashes
-// its cookie, which ends the compiler at once, with 0xC0000409, what the
-// #run printed before kept (c_stack_cookie_test). Then bin/unit-tests
-// --interpret of one given two --c-library libraries, searched after the C
-// library, in the order given (c_libraries_test), twice too; and of one
-// whose #run calls a --c-library's C that overflows its stack
-// (c_stack_overflow_test).
+// its cookie, which ends the compiler, on Windows at once, with
+// 0xC0000409, on Linux through glibc's abort, what the #run printed before
+// kept (c_stack_cookie_test); of one given two --c-library libraries,
+// searched after the C library, in the order given (c_libraries_test),
+// twice too; and of one whose #run calls a --c-library's C that overflows
+// its stack (c_stack_overflow_test).
 // Then rig check, and bin/unit-tests --interpret, of a program with a type
 // error whose #run calls a library that ends the process with its C
 // runtime's exit: the diagnostics found so far are printed, after what the
@@ -274,9 +281,9 @@
 // thread-local storage, as a test's own C's library is) or DIR/libBASE.so
 // (-soname NAME with soname=, which Windows ignores), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
-// it, as Visual Studio's linker does; its C compiled with the stack
-// protector with stack-protector (-fstack-protector-strong, what
-// clang-cl's and Visual Studio's /GS turn on).
+// it, as Visual Studio's linker does. A line that says stack-protector
+// has its C compiled with the stack protector (-fstack-protector-strong,
+// what clang-cl's /GS turns on).
 // Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0, is
 // `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`. rig
@@ -1314,8 +1321,9 @@ static const char *LLVM_DEPS = "deps/llvm-linux";
 #endif
 
 // rig, as the runner was given it: the test's C library is linked by the
-// linker beside it, with the import libraries beside it, for the
-// interpreted run too, whose tests are given bin/unit-tests.
+// linker beside it, with the import libraries and, on Windows,
+// rig_runtime.lib beside it (c_library), for the interpreted run too,
+// whose tests are given bin/unit-tests.
 static String runner_rig;
 
 // The pinned clang: in $RIG_LLVM_DIR/bin, where the build scripts take
@@ -1408,9 +1416,11 @@ static String clang_for(Arena *a, String source, String *clang) {
 // The C at `source` built into the dynamic library `library`, by way of the
 // object `compiled`, for bin/unit-tests --interpret's --c-library, linked
 // by the linker beside rig; compiled with the stack protector when
-// `stack_protector` (-fstack-protector-strong, what clang-cl's and Visual
-// Studio's /GS turn on). {} when it's built, otherwise why not (which step
-// failed, with what it wrote).
+// `stack_protector` (-fstack-protector-strong, what clang-cl's /GS turns
+// on). On Windows the DLL is linked with rig_runtime.lib too, after the
+// import libraries, for its stack protector and thread-local storage. {}
+// when it's built, otherwise why not (which step failed, with what it
+// wrote).
 static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library,
                         bool stack_protector) {
     Array<String> argv = {};
@@ -1636,7 +1646,8 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
-// gs_program, tls_callbacks_test, c_stack_cookie_test, c_libraries_test,
+// gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
+// tls_callbacks_test, c_stack_cookie_test, c_libraries_test,
 // c_stack_overflow_test and library_exit_test: its path, or {} with *why
 // set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
@@ -2053,15 +2064,16 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 //     __report_rangecheckfailure, which cl.exe calls when an index it
 //     checks is outside its array. Each frame keeps a function's result in
 //     rax, or xmm0, across __security_check_cookie, as cl.exe's do, and
-//     can flip its cookie's low bit, a smash.
+//     can flip a bit of its cookie, a smash: the low one, or, in two of
+//     them, bit 40, which a check of the low 32 bits alone would miss.
 //   - gs_driver.obj, a test's own C (c_compile_command), with no stack
-//     protector: it raises an exception through those frames and catches
-//     it outside them, in a __try whose filter has its __except handle it,
-//     printing "outer filter ran", flushed, first when the frame's cookie
-//     was smashed, gives the cl.exe __try its filter, which prints
-//     "filter ran", flushed, calls each check that ends the program in a
-//     __try with __except (1), and asks the system whether the runtime's
-//     functions have unwind information.
+//     protector. It raises an exception through those frames and catches
+//     it outside them, in a __try whose filter has its __except handle it;
+//     when the frame's cookie was smashed, that filter first prints "outer
+//     filter ran", flushed. It gives the cl.exe __try its filter, which
+//     prints "filter ran", flushed. It calls each check that ends the
+//     program in a __try with __except (1). And it asks the system whether
+//     the runtime's functions have unwind information.
 // gs.rig runs the scenario its argument names (gs_run_test): "ok", the
 // checks passing, "cookie", the cookie in hex, or a smash, which registers
 // an exit handler that prints "exit handler ran", prints "before",
@@ -2133,8 +2145,10 @@ static String gs_program(Arena *a, String rig, String *program) {
         "# pointer) and checks it before it returns, and names __GSHandlerCheck,\n"
         "# or __GSHandlerCheck_SEH with a __try, as its language handler, whose\n"
         "# data says where the cookie is. So Rig's runtime's handlers are tested\n"
-        "# without Visual Studio. A nonzero smash flips the cookie's low bit\n"
-        "# before f is called, as an overrun would change it.\n"
+        "# without Visual Studio. A nonzero smash flips a bit of the cookie\n"
+        "# before f is called, as an overrun would change it: its low bit, or,\n"
+        "# in rig_test_cl_frame and rig_test_cl_try, bit 40, which a check of\n"
+        "# the low 32 bits alone would miss.\n"
         "    .text\n"
         "\n"
         "# int rig_test_cl_frame(int (*f)(void), int smash): a plain frame. Its\n"
@@ -2152,7 +2166,7 @@ static String gs_program(Arena *a, String rig, String *program) {
         "    movq %rax, 0x48(%rsp)\n"
         "    testl %edx, %edx\n"
         "    je 1f\n"
-        "    xorq $1, 0x48(%rsp)\n"
+        "    btcq $40, 0x48(%rsp)\n"
         "1:  callq *%rcx\n"
         "    movq 0x48(%rsp), %rcx\n"
         "    xorq %rsp, %rcx\n"
@@ -2313,7 +2327,7 @@ static String gs_program(Arena *a, String rig, String *program) {
         "    movq %rax, 0x70(%rsp)\n"
         "    testl %edx, %edx\n"
         "    je 1f\n"
-        "    xorq $1, 0x70(%rsp)\n"
+        "    btcq $40, 0x70(%rsp)\n"
         "1:  testl %r8d, %r8d\n"
         "    je 2f\n"
         ".Ltry_begin:\n"
@@ -2752,10 +2766,88 @@ static String gs_program(Arena *a, String rig, String *program) {
     return failure;
 }
 
+// `program` SCENARIO run as a debuggee of the runner's own
+// (DEBUG_ONLY_THIS_PROCESS), its standard streams NUL, for the code its
+// failed check gave __fastfail: the system reports a fail-fast to the
+// process's debugger as exception 0xC0000409, STATUS_STACK_BUFFER_OVERRUN,
+// whose first parameter is the code, before it ends the process with that
+// status. Every exception goes back to the program unhandled, as if no
+// debugger were there, but the breakpoint the system stops a new debuggee
+// at, which is passed over. {} with *code set when the program ends with
+// 0xC0000409 after reporting one, otherwise why not.
+static String fast_fail_code(Arena *a, String program, const char *scenario, u64 *code) {
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE null_device = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                     OPEN_EXISTING, 0, nullptr);
+    if (null_device == INVALID_HANDLE_VALUE) return str("couldn't open NUL");
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = startup.hStdOutput = startup.hStdError = null_device;
+    String path = os_absolute_path(a, program);
+    Array<u8> line = {};
+    append_quoted(&line, path);
+    array_add(&line, (u8)' ');
+    for (const char *c = scenario; *c; c++) array_add(&line, (u8)*c);
+    wchar_t *command_line = to_wide(a, {line.data, line.count});
+    array_free(&line);
+    PROCESS_INFORMATION process = {};
+    BOOL started = CreateProcessW(to_wide(a, path), command_line, nullptr, nullptr, TRUE, DEBUG_ONLY_THIS_PROCESS,
+                                  nullptr, nullptr, &startup, &process);
+    CloseHandle(null_device);
+    if (!started) {
+        return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(program), STR_ARG(os_error_message(a)));
+    }
+    CloseHandle(process.hThread);
+    bool reported = false, timed_out = false;
+    DWORD status = 0;
+    u64 deadline = GetTickCount64() + (u64)TIMEOUT * 1000;
+    for (;;) {
+        DEBUG_EVENT event = {};
+        if (!WaitForDebugEvent(&event, 1000)) {
+            if (!timed_out && GetTickCount64() > deadline) {
+                timed_out = true;
+                TerminateProcess(process.hProcess, 1);
+            }
+            continue;
+        }
+        DWORD answer = DBG_CONTINUE;
+        if (event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && event.u.CreateProcessInfo.hFile) {
+            CloseHandle(event.u.CreateProcessInfo.hFile);
+        } else if (event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && event.u.LoadDll.hFile) {
+            CloseHandle(event.u.LoadDll.hFile);
+        } else if (event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
+            const EXCEPTION_RECORD &record = event.u.Exception.ExceptionRecord;
+            if (record.ExceptionCode == 0xC0000409 && record.NumberParameters >= 1 && !reported) {
+                *code = (u64)record.ExceptionInformation[0];
+                reported = true;
+            }
+            if (record.ExceptionCode != EXCEPTION_BREAKPOINT) answer = DBG_EXCEPTION_NOT_HANDLED;
+        }
+        bool ended = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT;
+        if (ended) status = event.u.ExitProcess.dwExitCode;
+        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, answer);
+        if (ended) break;
+    }
+    CloseHandle(process.hProcess);
+    if (timed_out) return string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(program), TIMEOUT);
+    if (!reported) return str("no fail-fast was reported to the debugger");
+    if (status != 0xC0000409) {
+        return string_printf(a, "exit code " STR_FMT " after the fail-fast, expected 0xC0000409",
+                             STR_ARG(exit_code_text(a, (s32)status)));
+    }
+    return {};
+}
+
 // gs.exe SCENARIO (gs_program): its stdout must be `expected` and its exit
-// status `status`, with nothing on stderr. {} when they are, otherwise
-// what differs.
-static String gs_run_test(Arena *a, String rig, const char *scenario, const char *expected, s32 status) {
+// status `status`, with nothing on stderr; and, when `fast_fail` isn't 0,
+// run again under the runner's own debugger, the code its __fastfail gave
+// must be `fast_fail` (fast_fail_code): FAST_FAIL_STACK_COOKIE_CHECK_FAILURE,
+// 2, for a smashed cookie, and FAST_FAIL_RANGE_CHECK_FAILURE, 8, for a
+// failed range check, which give the same status. {} when they are,
+// otherwise what differs.
+static String gs_run_test(Arena *a, String rig, const char *scenario, const char *expected, s32 status,
+                          u64 fast_fail = 0) {
     String program = {};
     String why = gs_program(a, rig, &program);
     if (why.count) return why;
@@ -2775,6 +2867,15 @@ static String gs_run_test(Arena *a, String rig, const char *scenario, const char
                                          STR_ARG(exit_code_text(a, status))),
                            ran.err);
     }
+    if (fast_fail) {
+        u64 code = 0;
+        why = fast_fail_code(a, program, scenario, &code);
+        if (why.count) return string_printf(a, "under the runner's debugger: " STR_FMT, STR_ARG(why));
+        if (code != fast_fail) {
+            return string_printf(a, "__fastfail's code was %llu, expected %llu", (unsigned long long)code,
+                                 (unsigned long long)fast_fail);
+        }
+    }
     return {};
 }
 
@@ -2788,9 +2889,9 @@ static String gs_run_test(Arena *a, String rig, const char *scenario, const char
 // handled by its own __except, its filter saying it ran, and one passing
 // it caught outside it; one raised inside the second of two __try blocks
 // handled by its __except the same way; one passing a __try with a
-// __finally running the __finally; an index inside
-// the range check's array given back; and the runtime's /GS functions
-// with a frame, the handlers among them, having unwind information.
+// __finally running the __finally; an index inside the range check's
+// array given back; and the runtime's /GS functions with a frame, the
+// handlers among them, having unwind information.
 static const char *GS_OK =
     "clang-cl /GS: sum 45\n"
     "the stack cookie is set: yes\n"
@@ -2809,18 +2910,18 @@ static const char *GS_OK =
     "cl.exe range check: 3\n"
     "the runtime's /GS functions have unwind information: yes\n";
 
-// gs.exe cookie twice (gs_program): each run prints its cookie, one line
-// of hex, which must be neither the default, 2b992ddfa232, nor what the
-// other run printed. So each run has a cookie of its own, set before main.
-static String gs_cookie_test(Arena *a, String rig) {
-    String program = {};
-    String why = gs_program(a, rig, &program);
-    if (why.count) return why;
+// `program` run twice, given `scenario` when it isn't null: each run must
+// exit with 0, print nothing on stderr, and print `first`, then its
+// cookie, one line of hex, which must be neither the default,
+// 2b992ddfa232, nor what the other run printed. {} when they are,
+// otherwise why not.
+static String cookie_runs_test(Arena *a, String program, const char *scenario, const char *first) {
+    String why = {};
     String cookies[2] = {};
     for (s32 i = 0; i < 2; i++) {
         Array<String> argv = {};
         array_add(&argv, program);
-        array_add(&argv, str("cookie"));
+        if (scenario) array_add(&argv, str(scenario));
         Process_Result ran = {};
         bool started = run(a, argv, {}, &ran, &why);
         array_free(&argv);
@@ -2830,6 +2931,11 @@ static String gs_cookie_test(Arena *a, String rig) {
             return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
         }
         String out = normalise_newlines(a, ran.out);
+        String lead = str(first);
+        if (out.count < lead.count || !string_eq(string_slice(out, 0, lead.count), lead)) {
+            return first_difference(a, "stdout's start", lead, out);
+        }
+        out = string_slice(out, lead.count, out.count - lead.count);
         bool hex = out.count > 1 && out.count <= 17 && out.data[out.count - 1] == '\n';
         for (s64 j = 0; hex && j < out.count - 1; j++) {
             char c = out.data[j];
@@ -2842,6 +2948,291 @@ static String gs_cookie_test(Arena *a, String rig) {
     if (string_eq(cookies[0], cookies[1])) {
         return string_printf(a, "both runs had the cookie " STR_FMT, STR_ARG(cookies[0]));
     }
+    return {};
+}
+
+// gs.exe cookie twice (gs_program, cookie_runs_test): each run prints its
+// cookie, which must be neither the default nor the other run's. So each
+// run has a cookie of its own, set before main.
+static String gs_cookie_test(Arena *a, String rig) {
+    String program = {};
+    String why = gs_program(a, rig, &program);
+    if (why.count) return why;
+    return cookie_runs_test(a, program, "cookie", "");
+}
+
+// The RVAs of the PE32+ file at `path`'s thread-local storage directory
+// and load configuration (pe_directories, below imported_dlls).
+static bool pe_directories(Arena *a, String path, u32 *tls, u32 *load_config);
+
+// rig build, in .build/tests/c-link, of `name`.exe from `name`.rig and the
+// objects `objects` (--link). Its path in *program; {} when it's built,
+// otherwise why not.
+static String build_c_link_program(Arena *a, String rig, const char *name, Array<String> objects, String *program) {
+    const char *dir = ".build/tests/c-link";
+    *program = string_printf(a, "%s/%s.exe", dir, name);
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, string_printf(a, "%s.rig", name));
+    array_add(&argv, str("-o"));
+    array_add(&argv, string_printf(a, "%s.exe", name));
+    array_add(&argv, str("--quiet"));
+    for (s64 i = 0; i < objects.count; i++) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, objects[i]);
+    }
+    return build_program(a, argv, str(dir), *program);
+}
+
+// `program`, run with no argument, must print `expected`, exit with 0 and
+// write nothing on stderr. {} when it does, otherwise what differs.
+static String c_link_program_prints(Arena *a, String program, String expected) {
+    String why = {};
+    Array<String> argv = {};
+    array_add(&argv, program);
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of gs_init.exe, given C with a TLS
+// callback that, as the process starts, before the program's entry point,
+// notes the runtime's cookie and puts the default back in it, so that
+// only the start-up's __security_init_cookie can set it again before main.
+// It prints whether the cookie the callback saw was set, by the system,
+// through the runtime's load configuration, then the cookie main sees, run
+// twice (cookie_runs_test): neither the default nor the other run's. So
+// the start-up calls __security_init_cookie, and it sets a cookie of each
+// run's own. {} when it does, otherwise why not.
+static String gs_init_test(Arena *a, String rig) {
+    String why = {};
+    String init_c = c_link_file(
+        a, "gs_init.c",
+        "// Rig's runtime's cookie, and the value it has until it is set.\n"
+        "extern unsigned long long __security_cookie;\n"
+        "#define DEFAULT_COOKIE 0x2B992DDFA232ull\n"
+        "#define DLL_PROCESS_ATTACH 1\n"
+        "\n"
+        "// The cookie as the callback found it.\n"
+        "static unsigned long long seen;\n"
+        "\n"
+        "static void on_tls(void *module, unsigned long reason, void *reserved) {\n"
+        "    (void)module;\n"
+        "    (void)reserved;\n"
+        "    if (reason != DLL_PROCESS_ATTACH) return;\n"
+        "    seen = __security_cookie;\n"
+        "    __security_cookie = DEFAULT_COOKIE;\n"
+        "}\n"
+        "\n"
+        "#pragma section(\".CRT$XLB\", read)\n"
+        "__declspec(allocate(\".CRT$XLB\")) void (*rig_test_reset_cookie)(void *, unsigned long, void *) = on_tls;\n"
+        "#pragma comment(linker, \"/include:_tls_used\")\n"
+        "#pragma comment(linker, \"/include:rig_test_reset_cookie\")\n"
+        "\n"
+        "int rig_test_system_set_cookie(void) {\n"
+        "    return seen != DEFAULT_COOKIE && seen != 0;\n"
+        "}\n"
+        "\n"
+        "unsigned long long rig_test_cookie(void) {\n"
+        "    return __security_cookie;\n"
+        "}\n",
+        &why);
+    c_link_file(a, "gs_init.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "rig_test_system_set_cookie :: () -> s32 #foreign libc;\n"
+                "rig_test_cookie :: () -> u64 #foreign libc;\n"
+                "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
+                "main :: () {\n"
+                "    printf(\"the system set the cookie before the TLS callback: %s\\n\",\n"
+                "           yes(rig_test_system_set_cookie() == 1));\n"
+                "    printf(\"%llx\\n\", rig_test_cookie());\n"
+                "}\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, init_c, &clang);
+    if (why.count) return why;
+    String object = str(".build/tests/c-link/gs_init.obj");
+    why = c_build_step(a, "clang", c_compile_command(a, clang, init_c, "", false, object));
+    if (why.count) return why;
+    Array<String> objects = {};
+    array_add(&objects, str("gs_init.obj"));
+    String program = {};
+    why = build_c_link_program(a, rig, "gs_init", objects, &program);
+    array_free(&objects);
+    if (why.count) return why;
+    return cookie_runs_test(a, program, nullptr, "the system set the cookie before the TLS callback: yes\n");
+}
+
+// rig build, in .build/tests/c-link, of a program given C compiled with
+// the stack protector (-fstack-protector-strong) that brings a part of the
+// stack protector of its own, as C linked without Visual Studio's
+// libraries often does. With `load_config`, its own load configuration,
+// _load_config_used, naming the runtime's cookie: the program prints its
+// protected function's sum, 45, and that the cookie is set. Otherwise its
+// own cookie, 0x1234, and check, which counts its calls and ends nothing:
+// it prints the sum, how many calls its check counted when the C called it
+// with a cookie that isn't the cookie, 1 (clang's code calls the check
+// only when its own comparison fails, and the runtime's would have ended
+// the program), its cookie, kept by the system and by the start-up's
+// __security_init_cookie, as it isn't the default, and whether the
+// runtime's load configuration names it, which the C reads. Either links beside the runtime's parts, which collided
+// with it when they were one object (spec 10.6). The program with its own
+// cookie has the runtime's load configuration, as every program has, and
+// no thread-local storage directory, having no thread-local storage
+// (pe_directories). {} when all holds, otherwise why not.
+static String gs_own_parts_test(Arena *a, String rig, bool load_config) {
+    const char *name = load_config ? "gs_own_load_config" : "gs_own_cookie";
+    const char *own =
+        load_config
+            ? "// The runtime's cookie, named by a load configuration of the C's own\n"
+              "// (winnt.h's IMAGE_LOAD_CONFIG_DIRECTORY64 up to SEHandlerCount): its\n"
+              "// Size and SecurityCookie given, every other field 0.\n"
+              "extern unsigned long long __security_cookie;\n"
+              "typedef struct {\n"
+              "    unsigned Size;\n"
+              "    unsigned char before_cookie[84];\n"
+              "    unsigned long long *SecurityCookie;\n"
+              "    unsigned long long after_cookie[2];\n"
+              "} Load_Config;\n"
+              "_Static_assert(sizeof(Load_Config) == 112, \"the load configuration up to SEHandlerCount\");\n"
+              "const Load_Config _load_config_used = {.Size = sizeof(Load_Config), .SecurityCookie = "
+              "&__security_cookie};\n"
+              "\n"
+              "// The check is the runtime's, so nothing counts its calls.\n"
+              "static int checks;\n"
+              "void __security_check_cookie(unsigned long long cookie);\n"
+            : "// A cookie and a check of the C's own: the check counts its calls.\n"
+              "unsigned long long __security_cookie = 0x1234;\n"
+              "static int checks;\n"
+              "void __security_check_cookie(unsigned long long cookie) {\n"
+              "    (void)cookie;\n"
+              "    checks++;\n"
+              "}\n"
+              "\n"
+              "// The runtime's load configuration (winnt.h's\n"
+              "// IMAGE_LOAD_CONFIG_DIRECTORY64 up to SEHandlerCount), its\n"
+              "// SecurityCookie at 88.\n"
+              "typedef struct {\n"
+              "    unsigned Size;\n"
+              "    unsigned char before_cookie[84];\n"
+              "    unsigned long long *SecurityCookie;\n"
+              "    unsigned long long after_cookie[2];\n"
+              "} Load_Config;\n"
+              "extern const Load_Config _load_config_used;\n"
+              "\n"
+              "int rig_test_own_named(void) {\n"
+              "    return _load_config_used.SecurityCookie == &__security_cookie;\n"
+              "}\n";
+    String why = {};
+    String source = c_link_file(
+        a, string_cstr(a, string_printf(a, "%s.c", name)),
+        string_cstr(a, string_printf(a,
+                                     "%s"
+                                     "\n"
+                                     "// 0 to n - 1 into b. Never inlined, so the caller's array stays in\n"
+                                     "// its frame, which keeps a copy of the cookie.\n"
+                                     "__attribute__((noinline)) static void fill(volatile char *b, int n) {\n"
+                                     "    for (int i = 0; i < n; i++) b[i] = (char)i;\n"
+                                     "}\n"
+                                     "\n"
+                                     "int rig_test_own_sum(int n) {\n"
+                                     "    char b[64];\n"
+                                     "    fill(b, n);\n"
+                                     "    int sum = 0;\n"
+                                     "    for (int i = 0; i < n && i < 64; i++) sum += b[i];\n"
+                                     "    return sum;\n"
+                                     "}\n"
+                                     "\n"
+                                     "// The check called with a cookie that isn't the cookie: the calls\n"
+                                     "// counted, when the C's own check is called and returns.\n"
+                                     "int rig_test_own_checks(void) {\n"
+                                     "    __security_check_cookie(__security_cookie ^ 1);\n"
+                                     "    return checks;\n"
+                                     "}\n"
+                                     "\n"
+                                     "unsigned long long rig_test_own_cookie(void) {\n"
+                                     "    return __security_cookie;\n"
+                                     "}\n",
+                                     own)),
+        &why);
+    const char *main_rig =
+        load_config
+            ? "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+              "rig_test_own_sum :: (n: s32) -> s32 #foreign libc;\n"
+              "rig_test_own_cookie :: () -> u64 #foreign libc;\n"
+              "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
+              "main :: () {\n"
+              "    sum := rig_test_own_sum(10);\n"
+              "    cookie := rig_test_own_cookie();\n"
+              "    printf(\"own load configuration: sum %d, the cookie is set: %s\\n\", sum,\n"
+              "           yes(cookie != 0x2B992DDFA232 && cookie != 0));\n"
+              "}\n"
+            : "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+              "rig_test_own_sum :: (n: s32) -> s32 #foreign libc;\n"
+              "rig_test_own_checks :: () -> s32 #foreign libc;\n"
+              "rig_test_own_cookie :: () -> u64 #foreign libc;\n"
+              "rig_test_own_named :: () -> s32 #foreign libc;\n"
+              "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
+              "main :: () {\n"
+              "    sum := rig_test_own_sum(10);\n"
+              "    printf(\"own cookie and check: sum %d, checks %d, cookie %llx\\n\", sum, rig_test_own_checks(),\n"
+              "           rig_test_own_cookie());\n"
+              "    printf(\"the load configuration names it: %s\\n\", yes(rig_test_own_named() == 1));\n"
+              "}\n";
+    c_link_file(a, string_cstr(a, string_printf(a, "%s.rig", name)), main_rig, &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, source, &clang);
+    if (why.count) return why;
+    String object = string_printf(a, ".build/tests/c-link/%s.obj", name);
+    Array<String> compile = c_compile_command(a, clang, source, "", false, object);
+    array_add(&compile, str("-fstack-protector-strong"));
+    why = c_build_step(a, "clang", compile);
+    if (why.count) return why;
+    Array<String> objects = {};
+    array_add(&objects, string_printf(a, "%s.obj", name));
+    String program = {};
+    why = build_c_link_program(a, rig, name, objects, &program);
+    array_free(&objects);
+    if (why.count) return why;
+    why = c_link_program_prints(a, program,
+                                str(load_config ? "own load configuration: sum 45, the cookie is set: yes\n"
+                                                : "own cookie and check: sum 45, checks 1, cookie 1234\n"
+                                                  "the load configuration names it: yes\n"));
+    if (why.count || load_config) return why;
+    u32 tls = 0, load = 0;
+    if (!pe_directories(a, program, &tls, &load)) return string_printf(a, "couldn't read " STR_FMT, STR_ARG(program));
+    if (!load) return str("it has no load configuration");
+    if (tls) return str("it has a thread-local storage directory, with no thread-local storage");
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of plain.exe, a program with no C of
+// its own: it has the runtime's load configuration, which the linker takes
+// for every program, so the system sets the cookie as it loads the
+// program, and no thread-local storage directory, as nothing names one
+// (pe_directories). {} when so, otherwise why not.
+static String plain_directories_test(Arena *a, String rig) {
+    String why = {};
+    c_link_file(a, "plain.rig", "main :: () {}\n", &why);
+    if (why.count) return why;
+    String program = {};
+    why = build_c_link_program(a, rig, "plain", {}, &program);
+    if (why.count) return why;
+    u32 tls = 0, load = 0;
+    if (!pe_directories(a, program, &tls, &load)) return string_printf(a, "couldn't read " STR_FMT, STR_ARG(program));
+    if (!load) return str("it has no load configuration");
+    if (tls) return str("it has a thread-local storage directory");
     return {};
 }
 
@@ -2970,16 +3361,23 @@ static String tls_callbacks_test(Arena *a, String rig) {
     return {};
 }
 
+#endif
+
 // bin/unit-tests --interpret of a program whose top-level #run prints
 // "kept" and then calls C compiled with the stack protector that overruns
 // an array of 64 by 16 bytes, smashing its frame's cookie, in a
-// --c-library DLL, .build/tests/c-link/smash.dll, linked with
-// rig_runtime.lib (c_library), so with a cookie of its own that the
-// system set as the compiler loaded it. The check ends the compiler at
-// once, as it ends a program (spec 10.6, 10.8): status 0xC0000409,
-// nothing on stderr, and "lost" never printed. "kept" comes out, as the
-// compiler's stdout is flushed before a call of a library's C
-// (os_before_c_call), as in c_stack_overflow_test.
+// --c-library library, .build/tests/c-link/smash.dll or libsmash.so
+// (c_library), "lost" never printed (spec 10.8). On Windows the DLL is
+// linked with rig_runtime.lib, so it has a cookie of its own that the
+// system set as the compiler loaded it, and the check ends the compiler
+// at once, as it ends a program (spec 10.6): status 0xC0000409, nothing
+// on stderr. "kept" comes out, as the compiler's stdout is flushed before
+// a call of a library's C (os_before_c_call), as in c_stack_overflow_test.
+// On Linux the check is glibc's __stack_chk_fail, which writes "*** stack
+// smashing detected ***" on stderr and calls abort, a crash, before which
+// the compiler's streams are flushed: "kept" comes out there too, and the
+// status is SIGABRT's, the core dump turned off as in
+// c_stack_overflow_test.
 static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String why = {};
     String smash_c = c_link_file(a, "smash.c",
@@ -3013,8 +3411,13 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String clang = {};
     why = clang_for(a, smash_c, &clang);
     if (why.count) return why;
+#ifdef _WIN32
     String library = str(".build/tests/c-link/smash.dll");
-    why = c_library(a, runner_rig, clang, smash_c, str(".build/tests/c-link/smash.obj"), library, true);
+#else
+    String library = str(".build/tests/c-link/libsmash.so");
+#endif
+    why = c_library(a, runner_rig, clang, smash_c, string_printf(a, ".build/tests/c-link/smash%s", OBJ), library,
+                    true);
     if (why.count) return why;
 
     Array<String> argv = {};
@@ -3023,24 +3426,40 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
     array_add(&argv, source);
     array_add(&argv, str("--c-library"));
     array_add(&argv, library);
+#ifndef _WIN32
+    struct rlimit core = {};
+    getrlimit(RLIMIT_CORE, &core);
+    struct rlimit no_core = {0, core.rlim_max};
+    setrlimit(RLIMIT_CORE, &no_core);
+#endif
     Process_Result ran = {};
     bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+#ifndef _WIN32
+    setrlimit(RLIMIT_CORE, &core);
+#endif
     array_free(&argv);
     if (!started) return why;
     String expected = str("kept\n");
+#ifdef _WIN32
     s32 status = (s32)0xC0000409;
+    bool err_ok = ran.err.count == 0;
+#else
+    s32 status = 128 + SIGABRT;
+    bool err_ok = starts_with(ran.err, "*** stack smashing detected ***");
+#endif
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
-    if (ran.exit_code != status || ran.err.count) {
+    if (ran.exit_code != status || !err_ok) {
         String code = exit_code_text(a, ran.exit_code);
         return with_stderr(a,
-                           string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(code),
-                                         STR_ARG(exit_code_text(a, status))),
+                           string_printf(a, "exit code " STR_FMT ", expected " STR_FMT "%s", STR_ARG(code),
+                                         STR_ARG(exit_code_text(a, status)),
+                                         HOST_IS_WINDOWS ? ", and nothing on stderr"
+                                                         : ", and \"*** stack smashing detected ***\" on stderr"),
                            ran.err);
     }
     return {};
 }
-#endif
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
@@ -7295,8 +7714,8 @@ static void split_library_path(String path, String *directory, String *base) {
 // case's copy, with -g, so its frames show in a debugger: exported from a
 // DLL when `exported` (Windows' __declspec(dllexport)), position
 // independent when `pic` (a Linux .so's), and with the stack protector
-// when its line asks for it (-fstack-protector-strong, what clang-cl's and
-// Visual Studio's /GS turn on). {} when it's built, otherwise why not.
+// when its line asks for it (-fstack-protector-strong, what clang-cl's
+// /GS turns on). {} when it's built, otherwise why not.
 static String compile_case_c(Arena *a, String clang, String dir, const Case_Library *l, const char *exported,
                              bool pic, String object) {
     String source = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(l->source));
@@ -7308,14 +7727,14 @@ static String compile_case_c(Arena *a, String clang, String dir, const Case_Libr
 
 // The case's library `l` built in `dir`, the case's copy, with the pinned
 // clang and the linker beside rig: static into PATH.lib (lld-link /lib) or
-// DIR/libBASE.a (c_archive), dynamic into PATH.dll (with its PDB,
-// PATH.pdb, and no import library but for implib, for which lld-link
-// leaves PATH.lib beside it, as Visual Studio's linker does, linked with
-// rig_runtime.lib after the import libraries, as c_library's are) or
-// DIR/libBASE.so (-soname NAME when the line gives one; Windows ignores
-// it), PATH's directory made when it isn't there. Each by way of its own
-// object, PATH.static.obj or .o and PATH.dynamic.obj or .o. {} when it's
-// built, otherwise why not.
+// DIR/libBASE.a (c_archive); dynamic into PATH.dll, linked with
+// rig_runtime.lib after the import libraries, as c_library's DLLs are,
+// with its PDB, PATH.pdb, and no import library but for implib, for which
+// lld-link leaves PATH.lib beside it, as Visual Studio's linker does, or
+// into DIR/libBASE.so (-soname NAME when the line gives one; Windows
+// ignores it). PATH's directory is made when it isn't there. Each by way
+// of its own object, PATH.static.obj or .o and PATH.dynamic.obj or .o. {}
+// when it's built, otherwise why not.
 static String build_case_library(Arena *a, String rig, String clang, String dir, const Case_Library *l) {
     String directory = {}, base = {};
     split_library_path(l->path, &directory, &base);
@@ -8409,6 +8828,25 @@ static bool imported_dlls(Arena *a, String path, Array<String> *names) {
         array_add(names, zero_ended_string(bytes, at));
         descriptor += 20;
     }
+    return true;
+}
+
+// The RVAs of the thread-local storage directory and the load
+// configuration of the PE32+ file at `path` in *tls and *load_config, 0 for
+// one it hasn't: the optional header's tenth and eleventh data directories
+// (at 184 and 192), when its count of them (at 108) has them. False when
+// the file can't be read or isn't a PE32+ one (imported_dlls).
+static bool pe_directories(Arena *a, String path, u32 *tls, u32 *load_config) {
+    *tls = *load_config = 0;
+    String bytes = {};
+    if (!os_read_file(a, path, &bytes)) return false;
+    u64 pe = le_u32(bytes, 0x3C);
+    if (le_u32(bytes, pe) != 0x00004550) return false;  // "PE\0\0"
+    u64 optional = pe + 24;
+    if (le_u16(bytes, optional) != 0x20B) return false;  // PE32+
+    u64 directories = le_u32(bytes, optional + 108);
+    if (directories > 9) *tls = (u32)le_u32(bytes, optional + 184);
+    if (directories > 10) *load_config = (u32)le_u32(bytes, optional + 192);
     return true;
 }
 
@@ -13821,19 +14259,28 @@ int main(int argc, char **argv) {
     report("a C object built with clang-cl's defaults (/GS) links, and cl.exe's /GS frames pass their checks",
            gs_run_test(&a, rig, "ok", GS_OK, 0), &passed, &failed);
     report("each run of a program has its own stack cookie", gs_cookie_test(&a, rig), &passed, &failed);
+    report("the start-up sets a stack cookie that is still the default before main",
+           gs_init_test(&a, rig), &passed, &failed);
+    report("C with a stack cookie and check of its own links beside the runtime's", gs_own_parts_test(&a, rig, false),
+           &passed, &failed);
+    report("C with a load configuration of its own links beside the runtime's cookie",
+           gs_own_parts_test(&a, rig, true), &passed, &failed);
+    report("a program has a load configuration, and no TLS directory without thread-locals",
+           plain_directories_test(&a, rig), &passed, &failed);
     const char *smashes[] = {"smash_c",          "smash_frame",         "smash_framed",
                              "smash_aligned",    "smash_aligned_below", "smash_try",
                              "smash_try_inside", "smash_try_second",    "smash_finally",
                              "range"};
     for (const char *scenario : smashes) {
+        bool range = strcmp(scenario, "range") == 0;
         report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
-               gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409), &passed, &failed);
+               gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409, range ? 8 : 2), &passed, &failed);
     }
     report("a C object's TLS callbacks run for the process and for each thread", tls_callbacks_test(&a, rig), &passed,
            &failed);
-    report("a #run whose library's stack cookie check fails ends the compiler at once",
-           c_stack_cookie_test(&a, unit_tests), &passed, &failed);
 #endif
+    report("a #run whose library's stack cookie check fails ends the compiler",
+           c_stack_cookie_test(&a, unit_tests), &passed, &failed);
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);
     report("interpret mode searches two --c-library libraries in the other order",

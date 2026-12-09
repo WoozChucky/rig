@@ -3,11 +3,11 @@
 // mainCRTStartup, the linker's entry point on Windows, and on Linux its
 // _start, which calls glibc's __libc_start_main (spec 10.6). A Rig
 // procedure's name is the program's own, so the program still starts as
-// any program does, and its procedures are called only by it. So are
-// __security_init_cookie and __security_check_cookie, which are Rig's
-// runtime's too on Windows, its stack protector's: the start-up calls the
-// first, and C compiled with the stack protector calls the second (spec
-// 10.6).
+// any program does, and its procedures are called only by it. The same
+// holds for procedures named __security_init_cookie and
+// __security_check_cookie, which are Rig's runtime's too on Windows, its
+// stack protector's: the start-up calls the first, and C compiled with the
+// stack protector calls the second (spec 10.6).
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 mainCRTStartup :: () -> int {

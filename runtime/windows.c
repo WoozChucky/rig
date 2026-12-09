@@ -3,7 +3,7 @@
 // scanf families' options it sets, the stack probe, floating point's mark,
 // C's exit handlers and msvcrt.lib's other names. windows_stdio.c has the
 // printf family, windows_gs.c the stack protector, and windows_tls.c
-// thread-local storage, each an object of its own.
+// thread-local storage, each compiled into objects of their own.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio
@@ -180,19 +180,19 @@ __declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_
 // start-up itself checks none, compiled without the protector as the whole
 // runtime is, build.bat, so its frame holds no copy the change would
 // smash); the printf and scanf families' options, set to a C program's
-// defaults; the
-// app type, which says where the C runtime's own error messages go; the
-// narrow argv, which C code reads as __argv; and the narrow environment,
-// which getenv reads (main gets none: Rig's main takes no envp, and Basic
-// reads the environment wide, through GetEnvironmentVariableW). The narrow
-// argv failing (memory) ends the program at once, as there; so does the
-// narrow environment failing, which is Rig's own choice: Visual Studio's
-// start-up ignores that result and goes on without it. Then main, with the
-// arguments in UTF-8 when they can be had, and the narrow ones as given
-// when they can't; and exit with main's result, which runs the exit
-// handlers and flushes C's streams. A program's own procedure named
-// mainCRTStartup is the program's alone (tests/run/own_start_names): Rig's
-// procedures aren't visible to the linker by their names.
+// defaults; the app type, which says where the C runtime's own error
+// messages go; the narrow argv, which C code reads as __argv; and the
+// narrow environment, which getenv reads (main gets none: Rig's main takes
+// no envp, and Basic reads the environment wide, through
+// GetEnvironmentVariableW). The narrow argv failing (memory) ends the
+// program at once, as there; so does the narrow environment failing,
+// which is Rig's own choice: Visual Studio's start-up ignores that result
+// and goes on without it. Then main, with the arguments in UTF-8 when they
+// can be had, and the narrow ones as given when they can't; and exit with
+// main's result, which runs the exit handlers and flushes C's streams. A
+// program's own procedure named mainCRTStartup is the program's alone
+// (tests/run/own_start_names): Rig's procedures aren't visible to the
+// linker by their names.
 //
 // main and exit run inside the C runtime's exception filter,
 // _seh_filter_exe, as there: a hardware exception, an access violation,
