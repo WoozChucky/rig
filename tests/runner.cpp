@@ -100,7 +100,14 @@
 // calls functions of the family the C doesn't define, and C and the
 // program share one set of options, which the start-up sets
 // (sdk_stdio_test), twice, the C as an
-// object and inside a static library; and bin/unit-tests --interpret of
+// object and inside a static library; on Windows too, rig build of a
+// program given C compiled with clang-cl's defaults, /GS on, and assembly
+// shaped as cl.exe /GS compiles C, with its frames' handlers (gs_program),
+// run once for each scenario: its functions pass their stack cookie
+// checks, an exception passing their frames too, and a smashed cookie, or
+// a failed range check, ends the program at once, with 0xC0000409, nothing
+// printed after it (gs_run_test); and run twice, each run with a cookie of
+// its own (gs_cookie_test); and bin/unit-tests --interpret of
 // one given two --c-library libraries, searched after the C library, in
 // the order given (c_libraries_test), twice too; and of one whose #run
 // calls a --c-library's C that overflows its stack (c_stack_overflow_test).
@@ -1605,8 +1612,8 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
-// c_libraries_test and c_stack_overflow_test: its path, or {} with *why
-// set.
+// gs_program, c_libraries_test and c_stack_overflow_test: its path, or {}
+// with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -1985,6 +1992,535 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
     if (ran.exit_code != 0 || ran.err.count) {
         String code = exit_code_text(a, ran.exit_code);
         return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+#endif
+
+#ifdef _WIN32
+// rig build, in .build/tests/c-link, of gs.exe, a program calling C that
+// checks stack cookies (spec 10.6), for gs_run_test and gs_cookie_test:
+// built the first time one needs it and then kept for the run, as
+// fltused_object keeps its object. Its path in *program, and {} when it's
+// built, otherwise why not (every later call says the same). Nothing of
+// Visual Studio's is used: three files, each given with --link, are built
+// by the pinned clang alone.
+//   - gs_clang_cl.obj, C compiled as clang-cl compiles it by default, /GS
+//     on (clang's -fstack-protector-strong), so a function with an array
+//     keeps a copy of __security_cookie in its frame and calls
+//     __security_check_cookie with it before it returns.
+//     rig_test_gs_sum(n) fills its array of 64 with 0 to n - 1, through a
+//     function never inlined, and gives their sum: n = 80 smashes its
+//     cookie. rig_test_gs_cookie gives the cookie, and
+//     rig_test_gs_init_cookie says whether __security_init_cookie keeps a
+//     cookie that is set and sets one that is still the default,
+//     0x2B992DDFA232, to 48 bits of its own, neither 0 nor the default.
+//   - gs_cl_shaped.obj, assembly shaped as cl.exe /O2 compiles C under its
+//     default /GS, for what only cl.exe's code calls: __GSHandlerCheck,
+//     the language handler of each frame with a cookie, which checks it as
+//     an exception passes the frame, in cl.exe's three shapes (a plain
+//     frame, one with a frame pointer, and one aligned to 64 bytes);
+//     __GSHandlerCheck_SEH, a __try's, which checks it and then has
+//     ucrtbase.dll's __C_specific_handler find the __except; and
+//     __report_rangecheckfailure, which cl.exe calls when an index it
+//     checks is outside its array. Each frame keeps a function's result in
+//     rax, or xmm0, across __security_check_cookie, as cl.exe's do, and
+//     can flip its cookie's low bit, a smash.
+//   - gs_driver.obj, a test's own C (c_compile_command), with no stack
+//     protector: it raises an exception through those frames and catches
+//     it outside them, in a __try with __except (1).
+// gs.rig runs the scenario its argument names (gs_run_test): "ok", the
+// checks passing, "cookie", the cookie in hex, or a smash, which prints
+// "before", flushed, smashes a cookie (or calls the range check with an
+// index outside it), and then would print "after".
+static String gs_program(Arena *a, String rig, String *program) {
+    static String built_program, failure;
+    static bool built = false;
+    if (built) {
+        *program = built_program;
+        return failure;
+    }
+    built = true;
+    String why = {};
+    String clang_cl_c =
+        c_link_file(a, "gs_clang_cl.c",
+                    "// clang-cl's defaults: /GS is on, so each function with an array gets a cookie.\n"
+                    "extern unsigned long long __security_cookie;\n"
+                    "void __security_init_cookie(void);\n"
+                    "\n"
+                    "// 0 to n - 1 into b, past its end when n is larger. Never inlined, so\n"
+                    "// the caller's array stays in its frame.\n"
+                    "__declspec(noinline) static void fill(volatile char *b, int n) {\n"
+                    "    for (int i = 0; i < n; i++) b[i] = (char)i;\n"
+                    "}\n"
+                    "\n"
+                    "// The sum of 0 to n - 1, by way of an array of 64, whose frame's\n"
+                    "// cookie is checked before it returns: n = 80 smashes it.\n"
+                    "int rig_test_gs_sum(int n) {\n"
+                    "    char b[64];\n"
+                    "    fill(b, n);\n"
+                    "    int sum = 0;\n"
+                    "    for (int i = 0; i < n && i < 64; i++) sum += b[i];\n"
+                    "    return sum;\n"
+                    "}\n"
+                    "\n"
+                    "unsigned long long rig_test_gs_cookie(void) {\n"
+                    "    return __security_cookie;\n"
+                    "}\n"
+                    "\n"
+                    "// 1 when __security_init_cookie keeps the cookie, which is set, and\n"
+                    "// sets the default one to 48 bits of its own, neither 0 nor the\n"
+                    "// default. The program's cookie is put back before this returns: no\n"
+                    "// frame holds a copy of it meanwhile, as this function has no array,\n"
+                    "// and so no cookie, and its callers, Rig's and the start-up, none.\n"
+                    "int rig_test_gs_init_cookie(void) {\n"
+                    "    unsigned long long first = __security_cookie;\n"
+                    "    __security_init_cookie();\n"
+                    "    int kept = __security_cookie == first;\n"
+                    "    __security_cookie = 0x2B992DDFA232ull;\n"
+                    "    __security_init_cookie();\n"
+                    "    unsigned long long set = __security_cookie;\n"
+                    "    __security_cookie = first;\n"
+                    "    return kept && set != 0x2B992DDFA232ull && set != 0 && (set >> 48) == 0;\n"
+                    "}\n",
+                    &why);
+    String cl_shaped_s = c_link_file(
+        a, "gs_cl_shaped.s",
+        "# Shaped as cl.exe /O2 compiles C under its default /GS: each frame\n"
+        "# keeps __security_cookie XORed with its stack pointer (or its frame\n"
+        "# pointer) and checks it before it returns, and names __GSHandlerCheck,\n"
+        "# or __GSHandlerCheck_SEH with a __try, as its language handler, whose\n"
+        "# data says where the cookie is. So Rig's runtime's handlers are tested\n"
+        "# without Visual Studio. A nonzero smash flips the cookie's low bit\n"
+        "# before f is called, as an overrun would change it.\n"
+        "    .text\n"
+        "\n"
+        "# int rig_test_cl_frame(int (*f)(void), int smash): a plain frame. Its\n"
+        "# handler data is the cookie's offset from the frame. f's result stays\n"
+        "# in eax across the check.\n"
+        "    .globl rig_test_cl_frame\n"
+        "    .def rig_test_cl_frame; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_frame\n"
+        "rig_test_cl_frame:\n"
+        "    subq $0x58, %rsp\n"
+        "    .seh_stackalloc 0x58\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x48(%rsp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x48(%rsp)\n"
+        "1:  callq *%rcx\n"
+        "    movq 0x48(%rsp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0x58, %rsp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 0x48\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# double rig_test_cl_frame_double(double (*f)(void)): the same frame,\n"
+        "# f's result staying in xmm0 across the check.\n"
+        "    .globl rig_test_cl_frame_double\n"
+        "    .def rig_test_cl_frame_double; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_frame_double\n"
+        "rig_test_cl_frame_double:\n"
+        "    subq $0x58, %rsp\n"
+        "    .seh_stackalloc 0x58\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x48(%rsp)\n"
+        "    callq *%rcx\n"
+        "    movq 0x48(%rsp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0x58, %rsp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 0x48\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# int rig_test_cl_framed(int (*f)(void), int smash): a frame with rbp as\n"
+        "# its frame pointer, 0x20 above the stack pointer, as a function with\n"
+        "# _alloca has. The cookie is XORed with rbp, at 0x28(%rbp); the frame\n"
+        "# the handler is given is rbp - 0x20, so the data is 0x48 again.\n"
+        "    .globl rig_test_cl_framed\n"
+        "    .def rig_test_cl_framed; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_framed\n"
+        "rig_test_cl_framed:\n"
+        "    pushq %rbp\n"
+        "    .seh_pushreg %rbp\n"
+        "    subq $0x50, %rsp\n"
+        "    .seh_stackalloc 0x50\n"
+        "    leaq 0x20(%rsp), %rbp\n"
+        "    .seh_setframe %rbp, 0x20\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rbp, %rax\n"
+        "    movq %rax, 0x28(%rbp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x28(%rbp)\n"
+        "1:  callq *%rcx\n"
+        "    movq 0x28(%rbp), %rcx\n"
+        "    xorq %rbp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    leaq 0x30(%rbp), %rsp\n"
+        "    popq %rbp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 0x48\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# int rig_test_cl_aligned(int (*f)(void), int smash): a frame with a\n"
+        "# local aligned to 64 bytes, reached through rbp, which isn't a frame\n"
+        "# pointer the unwind information names. The cookie is XORed with rsp,\n"
+        "# at 0x40(%rbp). The data is 0x40 with flag 4, alignment, then where\n"
+        "# rbp is from the frame before it is aligned, 0x60, and the alignment.\n"
+        "    .globl rig_test_cl_aligned\n"
+        "    .def rig_test_cl_aligned; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_aligned\n"
+        "rig_test_cl_aligned:\n"
+        "    pushq %rbp\n"
+        "    .seh_pushreg %rbp\n"
+        "    subq $0xb0, %rsp\n"
+        "    .seh_stackalloc 0xb0\n"
+        "    .seh_endprologue\n"
+        "    leaq 0x60(%rsp), %rbp\n"
+        "    andq $-0x40, %rbp\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x40(%rbp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x40(%rbp)\n"
+        "1:  callq *%rcx\n"
+        "    movq 0x40(%rbp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0xb0, %rsp\n"
+        "    popq %rbp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 0x44, 0x60, 0x40\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# int rig_test_cl_try(int (*f)(void), int smash, int inside): a frame\n"
+        "# with a __try, whose __except (1) gives -1. With inside, f is called in\n"
+        "# the __try, and the nop after the call keeps its return address, the\n"
+        "# frame's ControlPc, which __C_specific_handler looks up in the scope\n"
+        "# table, inside the scope; otherwise f is called after it. The data is\n"
+        "# the scope table, one scope (its start, its end, the filter, 1 being\n"
+        "# EXCEPTION_EXECUTE_HANDLER, and the __except's start), then 0x70 with\n"
+        "# flag 1: __C_specific_handler is called while an exception is\n"
+        "# dispatched, not while it unwinds.\n"
+        "    .globl rig_test_cl_try\n"
+        "    .def rig_test_cl_try; .scl 2; .type 32; .endef\n"
+        "    .seh_proc rig_test_cl_try\n"
+        "rig_test_cl_try:\n"
+        "    subq $0x88, %rsp\n"
+        "    .seh_stackalloc 0x88\n"
+        "    .seh_endprologue\n"
+        "    movq __security_cookie(%rip), %rax\n"
+        "    xorq %rsp, %rax\n"
+        "    movq %rax, 0x70(%rsp)\n"
+        "    testl %edx, %edx\n"
+        "    je 1f\n"
+        "    xorq $1, 0x70(%rsp)\n"
+        "1:  testl %r8d, %r8d\n"
+        "    je 2f\n"
+        ".Ltry_begin:\n"
+        "    callq *%rcx\n"
+        "    nop\n"
+        ".Ltry_end:\n"
+        "    jmp 3f\n"
+        "2:  callq *%rcx\n"
+        "    jmp 3f\n"
+        ".Lexcept:\n"
+        "    movl $-1, %eax\n"
+        "3:  movq 0x70(%rsp), %rcx\n"
+        "    xorq %rsp, %rcx\n"
+        "    callq __security_check_cookie\n"
+        "    addq $0x88, %rsp\n"
+        "    retq\n"
+        "    .seh_handler __GSHandlerCheck_SEH, @unwind, @except\n"
+        "    .seh_handlerdata\n"
+        "    .long 1\n"
+        "    .long .Ltry_begin@IMGREL\n"
+        "    .long .Ltry_end@IMGREL\n"
+        "    .long 1\n"
+        "    .long .Lexcept@IMGREL\n"
+        "    .long 0x71\n"
+        "    .text\n"
+        "    .seh_endproc\n"
+        "\n"
+        "# int rig_test_cl_range(int i): i, checked against an array of 16, as\n"
+        "# cl.exe checks an index it can't prove in bounds.\n"
+        "    .globl rig_test_cl_range\n"
+        "    .def rig_test_cl_range; .scl 2; .type 32; .endef\n"
+        "rig_test_cl_range:\n"
+        "    cmpl $16, %ecx\n"
+        "    jae 1f\n"
+        "    movl %ecx, %eax\n"
+        "    retq\n"
+        "1:  jmp __report_rangecheckfailure\n",
+        &why);
+    String driver_c =
+        c_link_file(a, "gs_driver.c",
+                    "// kernel32's.\n"
+                    "void RaiseException(unsigned long code, unsigned long flags, unsigned long count,\n"
+                    "                    const unsigned long long *arguments);\n"
+                    "\n"
+                    "int rig_test_cl_frame(int (*f)(void), int smash);\n"
+                    "double rig_test_cl_frame_double(double (*f)(void));\n"
+                    "int rig_test_cl_framed(int (*f)(void), int smash);\n"
+                    "int rig_test_cl_aligned(int (*f)(void), int smash);\n"
+                    "int rig_test_cl_try(int (*f)(void), int smash, int inside);\n"
+                    "\n"
+                    "static int raise_it(void) {\n"
+                    "    RaiseException(0xE0000001, 0, 0, 0);\n"
+                    "    return 0;\n"
+                    "}\n"
+                    "\n"
+                    "static int forty_two(void) {\n"
+                    "    return 42;\n"
+                    "}\n"
+                    "\n"
+                    "static double two_and_a_half(void) {\n"
+                    "    return 2.5;\n"
+                    "}\n"
+                    "\n"
+                    "int rig_test_cl_value(void) {\n"
+                    "    return rig_test_cl_frame(forty_two, 0);\n"
+                    "}\n"
+                    "\n"
+                    "double rig_test_cl_value_double(void) {\n"
+                    "    return rig_test_cl_frame_double(two_and_a_half);\n"
+                    "}\n"
+                    "\n"
+                    "// 1 when an exception raised in a cl.exe frame of the shape asked for\n"
+                    "// (0 plain, 1 with a frame pointer, 2 aligned, 3 with a __try it\n"
+                    "// passes) is caught here, outside it; 0 when none is.\n"
+                    "int rig_test_through(int shape, int smash) {\n"
+                    "    __try {\n"
+                    "        if (shape == 0) {\n"
+                    "            rig_test_cl_frame(raise_it, smash);\n"
+                    "        } else if (shape == 1) {\n"
+                    "            rig_test_cl_framed(raise_it, smash);\n"
+                    "        } else if (shape == 2) {\n"
+                    "            rig_test_cl_aligned(raise_it, smash);\n"
+                    "        } else {\n"
+                    "            rig_test_cl_try(raise_it, smash, 0);\n"
+                    "        }\n"
+                    "        return 0;\n"
+                    "    } __except (1) {\n"
+                    "        return 1;\n"
+                    "    }\n"
+                    "}\n"
+                    "\n"
+                    "// -1 when the cl.exe frame's own __except handles an exception raised\n"
+                    "// inside its __try; 1 when it is caught here instead.\n"
+                    "int rig_test_cl_handled(void) {\n"
+                    "    __try {\n"
+                    "        return rig_test_cl_try(raise_it, 0, 1);\n"
+                    "    } __except (1) {\n"
+                    "        return 1;\n"
+                    "    }\n"
+                    "}\n",
+                    &why);
+    c_link_file(a, "gs.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "fflush :: (stream: *void) -> s32 #foreign libc;\n"
+                "rig_test_gs_sum :: (n: s32) -> s32 #foreign libc;\n"
+                "rig_test_gs_cookie :: () -> u64 #foreign libc;\n"
+                "rig_test_gs_init_cookie :: () -> s32 #foreign libc;\n"
+                "rig_test_cl_value :: () -> s32 #foreign libc;\n"
+                "rig_test_cl_value_double :: () -> float64 #foreign libc;\n"
+                "rig_test_through :: (shape: s32, smash: s32) -> s32 #foreign libc;\n"
+                "rig_test_cl_handled :: () -> s32 #foreign libc;\n"
+                "rig_test_cl_range :: (i: s32) -> s32 #foreign libc;\n"
+                "\n"
+                "yes :: (b: bool) -> *u8 { if b { return \"yes\"; } return \"no\"; }\n"
+                "caught :: (shape: s32) -> *u8 { if rig_test_through(shape, 0) == 1 { return \"caught\"; } "
+                "return \"missed\"; }\n"
+                "handled :: () -> *u8 {\n"
+                "    r := rig_test_cl_handled();\n"
+                "    if r == -1 { return \"handled\"; }\n"
+                "    if r == 1 { return \"caught\"; }\n"
+                "    return \"missed\";\n"
+                "}\n"
+                "\n"
+                "main :: () {\n"
+                "    scenario := __command_line_arguments[1];\n"
+                "    if scenario == \"ok\" {\n"
+                "        printf(\"clang-cl /GS: sum %d\\n\", rig_test_gs_sum(10));\n"
+                "        cookie := rig_test_gs_cookie();\n"
+                "        printf(\"the stack cookie is set: %s\\n\", yes(cookie != 0x2B992DDFA232 && cookie != 0));\n"
+                "        printf(\"__security_init_cookie keeps a set cookie and sets a default one: %s\\n\",\n"
+                "               yes(rig_test_gs_init_cookie() == 1));\n"
+                "        printf(\"cl.exe frame: %d and %g come back through the check\\n\", rig_test_cl_value(),\n"
+                "               rig_test_cl_value_double());\n"
+                "        printf(\"cl.exe frame: an exception passes it: %s\\n\", caught(0));\n"
+                "        printf(\"cl.exe frame with a frame pointer: an exception passes it: %s\\n\", caught(1));\n"
+                "        printf(\"cl.exe frame aligned to 64 bytes: an exception passes it: %s\\n\", caught(2));\n"
+                "        printf(\"cl.exe __try: an exception inside it: %s\\n\", handled());\n"
+                "        printf(\"cl.exe __try: an exception passing it: %s\\n\", caught(3));\n"
+                "        printf(\"cl.exe range check: %d\\n\", rig_test_cl_range(3));\n"
+                "        return;\n"
+                "    }\n"
+                "    if scenario == \"cookie\" {\n"
+                "        printf(\"%llx\\n\", rig_test_gs_cookie());\n"
+                "        return;\n"
+                "    }\n"
+                "    printf(\"before\\n\");\n"
+                "    fflush(null);\n"
+                "    if scenario == \"smash_c\" {\n"
+                "        rig_test_gs_sum(80);\n"
+                "    } else if scenario == \"smash_frame\" {\n"
+                "        rig_test_through(0, 1);\n"
+                "    } else if scenario == \"smash_framed\" {\n"
+                "        rig_test_through(1, 1);\n"
+                "    } else if scenario == \"smash_aligned\" {\n"
+                "        rig_test_through(2, 1);\n"
+                "    } else if scenario == \"smash_try\" {\n"
+                "        rig_test_through(3, 1);\n"
+                "    } else if scenario == \"range\" {\n"
+                "        rig_test_cl_range(16);\n"
+                "    }\n"
+                "    printf(\"after\\n\");\n"
+                "}\n",
+                &why);
+    String clang = {};
+    if (!why.count) why = clang_for(a, clang_cl_c, &clang);
+    const char *dir = ".build/tests/c-link";
+    String clang_cl_object = str(".build/tests/c-link/gs_clang_cl.obj");
+    if (!why.count) {
+        Array<String> argv = {};
+        array_add(&argv, clang);
+        const char *flags[] = {"--driver-mode=cl", "-nologo", "-c", "-O2", "-TC"};
+        for (const char *flag : flags) array_add(&argv, str(flag));
+        array_add(&argv, clang_cl_c);
+        array_add(&argv, string_printf(a, "-Fo" STR_FMT, STR_ARG(clang_cl_object)));
+        why = c_build_step(a, "clang-cl", argv);
+    }
+    if (!why.count) {
+        Array<String> argv = {};
+        array_add(&argv, clang);
+        const char *flags[] = {"--target=x86_64-pc-windows-msvc", "-x", "assembler", "-c"};
+        for (const char *flag : flags) array_add(&argv, str(flag));
+        array_add(&argv, cl_shaped_s);
+        array_add(&argv, str("-o"));
+        array_add(&argv, str(".build/tests/c-link/gs_cl_shaped.obj"));
+        why = c_build_step(a, "clang", argv);
+    }
+    if (!why.count) {
+        why = c_build_step(a, "clang",
+                           c_compile_command(a, clang, driver_c, "", false, str(".build/tests/c-link/gs_driver.obj")));
+    }
+    if (!why.count) {
+        String path = string_printf(a, "%s/gs.exe", dir);
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        const char *words[] = {"build", "gs.rig", "-o", "gs.exe", "--quiet", "--link", "gs_clang_cl.obj",
+                               "--link", "gs_cl_shaped.obj", "--link", "gs_driver.obj"};
+        for (const char *word : words) array_add(&argv, str(word));
+        why = build_program(a, argv, str(dir), path);
+        if (!why.count) built_program = path;
+    }
+    failure = why;
+    *program = built_program;
+    return failure;
+}
+
+// gs.exe SCENARIO (gs_program): its stdout must be `expected` and its exit
+// status `status`, with nothing on stderr. {} when they are, otherwise
+// what differs.
+static String gs_run_test(Arena *a, String rig, const char *scenario, const char *expected, s32 status) {
+    String program = {};
+    String why = gs_program(a, rig, &program);
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, program);
+    array_add(&argv, str(scenario));
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, str(expected))) return first_difference(a, "stdout", str(expected), out);
+    if (ran.exit_code != status || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a,
+                           string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(code),
+                                         STR_ARG(exit_code_text(a, status))),
+                           ran.err);
+    }
+    return {};
+}
+
+// What gs.exe ok prints (gs_program): rig_test_gs_sum(10)'s 0 to 9 summed
+// through its protected array; the cookie neither the default nor 0, as
+// Windows' loader or the start-up set it; __security_init_cookie keeping
+// it and setting a default one; 42, from eax, and 2.5, from xmm0, kept
+// across the check of a cl.exe frame; an exception passing each of cl.exe's
+// three frames, its cookie checked, and caught outside it; one raised
+// inside the __try handled by its own __except, and one passing it caught
+// outside it; and an index inside the range check's array given back.
+static const char *GS_OK =
+    "clang-cl /GS: sum 45\n"
+    "the stack cookie is set: yes\n"
+    "__security_init_cookie keeps a set cookie and sets a default one: yes\n"
+    "cl.exe frame: 42 and 2.5 come back through the check\n"
+    "cl.exe frame: an exception passes it: caught\n"
+    "cl.exe frame with a frame pointer: an exception passes it: caught\n"
+    "cl.exe frame aligned to 64 bytes: an exception passes it: caught\n"
+    "cl.exe __try: an exception inside it: handled\n"
+    "cl.exe __try: an exception passing it: caught\n"
+    "cl.exe range check: 3\n";
+
+// gs.exe cookie twice (gs_program): each run prints its cookie, one line
+// of hex, which must be neither the default, 2b992ddfa232, nor what the
+// other run printed. So each run has a cookie of its own, set before main.
+static String gs_cookie_test(Arena *a, String rig) {
+    String program = {};
+    String why = gs_program(a, rig, &program);
+    if (why.count) return why;
+    String cookies[2] = {};
+    for (s32 i = 0; i < 2; i++) {
+        Array<String> argv = {};
+        array_add(&argv, program);
+        array_add(&argv, str("cookie"));
+        Process_Result ran = {};
+        bool started = run(a, argv, {}, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        if (ran.exit_code != 0 || ran.err.count) {
+            String code = exit_code_text(a, ran.exit_code);
+            return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+        }
+        String out = normalise_newlines(a, ran.out);
+        bool hex = out.count > 1 && out.count <= 17 && out.data[out.count - 1] == '\n';
+        for (s64 j = 0; hex && j < out.count - 1; j++) {
+            char c = out.data[j];
+            hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }
+        if (!hex) return string_printf(a, "expected a line of hex, got \"" STR_FMT "\"", STR_ARG(out));
+        cookies[i] = string_slice(out, 0, out.count - 1);
+        if (string_eq(cookies[i], str("2b992ddfa232"))) return str("the cookie is the default, 2b992ddfa232");
+    }
+    if (string_eq(cookies[0], cookies[1])) {
+        return string_printf(a, "both runs had the cookie " STR_FMT, STR_ARG(cookies[0]));
     }
     return {};
 }
@@ -12743,6 +13279,14 @@ int main(int argc, char **argv) {
     report("a C object built with the Windows SDK's headers shares printf and its options with the program",
            sdk_stdio_test(&a, rig, false), &passed, &failed);
     report("a static library holding that object shares them too", sdk_stdio_test(&a, rig, true), &passed, &failed);
+    report("a C object built with clang-cl's defaults (/GS) links, and cl.exe's /GS frames pass their checks",
+           gs_run_test(&a, rig, "ok", GS_OK, 0), &passed, &failed);
+    report("each run of a program has its own stack cookie", gs_cookie_test(&a, rig), &passed, &failed);
+    const char *smashes[] = {"smash_c", "smash_frame", "smash_framed", "smash_aligned", "smash_try", "range"};
+    for (const char *scenario : smashes) {
+        report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
+               gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409), &passed, &failed);
+    }
 #endif
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);

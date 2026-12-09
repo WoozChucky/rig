@@ -1,8 +1,9 @@
 // windows.c: Rig's runtime on Windows, what a program needs besides its own
 // objects and Windows' DLLs (spec 10.6): its start-up, with the printf and
 // scanf families' options it sets, the stack probe, floating point's mark,
-// C's exit handlers and msvcrt.lib's other names. windows_stdio.c, the
-// other half, has the printf family.
+// C's exit handlers and msvcrt.lib's other names. windows_stdio.c has the
+// printf family, windows_gs.c the stack protector, and windows_tls.c
+// thread-local storage, each an object of its own.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio
@@ -39,6 +40,10 @@ struct _EXCEPTION_POINTERS;
 int _seh_filter_exe(unsigned long code, struct _EXCEPTION_POINTERS *pointers);
 int _crt_atexit(void (*function)(void));
 int _crt_at_quick_exit(void (*function)(void));
+
+// windows_gs.c's: sets the stack protector's cookie when Windows' loader
+// hasn't.
+void __security_init_cookie(void);
 
 // kernel32's.
 int WideCharToMultiByte(unsigned code_page, unsigned long flags, const wchar_t *wide, int wide_count, char *bytes,
@@ -169,8 +174,13 @@ __declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_
 
 // The program's entry point, which the linker is told to start it at
 // (/ENTRY:mainCRTStartup, link.cpp). It starts the C runtime as Visual
-// Studio's start-up does for a console program that has no C++ in it: the
-// printf and scanf families' options, set to a C program's defaults; the
+// Studio's start-up does for a console program that has no C++ in it:
+// first the stack protector's cookie (windows_gs.c), when Windows' loader
+// hasn't set it, before any function that checks it is called (the
+// start-up itself checks none, compiled without the protector as the whole
+// runtime is, build.bat, so its frame holds no copy the change would
+// smash); the printf and scanf families' options, set to a C program's
+// defaults; the
 // app type, which says where the C runtime's own error messages go; the
 // narrow argv, which C code reads as __argv; and the narrow environment,
 // which getenv reads (main gets none: Rig's main takes no envp, and Basic
@@ -194,6 +204,7 @@ __declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_
 // exception handled here instead, the program ends at once, the
 // exception's code its exit status, as there.
 void mainCRTStartup(void) {
+    __security_init_cookie();
     // OR'd in, as Visual Studio's start-up does, through the functions:
     // whichever copy of each the linker kept, this file's or a C object's,
     // its word starts at 0.
