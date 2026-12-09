@@ -125,14 +125,15 @@ Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<Stri
     for (s64 i = 0; i < libraries.count; i++) array_add(&argv, libraries[i].file);
     // Rig's runtime: the start-up, the stack probe, the printf family as
     // functions, which the Universal C Runtime doesn't export (spec 7.6),
-    // C's exit handlers, the stack protector /GS code calls. Then the import libraries of the two DLLs every
-    // program imports (besides its dynamic libraries' DLLs, above), made
-    // from their exports (spec 10.6): the Universal C Runtime,
-    // ucrtbase.dll, C's library (puts, malloc, memcpy and the runtime's
-    // own entry points), and Windows', kernel32.dll. The order
-    // doesn't matter to lld-link, which searches them all until nothing
-    // more resolves; the runtime goes first only so that what it calls
-    // follows it.
+    // C's exit handlers, the stack protector /GS code calls and the
+    // thread-local storage _Thread_local variables need. Then the import
+    // libraries of the two DLLs every program imports (besides its dynamic
+    // libraries' DLLs, above), made from their exports (spec 10.6): the
+    // Universal C Runtime, ucrtbase.dll, C's library (puts, malloc, memcpy
+    // and the runtime's own entry points), and Windows', kernel32.dll. The
+    // order doesn't matter to lld-link, which searches them all until
+    // nothing more resolves; the runtime goes first only so that what it
+    // calls follows it.
     for (s64 i = 1; i < rig_files.count; i++) array_add(&argv, rig_files[i]);
     return argv;
 }

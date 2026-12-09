@@ -107,10 +107,17 @@
 // checks, an exception passing their frames too, and a smashed cookie, or
 // a failed range check, ends the program at once, with 0xC0000409, nothing
 // printed after it (gs_run_test); and run twice, each run with a cookie of
-// its own (gs_cookie_test); and bin/unit-tests --interpret of
-// one given two --c-library libraries, searched after the C library, in
-// the order given (c_libraries_test), twice too; and of one whose #run
-// calls a --c-library's C that overflows its stack (c_stack_overflow_test).
+// its own (gs_cookie_test); on Windows too, rig build of a program given C
+// with a TLS callback and no thread-local variable, which the system calls
+// once for the process's start, and once each for a thread's start and end
+// (tls_callbacks_test); and bin/unit-tests --interpret of one whose #run
+// calls a --c-library's C, compiled with the stack protector, that smashes
+// its cookie, which ends the compiler at once, with 0xC0000409, what the
+// #run printed before kept (c_stack_cookie_test). Then bin/unit-tests
+// --interpret of one given two --c-library libraries, searched after the C
+// library, in the order given (c_libraries_test), twice too; and of one
+// whose #run calls a --c-library's C that overflows its stack
+// (c_stack_overflow_test).
 // Then rig check, and bin/unit-tests --interpret, of a program with a type
 // error whose #run calls a library that ends the process with its C
 // runtime's exit: the diagnostics found so far are printed, after what the
@@ -259,13 +266,17 @@
 // or expected.linux.check.err) and exit 1, or print nothing and exit 0: a
 // check needs no library's files, but the dynamic one an expression #run
 // calls into (run_constant). Then each line of NAME/libraries,
-// `PATH KIND SOURCE.c [soname=NAME]`, PATH and SOURCE relative to the case,
-// is built with the pinned clang, -g, and the linker beside RIG
-// (build_case_library): KIND static into PATH.lib or DIR/libBASE.a,
-// dynamic into PATH.dll (with its PDB, and /noimplib) or DIR/libBASE.so
+// `PATH KIND SOURCE.c [soname=NAME] [stack-protector]`, PATH and SOURCE
+// relative to the case, is built with the pinned clang, -g, and the linker
+// beside RIG (build_case_library): KIND static into PATH.lib or
+// DIR/libBASE.a, dynamic into PATH.dll (with its PDB, and /noimplib, linked
+// with RIG's rig_runtime.lib too, for a DLL's stack protector and
+// thread-local storage, as a test's own C's library is) or DIR/libBASE.so
 // (-soname NAME with soname=, which Windows ignores), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
-// it, as Visual Studio's linker does.
+// it, as Visual Studio's linker does; its C compiled with the stack
+// protector with stack-protector (-fstack-protector-strong, what
+// clang-cl's and Visual Studio's /GS turn on).
 // Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0, is
 // `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`. rig
@@ -1282,10 +1293,13 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // a dynamic library the interpreted run loads (bin/unit-tests --interpret
 // --c-library), linked by the linker beside rig, the one rig links with. On
 // Windows the library has no C runtime of its own (/noentry
-// /nodefaultlib), only the import libraries beside rig, and a one-line
-// _fltused, which every object using floating point names: rig_runtime.lib
-// has one, but in the object that holds mainCRTStartup too, which a DLL
-// can't take.
+// /nodefaultlib), only a one-line _fltused, which every object using
+// floating point names, and what is beside rig: rig_runtime.lib, whose
+// stack protector and thread-local storage objects a DLL's C may need
+// (spec 10.6), then the import libraries. Only the names still undefined
+// take a member of rig_runtime.lib, and the _fltused, given first, keeps
+// out the start-up's object, which has one too but names main, which a
+// DLL has none of.
 
 #ifdef _WIN32
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
@@ -1390,13 +1404,17 @@ static String clang_for(Arena *a, String source, String *clang) {
 
 // The C at `source` built into the dynamic library `library`, by way of the
 // object `compiled`, for bin/unit-tests --interpret's --c-library, linked
-// by the linker beside rig. {} when it's built, otherwise why not (which
-// step failed, with what it wrote).
-static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library) {
+// by the linker beside rig; compiled with the stack protector when
+// `stack_protector` (-fstack-protector-strong, what clang-cl's and Visual
+// Studio's /GS turn on). {} when it's built, otherwise why not (which step
+// failed, with what it wrote).
+static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library,
+                        bool stack_protector) {
     Array<String> argv = {};
 #ifdef _WIN32
-    String why =
-        c_build_step(a, "clang", c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled));
+    Array<String> compile = c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled);
+    if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
+    String why = c_build_step(a, "clang", compile);
     if (why.count) return why;
     String fltused = fltused_object(a, clang, &why);
     if (why.count) return why;
@@ -1406,11 +1424,14 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(library)));
     array_add(&argv, compiled);
     array_add(&argv, fltused);
+    array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
     array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
     array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
     return c_build_step(a, "lld-link", argv);
 #else
-    String why = c_build_step(a, "clang", c_compile_command(a, clang, source, "", true, compiled));
+    Array<String> compile = c_compile_command(a, clang, source, "", true, compiled);
+    if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
+    String why = c_build_step(a, "clang", compile);
     if (why.count) return why;
     array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
     array_add(&argv, str("-shared"));
@@ -1450,7 +1471,7 @@ static bool build_test_c(Arena *a, String rig, const Program_Dir *place, String 
 #else
         *library = string_printf(a, STR_FMT "/lib" STR_FMT "_c.so", STR_ARG(place->out), STR_ARG(name));
 #endif
-        *why = c_library(a, rig, clang, source, compiled, *library);
+        *why = c_library(a, rig, clang, source, compiled, *library, false);
         if (why->count) return false;
     }
     return true;
@@ -2742,6 +2763,183 @@ static String gs_cookie_test(Arena *a, String rig) {
     }
     return {};
 }
+
+// rig build, in .build/tests/c-link, of a program given C with a TLS
+// callback, tls_callbacks.obj (--link), put as Visual Studio's users put
+// one: a pointer to it in a .CRT$XLB section, between the runtime's
+// __xl_a and __xl_z, kept by /include, as is _tls_used, the runtime's
+// thread-local storage directory, since the C has no thread-local variable
+// that would name _tls_index and so take it. The callback counts the
+// process's start, and a thread's start and end on the thread the C
+// starts, suspended until its id is stored: Windows' loader may start
+// worker threads of its own, whose calls it leaves out. The program prints
+// process * 100 + attach * 10 + detach, which must be 111: the system
+// called the callback once for each, so the directory names the array, and
+// the array, whose first entry is the runtime's null __xl_a, starts after
+// it. {} when it does, otherwise why not.
+static String tls_callbacks_test(Arena *a, String rig) {
+    String why = {};
+    String callbacks_c = c_link_file(
+        a, "tls_callbacks.c",
+        "void *CreateThread(void *attributes, unsigned long long stack_size, unsigned long (*start)(void *),\n"
+        "                   void *parameter, unsigned long flags, unsigned long *id);\n"
+        "unsigned long ResumeThread(void *thread);\n"
+        "unsigned long WaitForSingleObject(void *handle, unsigned long milliseconds);\n"
+        "int CloseHandle(void *handle);\n"
+        "unsigned long GetCurrentThreadId(void);\n"
+        "\n"
+        "#define CREATE_SUSPENDED 4\n"
+        "#define DLL_PROCESS_ATTACH 1\n"
+        "#define DLL_THREAD_ATTACH 2\n"
+        "#define DLL_THREAD_DETACH 3\n"
+        "\n"
+        "// The thread whose start and end are counted, and the counts.\n"
+        "static volatile unsigned long watched;\n"
+        "static volatile int process, attach, detach;\n"
+        "\n"
+        "static void on_tls(void *module, unsigned long reason, void *reserved) {\n"
+        "    (void)module;\n"
+        "    (void)reserved;\n"
+        "    if (reason == DLL_PROCESS_ATTACH) process++;\n"
+        "    if (reason == DLL_THREAD_ATTACH && GetCurrentThreadId() == watched) attach++;\n"
+        "    if (reason == DLL_THREAD_DETACH && GetCurrentThreadId() == watched) detach++;\n"
+        "}\n"
+        "\n"
+        "// The callback, in the array the system calls, as Visual Studio's\n"
+        "// users put one: the pointer and _tls_used kept by /include.\n"
+        "#pragma section(\".CRT$XLB\", read)\n"
+        "__declspec(allocate(\".CRT$XLB\")) void (*rig_test_tls_callback)(void *, unsigned long, void *) = on_tls;\n"
+        "#pragma comment(linker, \"/include:_tls_used\")\n"
+        "#pragma comment(linker, \"/include:rig_test_tls_callback\")\n"
+        "\n"
+        "static unsigned long thread_start(void *parameter) {\n"
+        "    (void)parameter;\n"
+        "    return 0;\n"
+        "}\n"
+        "\n"
+        "// Starts a thread, suspended until its id is stored, waits for it to\n"
+        "// end, and gives process * 100 + attach * 10 + detach.\n"
+        "int rig_test_tls_callbacks(void) {\n"
+        "    unsigned long id = 0;\n"
+        "    void *thread = CreateThread(0, 0, thread_start, 0, CREATE_SUSPENDED, &id);\n"
+        "    if (!thread) return -1;\n"
+        "    watched = id;\n"
+        "    ResumeThread(thread);\n"
+        "    WaitForSingleObject(thread, 0xFFFFFFFF);\n"
+        "    CloseHandle(thread);\n"
+        "    return process * 100 + attach * 10 + detach;\n"
+        "}\n",
+        &why);
+    c_link_file(a, "tls_callbacks.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "rig_test_tls_callbacks :: () -> s32 #foreign libc;\n"
+                "main :: () {\n"
+                "    printf(\"TLS callbacks: %d\\n\", rig_test_tls_callbacks());\n"
+                "}\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, callbacks_c, &clang);
+    if (why.count) return why;
+    why = c_build_step(
+        a, "clang", c_compile_command(a, clang, callbacks_c, "", false, str(".build/tests/c-link/tls_callbacks.obj")));
+    if (why.count) return why;
+    const char *dir = ".build/tests/c-link";
+    String program = string_printf(a, "%s/tls_callbacks.exe", dir);
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    const char *words[] = {"build",   "tls_callbacks.rig", "-o", "tls_callbacks.exe",
+                           "--quiet", "--link",            "tls_callbacks.obj"};
+    for (const char *word : words) array_add(&argv, str(word));
+    why = build_program(a, argv, str(dir), program);
+    if (why.count) return why;
+
+    Array<String> command = {};
+    array_add(&command, program);
+    Process_Result ran = {};
+    bool started = run(a, command, {}, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    String expected = str("TLS callbacks: 111\n");
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// bin/unit-tests --interpret of a program whose top-level #run prints
+// "kept" and then calls C compiled with the stack protector that overruns
+// an array of 64 by 16 bytes, smashing its frame's cookie, in a
+// --c-library DLL, .build/tests/c-link/smash.dll, linked with
+// rig_runtime.lib (c_library), so with a cookie of its own that the
+// system set as the compiler loaded it. The check ends the compiler at
+// once, as it ends a program (spec 10.6, 10.8): status 0xC0000409,
+// nothing on stderr, and "lost" never printed. "kept" comes out, as the
+// compiler's stdout is flushed before a call of a library's C
+// (os_before_c_call), as in c_stack_overflow_test.
+static String c_stack_cookie_test(Arena *a, String unit_tests) {
+    String why = {};
+    String smash_c = c_link_file(a, "smash.c",
+                                 "// 0 to n - 1 into b, past its end when n is larger. Never inlined,\n"
+                                 "// so the caller's array stays in its frame.\n"
+                                 "__attribute__((noinline)) static void fill(volatile char *b, int n) {\n"
+                                 "    for (int i = 0; i < n; i++) b[i] = (char)i;\n"
+                                 "}\n"
+                                 "\n"
+                                 "// The sum of 0 to n - 1, by way of an array of 64, whose frame's\n"
+                                 "// cookie is checked before it returns: n = 80 smashes it.\n"
+                                 "RIG_TEST_EXPORT int rig_test_smash(int n) {\n"
+                                 "    char b[64];\n"
+                                 "    fill(b, n);\n"
+                                 "    int sum = 0;\n"
+                                 "    for (int i = 0; i < n && i < 64; i++) sum += b[i];\n"
+                                 "    return sum;\n"
+                                 "}\n",
+                                 &why);
+    String source = c_link_file(a, "smash.rig",
+                                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                                "rig_test_smash :: (n: s32) -> s32 #foreign libc;\n"
+                                "#run {\n"
+                                "    printf(\"kept\\n\");\n"
+                                "    rig_test_smash(80);\n"
+                                "    printf(\"lost\\n\");\n"
+                                "}\n"
+                                "main :: () {}\n",
+                                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, smash_c, &clang);
+    if (why.count) return why;
+    String library = str(".build/tests/c-link/smash.dll");
+    why = c_library(a, runner_rig, clang, smash_c, str(".build/tests/c-link/smash.obj"), library, true);
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--interpret"));
+    array_add(&argv, source);
+    array_add(&argv, str("--c-library"));
+    array_add(&argv, library);
+    Process_Result ran = {};
+    bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String expected = str("kept\n");
+    s32 status = (s32)0xC0000409;
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != status || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a,
+                           string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(code),
+                                         STR_ARG(exit_code_text(a, status))),
+                           ran.err);
+    }
+    return {};
+}
 #endif
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
@@ -2801,9 +2999,11 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     if (why.count) return why;
     String one = string_printf(a, ".build/tests/c-link/library_one%s", library);
     String two = string_printf(a, ".build/tests/c-link/library_two%s", library);
-    why = c_library(a, runner_rig, clang, one_c, string_printf(a, ".build/tests/c-link/library_one%s", OBJ), one);
+    why = c_library(a, runner_rig, clang, one_c, string_printf(a, ".build/tests/c-link/library_one%s", OBJ), one,
+                    false);
     if (!why.count) {
-        why = c_library(a, runner_rig, clang, two_c, string_printf(a, ".build/tests/c-link/library_two%s", OBJ), two);
+        why = c_library(a, runner_rig, clang, two_c, string_printf(a, ".build/tests/c-link/library_two%s", OBJ), two,
+                        false);
     }
     if (why.count) return why;
 
@@ -2874,7 +3074,8 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
 #else
     String library = str(".build/tests/c-link/librecurse.so");
 #endif
-    why = c_library(a, runner_rig, clang, recurse_c, string_printf(a, ".build/tests/c-link/recurse%s", OBJ), library);
+    why = c_library(a, runner_rig, clang, recurse_c, string_printf(a, ".build/tests/c-link/recurse%s", OBJ), library,
+                    false);
     if (why.count) return why;
 
     Array<String> argv = {};
@@ -2988,7 +3189,8 @@ static String library_exit_test(Arena *a, String program, bool interpreted, bool
 #else
     String library = str(".build/tests/c-link/libleave.so");
 #endif
-    why = c_library(a, runner_rig, clang, leave_c, string_printf(a, ".build/tests/c-link/leave%s", OBJ), library);
+    why = c_library(a, runner_rig, clang, leave_c, string_printf(a, ".build/tests/c-link/leave%s", OBJ), library,
+                    false);
     if (why.count) return why;
 
     Array<String> argv = {};
@@ -6953,15 +7155,17 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
 // .build/tests/libraries/NAME, where its C libraries are built and its
 // program checked, built and run (library_case_test).
 
-// One line of a case's `libraries` file, PATH KIND SOURCE.c [soname=NAME]:
-// the library's PATH as its #library writes it, without its extension or
-// lib prefix, relative to the case; KIND static, dynamic, both or implib;
-// its C, relative to the case; and its SONAME, for a Linux .so, if any.
+// One line of a case's `libraries` file, PATH KIND SOURCE.c [soname=NAME]
+// [stack-protector]: the library's PATH as its #library writes it, without
+// its extension or lib prefix, relative to the case; KIND static, dynamic,
+// both or implib; its C, relative to the case; its SONAME, for a Linux .so,
+// if any; and whether its C is compiled with the stack protector.
 struct Case_Library {
     String path;
     String kind;
     String source;
     String soname;
+    bool stack_protector;
 };
 
 // The words of `line`, split at spaces and tabs (a \r too), in a new
@@ -6990,13 +7194,15 @@ static void split_library_path(String path, String *directory, String *base) {
 // The case's library `l`'s C compiled into `object`, under `dir`, the
 // case's copy, with -g, so its frames show in a debugger: exported from a
 // DLL when `exported` (Windows' __declspec(dllexport)), position
-// independent when `pic` (a Linux .so's). {} when it's built, otherwise
-// why not.
+// independent when `pic` (a Linux .so's), and with the stack protector
+// when its line asks for it (-fstack-protector-strong, what clang-cl's and
+// Visual Studio's /GS turn on). {} when it's built, otherwise why not.
 static String compile_case_c(Arena *a, String clang, String dir, const Case_Library *l, const char *exported,
                              bool pic, String object) {
     String source = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(l->source));
     Array<String> argv = c_compile_command(a, clang, source, exported, pic, object);
     array_add(&argv, str("-g"));
+    if (l->stack_protector) array_add(&argv, str("-fstack-protector-strong"));
     return c_build_step(a, "clang", argv);
 }
 
@@ -7004,7 +7210,8 @@ static String compile_case_c(Arena *a, String clang, String dir, const Case_Libr
 // clang and the linker beside rig: static into PATH.lib (lld-link /lib) or
 // DIR/libBASE.a (c_archive), dynamic into PATH.dll (with its PDB,
 // PATH.pdb, and no import library but for implib, for which lld-link
-// leaves PATH.lib beside it, as Visual Studio's linker does) or
+// leaves PATH.lib beside it, as Visual Studio's linker does, linked with
+// rig_runtime.lib as c_library's are) or
 // DIR/libBASE.so (-soname NAME when the line gives one; Windows ignores
 // it), PATH's directory made when it isn't there. Each by way of its own
 // object, PATH.static.obj or .o and PATH.dynamic.obj or .o. {} when it's
@@ -7058,6 +7265,7 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
         array_add(&argv, string_printf(a, "/out:" STR_FMT ".dll", STR_ARG(path)));
         array_add(&argv, object);
         array_add(&argv, fltused);
+        array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("ucrtbase.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
         return c_build_step(a, "lld-link", argv);
@@ -7176,11 +7384,24 @@ static String read_case_libraries(Arena *a, String source, Array<Case_Library> *
     for (s64 i = 0; i < lines.count && !why.count; i++) {
         Array<String> words = line_words(lines[i]);
         Case_Library l = {};
-        if (words.count == 4 && starts_with(words[3], "soname=")) {
-            l.soname = string_slice(words[3], 7, words[3].count - 7);
-        } else if (words.count != 3) {
-            why = string_printf(a, "the libraries line '" STR_FMT "' isn't PATH KIND SOURCE.c [soname=NAME]",
-                                STR_ARG(lines[i]));
+        // After the three words, soname=NAME and stack-protector, each at
+        // most once, in either order.
+        bool has_soname = false;
+        bool right = words.count >= 3;
+        for (s64 j = 3; j < words.count && right; j++) {
+            if (!has_soname && starts_with(words[j], "soname=")) {
+                l.soname = string_slice(words[j], 7, words[j].count - 7);
+                has_soname = true;
+            } else if (!l.stack_protector && string_eq(words[j], str("stack-protector"))) {
+                l.stack_protector = true;
+            } else {
+                right = false;
+            }
+        }
+        if (!right) {
+            why = string_printf(
+                a, "the libraries line '" STR_FMT "' isn't PATH KIND SOURCE.c [soname=NAME] [stack-protector]",
+                STR_ARG(lines[i]));
         }
         if (!why.count) {
             l.path = words[0];
@@ -13507,6 +13728,10 @@ int main(int argc, char **argv) {
         report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
                gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409), &passed, &failed);
     }
+    report("a C object's TLS callbacks run for the process and for each thread", tls_callbacks_test(&a, rig), &passed,
+           &failed);
+    report("a #run whose library's stack cookie check fails ends the compiler at once",
+           c_stack_cookie_test(&a, unit_tests), &passed, &failed);
 #endif
     report("interpret mode finds the C library's functions first, then each --c-library's in order",
            c_libraries_test(&a, unit_tests, false), &passed, &failed);

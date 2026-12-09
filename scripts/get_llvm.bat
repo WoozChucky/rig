@@ -13,8 +13,8 @@ rem   - clang, the compiler that builds Rig and its runtime (build.bat), and
 rem     raylib's libraries (scripts\get_raylib.bat):
 rem     bin\clang++.exe, the one name build.bat runs, for Rig (it compiles
 rem     C++ and links C++'s runtime) and, with -x c, for runtime\windows.c,
-rem     runtime\windows_stdio.c and runtime\windows_gs.c
-rem     (bin\rig_runtime.lib); and
+rem     runtime\windows_stdio.c, runtime\windows_gs.c and
+rem     runtime\windows_tls.c (bin\rig_runtime.lib); and
 rem     lib\clang\MAJOR\include, its own headers (stddef.h, stdarg.h, the
 rem     intrinsics...), which it finds from where it's installed
 rem     (bin\..\lib\clang\MAJOR). The release's clang.exe and clang-cl.exe

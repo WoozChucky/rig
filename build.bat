@@ -146,9 +146,11 @@ rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
 rem start-up, with the printf and scanf families' options it sets, the
 rem stack probe and C's exit handlers; runtime\windows_stdio.c, the printf
-rem family; and runtime\windows_gs.c, the stack protector that C compiled
-rem with /GS calls, an object of its own, apart from the start-up's, which
-rem names main, so that a DLL can take it too.
+rem family; runtime\windows_gs.c, the stack protector that C compiled with
+rem /GS calls; and runtime\windows_tls.c, the thread-local storage that C
+rem with _Thread_local variables needs, these two objects of their own,
+rem apart from the start-up's, which names main, so that a DLL can take
+rem them too.
 rem Always compiled by the pinned clang, whatever CXX says, so that every
 rem rig links programs with the same runtime, and at -O2 without -g in both
 rem kinds of build: it has no source on a user's machine to step through,
@@ -160,7 +162,11 @@ rem start-up's frame, and its own, are live, so no frame of the runtime's
 rem may hold a copy of it. windows_gs.c alone also has unwind information
 rem for each function (-fasynchronous-unwind-tables): its handlers run
 rem while an exception is dispatched, and an unwind that starts under one
-rem goes through its frame, as a debugger's walk of the stack does.
+rem goes through its frame, as a debugger's walk of the stack does. None of
+rem it with -fdata-sections, which would put each variable in a COMDAT of
+rem its own: a link with /OPT:REF, as a DLL's may be, drops a COMDAT that
+rem nothing names, as nothing names windows_tls.c's end of the TLS
+rem callbacks, __xl_z.
 rem lld-link /lib, LLVM's lib.exe, puts the objects into a static library,
 rem whose members a link takes only when it needs them.
 if not exist .build\runtime mkdir .build\runtime
@@ -168,7 +174,8 @@ set RUNTIME_FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c17 -ffreestanding -
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows.c -o .build\runtime\windows.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows_stdio.c -o .build\runtime\windows_stdio.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -c runtime\windows_gs.c -o .build\runtime\windows_gs.obj || exit /b 1
-"%LLVM%\bin\lld-link.exe" /lib /nologo /out:bin\rig_runtime.lib .build\runtime\windows.obj .build\runtime\windows_stdio.obj .build\runtime\windows_gs.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows_tls.c -o .build\runtime\windows_tls.obj || exit /b 1
+"%LLVM%\bin\lld-link.exe" /lib /nologo /out:bin\rig_runtime.lib .build\runtime\windows.obj .build\runtime\windows_stdio.obj .build\runtime\windows_gs.obj .build\runtime\windows_tls.obj || exit /b 1
 rem The import libraries of the two DLLs every program imports, the
 rem Universal C Runtime's ucrtbase.dll and kernel32.dll: what tells the
 rem linker which DLL each of their names comes from. Made from the names
