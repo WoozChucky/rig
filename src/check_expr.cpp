@@ -5190,8 +5190,9 @@ Type *check_expression(Checker *c, Ast *e) {
     case AST_SPREAD: t = check_spread(c, (Ast_Spread *)e); break;
     case AST_DOT_NAME: t = &type_untyped_member; break;  // check_convert gives it its enum
     case AST_TYPE_VALUE: t = refuse_type_value(c, (Ast_Type_Value *)e); break;
-    // A broken declaration's value (Ast_Error), its syntax error said:
-    // with no type, whatever uses what it declared says nothing more.
+    // A broken declaration's or switch case's value (Ast_Error), its
+    // syntax error said: with no type, whatever uses what it declared says
+    // nothing more, nor a switch of the values no case covers.
     case AST_ERROR: t = nullptr; break;
     default: RIG_ASSERT(!"not an expression");
     }

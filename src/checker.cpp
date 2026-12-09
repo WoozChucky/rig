@@ -3140,9 +3140,11 @@ static String member_list(Checker *c, String type, Array<String> names) {
 // - A case's value is a member's name, .circle or Shape.circle
 //   (tagged_member_named): anything else is "a tagged union's case names
 //   one of its members, as in case .circle;", at its start, and a name t
-//   has no member of "'Shape' has no member 'z'". Ast_Case.member is the
-//   member's index (-1 for `case;` and after a mistake); the value's type
-//   is t, with no constant: it's never worked out at run time.
+//   has no member of "'Shape' has no member 'z'"; one that failed to
+//   parse (an Ast_Error) is a mistake said already, so nothing more is
+//   said of it. Ast_Case.member is the member's index (-1 for `case;` and
+//   after a mistake); the value's type is t, with no constant: it's never
+//   worked out at run time.
 // - A member named twice is "'Shape.circle' already has a case at
 //   PATH:L:C", at the later value, naming the first's start; a second
 //   `case;` is check_switch's message.
@@ -3204,7 +3206,9 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
             check_scoped_block(c, k->block);
             continue;
         }
-        s32 member = laid_out ? tagged_member_named(c, t, k->value) : -1;
+        // A value that failed to parse (Ast_Error, its error said) names no
+        // member, and says so nowhere: it's as after a mistake in it.
+        s32 member = laid_out && k->value->kind != AST_ERROR ? tagged_member_named(c, t, k->value) : -1;
         if (member == -2) {
             diag_error(c->diag, k->value->start, "a tagged union's case names one of its members, as in case .circle;");
         }

@@ -1315,6 +1315,7 @@ static bool is_assignment_operator(Token_Kind kind) {
 static Ast_Block *parse_block(Parser *p);
 static void parse_statements(Parser *p, Ast_Block *block, bool in_case);
 static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case);
+static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
@@ -1334,12 +1335,20 @@ static void end_never_closed(Parser *p);
 // else, a block inside a case included, parse_statement refuses it, and a
 // 'case' too. Before the first case only a 'case' or the '}' may come:
 // anything else is "expected 'case'", or a #load misplaced
-// (error_expected_or_load). The end of the file, or a declaration only
-// the top level has at the start of a line (starts_declaration), where a
-// 'case' or the '}' should be, before the first case or after a #through,
-// means the braces were never closed: "expected '}'", the switch ends
-// there, kept with the cases read, and the top level resumes there, as
-// after a block never closed (parse_block_rest). So does a case's
+// (error_expected_or_load).
+//
+// A case whose value or ';' fails is skipped to its end, its value an
+// Ast_Error (recover_case_value), and kept, its statements read after it,
+// and the cases after it: the checker gives that value no type, so the
+// switch says nothing of the values no case covers, nor of a tagged
+// union's members, since the broken case might have been any of them
+// (spec 9.2). Any other mistake above gives the switch up, a statement
+// that failed (parse_statements). The end of the file, or a declaration
+// only the top level has at the start of a line (starts_declaration),
+// where a 'case' or the '}' should be, before the first case or after a
+// #through, means the braces were never closed: "expected '}'", the switch
+// ends there, kept with the cases read, and the top level resumes there,
+// as after a block never closed (parse_block_rest). So does a case's
 // statements found never closed, that case the last.
 //
 // The braces are one block level (MAX_DEPTH), counted at the '{' as
@@ -1378,17 +1387,21 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
         }
         Token *word = advance(p);  // the 'case'
         Ast_Case *k = ast_new<Ast_Case>(p->arena, AST_CASE, word->pos);
+        // A value or a ';' that fails is skipped, the value an error, and
+        // the case kept. The value is read as a statement of its own, for
+        // what its error keeps (recover_case_value).
+        s64 start = p->next;
+        s64 outer_statement = p->statement;
+        p->statement = start;
+        p->partial = nullptr;
+        bool read = true;
         if (peek(p)->kind != TOKEN_SEMICOLON) {
             k->value = parse_expression(p, 1);
-            if (!k->value) {
-                fine = false;
-                break;
-            }
+            read = k->value != nullptr;
         }
-        if (!expect(p, TOKEN_SEMICOLON)) {
-            fine = false;
-            break;
-        }
+        if (!read || !expect(p, TOKEN_SEMICOLON)) k->value = recover_case_value(p, start);
+        p->statement = outer_statement;
+        p->partial = nullptr;
         k->block = ast_new<Ast_Block>(p->arena, AST_BLOCK, word->pos);
         // Statements found never closed end the switch too (the loop's
         // p->resume), this case its last.
@@ -2169,6 +2182,30 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     }
     declare_names(p, error, start, end);
     error->might_declare = is_directive(first, "if");
+    return error;
+}
+
+// After a switch's case failed in its value, which began at token `start`,
+// right after the 'case', or in the ';' after it, its error said: skips it
+// to its end (statement_end, in a case) and returns what stands for the
+// value, an Ast_Error, so the case keeps its statements, read after it
+// (parse_switch), and the switch with it (spec 9.2). It counts from the
+// value's first token, so a line left of that ends it when its ';' is
+// forgotten: the case's first statement, written under it (`case .A` then
+// `g();`). But one that failed at that token itself counts from the
+// 'case', so that token, which may be the switch's '}' or the next 'case'
+// (`case }`), isn't skipped with it. The expression read before the error
+// is kept, as a statement's error keeps it (recover_statement).
+static Ast *recover_case_value(Parser *p, s64 start) {
+    RIG_ASSERT(p->resume < 0);  // no expression holds a block
+    s64 failed = p->next;
+    s64 from = failed == start ? start - 1 : start;
+    s64 end = statement_end(p, from, failed, true);
+    p->next = end;
+    p->recovered++;
+    Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
+    error->end = p->tokens[end - 1].pos;
+    if (end >= failed && p->partial && p->partial_of == start) error->partial = p->partial;
     return error;
 }
 

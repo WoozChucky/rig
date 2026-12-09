@@ -289,12 +289,13 @@ struct Ast_Proc : Ast {
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
     bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,
-                                // or a declaration whose value is one (parser.cpp's parse_body and
-                                // recover_statement); or a block of it was never closed, ending it where
-                                // the top level resumes (end_never_closed), which may leave no Ast_Error
-                                // in it: it isn't said to be missing a return, and it has errors
-                                // (had_errors), so it never runs while compiling, and a generic one
-                                // makes no instance (check_generic.cpp's check_instance)
+                                // or a declaration or a switch's case whose value is one (parser.cpp's
+                                // parse_body, recover_statement and recover_case_value); or a block of
+                                // it was never closed, ending it where the top level resumes
+                                // (end_never_closed), which may leave no Ast_Error in it: it isn't said
+                                // to be missing a return, and it has errors (had_errors), so it never
+                                // runs while compiling, and a generic one makes no instance
+                                // (check_generic.cpp's check_instance)
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
@@ -938,7 +939,7 @@ struct Ast_If : Ast {
 // In a tagged union's switch (spec 3.20), VALUE names a member, and `it` is
 // that member inside the case. pos is the 'case'.
 struct Ast_Case : Ast {
-    Ast *value;         // null for `case;`, the default
+    Ast *value;         // null for `case;`, the default; an Ast_Error when it failed to parse
     Ast_Block *block;   // its statements; pos the 'case', end the switch's '}', where the jump out of
                         // the case is (spec 10.7)
     Position through;   // the '#through' that ends it; line 0 when none
@@ -1124,8 +1125,9 @@ struct Ast_Defer : Ast {
 // a declaration whose statement failed, `x := 1 +;`, `v: Vec2 = ;`,
 // `N :: ;` or `a, b := ;`: an Ast_Var, an Ast_Const or an Ast_Multi_Var
 // then stands for the statement, so its names are still declared, and the
-// error is its value. Nothing else holds one: no expression has one as an
-// operand.
+// error is its value. Or the value of a switch's case that failed, `case 1
+// 2;` (Ast_Case.value), the case kept with its statements. Nothing else
+// holds one: no expression has one as an operand.
 //
 // The checker gives it no type and says nothing of it, and a value with no
 // type is accepted silently wherever it's used, as after any error: so

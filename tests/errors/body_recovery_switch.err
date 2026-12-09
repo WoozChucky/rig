@@ -1,0 +1,9 @@
+tests/errors/body_recovery_switch.rig:11:13: error: expected ';', found integer literal
+        case .A 1;
+                ^
+tests/errors/body_recovery_switch.rig:12:22: error: a value of type 'string' doesn't convert to 'int' implicitly
+            wrong: int = "in a broken case";
+                         ^
+tests/errors/body_recovery_switch.rig:16:19: error: expected an expression, found ';'
+        case .circle +;
+                      ^

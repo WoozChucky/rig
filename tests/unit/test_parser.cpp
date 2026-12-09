@@ -6255,3 +6255,53 @@ TEST(a_body_never_closed_keeps_its_procedure) {
     CHECK_STR(errors, "3:1: expected '}', found identifier 'main'\n");
     arena_free(&a);
 }
+
+TEST(a_broken_case_keeps_its_switch) {
+    // A case whose value or ';' fails is skipped to its end, as a statement
+    // is, its value an error, and its statements are read after it, as are
+    // the cases after it.
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1 2;\n        g();\n    case;\n    }\n}\n",
+                        &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (call g))) "
+              "(case _ (block)))))\n");
+    CHECK_STR(errors, "3:12: expected ';', found integer literal\n");
+    // Its ';' forgotten, it ends at the line of its first statement, left
+    // of its value, which is kept.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1\n        g();\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block (call g))))))\n");
+    CHECK_STR(errors, "4:9: expected ';', found identifier 'g'\n");
+    // At the next case, on its own line or not, and at a #through.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1 2 case 3;\n        g();\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block)) "
+              "(case (int 3) (block (call g))))))\n");
+    CHECK_STR(errors, "3:12: expected ';', found integer literal\n");
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1 2 #through;\n    case 3;\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block) #through) "
+              "(case (int 3) (block)))))\n");
+    CHECK_STR(errors, "3:12: expected ';', found integer literal\n");
+    // The switch's '}' is never skipped with it, even right after the
+    // 'case', so the statements after the switch are the body's.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case }\n    g();\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error) (block))) (call g)))\n");
+    CHECK_STR(errors, "3:10: expected an expression, found '}'\n");
+    // The expression read before the error is kept, for an editor's
+    // completion.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case a.;\n        g();\n    }\n}\n", &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (error (name a)) (block (call g))))))\n");
+    CHECK_STR(errors, "3:12: expected a field's name, found ';'\n");
+    // The other mistakes of a switch still give it up, as a statement that
+    // failed.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    g();\n    }\n    h();\n}\n", &errors),
+              "(proc f (params (x int)) (block (error) (call h)))\n");
+    CHECK_STR(errors, "3:5: expected 'case', found identifier 'g'\n");
+    // The procedure is marked as having a syntax error, so it never runs
+    // while compiling.
+    Token_List *list = src("f :: (x: int) {\n    if x == {\n    case 1 2;\n    }\n}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) CHECK(file->procs[0]->syntax_error);
+    token_list_free(list);
+    arena_free(&a);
+}

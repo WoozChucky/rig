@@ -211,9 +211,9 @@ static void walk_names(Ast *node, Name_Place place, bool (*action)(void *data, A
     case AST_CONTEXT:
     case AST_CALLER_LOCATION:
     case AST_DOT_NAME: return;  // no name
-    // A broken declaration's value (Ast_Error), its syntax error said: the
-    // expression read before the error (partial) is never checked, as it
-    // would say a second error about the statement.
+    // A broken declaration's or switch case's value (Ast_Error), its
+    // syntax error said: the expression read before the error (partial) is
+    // never checked, as it would say a second error about the statement.
     case AST_ERROR: return;
     case AST_PROC:
     case AST_PARAM:
