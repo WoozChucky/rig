@@ -1,0 +1,88 @@
+// Where a broken statement ends (spec 9.2), so that no message after its
+// error is one it caused, each procedure's real error said after it: a
+// header whose '{' is missing takes the lines right of it and the '}' at
+// its column, a switch's its cases too; an else where a statement starts
+// in an if's block is that block's '}' forgotten; a '}' inside a call that a
+// ')' later on its line closes is the statement's; a literal never closed
+// ends at a line that starts a declaration; a line indented with spaces
+// under a tab's is still the next statement; a C-style declaration keeps
+// its name; a ';' inside parentheses no ')' closes on its line ends the
+// statement; and a line at the statement's indent, a group open, is the
+// next statement.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+Mode :: enum { A; B; }
+
+missing_brace :: (n: int) -> int {
+    if n > 2
+        return 1;
+    }
+    a: int = "real";
+    return 0;
+}
+
+switch_missing_brace :: (m: Mode) {
+    if m ==
+    case .A; print("a");
+    case .B; print("b");
+    }
+    b: int = "real";
+}
+
+loop_missing_brace :: (n: int) {
+    for i: 0..n
+        print("%\n", i);
+    }
+    c: int = "real";
+}
+
+brace_before_else :: (n: int) {
+    if n > 0 {
+        print("positive");
+    else {
+        print("not");
+    }
+    d: int = "real";
+}
+
+show :: (v: Vec2, k: int) {}
+
+brace_in_a_call :: () {
+    show(Vec2.1, 2}, 3);
+    e: int = "real";
+}
+
+literal_never_closed :: () {
+    v := Vec2.{1, 2
+    y := 3;
+    print("%\n", y);
+    f: int = "real";
+}
+
+tab_then_spaces :: () {
+	x := v.
+    y := 2;
+    print("%\n", y);
+    g: int = "real";
+}
+
+c_style :: () {
+    count int = 5;
+    print("%\n", count);
+    h: int = "real";
+}
+
+semicolon_in_parentheses :: () {
+    x := (1 + ; y := 2;
+    print("%\n", y);
+    i: int = "real";
+}
+
+call_never_closed :: () {
+    x := missing_brace(
+    print("%\n", undeclared);
+    j: int = "real";
+}
+
+main :: () {}

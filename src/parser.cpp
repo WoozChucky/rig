@@ -3,11 +3,15 @@
 // Each parse_ function reads one rule and returns its node, or null after
 // reporting an error. In a body, a null travels up to the statement it's
 // in, which alone is given up: parse_statements skips it to its end and
-// goes on with the next one (recover_statement), the body kept; a switch
-// case's value that fails is caught at its case instead, the case and the
-// switch kept (parse_switch, recover_case_value); and a block never closed
-// ends where the top level resumes, the body with it, kept too
-// (parse_block_rest). Anywhere else, a null travels up to
+// goes on with the next one (recover_statement), the body kept; a header's
+// expression that fails, its block's '{' on its line, is caught at the
+// header instead, the block read (skip_to_header_brace); a switch case's
+// value that fails is caught at its case, the case and the switch kept
+// (parse_switch, recover_case_value); a block whose '}' was forgotten
+// before an else, a 'case' or a line left of it ends there
+// (parse_statements); and a block never closed ends where the top level
+// resumes, the body with it, kept too (parse_block_rest). Anywhere else,
+// a null travels up to
 // parse_declaration, which gives up on that declaration;
 // parse_top_level_declaration keeps a broken entry (its name alone) and
 // skips to the next one. When only stray tokens came before a declaration
@@ -43,7 +47,7 @@ struct Parser {
     // lacks it (Ast_File.lost_a_file): one with no string (parse_load), one
     // where only the top level can have it (error_misplaced_load), or one
     // the recovery passed over (skip_to_next_declaration,
-    // resume_after_stray_tokens).
+    // resume_after_stray_tokens, statement_end, skip_to_header_brace).
     bool lost_a_file;
     // While a statement in a body's run of column-1 declarations is read
     // (parse_block_rest): that run's loads not reported yet, to which the
@@ -86,6 +90,32 @@ struct Parser {
     Ast_Type *broken_type;
     s64 broken_type_of;
     s64 broken_type_end;
+    // After a statement's header (an if's, an else's, a while's, a for's, a
+    // push_context's or a body's #if's) failed with no '{' after it on the
+    // line (skip_to_header_brace): that statement (its first token,
+    // p->statement then) and the token the header failed at, which the '{'
+    // is missing before (statement_end). -1, -1 before any.
+    s64 brace_missing_of;
+    s64 brace_missing_at;
+    // The then blocks of ifs open around the next token (parse_then_block),
+    // and the switches' cases whose statements are (parse_switch): an else
+    // where a statement starts in one of the first, or a 'case' in a block
+    // inside one of the second, is that block's '}' forgotten
+    // (parse_statements). A body is never read inside another's block, so
+    // they're all the body's being read.
+    s32 open_ifs;
+    s32 open_cases;
+    // Whether the body being read has a '}' missing: its '{' is closed
+    // nowhere in the file (parse_body). The level of its own block then,
+    // p->blocks inside it, which is what a block inside it is deeper than.
+    // A statement in a block inside it at or left of the column its line
+    // begins at is that block's '}' forgotten (parse_statements), once:
+    // the token it was found at then, and the level of that block (a
+    // switch's cases' level is its braces').
+    bool short_body;
+    s32 body_level;
+    s64 cut_at;
+    s32 cut_level;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -1317,10 +1347,149 @@ static bool is_assignment_operator(Token_Kind kind) {
 }
 
 static Ast_Block *parse_block(Parser *p);
-static void parse_statements(Parser *p, Ast_Block *block, bool in_case);
-static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case);
+static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 indent = 0);
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool brace_missing);
 static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
+static bool begins_line(Parser *p, s64 i);
+
+// After a '{' that begins a block or a switch's cases: the column its line
+// begins at, when the '{' ends its line, or 0, as a block on one line has
+// none (parse_statements).
+static s32 brace_indent(Parser *p) {
+    if (!begins_line(p, p->next)) return 0;
+    s64 line = p->next - 1;
+    while (line > 0 && !begins_line(p, line)) line--;
+    return p->tokens[line].pos.col;
+}
+
+// The '{' of the block a statement's header begins, an if's, an else's, a
+// while's, a for's, a push_context's or a body's #if's, after the header
+// failed at the next token, its error said: the first '{' from there on the
+// same line, outside the parentheses, brackets and literals' braces opened
+// from there (a '{' right after a '.' begins a literal), before any ';'.
+// Without one, BRACE_MISSING when the line ends first, or the token the
+// header failed at begins a line: the lines after the header are what its
+// block, its '{' forgotten, holds (`if n > 2` then `return 1;` then `}`),
+// or the statements after it; or when a '}' none of them opens is on the
+// line and the statement begins it, the block on one line (`if n > 2
+// return 1; }`, `if n == }`). NO_BRACE when a ';' ends the line, or a '}'
+// none of them opens is on the line of a statement that doesn't begin it:
+// the statement ends on its line, a '}' there closing the block it's in
+// (`push_context c;`, `f :: () { push_context c; }`).
+static const s64 BRACE_MISSING = -1;
+static const s64 NO_BRACE = -2;
+
+static s64 header_brace(Parser *p) {
+    s64 failed = p->next;
+    if (p->tokens[failed].kind == TOKEN_LBRACE) return failed;
+    if (begins_line(p, failed)) return BRACE_MISSING;
+    s64 open = 0;
+    bool ended = false;  // a ';' came: a statement of the block, or the header's own end
+    for (s64 i = failed; i == failed || !begins_line(p, i); i++) {
+        switch (p->tokens[i].kind) {
+        case TOKEN_EOF: return ended ? NO_BRACE : BRACE_MISSING;
+        case TOKEN_SEMICOLON: ended = true; break;
+        case TOKEN_LBRACE:
+            if (!ended && open == 0 && p->tokens[i - 1].kind != TOKEN_DOT) return i;
+            open++;
+            break;
+        case TOKEN_RBRACE:
+            if (open == 0) return begins_line(p, p->statement) ? BRACE_MISSING : NO_BRACE;
+            open--;
+            break;
+        case TOKEN_LPAREN:
+        case TOKEN_LBRACKET: open++; break;
+        case TOKEN_RPAREN:
+        case TOKEN_RBRACKET:
+            if (open > 0) open--;
+            break;
+        default: break;
+        }
+    }
+    return ended ? NO_BRACE : BRACE_MISSING;
+}
+
+// After a statement's header failed at the next token, its error said:
+// when its '{' is missing (header_brace says BRACE_MISSING), statement_end
+// is told so (p->brace_missing_of), for when the statement is given up
+// (recover_statement). A body's #if is given up whole, as its branches
+// might have declared anything, but the '}' meant for it is its own all
+// the same.
+static void note_missing_brace(Parser *p) {
+    if (header_brace(p) != BRACE_MISSING) return;
+    p->brace_missing_of = p->statement;
+    p->brace_missing_at = p->next;
+}
+
+// After a statement's header failed at the next token, its error said:
+// whether the '{' of its block follows on its line (header_brace). Then the
+// parser goes on there, the tokens before it passed over (a #load among
+// them lost, as statement_end loses one), and the block is read as any,
+// so its statements are checked; only the header is given up, and the
+// body has a syntax error (p->recovered). Otherwise the statement is given
+// up (recover_statement); when its '{' is missing, statement_end is told
+// so (note_missing_brace), and takes the lines after the header that are
+// right of it, and a '}' starting a line at its column, as the block they
+// were meant to be. A header whose expression begins at token `from` and
+// failed on a later line than that, its first line ending with a '{', has
+// that '{' for its block's, though it was read as a literal's (`if m == .
+// {`, the member's name lost): the next lines are the block's statements.
+static bool skip_to_header_brace(Parser *p, s64 from) {
+    s64 brace = header_brace(p);
+    s64 failed = p->next;
+    if (from < failed && p->tokens[from].pos.line != p->tokens[failed].pos.line) {
+        s64 last = from;  // the last token on the header's first line
+        while (!begins_line(p, last + 1)) last++;
+        if (p->tokens[last].kind == TOKEN_LBRACE) brace = last;
+    }
+    if (brace < 0) {
+        note_missing_brace(p);
+        return false;
+    }
+    for (s64 k = p->next; k < brace; k++) {
+        if (is_load_or_import(&p->tokens[k])) p->lost_a_file = true;
+    }
+    p->next = brace;
+    p->recovered++;
+    return true;
+}
+
+// What stands for a header's expression that failed, from token `from` to
+// before the next token, once skip_to_header_brace found its block: an
+// Ast_Error with no type, so the condition, what a for goes over or the
+// context says nothing more, keeping the expression read before the error
+// for an editor (Ast_Error.partial) when it's this statement's.
+static Ast_Error *header_error(Parser *p, s64 from) {
+    Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
+    error->end = p->next > from ? p->tokens[p->next - 1].pos : error->pos;  // `while {` skips none
+    if (p->partial && p->partial_of == p->statement) error->partial = p->partial;
+    p->partial = nullptr;  // taken: a later error of the statement keeps its own
+    return error;
+}
+
+// Before the block after a header (an if's, a while's, a for's or a
+// push_context's): when the '{' isn't next, that's "expected '{'" (or a
+// #load misplaced, error_expected_or_load), and the header is given up as
+// after its own error (skip_to_header_brace), *skipped then set: the
+// header's expression read whole before the tokens passed over (`if n 2
+// {` read n) is unfinished, and the caller gives it up too. Whether the
+// '{' is next now.
+static bool reach_header_brace(Parser *p, s64 from, bool *skipped) {
+    if (peek(p)->kind == TOKEN_LBRACE) return true;
+    error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+    *skipped = skip_to_header_brace(p, from);
+    return *skipped;
+}
+
+// An if's then block (parse_block), with that block counted among those an
+// else may end (p->open_ifs, parse_statements).
+static Ast_Block *parse_then_block(Parser *p) {
+    p->open_ifs++;
+    Ast_Block *block = parse_block(p);
+    p->open_ifs--;
+    return block;
+}
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
 // case   = 'case' [expression] ';' statement* ['#through' ';']
@@ -1355,12 +1524,16 @@ static void end_never_closed(Parser *p);
 // as after a block never closed (parse_block_rest). So does a case's
 // statements found never closed, that case the last.
 //
+// The '==' forgotten, a 'case' right after the '{' (`if n {` then `case
+// 1;`), is "expected '=='" at the '{', and the switch read all the same
+// (parse_if): the value is whole, and its cases are checked against it.
+//
 // The braces are one block level (MAX_DEPTH), counted at the '{' as
 // parse_block counts; each case's block is inside that level, as an if's
 // block is.
 static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast *value) {
-    Token *equals = advance(p);  // the '=='
-    Token *open = advance(p);    // the '{'
+    Token *equals = peek(p)->kind == TOKEN_EQUAL_EQUAL ? advance(p) : peek(p);  // the '==', or the '{' for it
+    Token *open = advance(p);                                                  // the '{'
     if (p->blocks == MAX_DEPTH) {
         diag_error(p->diag, open->pos, "blocks are nested too deeply (more than %d levels)", MAX_DEPTH);
         return nullptr;
@@ -1374,8 +1547,10 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     }
     p->blocks++;
     reach_in_body(p, body_blocks(p));
+    s32 indent = brace_indent(p);
     bool fine = true;
-    while (fine && peek(p)->kind != TOKEN_RBRACE && p->resume < 0) {
+    bool cut = false;  // its '}' found forgotten (parse_statements' p->cut_at)
+    while (fine && !cut && peek(p)->kind != TOKEN_RBRACE && p->resume < 0) {
         if (peek(p)->kind != TOKEN_CASE) {
             // The end of the file, or a procedure's declaration at the
             // start of a line, means the braces were never closed, as in
@@ -1409,7 +1584,10 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
         k->block = ast_new<Ast_Block>(p->arena, AST_BLOCK, word->pos);
         // Statements found never closed end the switch too (the loop's
         // p->resume), this case its last.
-        parse_statements(p, k->block, true);
+        p->open_cases++;
+        parse_statements(p, k->block, true, indent);
+        p->open_cases--;
+        cut = p->cut_at == p->next && p->cut_level == p->blocks;
         if (p->resume < 0 && is_directive(peek(p), "through")) {
             Token *through = advance(p);
             k->through = through->pos;
@@ -1430,8 +1608,9 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     p->blocks--;
     if (!fine) return nullptr;
     // Never closed, the switch ends at the token the top level resumes at,
-    // with no '}' read, as a block does (parse_block_rest).
-    s->end = p->resume >= 0 ? peek(p)->pos : advance(p)->pos;
+    // with no '}' read, as a block does (parse_block_rest), or at the
+    // statement its '}' was found forgotten before.
+    s->end = p->resume >= 0 || cut ? peek(p)->pos : advance(p)->pos;
     for (s64 i = 0; i < s->cases.count; i++) s->cases[i]->block->end = s->end;
     return s;
 }
@@ -1457,6 +1636,17 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
 // part, so whatever follows an else-if chain sees a block there, as after
 // `else { ... }`.
 //
+// A condition that fails, or one read whole with neither a '{' nor '== {'
+// after it (`if n 2 {`, "expected '{'"), is given up alone when its
+// block's '{' follows on the line, the block read (skip_to_header_brace,
+// header_error): a switch's when a '==' is right before that '{'. An else
+// followed by neither an 'if' nor a '{' is "expected '{'" too, and an arm
+// whose 'if' was forgotten (`else n % 3 == 0 {`), which an else may follow.
+// A '{' followed by a 'case' is a switch whose '==' was forgotten:
+// "expected '=='", at the '{', unless the header said its error already,
+// and the switch read (parse_switch). Without its block's '{', the if is
+// given up (recover_statement, statement_end).
+//
 // A chain has no limit to its length, unlike the nesting MAX_DEPTH limits:
 // a generated one (a state machine's states, a table written as code) can
 // have thousands of arms, and its tree is then thousands of levels deep.
@@ -1468,12 +1658,41 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
 static Ast *parse_if(Parser *p) {
     Ast_If *first = nullptr;
     Ast_If *last = nullptr;  // the arm read last, whose else part comes next
+    bool lost = false;       // this arm's 'if' is missing after an else (below)
     for (;;) {
-        Token *keyword = advance(p);  // the 'if'
-        Token *complete = is_directive(peek(p), "complete") ? advance(p) : nullptr;
-        Ast *condition = parse_expression(p, 1);
-        if (!condition) return nullptr;
-        if (peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE) {
+        Token *keyword = lost ? peek(p) : advance(p);  // the 'if', or what came instead
+        Token *complete = !lost && is_directive(peek(p), "complete") ? advance(p) : nullptr;
+        s64 from = p->next;
+        Ast *condition = nullptr;
+        if (lost) {
+            error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+        } else {
+            condition = parse_expression(p, 1);
+        }
+        // A condition read whole, but neither a '{' nor a switch's '== {'
+        // after it (`if n 2 {`): "expected '{'", and the condition is
+        // unfinished, given up too.
+        bool broken = !condition;
+        if (condition && peek(p)->kind != TOKEN_LBRACE &&
+            !(peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
+            error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+            broken = true;
+        }
+        if (broken) {
+            // Given up, the block after it read (skip_to_header_brace); a
+            // switch's, its value, when a '==' is right before the '{'.
+            if (!skip_to_header_brace(p, from)) return nullptr;
+            condition = header_error(p, from);
+            if (p->tokens[p->next - 1].kind == TOKEN_EQUAL_EQUAL) p->next--;
+        }
+        // A 'case' right after the '{': a switch, its '==' forgotten, said
+        // unless the header's error was.
+        bool lost_equals = peek(p)->kind == TOKEN_LBRACE && peek(p, 1)->kind == TOKEN_CASE;
+        if (lost_equals && !broken) {
+            error_expected(p, token_kind_name(TOKEN_EQUAL_EQUAL));
+            p->recovered++;
+        }
+        if (lost_equals || (peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
             Ast_Switch *s = parse_switch(p, keyword, complete, condition);
             if (!s) return nullptr;
             if (peek(p)->kind == TOKEN_ELSE) {
@@ -1496,11 +1715,16 @@ static Ast *parse_if(Parser *p) {
         else first = branch;
         last = branch;
         branch->condition = condition;
-        branch->then_block = parse_block(p);
+        branch->then_block = parse_then_block(p);
         if (!branch->then_block) return nullptr;
         if (peek(p)->kind != TOKEN_ELSE) return first;
         advance(p);
-        if (peek(p)->kind != TOKEN_IF) break;  // else { ... }, the chain's end
+        if (peek(p)->kind == TOKEN_LBRACE) break;  // else { ... }, the chain's end
+        // Neither an 'if' nor a '{' after the else is "expected '{'", and
+        // when a '{' follows on the line, an arm whose 'if' was forgotten
+        // (`else it % 3 == 0 {`), its condition given up, which an else may
+        // follow.
+        lost = peek(p)->kind != TOKEN_IF;
     }
     last->else_part = parse_block(p);
     return last->else_part ? first : nullptr;
@@ -1538,8 +1762,16 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         else first = arm;
         last = arm;
         arm->condition = parse_expression(p, 1);
-        if (!arm->condition) return nullptr;
-        arm->then_block = top_level ? parse_top_level_block(p) : parse_block(p);
+        if (!arm->condition) {
+            if (!top_level) note_missing_brace(p);
+            return nullptr;
+        }
+        if (!top_level && peek(p)->kind != TOKEN_LBRACE) {
+            error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+            note_missing_brace(p);
+            return nullptr;
+        }
+        arm->then_block = top_level ? parse_top_level_block(p) : parse_then_block(p);
         if (!arm->then_block) return nullptr;
         if (peek(p)->kind != TOKEN_ELSE) return first;
         advance(p);
@@ -1550,16 +1782,32 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         }
         if (!is_directive(peek(p), "if")) break;  // else { ... }, the chain's end
     }
+    if (!top_level && peek(p)->kind != TOKEN_LBRACE) {
+        error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+        note_missing_brace(p);
+        return nullptr;
+    }
     last->else_part = top_level ? parse_top_level_block(p) : parse_block(p);
     return last->else_part ? first : nullptr;
 }
 
 // while = 'while' expression block
+//
+// A condition that fails, or one read whole with more after it before the
+// '{' (`while n 3 {`, "expected '{'"), is given up alone when the '{'
+// follows on its line, the body read (skip_to_header_brace, header_error).
 static Ast *parse_while(Parser *p) {
     Token *keyword = advance(p);
     Ast_While *loop = ast_new<Ast_While>(p->arena, AST_WHILE, keyword->pos);
+    s64 from = p->next;
     loop->condition = parse_expression(p, 1);
-    if (!loop->condition) return nullptr;
+    if (!loop->condition) {
+        if (!skip_to_header_brace(p, from)) return nullptr;
+        loop->condition = header_error(p, from);
+    }
+    bool skipped = false;
+    if (!reach_header_brace(p, from, &skipped)) return nullptr;
+    if (skipped) loop->condition = header_error(p, from);
     loop->body = parse_block(p);
     return loop->body ? loop : nullptr;
 }
@@ -1571,6 +1819,38 @@ static Ast_Var *loop_variable(Parser *p, String name, Position pos) {
     var->name = name;
     var->is_iterator = true;
     return var;
+}
+
+static Ast_Var *guessed_var(Parser *p, Token *name);
+
+// A for whose header failed after its iterator's name, if any, at token
+// `from`, its error said: the loop, kept when the '{' of its body follows
+// on the line (skip_to_header_brace), its body read, over an Ast_Error for
+// the rest of its header (its sequence), so the iterator and it_index have
+// no type, and their uses say nothing more. The names the header would
+// have declared are the error's too (Ast_Error.declares), the loop's to
+// declare in its body (checker.cpp's check_for): a name said to be
+// `misnamed`, meant as the iterator's (`for i 0..9 {`), or followed by
+// another name or a ',', which no expression starts with, and the names of
+// the list it begins, `for v, i: a {` v and i. Null when the '{' is
+// missing.
+static Ast *recover_for_header(Parser *p, Ast_For *loop, s64 from, bool misnamed = false) {
+    if (!skip_to_header_brace(p, from)) return nullptr;
+    Ast_Error *error = header_error(p, from);
+    Token_Kind second = p->tokens[from + 1].kind;
+    if (p->tokens[from].kind == TOKEN_IDENT && (misnamed || second == TOKEN_IDENT || second == TOKEN_COMMA)) {
+        array_add(&error->declares, guessed_var(p, &p->tokens[from]));
+        for (s64 k = from; p->tokens[k + 1].kind == TOKEN_COMMA && p->tokens[k + 2].kind == TOKEN_IDENT; k += 2) {
+            array_add(&error->declares, guessed_var(p, &p->tokens[k + 2]));
+        }
+    }
+    // `for : 0..n {`, the iterator's name missing, might have named any.
+    error->might_declare = p->tokens[from].kind == TOKEN_COLON;
+    loop->first = nullptr;
+    loop->last = nullptr;
+    loop->sequence = error;
+    loop->body = parse_block(p);
+    return loop->body ? loop : nullptr;
 }
 
 // for = 'for' ['*'] [IDENT ':'] expression ['..' expression] block
@@ -1587,7 +1867,10 @@ static Ast_Var *loop_variable(Parser *p, String name, Position pos) {
 // - otherwise, "expected '..' or the loop's '{'", or a #load misplaced
 //   (error_expected_or_load).
 // A '*' right after 'for' makes the iterator a pointer to each element
-// (`for * a`); a range takes none, which the checker says.
+// (`for * a`); a range takes none, which the checker says. A header that
+// fails, its block's '{' on its line, is given up alone, the body read
+// (recover_for_header); a range's last end read whole with more after it
+// before the '{' is "expected '{'", and given up so too.
 static Ast *parse_for(Parser *p) {
     Token *keyword = advance(p);
     Ast_For *loop = ast_new<Ast_For>(p->arena, AST_FOR, keyword->pos);
@@ -1604,8 +1887,9 @@ static Ast *parse_for(Parser *p) {
         loop->iterator = loop_variable(p, str("it"), keyword->pos);
     }
     loop->index = loop_variable(p, str("it_index"), keyword->pos);
+    s64 from = p->next;
     loop->first = parse_expression(p, 1);
-    if (!loop->first) return nullptr;
+    if (!loop->first) return recover_for_header(p, loop, from);
     Token *after = peek(p);
     if (after->kind == TOKEN_LBRACE) {
         loop->sequence = loop->first;
@@ -1614,18 +1898,23 @@ static Ast *parse_for(Parser *p) {
         return loop->body ? loop : nullptr;
     }
     if (after->kind != TOKEN_DOT_DOT) {
-        if (after->kind == TOKEN_ERROR) return nullptr;  // the lexer said what's wrong
+        if (after->kind == TOKEN_ERROR) return recover_for_header(p, loop, from);  // the lexer said what's wrong
         bool switch_braces = after->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE;
-        if (!named_iterator && loop->first->kind == AST_NAME && !is_load_or_import(after) && !switch_braces) {
+        bool misnamed = !named_iterator && loop->first->kind == AST_NAME && !is_load_or_import(after) && !switch_braces;
+        if (misnamed) {
             diag_error(p->diag, after->pos, "expected ':' after the iterator's name, as in for i: 0..9");
         } else {
             error_expected_or_load(p, "'..' or the loop's '{'");
         }
-        return nullptr;
+        return recover_for_header(p, loop, from, misnamed);
     }
     loop->dots = advance(p)->pos;
     loop->last = parse_expression(p, 1);
-    if (!loop->last) return nullptr;
+    if (!loop->last) return recover_for_header(p, loop, from);
+    if (peek(p)->kind != TOKEN_LBRACE) {
+        error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+        return recover_for_header(p, loop, from);  // the range read is unfinished too
+    }
     loop->body = parse_block(p);
     return loop->body ? loop : nullptr;
 }
@@ -1689,12 +1978,21 @@ static Ast *parse_defer(Parser *p) {
 // a whole one, which the block's '{' ends, as a while's condition is; that
 // it's a Context is the checker's to say. Only a body has a block to run, so
 // it's a statement of a body: at the top level parse_declaration refuses it,
-// as it refuses defer.
+// as it refuses defer. An expression that fails, or one read whole with more
+// after it before the '{', is given up alone when the '{' follows on its
+// line, the block read, as a while's condition is (skip_to_header_brace).
 static Ast *parse_push_context(Parser *p) {
     Token *keyword = advance(p);
     Ast_Push_Context *push = ast_new<Ast_Push_Context>(p->arena, AST_PUSH_CONTEXT, keyword->pos);
+    s64 from = p->next;
     push->context = parse_expression(p, 1);
-    if (!push->context) return nullptr;
+    if (!push->context) {
+        if (!skip_to_header_brace(p, from)) return nullptr;
+        push->context = header_error(p, from);
+    }
+    bool skipped = false;
+    if (!reach_header_brace(p, from, &skipped)) return nullptr;
+    if (skipped) push->context = header_error(p, from);
     push->block = parse_block(p);
     return push->block ? push : nullptr;
 }
@@ -1907,10 +2205,12 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // is the end itself (starts_declaration).
 static Ast_Block *parse_block_rest(Parser *p, Token *open) {
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
-    parse_statements(p, block, false);
+    parse_statements(p, block, false, brace_indent(p));
     // A block never closed ends at the token the top level resumes at,
-    // which is the top level's: no '}' is read.
-    block->end = p->resume >= 0 ? peek(p)->pos : advance(p)->pos;
+    // which is the top level's, and one whose '}' is missing before an else
+    // at the else, the if's: no '}' is read.
+    block->end = peek(p)->pos;
+    if (p->resume < 0 && peek(p)->kind == TOKEN_RBRACE) advance(p);
     return block;
 }
 
@@ -1965,17 +2265,107 @@ static bool declaration_at(Parser *p, s64 i) {
     return found;
 }
 
+// The braces a statement opened and hasn't closed, and its parentheses and
+// brackets together (its groups), counted from its first token on
+// (statement_end, declare_names): a '}', ')' or ']' with none of its kind
+// open is passed over. Which of the braces are a literal's, `.{`, is kept
+// for the 64 outermost, which no statement written by hand goes past.
+struct Open_Count {
+    s64 braces;
+    s64 groups;
+    u64 literals;  // bit k: the brace open at depth k + 1 is a literal's
+};
+
+// Counts token i into `open`.
+static void count_open_token(Parser *p, Open_Count *open, s64 i) {
+    switch (p->tokens[i].kind) {
+    case TOKEN_LBRACE:
+        // A '.{' ending its line might be a block's '{' after a '.' gone
+        // wrong (`if mode == . {`): it's counted as one.
+        if (open->braces < 64 && i > 0 && p->tokens[i - 1].kind == TOKEN_DOT && !begins_line(p, i + 1)) {
+            open->literals |= (u64)1 << open->braces;
+        }
+        open->braces++;
+        break;
+    case TOKEN_RBRACE:
+        if (open->braces > 0) open->braces--;
+        if (open->braces < 64) open->literals &= ~((u64)1 << open->braces);
+        break;
+    case TOKEN_LPAREN:
+    case TOKEN_LBRACKET: open->groups++; break;
+    case TOKEN_RPAREN:
+    case TOKEN_RBRACKET:
+        if (open->groups > 0) open->groups--;
+        break;
+    default: break;
+    }
+}
+
+// Whether every brace open in `open` is a literal's: no block is open, so a
+// ';' ends the statement, as no literal holds one.
+static bool only_literals_open(Open_Count *open) {
+    if (open->braces > 64) return false;
+    u64 all = open->braces == 64 ? ~(u64)0 : ((u64)1 << open->braces) - 1;
+    return (open->literals & all) == all;
+}
+
+// Whether the line of token i, which begins it, closes a group opened
+// before it: a ')' or a ']' on it with none of its own open, so the line
+// goes on with the statement before it (statement_end).
+static bool line_closes_a_group(Parser *p, s64 i) {
+    s64 open = 0;
+    for (s64 k = i; k == i || (p->tokens[k].kind != TOKEN_EOF && !begins_line(p, k)); k++) {
+        Token_Kind kind = p->tokens[k].kind;
+        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) open++;
+        if (kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) {
+            if (open == 0) return true;
+            open--;
+        }
+    }
+    return false;
+}
+
+// Whether a ')' or a ']' follows token i on its line: a group open at i may
+// still be closed there (statement_end).
+static bool group_closes_later_on_line(Parser *p, s64 i) {
+    for (s64 k = i + 1; p->tokens[k].kind != TOKEN_EOF && !begins_line(p, k); k++) {
+        if (p->tokens[k].kind == TOKEN_RPAREN || p->tokens[k].kind == TOKEN_RBRACKET) return true;
+    }
+    return false;
+}
+
+// The first token of the line of token `failed`, when that line starts a
+// declaration (starts_a_statement) after the statement's first token,
+// `start`, and the statement read the declaration's name and failed right
+// after it, at its ':', ':=' or '::' (or at a ',' of its names, `a, b :=`).
+// The statement ran into that line, its ';' forgotten (`x := foo.` then `y
+// := 2;` read foo.y and failed at the ':='), so it ends before it, whatever
+// its column: a tab and four spaces are each one column, so the line may
+// be written left of the statement and counted right of it. -1 otherwise:
+// a statement that failed at the line's first token didn't run into it,
+// and the line may be inside braces it opened (`if x == {` then `a := 1;`,
+// where a 'case' should be).
+static s64 statement_on_failed_line(Parser *p, s64 start, s64 failed) {
+    s64 line = failed;
+    while (line > start && !begins_line(p, line)) line--;
+    if (line <= start || line == failed || p->tokens[line].kind != TOKEN_IDENT || !starts_a_statement(p, line)) {
+        return -1;
+    }
+    s64 colons = names_declared_from(p, line);
+    return failed <= (colons >= 0 ? colons : line + 1) ? line : -1;
+}
+
 // Where a body goes on after its statement that began at token `start`
 // failed at token `failed`, its error said: the token after the
 // statement's last (spec 9.2). Counting, from `start` on, the braces the
-// statement opened and its parentheses and brackets together (its groups),
-// that's the first of these.
+// statement opened and its parentheses and brackets together (its groups,
+// Open_Count), that's the first of these.
 //
 // Anywhere, whatever it opened: the end of the file, or a declaration only
 // the top level has, in column 1 (declaration_at), where a block never
 // closed ends (parse_statements). A block the statement opened and never
 // closed ends there too, so the top level resumes at that declaration, as
-// it would without the statement's error: `if (n == ) {` with its '}'
+// it would without the statement's error: `x := V.{1,` with its '}'
 // forgotten doesn't swallow the procedures after it.
 //
 // At `failed` itself, when the token before it is a ';' outside its braces
@@ -1983,25 +2373,42 @@ static bool declaration_at(Parser *p, s64 i) {
 // was said (`defer x := 1;`), so it ends at its own ';', and `g();` on the
 // same line is the next statement.
 //
-// Before `failed`, a line the statement ran into: one whose first token is
-// at or left of the statement's first, outside the braces it opened, and
-// starts a declaration or a keyword's statement (starts_a_statement). No
-// expression goes on with such a line, so the statement ended before it,
-// its ';' forgotten: `x := foo.` then `y := 2;` read foo.y and failed at
-// the ':=', and y's line is read again, as the statement it is. Any other
+// Before `failed`, a line the statement ran into: the one `failed` is on,
+// when it begins with a declaration the statement failed right after the
+// name of, whatever its column (statement_on_failed_line); or one
+// whose first token is at or left of the statement's first, outside the
+// braces it opened, that starts a declaration or a keyword's statement, or,
+// while a group is open, any that closes no group opened before it
+// (line_closes_a_group): `x := f(` then `print(a);` at the same indent
+// ends before print, a call's arguments written further on being
+// indented, but `x := f(1,` then `b c);` is one statement. No expression
+// goes on with such a line, so the statement ended before it, its ';' or
+// ')' forgotten, and it's read again, as the statement it is. Any other
 // line may go on with the statement (`x := a.` then `b c;` at the same
 // indent is one statement, read as a.b and failed at c), so it isn't gone
 // back to.
 //
 // From `failed` on:
-// - the token after a ';' outside the braces and groups it opened, its own
-//   ';': `x := (1; y := 1); g();` ends before g;
+// - a line at or left of the statement's first token that starts a
+//   declaration or a keyword's statement (starts_a_statement), though
+//   inside braces the statement opened: `v := Vec2.{1, 2 3` then `y := 3;`
+//   keeps y. But not in an #if, whose branches may hold their statements
+//   unindented;
+// - the token after a ';' outside the braces it opened, or inside only
+//   literals' braces, '.{' not ending its line, as no literal holds a ';'
+//   (`x := V.{1, 2;` then `g();` keeps g), and outside its groups unless
+//   one of them may still be closed on the ';''s line
+//   (group_closes_later_on_line): `x := (1; y := 1); g();` ends before g,
+//   `x := (1 + ; y := 2;` before y;
 // - the '}' that closes the block, one it didn't open, whatever groups are
-//   open: in `f :: () { print("a" }` it still closes the body. A '}' that
-//   begins a line left of the statement's first token closes the block
-//   too, though a '{' the statement opened is open, since that one's '}'
-//   would be at or right of it: `x := V.{1, 2;` with its '}' forgotten
-//   doesn't take the body's;
+//   open: in `f :: () { print("a" }` it still closes the body. But not one
+//   in the middle of a line with a group open that a ')' or a ']' later on
+//   the line may close: `show(Vec2.1, 2}, 3);`, its '{' forgotten, ends at
+//   its ';'; nor one a ';' follows, which no block's '}' is (`x := .{[1},
+//   2};`). A '}' that begins a line left of the statement's first token
+//   closes the block too, though a '{' the statement opened is open, since
+//   that one's '}' would be at or right of it: `x := V.{1, 2` with its '}'
+//   forgotten doesn't take the body's;
 // - in a switch's case (`in_case`), a 'case' or a '#through' outside the
 //   braces it opened, which begin the next case or end this one;
 // - the first token of a line at or left of the statement's first,
@@ -2009,51 +2416,65 @@ static bool declaration_at(Parser *p, s64 i) {
 //   the line before. Groups don't count, as the top level's recovery counts
 //   none of a call's or a value's (skip_to_next_declaration, count_open):
 //   `print("a", b` then `c: int = 1;` keeps c. But not a ')', a ']' or an
-//   else, which go on with what came before (`}` then `else y {`, a call's
-//   ')' on a line of its own).
+//   else, which go on with what came before (a call's ')' on a line of its
+//   own, `}` then `else {`).
+//
+// When the statement's header failed with no '{' after it on its line
+// (`missing`, note_missing_brace), that '{' is taken as open at `failed`:
+// a '}' on its line closes it (`if n == }`), and the lines right of the
+// statement's first token are its
+// block's, and a '}' that begins a line at that token's column closes it,
+// the statement going on after it (with an else); a 'case' there too, in a
+// switch's (`if m ==` then `case .A;` lines then `}`). Any other line at or
+// left of it ends the statement, its block's '}' forgotten too. So `if n >
+// 2` then `return 1;` then `}` ends after that '}', which doesn't close the
+// body, and the statements after it are the body's.
 //
 // None of them ends it at `start`, so at least one token is skipped and
 // the body always moves on. The file a #load or an #import skipped names
 // isn't loaded, so the program lacks it (p->lost_a_file), as after the top
 // level's skipping.
-static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case) {
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool missing) {
     Token *first = &p->tokens[start];
     RIG_ASSERT(first->kind != TOKEN_EOF && failed >= start);
-    s64 braces = 0;  // the braces it opened before token i, and hasn't closed
-    s64 groups = 0;  // ... and its parentheses and brackets
+    bool unindented = is_directive(first, "if");  // its branches' statements may be unindented
+    s64 ran_into = missing ? -1 : statement_on_failed_line(p, start, failed);
+    Open_Count open = {};  // what it opened before token i
     s64 i = start;
     for (;; i++) {
         Token *t = &p->tokens[i];
+        if (missing && i == failed) open = {1, 0, 0};  // the '{' it lacks
         if (i > start) {
-            bool line = braces <= 0 && begins_line(p, i) && t->pos.col <= first->pos.col;
-            if (t->kind == TOKEN_EOF || declaration_at(p, i)) {
+            bool left = begins_line(p, i) && t->pos.col <= first->pos.col;
+            bool line = open.braces <= 0 && left;
+            bool closer = t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET;
+            if (t->kind == TOKEN_EOF || declaration_at(p, i) || i == ran_into) break;
+            if (i == failed && p->tokens[i - 1].kind == TOKEN_SEMICOLON && open.braces <= 0 && open.groups <= 0) {
                 break;
-            } else if (i == failed && p->tokens[i - 1].kind == TOKEN_SEMICOLON && braces <= 0 && groups <= 0) {
+            }
+            if (i < failed) {
+                if (line && (starts_a_statement(p, i) || (open.groups > 0 && !line_closes_a_group(p, i)))) break;
+            } else if (left && open.braces > 0 && !unindented && starts_a_statement(p, i)) {
                 break;
-            } else if (i < failed) {
-                if (line && starts_a_statement(p, i)) break;
-            } else if (t->kind == TOKEN_RBRACE && (braces <= 0 || (begins_line(p, i) && t->pos.col < first->pos.col))) {
+            } else if (missing && left && open.braces == 1) {
+                // The block it lacks the '{' of: its '}', or a switch's case.
+                bool column = t->pos.col == first->pos.col;
+                bool case_of_it = t->kind == TOKEN_CASE && first->kind == TOKEN_IF;
+                if (!column || (t->kind != TOKEN_RBRACE && !case_of_it)) break;
+            } else if (t->kind == TOKEN_RBRACE) {
+                bool in_a_group = !begins_line(p, i) && open.groups > 0 && group_closes_later_on_line(p, i);
+                bool literal = p->tokens[i + 1].kind == TOKEN_SEMICOLON;  // a block's '}' takes no ';'
+                if (open.braces <= 0 && !in_a_group && !literal) break;
+                if (begins_line(p, i) && t->pos.col < first->pos.col) break;
+            } else if (in_case && open.braces <= 0 && (t->kind == TOKEN_CASE || is_directive(t, "through"))) {
                 break;
-            } else if (in_case && braces <= 0 && (t->kind == TOKEN_CASE || is_directive(t, "through"))) {
-                break;
-            } else if (line && t->kind != TOKEN_RPAREN && t->kind != TOKEN_RBRACKET && t->kind != TOKEN_ELSE) {
+            } else if (line && !closer && t->kind != TOKEN_ELSE) {
                 break;
             }
         }
-        switch (t->kind) {
-        case TOKEN_LBRACE: braces++; break;
-        case TOKEN_RBRACE:
-            if (braces > 0) braces--;
-            break;
-        case TOKEN_LPAREN:
-        case TOKEN_LBRACKET: groups++; break;
-        case TOKEN_RPAREN:
-        case TOKEN_RBRACKET:
-            if (groups > 0) groups--;
-            break;
-        default: break;
-        }
-        if (t->kind == TOKEN_SEMICOLON && i >= failed && braces <= 0 && groups <= 0) {
+        count_open_token(p, &open, i);
+        if (t->kind == TOKEN_SEMICOLON && i >= failed && (open.braces <= 0 || only_literals_open(&open)) &&
+            (open.groups <= 0 || !group_closes_later_on_line(p, i))) {
             i++;
             break;
         }
@@ -2064,16 +2485,23 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case) {
     return i;
 }
 
+// A name a broken statement declares, at token `name`: a variable with no
+// type but the one written, if any, only guessed (Ast_Var.is_guess), so it
+// gives way to a declaration of the name in its block, silently.
+static Ast_Var *guessed_var(Parser *p, Token *name) {
+    Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
+    var->name = name->text;
+    var->is_guess = true;
+    return var;
+}
+
 // Adds the name at token `name` to what a broken statement declares
 // (Ast_Error.declares), as a variable with no type, unless it's there.
 static void add_declared(Parser *p, Ast_Error *error, Token *name) {
     for (s64 i = 0; i < error->declares.count; i++) {
         if (string_eq(error->declares[i]->name, name->text)) return;
     }
-    Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
-    var->name = name->text;
-    var->is_guess = true;
-    array_add(&error->declares, var);
+    array_add(&error->declares, guessed_var(p, name));
 }
 
 // The names a broken statement from token `start` to before `end` would have
@@ -2081,34 +2509,26 @@ static void add_declared(Parser *p, Ast_Error *error, Token *name) {
 // error->declares: every name among its tokens followed by ':', ':=' or
 // '::' outside the braces and groups it opened, and the names before a ':='
 // in a list (`a, b :=`). So `defer x := 1;` (refused, spec 6.12) declares
-// x, and `x y := 2;` y: whatever the mistake was, their uses then say
-// nothing more. But no name in a for's header, from the 'for' to the '{'
-// of its loop's body: its iterator is the loop's (`for i: 0.. {`), and so
-// is a name written wrongly where it goes (`for v, i: a {`). Nor a field's
-// name (`a.b := 1;`), which declares nothing.
-static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
-    s64 braces = 0, groups = 0;  // as statement_end counts them
-    bool header = false;         // in a for's header
+// x, `defer a, b := f();` a and b, and `x y := 2;` y: whatever the mistake
+// was, their uses then say nothing more. But no name in a for's header,
+// from the 'for' to the '{' of its loop's body: its iterator is the loop's
+// (`for i: 0..n` then `g(i);` then `}`, its '{' forgotten), and so is a
+// name written wrongly where it goes (`for v, i: a;`). Nor a field's name
+// (`a.b := 1;`), which declares nothing; nor a name in the block of a
+// header whose '{' is missing before token `missing` (-1 for none), which
+// statement_end takes as open there: what the block declares is its own.
+static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end, s64 missing) {
+    Open_Count open = {};
+    bool header = false;  // in a for's header
     for (s64 i = start; i < end; i++) {
         Token *t = &p->tokens[i];
-        if (braces <= 0 && groups <= 0) {
+        if (i == missing) open = {1, 0, 0};  // as statement_end counts it
+        if (open.braces <= 0 && open.groups <= 0) {
             if (t->kind == TOKEN_FOR) header = true;
             if (t->kind == TOKEN_LBRACE) header = false;
         }
-        switch (t->kind) {
-        case TOKEN_LBRACE: braces++; break;
-        case TOKEN_RBRACE:
-            if (braces > 0) braces--;
-            break;
-        case TOKEN_LPAREN:
-        case TOKEN_LBRACKET: groups++; break;
-        case TOKEN_RPAREN:
-        case TOKEN_RBRACKET:
-            if (groups > 0) groups--;
-            break;
-        default: break;
-        }
-        if (t->kind != TOKEN_IDENT || braces > 0 || groups > 0 || header || i + 1 >= end) continue;
+        count_open_token(p, &open, i);
+        if (t->kind != TOKEN_IDENT || open.braces > 0 || open.groups > 0 || header || i + 1 >= end) continue;
         if (i > start && p->tokens[i - 1].kind == TOKEN_DOT) continue;
         Token_Kind after = p->tokens[i + 1].kind;
         s64 colons = names_declared_from(p, i);
@@ -2118,6 +2538,42 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
         } else if (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_COLON_COLON) {
             add_declared(p, error, t);
         }
+    }
+}
+
+// Whether the tokens from i on, right after a name (or a list of names)
+// that begins a statement, are what a declaration's value or type would be
+// with no ':=' or ':' before them, the statement having failed at token
+// `failed` among them: a name, a literal or a cast, failed at, or an array
+// type. No expression goes on so (`x 0`, `x [..]` indexes nothing, `x
+// [4]int`), so the name was meant declared (recover_statement).
+static bool lacks_colons(Parser *p, s64 i, s64 failed) {
+    switch (p->tokens[i].kind) {
+    case TOKEN_IDENT:
+    case TOKEN_INT:
+    case TOKEN_FLOAT:
+    case TOKEN_STRING:
+    case TOKEN_TRUE:
+    case TOKEN_FALSE:
+    case TOKEN_NULL:
+    case TOKEN_CAST: return failed == i;
+    case TOKEN_LBRACKET: {
+        // An array type, `[..]T`, `[]T` or `[4]T`: its ']' on the line,
+        // then the element's type, and the statement failed by then.
+        s64 depth = 0;
+        for (s64 k = i; k == i || !begins_line(p, k); k++) {
+            Token_Kind kind = p->tokens[k].kind;
+            if (kind == TOKEN_EOF) return false;
+            if (kind == TOKEN_LBRACKET) depth++;
+            if (kind == TOKEN_RBRACKET && --depth == 0) {
+                Token_Kind next = p->tokens[k + 1].kind;
+                bool type = next == TOKEN_IDENT || next == TOKEN_LBRACKET || next == TOKEN_STAR;
+                return type && failed <= k + 1;
+            }
+        }
+        return false;
+    }
+    default: return false;
     }
 }
 
@@ -2134,20 +2590,31 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
 // - IDENT {',' IDENT} ':=': those variables, an Ast_Multi_Var whose value
 //   is the error;
 // - anything else: the error itself, an Ast_Error with the names the
-//   statement would have declared (declare_names), and, when it starts with
-//   #if, might_declare: its branches might have declared anything.
+//   statement would have declared (declare_names); the names it starts
+//   with when a value or a type follows them, a declaration whose ':=' or
+//   ':' was forgotten (lacks_colons: `count int = 5;`, declared C's way, as
+//   the top level keeps such a name, looks_declared, or `ok true;`); the
+//   names of a list one is missing from before a ':=' or a ':'; and
+//   might_declare when a name is missing so (`a, , c := f();`, `:= 5;`),
+//   or it starts with #if, whose branches might have declared anything.
 // A name declared so has no type but the one written, and a value with no
 // type is accepted silently by every use, as after any error, so nothing
 // the broken statement caused is reported. The expression read before the
 // error (Ast_Error.partial) is kept when it's this statement's, but not
 // when the statement ends before the token it failed at (statement_end's
 // going back to a line it ran into): it may hold tokens of that line,
-// which are read again. Nor is the type when it read tokens of that line
-// itself (`y: [4]` then `z := 2;` read [4]z); one read whole before it is
-// kept (`x: Vec2 = foo.` then `y := 2;`).
+// which are read again (`x := f(` then `g(a.);` keeps a for g's statement,
+// not x's). Nor is the type when it read tokens of that line itself (`y:
+// [4]` then `z := 2;` read [4]z), or when what follows it is neither its
+// '=' nor another line (`t: Table string, int);`, which read Table alone);
+// one read whole before it is kept (`x: Vec2 = foo.` then `y := 2;`).
 static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     s64 failed = p->next;
-    s64 end = statement_end(p, start, failed, in_case);
+    // Its header's '{' missing before `failed` (note_missing_brace): read
+    // here, and this statement's only.
+    s64 missing = p->brace_missing_of == start && p->brace_missing_at == failed ? failed : -1;
+    p->brace_missing_of = -1;
+    s64 end = statement_end(p, start, failed, in_case, missing >= 0);
     p->next = end;
     p->recovered++;
     bool whole = end >= failed;  // not ended at a line it ran into
@@ -2155,14 +2622,19 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, first->pos);
     error->end = p->tokens[end - 1].pos;
     if (whole && p->partial && p->partial_of == start) error->partial = p->partial;
-    Ast_Type *type = p->broken_type_of == start && p->broken_type_end <= end ? p->broken_type : nullptr;
+    // The type, read whole before the error, is kept when a '=' follows it,
+    // or a line, its ';' forgotten; another token right after it means the
+    // type itself went wrong (`t: Table string, int);`).
+    Ast_Type *type = nullptr;
+    if (p->broken_type_of == start && p->broken_type_end <= end) {
+        s64 after_type = p->broken_type_end;
+        if (p->tokens[after_type].kind == TOKEN_EQUAL || begins_line(p, after_type)) type = p->broken_type;
+    }
     Token_Kind after = end > start + 1 ? p->tokens[start + 1].kind : TOKEN_EOF;
     if (first->kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
-        Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, first->pos);
-        var->name = first->text;
+        Ast_Var *var = guessed_var(p, first);
         var->type_expr = type;
         var->value = error;
-        var->is_guess = true;
         return var;
     }
     if (first->kind == TOKEN_IDENT && after == TOKEN_COLON_COLON) {
@@ -2176,17 +2648,43 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     s64 colons = names_declared_from(p, start);
     if (colons > start + 1 && colons < end) {
         Ast_Multi_Var *multi = ast_new<Ast_Multi_Var>(p->arena, AST_MULTI_VAR, first->pos);
-        for (s64 i = start; i < colons; i += 2) {
-            Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, p->tokens[i].pos);
-            var->name = p->tokens[i].text;
-            var->is_guess = true;
-            array_add(&multi->vars, var);
-        }
+        for (s64 i = start; i < colons; i += 2) array_add(&multi->vars, guessed_var(p, &p->tokens[i]));
         multi->value = error;
         return multi;
     }
-    declare_names(p, error, start, end);
-    error->might_declare = is_directive(first, "if");
+    // A list of names, one of them missing (`a, , c := f();`, `a, := f();`),
+    // then a ':=' or a ':': those there, and any name, the missing one
+    // (might_declare, as an #if's branches might declare anything).
+    s64 slot = start;
+    bool lacking = false;
+    for (;;) {
+        Token_Kind kind = p->tokens[slot].kind;
+        if (kind == TOKEN_IDENT) kind = p->tokens[++slot].kind;
+        else lacking = true;
+        if (kind != TOKEN_COMMA) break;
+        slot++;
+    }
+    Token_Kind colons_kind = p->tokens[slot].kind;
+    if (lacking && slot > start && slot < end && (colons_kind == TOKEN_COLON_EQUAL || colons_kind == TOKEN_COLON)) {
+        for (s64 i = start; i < slot; i++) {
+            if (p->tokens[i].kind == TOKEN_IDENT) add_declared(p, error, &p->tokens[i]);
+        }
+        error->might_declare = true;
+    }
+    // Names, one or a list, and then a value or a type where the statement
+    // failed: a declaration with its ':=' or ':' forgotten (`count int =
+    // 5;`, `i 0;`, `ok true;`, `a, b f();`, `names [..]string;`).
+    s64 names = start;
+    while (p->tokens[names].kind == TOKEN_IDENT && p->tokens[names + 1].kind == TOKEN_COMMA) names += 2;
+    if (p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
+        for (s64 i = start; i <= names; i += 2) add_declared(p, error, &p->tokens[i]);
+    }
+    declare_names(p, error, start, end, missing);
+    // A declaration whose name is missing (`:= 0;`, `, b := f();`) might
+    // have declared any, as an #if's branches might.
+    error->might_declare |= is_directive(first, "if") || first->kind == TOKEN_COLON ||
+                            first->kind == TOKEN_COLON_EQUAL || first->kind == TOKEN_COLON_COLON ||
+                            first->kind == TOKEN_COMMA;
     return error;
 }
 
@@ -2220,7 +2718,7 @@ static Ast *recover_case_value(Parser *p, s64 start) {
                      first->kind == TOKEN_EOF || declaration_at(p, start) ||
                      (begins_line(p, start) && starts_a_statement(p, start));
     s64 from = ends_case ? start - 1 : start;
-    s64 end = ends_case ? start : statement_end(p, start, failed, true);
+    s64 end = ends_case ? start : statement_end(p, start, failed, true, false);
     p->next = end;
     p->recovered++;
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
@@ -2229,11 +2727,13 @@ static Ast *recover_case_value(Parser *p, s64 start) {
     return error;
 }
 
-// Whether the last message said is at `at`.
-static bool just_said_at(Parser *p, Position at) {
-    if (p->diag->messages.count == 0) return false;
-    Position last = p->diag->messages[p->diag->messages.count - 1].pos;
-    return last.file == at.file && last.line == at.line && last.col == at.col;
+// Whether an error was reported at `pos` already.
+static bool reported_at(Parser *p, Position pos) {
+    for (s64 i = 0; i < p->diag->messages.count; i++) {
+        Position at = p->diag->messages[i].pos;
+        if (at.file == pos.file && at.line == pos.line && at.col == pos.col) return true;
+    }
+    return false;
 }
 
 // Withdraws every message said from index `first` of d's messages on.
@@ -2271,7 +2771,7 @@ static bool at_end_in_comment(Parser *p) {
 // (at_end_in_comment).
 static void end_never_closed(Parser *p) {
     Token *t = peek(p);
-    if (!just_said_at(p, t->pos) && !at_end_in_comment(p)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+    if (!reported_at(p, t->pos) && !at_end_in_comment(p)) error_expected(p, token_kind_name(TOKEN_RBRACE));
     p->resume = p->next;
     p->recovered++;
 }
@@ -2284,8 +2784,12 @@ static void end_never_closed(Parser *p) {
 // never closed (p->resume set), in a statement of it or before the next
 // one, it ends there too, with no '}' to read: every block it's in ends
 // there, each of them kept, up to the body, whose procedure is kept, and
-// the top level resumes there.
-static void parse_statements(Parser *p, Ast_Block *block, bool in_case) {
+// the top level resumes there. It ends with no '}' read too, its '}'
+// forgotten, before an else in an if's block, a 'case' in a block inside
+// a switch's case, or, in a body whose '}' is missing, a line at or left
+// of `indent`, the column its '{' line begins at (0 for none), each said
+// below.
+static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 indent) {
     s64 run = -1;                  // where the run of column-1 declarations up to here starts, or -1
     s64 run_statements = 0;        // the block's statements before the run
     s64 run_said = 0;              // the messages said before the run
@@ -2308,6 +2812,39 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case) {
             }
             end_never_closed(p);
             return;
+        }
+        // An else where a statement starts, in an if's then block: that
+        // block's '}' was forgotten before it (`if n > 0 {` then `else {`).
+        // "expected '}'" there, once whatever blocks it ends, and the block
+        // ends there, as does each block it's in up to the if's, which
+        // takes the else. So does a 'case' in a block inside a switch's case
+        // (`if printing {` then `case .died;`), up to that case's
+        // statements, which end at it.
+        Token_Kind kind = peek(p)->kind;
+        if (!in_case && ((kind == TOKEN_ELSE && p->open_ifs > 0) || (kind == TOKEN_CASE && p->open_cases > 0))) {
+            if (!reported_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+            p->recovered++;
+            break;
+        }
+        // In a body a '}' is missing from (p->short_body), a statement
+        // beginning a line at or left of the column the line of this
+        // block's '{' begins at (`indent`, 0 for none), in a block inside
+        // the body: the block's own '}' was forgotten before it. Read on,
+        // the block would take the '}' of the block it's in, and the
+        // statements after it there would be in its scope, a name they
+        // declare again said to be declared already. "expected '}'" there,
+        // and the block ends there, its statements read by the block it's
+        // in; with that one '}' found, the rest of the body is read as
+        // written. Not in column 1, whose statements may be declarations
+        // the top level has (the run above), or locals not indented.
+        s32 col = peek(p)->pos.col;
+        if (p->short_body && p->blocks > p->body_level && col > 1 && col <= indent && begins_line(p, p->next)) {
+            p->short_body = false;
+            p->cut_at = p->next;
+            p->cut_level = p->blocks;
+            if (!reported_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+            p->recovered++;
+            break;
         }
         if (!declares_in_column_1(p)) {
             report_misplaced_loads(p, &loads);
@@ -2393,10 +2930,27 @@ static Ast_Block *parse_block(Parser *p) {
 // it was never closed, which ends it where the top level resumes
 // (Ast_Proc.syntax_error): such a procedure never runs while compiling.
 // Null when the body isn't there, its error said.
+// Whether the '{' at token i is closed nowhere in the file.
+static bool never_closed(Parser *p, s64 i) {
+    s64 depth = 0;
+    for (; p->tokens[i].kind != TOKEN_EOF; i++) {
+        if (p->tokens[i].kind == TOKEN_LBRACE) depth++;
+        else if (p->tokens[i].kind == TOKEN_RBRACE && --depth == 0) return false;
+    }
+    return true;
+}
+
 static Ast_Block *parse_body(Parser *p, Ast_Proc *proc) {
     p->body_deepest = 0;
     s64 recovered = p->recovered;
+    // A body in a body (a local procedure's) has its own.
+    bool outer_short = p->short_body;
+    s32 outer_level = p->body_level;
+    p->short_body = peek(p)->kind == TOKEN_LBRACE && never_closed(p, p->next);
+    p->body_level = p->blocks + 1;
     Ast_Block *body = parse_block(p);
+    p->short_body = outer_short;
+    p->body_level = outer_level;
     if (!body) return nullptr;
     body->proc = proc;
     proc->body_levels = p->body_deepest;
@@ -4380,15 +4934,6 @@ static void take_visibility(Parser *p, Ast *decl) {
     }
 }
 
-// Whether an error was reported at `pos` already.
-static bool reported_at(Parser *p, Position pos) {
-    for (s64 i = 0; i < p->diag->messages.count; i++) {
-        Position at = p->diag->messages[i].pos;
-        if (at.file == pos.file && at.line == pos.line && at.col == pos.col) return true;
-    }
-    return false;
-}
-
 // The block of a top-level #if's branch: '{' top_level* '}' (spec 4.9).
 // Its statements are the top-level declarations it holds, in source order,
 // each read as a file's are (parse_top_level_declaration), its recovery
@@ -4481,7 +5026,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);

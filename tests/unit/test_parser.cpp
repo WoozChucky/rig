@@ -3658,11 +3658,14 @@ TEST(parse_if_directive_errors) {
     CHECK_STR(errors, "1:7: expected '{', found '}'\n");
     CHECK_STR(parse_src(&a, "#if A {} else B\nmain :: () {}\n", &errors), "(broken)\n(proc main (params) (block))\n");
     CHECK_STR(errors, "1:15: expected '{', found identifier 'B'\n");
-    // In a body, the '}' typed for '{' closes the body (the broken
-    // statement ends at the block's '}'), so the body's own '}' is stray at
-    // the top level: a mistake whose braces don't balance is read as written.
-    body_dump(&a, "#if A }", &errors);
-    CHECK_STR(errors, "2:11: expected '{', found '}'\n3:1: expected identifier, found '}'\n");
+    // In a body, the '}' typed for '{' on the line the #if begins is its
+    // block's, its '{' forgotten: the body's own '}' closes the body.
+    CHECK_STR(body_dump(&a, "#if A }", &errors), "(block (error (might_declare)))");
+    CHECK_STR(errors, "2:11: expected '{', found '}'\n");
+    // On a line the statement doesn't begin, it closes the block it's in.
+    CHECK_STR(parse_src(&a, "f :: () { #if A }\nmain :: () {}\n", &errors),
+              "(proc f (params) (block (error (might_declare))))\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "1:17: expected '{', found '}'\n");
     body_dump(&a, "x := #if A {};", &errors);
     CHECK_STR(errors, "2:10: expected an expression, found directive\n");
     // After a branch, the #if's own recovery counts the braces from the
@@ -4131,13 +4134,14 @@ TEST(push_context_is_only_in_a_body) {
 }
 
 TEST(push_context_errors) {
-    // An expression and a block must follow the keyword. When either fails,
-    // the statement is given up, its block with it, as any statement that
+    // An expression and a block must follow the keyword. When the expression
+    // fails, it alone is given up, its block read after it; when the block
+    // isn't on its line, the statement is given up, as any statement that
     // fails, and the procedure kept.
     Arena a = arena_make();
     String errors;
     CHECK_STR(parse_src(&a, "f :: () { push_context { } }\nmain :: () { }\n", &errors),
-              "(proc f (params) (block (error)))\n(proc main (params) (block))\n");
+              "(proc f (params) (block (push_context (error) (block))))\n(proc main (params) (block))\n");
     CHECK_STR(errors, "1:24: expected an expression, found '{'\n");
     CHECK_STR(parse_src(&a, "f :: () { push_context c; }\nmain :: () { }\n", &errors),
               "(proc f (params) (block (error)))\n(proc main (params) (block))\n");
@@ -4785,16 +4789,15 @@ TEST(parses_types_where_values_go) {
     CHECK_STR(errors, "2:13: expected ')', found ';'\n");
     body_dump(&a, "x := [3; ];", &errors);
     CHECK_STR(errors, "2:12: expected ']', found ';'\n");
-    body_dump(&a, "x := [1; y := 1, 2;", &errors);
+    body_dump(&a, "x := [1; y := 1, 2];", &errors);
     CHECK_STR(errors, "2:12: expected ']', found ';'\n");
     body_dump(&a, "x := f([1), 2);", &errors);
     CHECK_STR(errors, "2:14: expected ']', found ')'\n");
-    // A '}' typed for ']' closes the literal's '{', so the second '}' closes
-    // the body (the broken statement ends at the block's '}'), and the ';'
-    // after it is stray at the top level: a mistake whose braces don't
-    // balance is read as written.
+    // A '}' typed for ']' closes the literal's '{', and the second '}',
+    // followed by a ';', which no block's '}' is, is the statement's too, not
+    // the body's.
     body_dump(&a, "x := .{[1}, 2};", &errors);
-    CHECK_STR(errors, "2:14: expected ']', found '}'\n2:19: expected identifier, found ';'\n");
+    CHECK_STR(errors, "2:14: expected ']', found '}'\n");
     // A token the lexer refused, between the '[' and its ']' or after the
     // ']', was its to report, and the type's parse says nothing more about
     // it.
@@ -5988,8 +5991,17 @@ TEST(body_recovery_keeps_the_statements_after_an_error) {
         // The type an earlier statement was declared with isn't this one's.
         {"v: Vec2;\n    x := ;", "(block (var v Vec2) (var x _ (error)))", "3:10: expected an expression, found ';'\n"},
         // Nor is the statement a block in it holds this one's: the
-        // expression is kept after a block read whole before it.
-        {"if x { g(); } else if a + {\n    }", "(block (error (name a)))", "2:31: expected an expression, found '{'\n"},
+        // expression is kept after a block read whole before it, by the
+        // header that failed, its block read after it, or by the statement
+        // given up whole, its '{' missing.
+        {"if x { g(); } else if a + {\n    }", "(block (if (name x) (block (call g)) (if (error (name a)) (block))))",
+         "2:31: expected an expression, found '{'\n"},
+        {"if x { g(); } else if a +\n        return;", "(block (error (name a)))",
+         "3:9: expected an expression, found 'return'\n"},
+        // A statement read again from a line it ran into keeps none: the
+        // expression is that line's, kept by its own statement.
+        {"x := f(\n    g(a.);", "(block (var x _ (error)) (error (name a)))",
+         "3:9: expected a field's name, found ')'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -6001,8 +6013,10 @@ TEST(body_recovery_keeps_the_statements_after_an_error) {
 
 TEST(body_recovery_declares_what_a_broken_statement_would) {
     // Any other statement that fails declares the names followed by ':',
-    // ':=' or '::' among its tokens, but a for's iterator, which is the
-    // loop's; a broken #if might have declared anything.
+    // ':=' or '::' among its tokens, and the first of two names in a row,
+    // but a for's iterator, which is the loop's; a broken #if might have
+    // declared anything. A for whose header fails keeps its loop, the
+    // names its header would have declared the error's, for its body.
     Arena a = arena_make();
     struct {
         const char *body;
@@ -6011,13 +6025,19 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
     } cases[] = {
         {"defer x := 1;", "(block (error (declares x)))",
          "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
-        {"x y := 2;", "(block (error (declares y)))", "2:7: expected ';', found identifier 'y'\n"},
+        {"x y := 2;", "(block (error (declares x) (declares y)))", "2:7: expected ';', found identifier 'y'\n"},
+        {"count int = 5;", "(block (error (declares count)))", "2:11: expected ';', found identifier 'int'\n"},
+        {"defer a, b := f();", "(block (error (declares a) (declares b)))",
+         "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
         {"#if A == {\n        n := 1;\n    }", "(block (error (might_declare)))", "2:11: expected '{', found '=='\n"},
-        {"for i: 0.. {\n        g(i);\n    }\n    h();", "(block (error) (call h))",
+        {"for i: 0..n\n        g(i);\n    }\n    h();", "(block (error) (call h))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"for i: 0.. {\n        g(i);\n    }\n    h();", "(block (for i (error) (block (call g (name i)))) (call h))",
          "2:16: expected an expression, found '{'\n"},
-        {"for *i: 0.. {\n    }", "(block (error))", "2:17: expected an expression, found '{'\n"},
-        // Nor any other name in a for's header.
-        {"for v, i: a {\n    }", "(block (error))",
+        {"for *i: 0.. {\n    }", "(block (for * i (error) (block)))", "2:17: expected an expression, found '{'\n"},
+        {"for i 0..9 {\n    }", "(block (for it (error (declares i)) (block)))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"for v, i: a {\n    }", "(block (for it (error (declares v) (declares i)) (block)))",
          "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
         // A field's name declares nothing.
         {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
@@ -6042,6 +6062,9 @@ TEST(body_recovery_ends_a_statement) {
         // At its ';': not the one inside the parentheses, the one after
         // them, so g(); on the same line is the next statement.
         {"x := (1; y := 1); g();", "(block (var x _ (error)) (call g))", "2:12: expected ')', found ';'\n"},
+        // But the one inside them when no ')' follows on its line.
+        {"x := (1 + ; y := 2;", "(block (var x _ (error (int 1))) (var y _ (int 2)))",
+         "2:15: expected an expression, found ';'\n"},
         // At its ';' when the error is said after it, the statement read
         // whole: g(); on the same line is the next statement.
         {"defer x := 1; g();", "(block (error (declares x)) (call g))",
@@ -6055,6 +6078,14 @@ TEST(body_recovery_ends_a_statement) {
          "2:15: expected an expression, found ','\n"},
         // Going back to a line it ran into, which declares something.
         {"x := foo.\n    y := 2;", "(block (var x _ (error)) (var y _ (int 2)))", "3:7: expected ';', found ':='\n"},
+        // Whatever its column, when the statement failed at its start: a tab
+        // is one column, so a line indented with spaces under a tab's is
+        // counted right of it.
+        {"x := foo.\n        y := 2;", "(block (var x _ (error)) (var y _ (int 2)))",
+         "3:11: expected ';', found ':='\n"},
+        // Or, a group open, which isn't one it closes: a call's arguments
+        // further on are indented.
+        {"x := f(\n    g(y);", "(block (var x _ (error)) (call g (name y)))", "3:9: expected ')', found ';'\n"},
         {"x := foo.\n    y: int;", "(block (var x _ (error)) (var y int))", "3:6: expected ';', found ':'\n"},
         {"x := foo.\n    N :: 1;", "(block (var x _ (error)) (const N (int 1)))", "3:7: expected ';', found '::'\n"},
         {"x := foo.\n    a, b := f();", "(block (var x _ (error)) (multi-var (a b) (call f)))",
@@ -6073,11 +6104,18 @@ TEST(body_recovery_ends_a_statement) {
          "(block (switch (name n) (case (int 1) (block (var y _ (error (int 1)))) #through) (case (int 2) (block))))",
          "3:22: expected an expression, found directive\n"},
         // With the braces it opened.
-        {"if (n == ) {\n        g();\n    }\n    h();", "(block (error (name n)) (call h))",
-         "2:14: expected an expression, found ')'\n"},
-        // An else goes on with what came before.
-        {"if x {\n    } else y {\n    }\n    h();", "(block (error) (call h))",
-         "3:12: expected '{', found identifier 'y'\n"},
+        {"x := V.{1 2,\n        3};\n    h();", "(block (var x _ (error)) (call h))",
+         "2:15: expected '}', found integer literal\n"},
+        // But not at a line at or left of it that starts a declaration or a
+        // keyword's statement, though a literal's '{' it opened is open.
+        {"x := V.{1, 2 3\n    y := 2;", "(block (var x _ (error)) (var y _ (int 2)))",
+         "2:18: expected '}', found integer literal\n"},
+        // Nor at a '}' inside a call, which a ')' later on its line closes.
+        {"g(V.1, 2}, 3);\n    h();", "(block (error (name V)) (call h))", "2:9: expected a field's name, found integer literal\n"},
+        // A header's '{' missing, the lines right of it are its block's, up to
+        // a '}' at its column, and an else goes on with what came before.
+        {"if n > 2\n        g();\n    }\n    else {\n        g();\n    }\n    h();", "(block (error) (call h))",
+         "3:9: expected '{', found identifier 'g'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -6089,18 +6127,23 @@ TEST(body_recovery_ends_a_statement) {
     CHECK_STR(parse_src(&a, "f :: () -> int {\n    x := ;\n}\n", &errors),
               "(proc f (params) (returns int) (block (var x _ (error))))\n");
     CHECK_STR(errors, "2:10: expected an expression, found ';'\n");
+    // A ';' with only a literal's '{' open ends the statement, as no literal
+    // holds one: its '}' forgotten, g(); is the next statement.
+    CHECK_STR(parse_src(&a, "f :: () {\n    x := V.{1, 2;\n    g();\n}\n\nh :: () {}\n", &errors),
+              "(proc f (params) (block (var x _ (error)) (call g)))\n(proc h (params) (block))\n");
+    CHECK_STR(errors, "2:17: expected '}', found ';'\n");
     // A '}' starting a line left of the statement closes the block, though a
     // '{' the statement opened is left open: a literal's '}' forgotten
     // doesn't swallow the body's, nor the procedure after it.
-    CHECK_STR(parse_src(&a, "f :: () {\n    x := V.{1, 2;\n    g();\n}\n\nh :: () {}\n", &errors),
+    CHECK_STR(parse_src(&a, "f :: () {\n    x := V.{1, 2\n        g()\n}\n\nh :: () {}\n", &errors),
               "(proc f (params) (block (var x _ (error))))\n(proc h (params) (block))\n");
-    CHECK_STR(errors, "2:17: expected '}', found ';'\n");
+    CHECK_STR(errors, "3:9: expected '}', found identifier 'g'\n");
     // At a declaration only the top level has, in column 1, whatever braces
     // it opened: the body was never closed, and ends there, main kept, and
     // the top level resumes there, so helper is declared.
-    CHECK_STR(parse_src(&a, "main :: () {\n    if (1 == ) {\n        g();\n\nhelper :: () {}\n", &errors),
-              "(proc main (params) (block (error (int 1))))\n(proc helper (params) (block))\n");
-    CHECK_STR(errors, "2:14: expected an expression, found ')'\n5:1: expected '}', found identifier 'helper'\n");
+    CHECK_STR(parse_src(&a, "main :: () {\n    x := V.{1 2,\n        3\n\nhelper :: () {}\n", &errors),
+              "(proc main (params) (block (var x _ (error))))\n(proc helper (params) (block))\n");
+    CHECK_STR(errors, "2:15: expected '}', found integer literal\n5:1: expected '}', found identifier 'helper'\n");
     // A #load skipped with the statement, after its error, isn't reported,
     // but the program lacks the file it names.
     Token_List *list = src("f :: () {\n    x := 1 2 #load \"a.rig\";\n}\n");
@@ -6108,6 +6151,126 @@ TEST(body_recovery_ends_a_statement) {
     CHECK_STR(messages(&a, &list->diag), "2:12: expected ';', found integer literal\n");
     CHECK(file->lost_a_file);
     CHECK_EQ(file->loads.count, 0);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_recovery_reads_the_block_of_a_broken_header) {
+    // A header that fails, an if's, a while's, a for's, a push_context's or
+    // an else's, is given up alone when its block's '{' is on its line: the
+    // block is read, its statements checked, and the statement kept, the
+    // header's expression an (error). A switch's value that fails keeps its
+    // switch, the '==' right before the '{'.
+    Arena a = arena_make();
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        {"if (n == ) {\n        w := 1;\n    }", "(block (if (error (name n)) (block (var w _ (int 1)))))",
+         "2:14: expected an expression, found ')'\n"},
+        // An else followed by neither an 'if' nor a '{' is an arm whose 'if'
+        // was forgotten, which an else may follow.
+        {"if n > 0 {\n    } else n {\n        g();\n    } else {\n    }",
+         "(block (if (binary > (name n) (int 0)) (block) (if (error) (block (call g)) (block))))",
+         "3:12: expected '{', found identifier 'n'\n"},
+        // An expression read whole before the tokens passed over to the '{'
+        // is unfinished, and given up too.
+        {"if a b {\n        g();\n    }", "(block (if (error) (block (call g))))",
+         "2:10: expected '{', found identifier 'b'\n"},
+        {"for i: 0..n m {\n        g(i);\n    }", "(block (for i (error) (block (call g (name i)))))",
+         "2:17: expected '{', found identifier 'm'\n"},
+        {"while n > {\n        g();\n    }", "(block (while (error (name n)) (block (call g))))",
+         "2:15: expected an expression, found '{'\n"},
+        {"push_context c + {\n        g();\n    }", "(block (push_context (error (name c)) (block (call g))))",
+         "2:22: expected an expression, found '{'\n"},
+        {"if m. == {\n    case 1; g();\n    }",
+         "(block (switch (error (name m)) (case (int 1) (block (call g)))))", "2:11: expected a field's name, found '=='\n"},
+        // Not a '{' on the next line, nor one after a ';' or a '}' on its
+        // line: the statement is given up whole.
+        {"push_context c;\n    g();", "(block (error) (call g))", "2:19: expected '{', found ';'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // The procedure has a syntax error all the same.
+    Token_List *list = src("f :: () {\n    while n > {\n    }\n}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) CHECK(file->procs[0]->syntax_error);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
+    // A header whose '{' is missing, nothing after it on its line, takes the
+    // lines right of it as its block, up to a '}' at its column, given up
+    // with them, so that '}' doesn't close the body and the statements
+    // after it are the body's; a switch's takes its cases at its column too.
+    // With no such '}', the next line at or left of it ends the statement.
+    Arena a = arena_make();
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        {"if n > 2\n        return 1;\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "3:9: expected '{', found 'return'\n"},
+        {"if n >\n        return 1;\n    }\n    y := 2;", "(block (error (name n)) (var y _ (int 2)))",
+         "3:9: expected an expression, found 'return'\n"},
+        {"while n > 0\n        n -= 1;\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "3:9: expected '{', found identifier 'n'\n"},
+        {"push_context c\n        g();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"if n > 0 {\n    } else\n        g();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "4:9: expected '{', found identifier 'g'\n"},
+        {"if m ==\n    case 1; g();\n    case 2; h();\n    }\n    y := 2;", "(block (error (name m)) (var y _ (int 2)))",
+         "3:5: expected an expression, found 'case'\n"},
+        {"#if A\n        x := 1;\n    }\n    y := 2;", "(block (error (might_declare)) (var y _ (int 2)))",
+         "3:9: expected '{', found identifier 'x'\n"},
+        {"if n > 2\n        g();\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        // What its block declares is the block's, not declared after it.
+        {"if n > 2\n        x := 1;\n    }", "(block (error))", "3:9: expected '{', found identifier 'x'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_ends_a_then_block_at_an_else) {
+    // An else where a statement starts, in an if's then block, is that
+    // block's '}' forgotten: "expected '}'" there, once, and the block ends
+    // there, as does each block it's in up to the if's, which takes the
+    // else. Anywhere else, an else is the statement's mistake.
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(body_dump(&a, "if n > 0 {\n        g();\n    else {\n        h();\n    }\n    y := 2;", &errors),
+              "(block (if (binary > (name n) (int 0)) (block (call g)) (block (call h))) (var y _ (int 2)))");
+    CHECK_STR(errors, "4:5: expected '}', found 'else'\n");
+    CHECK_STR(body_dump(&a, "if n > 0 {\n        while x {\n            g();\n    else {\n    }\n    y := 2;", &errors),
+              "(block (if (binary > (name n) (int 0)) (block (while (name x) (block (call g)))) (block)) "
+              "(var y _ (int 2)))");
+    CHECK_STR(errors, "5:5: expected '}', found 'else'\n");
+    CHECK_STR(body_dump(&a, "g();\n    else {\n    }\n    y := 2;", &errors),
+              "(block (call g) (error) (var y _ (int 2)))");
+    CHECK_STR(errors, "3:5: expected an expression, found 'else'\n");
+    // The block ends at the else, which is its end.
+    Token_List *list = src("f :: () {\n    if x {\n        g();\n    else {\n    }\n}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) {
+        Ast_Proc *f = file->procs[0];
+        CHECK(f->syntax_error);
+        Ast_If *branch = (Ast_If *)f->body->statements[0];
+        CHECK_EQ(branch->then_block->end.line, 4);
+        CHECK_EQ(branch->then_block->end.col, 5);
+    }
     token_list_free(list);
     arena_free(&a);
 }

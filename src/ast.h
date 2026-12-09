@@ -207,8 +207,9 @@ struct Ast_Proc;
 struct Ast_Block : Ast {
     Array<Ast *> statements;
     Position end;    // its '}': where a procedure that runs off its end is reported; for a block never
-                     // closed, the token the top level resumes at, no '}' read (parser.cpp's
-                     // parse_block_rest, end_never_closed)
+                     // closed, the token the top level resumes at, and for one whose '}' was
+                     // forgotten before an else, a 'case' or a line left of it, that token, no
+                     // '}' read (parser.cpp's parse_block_rest, parse_statements, end_never_closed)
     Ast_Proc *proc; // a procedure's body (a top-level #run { }'s too): its procedure, set by the parser;
                      // null for any other block
 };
@@ -944,8 +945,8 @@ struct Ast_If : Ast {
 // that member inside the case. pos is the 'case'.
 struct Ast_Case : Ast {
     Ast *value;         // null for `case;`, the default; an Ast_Error when it failed to parse
-    Ast_Block *block;   // its statements; pos the 'case', end the switch's end (Ast_Switch.end), where
-                        // the jump out of the case is (spec 10.7)
+    Ast_Block *block;   // its statements; pos the 'case', end the switch's end (Ast_Switch.end), which
+                        // may be no '}', where the jump out of the case is (spec 10.7)
     Position through;   // the '#through' that ends it; line 0 when none
     s32 member;         // in a tagged union's switch (spec 3.20): the index of the member it names;
                         // -1 for case;
@@ -965,7 +966,9 @@ struct Ast_Switch : Ast {
     Position complete;        // the '#complete', when is_complete
     Array<Ast_Case *> cases;  // in source order, `case;` among them
     Position end;             // the '}'; for a switch never closed, the token the top level resumes
-                              // at, no '}' read (parser.cpp's parse_switch, end_never_closed)
+                              // at, and for one whose '}' was forgotten before a line left of it,
+                              // that token, no '}' read (parser.cpp's parse_switch,
+                              // end_never_closed)
     // The checker's (checker.cpp's check_switch):
     Ast_Case *default_case;   // the `case;`, or null
     bool checks_no_case;      // a value no case has stops the program (#complete without case;, or
@@ -997,7 +1000,8 @@ struct Ast_For : Ast {
     Ast_Var *iterator;  // `it`, at the 'for', or the name in `for i: 0..9`, at the name; is_iterator set
     Ast_Var *index;     // `it_index`, at the 'for'; is_iterator set
     Ast *first, *last;  // a range's ends, both included; null over a sequence
-    Ast *sequence;      // what `for a` goes over; null for a range
+    Ast *sequence;      // what `for a` goes over; null for a range; an Ast_Error for a header that
+                        // failed after the iterator's name, its body read (first, last null)
     bool by_pointer;    // `for * a`: the iterator points at each element
     Position dots;      // the '..', where a message about the ends' types points
     Ast_Block *body;
@@ -1133,8 +1137,14 @@ struct Ast_Defer : Ast {
 // error is its value. Or the value of a switch's case that failed, `case 1
 // 2;` (Ast_Case.value), the case kept with its statements: pos is the
 // value's first token, or the 'case' when nothing was skipped (`case }`,
-// the '}' the switch's), and it then spans the 'case' alone. Nothing else
-// holds one: no expression has one as an operand.
+// the '}' the switch's), and it then spans the 'case' alone. Or a header's
+// expression that failed, its block read (parser.cpp's
+// skip_to_header_brace, header_error): an if's condition (or an arm's
+// whose 'if' was forgotten after an else), a while's, a switch's value, a
+// push_context's context, or the rest of a for's header after its
+// iterator's name, as its sequence (Ast_For.sequence), declaring the names
+// the header would have (`for i 0..9 {` i). Nothing else holds one: no
+// expression has one as an operand.
 //
 // The checker gives it no type and says nothing of it, and a value with no
 // type is accepted silently wherever it's used, as after any error: so
@@ -1150,10 +1160,13 @@ struct Ast_Error : Ast {
                                  // innermost when several; null for none. Never checked nor walked:
                                  // the statement's one error is said already
     Array<Ast_Var *> declares;   // a statement that isn't a declaration's shape: the names among its
-                                 // tokens that it would have declared (`defer x := 1;` x), each an
-                                 // Ast_Var with no type, declared where the statement is
-    bool might_declare;          // it starts with #if: its branches might have declared any name, so
-                                 // none after it is said to be unknown (Checker.lost_a_local)
+                                 // tokens that it would have declared (`defer x := 1;` x, `count int
+                                 // = 5;` count), each an Ast_Var with no type, a guess, declared
+                                 // where the statement is; a for's header's, in the loop's body
+    bool might_declare;          // it starts with #if, whose branches might have declared any name,
+                                 // or a declaration's name is missing (`:= 5;`, `a, , c := f();`,
+                                 // `for : 0..9 {`): none after it, or in the loop's body, is said
+                                 // to be unknown (Checker.lost_a_local)
 };
 
 // push_context e { ... }: the block runs with e as its context (spec 6.13).

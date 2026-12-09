@@ -1,0 +1,68 @@
+// What a broken statement is taken to declare (spec 9.2), so that no use of
+// a name it was meant to declare is said to be unknown after its error: a
+// declaration with its ':=' or ':' forgotten before a literal or a type,
+// a list of names one of them missing, a name missing altogether, and a
+// for whose iterator's name is missing; and a type that went wrong itself
+// is given up with the value. Each procedure's real error is said after.
+#import "Basic";
+
+Table :: struct (K: Type, V: Type) { key: K; value: V; }
+
+pair :: () -> int, bool { return 1, true; }
+
+flag_forgotten :: () {
+    ok true;
+    if ok { print("ok\n"); }
+    a: int = "real";
+}
+
+array_forgotten :: () {
+    names [..]string;
+    print("%\n", names.count);
+    b: int = "real";
+}
+
+sized_array_forgotten :: () {
+    made [3]u8;
+    made[0] = 1;
+    b2: int = "real";
+}
+
+cast_forgotten :: () {
+    p cast(*u8) null;
+    print("%\n", p);
+    b3: int = "real";
+}
+
+name_missing_in_a_list :: () {
+    count, := pair();
+    print("%\n", count);
+    c: int = "real";
+}
+
+name_missing_between :: () {
+    first, , last := pair();
+    print("%\n", first, last);
+    d: int = "real";
+}
+
+name_missing :: () {
+    := 5;
+    print("%\n", anything);
+    e: int = "real";
+}
+
+iterator_missing :: () {
+    for : 0..3 {
+        print("%\n", i);
+    }
+    f: int = "real";
+}
+
+type_gone_wrong :: () {
+    t : Table string, int);
+    print("%\n", t.key);
+    g: int = "real";
+}
+
+main :: () {}

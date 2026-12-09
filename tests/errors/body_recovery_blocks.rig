@@ -1,0 +1,112 @@
+// Where a broken header or block ends (spec 9.2), so that no message after
+// its error is one it caused, each procedure's real error said after it: a
+// header whose expression is followed by more before its '{' gives the
+// expression up, a switch's too; a header with its '{' forgotten whose
+// block ends on its line takes that line's '}'; a '.{' ending its line
+// may be a block's '{'; an else with no 'if' before its condition is
+// an arm of the chain; a switch with its '==' forgotten is still a switch;
+// an else where a statement starts in a body's #if's block, and a 'case' in
+// a block inside a switch's case, end the blocks they're in; and in a body
+// a '}' is missing from, a statement at or left of where its block's or
+// its switch's line begins ends that block or switch.
+#import "Basic";
+
+Mode :: enum { A; B; }
+
+operator_lost :: (n: int) {
+    while n 3 {
+        a1: int = "real";
+    }
+    a: int = "real";
+}
+
+one_line_brace_lost :: (n: int) {
+    for i: 0..n {
+        if i == 2 continue; }
+        print("%\n", i);
+    }
+    b: int = "real";
+}
+
+switch_value_gone_wrong :: (m: Mode) {
+    if m 2) == {
+        case .A; b1: int = "real";
+        case .B; print("b\n");
+    }
+    b2: int = "real";
+}
+
+empty_block_brace_lost :: (n: int) {
+    if n == }
+    print("%\n", n);
+    b3: int = "real";
+}
+
+member_lost :: (m: Mode) {
+    if m == . {
+        x := 1;
+        b5: string = x;
+    }
+    if m == .B { print("b\n"); }
+    b4: int = "real";
+}
+
+if_lost_after_else :: (n: int) {
+    if n % 15 == 0 {
+        print("FizzBuzz\n");
+    } else n % 3 == 0 {
+        print("Fizz\n");
+    } else {
+        print("%\n", n);
+    }
+    c: int = "real";
+}
+
+equals_lost :: (m: Mode) {
+    if m {
+        case .A; print("a\n");
+        case .B; print("b\n");
+    }
+    d: int = "real";
+}
+
+brace_lost_before_directive_else :: () {
+    #if OS == .WINDOWS {
+        print("windows\n");
+    else #if OS == .LINUX {
+        print("linux\n");
+    } else {
+        print("other\n");
+    }
+    e: int = "real";
+}
+
+brace_lost_before_case :: (m: Mode, printing: bool) {
+    if m == {
+        case .A;
+            if printing {
+                print("a\n");
+        case .B;
+            print("b\n");
+    }
+    f: int = "real";
+}
+
+main :: () {}
+
+brace_lost_in_a_block :: (n: int) {
+    for i: 0..n {
+        x := i;
+        print("%\n", x);
+    x := n;
+    print("%\n", x);
+    g: int = "real";
+}
+
+brace_lost_in_a_switch :: (n: int) {
+    defer if n == {
+        case 1; print("1\n");
+        case;   print("other\n");
+    if n == 0 { return; }
+    h: int = "real";
+}

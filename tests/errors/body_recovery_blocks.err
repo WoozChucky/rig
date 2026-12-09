@@ -1,0 +1,75 @@
+tests/errors/body_recovery_blocks.rig:17:13: error: expected '{', found integer literal
+        while n 3 {
+                ^
+tests/errors/body_recovery_blocks.rig:18:19: error: a value of type 'string' doesn't convert to 'int' implicitly
+            a1: int = "real";
+                      ^
+tests/errors/body_recovery_blocks.rig:20:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        a: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:25:19: error: expected '{', found 'continue'
+            if i == 2 continue; }
+                      ^
+tests/errors/body_recovery_blocks.rig:28:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:32:10: error: expected '{', found integer literal
+        if m 2) == {
+             ^
+tests/errors/body_recovery_blocks.rig:33:28: error: a value of type 'string' doesn't convert to 'int' implicitly
+            case .A; b1: int = "real";
+                               ^
+tests/errors/body_recovery_blocks.rig:36:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b2: int = "real";
+                  ^
+tests/errors/body_recovery_blocks.rig:40:13: error: expected an expression, found '}'
+        if n == }
+                ^
+tests/errors/body_recovery_blocks.rig:42:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b3: int = "real";
+                  ^
+tests/errors/body_recovery_blocks.rig:47:11: error: expected '}', found ':='
+            x := 1;
+              ^
+tests/errors/body_recovery_blocks.rig:48:22: error: a value of type 'int' doesn't convert to 'string' implicitly
+            b5: string = x;
+                         ^
+tests/errors/body_recovery_blocks.rig:51:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b4: int = "real";
+                  ^
+tests/errors/body_recovery_blocks.rig:57:12: error: expected '{', found identifier 'n'
+        } else n % 3 == 0 {
+               ^
+tests/errors/body_recovery_blocks.rig:62:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        c: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:66:10: error: expected '==', found '{'
+        if m {
+             ^
+tests/errors/body_recovery_blocks.rig:70:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        d: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:76:5: error: expected '}', found 'else'
+        else #if OS == .LINUX {
+        ^
+tests/errors/body_recovery_blocks.rig:81:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        e: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:89:9: error: expected '}', found 'case'
+            case .B;
+            ^
+tests/errors/body_recovery_blocks.rig:92:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        f: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:101:5: error: expected '}', found identifier 'x'
+        x := n;
+        ^
+tests/errors/body_recovery_blocks.rig:103:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        g: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:110:5: error: expected '}', found 'if'
+        if n == 0 { return; }
+        ^
+tests/errors/body_recovery_blocks.rig:111:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        h: int = "real";
+                 ^

@@ -817,7 +817,7 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
     case AST_ERROR: {
         // (error), the expression read before the error after it, (error
         // (name foo)), then each name the statement would have declared,
-        // (error (declares x)), and (might_declare) for a broken #if's.
+        // (error (declares x)), and (might_declare) when it might declare any.
         Ast_Error *error = (Ast_Error *)node;
         out(buffer, "(error");
         if (error->partial) {
