@@ -3451,6 +3451,22 @@ static void check_statement(Checker *c, Ast *statement) {
         // checked further: it would run, for nothing.
         diag_error(c->diag, statement->pos, "#run in a body must be a value, as in x := #run f();");
         break;
+    case AST_ERROR: {
+        // A statement that failed to parse, its error said (spec 9.2): the
+        // names it would have declared are, with no type, so their uses say
+        // nothing more; one this block declared already is left to that
+        // declaration, since the broken statement's are only guesses. After
+        // a broken #if, any name may have been declared in its branches, as
+        // after one whose condition failed (check_if_directive).
+        Ast_Error *error = (Ast_Error *)statement;
+        Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
+        for (s64 i = 0; i < error->declares.count; i++) {
+            Ast_Var *var = error->declares[i];
+            if (!table_get(scope, var->name)) declare(c, var->name, var);
+        }
+        if (error->might_declare) c->lost_a_local = true;
+        break;
+    }
     default:
         // An expression, whose value is ignored (spec 6.7): only a call does
         // anything, so anything else is reported, unless it was already.
@@ -3636,6 +3652,12 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 // circle.
 // Whether its check reported an error is kept (Ast_Proc.had_errors): a
 // #run that reaches it doesn't run.
+//
+// A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
+// its broken statements given up (Ast_Error), so its other errors are
+// said. A broken statement might have returned, so the body isn't said to
+// reach its end without a return. And it has errors, the parser's, whether
+// its check says more or not: no #run runs it.
 static void check_body(Checker *c, Ast_Proc *proc) {
     // An instance's body is its generic's (spec 7.11), whose names are
     // walked first, once (check_generic_names), so their mistakes are the
@@ -3698,7 +3720,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     check_block(c, proc->body);
     pop_scope(c);
     // main's results are reported by check() already: main returns nothing.
-    if (proc->results.count && !is_main && reaches_end(proc->body)) {
+    if (proc->results.count && !is_main && !proc->syntax_error && reaches_end(proc->body)) {
         // "a value" for one result, "its values" for several: every path
         // returns all of them. A #modify block returns a bool, its message
         // being optional (check_return).
@@ -3708,7 +3730,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     }
 
     c->resolving.count--;
-    proc->had_errors |= c->diag->error_count != errors;
+    proc->had_errors |= c->diag->error_count != errors || proc->syntax_error;
     proc->body_resolve = RESOLVE_DONE;
     array_free(&c->loops);
     c->loops = outer_loops;

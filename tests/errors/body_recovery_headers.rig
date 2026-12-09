@@ -1,0 +1,26 @@
+// A statement whose header fails, an if's, a while's, a for's, a
+// push_context's or an else's, is skipped with its blocks, up to the next
+// line at or left of where it starts (spec 9.2). The statements after it
+// are checked, and the procedure isn't said to be missing a return.
+#import "Basic";
+
+headers :: (n: int) -> int {
+    if (n == ) {
+        print("never checked %\n", undeclared);
+    }
+    while n > {
+    }
+    for i: 0.. {
+        print("%\n", i);
+    }
+    push_context {
+    }
+    if n > 0 {
+    } else n {
+    }
+    wrong: int = "a string";
+}
+
+main :: () {
+    headers(1);
+}

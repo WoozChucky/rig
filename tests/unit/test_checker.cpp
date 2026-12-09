@@ -229,9 +229,9 @@ TEST(a_broken_main_is_still_main) {
     Arena a = arena_make();
     CHECK_STR(errors_after_parse(&a, PUTS "IDENT:main :: ( ) { IDENT:puts ( STRING:x ) }"),
               "2:19: expected ';', found '}'\n");
-    // Nor is its signature checked: main's (x: s32) is lost with the rest.
-    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( IDENT:x : IDENT:s32 ) { IDENT:x ( }"),
-              "1:21: expected an expression, found '}'\n");
+    // Nor is its signature checked: a signature that fails is lost with the
+    // rest.
+    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( IDENT:x : ) { }"), "1:11: expected a type, found ')'\n");
     arena_free(&a);
 }
 
@@ -242,6 +242,51 @@ TEST(a_broken_declaration_without_a_name_might_be_main) {
     CHECK_STR(errors_after_parse(&a, "} | IDENT:f :: ( ) { IDENT:putz ( ) ; }"),
               "1:1: expected identifier, found '}'\n"
               "2:11: unknown identifier 'putz'\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_declaration_is_used_silently) {
+    // A declaration whose statement failed in a body still declares its
+    // name (issue #308): with the type written, whose fields are then
+    // checked (v.z), or with none, which every use accepts silently.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Vec2 :: struct { x: float; y: float; }\n"
+                           "f :: () -> int {\n"
+                           "    x := 1 +;\n"
+                           "    v: Vec2 = ;\n"
+                           "    N :: ;\n"
+                           "    y := x + 1;\n"
+                           "    w := v.x;\n"
+                           "    z := v.z;\n"
+                           "    b: [N]int;\n"
+                           "    return x;\n"
+                           "}\n"
+                           "main :: () {}\n"),
+              "3:13: expected an expression, found ';'\n"
+              "4:15: expected an expression, found ';'\n"
+              "5:10: expected an expression, found ';'\n"
+              "8:12: 'Vec2' has no field 'z'\n");
+    arena_free(&a);
+}
+
+TEST(a_syntax_error_says_no_missing_return) {
+    // The broken statement might have returned.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "f :: () -> int { x := ; }\nmain :: () {}\n"),
+              "1:23: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(a_syntax_error_stops_a_run) {
+    // A procedure with a syntax error never runs while compiling: the #run
+    // has no value, and what needs it says nothing more.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "f :: () -> int { x := ; return 1; }\n"
+                           "N :: #run f();\n"
+                           "main :: () { a: [N]int; }\n"),
+              "1:23: expected an expression, found ';'\n");
     arena_free(&a);
 }
 
@@ -13509,13 +13554,13 @@ TEST(generic_refusals) {
               "(values: ..int)\n"
               "2:14: only a foreign procedure can take C's '..'; a Rig procedure takes more arguments as '..T', as in "
               "(values: ..int)\n");
-    // A generic the parser gave up on is a broken entry: its calls say
-    // nothing more, a type given for its $T: Type included, while an
-    // argument's own mistake is still one.
+    // A generic the parser gave up on, its signature broken, is a broken
+    // entry: its calls say nothing more, a type given for its $T: Type
+    // included, while an argument's own mistake is still one.
     CHECK_STR(check_source(&a,
-                           "get :: ($T: Type) -> int { x := 1 return 0; }\n"
+                           "get :: ($T: Type) -> { return 0; }\n"
                            "main :: () { a := get(int); b := get([]int); c := get(nope); }\n"),
-              "1:35: expected ';', found 'return'\n"
+              "1:22: expected a type, found '{'\n"
               "2:55: unknown identifier 'nope'\n");
     // An instance whose own signature has a mistake, a default that doesn't
     // convert to its T, says it once, where it's made, and stays cached:
@@ -17961,12 +18006,11 @@ TEST(operator_use_mistakes) {
               "3:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
               "4:38: operator == returns a bool, not 'int'\n"
               "14:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec3'\n");
-    // One the parser gave up on says its syntax error alone (spec 9.2): a
-    // use of its operator that nothing declared matches might have called
-    // it, so it says nothing more, as a call of a broken procedure doesn't;
-    // a != of a broken ==, and an op= of a broken op= or op, too. One that
-    // matches another declaration still calls it, and a use of numbers is
-    // the built-in's.
+    // One with a syntax error in its body is kept, its broken statement
+    // given up (spec 7.13, 9.2): its uses find it, and say nothing more, nor
+    // does it about a missing return; a != of an == so, and an op= of an
+    // op= or an op so, too. One that matches another declaration still
+    // calls it, and a use of numbers is the built-in's.
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
                                  "Vec2 :: struct { x: float; y: float; }\n"
@@ -17986,6 +18030,15 @@ TEST(operator_use_mistakes) {
     Ast_Binary *u = (Ast_Binary *)main_value(tree, "u");
     CHECK(u->call && u->call->proc);
     if (u->call && u->call->proc) CHECK_STR(u->call->proc->name, "operator*(Vec2, float32)");
+    // One the parser gave up on, its signature's mistake, says that error
+    // alone (spec 9.2): a use of its operator that nothing declared matches
+    // might have called it, so it says nothing more, as a call of a broken
+    // procedure doesn't; an op= of a broken op too.
+    CHECK_STR(check_with_preload(&a,
+                                 "Vec2 :: struct { x: float; y: float; }\n"
+                                 "operator * :: (a: Vec2, b: Vec2) -> Vec2 #c_call { return a; }\n"
+                                 "main :: () {\n    v := Vec2.{1, 2};\n    t := v * v;\n    v *= v;\n}\n"),
+              "2:42: an operator takes no '#c_call'\n");
     arena_free(&a);
 }
 

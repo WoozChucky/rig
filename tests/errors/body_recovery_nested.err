@@ -1,0 +1,12 @@
+tests/errors/body_recovery_nested.rig:7:5: error: procedures can only be declared at the top level, for now
+        helper :: () {
+        ^
+tests/errors/body_recovery_nested.rig:11:5: error: structs can only be declared at the top level, for now
+        Point :: struct { x: int; }
+        ^
+tests/errors/body_recovery_nested.rig:14:5: error: enums can only be declared at the top level, for now
+        Mode :: enum { A; }
+        ^
+tests/errors/body_recovery_nested.rig:16:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

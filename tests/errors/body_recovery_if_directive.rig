@@ -1,0 +1,13 @@
+// An #if in a body whose header fails might have declared any name in its
+// branches, so no name after it is said to be unknown; other errors are.
+#import "Basic";
+
+conditional :: () {
+    #if OS == {
+        only_here := 1;
+    }
+    print("%\n", only_here);
+    wrong: int = "a string";
+}
+
+main :: () {}

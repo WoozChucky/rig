@@ -1,9 +1,12 @@
 // parser.cpp: the recursive-descent parser (see parser.h for the grammar).
 //
 // Each parse_ function reads one rule and returns its node, or null after
-// reporting an error. A null travels up to parse_declaration, which gives up
-// on that declaration; parse_top_level_declaration keeps a broken entry (its
-// name alone) and skips to the next one. When only stray tokens came before a
+// reporting an error. In a body, a null travels up to the statement it's
+// in, which alone is given up: parse_statements skips it to its end and
+// goes on with the next one (recover_statement), the body kept. Anywhere
+// else, it travels up to parse_declaration, which gives up on that
+// declaration; parse_top_level_declaration keeps a broken entry (its name
+// alone) and skips to the next one. When only stray tokens came before a
 // declaration on the same line (`*greet :: () {}`), it resumes at that
 // declaration instead, without an entry.
 
@@ -56,6 +59,25 @@ struct Parser {
     // VISIBILITY_EXPORT before any. A Parser reads one file, so each file
     // starts public (parse_top_level_declaration).
     Visibility visibility;
+    // How many statements of bodies failed and were recovered so far
+    // (recover_statement): a body read while it went up has a syntax error
+    // (parse_body, Ast_Proc.syntax_error).
+    s64 recovered;
+    // The first token of the statement of a body being read, the innermost
+    // (parse_statements); -1 outside any.
+    s64 statement;
+    // The expression read before the error in the statement being read,
+    // the innermost (keep_partial), and that statement (its first token,
+    // p->statement then): what an Ast_Error keeps for an editor
+    // (Ast_Error.partial). Null, and -1, until a statement fails so.
+    Ast *partial;
+    s64 partial_of;
+    // The type the last variable read was declared with, read whole
+    // (parse_variable), and the statement it's in (p->statement then): a
+    // declaration that fails after it, `x: Vec2 = ;`, keeps it
+    // (recover_statement). Null, and -1, before any.
+    Ast_Type *broken_type;
+    s64 broken_type_of;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -226,6 +248,17 @@ static Token *expect(Parser *p, Token_Kind kind) {
     return nullptr;
 }
 
+// After an error right after expression e, the operand of a '.' with no
+// name after it or the left operand of a binary operator with none: e is
+// what the statement read before it, which its Ast_Error keeps for an
+// editor's completion (Ast_Error.partial). The first one kept is the
+// innermost, as the error travels up from there: in `x := a + b.;` it's b.
+static void keep_partial(Parser *p, Ast *e) {
+    if (p->partial) return;
+    p->partial = e;
+    p->partial_of = p->statement;
+}
+
 static Ast *parse_expression(Parser *p, int min_precedence);
 static Ast *parse_unary(Parser *p);
 static Ast_Type *parse_type(Parser *p);
@@ -236,9 +269,9 @@ static bool c_style_literal_follows(Parser *p);
 
 // "this expression is nested too deeply (more than 1000 levels)", at the
 // start of the outermost expression being read. Every parse_ function then
-// returns null, so the rest of the expression reports nothing more, and the
-// declaration is given up as after any syntax error (parser.h says why not
-// only the statement).
+// returns null, so the rest of the expression reports nothing more, and
+// the statement is given up as after any syntax error in a body, the
+// declaration anywhere else.
 static void report_too_deep(Parser *p) {
     diag_error(p->diag, p->expression_start, "this expression is nested too deeply (more than %d levels)",
                MAX_DEPTH);
@@ -677,6 +710,7 @@ static Ast *parse_postfix(Parser *p) {
                 e = parse_literal(p, type, p->height, dot, e->start);
             } else {
                 error_expected_or_load(p, "a field's name");
+                keep_partial(p, e);
                 return nullptr;
             }
             continue;
@@ -883,7 +917,10 @@ static Ast *parse_expression(Parser *p, int min_precedence) {
         if (!open_level(p)) return nullptr;
         Ast *right = parse_expression(p, precedence + 1);
         p->levels--;
-        if (!right) return nullptr;
+        if (!right) {
+            keep_partial(p, left);
+            return nullptr;
+        }
         if (!set_height(p, (left_height > p->height ? left_height : p->height) + 1)) return nullptr;
         Ast_Binary *binary = ast_new<Ast_Binary>(p->arena, AST_BINARY, op->pos);
         binary->start = left->start;
@@ -1131,6 +1168,9 @@ static Ast_Var *parse_variable(Parser *p, Token *name, Token *colons) {
     if (colons->kind == TOKEN_COLON) {
         var->type_expr = parse_type(p);
         if (!var->type_expr) return nullptr;
+        // Kept for the statement, should what follows fail (recover_statement).
+        p->broken_type = var->type_expr;
+        p->broken_type_of = p->statement;
         if (peek(p)->kind == TOKEN_EQUAL) {
             advance(p);
             if (peek(p)->kind == TOKEN_TRIPLE_DASH) {
@@ -1266,6 +1306,7 @@ static bool is_assignment_operator(Token_Kind kind) {
 
 static Ast_Block *parse_block(Parser *p);
 static bool parse_statements(Parser *p, Ast_Block *block, bool in_case);
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case);
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
 // case   = 'case' [expression] ';' statement* ['#through' ';']
@@ -1584,8 +1625,9 @@ static Ast *parse_statement(Parser *p);
 // The statement can be any but a declaration: what it declared would end
 // with its block, as soon as it ran, so nothing could use it. That's "a
 // deferred statement can't declare anything: its block ends when it runs",
-// at the declaration's first name, after it's read; the procedure is then
-// given up, as after any syntax error. A declaration inside a deferred
+// at the declaration's first name, after it's read; the defer is then
+// given up, as a statement after any syntax error, but the names it
+// declared are declared (recover_statement). A declaration inside a deferred
 // block, if or #if is that block's, and fine. return, break and continue
 // parse, and the checker refuses them where they'd leave the deferred
 // statement. A procedure or a struct is refused before, as anywhere in a
@@ -1748,9 +1790,10 @@ static bool declares_in_column_1(Parser *p) {
 
 // A #load where a statement or a struct's field starts: "#load can only be
 // at the top level", at its '#', whose token is returned for the caller to
-// report (parse_block_rest and parse_members say when). Other mistakes in a body
-// give the declaration up (parser.h says why), but a load declares nothing
-// the body could use, so the body loses nothing by leaving it out: the
+// report (parse_block_rest and parse_members say when). Other mistakes in a
+// body give their statement up (recover_statement), and among a struct's
+// fields the declaration, but a load declares nothing the body or the
+// struct could use, so neither loses anything by leaving it out: the
 // parser skips it up to its ';' and goes on with the body or the fields,
 // which are then checked.
 // Without a ';', the skipping stops at the end of the load's line, or
@@ -1806,9 +1849,9 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // the load it was meant to be: the file it names is loaded. So it's only
 // reported as misplaced (report_misplaced_loads) once known to stay in the
 // block: when a statement or a load not in column 1 ends the run, or the
-// block closes, or a statement fails and the body is given up. Diagnostics
-// are sorted by position before they're shown, so reporting it later
-// changes nothing.
+// block closes, or a block in a statement after them is found never closed
+// and the body given up. Diagnostics are sorted by position before they're
+// shown, so reporting it later changes nothing.
 // One not in column 1 never starts a run, and is reported at once; unless
 // it's in a block of a statement in the run (an #if's branch), which is
 // read again at the top level with the run: it's held with the run's loads
@@ -1830,10 +1873,250 @@ static Ast_Block *parse_block_rest(Parser *p, Token *open) {
     return block;
 }
 
+// Whether token i is the first on its line.
+static bool begins_line(Parser *p, s64 i) {
+    return i == 0 || p->tokens[i - 1].pos.line != p->tokens[i].pos.line;
+}
+
+// The ':=' after the names that start at token i, IDENT {',' IDENT} ':=',
+// or -1 when they end in anything else: a declaration of the variables
+// named, several (multi_var_follows) or, with no comma, one.
+static s64 names_declared_from(Parser *p, s64 i) {
+    // tokens[j + 1] exists wherever tokens[j] is a name: the last token is
+    // TOKEN_EOF.
+    s64 j = i;
+    while (p->tokens[j].kind == TOKEN_IDENT && p->tokens[j + 1].kind == TOKEN_COMMA) j += 2;
+    return p->tokens[j].kind == TOKEN_IDENT && p->tokens[j + 1].kind == TOKEN_COLON_EQUAL ? j + 1 : -1;
+}
+
+// Whether the tokens from i start a declaration, IDENT ':', ':=' or '::',
+// or names before a ':=' (`a, b :=`), or a keyword's statement, return, if,
+// while, for, break, continue, defer, push_context or #if. No expression
+// goes on with any of them, so a line that starts with one starts a
+// statement (statement_end).
+static bool starts_a_statement(Parser *p, s64 i) {
+    Token *t = &p->tokens[i];
+    switch (t->kind) {
+    case TOKEN_RETURN:
+    case TOKEN_IF:
+    case TOKEN_WHILE:
+    case TOKEN_FOR:
+    case TOKEN_BREAK:
+    case TOKEN_CONTINUE:
+    case TOKEN_DEFER:
+    case TOKEN_PUSH_CONTEXT: return true;
+    case TOKEN_IDENT: {
+        Token_Kind after = p->tokens[i + 1].kind;  // a token follows a name: the last is TOKEN_EOF
+        return after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_COLON_COLON ||
+               names_declared_from(p, i) >= 0;
+    }
+    default: return is_directive(t, "if");
+    }
+}
+
+// Where a body goes on after its statement that began at token `start`
+// failed at token `failed`, its error said: the token after the
+// statement's last (spec 9.2). Counting, from `start` on, the braces the
+// statement opened and its parentheses and brackets together (its groups),
+// that's the first of these.
+//
+// Before `failed`, a line the statement ran into: one whose first token is
+// at or left of the statement's first, outside the braces it opened, and
+// starts a declaration or a keyword's statement (starts_a_statement). No
+// expression goes on with such a line, so the statement ended before it,
+// its ';' forgotten: `x := foo.` then `y := 2;` read foo.y and failed at
+// the ':=', and y's line is read again, as the statement it is. Any other
+// line may go on with the statement (`x := a` then `b c;` at the same
+// indent is one statement, failed at c), so it isn't gone back to.
+//
+// From `failed` on:
+// - the token after a ';' outside the braces and groups it opened, its own
+//   ';': `x := (1; y := 1); g();` ends before g;
+// - the '}' that closes the block, one it didn't open, whatever groups are
+//   open: in `f :: () { print("a" }` it still closes the body;
+// - in a switch's case (`in_case`), a 'case' or a '#through' outside the
+//   braces it opened, which begin the next case or end this one;
+// - the first token of a line at or left of the statement's first,
+//   outside the braces it opened, its ';' or ')' forgotten at the end of
+//   the line before. Groups don't count, as the top level's recovery counts
+//   none of a call's or a value's (skip_to_next_declaration, count_open):
+//   `print("a", b` then `c: int = 1;` keeps c. But not a ')', a ']' or an
+//   else, which go on with what came before (`}` then `else y {`, a call's
+//   ')' on a line of its own);
+// - the end of the file.
+//
+// None of them ends it at `start`, so at least one token is skipped and
+// the body always moves on. The file a #load or an #import skipped names
+// isn't loaded, so the program lacks it (p->lost_a_file), as after the top
+// level's skipping.
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case) {
+    Token *first = &p->tokens[start];
+    RIG_ASSERT(first->kind != TOKEN_EOF && failed >= start);
+    s64 braces = 0;  // the braces it opened before token i, and hasn't closed
+    s64 groups = 0;  // ... and its parentheses and brackets
+    s64 i = start;
+    for (;; i++) {
+        Token *t = &p->tokens[i];
+        if (i > start) {
+            bool line = braces <= 0 && begins_line(p, i) && t->pos.col <= first->pos.col;
+            if (i < failed) {
+                if (line && starts_a_statement(p, i)) break;
+            } else if (t->kind == TOKEN_EOF || (t->kind == TOKEN_RBRACE && braces <= 0)) {
+                break;
+            } else if (in_case && braces <= 0 && (t->kind == TOKEN_CASE || is_directive(t, "through"))) {
+                break;
+            } else if (line && t->kind != TOKEN_RPAREN && t->kind != TOKEN_RBRACKET && t->kind != TOKEN_ELSE) {
+                break;
+            }
+        }
+        switch (t->kind) {
+        case TOKEN_LBRACE: braces++; break;
+        case TOKEN_RBRACE:
+            if (braces > 0) braces--;
+            break;
+        case TOKEN_LPAREN:
+        case TOKEN_LBRACKET: groups++; break;
+        case TOKEN_RPAREN:
+        case TOKEN_RBRACKET:
+            if (groups > 0) groups--;
+            break;
+        default: break;
+        }
+        if (t->kind == TOKEN_SEMICOLON && i >= failed && braces <= 0 && groups <= 0) {
+            i++;
+            break;
+        }
+    }
+    for (s64 k = start; k < i; k++) {
+        if (is_load_or_import(&p->tokens[k])) p->lost_a_file = true;
+    }
+    return i;
+}
+
+// Adds the name at token `name` to what a broken statement declares
+// (Ast_Error.declares), as a variable with no type, unless it's there.
+static void add_declared(Parser *p, Ast_Error *error, Token *name) {
+    for (s64 i = 0; i < error->declares.count; i++) {
+        if (string_eq(error->declares[i]->name, name->text)) return;
+    }
+    Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
+    var->name = name->text;
+    array_add(&error->declares, var);
+}
+
+// The names a broken statement from token `start` to before `end` would have
+// declared, when it isn't a declaration itself (recover_statement), into
+// error->declares: every name among its tokens followed by ':', ':=' or
+// '::' outside the braces and groups it opened, and the names before a ':='
+// in a list (`a, b :=`). So `defer x := 1;` (refused, spec 6.12) declares
+// x, and `x y := 2;` y: whatever the mistake was, their uses then say
+// nothing more. But not a for's iterator (`for i: 0.. {`), which its loop
+// declares, nor a field's name (`a.b := 1;`), which declares nothing.
+static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
+    s64 braces = 0, groups = 0;  // as statement_end counts them
+    for (s64 i = start; i < end; i++) {
+        Token *t = &p->tokens[i];
+        switch (t->kind) {
+        case TOKEN_LBRACE: braces++; break;
+        case TOKEN_RBRACE:
+            if (braces > 0) braces--;
+            break;
+        case TOKEN_LPAREN:
+        case TOKEN_LBRACKET: groups++; break;
+        case TOKEN_RPAREN:
+        case TOKEN_RBRACKET:
+            if (groups > 0) groups--;
+            break;
+        default: break;
+        }
+        if (t->kind != TOKEN_IDENT || braces > 0 || groups > 0 || i + 1 >= end) continue;
+        Token_Kind before = i > start ? p->tokens[i - 1].kind : TOKEN_EOF;
+        bool after_for = before == TOKEN_FOR ||
+                         (before == TOKEN_STAR && i - 2 >= start && p->tokens[i - 2].kind == TOKEN_FOR);
+        if (before == TOKEN_DOT || after_for) continue;
+        Token_Kind after = p->tokens[i + 1].kind;
+        s64 colons = names_declared_from(p, i);
+        if (colons >= 0 && colons < end) {
+            for (s64 k = i; k < colons; k += 2) add_declared(p, error, &p->tokens[k]);
+            i = colons;
+        } else if (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_COLON_COLON) {
+            add_declared(p, error, t);
+        }
+    }
+}
+
+// After the statement of a body that began at token `start` failed, its
+// error said: skips it to its end (statement_end) and returns what stands
+// for it in its block, so the body goes on with the next statement, and is
+// kept (spec 9.2). Its first tokens say what it was meant to be:
+// - IDENT ':' or IDENT ':=': that variable, an Ast_Var whose value is the
+//   error, with its type when parse_variable read it whole before the error
+//   (`x: Vec2 = ;`), so its uses are still checked against it;
+// - IDENT '::': that constant, an Ast_Const whose value is the error; a
+//   procedure, a struct, a union or an enum declared in a body
+//   (parse_local_declaration) too, its braces skipped with it;
+// - IDENT {',' IDENT} ':=': those variables, an Ast_Multi_Var whose value
+//   is the error;
+// - anything else: the error itself, an Ast_Error with the names the
+//   statement would have declared (declare_names), and, when it starts with
+//   #if, might_declare: its branches might have declared anything.
+// A name declared so has no type but the one written, and a value with no
+// type is accepted silently by every use, as after any error, so nothing
+// the broken statement caused is reported. The expression read before the
+// error (Ast_Error.partial) is kept when it's this statement's, but not
+// when the statement ends before the token it failed at (statement_end's
+// going back to a line it ran into): it may hold tokens of that line,
+// which are read again. Nor is the type then, for the same reason.
+static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
+    s64 failed = p->next;
+    s64 end = statement_end(p, start, failed, in_case);
+    p->next = end;
+    p->recovered++;
+    bool whole = end >= failed;  // not ended at a line it ran into
+    Token *first = &p->tokens[start];
+    Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, first->pos);
+    error->end = p->tokens[end - 1].pos;
+    if (whole && p->partial && p->partial_of == start) error->partial = p->partial;
+    Ast_Type *type = whole && p->broken_type_of == start ? p->broken_type : nullptr;
+    Token_Kind after = end > start + 1 ? p->tokens[start + 1].kind : TOKEN_EOF;
+    if (first->kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
+        Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, first->pos);
+        var->name = first->text;
+        var->type_expr = type;
+        var->value = error;
+        return var;
+    }
+    if (first->kind == TOKEN_IDENT && after == TOKEN_COLON_COLON) {
+        Ast_Const *constant = ast_new<Ast_Const>(p->arena, AST_CONST, first->pos);
+        constant->name = first->text;
+        constant->value = error;
+        constant->end = error->end;
+        return constant;
+    }
+    // Two names or more: one before a ':=' is a variable, above.
+    s64 colons = names_declared_from(p, start);
+    if (colons > start + 1 && colons < end) {
+        Ast_Multi_Var *multi = ast_new<Ast_Multi_Var>(p->arena, AST_MULTI_VAR, first->pos);
+        for (s64 i = start; i < colons; i += 2) {
+            Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, p->tokens[i].pos);
+            var->name = p->tokens[i].text;
+            array_add(&multi->vars, var);
+        }
+        multi->value = error;
+        return multi;
+    }
+    declare_names(p, error, start, end);
+    error->might_declare = is_directive(first, "if");
+    return error;
+}
+
 // The statements of a block, or of a switch's case (`in_case`), into
 // `block`, as parse_block_rest says, up to the '}', which is left for the
 // caller to read. A case's statements stop before a 'case' or a '#through'
-// too (parse_switch). False after an error, said.
+// too (parse_switch). A statement that fails is given up alone, its error
+// said, and the next one read (recover_statement). False when a block was
+// found never closed (p->resume set), in a statement or this one: the body
+// it's in is given up, and the top level resumes where it ended.
 static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
     s64 run = -1;               // where the run of column-1 declarations up to here starts, or -1
     Array<Token *> loads = {};  // the run's loads, not reported yet
@@ -1872,8 +2155,18 @@ static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
         // run's, read again with it at the top level or reported with them.
         Array<Token *> *held_loads = p->held_loads;
         if (run >= 0) p->held_loads = &loads;
+        // The statement's first token, for what its error keeps
+        // (recover_statement): statements nest, so it's set aside for this
+        // one's, and back after it, with no partial expression kept.
+        s64 start = p->next;
+        s64 outer_statement = p->statement;
+        p->statement = start;
+        p->partial = nullptr;
         Ast *statement = parse_statement(p);
         p->held_loads = held_loads;
+        if (!statement && p->resume < 0) statement = recover_statement(p, start, in_case);
+        p->statement = outer_statement;
+        p->partial = nullptr;
         if (!statement) {
             report_misplaced_loads(p, &loads);
             return false;
@@ -1904,6 +2197,24 @@ static Ast_Block *parse_block(Parser *p) {
     Ast_Block *block = parse_block_rest(p, open);
     p->blocks--;
     return block;
+}
+
+// The body of `proc` (parse_block): a procedure's, a #modify block's
+// (parse_modify) or a top-level #run { }'s (parse_run). It knows its
+// procedure (Ast_Block.proc), and the procedure the levels it reaches
+// (Ast_Proc.body_levels) and whether a statement of it failed, which was
+// given up and the body kept (Ast_Proc.syntax_error): such a procedure
+// never runs while compiling. Null when the body was never closed or isn't
+// there, its error said.
+static Ast_Block *parse_body(Parser *p, Ast_Proc *proc) {
+    p->body_deepest = 0;
+    s64 recovered = p->recovered;
+    Ast_Block *body = parse_block(p);
+    if (!body) return nullptr;
+    body->proc = proc;
+    proc->body_levels = p->body_deepest;
+    proc->syntax_error = p->recovered != recovered;
+    return body;
 }
 
 // type = '*' type | '[' expression ']' type | '[' ']' type | '[' '..' ']' type
@@ -2423,11 +2734,8 @@ static Ast_Modify *parse_modify(Parser *p) {
         type->name = str(result);
         array_add(&proc->results, type);
     }
-    p->body_deepest = 0;
-    proc->body = parse_block(p);
+    proc->body = parse_body(p, proc);
     if (!proc->body) return nullptr;
-    proc->body->proc = proc;
-    proc->body_levels = p->body_deepest;
     proc->modify_of = modify;
     modify->proc = proc;
     return modify;
@@ -2672,12 +2980,8 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
         proc->library_pos = library->pos;
         return proc;
     }
-    p->body_deepest = 0;
-    proc->body = parse_block(p);
-    if (!proc->body) return nullptr;
-    proc->body->proc = proc;
-    proc->body_levels = p->body_deepest;
-    return proc;
+    proc->body = parse_body(p, proc);
+    return proc->body ? proc : nullptr;
 }
 
 // The procedure `name` declares, the parser after its '::'
@@ -3216,11 +3520,8 @@ static Ast *parse_run(Parser *p) {
     if (peek(p)->kind == TOKEN_LBRACE) {
         Ast_Proc *proc = ast_new<Ast_Proc>(p->arena, AST_PROC, directive->pos);
         proc->name = str("#run");
-        p->body_deepest = 0;
-        proc->body = parse_block(p);
+        proc->body = parse_body(p, proc);
         if (!proc->body) return nullptr;
-        proc->body->proc = proc;
-        proc->body_levels = p->body_deepest;
         run->proc = proc;
         return run;
     }
@@ -3936,11 +4237,46 @@ static Ast_Block *parse_top_level_block(Parser *p) {
     return block;
 }
 
+// Withdraws each message the parser said from index `first` of d's messages
+// on at the place of one it said before there. The parser reads a statement
+// twice where a broken one is read again: from a line it ran into, which
+// statement_end goes back to, or at the top level, where a body never
+// closed ends before column-1 declarations that were read as its
+// statements (parse_block_rest), a misplaced #load among them reported
+// both by the statement that failed at it and by the body. The mistake is
+// one, so its message is said once, the first time.
+static void withdraw_repeated(Diagnostics *d, s64 first) {
+    if (d->messages.count - first < 2) return;
+    Table<bool> said = {};  // the places said so far, each a Position's bytes
+    Array<bool> withdraw = {};
+    bool any = false;
+    for (s64 i = 0; i < d->messages.count; i++) {
+        bool repeated = false;
+        if (i >= first) {
+            // The key's bytes are the message's own Position, which stays
+            // where it is until the messages are withdrawn, after the table
+            // is done with.
+            Position *pos = &d->messages[i].pos;
+            String key = {(const u8 *)pos, (s64)sizeof *pos};
+            repeated = table_get(&said, key) != nullptr;
+            if (!repeated) table_put(&said, key, true);
+        }
+        array_add(&withdraw, repeated);
+        any |= repeated;
+    }
+    if (any) diag_withdraw(d, withdraw.data);
+    array_free(&withdraw);
+    table_free(&said);
+}
+
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
-    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT};
+    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
+                0, -1, nullptr, -1, nullptr, -1};
+    s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
+    withdraw_repeated(d, first);
     for (s64 i = 0; i < declarations.count; i++) ast_add_declaration(file, declarations[i]);
     array_free(&declarations);
     // A #load with no string, where only the top level can have one, or

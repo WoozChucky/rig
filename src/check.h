@@ -118,8 +118,9 @@ struct Checker {
     bool lost_a_local;           // a body's #if whose condition failed, in the body being checked:
                                  // neither branch's locals are declared, so from there on a name
                                  // declared nowhere may be one of them, and isn't reported as
-                                 // unknown (checker.cpp's check_if_directive); set aside with the
-                                 // scopes (leave_scopes)
+                                 // unknown (checker.cpp's check_if_directive); or a body's #if
+                                 // statement that failed to parse (Ast_Error.might_declare), the
+                                 // same; set aside with the scopes (leave_scopes)
     Ast_Proc *default_of;        // the procedure whose default values are being checked (spec 7.2): its
                                  // parameters are refused there; null elsewhere. Set aside with the
                                  // scopes (checker.cpp's check_defaults, leave_scopes)

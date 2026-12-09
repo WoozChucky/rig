@@ -19,7 +19,9 @@
 // compiling for its effect (#run e; and #run { ... }), there too, and the C
 // libraries it calls into (raylib :: #library "lib/raylib";). And code
 // compiled for one system and not another (#if c { ... } else { ... }), at
-// the top level and in a body.
+// the top level and in a body. And, in a body, a statement that failed to
+// parse, or a declaration's value that did (x := 1 +;), its error said: the
+// parser skips that statement alone and goes on with the body (Ast_Error).
 // Each node kind is a struct that starts with Ast, so a pointer to any node
 // is also an Ast *, and `kind` says which it is.
 //
@@ -96,6 +98,7 @@ enum Ast_Kind : u8 {
                        // type alias, V :: Vec2; (spec 3.22, Ast_Const.alias)
     AST_TYPE_INSTANCE,  // Ast_Type: Map(string, int), an instance of a generic struct (spec 3.23)
     AST_LIBRARY,       // Ast_Library: raylib :: #library "lib/raylib";  opengl :: #system_library "opengl32";
+    AST_ERROR,         // Ast_Error: a statement of a body that failed to parse, or a broken declaration's value
 };
 
 // How a value becomes an Any where the checker converts it (spec 3.16).
@@ -231,7 +234,10 @@ struct Ast_Library;
 // name and pos mean anything, so the checker knows the name is declared. Its
 // name is the one the declaration started with, where the tokens look like a
 // declaration of it (`greet :`, `greet () {`, `greet :=`, `#greet ::`:
-// parser.cpp's broken_entry), and empty otherwise.
+// parser.cpp's broken_entry), and empty otherwise. A syntax error in a body
+// gives up only its statement (an Ast_Error), and the procedure is kept
+// whole, marked syntax_error: its signature and the rest of its body are
+// checked, but it never runs while compiling.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
@@ -280,6 +286,10 @@ struct Ast_Proc : Ast {
                                 // but Preload's __runtime_error, each call of which is a panic
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
+    bool syntax_error;          // a statement of its body failed to parse, its error said, and is an
+                                // Ast_Error (parser.cpp's parse_body): it isn't said to be missing a
+                                // return, and it has errors (had_errors), so it never runs while
+                                // compiling, and a generic one's instances aren't checked
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
@@ -1095,6 +1105,35 @@ struct Ast_If_Directive : Ast {
 // is left, by any way out (spec 6.12). pos is the 'defer'.
 struct Ast_Defer : Ast {
     Ast *statement;  // any statement but a declaration; an Ast_Block for defer { ... }
+};
+
+// A statement of a body that failed to parse, its error said (spec 9.2):
+// the parser skipped it, from its first token, where pos is, to its end
+// (parser.cpp's statement_end), and went on with the body. Or the value of
+// a declaration whose statement failed, `x := 1 +;`, `v: Vec2 = ;`,
+// `N :: ;` or `a, b := ;`: an Ast_Var, an Ast_Const or an Ast_Multi_Var
+// then stands for the statement, so its names are still declared, and the
+// error is its value. Nothing else holds one: no expression has one as an
+// operand.
+//
+// The checker gives it no type and says nothing of it, and a value with no
+// type is accepted silently wherever it's used, as after any error: so
+// what the broken statement declared, used later, says nothing more. A
+// procedure whose body holds one is marked (Ast_Proc.syntax_error), and
+// never runs while compiling: neither lowering nor the interpreter ever
+// sees one.
+struct Ast_Error : Ast {
+    Position end;                // the last token skipped
+    Ast *partial;                // the expression read before the error, for an editor's completion:
+                                 // the operand of a '.' with no name after it (foo in `x := foo.`), or
+                                 // the left operand of a binary operator with none after it, the
+                                 // innermost when several; null for none. Never checked nor walked:
+                                 // the statement's one error is said already
+    Array<Ast_Var *> declares;   // a statement that isn't a declaration's shape: the names among its
+                                 // tokens that it would have declared (`defer x := 1;` x), each an
+                                 // Ast_Var with no type, declared where the statement is
+    bool might_declare;          // it starts with #if: its branches might have declared any name, so
+                                 // none after it is said to be unknown (Checker.lost_a_local)
 };
 
 // push_context e { ... }: the block runs with e as its context (spec 6.13).

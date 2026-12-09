@@ -1,0 +1,11 @@
+// A deferred declaration is refused (spec 6.12), and the name it would
+// have declared is declared, with no type, so its uses say nothing more.
+#import "Basic";
+
+deferred :: () {
+    defer x := 1;
+    print("%\n", x);
+    wrong: int = "a string";
+}
+
+main :: () {}

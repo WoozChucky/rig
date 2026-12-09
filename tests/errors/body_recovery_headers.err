@@ -1,0 +1,18 @@
+tests/errors/body_recovery_headers.rig:8:14: error: expected an expression, found ')'
+        if (n == ) {
+                 ^
+tests/errors/body_recovery_headers.rig:11:15: error: expected an expression, found '{'
+        while n > {
+                  ^
+tests/errors/body_recovery_headers.rig:13:16: error: expected an expression, found '{'
+        for i: 0.. {
+                   ^
+tests/errors/body_recovery_headers.rig:16:18: error: expected an expression, found '{'
+        push_context {
+                     ^
+tests/errors/body_recovery_headers.rig:19:12: error: expected '{', found identifier 'n'
+        } else n {
+               ^
+tests/errors/body_recovery_headers.rig:21:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

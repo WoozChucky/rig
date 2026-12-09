@@ -213,17 +213,15 @@
 // (below). Deeper is "this expression is nested too deeply (more than 1000
 // levels)", at the start of the outermost expression, or "blocks are nested
 // too deeply (more than 1000 levels)", at the '{' or 'defer' one too many;
-// the declaration is then given up, as after any other error below, not only
-// the statement: the parser has no recovery inside a body (but for a
-// misplaced #load, which declares nothing and is skipped, see below), and
-// skipping just the statement would leave a variable it declares
-// (`x := ((...));`) undeclared, so every later use of it would be one more
-// message. Types nest at most 1000 levels too, each '*', '[]', '[N]' and
-// procedure type's '(' one, and the levels of types and expressions inside
-// each other count together: an array's count is read inside its '[N]'
-// level, size_of's, type_info's and a cast's type a level down. The level
-// one too many, when it's a '*' or '[', is "types are nested too deeply
-// (more than 1000 levels)", there.
+// the statement is then given up, as after any other error in a body
+// (below), the names it declares still declared (`x := ((...));` declares
+// x), so no later use of them is one more message; outside a body, the
+// declaration is. Types nest at most 1000 levels too, each '*', '[]', '[N]'
+// and procedure type's '(' one, and the levels of types and expressions
+// inside each other count together: an array's count is read inside its
+// '[N]' level, size_of's, type_info's and a cast's type a level down. The
+// level one too many, when it's a '*' or '[', is "types are nested too
+// deeply (more than 1000 levels)", there.
 //
 // Several results (spec 6.7) are a list of types after '->', with or
 // without parentheses: `divmod :: (a: int, b: int) -> int, int { ... }` or
@@ -389,11 +387,12 @@
 // statement (Ast_Defer). S is any statement but a declaration: its block
 // ends when it runs, so what it declared would end with it, unused. `defer
 // x := 1;` is "a deferred statement can't declare anything: its block ends
-// when it runs", at the declaration's first name, and the procedure is
-// given up, as after any error below; a declaration inside a deferred
-// block, if or #if is that block's, and fine. return, break and continue
-// parse after a defer: the checker refuses those that would leave the
-// deferred statement. S is a block of its own, for the nesting limit
+// when it runs", at the declaration's first name, and the statement is
+// given up, as after any error in a body (below), the names it declares
+// still declared, so their uses say nothing more; a declaration inside a
+// deferred block, if or #if is that block's, and fine. return, break and
+// continue parse after a defer: the checker refuses those that would leave
+// the deferred statement. S is a block of its own, for the nesting limit
 // above too: each defer is a level, at its keyword, so `defer { ... }` is
 // two. Only a body has blocks to leave: at the top level, a top-level #if's
 // branch included, a defer is "defer can only be in a body", at the
@@ -435,10 +434,11 @@
 // skips it up to its ';' (or, with no ';' first, to the end of its line, a
 // brace on it, or the end of the file) and goes on with the body or the
 // fields, which lose nothing by it; anywhere else, the declaration is given
-// up, as after any error below. Either way the file it names isn't loaded,
-// so the tree records that the program lacks it, as for a #load with no
-// string. So it does for a #load the recovery passes over, unreported, with
-// a declaration given up after another error.
+// up, as after any error below, or in a body the statement. Either way the
+// file it names isn't loaded, so the tree records that the program lacks
+// it, as for a #load with no string. So it does for a #load the recovery
+// passes over, unreported, with a declaration given up after another error,
+// or with a body's statement skipped after its error.
 //
 // `#import "Basic";` (spec 2.14) names a module, which the loader finds
 // and reads (load.h): the project's or one that ships with rig. The parser
@@ -591,6 +591,26 @@
 // right before that point, the same way, but not before fields in column 1:
 // a field is written as a global is, so they stay its fields. Without them,
 // "expected '}'" is reported where the end was found.
+//
+// Inside a body, an error gives up the statement, not the procedure (spec
+// 9.2): the statement is an Ast_Error in its block, and the parser goes on
+// at its end, the token after a ';' outside the braces, parentheses and
+// brackets it opened, its block's '}', a case or #through in a case, or
+// the next line whose first token is at or left of the statement's first,
+// outside the braces it opened (but a line starting with ')', ']' or
+// else), whichever comes first, at least one token on; or back at a line
+// it ran into before its error, one at or left of it that starts a
+// declaration or a keyword's statement. The names it would have declared
+// are declared still: `x := 1 +;`, `x: Vec2 = ;`, `N :: ;` and `a, b := ;`
+// are the Ast_Var, Ast_Const or Ast_Multi_Var they began, valued by the
+// Ast_Error (a variable keeping the type written), and any other statement
+// lists the names a ':', ':=' or '::' followed outside its braces and
+// groups (Ast_Error.declares); one starting with #if might have declared
+// any (Ast_Error.might_declare). The procedure is kept, marked
+// (Ast_Proc.syntax_error), so the checker says nothing of its missing
+// return and never runs it; a statement's later errors at a place already
+// reported are dropped. A misplaced #load or #import the skipping passes
+// over isn't reported, but its file is lost, as above.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is

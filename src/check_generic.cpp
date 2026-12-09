@@ -211,6 +211,10 @@ static void walk_names(Ast *node, Name_Place place, bool (*action)(void *data, A
     case AST_CONTEXT:
     case AST_CALLER_LOCATION:
     case AST_DOT_NAME: return;  // no name
+    // A broken declaration's value (Ast_Error), its syntax error said: the
+    // expression read before the error (partial) is never checked, as it
+    // would say a second error about the statement.
+    case AST_ERROR: return;
     case AST_PROC:
     case AST_PARAM:
     case AST_BLOCK:
@@ -2950,8 +2954,10 @@ Type *check_written_instance(Checker *c, Ast_Type *written) {
 struct Name_Walk {
     Checker *c;
     Array<String> names;  // the parameters, the type parameters, then what the body declared so far
-    bool any_field;       // a using parameter: a name may be any of its fields, which depend on T
-    s64 others;           // the errors said by the own checks of the generic structs the walk needed
+    bool any_field;       // a using parameter: a name may be any of its fields, which depend on T; or a
+                          // broken #if statement walked (Ast_Error.might_declare): from there on, a
+                          // name may be one its branches declared. Either way none is unknown
+    s64 others;          // the errors said by the own checks of the generic structs the walk needed
                           // (at_body_name): theirs, never the generic's
 };
 
@@ -3178,6 +3184,16 @@ static void names_statement(Name_Walk *w, Ast *statement) {
     }
     case AST_BREAK:
     case AST_CONTINUE: return;
+    case AST_ERROR: {
+        // A statement that failed to parse declares what it would have, as
+        // check_statement says; after a broken #if, any name may have been
+        // declared, so none is reported unknown, as after a using
+        // parameter's.
+        Ast_Error *error = (Ast_Error *)statement;
+        for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
+        if (error->might_declare) w->any_field = true;
+        return;
+    }
     default: names_expression(w, statement); return;  // an expression, a #run's too
     }
 }
@@ -3200,6 +3216,10 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
     array_free(&declared);
     names_statements(&w, generic->body);
     array_free(&w.names);
-    generic->had_errors |= c->diag->error_count - w.others != errors;
+    // A syntax error in its body (Ast_Proc.syntax_error) is one of its
+    // errors too, though the walk said nothing more: no instance's body is
+    // then checked (checker.cpp's check_body), which would say the body's
+    // other errors again, once an instance.
+    generic->had_errors |= c->diag->error_count - w.others != errors || generic->syntax_error;
     c->diag->context = outer_context;
 }
