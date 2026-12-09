@@ -34,7 +34,7 @@
 //   the way, a call's result, a literal, an argument's copy, a view, an
 //   Any, a call's gathered '..' arguments, is a stack slot too, an IR_LOCAL
 //   the statement holds until it ends: the language promises none of them
-//   past that (spec 5.10, 3.16). Then the statements after it take the
+//   past that (spec 5.10, 10.3). Then the statements after it take the
 //   same slots again for their own, each a slot of the same IR type, or of
 //   the same size and alignment (Lowering.temporaries, emit_temporary), so
 //   a procedure's frame holds as many as one statement needs at once, not
@@ -310,8 +310,7 @@
 //   The Any's slot is shared with the statements after its own (the
 //   header's "Temporaries"); the copy's is the procedure's, one per
 //   conversion lowered, filled again each time it runs: a copy lives as long
-//   as the procedure's frame, but the language promises it only to the end
-//   of the statement holding the conversion.
+//   as the procedure's frame, as the language promises (spec 3.16).
 // - Types' descriptions (issue #153, spec 3.16, 5.19). type_info(T) is the
 //   address of T's description, a read-only global, type_info.N, laid out
 //   as Preload's struct for T's kind (types.h's TYPE_INFO_* constants).

@@ -221,8 +221,8 @@ Type_Info_Tagged_Union :: struct {
 
 // A value of any type: its type's description and its address. Every value
 // converts to an Any implicitly (spec 3.16), a place by its own address, any
-// other value by a temporary copy's, which lasts to the end of the
-// statement; an Any converts as itself. It is an ordinary struct, so it has
+// other value by a temporary copy's, which lasts until the procedure that
+// converts it returns; an Any converts as itself. It is an ordinary struct, so it has
 // a description of its own, a struct named Any. The program reads the value
 // by casting value_pointer once type says what it is.
 Any :: struct { type: *Type_Info; value_pointer: *void; }

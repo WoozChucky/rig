@@ -103,7 +103,7 @@ Every description starts with a `Type_Info`. Each kind's struct takes it in as i
 `Any` is an ordinary struct, so it has a description of its own, a struct named `Any`:
 
 - `type: *Type_Info`: the value's type's description.
-- `value_pointer: *void`: its address. A place (spec 5.1) converts by its own address, so the `Any` sees later changes to it and writing through `value_pointer` changes it; any other value is copied into a temporary, which lives until the end of the statement holding the conversion. An `Any` converts to `Any` as itself.
+- `value_pointer: *void`: its address. A place (spec 5.1) converts by its own address, so the `Any` sees later changes to it and writing through `value_pointer` changes it; any other value is copied into a temporary, which lasts until the procedure that converts it returns. An `Any` converts to `Any` as itself.
 
 Reading one: compare `a.type` with `type_info(T)` for a type known in advance, or read its `tag`, then cast: `cast(*int) a.value_pointer` for the value, `cast(*Type_Info_Struct) a.type` for the struct's description when the tag says `.STRUCT`. Nothing converts from `Any` implicitly.
 

@@ -1,8 +1,9 @@
 // An Any of a value that isn't a place points at a copy of the value, which
 // lasts until the procedure that converted it returns (spec 3.16, issue
-// #301): an Any kept in a variable is read after its statement. Each time a
-// conversion runs again, on a loop's next turn, its copy is filled again, so
-// an Any kept from an earlier turn sees the new value.
+// #301): an Any kept in a variable is read after its statement. A
+// conversion that runs again, on a loop's next turn, fills the same copy
+// again here, so an Any kept from an earlier turn sees the last value (the
+// spec allows it, without promising it).
 // The same compiled and interpreted.
 #import "Basic";
 
