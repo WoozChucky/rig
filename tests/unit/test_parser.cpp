@@ -5903,6 +5903,8 @@ TEST(body_recovery_keeps_the_statements_after_an_error) {
         {"a, b := ;", "(block (multi-var (a b) (error)))", "2:13: expected an expression, found ';'\n"},
         {"x : ;", "(block (var x _ (error)))", "2:9: expected a type, found ';'\n"},
         {"x := a.b.;", "(block (var x _ (error (member (name a) b))))", "2:14: expected a field's name, found ';'\n"},
+        // The innermost of the expressions read before the error: b, not a.
+        {"x := a + b.;", "(block (var x _ (error (name b))))", "2:16: expected a field's name, found ';'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -5928,6 +5930,9 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"#if A == {\n        n := 1;\n    }", "(block (error (might_declare)))", "2:11: expected '{', found '=='\n"},
         {"for i: 0.. {\n        g(i);\n    }\n    h();", "(block (error) (call h))",
          "2:16: expected an expression, found '{'\n"},
+        {"for *i: 0.. {\n    }", "(block (error))", "2:17: expected an expression, found '{'\n"},
+        // A field's name declares nothing.
+        {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -5949,10 +5954,25 @@ TEST(body_recovery_ends_a_statement) {
         // At its ';': not the one inside the parentheses, the one after
         // them, so g(); on the same line is the next statement.
         {"x := (1; y := 1); g();", "(block (var x _ (error)) (call g))", "2:12: expected ')', found ';'\n"},
+        // At its ';' when the error is said after it, the statement read
+        // whole: g(); on the same line is the next statement.
+        {"defer x := 1; g();", "(block (error (declares x)) (call g))",
+         "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
         // At the next line, at or left of where it starts.
         {"f(1;\n    g();", "(block (error) (call g))", "2:8: expected ')', found ';'\n"},
+        // But not at a line that starts with a ')' or a ']', which goes on
+        // with the statement.
+        {"f(1 +,\n    );\n    g();", "(block (error (int 1)) (call g))", "2:10: expected an expression, found ','\n"},
+        {"x := a[1 +,\n    ];\n    g();", "(block (var x _ (error (int 1))) (call g))",
+         "2:15: expected an expression, found ','\n"},
         // Going back to a line it ran into, which declares something.
         {"x := foo.\n    y := 2;", "(block (var x _ (error)) (var y _ (int 2)))", "3:7: expected ';', found ':='\n"},
+        // The type, which read the line too ([4]z), is dropped then.
+        {"y: [4]\n    z := 2;", "(block (var y _ (error)) (var z _ (int 2)))", "3:7: expected ';', found ':='\n"},
+        // In a switch's case, at the next case, which is kept.
+        {"if n == {\n    case 1; y := 1 + case 2; g();\n    }",
+         "(block (switch (name n) (case (int 1) (block (var y _ (error (int 1))))) (case (int 2) (block (call g)))))",
+         "3:22: expected an expression, found 'case'\n"},
         // With the braces it opened.
         {"if (n == ) {\n        g();\n    }\n    h();", "(block (error (name n)) (call h))",
          "2:14: expected an expression, found ')'\n"},
@@ -5970,6 +5990,12 @@ TEST(body_recovery_ends_a_statement) {
     CHECK_STR(parse_src(&a, "f :: () -> int {\n    x := ;\n}\n", &errors),
               "(proc f (params) (returns int) (block (var x _ (error))))\n");
     CHECK_STR(errors, "2:10: expected an expression, found ';'\n");
+    // At a declaration only the top level has, in column 1, whatever braces
+    // it opened: the body was never closed, and the top level resumes there,
+    // so helper is declared.
+    CHECK_STR(parse_src(&a, "main :: () {\n    if (1 == ) {\n        g();\n\nhelper :: () {}\n", &errors),
+              "(broken main)\n(proc helper (params) (block))\n");
+    CHECK_STR(errors, "2:14: expected an expression, found ')'\n5:1: expected '}', found identifier 'helper'\n");
     // A #load skipped with the statement, after its error, isn't reported,
     // but the program lacks the file it names.
     Token_List *list = src("f :: () {\n    x := 1 2 #load \"a.rig\";\n}\n");
@@ -6027,6 +6053,15 @@ TEST(body_recovery_says_one_message_a_place) {
     CHECK_STR(messages(&a, &list->diag),
               "3:1: expected '}', found identifier 'counter'\n"
               "3:14: expected ';', found integer literal\n");
+    token_list_free(list);
+    // Two different messages at one place are both said: only a message said
+    // again is withdrawn.
+    list = src("main :: () {}\n#if true {\nf :: () {\n    x := 1;\n#scope_file\n}\n");
+    parse(list->tokens, &a, &list->diag);
+    diag_sort(&list->diag);
+    CHECK_STR(messages(&a, &list->diag),
+              "5:1: expected '}', found directive\n"
+              "5:1: #scope_file can't be in an #if's branch, for now\n");
     token_list_free(list);
     arena_free(&a);
 }

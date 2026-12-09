@@ -1032,6 +1032,22 @@ static void declare(Checker *c, String name, Ast *decl) {
     table_put(scope, name, decl);
 }
 
+// A name a statement that failed to parse declares (spec 9.2): a variable,
+// a constant or several variables whose value is the error (Ast_Error), or
+// a name among those the error lists (Ast_Error.declares). The statement's
+// names are only guesses, so one its block declared already is left to that
+// declaration, and isn't said to be declared again: one message a
+// statement, its syntax error.
+static void declare_guessed(Checker *c, String name, Ast *decl) {
+    if (!table_get(&c->scopes[c->scopes.count - 1], name)) declare(c, name, decl);
+}
+
+// Whether `value`, a declaration's, is a statement's that failed to parse
+// (Ast_Error): what it declares is then declared with declare_guessed.
+static bool is_broken_value(Ast *value) {
+    return value && value->kind == AST_ERROR;
+}
+
 // x : T = e;  x := e;  x : T;  x : T = ---;  a local or a global: works out
 // the variable's type, its written one or its value's, and checks the
 // value. Returns whether there was a value and it had no error: checked,
@@ -1089,7 +1105,11 @@ static void check_var(Checker *c, Ast_Var *var) {
     } else {
         check_var_value(c, var);
     }
-    declare(c, var->name, var);
+    if (is_broken_value(var->value)) {
+        declare_guessed(c, var->name, var);
+    } else {
+        declare(c, var->name, var);
+    }
 }
 
 // Whether `value`, an address the linker writes (a string literal's, a
@@ -1506,7 +1526,11 @@ static void check_const(Checker *c, Ast_Const *constant) {
     check_const_value(c, constant);
     c->contextless = outer_contextless;
     constant->resolve = RESOLVE_DONE;
-    declare(c, constant->name, constant);
+    if (is_broken_value(constant->value)) {
+        declare_guessed(c, constant->name, constant);
+    } else {
+        declare(c, constant->name, constant);
+    }
 }
 
 // How far a global variable's, a top-level constant's, a struct's, a late
@@ -2617,7 +2641,11 @@ static void check_multi_var(Checker *c, Ast_Multi_Var *multi) {
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
         var->type = call ? call_result_type(call, i) : nullptr;
-        declare(c, var->name, var);
+        if (is_broken_value(multi->value)) {
+            declare_guessed(c, var->name, var);
+        } else {
+            declare(c, var->name, var);
+        }
     }
 }
 
@@ -3455,14 +3483,12 @@ static void check_statement(Checker *c, Ast *statement) {
         // A statement that failed to parse, its error said (spec 9.2): the
         // names it would have declared are, with no type, so their uses say
         // nothing more; one this block declared already is left to that
-        // declaration, since the broken statement's are only guesses. After
-        // a broken #if, any name may have been declared in its branches, as
-        // after one whose condition failed (check_if_directive).
+        // declaration (declare_guessed). After a broken #if, any name may
+        // have been declared in its branches, as after one whose condition
+        // failed (check_if_directive).
         Ast_Error *error = (Ast_Error *)statement;
-        Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
         for (s64 i = 0; i < error->declares.count; i++) {
-            Ast_Var *var = error->declares[i];
-            if (!table_get(scope, var->name)) declare(c, var->name, var);
+            declare_guessed(c, error->declares[i]->name, error->declares[i]);
         }
         if (error->might_declare) c->lost_a_local = true;
         break;

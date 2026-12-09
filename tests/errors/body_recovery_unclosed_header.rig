@@ -1,0 +1,15 @@
+// A statement whose header fails is skipped with the blocks it opens. When
+// a block of it is never closed, the skipping stops at a declaration only
+// the top level has, in column 1, as the body never closed does (spec
+// 9.2): helper is declared there, and other's call of it says nothing.
+#import "Basic";
+
+other :: () {
+    helper();
+}
+
+main :: () {
+    if (1 == ) {
+        other();
+
+helper :: () {}

@@ -287,6 +287,47 @@ TEST(a_syntax_error_stops_a_run) {
                            "N :: #run f();\n"
                            "main :: () { a: [N]int; }\n"),
               "1:23: expected an expression, found ';'\n");
+    // Even when the broken statement is in a branch the #run would never
+    // take: f, run, would divide by zero.
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: () -> int { #if false { x := ; } a := 0; return 1 / a; }\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { b: [N]int; }\n"),
+              "1:35: expected an expression, found ';'\n");
+    // A top-level #run { } with one says the syntax error alone too, though
+    // no top-level #run runs in a program with errors anyway (spec 7.8); and
+    // a #modify block with one never runs.
+    CHECK_STR(check_with_preload(&a,
+                                 "#run { #if false { x := ; } a := 0; b := 1 / a; }\n"
+                                 "main :: () {}\n"),
+              "1:25: expected an expression, found ';'\n");
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: (v: $T) #modify { #if false { x := ; } a := 0; return 1 / a == 0; } { }\n"
+                                 "main :: () { f(1); }\n"),
+              "1:41: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_declaration_of_a_name_declared_already_says_nothing_more) {
+    // The broken statement's name is a guess, as a broken statement's
+    // declared names are: one its block declared already isn't said to be
+    // declared again, and its uses are the earlier one's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "pair :: () -> int, int { return 1, 2; }\n"
+                           "main :: () {\n"
+                           "    y := 1;\n"
+                           "    y := 1 +;\n"
+                           "    N :: 1;\n"
+                           "    N :: ;\n"
+                           "    a, b := pair();\n"
+                           "    a, b := ;\n"
+                           "    s: string = y;\n"
+                           "}\n"),
+              "4:13: expected an expression, found ';'\n"
+              "6:10: expected an expression, found ';'\n"
+              "8:13: expected an expression, found ';'\n"
+              "9:17: a value of type 'int' doesn't convert to 'string' implicitly\n");
     arena_free(&a);
 }
 
@@ -18033,12 +18074,18 @@ TEST(operator_use_mistakes) {
     // One the parser gave up on, its signature's mistake, says that error
     // alone (spec 9.2): a use of its operator that nothing declared matches
     // might have called it, so it says nothing more, as a call of a broken
-    // procedure doesn't; an op= of a broken op too.
+    // procedure doesn't; a != of a broken ==, and an op= of a broken op= or
+    // op, too.
     CHECK_STR(check_with_preload(&a,
                                  "Vec2 :: struct { x: float; y: float; }\n"
                                  "operator * :: (a: Vec2, b: Vec2) -> Vec2 #c_call { return a; }\n"
-                                 "main :: () {\n    v := Vec2.{1, 2};\n    t := v * v;\n    v *= v;\n}\n"),
-              "2:42: an operator takes no '#c_call'\n");
+                                 "operator == :: (a: Vec2, b: Vec2) -> bool #c_call { return a.x == b.x; }\n"
+                                 "operator += :: (a: *Vec2, b: Vec2) #c_call { }\n"
+                                 "main :: () {\n    v := Vec2.{1, 2};\n    t := v * v;\n    v *= v;\n"
+                                 "    n := v != v;\n    v += v;\n}\n"),
+              "2:42: an operator takes no '#c_call'\n"
+              "3:43: an operator takes no '#c_call'\n"
+              "4:36: an operator takes no '#c_call'\n");
     arena_free(&a);
 }
 

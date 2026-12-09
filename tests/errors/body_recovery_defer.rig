@@ -1,11 +1,23 @@
 // A deferred declaration is refused (spec 6.12), and the name it would
-// have declared is declared, with no type, so its uses say nothing more.
+// have declared is declared, with no type, so its uses say nothing more;
+// one its block declared already is left to that declaration, and isn't
+// said to be declared again. A generic's body alike.
 #import "Basic";
 
 deferred :: () {
     defer x := 1;
     print("%\n", x);
+    y := 1;
+    defer y := 2;
+    print("%\n", y);
     wrong: int = "a string";
 }
 
-main :: () {}
+generic :: (a: $T) {
+    defer z := a;
+    print("%\n", z);
+}
+
+main :: () {
+    generic(1);
+}

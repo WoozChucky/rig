@@ -1,9 +1,9 @@
-tests/errors/body_recovery_run.rig:8:13: error: expected an expression, found ';'
+tests/errors/body_recovery_run.rig:9:13: error: expected an expression, found ';'
         x := n +;
                 ^
-tests/errors/body_recovery_run.rig:13:13: error: expected an expression, found ';'
+tests/errors/body_recovery_run.rig:14:13: error: expected an expression, found ';'
         b := a +;
                 ^
-tests/errors/body_recovery_run.rig:23:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_run.rig:25:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^

@@ -1,7 +1,8 @@
 // A procedure with a syntax error in its body never runs while compiling:
 // a #run that reaches it has no value, and what needs that value says
-// nothing more. A generic one with a syntax error makes no instance whose
-// errors would be said again.
+// nothing more. A generic one with a syntax error makes no instance, so
+// what only an instance's check says (c's mistake, once for each T) isn't
+// said.
 #import "Basic";
 
 broken :: (n: int) -> int {
@@ -11,6 +12,7 @@ broken :: (n: int) -> int {
 
 generic :: (a: $T) -> T {
     b := a +;
+    c: int = "s";
     return b;
 }
 

@@ -1,6 +1,9 @@
-tests/errors/body_recovery_if_directive.rig:6:12: error: expected '{', found '=='
+tests/errors/body_recovery_if_directive.rig:7:12: error: expected '{', found '=='
         #if OS == {
                ^
-tests/errors/body_recovery_if_directive.rig:10:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_if_directive.rig:11:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
+tests/errors/body_recovery_if_directive.rig:15:12: error: expected '{', found '=='
+        #if OS == {
+               ^

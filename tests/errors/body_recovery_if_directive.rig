@@ -1,5 +1,6 @@
 // An #if in a body whose header fails might have declared any name in its
 // branches, so no name after it is said to be unknown; other errors are.
+// A generic's body alike.
 #import "Basic";
 
 conditional :: () {
@@ -10,4 +11,13 @@ conditional :: () {
     wrong: int = "a string";
 }
 
-main :: () {}
+generic :: (a: $T) {
+    #if OS == {
+        only_there := a;
+    }
+    print("%\n", only_there);
+}
+
+main :: () {
+    generic(1);
+}

@@ -1914,11 +1914,33 @@ static bool starts_a_statement(Parser *p, s64 i) {
     }
 }
 
+// Whether a declaration only the top level has starts at token i, in
+// column 1 (starts_declaration, which asks it of the next token).
+static bool declaration_at(Parser *p, s64 i) {
+    s64 next = p->next;
+    p->next = i;
+    bool found = starts_declaration(p);
+    p->next = next;
+    return found;
+}
+
 // Where a body goes on after its statement that began at token `start`
 // failed at token `failed`, its error said: the token after the
 // statement's last (spec 9.2). Counting, from `start` on, the braces the
 // statement opened and its parentheses and brackets together (its groups),
 // that's the first of these.
+//
+// Anywhere, whatever it opened: the end of the file, or a declaration only
+// the top level has, in column 1 (declaration_at), where a block never
+// closed ends (parse_statements). A block the statement opened and never
+// closed ends there too, so the top level resumes at that declaration, as
+// it would without the statement's error: `if (n == ) {` with its '}'
+// forgotten doesn't swallow the procedures after it.
+//
+// At `failed` itself, when the token before it is a ';' outside its braces
+// and groups: the statement was read whole, its ';' too, before its error
+// was said (`defer x := 1;`), so it ends at its own ';', and `g();` on the
+// same line is the next statement.
 //
 // Before `failed`, a line the statement ran into: one whose first token is
 // at or left of the statement's first, outside the braces it opened, and
@@ -1942,8 +1964,7 @@ static bool starts_a_statement(Parser *p, s64 i) {
 //   none of a call's or a value's (skip_to_next_declaration, count_open):
 //   `print("a", b` then `c: int = 1;` keeps c. But not a ')', a ']' or an
 //   else, which go on with what came before (`}` then `else y {`, a call's
-//   ')' on a line of its own);
-// - the end of the file.
+//   ')' on a line of its own).
 //
 // None of them ends it at `start`, so at least one token is skipped and
 // the body always moves on. The file a #load or an #import skipped names
@@ -1959,9 +1980,13 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case) {
         Token *t = &p->tokens[i];
         if (i > start) {
             bool line = braces <= 0 && begins_line(p, i) && t->pos.col <= first->pos.col;
-            if (i < failed) {
+            if (t->kind == TOKEN_EOF || declaration_at(p, i)) {
+                break;
+            } else if (i == failed && p->tokens[i - 1].kind == TOKEN_SEMICOLON && braces <= 0 && groups <= 0) {
+                break;
+            } else if (i < failed) {
                 if (line && starts_a_statement(p, i)) break;
-            } else if (t->kind == TOKEN_EOF || (t->kind == TOKEN_RBRACE && braces <= 0)) {
+            } else if (t->kind == TOKEN_RBRACE && braces <= 0) {
                 break;
             } else if (in_case && braces <= 0 && (t->kind == TOKEN_CASE || is_directive(t, "through"))) {
                 break;
@@ -2110,6 +2135,13 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     return error;
 }
 
+// Whether the last message said is at `at`.
+static bool just_said_at(Parser *p, Position at) {
+    if (p->diag->messages.count == 0) return false;
+    Position last = p->diag->messages[p->diag->messages.count - 1].pos;
+    return last.file == at.file && last.line == at.line && last.col == at.col;
+}
+
 // The statements of a block, or of a switch's case (`in_case`), into
 // `block`, as parse_block_rest says, up to the '}', which is left for the
 // caller to read. A case's statements stop before a 'case' or a '#through'
@@ -2126,7 +2158,9 @@ static bool parse_statements(Parser *p, Ast_Block *block, bool in_case) {
             // The run's loads are the top level's, read again there.
             array_free(&loads);
             if (run >= 0) p->next = run;
-            error_expected(p, token_kind_name(TOKEN_RBRACE));
+            // One message a place: a statement that failed right there (`x
+            // := [1` at the end of the file) said its error there already.
+            if (!just_said_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
             p->resume = p->next;
             return false;
         }
@@ -4238,35 +4272,43 @@ static Ast_Block *parse_top_level_block(Parser *p) {
 }
 
 // Withdraws each message the parser said from index `first` of d's messages
-// on at the place of one it said before there. The parser reads a statement
-// twice where a broken one is read again: from a line it ran into, which
-// statement_end goes back to, or at the top level, where a body never
-// closed ends before column-1 declarations that were read as its
-// statements (parse_block_rest), a misplaced #load among them reported
-// both by the statement that failed at it and by the body. The mistake is
-// one, so its message is said once, the first time.
+// on that it said before there, the same text at the same place. The
+// parser reads a statement twice where a broken one is read again: from a
+// line it ran into, which statement_end goes back to, or at the top level,
+// where a body never closed ends before column-1 declarations that were
+// read as its statements (parse_block_rest), a misplaced #load among them
+// reported both by the statement that failed at it and by the body. The
+// mistake is one, so its message is said once, the first time.
 static void withdraw_repeated(Diagnostics *d, s64 first) {
     if (d->messages.count - first < 2) return;
-    Table<bool> said = {};  // the places said so far, each a Position's bytes
+    // The messages said so far, each its place and its text: two different
+    // messages at one place are two mistakes, and both are said. A key's
+    // bytes are put together in `key`, a Position's then the text, and
+    // copied into `keys` when it's new.
+    Table<bool> said = {};
+    Arena keys = arena_make();
+    Array<u8> key = {};
     Array<bool> withdraw = {};
     bool any = false;
     for (s64 i = 0; i < d->messages.count; i++) {
         bool repeated = false;
         if (i >= first) {
-            // The key's bytes are the message's own Position, which stays
-            // where it is until the messages are withdrawn, after the table
-            // is done with.
-            Position *pos = &d->messages[i].pos;
-            String key = {(const u8 *)pos, (s64)sizeof *pos};
-            repeated = table_get(&said, key) != nullptr;
-            if (!repeated) table_put(&said, key, true);
+            Diagnostic *message = &d->messages[i];
+            key.count = 0;
+            const u8 *pos = (const u8 *)&message->pos;
+            for (s64 b = 0; b < (s64)sizeof message->pos; b++) array_add(&key, pos[b]);
+            for (s64 b = 0; b < message->message.count; b++) array_add(&key, message->message.data[b]);
+            repeated = table_get(&said, {key.data, key.count}) != nullptr;
+            if (!repeated) table_put(&said, string_copy(&keys, {key.data, key.count}), true);
         }
         array_add(&withdraw, repeated);
         any |= repeated;
     }
     if (any) diag_withdraw(d, withdraw.data);
     array_free(&withdraw);
+    array_free(&key);
     table_free(&said);
+    arena_free(&keys);
 }
 
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
