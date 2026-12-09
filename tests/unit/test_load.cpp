@@ -681,17 +681,17 @@ TEST(load_failure_loses_a_file) {
     // closed, which names no file the parser could keep; and one in a body,
     // among a struct's fields, after a signature or where a ';' should be,
     // which only the top level can have, reported, in column 1 or not, or
-    // passed over with a statement skipped after another error (`x := 1
-    // #load "b.rig";`); and one passed over
-    // after stray tokens, on the way to a declaration later on its line
-    // (`* #load "b.rig"; main :: ...`). So does a loaded file's #load that
-    // fails, and a failure stays recorded when a file parsed later has none.
-    // A file loaded twice, the main file loaded back, a syntax error
-    // in a loaded file, a #load missing only its ';', one in column 1 at the
-    // end of a body or a struct never closed (read again at the top level),
-    // or one starting the line where the recovery resumes after an error
-    // (after a stray call, a constant's extra value, a load's stray token
-    // or a signature with no body) loses nothing.
+    // passed over with a statement skipped after another error (`x := 1 2
+    // #load "b.rig";`); and one passed over after stray tokens, on the way
+    // to a declaration later on its line (`* #load "b.rig"; main :: ...`).
+    // So does a loaded file's #load that fails, and a failure stays recorded
+    // when a file parsed later has none. A file loaded twice, the main file
+    // loaded back, a syntax error in a loaded file, a #load missing only its
+    // ';', one in column 1 at the end of a body or a struct never closed
+    // (read again at the top level), or one starting the line where the
+    // recovery resumes after an error (after a stray call, a constant's
+    // extra value, a load's stray token or a signature with no body) loses
+    // nothing.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "load_failure_loses_a_file");
     CHECK(os_make_directory(str(in_directory(&a, dir, "d.rig"))));
@@ -718,6 +718,7 @@ TEST(load_failure_loses_a_file) {
         {"V :: struct {\n    #load \"b.rig\";\n}\n", true},
         {"f :: () #load \"b.rig\"; {}\n", true},
         {"main :: () {\n    x := 1 #load \"b.rig\";\n}\n", true},
+        {"main :: () {\n    x := 1 2 #load \"b.rig\";\n}\n", true},
         {"N :: 1 #load \"b.rig\";\n", true},
         {"main :: () {\n    x := ;\n#load \"b.rig\";\n}\n", true},
         {"main :: () {\n    x := ;\n    #load \"b.rig\";\n}\n", true},

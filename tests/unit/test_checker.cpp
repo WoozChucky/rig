@@ -245,6 +245,12 @@ TEST(a_body_never_closed_never_runs) {
                                  "N :: #run f();\n"
                                  "main :: () { b: [N]int; }\n"),
               "5:1: expected '}', found identifier 'N'\n");
+    // A switch never closed marks it the same way, before its first case
+    // or after a #through.
+    CHECK_STR(check_with_preload(&a, "f :: (x: int) -> int {\n    if x == {\nmain :: () {}\n"),
+              "3:1: expected '}', found identifier 'main'\n");
+    CHECK_STR(check_with_preload(&a, "f :: (x: int) -> int {\n    if x == {\n    case 1; #through;\nmain :: () {}\n"),
+              "4:1: expected '}', found identifier 'main'\n");
     arena_free(&a);
 }
 

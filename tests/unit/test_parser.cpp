@@ -2640,6 +2640,21 @@ TEST(parse_load_after_a_body_never_closed) {
     CHECK_EQ(file->loads.count, 0);
     CHECK_STR(ast_dump(&a, file), "(proc main (params) (block (var x _ (error))))\n(proc helper (params) (block))\n");
     token_list_free(list);
+
+    // Or a statement of the run holds a block found never closed: the body
+    // ends there, the statement its last, so the run stays in it, and its
+    // load is reported, its file lost.
+    list = src("f :: () {\n    x := 1;\n#load \"a.rig\";\n#if true {\n    y: string = 1;\n");
+    file = parse(list->tokens, &a, &list->diag);
+    diag_sort(&list->diag);
+    CHECK_STR(messages(&a, &list->diag),
+              "3:1: #load can only be at the top level\n"
+              "6:1: expected '}', found end of file\n");
+    CHECK_EQ(file->loads.count, 0);
+    CHECK(file->lost_a_file);
+    CHECK_STR(ast_dump(&a, file),
+              "(proc f (params) (block (var x _ (int 1)) (#if (bool true) (block (var y string (int 1))))))\n");
+    token_list_free(list);
     arena_free(&a);
 }
 
@@ -4502,6 +4517,14 @@ TEST(a_switch_never_closed_ends_before_a_declaration) {
         CHECK_STR(parse_src(&a, string_cstr(&a, text), &errors), string_cstr(&a, f));
         CHECK_STR(errors, i == 0 ? "3:1: expected '}', found end of file\n" : "4:1: expected '}', found end of file\n");
     }
+    // A case's statements end before the run of column-1 declarations right
+    // before main, which the top level reads again: the switch ends there
+    // too, that case its last, with no "expected 'case'" at the run.
+    CHECK_STR(parse_src(&a, "f :: (x: int) {\n    if x == {\n    case 1;\n        x += 1;\ncounter : int;\nmain :: () {}\n",
+                        &errors),
+              "(proc f (params (x int)) (block (switch (name x) (case (int 1) (block (assign += (name x) (int 1)))))))\n"
+              "(var counter int)\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "5:1: expected '}', found identifier 'counter'\n");
     arena_free(&a);
 }
 
@@ -6171,13 +6194,13 @@ TEST(a_body_never_closed_keeps_its_procedure) {
     token_list_free(list);
     // A block comment never closed runs to the end of the file, the body's
     // '}' with it: the lexer said so, its TOKEN_ERROR the file's last, and
-    // that's the one message.
-    list = toks("IDENT:f :: ( ) { IDENT:x := INT:1 ; IDENT:comment");
-    list->tokens[list->tokens.count - 2].kind = TOKEN_ERROR;
-    file = parse(list->tokens, &a, &list->diag);
-    CHECK_EQ(list->diag.error_count, 0);
-    CHECK_STR(ast_dump(&a, file), "(proc f (params) (block (var x _ (int 1)) (error)))\n");
-    token_list_free(list);
+    // that's the one message, in a top-level #if's branch too, whose '}'
+    // the comment ran over as well.
+    CHECK_STR(lex_and_parse(&a, "f :: () {\n    x := 1;\n/* never closed\n", &errors),
+              "(proc f (params) (block (var x _ (int 1)) (error)))\n");
+    CHECK_STR(errors, "3:1: unterminated block comment\n");
+    lex_and_parse(&a, "#if true {\nf :: () {\n    x := 1;\n/* never closed\n", &errors);
+    CHECK_STR(errors, "4:1: unterminated block comment\n");
     // A switch never closed ends there too, with the cases read, and so
     // does every block it's in.
     CHECK_STR(parse_src(&a,

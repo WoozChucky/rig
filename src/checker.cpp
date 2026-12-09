@@ -3673,9 +3673,11 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 //
 // A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
 // its broken statements given up (an Ast_Error, or a declaration whose
-// value is one), so its other errors are said. A broken statement might have returned, so the body isn't said to
-// reach its end without a return. And it has errors, the parser's, whether
-// its check says more or not: no #run runs it.
+// value is one), so its other errors are said. A broken statement might
+// have returned, and so might the statements after a '}' it's missing,
+// read as the top level's, so the body isn't said to reach its end
+// without a return. And it has errors, the parser's, whether its check
+// says more or not: no #run runs it.
 static void check_body(Checker *c, Ast_Proc *proc) {
     // An instance's body is its generic's (spec 7.11), whose names are
     // walked first, once (check_generic_names), so their mistakes are the

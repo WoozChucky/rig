@@ -543,18 +543,19 @@
 // the recovery below skips as at the top level, but stops at the '}' that
 // closes the branch, so a mistake inside it doesn't swallow what follows
 // the #if; and the end of the file before that '}' is "expected '}'"
-// there (unless a body never closed in the branch said so already), the
-// whole #if given up as a broken entry with no name. Otherwise the
-// recovery treats an #if as it treats a #run: it resumes at one that starts
-// a line outside any braces, and after a signature it's where the body's
-// '{' should be; one in column 1 is among the column-1 declarations a body
-// never closed is taken to end before (it doesn't end a body by itself:
-// unindented, it's a statement there; unless a branch of it, or of an #if
-// right inside one of its branches, declares a procedure, a struct or a
-// library, or holds a #run { }, which only a top-level #if's branch can,
-// and it then ends the body as a procedure's declaration does), the
-// skipping resumes at it inside braces too, as at a procedure's
-// declaration in column 1, and it ends a struct's fields.
+// there (unless a body never closed in the branch said so already, or the
+// file ends right after a token the lexer refused, a block comment never
+// closed, which said what's wrong), the whole #if given up as a broken entry
+// with no name. Otherwise the recovery treats an #if as it treats a #run: it
+// resumes at one that starts a line outside any braces, and after a
+// signature it's where the body's '{' should be; one in column 1 is among
+// the column-1 declarations a body never closed is taken to end before (it
+// doesn't end a body by itself: unindented, it's a statement there; unless a
+// branch of it, or of an #if right inside one of its branches, declares a
+// procedure, a struct or a library, or holds a #run { }, which only a
+// top-level #if's branch can, and it then ends the body as a procedure's
+// declaration does), the skipping resumes at it inside braces too, as at a
+// procedure's declaration in column 1, and it ends a struct's fields.
 //
 // Errors read "expected ';', found '}'". After one outside a body (a body's
 // is below), the parser keeps what it can of the declaration, its name, as a
@@ -650,11 +651,11 @@
 // files loaded before it. Nodes are allocated in the arena; errors go to d. A
 // declaration whose syntax error is outside a body is appended to `file` as a
 // broken entry, in its place in source order; one with a statement of its
-// body that failed to parse is appended whole, marked
-// (Ast_Proc.syntax_error). A top-level #if is appended to file->ifs, and the
-// declarations in its branches, broken entries included, stay in the
-// branches' blocks: they join the file's lists only once the loader takes a
-// branch (ast_add_declaration).
+// body that failed to parse, or whose body was never closed, is appended
+// whole, marked (Ast_Proc.syntax_error). A top-level #if is appended to
+// file->ifs, and the declarations in its branches, broken entries included,
+// stay in the branches' blocks: they join the file's lists only once the
+// loader takes a branch (ast_add_declaration).
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d);
 
 // parse_into on a new Ast_File: a file on its own.

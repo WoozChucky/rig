@@ -238,7 +238,8 @@ struct Ast_Library;
 // gives up only its statement (an Ast_Error, or a declaration whose value
 // is one), and the procedure is kept whole, marked syntax_error: its
 // signature and the rest of its body are checked, but it never runs while
-// compiling.
+// compiling. A body never closed keeps its procedure, marked the same way,
+// its body ending where the top level resumes.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
@@ -289,9 +290,11 @@ struct Ast_Proc : Ast {
     bool is_broken;             // the parser gave up on it
     bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,
                                 // or a declaration whose value is one (parser.cpp's parse_body and
-                                // recover_statement): it isn't said to be missing a return, and it has
-                                // errors (had_errors), so it never runs while compiling, and a generic
-                                // one makes no instance (check_generic.cpp's check_instance)
+                                // recover_statement); or a block of it was never closed, ending it where
+                                // the top level resumes (end_never_closed), which may leave no Ast_Error
+                                // in it: it isn't said to be missing a return, and it has errors
+                                // (had_errors), so it never runs while compiling, and a generic one
+                                // makes no instance (check_generic.cpp's check_instance)
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds

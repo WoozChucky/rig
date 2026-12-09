@@ -44,6 +44,7 @@ Nothing else in the spec changes. 6.12's `defer x := f();` message, 4.1's local 
   - Nothing the broken statement caused is reported: a variable it declared is known, with its type when one was written, and its uses say nothing more; the procedure isn't said to be missing a `return`.
   - A block whose `}` is missing no longer loses its procedure: it ends where the next top-level declaration starts, as before, and the procedure is checked.
   - A `case` with a mistake in its value keeps its statements, which are checked.
+  - A block comment never closed that runs a body, or a top-level `#if`'s branch, to the end of the file is one message, `unterminated block comment`, with no `expected '}'` after it.
   - In VS Code, the live check now shows errors in the rest of the procedure being typed.
 - **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-308` on Windows, `~/rig-scratch/cache-308` on Linux.
   - **Windows** (PowerShell, cwd `C:\dev\rig-wt\308`):

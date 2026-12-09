@@ -62,7 +62,8 @@ struct Parser {
     // starts public (parse_top_level_declaration).
     Visibility visibility;
     // How many statements of bodies failed and were recovered so far
-    // (recover_statement): a body read while it went up has a syntax error
+    // (recover_statement), and blocks and switches found never closed
+    // (end_never_closed): a body read while it went up has a syntax error
     // (parse_body, Ast_Proc.syntax_error).
     s64 recovered;
     // The first token of the statement of a body being read, the innermost
@@ -2178,6 +2179,14 @@ static bool just_said_at(Parser *p, Position at) {
     return last.file == at.file && last.line == at.line && last.col == at.col;
 }
 
+// Whether the next token is the end of the file right after a token the
+// lexer refused, which said what's wrong: a block comment never closed runs
+// to the end of the file, and any '}' after it with it, so no "expected
+// '}'" is said there (end_never_closed, parse_top_level_block).
+static bool at_end_after_lexer_error(Parser *p) {
+    return peek(p)->kind == TOKEN_EOF && p->next > 0 && p->tokens[p->next - 1].kind == TOKEN_ERROR;
+}
+
 // Ends the braces of a block or a switch never closed at the next token,
 // the end of the file or a declaration only the top level has
 // (parse_block_rest): "expected '}'" there, where the top level resumes
@@ -2186,13 +2195,11 @@ static bool just_said_at(Parser *p, Position at) {
 // missing a return: its statements after the end are the top level's. One
 // message a place: nothing is said when a statement that failed right
 // there (`x := [1` at the end of the file) said its error already, nor at
-// the end of the file right after a token the lexer refused, which said
-// what's wrong: a block comment never closed runs to the end of the file,
-// and its '}' with it.
+// the end of the file right after a token the lexer refused
+// (at_end_after_lexer_error).
 static void end_never_closed(Parser *p) {
     Token *t = peek(p);
-    bool after_lexer_error = t->kind == TOKEN_EOF && p->next > 0 && p->tokens[p->next - 1].kind == TOKEN_ERROR;
-    if (!just_said_at(p, t->pos) && !after_lexer_error) error_expected(p, token_kind_name(TOKEN_RBRACE));
+    if (!just_said_at(p, t->pos) && !at_end_after_lexer_error(p)) error_expected(p, token_kind_name(TOKEN_RBRACE));
     p->resume = p->next;
     p->recovered++;
 }
@@ -4315,7 +4322,9 @@ static bool reported_at(Parser *p, Position pos) {
 // "expected '}'" there, and the whole #if is given up as a broken entry
 // with no name (its caller's recovery); unless an error was reported at
 // that very place already, a body never closed inside the branch, which
-// is then the one message for the one mistake.
+// is then the one message for the one mistake, or the end of the file
+// comes right after a token the lexer refused, a block comment never
+// closed, which said what's wrong (at_end_after_lexer_error).
 //
 // A branch is a block for MAX_DEPTH, counted in p->blocks with a body's:
 // the stages that walk the branches recurse into each, and into the bodies
@@ -4334,7 +4343,9 @@ static Ast_Block *parse_top_level_block(Parser *p) {
     while (peek(p)->kind != TOKEN_RBRACE) {
         Token *t = peek(p);
         if (t->kind == TOKEN_EOF) {
-            if (!reported_at(p, t->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
+            if (!reported_at(p, t->pos) && !at_end_after_lexer_error(p)) {
+                error_expected(p, token_kind_name(TOKEN_RBRACE));
+            }
             block = nullptr;
             break;
         }
