@@ -73,11 +73,12 @@ struct Parser {
     Ast *partial;
     s64 partial_of;
     // The type the last variable read was declared with, read whole
-    // (parse_variable), and the statement it's in (p->statement then): a
-    // declaration that fails after it, `x: Vec2 = ;`, keeps it
-    // (recover_statement). Null, and -1, before any.
+    // (parse_variable), the statement it's in (p->statement then) and the
+    // token after it: a declaration that fails after it, `x: Vec2 = ;`,
+    // keeps it (recover_statement). Null, and -1, before any.
     Ast_Type *broken_type;
     s64 broken_type_of;
+    s64 broken_type_end;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -915,10 +916,13 @@ static Ast *parse_expression(Parser *p, int min_precedence) {
         if (op->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE) break;
         advance(p);
         if (!open_level(p)) return nullptr;
+        s64 operand = p->next;
         Ast *right = parse_expression(p, precedence + 1);
         p->levels--;
         if (!right) {
-            keep_partial(p, left);
+            // Only when the right operand is missing, the error at its first
+            // token: one that failed itself, `a + f(1 2)`, isn't about a.
+            if (p->next == operand) keep_partial(p, left);
             return nullptr;
         }
         if (!set_height(p, (left_height > p->height ? left_height : p->height) + 1)) return nullptr;
@@ -1171,6 +1175,7 @@ static Ast_Var *parse_variable(Parser *p, Token *name, Token *colons) {
         // Kept for the statement, should what follows fail (recover_statement).
         p->broken_type = var->type_expr;
         p->broken_type_of = p->statement;
+        p->broken_type_end = p->next;
         if (peek(p)->kind == TOKEN_EQUAL) {
             advance(p);
             if (peek(p)->kind == TOKEN_TRIPLE_DASH) {
@@ -1955,7 +1960,11 @@ static bool declaration_at(Parser *p, s64 i) {
 // - the token after a ';' outside the braces and groups it opened, its own
 //   ';': `x := (1; y := 1); g();` ends before g;
 // - the '}' that closes the block, one it didn't open, whatever groups are
-//   open: in `f :: () { print("a" }` it still closes the body;
+//   open: in `f :: () { print("a" }` it still closes the body. A '}' that
+//   begins a line left of the statement's first token closes the block
+//   too, though a '{' the statement opened is open, since that one's '}'
+//   would be at or right of it: `x := V.{1, 2;` with its '}' forgotten
+//   doesn't take the body's;
 // - in a switch's case (`in_case`), a 'case' or a '#through' outside the
 //   braces it opened, which begin the next case or end this one;
 // - the first token of a line at or left of the statement's first,
@@ -1986,7 +1995,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case) {
                 break;
             } else if (i < failed) {
                 if (line && starts_a_statement(p, i)) break;
-            } else if (t->kind == TOKEN_RBRACE && braces <= 0) {
+            } else if (t->kind == TOKEN_RBRACE && (braces <= 0 || (begins_line(p, i) && t->pos.col < first->pos.col))) {
                 break;
             } else if (in_case && braces <= 0 && (t->kind == TOKEN_CASE || is_directive(t, "through"))) {
                 break;
@@ -2026,6 +2035,7 @@ static void add_declared(Parser *p, Ast_Error *error, Token *name) {
     }
     Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
     var->name = name->text;
+    var->is_guess = true;
     array_add(&error->declares, var);
 }
 
@@ -2035,12 +2045,19 @@ static void add_declared(Parser *p, Ast_Error *error, Token *name) {
 // '::' outside the braces and groups it opened, and the names before a ':='
 // in a list (`a, b :=`). So `defer x := 1;` (refused, spec 6.12) declares
 // x, and `x y := 2;` y: whatever the mistake was, their uses then say
-// nothing more. But not a for's iterator (`for i: 0.. {`), which its loop
-// declares, nor a field's name (`a.b := 1;`), which declares nothing.
+// nothing more. But no name in a for's header, from the 'for' to the '{'
+// of its loop's body: its iterator is the loop's (`for i: 0.. {`), and so
+// is a name written wrongly where it goes (`for v, i: a {`). Nor a field's
+// name (`a.b := 1;`), which declares nothing.
 static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
     s64 braces = 0, groups = 0;  // as statement_end counts them
+    bool header = false;         // in a for's header
     for (s64 i = start; i < end; i++) {
         Token *t = &p->tokens[i];
+        if (braces <= 0 && groups <= 0) {
+            if (t->kind == TOKEN_FOR) header = true;
+            if (t->kind == TOKEN_LBRACE) header = false;
+        }
         switch (t->kind) {
         case TOKEN_LBRACE: braces++; break;
         case TOKEN_RBRACE:
@@ -2054,11 +2071,8 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
             break;
         default: break;
         }
-        if (t->kind != TOKEN_IDENT || braces > 0 || groups > 0 || i + 1 >= end) continue;
-        Token_Kind before = i > start ? p->tokens[i - 1].kind : TOKEN_EOF;
-        bool after_for = before == TOKEN_FOR ||
-                         (before == TOKEN_STAR && i - 2 >= start && p->tokens[i - 2].kind == TOKEN_FOR);
-        if (before == TOKEN_DOT || after_for) continue;
+        if (t->kind != TOKEN_IDENT || braces > 0 || groups > 0 || header || i + 1 >= end) continue;
+        if (i > start && p->tokens[i - 1].kind == TOKEN_DOT) continue;
         Token_Kind after = p->tokens[i + 1].kind;
         s64 colons = names_declared_from(p, i);
         if (colons >= 0 && colons < end) {
@@ -2091,7 +2105,9 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end) {
 // error (Ast_Error.partial) is kept when it's this statement's, but not
 // when the statement ends before the token it failed at (statement_end's
 // going back to a line it ran into): it may hold tokens of that line,
-// which are read again. Nor is the type then, for the same reason.
+// which are read again. Nor is the type when it read tokens of that line
+// itself (`y: [4]` then `z := 2;` read [4]z); one read whole before it is
+// kept (`x: Vec2 = foo.` then `y := 2;`).
 static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     s64 failed = p->next;
     s64 end = statement_end(p, start, failed, in_case);
@@ -2102,13 +2118,14 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, first->pos);
     error->end = p->tokens[end - 1].pos;
     if (whole && p->partial && p->partial_of == start) error->partial = p->partial;
-    Ast_Type *type = whole && p->broken_type_of == start ? p->broken_type : nullptr;
+    Ast_Type *type = p->broken_type_of == start && p->broken_type_end <= end ? p->broken_type : nullptr;
     Token_Kind after = end > start + 1 ? p->tokens[start + 1].kind : TOKEN_EOF;
     if (first->kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
         Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, first->pos);
         var->name = first->text;
         var->type_expr = type;
         var->value = error;
+        var->is_guess = true;
         return var;
     }
     if (first->kind == TOKEN_IDENT && after == TOKEN_COLON_COLON) {
@@ -2125,6 +2142,7 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
         for (s64 i = start; i < colons; i += 2) {
             Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, p->tokens[i].pos);
             var->name = p->tokens[i].text;
+            var->is_guess = true;
             array_add(&multi->vars, var);
         }
         multi->value = error;
@@ -4314,7 +4332,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1};
+                0, -1, nullptr, -1, nullptr, -1, -1};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);

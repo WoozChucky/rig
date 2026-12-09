@@ -1017,35 +1017,39 @@ String name_as_written(Checker *c, String qualifier, String name) {
     return string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(qualifier), STR_ARG(name));
 }
 
+// Whether `value`, a declaration's, is a statement's that failed to parse
+// (Ast_Error).
+static bool is_broken_value(Ast *value) {
+    return value && value->kind == AST_ERROR;
+}
+
+// Whether `decl` is a name a statement that failed to parse declares (spec
+// 9.2), only guessed: a variable, a constant or several variables whose
+// value is the error (Ast_Error), or a name among those the error lists
+// (Ast_Error.declares).
+static bool is_guess(Ast *decl) {
+    if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
+    return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
+}
+
 // Declares `name` in the innermost block, from here to its end. The same
 // block may not declare a name twice; an inner block may declare one an
-// outer block (or the program) already did, hiding it.
+// outer block (or the program) already did, hiding it. A name a broken
+// statement only guessed (is_guess) is never said to be declared twice:
+// one the block declared already is left to that declaration, and one
+// declared after it takes its place, so the statement says one message,
+// its syntax error, and nothing is wrong once it's fixed.
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
-    if (earlier) {
+    if (earlier && is_guess(decl)) return;
+    if (earlier && !is_guess(*earlier)) {
         Position at = (*earlier)->pos;
         diag_error(c->diag, decl->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
                    STR_ARG(c->diag->files[at.file].path), at.line, at.col);
         return;
     }
     table_put(scope, name, decl);
-}
-
-// A name a statement that failed to parse declares (spec 9.2): a variable,
-// a constant or several variables whose value is the error (Ast_Error), or
-// a name among those the error lists (Ast_Error.declares). The statement's
-// names are only guesses, so one its block declared already is left to that
-// declaration, and isn't said to be declared again: one message a
-// statement, its syntax error.
-static void declare_guessed(Checker *c, String name, Ast *decl) {
-    if (!table_get(&c->scopes[c->scopes.count - 1], name)) declare(c, name, decl);
-}
-
-// Whether `value`, a declaration's, is a statement's that failed to parse
-// (Ast_Error): what it declares is then declared with declare_guessed.
-static bool is_broken_value(Ast *value) {
-    return value && value->kind == AST_ERROR;
 }
 
 // x : T = e;  x := e;  x : T;  x : T = ---;  a local or a global: works out
@@ -1105,11 +1109,7 @@ static void check_var(Checker *c, Ast_Var *var) {
     } else {
         check_var_value(c, var);
     }
-    if (is_broken_value(var->value)) {
-        declare_guessed(c, var->name, var);
-    } else {
-        declare(c, var->name, var);
-    }
+    declare(c, var->name, var);
 }
 
 // Whether `value`, an address the linker writes (a string literal's, a
@@ -1526,11 +1526,7 @@ static void check_const(Checker *c, Ast_Const *constant) {
     check_const_value(c, constant);
     c->contextless = outer_contextless;
     constant->resolve = RESOLVE_DONE;
-    if (is_broken_value(constant->value)) {
-        declare_guessed(c, constant->name, constant);
-    } else {
-        declare(c, constant->name, constant);
-    }
+    declare(c, constant->name, constant);
 }
 
 // How far a global variable's, a top-level constant's, a struct's, a late
@@ -2641,11 +2637,7 @@ static void check_multi_var(Checker *c, Ast_Multi_Var *multi) {
     for (s64 i = 0; i < multi->vars.count; i++) {
         Ast_Var *var = multi->vars[i];
         var->type = call ? call_result_type(call, i) : nullptr;
-        if (is_broken_value(multi->value)) {
-            declare_guessed(c, var->name, var);
-        } else {
-            declare(c, var->name, var);
-        }
+        declare(c, var->name, var);
     }
 }
 
@@ -3482,13 +3474,13 @@ static void check_statement(Checker *c, Ast *statement) {
     case AST_ERROR: {
         // A statement that failed to parse, its error said (spec 9.2): the
         // names it would have declared are, with no type, so their uses say
-        // nothing more; one this block declared already is left to that
-        // declaration (declare_guessed). After a broken #if, any name may
-        // have been declared in its branches, as after one whose condition
-        // failed (check_if_directive).
+        // nothing more; each is a guess, which gives way to a declaration of
+        // its name in this block, before or after it (declare). After a
+        // broken #if, any name may have been declared in its branches, as
+        // after one whose condition failed (check_if_directive).
         Ast_Error *error = (Ast_Error *)statement;
         for (s64 i = 0; i < error->declares.count; i++) {
-            declare_guessed(c, error->declares[i]->name, error->declares[i]);
+            declare(c, error->declares[i]->name, error->declares[i]);
         }
         if (error->might_declare) c->lost_a_local = true;
         break;
@@ -3680,8 +3672,8 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 // #run that reaches it doesn't run.
 //
 // A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
-// its broken statements given up (Ast_Error), so its other errors are
-// said. A broken statement might have returned, so the body isn't said to
+// its broken statements given up (an Ast_Error, or a declaration whose
+// value is one), so its other errors are said. A broken statement might have returned, so the body isn't said to
 // reach its end without a return. And it has errors, the parser's, whether
 // its check says more or not: no #run runs it.
 static void check_body(Checker *c, Ast_Proc *proc) {

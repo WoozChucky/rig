@@ -593,29 +593,33 @@
 // "expected '}'" is reported where the end was found.
 //
 // Inside a body, an error gives up the statement, not the procedure (spec
-// 9.2): the statement is an Ast_Error in its block, and the parser goes on at
-// its end, the token after a ';' outside the braces, parentheses and brackets
-// it opened (its own ';' when the error was said after it, as a deferred
-// declaration's is), its block's '}', a case or #through in a case, or the
-// next line whose first token is at or left of the statement's first, outside
-// the braces it opened (but a line starting with ')', ']' or else), whichever
-// comes first, at least one token on; or back at a line it ran into before
-// its error, one at or left of it that starts a declaration or a keyword's
-// statement. Whatever it opened, it ends at the end of the file or where a
-// body never closed ends (above): a block it opened and never closed ends
-// there, and the top level resumes there, as it would without the error;
-// "expected '}'" isn't said there when the statement's error was (`x := [1`
-// at the end of the file). The names it would have declared are declared
-// still: `x := 1 +;`, `x: Vec2 = ;`, `N :: ;` and `a, b := ;` are the
-// Ast_Var, Ast_Const or Ast_Multi_Var they began, valued by the Ast_Error (a
-// variable keeping the type written), and any other statement lists the names
-// a ':', ':=' or '::' followed outside its braces and groups
-// (Ast_Error.declares); one starting with #if might have declared any
-// (Ast_Error.might_declare). The procedure is kept, marked
-// (Ast_Proc.syntax_error), so the checker says nothing of its missing return
-// and never runs it; a message said again, the same text at the same place,
-// as by a statement read again, is dropped. A misplaced #load or #import the
-// skipping passes over isn't reported, but its file is lost, as above.
+// 9.2): the statement is an Ast_Error in its block, and the parser goes on
+// at its end, the token after a ';' outside the braces, parentheses and
+// brackets it opened (its own ';' when the error was said after it, as a
+// deferred declaration's is), its block's '}' (one beginning a line left
+// of the statement's first token is, though a '{' it opened is open), a
+// case or #through in a case, or the next line whose first token is at or
+// left of the statement's first, outside the braces it opened (but a line
+// starting with ')', ']' or else), whichever comes first, at least one
+// token on; or back at a line it ran into before its error, one at or left
+// of it that starts a declaration or a keyword's statement. Whatever it
+// opened, it ends at the end of the file or where a body never closed ends
+// (above): a block it opened and never closed ends there, and the top
+// level resumes there, as it would without the error; "expected '}'" isn't
+// said there when the statement's error was (`x := [1` at the end of the
+// file). The names it would have declared are declared still: `x := 1 +;`,
+// `x: Vec2 = ;`, `N :: ;` and `a, b := ;` are the Ast_Var, Ast_Const or
+// Ast_Multi_Var they began, valued by the Ast_Error (a variable keeping
+// the type written), and any other statement lists the names a ':', ':='
+// or '::' followed outside its braces and groups, but none in a for's
+// header (Ast_Error.declares); one starting with #if might have declared
+// any (Ast_Error.might_declare). Each name is a guess, which gives way to
+// a declaration of it in its block, before or after it, silently. The
+// procedure is kept, marked (Ast_Proc.syntax_error), so the checker says
+// nothing of its missing return and never runs it; a message said again,
+// the same text at the same place, as by a statement read again, is
+// dropped. A misplaced #load or #import the skipping passes over isn't
+// reported, but its file is lost, as above.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is

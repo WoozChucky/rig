@@ -1030,10 +1030,12 @@ String instance_context(Checker *c, Ast_Instance *inst);
 // the #modify), or change them; then the program's one instance for the
 // bindings it leaves, found in generic's cache or made (ast_clone) where
 // the call starting at `called_at` needs it, its signature checked then.
-// Its procedure, or null after saying why, or when the block has a mistake
-// (said once, as the generic's), or when the instance's signature had
-// errors (Ast_Instance.had_errors, said once, where it was made). Takes no
-// Ast_Call, so any construct that calls a generic may.
+// Its procedure, or null after saying why, or when the generic's body has
+// a syntax error (Ast_Proc.syntax_error, said by the parser), or when the
+// block has a mistake (said once, as the generic's), or when the
+// instance's signature had errors (Ast_Instance.had_errors, said once,
+// where it was made). Takes no Ast_Call, so any construct that calls a
+// generic may.
 Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *callee, Position called_at);
 
 // The binding of instance inst called `name`, an Ast_Alias for a type

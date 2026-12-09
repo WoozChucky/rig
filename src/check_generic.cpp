@@ -2077,6 +2077,9 @@ static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, String 
 }
 
 Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *callee, Position called_at) {
+    // A generic whose body has a syntax error (said) makes none, whether its
+    // name walk has set had_errors yet or not (check_generic_names).
+    if (generic->syntax_error) return nullptr;
     Array<Generic_Binding> bindings = generic_parameters(c, generic);
     Ast_Proc *proc = nullptr;
     // Before any instance, the generic's #modify block (spec 7.12) decides

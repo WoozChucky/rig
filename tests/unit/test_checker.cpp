@@ -308,6 +308,26 @@ TEST(a_syntax_error_stops_a_run) {
     arena_free(&a);
 }
 
+TEST(a_generic_with_a_syntax_error_makes_no_instance) {
+    // Its uses get no type, whether they come before the generic or after
+    // it, so they say nothing more: a call's, and a generic operator's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "main :: () { s: string = generic(1); }\n"
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"),
+              "2:35: expected an expression, found ';'\n");
+    CHECK_STR(check_source(&a,
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"
+                           "main :: () { s: string = generic(1); }\n"),
+              "1:35: expected an expression, found ';'\n");
+    CHECK_STR(check_source(&a,
+                           "V :: struct { x: int; }\n"
+                           "main :: () { v: V; s: string = v + 1; }\n"
+                           "operator + :: (a: V, b: $T) -> T { c := b +; return c; }\n"),
+              "3:44: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
 TEST(a_broken_declaration_of_a_name_declared_already_says_nothing_more) {
     // The broken statement's name is a guess, as a broken statement's
     // declared names are: one its block declared already isn't said to be
@@ -328,6 +348,30 @@ TEST(a_broken_declaration_of_a_name_declared_already_says_nothing_more) {
               "6:10: expected an expression, found ';'\n"
               "8:13: expected an expression, found ';'\n"
               "9:17: a value of type 'int' doesn't convert to 'string' implicitly\n");
+    // Nor is a whole declaration after it: a name the broken statement only
+    // guessed gives way to it, so once the mistake is fixed, nothing more is
+    // wrong. Its uses after it are the whole one's.
+    CHECK_STR(check_source(&a,
+                           "pair :: () -> int, int { return 1, 2; }\n"
+                           "main :: () {\n"
+                           "    defer x := 1;\n"
+                           "    x := 2;\n"
+                           "    y z := 2;\n"
+                           "    z := 3;\n"
+                           "    a := 1 +;\n"
+                           "    a := 1;\n"
+                           "    N :: ;\n"
+                           "    N :: 1;\n"
+                           "    b, c := ;\n"
+                           "    b, c := pair();\n"
+                           "    s: string = x;\n"
+                           "}\n"),
+              "3:11: a deferred statement can't declare anything: its block ends when it runs\n"
+              "5:7: expected ';', found identifier 'z'\n"
+              "7:13: expected an expression, found ';'\n"
+              "9:10: expected an expression, found ';'\n"
+              "11:13: expected an expression, found ';'\n"
+              "13:17: a value of type 'int' doesn't convert to 'string' implicitly\n");
     arena_free(&a);
 }
 

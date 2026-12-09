@@ -1086,12 +1086,14 @@ TEST(expressions_nest_up_to_a_thousand_levels) {
     const char *chain = nested_source(&a, "y", " + y", 500, "", "", "");
     CHECK(builds(&a, nested_expression(&a, "(", 500, chain, ")")));
     CHECK_STR(check_source(&a, nested_expression(&a, "(", 501, chain, ")")), TOO_DEEP);
-    // After the message the declaration is given up as after any syntax
-    // error, and the rest of the file is still read and checked.
+    // After the message the statement is given up, as after any syntax error
+    // in a body, x still declared, and the rest of the body and of the file
+    // is read and checked.
     CHECK_STR(check_source(&a, nested_source(&a, "main :: () {\n    y := 1;\n    x := ", "(", 1001, "y", ")",
-                                             ";\n}\nf :: () { z := w; }\n")),
+                                             ";\n    s: string = y;\n}\nf :: () { z := w; }\n")),
               "3:10: this expression is nested too deeply (more than 1000 levels)\n"
-              "5:16: unknown identifier 'w'\n");
+              "4:17: a value of type 'int' doesn't convert to 'string' implicitly\n"
+              "6:16: unknown identifier 'w'\n");
     arena_free(&a);
 }
 
@@ -5905,6 +5907,11 @@ TEST(body_recovery_keeps_the_statements_after_an_error) {
         {"x := a.b.;", "(block (var x _ (error (member (name a) b))))", "2:14: expected a field's name, found ';'\n"},
         // The innermost of the expressions read before the error: b, not a.
         {"x := a + b.;", "(block (var x _ (error (name b))))", "2:16: expected a field's name, found ';'\n"},
+        // A right operand there, which fails itself, keeps no left operand:
+        // the error isn't about what came before it.
+        {"x := a + f(1 2);", "(block (var x _ (error)))", "2:18: expected ')', found integer literal\n"},
+        // The type an earlier statement was declared with isn't this one's.
+        {"v: Vec2;\n    x := ;", "(block (var v Vec2) (var x _ (error)))", "3:10: expected an expression, found ';'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -5931,6 +5938,9 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"for i: 0.. {\n        g(i);\n    }\n    h();", "(block (error) (call h))",
          "2:16: expected an expression, found '{'\n"},
         {"for *i: 0.. {\n    }", "(block (error))", "2:17: expected an expression, found '{'\n"},
+        // Nor any other name in a for's header.
+        {"for v, i: a {\n    }", "(block (error))",
+         "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
         // A field's name declares nothing.
         {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
     };
@@ -5967,12 +5977,23 @@ TEST(body_recovery_ends_a_statement) {
          "2:15: expected an expression, found ','\n"},
         // Going back to a line it ran into, which declares something.
         {"x := foo.\n    y := 2;", "(block (var x _ (error)) (var y _ (int 2)))", "3:7: expected ';', found ':='\n"},
+        {"x := foo.\n    y: int;", "(block (var x _ (error)) (var y int))", "3:6: expected ';', found ':'\n"},
+        {"x := foo.\n    N :: 1;", "(block (var x _ (error)) (const N (int 1)))", "3:7: expected ';', found '::'\n"},
+        {"x := foo.\n    a, b := f();", "(block (var x _ (error)) (multi-var (a b) (call f)))",
+         "3:6: expected ';', found ','\n"},
         // The type, which read the line too ([4]z), is dropped then.
         {"y: [4]\n    z := 2;", "(block (var y _ (error)) (var z _ (int 2)))", "3:7: expected ';', found ':='\n"},
-        // In a switch's case, at the next case, which is kept.
+        // But not one read whole on the statement's own line.
+        {"x: Vec2 = foo.\n    y := 2;", "(block (var x Vec2 (error)) (var y _ (int 2)))",
+         "3:7: expected ';', found ':='\n"},
+        // In a switch's case, at the next case, which is kept, or at a
+        // #through, which ends the case.
         {"if n == {\n    case 1; y := 1 + case 2; g();\n    }",
          "(block (switch (name n) (case (int 1) (block (var y _ (error (int 1))))) (case (int 2) (block (call g)))))",
          "3:22: expected an expression, found 'case'\n"},
+        {"if n == {\n    case 1; y := 1 + #through;\n    case 2;\n    }",
+         "(block (switch (name n) (case (int 1) (block (var y _ (error (int 1)))) #through) (case (int 2) (block))))",
+         "3:22: expected an expression, found directive\n"},
         // With the braces it opened.
         {"if (n == ) {\n        g();\n    }\n    h();", "(block (error (name n)) (call h))",
          "2:14: expected an expression, found ')'\n"},
@@ -5990,6 +6011,12 @@ TEST(body_recovery_ends_a_statement) {
     CHECK_STR(parse_src(&a, "f :: () -> int {\n    x := ;\n}\n", &errors),
               "(proc f (params) (returns int) (block (var x _ (error))))\n");
     CHECK_STR(errors, "2:10: expected an expression, found ';'\n");
+    // A '}' starting a line left of the statement closes the block, though a
+    // '{' the statement opened is left open: a literal's '}' forgotten
+    // doesn't swallow the body's, nor the procedure after it.
+    CHECK_STR(parse_src(&a, "f :: () {\n    x := V.{1, 2;\n    g();\n}\n\nh :: () {}\n", &errors),
+              "(proc f (params) (block (var x _ (error))))\n(proc h (params) (block))\n");
+    CHECK_STR(errors, "2:17: expected '}', found ';'\n");
     // At a declaration only the top level has, in column 1, whatever braces
     // it opened: the body was never closed, and the top level resumes there,
     // so helper is declared.

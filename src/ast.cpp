@@ -1013,6 +1013,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->is_uninitialized = from->is_uninitialized;
         to->is_global = from->is_global;
         to->is_iterator = from->is_iterator;
+        to->is_guess = from->is_guess;
         to->levels = from->levels;
         return to;
     }
@@ -1267,9 +1268,9 @@ Ast *ast_clone(Arena *a, Ast *node) {
         return to;
     }
     case AST_ERROR: {
-        // An instance of a generic whose body has a syntax error is still
-        // made, a copy of its tree, though that body is never checked
-        // (checker.cpp's check_body).
+        // No instance is made of a generic whose body has a syntax error
+        // (check_generic.cpp's check_instance), but a statement that failed
+        // to parse is copied as any node a body holds.
         Ast_Error *from = (Ast_Error *)node;
         Ast_Error *to = node_like(a, from);
         to->end = from->end;

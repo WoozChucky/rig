@@ -235,9 +235,10 @@ struct Ast_Library;
 // name is the one the declaration started with, where the tokens look like a
 // declaration of it (`greet :`, `greet () {`, `greet :=`, `#greet ::`:
 // parser.cpp's broken_entry), and empty otherwise. A syntax error in a body
-// gives up only its statement (an Ast_Error), and the procedure is kept
-// whole, marked syntax_error: its signature and the rest of its body are
-// checked, but it never runs while compiling.
+// gives up only its statement (an Ast_Error, or a declaration whose value
+// is one), and the procedure is kept whole, marked syntax_error: its
+// signature and the rest of its body are checked, but it never runs while
+// compiling.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
@@ -286,10 +287,11 @@ struct Ast_Proc : Ast {
                                 // but Preload's __runtime_error, each call of which is a panic
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
-    bool syntax_error;          // a statement of its body failed to parse, its error said, and is an
-                                // Ast_Error (parser.cpp's parse_body): it isn't said to be missing a
-                                // return, and it has errors (had_errors), so it never runs while
-                                // compiling, and a generic one's instances aren't checked
+    bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,
+                                // or a declaration whose value is one (parser.cpp's parse_body and
+                                // recover_statement): it isn't said to be missing a return, and it has
+                                // errors (had_errors), so it never runs while compiling, and a generic
+                                // one makes no instance (check_generic.cpp's check_instance)
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
@@ -474,6 +476,9 @@ struct Ast_Var : Ast {
     bool is_iterator;       // a for loop's it, it_index or named iterator: read-only
     bool is_case_member;    // a tagged union's switch's it (spec 3.20): the member in the union itself,
                             // read-only (is_iterator) when the switched expression is no place
+    bool is_guess;          // a name a statement that failed to parse declares (parser.cpp's
+                            // recover_statement), only guessed: a declaration of the name in its
+                            // block, before or after it, wins silently (checker.cpp's declare)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below

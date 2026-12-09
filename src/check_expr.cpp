@@ -1805,7 +1805,10 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
 // "argument 2 of 'max' has type 'int', which can't be converted to 's32'".
 // False, the call having no type, after a count that doesn't fit or an
 // inference that fails (said), or when the generic's signature isn't known
-// (a circle, said) or had errors, said already: it makes no instance; and
+// (a circle, said) or had errors, said already, or its body a syntax error
+// (Ast_Proc.syntax_error), known before its name walk sets had_errors, so
+// a call before the generic says nothing more than one after it: it makes
+// no instance; and
 // when the instance's own signature had errors (check_instance), said once.
 //
 // A $T: Type parameter's argument (spec 7.11) is checked as a type value
@@ -1829,7 +1832,7 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
             check_value(c, arg);
         }
     }
-    if (!check_proc_signature(c, generic) || generic->had_errors) return false;
+    if (!check_proc_signature(c, generic) || generic->had_errors || generic->syntax_error) return false;
     s64 dots = variadic_index(generic);
     // A spread is kept as the last argument, or among the '..' arguments of
     // a generic with parameters after its '..T' one, which check_call says
