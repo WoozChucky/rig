@@ -474,10 +474,13 @@ struct Ast_Var : Ast {
                             // other than its name may reach it. Only when a local's is false does
                             // lowering give a call's result or a literal the variable's own memory
                             // (lower.cpp's AST_VAR and lower_multi_var, issue #274), since a result
-                            // is written only where nothing the callee reads can reach, or pass it
-                            // to array_add where it is (item_in_place); a global's is set too but
-                            // never read. An instance's copy (ast_clone) starts false and is marked
-                            // as the instance's own body is checked
+                            // is written only where nothing the callee reads can reach, pass it to
+                            // a built-in that takes an item (array_add, array_insert) where it is
+                            // (item_in_place), or let it live in the result's memory when the
+                            // procedure returns it (find_returned_locals), where a pointer kept
+                            // past its block would see a later return write; a global's is set too
+                            // but never read. An instance's copy (ast_clone) starts false and is
+                            // marked as the instance's own body is checked
 };
 
 // A constant: `N :: e;`. Its type is e's (untyped when e is). The checker

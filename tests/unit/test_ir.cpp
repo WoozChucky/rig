@@ -6982,11 +6982,11 @@ TEST(an_any_holds_a_places_address_or_a_copys) {
     // Converting to Any (spec 3.16): the value's address first, then the
     // Any's 16 bytes, its type's description's address at 0 and the value's
     // at 8. n is a place, so the Any holds n's own slot, %4; 7 isn't, so it's
-    // put into a temporary of its own, an i64 slot, whose address the Any
-    // holds. Each Any is then passed as any struct argument is, copied. The
-    // Any and its copy are temporaries of their statement's, which the
-    // second statement takes again, %7 and %11 (issue #274); 7's copy, %13,
-    // is a slot of its own (lower_value_address).
+    // put into a slot of its own, an i64 one, %13 (lower_value_address),
+    // whose address the Any holds. Each Any is then passed as any struct
+    // argument is, copied. The Any and the argument's copy of it are
+    // temporaries of their statement's, which the second statement takes
+    // again, %7 and %11 (issue #274).
     Arena a = arena_make();
     String ir = ir_print(&a, lower_with_preload(&a, "show :: (a: Any) { }\n"
                                                     "main :: () {\n"
@@ -7941,8 +7941,9 @@ TEST(an_array_procedure_calls_its_preload_helper) {
                          "  %40 = const i1 1\n"
                          "  %41 = xor i1 %39, %40\n"
                          "  branch %41, b7, b8\n"));
-    // The pop's result goes into a temporary of its own, the add's item's,
-    // %7, which the add's statement has freed (issue #274).
+    // The pop's result goes into a temporary of the statement's, the slot
+    // that was the add's item's, %7, which the add's statement has freed
+    // (issue #274).
     CHECK(contains(main, "b8:\n"
                          "  %42 = local i64\n"
                          "  %43 = load ptr %2\n"

@@ -10,10 +10,10 @@
 // that take the other ways in: a C function's result, which C returns in
 // registers or through a hidden pointer of its own, a declared operator's,
 // the first of two results, and a value converted on its way into an item.
-// Last, the temporaries no later statement may take as its own (issue
+// Then the temporaries no later statement may take as its own (issue
 // #274's shared ones): the array a view of a call's result sees, the copy
 // an Any of a value points at, and a switched call's result, while its
-// case's statements make temporaries of their own. Then the locals a
+// case's statements make temporaries of their own. Last, the locals a
 // procedure returns, which live in the memory its result goes to (issue
 // #274), each part a way that memory could hold the wrong value: a callee
 // reading the place its result goes to, a defer changing the local after

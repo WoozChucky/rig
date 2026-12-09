@@ -187,9 +187,9 @@
 //   the procedure returns, when it lives in an aggregate result's memory,
 //   the caller's (issue #274), as that result's hidden pointer, with no
 //   IR_LOCAL of its own (IR_VAR_RESULT, lower.cpp's find_returned_locals),
-//   which the backend describes through result$; a tagged
-//   union's case's it as a slot holding the member's address, a *M, as an
-//   aggregate parameter is described as its pointer (lower.cpp's
+//   which the backend describes through result$; a tagged union's case's
+//   it as a slot holding the member's address, a *M, as an aggregate
+//   parameter is described as its pointer (lower.cpp's
 //   lower_tagged_case). And the context (spec 7.10), which the source
 //   doesn't declare, so it's artificial (Ir_Var.artificial): the
 //   hidden parameter, the first parameter after the result pointers (arg 1,

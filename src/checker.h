@@ -1554,9 +1554,9 @@
 //   of Type; a value naming nothing is checked as a value, "unknown
 //   identifier 'Missing'".
 // - What lowering may rely on: an alias has no code. Lowering records none
-//   for a debugger (lower.cpp's is_shown_constant, lower_statement), adds no
-//   debug type for one, and a #run's walk takes one as nothing to reach
-//   (check_run.cpp's walk_node).
+//   for a debugger (lower.cpp's is_shown_constant, lower_statement_body),
+//   adds no debug type for one, and a #run's walk takes one as nothing to
+//   reach (check_run.cpp's walk_node).
 //
 // Generic structs (issue #227, spec 3.23).
 // - A struct with parameters, `Map :: struct (K: Type, V: Type) { ... }`
@@ -2067,10 +2067,13 @@ void check_decider_free(Checker *c);
 // view is seen through (lower_view_of): the array itself, or a copy of it.
 bool expr_is_place(Ast *e);
 
-// Marks the local variable `place` (a place, expr_is_place) is part of as
-// one whose address becomes a value of the program (Ast_Var.address_taken,
-// issue #274), so lowering never writes a call's result straight into it:
-// the callee might reach it through that value. Called at each way an
+// Marks the variable `place` (a place, expr_is_place) is part of as one
+// whose address becomes a value of the program (Ast_Var.address_taken,
+// issue #274; a global's too, harmlessly), so lowering never writes a
+// call's result or builds a literal straight into it, never passes it as
+// a built-in's item where it is, and never lets it live in the result's
+// memory when the procedure returns it: that value might reach it while
+// it's being written, or after its block. Called at each way an
 // address escapes: *e (check_unary); an array place seen as a view,
 // converted (check_convert, a cast too) or spread (..e); an Any of a place
 // (convert_to_any); push_context of a place; 'for *' over an array place
