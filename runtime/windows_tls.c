@@ -30,12 +30,12 @@
 // (windows.c): a program, or a DLL linked with rig_runtime.lib, takes it,
 // and so has a thread-local storage directory, only when one of its
 // objects names _tls_index, or _tls_used, as an object with TLS callbacks
-// does with /include:_tls_used, as Visual Studio's users do. None of it is
-// in a COMDAT (build.bat compiles the runtime without -fdata-sections): a
-// linker that drops what nothing refers to (/OPT:REF), as a DLL's link
-// may, keeps every section that isn't one, but would drop a COMDAT that
-// nothing names, and nothing names __xl_z: the callbacks would run on
-// into whatever follows them.
+// does with /include:_tls_used, as Visual Studio's users do. Nothing
+// names __xl_z, yet a link that drops what nothing refers to (/OPT:REF),
+// as a DLL's may, keeps it: such a link drops only COMDATs, and clang
+// never makes a variable placed in a named section with
+// __declspec(allocate) one, even with -fdata-sections. Without it the
+// callbacks would run on into whatever follows them.
 //
 // C++'s __dyn_tls_init, the callback that runs the constructors of C++'s
 // thread-local objects, isn't here: only C++ objects name it, and Rig

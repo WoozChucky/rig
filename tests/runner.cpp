@@ -1299,7 +1299,9 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // (spec 10.6), then the import libraries. Only the names still undefined
 // take a member of rig_runtime.lib, and the _fltused, given first, keeps
 // out the start-up's object, which has one too but names main, which a
-// DLL has none of.
+// DLL has none of. So no test's library C may need anything else of that
+// object either: __chkstk (a function with more than a page of locals),
+// or the printf and scanf families (whose options it has).
 
 #ifdef _WIN32
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
@@ -2772,11 +2774,15 @@ static String gs_cookie_test(Arena *a, String rig) {
 // that would name _tls_index and so take it. The callback counts the
 // process's start, and a thread's start and end on the thread the C
 // starts, suspended until its id is stored: Windows' loader may start
-// worker threads of its own, whose calls it leaves out. The program prints
-// process * 100 + attach * 10 + detach, which must be 111: the system
-// called the callback once for each, so the directory names the array, and
-// the array, whose first entry is the runtime's null __xl_a, starts after
-// it. {} when it does, otherwise why not.
+// worker threads of its own, whose calls it leaves out. A second pointer,
+// to a function that counts every call, is in .CRT$XLZZ, after the
+// runtime's .CRT$XLZ. The program prints process * 1000 + attach * 100 +
+// detach * 10, plus 1 when the second function was called, which must be
+// 1110: the system called the callback once for each, so the directory
+// names the array, and the array, whose first entry is the runtime's null
+// __xl_a, starts after it; and it never called the second, so the
+// runtime's null __xl_z ends the array before it. {} when it does,
+// otherwise why not.
 static String tls_callbacks_test(Arena *a, String rig) {
     String why = {};
     String callbacks_c = c_link_file(
@@ -2793,9 +2799,10 @@ static String tls_callbacks_test(Arena *a, String rig) {
         "#define DLL_THREAD_ATTACH 2\n"
         "#define DLL_THREAD_DETACH 3\n"
         "\n"
-        "// The thread whose start and end are counted, and the counts.\n"
+        "// The thread whose start and end are counted, and the counts; stray,\n"
+        "// the calls of past_end.\n"
         "static volatile unsigned long watched;\n"
-        "static volatile int process, attach, detach;\n"
+        "static volatile int process, attach, detach, stray;\n"
         "\n"
         "static void on_tls(void *module, unsigned long reason, void *reserved) {\n"
         "    (void)module;\n"
@@ -2812,13 +2819,27 @@ static String tls_callbacks_test(Arena *a, String rig) {
         "#pragma comment(linker, \"/include:_tls_used\")\n"
         "#pragma comment(linker, \"/include:rig_test_tls_callback\")\n"
         "\n"
+        "// A pointer past the array's end, in .CRT$XLZZ, which comes after\n"
+        "// .CRT$XLZ: the system calls past_end only when no null __xl_z ends\n"
+        "// the array before it.\n"
+        "static void past_end(void *module, unsigned long reason, void *reserved) {\n"
+        "    (void)module;\n"
+        "    (void)reason;\n"
+        "    (void)reserved;\n"
+        "    stray++;\n"
+        "}\n"
+        "#pragma section(\".CRT$XLZZ\", read)\n"
+        "__declspec(allocate(\".CRT$XLZZ\")) void (*rig_test_past_end)(void *, unsigned long, void *) = past_end;\n"
+        "#pragma comment(linker, \"/include:rig_test_past_end\")\n"
+        "\n"
         "static unsigned long thread_start(void *parameter) {\n"
         "    (void)parameter;\n"
         "    return 0;\n"
         "}\n"
         "\n"
         "// Starts a thread, suspended until its id is stored, waits for it to\n"
-        "// end, and gives process * 100 + attach * 10 + detach.\n"
+        "// end, and gives process * 1000 + attach * 100 + detach * 10, plus 1\n"
+        "// when past_end was called.\n"
         "int rig_test_tls_callbacks(void) {\n"
         "    unsigned long id = 0;\n"
         "    void *thread = CreateThread(0, 0, thread_start, 0, CREATE_SUSPENDED, &id);\n"
@@ -2827,7 +2848,7 @@ static String tls_callbacks_test(Arena *a, String rig) {
         "    ResumeThread(thread);\n"
         "    WaitForSingleObject(thread, 0xFFFFFFFF);\n"
         "    CloseHandle(thread);\n"
-        "    return process * 100 + attach * 10 + detach;\n"
+        "    return process * 1000 + attach * 100 + detach * 10 + (stray != 0);\n"
         "}\n",
         &why);
     c_link_file(a, "tls_callbacks.rig",
@@ -2860,7 +2881,7 @@ static String tls_callbacks_test(Arena *a, String rig) {
     bool started = run(a, command, {}, &ran, &why);
     array_free(&command);
     if (!started) return why;
-    String expected = str("TLS callbacks: 111\n");
+    String expected = str("TLS callbacks: 1110\n");
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
     if (ran.exit_code != 0 || ran.err.count) {

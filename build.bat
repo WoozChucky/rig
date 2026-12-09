@@ -162,11 +162,7 @@ rem start-up's frame, and its own, are live, so no frame of the runtime's
 rem may hold a copy of it. windows_gs.c alone also has unwind information
 rem for each function (-fasynchronous-unwind-tables): its handlers run
 rem while an exception is dispatched, and an unwind that starts under one
-rem goes through its frame, as a debugger's walk of the stack does. None of
-rem it with -fdata-sections, which would put each variable in a COMDAT of
-rem its own: a link with /OPT:REF, as a DLL's may be, drops a COMDAT that
-rem nothing names, as nothing names windows_tls.c's end of the TLS
-rem callbacks, __xl_z.
+rem goes through its frame, as a debugger's walk of the stack does.
 rem lld-link /lib, LLVM's lib.exe, puts the objects into a static library,
 rem whose members a link takes only when it needs them.
 if not exist .build\runtime mkdir .build\runtime

@@ -13,6 +13,14 @@
 // Linux (pthread_t is an unsigned long there). RIG_TEST_EXPORT is
 // __declspec(dllexport) for the Windows DLL and empty otherwise.
 
+// Nothing the case prints tells a protected guarded_sum from an
+// unprotected one, so the library's build stops here when the runner
+// compiled it without the protector: clang defines __SSP_STRONG__ with
+// -fstack-protector-strong, on both hosts, and not without it.
+#ifndef __SSP_STRONG__
+#error "guarded.c is compiled with the stack protector (its libraries line's stack-protector)"
+#endif
+
 #ifdef _WIN32
 extern unsigned long long __security_cookie;
 void *CreateThread(void *attributes, unsigned long long stack_size, unsigned long (*start)(void *), void *parameter,
