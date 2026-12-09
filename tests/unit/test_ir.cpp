@@ -2466,9 +2466,9 @@ TEST(a_c_call_procedures_returned_local_keeps_its_slot) {
 }
 
 TEST(an_array_add_builds_a_literal_item_in_its_temporary) {
-    // Issue #274: array_add's item is a temporary of its own, so a literal
-    // item is built straight into it, with no temporary of the literal's
-    // and no copy.
+    // Issue #274: array_add's item is a temporary made for it alone, so a
+    // literal item is built straight into it, with no temporary of the
+    // literal's and no copy.
     Arena a = arena_make();
     String main = proc_ir(ir_print(&a, lower_with_preload(&a, "Vec2 :: struct { x: float; y: float; }\n"
                                                               "main :: () {\n"

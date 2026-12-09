@@ -1874,8 +1874,8 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   (IR_VAR_RESULT, issue #274: lowering's find_returned_locals), has no
 //   slot of its own: it's declared on that result's result$ slot, the one
 //   above, which holds its address. How differs by system, as each one's
-//   debuggers read it right (measured with a Pair
-//   of four ints, `q := make(5);`, stopped at make's `return p;`):
+//   debuggers read it right (measured with a Pair of four ints, `q :=
+//   make(5);`, stopped at make's `return p;`):
 //   - On Linux it's the value there, of the local's own type, the
 //     declare's expression DW_OP_deref, as clang declares a C variable
 //     living in its sret memory: gdb's `info locals` shows `p = {a = 5, b
