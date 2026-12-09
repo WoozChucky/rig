@@ -9,11 +9,12 @@
 // pointers, a struct of more than 8 bytes holding no pointer, _alloca's
 // memory, or a struct holding a buffer); in clang-cl, as
 // -fstack-protector-strong, one with any array, or a local whose address
-// is taken. The copy is XORed with its stack pointer, below its return
-// address, and before it returns calls __security_check_cookie with that
-// copy XORed back: an overrun of the array that reached the return address
-// changed the copy on its way, and the program ends at once rather than
-// return to where the overrun pointed. cl.exe also names __GSHandlerCheck
+// is taken. The copy is XORed with its stack pointer, or its frame pointer
+// when it has one, and kept below its return address; before the function
+// returns it calls __security_check_cookie with that copy XORed back: an
+// overrun of the array that reached the return address changed the copy
+// on its way, and the program ends at once rather than return to where
+// the overrun pointed. cl.exe also names __GSHandlerCheck
 // as the language handler of each such function, __GSHandlerCheck_SEH for
 // one with a __try, so that the cookie is checked before an exception that
 // passes the frame runs anything of it, and calls
@@ -25,7 +26,8 @@
 // An object of its own in rig_runtime.lib, apart from the start-up's
 // (windows.c), which names main: so a DLL linked with rig_runtime.lib and
 // no start-up can take it too (spec 10.6). Every program links it all the
-// same, as its start-up calls __security_init_cookie.
+// same, as its start-up calls __security_init_cookie: so an object that
+// defines one of its names collides with it in every program.
 //
 // Compiled without the stack protector, as the whole runtime is
 // (build.bat): __security_init_cookie changes the cookie under the live
@@ -64,10 +66,11 @@ typedef struct {
 
 // What Windows gives a language handler about the frame it handles
 // (winnt.h's DISPATCHER_CONTEXT, of which only the start is read): where
-// control is in the function (ControlPc, the return address of the call
-// the exception came through), the image it is in, its entry, the frame,
-// and the data its unwind information has after the handler's address,
-// HandlerData.
+// control is in the function (ControlPc: the faulting instruction in the
+// frame where the exception happened, and in each frame above it the
+// return address of the call the exception came through), the image it
+// is in, its entry, the frame, and the data its unwind information has
+// after the handler's address, HandlerData.
 typedef struct {
     u64 ControlPc;
     u64 ImageBase;
@@ -217,7 +220,7 @@ int __GSHandlerCheck(void *record, void *frame, void *context, Dispatcher_Contex
 // while the exception is dispatched, GS_UHANDLER while it unwinds. When a
 // filter says to handle the exception, __C_specific_handler unwinds the
 // stack to its __except from where it is, through this handler's frame
-// when the call left it there: so the runtime's functions have unwind
+// when the call left it there: so this file's functions have unwind
 // information (build.bat), whatever the call is compiled as.
 int __GSHandlerCheck_SEH(void *record, void *frame, void *context, Dispatcher_Context *dc) {
     const unsigned *scopes = dc->HandlerData;
