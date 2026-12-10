@@ -299,12 +299,15 @@ static void keep_partial(Parser *p, Ast *e) {
 }
 
 // Where nodes end (Ast.span_end, parser.h's "Positions"): just past the
-// last token read for them, set as each is made whole. A parse_ function's
-// node is ended through ended() as it returns it, which leaves alone a node
-// an inner parse_ function returned and ended already, so an operand keeps
-// its own end; the nodes made in a loop (postfix and binary operators, a
-// literal, a block, a case, a field, a member) and those made of tokens
-// read already are ended where they're made.
+// last token read for them, set as each is made whole. A node is ended
+// through ended(): parse_primary's, parse_unary's, parse_type's,
+// parse_type_value's and parse_param's as they return it, each statement by
+// parse_statements after its ';' (a deferred one by parse_defer), and each
+// top-level declaration by parse_top_level_declaration. ended() leaves
+// alone a node ended already, so an operand keeps its own end; the nodes
+// made in a loop (postfix and binary operators, a literal, a block, a case,
+// a field, a member) and those made of tokens read already are ended where
+// they're made.
 
 // Just past token t: its column and its text's bytes, and the '#' a
 // directive's text leaves out (lexer.h). No token spans lines: a string
@@ -1771,7 +1774,12 @@ static Ast *parse_if(Parser *p) {
             // switch's, its value, when a '==' is right before the '{'.
             if (!skip_to_header_brace(p, from)) return nullptr;
             condition = header_error(p, from);
-            if (p->tokens[p->next - 1].kind == TOKEN_EQUAL_EQUAL) p->next--;
+            if (p->tokens[p->next - 1].kind == TOKEN_EQUAL_EQUAL) {
+                // The '==' is the switch's, given back: the error ends
+                // before it, empty at its place when it skipped no more.
+                p->next--;
+                condition->span_end = p->next > from ? token_end(&p->tokens[p->next - 1]) : condition->pos;
+            }
         }
         // A 'case' right after the '{': a switch, its '==' forgotten, said
         // unless the header's error was.
@@ -5096,12 +5104,14 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // before resume (> start, so the caller moves on).
             RIG_ASSERT(p->next <= resume);
             Token_Kind after = p->tokens[start + 1].kind;
+            resume_after_stray_tokens(p, start, resume);
             if (p->tokens[start].kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
+                // With what was skipped of it, up to the declaration
+                // resumed at.
                 Ast *broken = ended(p, broken_entry(p, start));
                 take_visibility(p, broken);
                 array_add(into, broken);
             }
-            resume_after_stray_tokens(p, start, resume);
             return;
         }
         // Whatever the declaration was meant to be, a procedure, a

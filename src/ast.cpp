@@ -2,8 +2,9 @@
 // operators mean, the order of a file's declarations: by position, file by
 // file in load order (before), which ast_declarations merges them in and
 // ast_sort_declarations puts each list in (see ast.h), copying a
-// procedure's tree for an instance of a generic procedure (ast_clone), and
-// the names a scope makes public (ast_public_names).
+// procedure's tree for an instance of a generic procedure (ast_clone),
+// visiting a node's children (ast_each_child; an if's arms along a loop,
+// ast_next_arm), and the names a scope makes public (ast_public_names).
 
 #include "ast.h"
 

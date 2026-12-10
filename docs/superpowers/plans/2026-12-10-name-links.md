@@ -773,6 +773,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
     - `Ast_Literal`: each name at `name_positions[i]`, its field `fields[i]` of the literal's type.
     - `Ast_Case`: its `member`; and its `it` (`Ast_Case.it`, which the checker makes at the `case`, `checker.cpp:3257`, and no child field holds), a declaration with no "declares" line (Decision 4's implicit names).
     - A declaration a reference reaches that no walk met (a broken switch's guessed `it`, `checker.cpp:3449`, which nothing holds) is recorded when first reached, at its position, so `names_check`'s third invariant holds.
+    - A generic's call's baked arguments (`g(int, 1)` for `g :: ($T: Type, x: T)`): `check_generic_call` drops them from `Ast_Call.args` after checking, so a walk over the checked call never reaches the written `int` (`ast_each_child`'s comment). `names_build` must still link the names in them: through the instance's bindings, or by keeping the written arguments where the walk finds them.
     - `Ast_Type`:
       - `decl`;
       - `qualifier_decl` at `qualifier_pos`;

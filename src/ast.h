@@ -127,9 +127,11 @@ struct Ast {
                        // f(x);, is its expression's node), and one in parentheses, whose start is at the
                        // outermost '(', the matching ')'. Of the nodes the checker makes, these have
                        // a range (check_expr.cpp): name_module_member's name the member's, J.x;
-                       // member_link's members (member_chain's, a using parameter's field chain) the
-                       // written name's end; place_named_values' group literal from its first name to
-                       // its last value's end. Any other it makes has {} (an instance's binding, an
+                       // member_link's members (member_chain's) the member's range as written,
+                       // parentheses included, or for a using parameter's field chain the written name's;
+                       // place_named_values' group literal from its first name to its last value's
+                       // end. Copies ast_clone makes (an instance's tree) keep their original's range
+                       // (node_like). Any other node it makes has {} (an instance's binding, an
                        // enum member's implicit value, an operator's call, a case's it, a #modify
                        // return's empty message, ...). Not the derived nodes' `end` fields, which each
                        // mean something else
@@ -1475,7 +1477,11 @@ Ast *ast_clone(Arena *a, Ast *node);
 // place_named_values; a J.x member made a name, name_module_member; the
 // members on the way to a field reached through anonymous members or using
 // fields, member_chain), or one it put where the parser left none (an
-// enum member written without a value gets one, its range {}).
+// enum member written without a value gets one, a #modify block's
+// one-value return its empty message, each with range {}); and a generic's
+// call loses its baked arguments (check_expr.cpp's check_generic_call
+// keeps only the others in args), so a walk after checking never reaches
+// them.
 //
 // An if's or an #if's next arm (else if, else #if) is no child of it,
 // though its else part: a chain of generated arms may be long (parse_if),

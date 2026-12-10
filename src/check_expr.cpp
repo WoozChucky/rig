@@ -4622,8 +4622,8 @@ s32 check_find_using(Checker *c, String name, Array<s32> *path, s32 *root, Array
 
 // The member reaching field `index` of struct s from operand: named as the
 // field (none for an anonymous member), its index and type the field's, at
-// pos and start, ending at `end`, where the name written there ends. The
-// caller makes a late field's type first (check_late_field).
+// pos and start, ending at `end`. The caller makes a late field's type
+// first (check_late_field).
 static Ast_Member *member_link(Checker *c, Ast *operand, Type *s, s32 index, Position pos, Position start,
                                Position end) {
     Type_Field *field = &s->fields[index];
@@ -4649,10 +4649,12 @@ static Ast_Member *member_link(Checker *c, Ast *operand, Type *s, s32 index, Pos
 // lowering and the rest see as fields of fields. A one-field path makes
 // none; the caller makes the member of the last field on the chain returned
 // (check_member's own, check_using_name's member_link), and both pass the
-// written name's position as pos, and its end as end. The first member
-// made takes operand as written, so a pointer is followed once, there, as
-// for a field of its own; a using field that is a pointer is followed by
-// the member after it, as any pointer's field is.
+// written name's position as pos; check_member passes the member's own
+// start and end (its parentheses' when it has them), check_using_name the
+// written name's. The first member made takes operand as written, so a
+// pointer is followed once, there, as for a field of its own; a using
+// field that is a pointer is followed by the member after it, as any
+// pointer's field is.
 static Ast *member_chain(Checker *c, Ast *operand, Type **s, Array<s32> path, Position pos, Position start,
                          Position end) {
     Ast *chain = operand;
@@ -4901,8 +4903,8 @@ static Type *check_member(Checker *c, Ast_Member *m) {
     array_free(&other);
     // Reached through anonymous members or using fields, e becomes the
     // chain of the fields on the way (member_chain), each at the name
-    // written, starting where e does and ending where the name does; m
-    // reaches the last.
+    // written, starting and ending where m does (its range, parentheses
+    // included); m reaches the last.
     m->operand = member_chain(c, m->operand, &s, path, m->pos, m->start, m->span_end);
     m->index = path[path.count - 1];
     array_free(&path);

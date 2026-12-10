@@ -6904,6 +6904,179 @@ TEST(ranges_of_broken_headers_and_loads) {
     arena_free(&a);
 }
 
+TEST(ranges_of_every_kind_of_node) {
+    // Each kind's children (ast_each_child), each with its range: an inner
+    // postfix node ends with its own last token, not its outer one's; a
+    // deferred statement holds its ';'; the block an else if's switch is
+    // wrapped in spans the switch.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "f :: () {\n"
+                              "    y := a[i].x + p.*.z + f(1)(2);\n"
+                              "    u := -x;\n"
+                              "    g(..xs);\n"
+                              "    c := cast(int) y;\n"
+                              "    s := size_of(T) + type_info(T);\n"
+                              "    v := []int;\n"
+                              "    w := #type [..]int;\n"
+                              "    q: (int) -> int = h;\n"
+                              "    r := #run g();\n"
+                              "    defer x = 1;\n"
+                              "    push_context c { }\n"
+                              "    while c { b(); }\n"
+                              "    if a { } else if x == { case 1; }\n"
+                              "}\n"),
+              "1:1-15:2 f :: () {\\n    y := a[i].x + p.*.z + f(1)(2);\\n    u := -x;\\n    g(..xs);\\n"
+              "    c := cast(int) y;\\n    s := size_of(T) + type_info(T);\\n    v := []int;\\n    w := #type [..]int;\\n"
+              "    q: (int) -> int = h;\\n    r := #run g();\\n    defer x = 1;\\n    push_context c { }\\n"
+              "    while c { b(); }\\n    if a { } else if x == { case 1; }\\n}\n"
+              "1:9-15:2 {\\n    y := a[i].x + p.*.z + f(1)(2);\\n    u := -x;\\n    g(..xs);\\n    c := cast(int) y;\\n"
+              "    s := size_of(T) + type_info(T);\\n    v := []int;\\n    w := #type [..]int;\\n    q: (int) -> int = h;\\n"
+              "    r := #run g();\\n    defer x = 1;\\n    push_context c { }\\n    while c { b(); }\\n"
+              "    if a { } else if x == { case 1; }\\n}\n"
+              "2:5-2:35 y := a[i].x + p.*.z + f(1)(2);\n"
+              "2:10-2:34 a[i].x + p.*.z + f(1)(2)\n"
+              "2:10-2:24 a[i].x + p.*.z\n"
+              "2:10-2:16 a[i].x\n"
+              "2:10-2:14 a[i]\n"
+              "2:10-2:11 a\n"
+              "2:12-2:13 i\n"
+              "2:19-2:24 p.*.z\n"
+              "2:19-2:22 p.*\n"
+              "2:19-2:20 p\n"
+              "2:27-2:34 f(1)(2)\n"
+              "2:27-2:31 f(1)\n"
+              "2:27-2:28 f\n"
+              "2:29-2:30 1\n"
+              "2:32-2:33 2\n"
+              "3:5-3:13 u := -x;\n"
+              "3:10-3:12 -x\n"
+              "3:11-3:12 x\n"
+              "4:5-4:12 g(..xs)\n"
+              "4:5-4:6 g\n"
+              "4:7-4:11 ..xs\n"
+              "4:9-4:11 xs\n"
+              "5:5-5:22 c := cast(int) y;\n"
+              "5:10-5:21 cast(int) y\n"
+              "5:15-5:18 int\n"
+              "5:20-5:21 y\n"
+              "6:5-6:36 s := size_of(T) + type_info(T);\n"
+              "6:10-6:35 size_of(T) + type_info(T)\n"
+              "6:10-6:20 size_of(T)\n"
+              "6:18-6:19 T\n"
+              "6:23-6:35 type_info(T)\n"
+              "6:33-6:34 T\n"
+              "7:5-7:16 v := []int;\n"
+              "7:10-7:15 []int\n"
+              "7:10-7:15 []int\n"
+              "7:12-7:15 int\n"
+              "8:5-8:24 w := #type [..]int;\n"
+              "8:10-8:23 #type [..]int\n"
+              "8:16-8:23 [..]int\n"
+              "8:20-8:23 int\n"
+              "9:5-9:25 q: (int) -> int = h;\n"
+              "9:8-9:20 (int) -> int\n"
+              "9:9-9:12 int\n"
+              "9:17-9:20 int\n"
+              "9:23-9:24 h\n"
+              "10:5-10:19 r := #run g();\n"
+              "10:10-10:18 #run g()\n"
+              "10:15-10:18 g()\n"
+              "10:15-10:16 g\n"
+              "11:5-11:17 defer x = 1;\n"
+              "11:11-11:17 x = 1;\n"
+              "11:11-11:12 x\n"
+              "11:15-11:16 1\n"
+              "12:5-12:23 push_context c { }\n"
+              "12:18-12:19 c\n"
+              "12:20-12:23 { }\n"
+              "13:5-13:21 while c { b(); }\n"
+              "13:11-13:12 c\n"
+              "13:13-13:21 { b(); }\n"
+              "13:15-13:18 b()\n"
+              "13:15-13:16 b\n"
+              "14:5-14:38 if a { } else if x == { case 1; }\n"
+              "14:8-14:9 a\n"
+              "14:10-14:13 { }\n"
+              "14:19-14:38 if x == { case 1; }\n"
+              "14:19-14:38 if x == { case 1; }\n"
+              "14:22-14:23 x\n"
+              "14:29-14:36 case 1;\n"
+              "14:29-14:36 case 1;\n"
+              "14:34-14:35 1\n");
+    arena_free(&a);
+}
+
+TEST(ranges_of_recovered_nodes) {
+    // What the parser keeps of what it gave up on spans what it skipped: a
+    // header's error the tokens before its '{' (a switch's '==' not among
+    // them, read again as the switch's), a case's value its tokens to its
+    // ';', the names a broken statement would have declared each its name,
+    // a broken global what was skipped of it, up to the declaration after
+    // it; a load or a library missing its ';' ends at its string, the
+    // tokens skipped after it no part of it.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "f :: () {\n"
+                              "    if n 2 == { case; }\n"
+                              "    if == { case; }\n"
+                              "    while n 3 { }\n"
+                              "    if z == {\n"
+                              "    case 1 +;\n"
+                              "        a();\n"
+                              "    case }\n"
+                              "    a, , c := f();\n"
+                              "}\n"),
+              "1:1-10:2 f :: () {\\n    if n 2 == { case; }\\n    if == { case; }\\n    while n 3 { }\\n    if z == {\\n"
+              "    case 1 +;\\n        a();\\n    case }\\n    a, , c := f();\\n}\n"
+              "1:9-10:2 {\\n    if n 2 == { case; }\\n    if == { case; }\\n    while n 3 { }\\n    if z == {\\n"
+              "    case 1 +;\\n        a();\\n    case }\\n    a, , c := f();\\n}\n"
+              "2:5-2:24 if n 2 == { case; }\n"
+              "2:8-2:11 n 2\n"
+              "2:17-2:22 case;\n"
+              "2:17-2:22 case;\n"
+              "3:5-3:20 if == { case; }\n"
+              "3:8-3:8 \n"
+              "3:13-3:18 case;\n"
+              "3:13-3:18 case;\n"
+              "4:5-4:18 while n 3 { }\n"
+              "4:11-4:14 n 3\n"
+              "4:15-4:18 { }\n"
+              "5:5-8:11 if z == {\\n    case 1 +;\\n        a();\\n    case }\n"
+              "5:8-5:9 z\n"
+              "6:5-7:13 case 1 +;\\n        a();\n"
+              "6:5-7:13 case 1 +;\\n        a();\n"
+              "6:10-6:14 1 +;\n"
+              "6:10-6:11 1\n"
+              "7:9-7:12 a()\n"
+              "7:9-7:10 a\n"
+              "8:5-8:9 case\n"
+              "8:5-8:9 case\n"
+              "8:5-8:9 case\n"
+              "9:5-9:19 a, , c := f();\n"
+              "9:5-9:6 a\n"
+              "9:10-9:11 c\n");
+    CHECK_STR(ranges_dump(&a, "counter : int = 1 2; f :: () {}\n"
+                              "total : int = 1 2;\n"
+                              "g :: () {}\n"),
+              "1:1-1:21 counter : int = 1 2;\n"
+              "1:22-1:32 f :: () {}\n"
+              "1:30-1:32 {}\n"
+              "2:1-2:19 total : int = 1 2;\n"
+              "3:1-3:11 g :: () {}\n"
+              "3:9-3:11 {}\n");
+    CHECK_STR(ranges_dump(&a, "#import \"Basic\" junk\n"
+                              "#load \"a.rig\" more f :: () {}\n"
+                              "lib :: #library \"x\" junk\n"
+                              "g :: () {}\n"),
+              "1:1-1:16 #import \"Basic\"\n"
+              "2:1-2:14 #load \"a.rig\"\n"
+              "2:20-2:30 f :: () {}\n"
+              "2:28-2:30 {}\n"
+              "3:1-3:20 lib :: #library \"x\"\n"
+              "4:1-4:11 g :: () {}\n"
+              "4:9-4:11 {}\n");
+    arena_free(&a);
+}
+
 TEST(a_modify_block_has_its_range) {
     // A #modify block, reached through its generic (Ast_Proc.modify), is a
     // procedure from its directive to its '}'; its results, written
@@ -6945,6 +7118,16 @@ static void count_child(Ast *, void *data) {
     (*(s64 *)data)++;
 }
 
+// Counts node and every node under it, walked as add_range walks them (its
+// children recursively, an if's arms along a loop), keeping no text: a
+// tree of 10,000 arms is too big to print each node's.
+static void count_nodes(Ast *node, void *data) {
+    for (; node; node = ast_next_arm(node)) {
+        (*(s64 *)data)++;
+        ast_each_child(node, count_nodes, data);
+    }
+}
+
 TEST(a_walk_follows_10000_arms_along_a_loop) {
     // An arm's next arm is no child of it (ast_each_child), so a walk that
     // recurses through its children goes no deeper an arm: a chain of
@@ -6975,10 +7158,9 @@ TEST(a_walk_follows_10000_arms_along_a_loop) {
         CHECK_EQ(children, 2);
     }
     // And the whole tree, walked as the range tests walk it.
-    Ranges r = {&a, text, {}};
-    add_range(file->procs[0], &r);
-    CHECK(r.ranges.count > 2 * ARMS * 4);
-    array_free(&r.ranges);
+    s64 nodes = 0;
+    count_nodes(file->procs[0], &nodes);
+    CHECK(nodes > 2 * ARMS * 4);
     token_list_free(list);
     arena_free(&a);
 }

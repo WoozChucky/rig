@@ -19580,21 +19580,30 @@ TEST(named_import_reaches_public_names) {
 TEST(nodes_the_checker_makes_have_their_ranges) {
     // A literal's group of named values (place_named_values) spans its
     // first name to its last value; the members on the way to a field
-    // reached through a using field (member_chain) span the member written;
-    // a using parameter's field chain (Ast_Name.through) spans the name
-    // written, its parentheses left out (issue #309).
+    // reached through a using field (member_chain) span the member written,
+    // its parentheses included; a using parameter's field chain
+    // (Ast_Name.through) spans the name written, its parentheses left out
+    // (issue #309).
     Arena a = arena_make();
     const char *text = "S :: struct { k: int; union { a: int; b: float; }; }\n"
                        "Entity :: struct { id: int; }\n"
                        "P :: struct { using e: Entity; }\n"
                        "main :: () { s := S.{k = 1, a = 2}; }\n"
                        "get :: (p: P) -> int { return p.id; }\n"
-                       "own :: (using p: P) -> int { return (id); }\n";
+                       "own :: (using p: P) -> int { return (id); }\n"
+                       "T :: struct { k: int; struct { x: int; y: int; }; }\n"
+                       "make :: () { t := T.{x = 1, k = 2, y = 3}; }\n"
+                       "inner :: (p: P) -> int { return (p.id); }\n";
     Checked c = check_src(&a, text);
     CHECK_STR(messages(&a, &c.list->diag), "");
     String dump = tree_ranges(&a, text, c.file);
     CHECK_EQ(lines_equal(dump, "4:29-4:34 a = 2"), 1);
     CHECK_EQ(lines_equal(dump, "5:31-5:35 p.id"), 2);
+    // A group of two values ends with its last, k's between them.
+    CHECK_EQ(lines_equal(dump, "8:22-8:41 x = 1, k = 2, y = 3"), 1);
+    // A member in parentheses spans them, and so does the chain's member
+    // made for it.
+    CHECK_EQ(lines_equal(dump, "9:33-9:39 (p.id)"), 2);
     Ast_Proc *own = (Ast_Proc *)top_level_named(c.file, "own");
     Ast_Name *id = (Ast_Name *)((Ast_Return *)own->body->statements[0])->values[0];
     CHECK(id->kind == AST_NAME && id->through);
