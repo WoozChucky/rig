@@ -117,8 +117,18 @@ struct Ast {
     Position start;    // where the node's source starts: its leftmost token, the
                        // outermost '(' around it included; a message about a whole
                        // value points here (ast_new sets it to pos, the parser
-                       // moves it left for operators, calls, parentheses and a
-                       // module's type, J.Value)
+                       // moves it left for operators, calls, parentheses, a
+                       // module's type, J.Value, and an assignment, to its first
+                       // target)
+    Position span_end; // just past its last token, set by the parser (parser.h's "Positions"): the node's
+                       // range is start to span_end. A statement's or a declaration's includes its ';', a
+                       // block's and a body's their '}', an expression's none (an expression statement,
+                       // f(x);, is its expression's node), and one in parentheses, whose start is at the
+                       // outermost '(', the matching ')'. The checker gives the nodes it makes at a
+                       // written name that name's end (check_expr.cpp's name_module_member, member_link,
+                       // place_named_values); {} for one it makes with no text of its own (an instance's
+                       // binding, an enum member's implicit value, a #modify return's empty message).
+                       // Not the derived nodes' `end` fields, which each mean something else
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
@@ -662,7 +672,8 @@ struct Ast_Dot_Name : Ast {
 // + e, x's place worked out once, unless a declared op= serves it (spec
 // 7.13, call below; a declared op makes it derived, still x = x op e), or
 // one with several targets, `a, b = f();`, which receive the call's
-// results in order (op is then TOKEN_EQUAL). pos is the operator's.
+// results in order (op is then TOKEN_EQUAL). pos is the operator's; start
+// is the first target's, so its range is the statement's.
 struct Ast_Call;
 
 struct Ast_Assign : Ast {
@@ -1442,6 +1453,23 @@ T *ast_new(Arena *a, Ast_Kind kind, Position pos) {
 // instance a use makes, so it's the generic's alone, and an instance has
 // none.
 Ast *ast_clone(Arena *a, Ast *node);
+
+// Calls visit(child, data) on each direct child of `node`, of any kind,
+// skipping the null ones; it never recurses, so a walk over a tree
+// recurses through visit. A child is a node `node` holds that the parser
+// wrote: every field ast_clone copies that holds a node (written types,
+// values, statements, parameters, results, fields, an anonymous member's
+// struct, a for's iterator and it_index, cases, a literal's values, an
+// Ast_Error's partial and declares), and the written children of the
+// top-level nodes ast_clone never copies: an Ast_Enum's type_expr and
+// members, and an Ast_Run's operand or, for a top-level #run { }, its
+// proc. What only the checker fills is never visited (an operator's call,
+// a case's it, a #run's value, ...), nor is a generic's #modify block,
+// which no clone has: a walk reaches it through Ast_Proc.modify and
+// Ast_Struct.modify. After checking, a child may be one the checker put in
+// the parser's place (a literal's group of named values,
+// place_named_values; a J.x member made a name, name_module_member).
+void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data);
 
 // The binary operator a compound assignment applies: TOKEN_PLUS for
 // TOKEN_PLUS_EQUAL (x += e is x = x + e), and so on.

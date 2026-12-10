@@ -6553,3 +6553,145 @@ TEST(a_broken_case_keeps_its_switch) {
     token_list_free(list);
     arena_free(&a);
 }
+
+// Every node's range (Ast.span_end, issue #309): the nodes of a parsed
+// program, each with the text from its start to its end.
+
+struct Node_Range {
+    Position start, end;
+    String line;
+};
+
+struct Ranges {
+    Arena *a;
+    const char *text;
+    Array<Node_Range> ranges;
+};
+
+// The byte of `text` at line and column `at`, counted from 0: -1 for no
+// place (line 0), and the text's end past it.
+static s64 text_offset(const char *text, Position at) {
+    if (at.line == 0) return -1;
+    s64 i = 0;
+    for (s32 line = 1; text[i] && line < at.line; i++) {
+        if (text[i] == '\n') line++;
+    }
+    s64 offset = i + at.col - 1;
+    s64 length = (s64)strlen(text);
+    return offset < length ? offset : length;
+}
+
+// Adds node's line to r's ranges, then its children's (ast_each_child).
+static void add_range(Ast *node, void *data) {
+    Ranges *r = (Ranges *)data;
+    s64 from = text_offset(r->text, node->start);
+    s64 to = text_offset(r->text, node->span_end);
+    Array<u8> text = {};
+    for (s64 i = from; i >= 0 && i < to; i++) {
+        if (r->text[i] == '\n') {
+            array_add(&text, (u8)'\\');
+            array_add(&text, (u8)'n');
+        } else {
+            array_add(&text, (u8)r->text[i]);
+        }
+    }
+    String line = string_printf(r->a, "%d:%d-%d:%d " STR_FMT, node->start.line, node->start.col,
+                                node->span_end.line, node->span_end.col, (int)text.count, (const char *)text.data);
+    array_free(&text);
+    array_add(&r->ranges, Node_Range{node->start, node->span_end, line});
+    ast_each_child(node, add_range, data);
+}
+
+// Whether range a comes before range b: by start, and the longer first.
+static bool range_before(Node_Range *a, Node_Range *b) {
+    if (a->start.line != b->start.line) return a->start.line < b->start.line;
+    if (a->start.col != b->start.col) return a->start.col < b->start.col;
+    if (a->end.line != b->end.line) return a->end.line > b->end.line;
+    return a->end.col > b->end.col;
+}
+
+// Every node `text` parses to that its procedures, globals, runs and loads
+// reach (ast_each_child), one line each, `L:C-L:C TEXT`: its range and the
+// text in it, each line break written \n. Sorted by start, the longer
+// range first.
+static String ranges_dump(Arena *a, const char *text) {
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, a, &list->diag);
+    Ranges r = {a, text, {}};
+    for (s64 i = 0; i < file->procs.count; i++) add_range(file->procs[i], &r);
+    for (s64 i = 0; i < file->globals.count; i++) add_range(file->globals[i], &r);
+    for (s64 i = 0; i < file->runs.count; i++) add_range(file->runs[i], &r);
+    for (s64 i = 0; i < file->loads.count; i++) add_range(file->loads[i], &r);
+    // Insertion sort, stable: a program's nodes are few.
+    for (s64 i = 1; i < r.ranges.count; i++) {
+        Node_Range range = r.ranges[i];
+        s64 j = i;
+        for (; j > 0 && range_before(&range, &r.ranges[j - 1]); j--) r.ranges[j] = r.ranges[j - 1];
+        r.ranges[j] = range;
+    }
+    String dump = string_printf(a, "");
+    for (s64 i = 0; i < r.ranges.count; i++) {
+        dump = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(dump), STR_ARG(r.ranges[i].line));
+    }
+    array_free(&r.ranges);
+    token_list_free(list);
+    return dump;
+}
+
+// How many of dump's lines are `line`.
+static s64 lines_equal(String dump, const char *line) {
+    s64 count = 0;
+    s64 n = (s64)strlen(line);
+    for (s64 i = 0; i < dump.count;) {
+        s64 end = i;
+        while (end < dump.count && dump.data[end] != '\n') end++;
+        if (end - i == n && memcmp(dump.data + i, line, (size_t)n) == 0) count++;
+        i = end + 1;
+    }
+    return count;
+}
+
+TEST(every_node_has_its_range) {
+    // A declaration's and a statement's range holds its ';', a block's its
+    // '}', an expression's no ';': an expression statement's is its
+    // expression's.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "Vec2 :: struct { x: float; y: float; }\n"
+                              "f :: () {\n"
+                              "    x := foo(1, b.c) + 2;\n"
+                              "    p: *[2]Vec2 = null;\n"
+                              "}\n"),
+              "1:1-1:39 Vec2 :: struct { x: float; y: float; }\n"
+              "1:18-1:27 x: float;\n"
+              "1:21-1:26 float\n"
+              "1:28-1:37 y: float;\n"
+              "1:31-1:36 float\n"
+              "2:1-5:2 f :: () {\\n    x := foo(1, b.c) + 2;\\n    p: *[2]Vec2 = null;\\n}\n"
+              "2:9-5:2 {\\n    x := foo(1, b.c) + 2;\\n    p: *[2]Vec2 = null;\\n}\n"
+              "3:5-3:26 x := foo(1, b.c) + 2;\n"
+              "3:10-3:25 foo(1, b.c) + 2\n"
+              "3:10-3:21 foo(1, b.c)\n"
+              "3:10-3:13 foo\n"
+              "3:14-3:15 1\n"
+              "3:17-3:20 b.c\n"
+              "3:17-3:18 b\n"
+              "3:24-3:25 2\n"
+              "4:5-4:24 p: *[2]Vec2 = null;\n"
+              "4:8-4:16 *[2]Vec2\n"
+              "4:9-4:16 [2]Vec2\n"
+              "4:10-4:11 2\n"
+              "4:12-4:16 Vec2\n"
+              "4:19-4:23 null\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_statement_has_its_range) {
+    // The variable a broken statement stands for, and its error, span the
+    // statement, from its first token past the last one skipped, its ';';
+    // the expression read before the error keeps its own.
+    Arena a = arena_make();
+    String dump = ranges_dump(&a, "f :: () {\n    x := 1 +;\n}\n");
+    CHECK_EQ(lines_equal(dump, "2:5-2:14 x := 1 +;"), 2);
+    CHECK_EQ(lines_equal(dump, "2:10-2:11 1"), 1);
+    arena_free(&a);
+}

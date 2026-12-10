@@ -58,8 +58,8 @@ static_assert(sizeof(Ast_Name) <= sizeof(Ast_Member), "an Ast_Member has room fo
 // Whether e is a module's name, J.x: an Ast_Name made from one already,
 // or an Ast_Member whose operand, a name not in parentheses and no module's
 // name itself, names a named import where it's written (check_lookup), which
-// is then made that Ast_Name in place: x, at the member's name, starting
-// where the member does, its module J's Ast_Load and module_pos J's place,
+// is then made that Ast_Name in place: x, at the member's name, its range
+// the member's (J.x), its module J's Ast_Load and module_pos J's place,
 // nothing else known yet. Only looked up: nothing is said. Any other e is
 // left as it is.
 static bool name_module_member(Checker *c, Ast *e) {
@@ -75,6 +75,7 @@ static bool name_module_member(Checker *c, Ast *e) {
     name.kind = AST_NAME;
     name.pos = m->pos;
     name.start = m->start;
+    name.span_end = m->span_end;
     name.name = m->name;
     name.module = (Ast_Load *)found;
     name.module_pos = qualifier->pos;
@@ -4621,12 +4622,14 @@ s32 check_find_using(Checker *c, String name, Array<s32> *path, s32 *root, Array
 
 // The member reaching field `index` of struct s from operand: named as the
 // field (none for an anonymous member), its index and type the field's, at
-// pos and start. The caller makes a late field's type first
-// (check_late_field).
-static Ast_Member *member_link(Checker *c, Ast *operand, Type *s, s32 index, Position pos, Position start) {
+// pos and start, ending at `end`, where the name written there ends. The
+// caller makes a late field's type first (check_late_field).
+static Ast_Member *member_link(Checker *c, Ast *operand, Type *s, s32 index, Position pos, Position start,
+                               Position end) {
     Type_Field *field = &s->fields[index];
     Ast_Member *m = ast_new<Ast_Member>(c->arena, AST_MEMBER, pos);
     m->start = start;
+    m->span_end = end;
     m->operand = operand;
     m->name = field->name;
     m->index = index;
@@ -4642,17 +4645,19 @@ static Ast_Member *member_link(Checker *c, Ast *operand, Type *s, s32 index, Pos
 // Reached through anonymous members (spec 3.19), e.key is
 // e.<anonymous>.key, and through using fields (spec 3.21), p.position is
 // p.entity.position: a member for each field on the way but the last
-// (member_link), each at pos and starting at start, which lowering and the
-// rest see as fields of fields. A one-field path makes none; the caller
-// makes the member of the last field on the chain returned (check_member's
-// own, check_using_name's member_link), and both pass the written name's
-// position as pos. The first member made takes operand as written, so a pointer is
-// followed once, there, as for a field of its own; a using field that is a
-// pointer is followed by the member after it, as any pointer's field is.
-static Ast *member_chain(Checker *c, Ast *operand, Type **s, Array<s32> path, Position pos, Position start) {
+// (member_link), each at pos, starting at start and ending at end, which
+// lowering and the rest see as fields of fields. A one-field path makes
+// none; the caller makes the member of the last field on the chain returned
+// (check_member's own, check_using_name's member_link), and both pass the
+// written name's position as pos, and its end as end. The first member
+// made takes operand as written, so a pointer is followed once, there, as
+// for a field of its own; a using field that is a pointer is followed by
+// the member after it, as any pointer's field is.
+static Ast *member_chain(Checker *c, Ast *operand, Type **s, Array<s32> path, Position pos, Position start,
+                         Position end) {
     Ast *chain = operand;
     for (s64 k = 0; k + 1 < path.count; k++) {
-        Ast_Member *m = member_link(c, chain, *s, path[k], pos, start);
+        Ast_Member *m = member_link(c, chain, *s, path[k], pos, start, end);
         *s = type_is_pointer(m->type) ? m->type->pointee : m->type;
         chain = m;
     }
@@ -4695,16 +4700,18 @@ static Type *check_using_name(Checker *c, Ast_Name *name, Using_Name *through) {
                        STR_ARG(name->name), STR_ARG(param->name));
         } else {
             Ast_Name *base = ast_new<Ast_Name>(c->arena, AST_NAME, name->pos);
+            base->span_end = name->span_end;
             base->name = param->name;
             base->decl = param;
             base->type = param->type;
-            // Every member, the last's too, is at the name written.
+            // Every member, the last's too, is at the name written, and
+            // spans it.
             Type *s = using_struct(param);
-            Ast *chain = member_chain(c, base, &s, through->path, name->pos, name->pos);
+            Ast *chain = member_chain(c, base, &s, through->path, name->pos, name->pos, name->span_end);
             s32 last = through->path[through->path.count - 1];
             // The last field's type may be a late one's, not made yet.
             check_late_field(c, s, last);
-            name->through = member_link(c, chain, s, last, name->pos, name->pos);
+            name->through = member_link(c, chain, s, last, name->pos, name->pos, name->span_end);
             t = name->through->type;
         }
     }
@@ -4892,8 +4899,9 @@ static Type *check_member(Checker *c, Ast_Member *m) {
     array_free(&other);
     // Reached through anonymous members or using fields, e becomes the
     // chain of the fields on the way (member_chain), each at the name
-    // written and starting where e does; m reaches the last.
-    m->operand = member_chain(c, m->operand, &s, path, m->pos, m->start);
+    // written, starting where e does and ending where the name does; m
+    // reaches the last.
+    m->operand = member_chain(c, m->operand, &s, path, m->pos, m->start, m->span_end);
     m->index = path[path.count - 1];
     array_free(&path);
     check_late_field(c, s, m->index);
@@ -4932,16 +4940,17 @@ static void check_stray_value(Checker *c, Ast *value) {
 // members (type_find_member), as C's designated initializers reach them,
 // goes to the outermost of them: the values whose names go through one
 // anonymous member are grouped, in order, into a literal of its type made
-// here, untyped, `.{key = k}`, at the first of those names, which takes
-// the member's place in the literal, as if written so. Checked in turn,
-// the group puts its own names where they go, the same way, so an
-// anonymous union reached by two names is a union given two members. A
-// group moves its values away from where they were written, which is the
-// order they're evaluated in (spec 5.17): so each value keeps that place,
-// among the values the program wrote (Ast_Literal.written), the group's
-// own passed on to the groups inside it. A name of an anonymous member
-// still under way isn't found, a circle (check_member_under_way), as
-// e.x's.
+// here, untyped, `.{key = k}`, at the first of those names (its range from
+// there to its last value's end, though the text there may hold others),
+// which takes the member's place in the literal, as if written so.
+// Checked in turn, the group puts its own names where they go, the same
+// way, so an anonymous union reached by two names is a union given two
+// members. A group moves its values away from where they were written,
+// which is the order they're evaluated in (spec 5.17): so each value keeps
+// that place, among the values the program wrote (Ast_Literal.written),
+// the group's own passed on to the groups inside it. A name of an
+// anonymous member still under way isn't found, a circle
+// (check_member_under_way), as e.x's.
 //
 // A literal names its struct's own fields, its anonymous members'
 // included, never one reached through a using field (spec 3.21): that one
@@ -5037,6 +5046,8 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
             array_add(&group->name_positions, at);
             array_add(&group->values, value);
             array_add(&group->written, place);
+            // Its range: from its first name to its last value.
+            group->span_end = value->span_end;
             continue;
         }
         array_add(&values, value);

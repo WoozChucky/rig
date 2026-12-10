@@ -298,6 +298,35 @@ static void keep_partial(Parser *p, Ast *e) {
     p->partial_of = p->statement;
 }
 
+// Where nodes end (Ast.span_end, parser.h's "Positions"): just past the
+// last token read for them, set as each is made whole. A parse_ function's
+// node is ended through ended() as it returns it, which leaves alone a node
+// an inner parse_ function returned and ended already, so an operand keeps
+// its own end; the nodes made in a loop (postfix and binary operators, a
+// literal, a block, a case, a field, a member) and those made of tokens
+// read already are ended where they're made.
+
+// Just past token t: its column and its text's bytes, and the '#' a
+// directive's text leaves out (lexer.h). No token spans lines: a string
+// ends at its line (spec 2.10).
+static Position token_end(Token *t) {
+    s32 width = (s32)t->text.count + (t->kind == TOKEN_DIRECTIVE ? 1 : 0);
+    return {t->pos.file, t->pos.line, t->pos.col + width};
+}
+
+// Ends node just past the last token read.
+static void finish(Parser *p, Ast *node) {
+    node->span_end = token_end(&p->tokens[p->next - 1]);
+}
+
+// node, ended just past the last token read (finish) unless it's ended
+// already; null stays null.
+template<typename T>
+static T *ended(Parser *p, T *node) {
+    if (node && node->span_end.line == 0) finish(p, node);
+    return node;
+}
+
 static Ast *parse_expression(Parser *p, int min_precedence);
 static Ast *parse_unary(Parser *p);
 static Ast_Type *parse_type(Parser *p);
@@ -453,7 +482,7 @@ static Ast *parse_type_info(Parser *p) {
 static Ast *parse_type_value(Parser *p, Token *at) {
     Ast_Type_Value *value = ast_new<Ast_Type_Value>(p->arena, AST_TYPE_VALUE, at->pos);
     value->type_expr = parse_type_below(p);
-    return value->type_expr ? value : nullptr;
+    return value->type_expr ? ended(p, value) : nullptr;
 }
 
 // primary = IDENT | INT | FLOAT | STRING | 'true' | 'false' | 'null' | 'context'
@@ -486,7 +515,9 @@ static Ast *parse_type_value(Parser *p, Token *at) {
 // #system_library there (`x :: #library "lib/x";` in a body) is always
 // "#library can only be at the top level", with no such exception, its
 // message giving a declaration as the example (error_misplaced_library).
-static Ast *parse_primary(Parser *p) {
+//
+// read_primary reads it; parse_primary ends its node (ended).
+static Ast *read_primary(Parser *p) {
     Token *t = peek(p);
     p->height = 0;  // a name or a literal; parentheses say otherwise below
     switch (t->kind) {
@@ -578,19 +609,25 @@ static Ast *parse_primary(Parser *p) {
     case TOKEN_LPAREN: {
         // Parentheses only group, so they add no node (though they are a
         // level, MAX_DEPTH); the value inside starts at the '(' though, for
-        // messages about the whole value.
+        // messages about the whole value, and so ends at the ')', its range
+        // balanced.
         advance(p);
         if (!open_level(p)) return nullptr;
         Ast *inner = parse_expression(p, 1);
         p->levels--;
         if (!inner || !set_height(p, p->height + 1) || !expect(p, TOKEN_RPAREN)) return nullptr;
         inner->start = t->pos;
+        finish(p, inner);
         return inner;
     }
     default:
         error_expected_or_load(p, "an expression");
         return nullptr;
     }
+}
+
+static Ast *parse_primary(Parser *p) {
+    return ended(p, read_primary(p));
 }
 
 // fields = [field {',' field} [',']]
@@ -641,6 +678,7 @@ static Ast *parse_literal(Parser *p, Ast_Type *type_expr, s32 type_height, Token
         advance(p);
     }
     if (!expect(p, close) || !set_height(p, height + 1)) return nullptr;
+    finish(p, literal);
     return literal;
 }
 
@@ -657,11 +695,13 @@ static bool module_member(Ast *e) {
 
 // The written type of `kind` (AST_TYPE_NAME or AST_TYPE_INSTANCE) that
 // a module's member names (module_member): J.Value as parse_type reads it,
-// at the member's name, starting at its qualifier.
+// at the member's name, starting at its qualifier and ending where the
+// member does (an instance's caller ends it at its call's ')').
 static Ast_Type *member_type(Parser *p, Ast_Member *member, Ast_Kind kind) {
     Ast_Name *qualifier = (Ast_Name *)member->operand;
     Ast_Type *type = ast_new<Ast_Type>(p->arena, kind, member->pos);
     type->start = qualifier->start;
+    type->span_end = member->span_end;
     type->name = member->name;
     type->qualifier = qualifier->name;
     type->qualifier_pos = qualifier->pos;
@@ -698,6 +738,7 @@ static Ast *parse_postfix(Parser *p) {
                 advance(p);
                 Ast_Deref *deref = ast_new<Ast_Deref>(p->arena, AST_DEREF, dot->pos);
                 deref->start = e->start;
+                finish(p, deref);
                 deref->operand = e;
                 if (!set_height(p, p->height + 1)) return nullptr;
                 e = deref;
@@ -705,6 +746,7 @@ static Ast *parse_postfix(Parser *p) {
                 advance(p);
                 Ast_Member *member = ast_new<Ast_Member>(p->arena, AST_MEMBER, after->pos);
                 member->start = e->start;
+                finish(p, member);
                 member->operand = e;
                 member->name = after->text;
                 member->index = -1;
@@ -716,6 +758,7 @@ static Ast *parse_postfix(Parser *p) {
                 // elements' type. A type is never in parentheses, so
                 // (Vec2).{1} is no literal.
                 Ast_Type *type = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, e->pos);
+                type->span_end = e->span_end;
                 type->name = ((Ast_Name *)e)->name;
                 e = parse_literal(p, type, 0, dot, e->start);
             } else if ((after->kind == TOKEN_LBRACE || after->kind == TOKEN_LBRACKET) && module_member(e)) {
@@ -727,6 +770,7 @@ static Ast *parse_postfix(Parser *p) {
                 // member a level the instance hasn't: its height is its
                 // arguments' and its own '(' (a name's call's is the same).
                 Ast_Type *type = member_type(p, (Ast_Member *)call->callee, AST_TYPE_INSTANCE);
+                type->span_end = call->span_end;
                 type->args = call->args;
                 type->end = call_end;
                 e = parse_literal(p, type, call_args_height + 1, dot, e->start);
@@ -743,6 +787,7 @@ static Ast *parse_postfix(Parser *p) {
                 // made by parse_primary's parentheses and so not `call`.
                 // The literal keeps the call's height (p->height still).
                 Ast_Type *type = ast_new<Ast_Type>(p->arena, AST_TYPE_INSTANCE, call->callee->pos);
+                type->span_end = call->span_end;  // its start is the call's, the name's
                 type->name = ((Ast_Name *)call->callee)->name;
                 type->args = call->args;
                 type->end = call_end;
@@ -768,6 +813,7 @@ static Ast *parse_postfix(Parser *p) {
             if (!index->index) return nullptr;
             if (p->height > height) height = p->height;
             if (!set_height(p, height + 1) || !expect(p, TOKEN_RBRACKET)) return nullptr;
+            finish(p, index);
             e = index;
             continue;
         }
@@ -795,6 +841,7 @@ static Ast *parse_postfix(Parser *p) {
         Token *close = expect(p, TOKEN_RPAREN);
         if (!close) return nullptr;
         call_end = close->pos;
+        finish(p, call);
         e = call;
     }
 }
@@ -850,7 +897,9 @@ static Ast *parse_cast(Parser *p) {
 // sum. Its node is an Ast_Run, at the '#run'. A block isn't an expression,
 // so #run { ... } is only the top level's (parse_run): here the '{' is
 // "expected an expression".
-static Ast *parse_unary(Parser *p) {
+//
+// read_unary reads it; parse_unary ends its node (ended), a cast's too.
+static Ast *read_unary(Parser *p) {
     Token *op = peek(p);
     if (op->kind == TOKEN_CAST) return parse_cast(p);
     bool run = is_directive(op, "run");
@@ -876,6 +925,10 @@ static Ast *parse_unary(Parser *p) {
     unary->op = op->kind;
     unary->operand = operand;
     return unary;
+}
+
+static Ast *parse_unary(Parser *p) {
+    return ended(p, read_unary(p));
 }
 
 // How tightly a binary operator holds its operands, Go's levels (spec 6.1):
@@ -969,9 +1022,8 @@ static Ast *parse_expression(Parser *p, int min_precedence) {
         binary->op = op->kind;
         binary->left = left;
         binary->right = right;
-        Token *last = &p->tokens[p->next - 1];  // the right operand's last token
-        s32 width = (s32)last->text.count + (last->kind == TOKEN_DIRECTIVE ? 1 : 0);  // a directive's '#'
-        binary->end = {last->pos.file, last->pos.line, last->pos.col + width};
+        finish(p, binary);  // past the right operand's last token
+        binary->end = binary->span_end;
         left = binary;
     }
     return left;
@@ -1298,6 +1350,7 @@ static Ast *parse_multi_var(Parser *p) {
     for (;;) {
         Token *name = advance(p);
         Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
+        var->span_end = token_end(name);  // its name: the statement is the Ast_Multi_Var's
         var->name = name->text;
         array_add(&multi->vars, var);
         if (advance(p)->kind == TOKEN_COLON_EQUAL) break;  // else the ',' before the next name
@@ -1472,6 +1525,12 @@ static bool skip_to_header_brace(Parser *p, s64 from) {
 static Ast_Error *header_error(Parser *p, s64 from) {
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
     error->end = p->next > from ? p->tokens[p->next - 1].pos : error->pos;  // `while {` skips none
+    // Its range: the tokens skipped, none for `while {`, at the '{'.
+    if (p->next > from) {
+        finish(p, error);
+    } else {
+        error->span_end = error->pos;
+    }
     if (p->partial && p->partial_of == p->statement) error->partial = p->partial;
     p->partial = nullptr;  // taken: a later error of the statement keeps its own
     return error;
@@ -1616,6 +1675,10 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
                 fine = false;
             }
         }
+        // The case, and its statements' block, end with its last statement,
+        // or its #through's ';'.
+        finish(p, k);
+        k->block->span_end = k->span_end;
         array_add(&s->cases, k);
     }
     p->blocks--;
@@ -1624,8 +1687,20 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     // with no '}' read, as a block does (parse_block_rest), or at the
     // statement its '}' was found forgotten before.
     s->end = p->resume >= 0 || cut ? peek(p)->pos : advance(p)->pos;
+    finish(p, s);
     for (s64 i = 0; i < s->cases.count; i++) s->cases[i]->block->end = s->end;
     return s;
+}
+
+// The chain of an if's arms, or an #if's, that starts with `first`
+// (parse_if, parse_if_directive), each arm ended where the chain ends, at
+// the last token read: an arm's range holds its else part, so the arms
+// after it, which the statement's end (ended) never reaches. Along a loop,
+// as the chain is read.
+template<typename T>
+static T *finish_arms(Parser *p, T *first) {
+    for (Ast *arm = first; arm && arm->kind == first->kind; arm = ((T *)arm)->else_part) finish(p, arm);
+    return first;
 }
 
 // if = 'if' expression block ['else' (block | if)]
@@ -1716,8 +1791,9 @@ static Ast *parse_if(Parser *p) {
             Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, keyword->pos);
             array_add(&block->statements, (Ast *)s);
             block->end = s->end;
+            block->span_end = s->span_end;
             last->else_part = block;
-            return first;
+            return finish_arms(p, first);
         }
         if (complete) {
             diag_error(p->diag, complete->pos, "#complete is for a switch, as in if #complete x == { ... }");
@@ -1730,7 +1806,7 @@ static Ast *parse_if(Parser *p) {
         branch->condition = condition;
         branch->then_block = parse_then_block(p);
         if (!branch->then_block) return nullptr;
-        if (peek(p)->kind != TOKEN_ELSE) return first;
+        if (peek(p)->kind != TOKEN_ELSE) return finish_arms(p, first);
         advance(p);
         if (peek(p)->kind == TOKEN_LBRACE) break;  // else { ... }, the chain's end
         // Neither an 'if' nor a '{' after the else is "expected '{'", and
@@ -1740,7 +1816,7 @@ static Ast *parse_if(Parser *p) {
         lost = peek(p)->kind != TOKEN_IF;
     }
     last->else_part = parse_block(p);
-    return last->else_part ? first : nullptr;
+    return last->else_part ? finish_arms(p, first) : nullptr;
 }
 
 static Ast_Block *parse_top_level_block(Parser *p);
@@ -1786,7 +1862,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         }
         arm->then_block = top_level ? parse_top_level_block(p) : parse_then_block(p);
         if (!arm->then_block) return nullptr;
-        if (peek(p)->kind != TOKEN_ELSE) return first;
+        if (peek(p)->kind != TOKEN_ELSE) return finish_arms(p, first);
         advance(p);
         if (peek(p)->kind == TOKEN_IF) {
             diag_error(p->diag, peek(p)->pos,
@@ -1801,7 +1877,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         return nullptr;
     }
     last->else_part = top_level ? parse_top_level_block(p) : parse_block(p);
-    return last->else_part ? first : nullptr;
+    return last->else_part ? finish_arms(p, first) : nullptr;
 }
 
 // while = 'while' expression block
@@ -1826,9 +1902,12 @@ static Ast *parse_while(Parser *p) {
 }
 
 // One of the read-only variables a for loop declares: it (or the iterator's
-// own name) and it_index. The checker gives it its type.
-static Ast_Var *loop_variable(Parser *p, String name, Position pos) {
-    Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, pos);
+// own name) and it_index, at token `at` and its range: the name, or the
+// 'for' of an implicit one, which has no text of its own. The checker gives
+// it its type.
+static Ast_Var *loop_variable(Parser *p, String name, Token *at) {
+    Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, at->pos);
+    var->span_end = token_end(at);
     var->name = name;
     var->is_iterator = true;
     return var;
@@ -1895,11 +1974,11 @@ static Ast *parse_for(Parser *p) {
     if (named_iterator) {
         Token *name = advance(p);
         advance(p);
-        loop->iterator = loop_variable(p, name->text, name->pos);
+        loop->iterator = loop_variable(p, name->text, name);
     } else {
-        loop->iterator = loop_variable(p, str("it"), keyword->pos);
+        loop->iterator = loop_variable(p, str("it"), keyword);
     }
-    loop->index = loop_variable(p, str("it_index"), keyword->pos);
+    loop->index = loop_variable(p, str("it_index"), keyword);
     s64 from = p->next;
     loop->first = parse_expression(p, 1);
     if (!loop->first) return recover_for_header(p, loop, from);
@@ -1972,7 +2051,7 @@ static Ast *parse_defer(Parser *p) {
     }
     p->blocks++;
     reach_in_body(p, body_blocks(p));
-    Ast *statement = parse_statement(p);
+    Ast *statement = ended(p, parse_statement(p));  // with its ';', as parse_statements ends one
     p->blocks--;
     if (!statement) return nullptr;
     if (statement->kind == AST_VAR || statement->kind == AST_CONST || statement->kind == AST_MULTI_VAR) {
@@ -2096,6 +2175,7 @@ static Ast *parse_statement(Parser *p) {
         Token *op = expect(p, TOKEN_EQUAL);
         if (!op) return nullptr;
         Ast_Assign *assign = ast_new<Ast_Assign>(p->arena, AST_ASSIGN, op->pos);
+        assign->start = e->start;  // its first target's: its range is the statement's
         assign->op = TOKEN_EQUAL;
         assign->targets = targets;
         assign->value = parse_expression(p, 1);
@@ -2106,6 +2186,7 @@ static Ast *parse_statement(Parser *p) {
     if (is_assignment_operator(op->kind)) {
         advance(p);
         Ast_Assign *assign = ast_new<Ast_Assign>(p->arena, AST_ASSIGN, op->pos);
+        assign->start = e->start;  // its target's, as above
         assign->op = op->kind;
         array_add(&assign->targets, e);
         assign->value = parse_expression(p, 1);
@@ -2221,9 +2302,11 @@ static Ast_Block *parse_block_rest(Parser *p, Token *open) {
     parse_statements(p, block, false, brace_indent(p));
     // A block never closed ends at the token the top level resumes at,
     // which is the top level's, and one whose '}' is missing before an else
-    // at the else, the if's: no '}' is read.
+    // at the else, the if's: no '}' is read, and its range ends with its
+    // last statement.
     block->end = peek(p)->pos;
     if (p->resume < 0 && peek(p)->kind == TOKEN_RBRACE) advance(p);
+    finish(p, block);
     return block;
 }
 
@@ -2562,6 +2645,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
 // gives way to a declaration of the name in its block, silently.
 static Ast_Var *guessed_var(Parser *p, Token *name) {
     Ast_Var *var = ast_new<Ast_Var>(p->arena, AST_VAR, name->pos);
+    var->span_end = token_end(name);
     var->name = name->text;
     var->is_guess = true;
     return var;
@@ -2693,6 +2777,7 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     Token *first = &p->tokens[start];
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, first->pos);
     error->end = p->tokens[end - 1].pos;
+    finish(p, error);  // past the last token skipped
     if (whole && p->partial && p->partial_of == start) error->partial = p->partial;
     // The type, read whole before the error, is kept when a '=' follows it,
     // or a line, its ';' forgotten; another token right after it means the
@@ -2705,6 +2790,7 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case) {
     Token_Kind after = end > start + 1 ? p->tokens[start + 1].kind : TOKEN_EOF;
     if (first->kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
         Ast_Var *var = guessed_var(p, first);
+        var->span_end = error->span_end;  // the statement it stands for, not its name alone
         var->type_expr = type;
         var->value = error;
         return var;
@@ -2795,6 +2881,7 @@ static Ast *recover_case_value(Parser *p, s64 start) {
     p->recovered++;
     Ast_Error *error = ast_new<Ast_Error>(p->arena, AST_ERROR, p->tokens[from].pos);
     error->end = p->tokens[end - 1].pos;
+    finish(p, error);  // past the last token skipped, or the 'case' alone
     if (end >= failed && p->partial && p->partial_of == start) error->partial = p->partial;
     return error;
 }
@@ -2987,6 +3074,9 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
             RIG_ASSERT(p->resume < 0);
             statement = recover_statement(p, start, in_case);
         }
+        // With its ';', or what was skipped of it; an expression statement
+        // is its expression, which has its range already.
+        ended(p, statement);
         p->statement = outer_statement;
         p->partial = nullptr;
         array_add(&block->statements, statement);
@@ -3108,7 +3198,7 @@ static Ast_Type *parse_type(Parser *p) {
                     (peek(p, 1)->kind == TOKEN_LPAREN ||
                      (qualified_name_follows(p, 0) && peek(p, 3)->kind == TOKEN_LPAREN));
     if (t->kind != TOKEN_STAR && t->kind != TOKEN_LBRACKET && t->kind != TOKEN_LPAREN && !instance) {
-        return parse_type_level(p);
+        return ended(p, parse_type_level(p));
     }
     if (open_levels(p) >= MAX_DEPTH) {
         diag_error(p->diag, t->pos, "types are nested too deeply (more than %d levels)", MAX_DEPTH);
@@ -3116,7 +3206,7 @@ static Ast_Type *parse_type(Parser *p) {
     }
     p->type_levels++;
     reach(p, open_levels(p));
-    Ast_Type *type = parse_type_level(p);
+    Ast_Type *type = ended(p, parse_type_level(p));
     p->type_levels--;
     return type;
 }
@@ -3525,7 +3615,7 @@ static Ast_Param *parse_param(Parser *p) {
         param->default_levels = take_deepest(p);
         if (!param->default_value) return nullptr;
     }
-    return param;
+    return ended(p, param);
 }
 
 // C's bare '..' that ends a variadic C function's parameter list, the
@@ -3568,11 +3658,13 @@ static Ast_Modify *parse_modify(Parser *p) {
     const char *results[] = {"bool", "string"};
     for (const char *result : results) {
         Ast_Type *type = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, directive->pos);
+        type->span_end = token_end(directive);  // written nowhere: the directive stands for it
         type->name = str(result);
         array_add(&proc->results, type);
     }
     proc->body = parse_body(p, proc);
     if (!proc->body) return nullptr;
+    finish(p, proc);  // the directive and its block
     proc->modify_of = modify;
     modify->proc = proc;
     return modify;
@@ -3980,7 +4072,9 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
             p->anonymous++;
             bool fine = parse_members(p, inner);
             p->anonymous--;
+            if (fine) finish(p, inner);  // its keyword to its '}'
             if (!fine || !expect(p, TOKEN_SEMICOLON)) return false;
+            finish(p, field);  // and its ';'
             array_add(&s->fields, field);
             continue;
         }
@@ -4005,6 +4099,7 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
         field->is_using = is_using;
         field->type_expr = parse_whole_type(p);
         if (!field->type_expr || !expect(p, TOKEN_SEMICOLON)) return false;
+        finish(p, field);
         array_add(&s->fields, field);
     }
     report_misplaced_loads(p, &loads);
@@ -4059,6 +4154,7 @@ static bool parse_struct_params(Parser *p, Ast_Struct *s) {
             diag_error(p->diag, peek(p)->pos, "a struct's parameter can't have a default value, for now");
             return false;
         }
+        finish(p, param);
         array_add(&s->params, param);
         if (peek(p)->kind != TOKEN_COMMA) break;
         advance(p);
@@ -4105,6 +4201,7 @@ static Ast *parse_struct(Parser *p, Token *name) {
         if (peek(p)->kind == TOKEN_IDENT) {
             Token *type = advance(p);
             s->tag_expr = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, type->pos);
+            s->tag_expr->span_end = token_end(type);
             s->tag_expr->name = type->text;
         }
     }
@@ -4155,6 +4252,7 @@ static Ast *parse_enum(Parser *p, Token *name) {
     if (peek(p)->kind == TOKEN_IDENT) {
         Token *type = advance(p);
         e->type_expr = ast_new<Ast_Type>(p->arena, AST_TYPE_NAME, type->pos);
+        e->type_expr->span_end = token_end(type);
         e->type_expr->name = type->text;
     }
     if (!expect(p, TOKEN_LBRACE)) return nullptr;
@@ -4192,6 +4290,7 @@ static Ast *parse_enum(Parser *p, Token *name) {
             if (!member->value) return nullptr;
         }
         if (!expect(p, TOKEN_SEMICOLON)) return nullptr;
+        finish(p, member);
         array_add(&e->members, member);
     }
     report_misplaced_loads(p, &loads);
@@ -4256,7 +4355,12 @@ static Ast *parse_load(Parser *p, Token *alias) {
         load->alias = alias->text;
         load->alias_pos = alias->pos;
     }
-    if (!expect(p, TOKEN_SEMICOLON)) {
+    // It ends at its ';', or, missing it, at its string: what the recovery
+    // passes over after it isn't its own.
+    finish(p, load);
+    if (expect(p, TOKEN_SEMICOLON)) {
+        finish(p, load);
+    } else {
         s64 resume = declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
             resume_after_stray_tokens(p, p->next, resume);
@@ -4331,7 +4435,10 @@ static Ast *parse_library(Parser *p, Token *name) {
     library->path_pos = path->pos;
     library->is_system = is_system;
     library->is_dynamic = is_dynamic;
-    if (!expect(p, TOKEN_SEMICOLON)) {
+    finish(p, library);  // as a load's (parse_load)
+    if (expect(p, TOKEN_SEMICOLON)) {
+        finish(p, library);
+    } else {
         s64 resume = declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
             resume_after_stray_tokens(p, p->next, resume);
@@ -4362,6 +4469,7 @@ static Ast *parse_run(Parser *p) {
         proc->name = str("#run");
         proc->body = parse_body(p, proc);
         if (!proc->body) return nullptr;
+        finish(p, proc);  // the run's range
         run->proc = proc;
         return run;
     }
@@ -4984,7 +5092,7 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             RIG_ASSERT(p->next <= resume);
             Token_Kind after = p->tokens[start + 1].kind;
             if (p->tokens[start].kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
-                Ast *broken = broken_entry(p, start);
+                Ast *broken = ended(p, broken_entry(p, start));
                 take_visibility(p, broken);
                 array_add(into, broken);
             }
@@ -5000,6 +5108,8 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         decl = broken_entry(p, start);
         skip_to_next_declaration(p, start);
     }
+    // With its ';' or its '}'; a broken entry with what was skipped of it.
+    ended(p, decl);
     take_visibility(p, decl);
     array_add(into, decl);
 }
@@ -5074,7 +5184,10 @@ static Ast_Block *parse_top_level_block(Parser *p) {
         parse_top_level_declaration(p, &block->statements);
     }
     p->declaration = declaration;
-    if (block) block->end = advance(p)->pos;
+    if (block) {
+        block->end = advance(p)->pos;
+        finish(p, block);
+    }
     p->branches--;
     p->blocks--;
     return block;

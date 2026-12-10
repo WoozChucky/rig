@@ -841,11 +841,13 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
 // turn; what the checker writes is left zero, as ast_new leaves it, but for
 // the -1 the parser itself puts in a member's index.
 
-// A new node of from's struct and kind, at its places, nothing else set.
+// A new node of from's struct and kind, at its places (its range too),
+// nothing else set.
 template<typename T>
 static T *node_like(Arena *a, T *from) {
     T *to = ast_new<T>(a, from->kind, from->pos);
     to->start = from->start;
+    to->span_end = from->span_end;
     return to;
 }
 
@@ -1287,6 +1289,205 @@ Ast *ast_clone(Arena *a, Ast *node) {
     }
     RIG_ASSERT(!"not a node a procedure or a struct holds");
     return nullptr;
+}
+
+// Visiting a node's children (ast_each_child): one, if there is one, and
+// each of a list.
+
+static void visit_child(Ast *child, void (*visit)(Ast *, void *), void *data) {
+    if (child) visit(child, data);
+}
+
+template<typename T>
+static void visit_children(Array<T *> list, void (*visit)(Ast *, void *), void *data) {
+    for (s64 i = 0; i < list.count; i++) visit_child(list[i], visit, data);
+}
+
+void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data) {
+    switch (node->kind) {
+    case AST_PROC: {
+        Ast_Proc *proc = (Ast_Proc *)node;
+        visit_children(proc->params, visit, data);
+        visit_children(proc->results, visit, data);
+        visit_child(proc->body, visit, data);
+        break;
+    }
+    case AST_PARAM: {
+        Ast_Param *param = (Ast_Param *)node;
+        visit_child(param->type_expr, visit, data);
+        visit_child(param->default_value, visit, data);
+        break;
+    }
+    case AST_TYPE_NAME:
+    case AST_TYPE_POINTER:
+    case AST_TYPE_ARRAY:
+    case AST_TYPE_VIEW:
+    case AST_TYPE_RESIZABLE:
+    case AST_TYPE_PROC:
+    case AST_TYPE_INSTANCE: {
+        Ast_Type *type = (Ast_Type *)node;
+        visit_child(type->pointee, visit, data);
+        visit_child(type->count, visit, data);
+        visit_child(type->element, visit, data);
+        visit_children(type->params, visit, data);
+        visit_children(type->results, visit, data);
+        visit_children(type->args, visit, data);
+        break;
+    }
+    case AST_BLOCK: visit_children(((Ast_Block *)node)->statements, visit, data); break;
+    case AST_CALL: {
+        Ast_Call *call = (Ast_Call *)node;
+        visit_child(call->callee, visit, data);
+        visit_children(call->args, visit, data);
+        break;
+    }
+    case AST_VAR: {
+        Ast_Var *var = (Ast_Var *)node;
+        visit_child(var->type_expr, visit, data);
+        visit_child(var->value, visit, data);
+        break;
+    }
+    case AST_CONST: visit_child(((Ast_Const *)node)->value, visit, data); break;
+    case AST_ASSIGN: {
+        Ast_Assign *assign = (Ast_Assign *)node;
+        visit_children(assign->targets, visit, data);
+        visit_child(assign->value, visit, data);
+        break;
+    }
+    case AST_RETURN: visit_children(((Ast_Return *)node)->values, visit, data); break;
+    case AST_UNARY: visit_child(((Ast_Unary *)node)->operand, visit, data); break;
+    case AST_SPREAD: visit_child(((Ast_Spread *)node)->operand, visit, data); break;
+    case AST_DEREF: visit_child(((Ast_Deref *)node)->operand, visit, data); break;
+    case AST_BINARY: {
+        Ast_Binary *binary = (Ast_Binary *)node;
+        visit_child(binary->left, visit, data);
+        visit_child(binary->right, visit, data);
+        break;
+    }
+    case AST_IF: {
+        Ast_If *branch = (Ast_If *)node;
+        visit_child(branch->condition, visit, data);
+        visit_child(branch->then_block, visit, data);
+        visit_child(branch->else_part, visit, data);
+        break;
+    }
+    case AST_IF_DIRECTIVE: {
+        Ast_If_Directive *arm = (Ast_If_Directive *)node;
+        visit_child(arm->condition, visit, data);
+        visit_child(arm->then_block, visit, data);
+        visit_child(arm->else_part, visit, data);
+        break;
+    }
+    case AST_WHILE: {
+        Ast_While *loop = (Ast_While *)node;
+        visit_child(loop->condition, visit, data);
+        visit_child(loop->body, visit, data);
+        break;
+    }
+    case AST_FOR: {
+        Ast_For *loop = (Ast_For *)node;
+        visit_child(loop->iterator, visit, data);
+        visit_child(loop->index, visit, data);
+        visit_child(loop->first, visit, data);
+        visit_child(loop->last, visit, data);
+        visit_child(loop->sequence, visit, data);
+        visit_child(loop->body, visit, data);
+        break;
+    }
+    case AST_CAST: {
+        Ast_Cast *cast = (Ast_Cast *)node;
+        visit_child(cast->type_expr, visit, data);
+        visit_child(cast->value, visit, data);
+        break;
+    }
+    case AST_MULTI_VAR: {
+        Ast_Multi_Var *multi = (Ast_Multi_Var *)node;
+        visit_children(multi->vars, visit, data);
+        visit_child(multi->value, visit, data);
+        break;
+    }
+    case AST_SIZE_OF: visit_child(((Ast_Size_Of *)node)->type_expr, visit, data); break;
+    case AST_TYPE_INFO: visit_child(((Ast_Type_Info *)node)->type_expr, visit, data); break;
+    case AST_TYPE_VALUE: visit_child(((Ast_Type_Value *)node)->type_expr, visit, data); break;
+    case AST_MEMBER: visit_child(((Ast_Member *)node)->operand, visit, data); break;
+    case AST_LITERAL: {
+        Ast_Literal *literal = (Ast_Literal *)node;
+        visit_child(literal->type_expr, visit, data);
+        visit_children(literal->values, visit, data);
+        break;
+    }
+    case AST_INDEX: {
+        Ast_Index *index = (Ast_Index *)node;
+        visit_child(index->operand, visit, data);
+        visit_child(index->index, visit, data);
+        break;
+    }
+    case AST_RUN: {
+        Ast_Run *run = (Ast_Run *)node;
+        visit_child(run->operand, visit, data);
+        visit_child(run->proc, visit, data);
+        break;
+    }
+    case AST_DEFER: visit_child(((Ast_Defer *)node)->statement, visit, data); break;
+    case AST_PUSH_CONTEXT: {
+        Ast_Push_Context *push = (Ast_Push_Context *)node;
+        visit_child(push->context, visit, data);
+        visit_child(push->block, visit, data);
+        break;
+    }
+    case AST_SWITCH: {
+        Ast_Switch *s = (Ast_Switch *)node;
+        visit_child(s->value, visit, data);
+        visit_children(s->cases, visit, data);
+        break;
+    }
+    case AST_CASE: {
+        Ast_Case *k = (Ast_Case *)node;
+        visit_child(k->value, visit, data);
+        visit_child(k->block, visit, data);
+        break;
+    }
+    case AST_STRUCT: {
+        Ast_Struct *s = (Ast_Struct *)node;
+        visit_child(s->tag_expr, visit, data);
+        visit_children(s->params, visit, data);
+        visit_children(s->fields, visit, data);
+        break;
+    }
+    case AST_FIELD: {
+        Ast_Field *field = (Ast_Field *)node;
+        visit_child(field->type_expr, visit, data);
+        visit_child(field->anonymous, visit, data);
+        break;
+    }
+    case AST_ENUM: {
+        Ast_Enum *e = (Ast_Enum *)node;
+        visit_child(e->type_expr, visit, data);
+        visit_children(e->members, visit, data);
+        break;
+    }
+    case AST_ERROR: {
+        Ast_Error *error = (Ast_Error *)node;
+        visit_child(error->partial, visit, data);
+        visit_children(error->declares, visit, data);
+        break;
+    }
+    case AST_NAME:
+    case AST_STRING:
+    case AST_INT:
+    case AST_FLOAT:
+    case AST_BOOL:
+    case AST_BREAK:
+    case AST_CONTINUE:
+    case AST_NULL:
+    case AST_CONTEXT:
+    case AST_CALLER_LOCATION:
+    case AST_DOT_NAME:
+    case AST_LOAD:
+    case AST_BUILTIN:
+    case AST_ALIAS:
+    case AST_LIBRARY: break;
+    }
 }
 
 static String finish(Arena *a, Array<u8> *buffer) {
