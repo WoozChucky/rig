@@ -63,3 +63,8 @@
 #include "bindings.cpp"
 #include "bindings_check.cpp"
 #include "bindings_clang.cpp"
+// rig lsp, the language server (lsp.h), and JSON, which it speaks and which
+// rig lsp-check writes its index in (json.h); then the server's threads and
+// children (lsp_os.h), the host's, its documents (lsp_text.h), its programs
+// (lsp_programs.h), its scheduler (lsp_checks.h) and the server (lsp.h).
+#include "json.cpp"
