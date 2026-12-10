@@ -1371,10 +1371,11 @@
 //   or a type parameter of a name another has is "'T' is already declared
 //   at PATH:L:C", at the later one; a $T, or a baked parameter ($int: int,
 //   $int: Type), of a built-in type's name is "'int' is a built-in type".
-// - Its body is type-checked only as each instance's, never on its own:
-//   on its own its names are walked (check_generic.cpp's
-//   check_generic_names), once, in its turn in check()'s pass over the
-//   bodies or for the first of its instances' bodies checked before that.
+// - Outside editor mode, its body is type-checked only as each
+//   instance's, never on its own: on its own its names are walked
+//   (check_generic.cpp's check_generic_names), once, in its turn in
+//   check()'s pass over the bodies or for the first of its instances'
+//   bodies checked before that.
 //   A name declared nowhere is "unknown identifier 'x'" ("unknown type
 //   'Foo'" where a type is written), said at the generic with no instance
 //   chain; what depends on T (a member's name, a .NAME, a literal's field
@@ -1383,7 +1384,11 @@
 //   identifier is said, a field of T's maybe (an unknown type still is).
 //   A walk that said something counts as the generic's errors
 //   (had_errors): it makes no instance after, and the bodies of the
-//   instances made before aren't checked.
+//   instances made before aren't checked. In editor mode (Ast_File.editor)
+//   the body is also checked once more on its own, last, as its shadow
+//   (check_generic.cpp's check_generic_shadows), its parameters bound to
+//   nothing, for the names index alone: everything that check says is
+//   withdrawn.
 // - A call of one (check_expr.cpp's check_generic_call) checks its
 //   arguments as any call's, counts them as any call does (the same
 //   messages), and infers the type parameters from them

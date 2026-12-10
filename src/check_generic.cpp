@@ -2971,10 +2971,12 @@ Type *check_written_instance(Checker *c, Ast_Type *written) {
 }
 
 // The generic's own body (spec 7.11): what it means depends on T, so it's
-// type-checked only as each instance's; but a name it uses that's declared
-// nowhere is a mistake whatever T is, said once, here, even for a generic no
-// call instantiates. The walk writes nothing into the body's nodes, which
-// each instance copies unchecked.
+// type-checked only as each instance's (and, in editor mode, once more as
+// its shadow, its parameters bound to nothing, for the names index alone,
+// all it says withdrawn: check_generic_shadows); but a name it uses that's
+// declared nowhere is a mistake whatever T is, said once, here, even for a
+// generic no call instantiates. The walk writes nothing into the body's
+// nodes, which each instance copies unchecked.
 
 // What the walk over a generic's body knows (check_generic_names): the names
 // declared where it is, innermost last. A block's names are dropped at its
@@ -3327,23 +3329,23 @@ struct Field_Names {
 
 // The declaration the name `name`, written at `at` in one of the generic's
 // own fields' types, means by its name: its parameter of the name, or what
-// the top level gives it, looked up quietly (check_top_level_name); null for
-// a built-in type's name, and where two imports have it (said where an
-// instance's field has it: check_said_ambiguous).
+// the top level gives it (check_top_level_name); null for a built-in type's
+// name, and where two imports have it, which an instance would say, and
+// the shadows' messages, this one with them, are withdrawn.
 static Ast *field_name_decl(Field_Names *w, String name, Position at) {
     for (s64 i = 0; i < w->generic->params.count; i++) {
         if (string_eq(w->generic->params[i]->name, name)) return w->generic->params[i];
     }
-    if (type_from_name(name) || check_said_ambiguous(w->c, at)) return nullptr;
-    return check_top_level_name(w->c, name, at, true);
+    if (type_from_name(name)) return nullptr;
+    return check_top_level_name(w->c, name, at);
 }
 
 // Links the names in node, part of a generic struct's field's type, and all
 // it holds: a written type's name and qualifier (Ast_Type.decl,
 // qualifier_decl), J.Value's through J's module's public names, and a
-// plain name's in a count or an instance's argument (Ast_Name.decl). A
-// #run's code, whose names may be its own locals, isn't walked. Nothing
-// already linked is changed.
+// plain name's or a module's name's, J.X, in a count or an instance's
+// argument (Ast_Name.decl). A #run's code, whose names may be its own
+// locals, isn't walked. Nothing already linked is changed.
 static void link_field_names(Ast *node, void *data) {
     Field_Names *w = (Field_Names *)data;
     if (node->kind == AST_RUN) return;
@@ -3361,6 +3363,16 @@ static void link_field_names(Ast *node, void *data) {
     } else if (node->kind == AST_NAME) {
         Ast_Name *name = (Ast_Name *)node;
         if (!name->decl && !name->module) name->decl = field_name_decl(w, name->name, name->pos);
+    } else if (node->kind == AST_MEMBER) {
+        // J.X in a count or an argument, a module's name: made the name it
+        // is, in place, as the checker makes one (check_named_decl), and
+        // linked to J's module's public X. Any other member's operand is
+        // walked as any node.
+        Ast *decl = check_named_decl(w->c, node);
+        if (node->kind == AST_NAME) {
+            ((Ast_Name *)node)->decl = decl;
+            return;
+        }
     }
     ast_each_child(node, link_field_names, w);
 }

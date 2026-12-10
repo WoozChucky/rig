@@ -61,3 +61,65 @@
 33:11-33:20 Pair_List -> tests/names/generics.rig:9:1 struct
 34:5-34:9 list -> tests/names/generics.rig:33:5 local
 34:10-34:14 keys -> tests/names/generics.rig:10:5 field
+35:5-35:9 bump -> tests/names/generics.rig:50:1 procedure
+35:11-35:12 v -> tests/names/generics.rig:28:5 local
+36:5-36:9 pick -> tests/names/generics.rig:52:1 procedure
+36:10-36:11 v -> tests/names/generics.rig:28:5 local
+37:5-37:10 reuse -> tests/names/generics.rig:61:1 procedure
+37:11-37:12 w -> tests/names/generics.rig:29:5 local
+37:14-37:15 v -> tests/names/generics.rig:28:5 local
+38:5-38:11 holder declares local
+38:13-38:19 Holder -> tests/names/generics.rig:68:1 struct
+42:1-42:2 x declares global
+    // The globals bump's x and pick's y aren't.
+43:1-43:2 y declares global
+50:1-50:5 bump declares procedure
+    // A name the shadow can't be sure of, which its blocks don't declare: a
+    // using parameter's field, its type T's, may be what x means; and after an
+    // #if on T, which the shadow takes neither branch of, a local the branch
+    // declares may be what y means. Only an instance links them, dependent,
+    // never to the globals of their names.
+50:16-50:17 p declares parameter
+50:21-50:22 T declares parameter
+50:26-50:27 x -> tests/names/generics.rig:6:18 field dependent
+52:1-52:5 pick declares procedure
+52:10-52:11 a declares parameter
+52:14-52:15 T declares parameter
+53:9-53:10 T -> tests/names/generics.rig:52:14 parameter
+53:14-53:18 Vec2 -> tests/names/generics.rig:6:1 struct
+53:21-53:22 y declares local
+53:26-53:27 a -> tests/names/generics.rig:52:10 parameter dependent
+53:28-53:29 x -> tests/names/generics.rig:6:18 field dependent
+53:40-53:41 y declares local
+54:12-54:13 y -> tests/names/generics.rig:53:21 local dependent
+59:1-59:5 same declares procedure
+    // A call and a struct instance whose bindings don't depend on T: the
+    // shadow reads the result of the instance made already.
+59:10-59:11 v declares parameter
+59:14-59:15 T declares parameter
+59:20-59:21 T -> tests/names/generics.rig:59:14 parameter
+59:31-59:32 v -> tests/names/generics.rig:59:10 parameter
+61:1-61:6 reuse declares procedure
+61:11-61:12 a declares parameter
+61:15-61:16 T declares parameter
+61:18-61:23 scale declares parameter
+61:25-61:29 Vec2 -> tests/names/generics.rig:6:1 struct
+62:5-62:9 list declares local
+62:11-62:20 Pair_List -> tests/names/generics.rig:9:1 struct
+63:12-63:16 same -> tests/names/generics.rig:59:1 procedure
+63:17-63:22 scale -> tests/names/generics.rig:61:18 parameter
+63:24-63:25 y -> tests/names/generics.rig:6:28 field
+63:40-63:44 list -> tests/names/generics.rig:62:5 local
+63:45-63:51 values -> tests/names/generics.rig:11:5 field
+68:1-68:7 Holder declares struct
+    // A generic struct's fields of a type, and of a count, of the top level's:
+    // they link as anywhere else, not as its instance's.
+68:19-68:20 T declares parameter
+69:5-69:11 origin declares field
+69:13-69:17 Vec2 -> tests/names/generics.rig:6:1 struct
+70:5-70:9 item declares field
+70:11-70:12 T -> tests/names/generics.rig:68:19 parameter
+71:5-71:10 slots declares field
+71:13-71:18 SLOTS -> tests/names/generics.rig:74:1 constant
+71:19-71:20 T -> tests/names/generics.rig:68:19 parameter
+74:1-74:6 SLOTS declares constant

@@ -65,12 +65,14 @@
 // generics' shadows are walked before the instances, whose references are
 // marked dependent. A name in a generic's body that doesn't depend on its
 // parameters (scale.x for scale: Vec2, T itself, a local) is linked by its
-// shadow, as anywhere else; one that does (a.x for a: $T), which the
-// shadow can't link, means what it means in the first instance, which
-// another may not share. A generic struct's own fields' types are linked
-// by name (check_generic_shadows): its parameter's, or the top level's. A
-// reference to a declaration with no name of its own written (it) is
-// marked implicit. The declarations' own names are no references.
+// shadow, as anywhere else; one that does (a.x for a: $T), or may (a
+// using parameter's field, its type T's; a local an #if on T declares:
+// checker.cpp's shadow_unsure), which the shadow can't link, means what it
+// means in the first instance, which another may not share. A generic
+// struct's own fields' types are linked by name (check_generic_shadows):
+// its parameter's, or the top level's. A reference to a declaration with
+// no name of its own written (it) is marked implicit. The declarations' own
+// names are no references.
 //
 // Strings. Each #load's or #import's string, its quotes included, and the
 // file it names: a #load's file, an #import's module's module.rig.

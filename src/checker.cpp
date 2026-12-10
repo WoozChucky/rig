@@ -863,6 +863,31 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
     return true;
 }
 
+// In a generic's shadow (check_generic.cpp's check_generic_shadows), whether
+// a name its blocks don't declare may still mean, in each instance,
+// something nearer than the top level, which the shadow can't see: after an
+// #if it took neither branch of (lost_a_local), a local a branch declares;
+// and for a value's name (`value`), a field of a using parameter whose type
+// depends on T, which has none in the shadow, so using takes it nowhere
+// there: its copy's is_using is cleared (check_signature_params), the
+// generic's kept. Such a name is then left unknown there, said to no one:
+// the shadow links nothing at it, and its instances link it, dependent
+// (names.h).
+static bool shadow_unsure(Checker *c, bool value) {
+    Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
+    if (!c->shadowing || !proc || !proc->instance || !proc->instance->shadow) return false;
+    if (c->lost_a_local) return true;
+    // The shadow's parameters are the generic's but its baked ones, in order.
+    Array<Ast_Param *> &declared = proc->instance->generic->params;
+    s64 own = 0;
+    for (s64 i = 0; value && i < declared.count && own < proc->params.count; i++) {
+        if (declared[i]->is_baked) continue;
+        if (declared[i]->is_using && !proc->params[own]->is_using) return true;
+        own++;
+    }
+    return false;
+}
+
 // The declaration `name` means where the checker is, for a use at `at`, the
 // innermost block's first, else the binding of the instance being checked
 // (spec 7.11), else the top level's that at's file sees
@@ -876,7 +901,8 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // struct { a: C; } C :: D; D :: size_of(S);` are "'C' is not a type", no
 // circle. When C's own declaration fails, leaving it no type, `C ::
 // size_of(S) + "a";`, only its mistake is said: the note is withdrawn at
-// the end (withdraw_repeated_not_a_type).
+// the end (withdraw_repeated_not_a_type). In a generic's shadow, null too
+// past its blocks, where it can't be sure (shadow_unsure).
 static Ast *find_name(Checker *c, String name, Position at) {
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
@@ -886,6 +912,7 @@ static Ast *find_name(Checker *c, String name, Position at) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
+    if (shadow_unsure(c, false)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_CONST && may_be_alias(c, (Ast_Const *)found)) resolve_global(c, found);
@@ -931,6 +958,7 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
+    if (shadow_unsure(c, true)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_VAR || found->kind == AST_CONST) resolve_global(c, found);

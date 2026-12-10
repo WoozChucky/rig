@@ -239,9 +239,11 @@ struct Using_Name {
 // binding of the instance being checked; else the top level's that at's
 // file sees (check_top_level_name: a procedure, a global, a constant, a
 // struct, an enum or a named import's Ast_Load); null when there's none, or
-// when two imports have it (said there, once per use). For all but a using
-// parameter's field, a block's, the top level's or none, *through's found
-// is 0 and it holds nothing to free. A global or constant found at the top
+// when two imports have it (said there, once per use), or, in a generic's
+// shadow, when something nearer the shadow can't see may have it
+// (checker.cpp's shadow_unsure). For all but a using parameter's field, a
+// block's, the top level's or none, *through's found is 0 and it holds
+// nothing to free. A global or constant found at the top
 // level is checked first if it hasn't been yet (resolve_global), so its
 // type and value are known, whatever the order of the declarations. through
 // may be null, for a caller that only asks whether the name is a type's, an

@@ -13,3 +13,15 @@ main :: () {
     two: S.Pair(int);
     two.first = 1;
 }
+
+#import "Grid";
+
+// A generic struct no one makes an instance of: its fields' types still
+// link S.Circle, S.LIMIT and S.Pair through the module; LIMIT alone, which
+// Shapes and Grid both declare, means neither, and links nothing.
+Holder :: struct (T: Type) {
+    at: S.Circle;
+    more: [S.LIMIT]T;
+    both: [LIMIT]T;
+    pairs: S.Pair(S.Pair(T));
+}

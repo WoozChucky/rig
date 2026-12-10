@@ -422,16 +422,16 @@ TEST(names_check_reaches_modify_blocks_and_baked_arguments) {
 
 // What program `text`, as test.rig, says, checked with Preload in editor
 // mode or not (Ast_File.editor), its messages sorted, and how many
-// instances, struct instances and "'X' is not a type" notes its tree is
-// left with. check() frees the notes' list at its end (checker.cpp's
-// withdraw_repeated_not_a_type), so that count is 0 either way: a note a
-// shadow left there would show in the messages instead, one withdrawn
-// that isn't the note's.
+// instances and struct instances its tree is left with, and how many times
+// its #modify blocks ran. A "'X' is not a type" note a shadow left behind
+// (Ast_File.constants_not_types) would index a message the shadows'
+// withdrawal removed: check()'s withdraw_repeated_not_a_type, which reads
+// the notes at its end, stops on an assertion there.
 struct Checked_Counts {
     String said;
     s64 instances;
     s64 struct_instances;
-    s64 constants_not_types;
+    s64 modify_runs;
 };
 
 static Checked_Counts check_counted(Arena *a, String text, bool editor) {
@@ -441,28 +441,84 @@ static Checked_Counts check_counted(Arena *a, String text, bool editor) {
     file->editor = editor;
     check(file, a, &d);
     diag_sort(&d);
-    Checked_Counts counts = {messages(a, &d), file->instances.count, file->struct_instances.count,
-                             file->constants_not_types.count};
+    Checked_Counts counts = {messages(a, &d), file->instances.count, file->struct_instances.count, 0};
+    for (s64 i = 0; i < file->procs.count; i++) {
+        if (file->procs[i]->modify) counts.modify_runs += file->procs[i]->modify->runs.count;
+    }
+    for (s64 i = 0; i < file->globals.count; i++) {
+        Ast *decl = file->globals[i];
+        if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->modify) {
+            counts.modify_runs += ((Ast_Struct *)decl)->modify->runs.count;
+        }
+    }
     diag_free(&d);
     return counts;
+}
+
+// That program `text` says the same, and is left with the same instances,
+// struct instances and #modify runs, checked in editor mode or not
+// (check_counted); `says` whether it says anything.
+static void check_shadows_leave_nothing(Arena *a, String text, bool says) {
+    Checked_Counts plain = check_counted(a, text, false);
+    Checked_Counts editor = check_counted(a, text, true);
+    CHECK(says == (plain.said.count > 0));
+    CHECK_STR(editor.said, string_cstr(a, plain.said));
+    CHECK(editor.instances == plain.instances);
+    CHECK(editor.struct_instances == plain.struct_instances);
+    CHECK(editor.modify_runs == plain.modify_runs);
 }
 
 TEST(shadows_say_nothing) {
     // A generic's own body, checked once more in editor mode as a shadow
     // (check_generic_shadows), says nothing and leaves nothing behind: the
-    // same messages, the same instances and struct instances, the same
-    // notes. This program's generics take constant parameters, whose
-    // shadow binding needs its type (ring_sum's crashed without it), and
-    // name generic structs, refused ones too.
+    // same messages, instances, struct instances and #modify runs. This
+    // program's generics take constant parameters, whose shadow binding
+    // needs its type (ring_sum's crashed without it), and name generic
+    // structs, refused ones too.
     Arena a = arena_make();
     String text = {};
     CHECK(os_read_file(&a, str("tests/errors/generic_struct_procedures.rig"), &text));
-    Checked_Counts plain = check_counted(&a, text, false);
-    Checked_Counts editor = check_counted(&a, text, true);
-    CHECK(plain.said.count > 0);
-    CHECK_STR(editor.said, string_cstr(&a, plain.said));
-    CHECK(editor.instances == plain.instances);
-    CHECK(editor.struct_instances == plain.struct_instances);
-    CHECK(editor.constants_not_types == plain.constants_not_types);
+    check_shadows_leave_nothing(&a, text, true);
+    // A generic no one calls, whose body calls generics and names a generic
+    // struct's instance with bindings of their own, which nothing else
+    // makes: its shadow makes no instance, and runs no #modify block.
+    check_shadows_leave_nothing(&a,
+                                str("helper :: (x: $T) -> T { return x; }\n"
+                                    "Pair :: struct (T: Type) { v: T; }\n"
+                                    "picky :: (x: $T) #modify { return false, \"never\"; } {}\n"
+                                    "outer :: (a: $T) { helper(1); p: Pair(int); picky(2); }\n"
+                                    "main :: () {}\n"),
+                                false);
+    arena_free(&a);
+}
+
+TEST(a_shadow_links_past_its_generics_mistakes) {
+    // A generic whose own body has a mistake has no instance's body checked
+    // (checker.cpp's check_body), but its shadow is checked all the same:
+    // origin.y, which doesn't depend on T, links, not dependent; a.x, which
+    // only an instance's body would link, links nothing.
+    Arena a = arena_make();
+    String dump = names_of(&a,
+                           "Vec2 :: struct { x: float; y: float; }\n"
+                           "bad :: (a: $T, origin: Vec2) -> float { nope; return origin.y + a.x; }\n"
+                           "main :: () { v := Vec2.{1, 2}; bad(v, v); }\n",
+                           "2:41: unknown identifier 'nope'\n");
+    CHECK_STR(dump, "1:1-1:5 Vec2 declares struct\n"
+                    "1:18-1:19 x declares field\n"
+                    "1:28-1:29 y declares field\n"
+                    "2:1-2:4 bad declares procedure\n"
+                    "2:9-2:10 a declares parameter\n"
+                    "2:13-2:14 T declares parameter\n"
+                    "2:16-2:22 origin declares parameter\n"
+                    "2:24-2:28 Vec2 -> test.rig:1:1 struct\n"
+                    "2:54-2:60 origin -> test.rig:2:16 parameter\n"
+                    "2:61-2:62 y -> test.rig:1:28 field\n"
+                    "2:65-2:66 a -> test.rig:2:9 parameter\n"
+                    "3:1-3:5 main declares procedure\n"
+                    "3:14-3:15 v declares local\n"
+                    "3:19-3:23 Vec2 -> test.rig:1:1 struct\n"
+                    "3:32-3:35 bad -> test.rig:2:1 procedure\n"
+                    "3:36-3:37 v -> test.rig:3:14 local\n"
+                    "3:39-3:40 v -> test.rig:3:14 local\n");
     arena_free(&a);
 }
