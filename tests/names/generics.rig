@@ -1,0 +1,35 @@
+// A generic's own body is linked once, at its declaration (issue #309): a
+// name that doesn't depend on T as anywhere else, one that does as in the
+// first instance, marked dependent. One no call instantiates still links
+// what doesn't depend on T.
+
+Vec2 :: struct { x: float; y: float; }
+Vec3 :: struct { x: float; y: float; z: float; }
+
+Pair_List :: struct (K: Type, V: Type) {
+    keys: [..]K;
+    values: [..]V;
+}
+
+sum_x :: (a: $T, b: T, scale: Vec2) -> float {
+    total := a.x + b.x;
+    return total * scale.x;
+}
+
+never_called :: (a: $T, origin: Vec2) -> float {
+    return origin.y + a.size;
+}
+
+repeat :: ($N: int, v: Vec2) -> float {
+    return v.x * cast(float) N;
+}
+
+main :: () {
+    v := Vec2.{1, 2};
+    w := Vec3.{1, 2, 3};
+    sum_x(v, v, v);
+    sum_x(w, w, v);
+    repeat(3, v);
+    list: Pair_List(string, int);
+    list.keys.count = 0;
+}

@@ -210,7 +210,9 @@ TEST(an_alias_before_a_member_links_to_the_alias) {
     // An enum's or a tagged union's member reached through an alias, a type
     // alias's M.B or a type parameter's T.A in an instance, links its
     // operand to the alias as written, the constant or the parameter, not
-    // to the enum it stands for (Ast_Member.operand_alias).
+    // to the enum it stands for (Ast_Member.operand_alias). T, and m, are
+    // linked first by reset's shadow, which needs no enum to know them; A
+    // only by the instance, dependent.
     Arena a = arena_make();
     String dump = names_of(&a, "Mode :: enum { A; B; }\n"
                                "M :: Mode;\n"
@@ -224,8 +226,8 @@ TEST(an_alias_before_a_member_links_to_the_alias) {
                     "3:1-3:6 reset declares procedure\n"
                     "3:11-3:12 m declares parameter\n"
                     "3:16-3:17 T declares parameter\n"
-                    "3:21-3:22 m -> test.rig:3:11 parameter dependent\n"
-                    "3:27-3:28 T -> test.rig:3:16 parameter dependent\n"
+                    "3:21-3:22 m -> test.rig:3:11 parameter\n"
+                    "3:27-3:28 T -> test.rig:3:16 parameter\n"
                     "3:29-3:30 A -> test.rig:1:16 enum member dependent\n"
                     "4:1-4:5 main declares procedure\n"
                     "4:14-4:15 x declares local\n"
@@ -415,5 +417,52 @@ TEST(names_check_reaches_modify_blocks_and_baked_arguments) {
     CHECK(names_check(&x.n, x.file, &why));
     CHECK_STR(why, "");
     indexed_free(&x);
+    arena_free(&a);
+}
+
+// What program `text`, as test.rig, says, checked with Preload in editor
+// mode or not (Ast_File.editor), its messages sorted, and how many
+// instances, struct instances and "'X' is not a type" notes its tree is
+// left with. check() frees the notes' list at its end (checker.cpp's
+// withdraw_repeated_not_a_type), so that count is 0 either way: a note a
+// shadow left there would show in the messages instead, one withdrawn
+// that isn't the note's.
+struct Checked_Counts {
+    String said;
+    s64 instances;
+    s64 struct_instances;
+    s64 constants_not_types;
+};
+
+static Checked_Counts check_counted(Arena *a, String text, bool editor) {
+    Diagnostics d = {};
+    Ast_File *file = load_program(a, &d, str("test.rig"), text);
+    CHECK_STR(file->load_failure, "");
+    file->editor = editor;
+    check(file, a, &d);
+    diag_sort(&d);
+    Checked_Counts counts = {messages(a, &d), file->instances.count, file->struct_instances.count,
+                             file->constants_not_types.count};
+    diag_free(&d);
+    return counts;
+}
+
+TEST(shadows_say_nothing) {
+    // A generic's own body, checked once more in editor mode as a shadow
+    // (check_generic_shadows), says nothing and leaves nothing behind: the
+    // same messages, the same instances and struct instances, the same
+    // notes. This program's generics take constant parameters, whose
+    // shadow binding needs its type (ring_sum's crashed without it), and
+    // name generic structs, refused ones too.
+    Arena a = arena_make();
+    String text = {};
+    CHECK(os_read_file(&a, str("tests/errors/generic_struct_procedures.rig"), &text));
+    Checked_Counts plain = check_counted(&a, text, false);
+    Checked_Counts editor = check_counted(&a, text, true);
+    CHECK(plain.said.count > 0);
+    CHECK_STR(editor.said, string_cstr(&a, plain.said));
+    CHECK(editor.instances == plain.instances);
+    CHECK(editor.struct_instances == plain.struct_instances);
+    CHECK(editor.constants_not_types == plain.constants_not_types);
     arena_free(&a);
 }

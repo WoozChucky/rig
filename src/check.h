@@ -180,6 +180,11 @@ struct Checker {
                                                 // on was for (Ast_Proc.op, checker.cpp's declare_top_level):
                                                 // a use of one that nothing matches says nothing more
     Array<Unsized_C_Part> unsized_c_parts;  // the C parts not sized yet (check_c_part, check_c_sizes)
+    bool shadowing;              // in editor mode, the generics' shadows are being checked
+                                 // (check_generic.cpp's check_generic_shadows): no instance or struct
+                                 // instance is made, no #modify block or #run runs (check_instance,
+                                 // check_struct_instance, check_run.cpp's check_run), and what's said is
+                                 // withdrawn after
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -1013,6 +1018,22 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 // mistake sets the generic's had_errors, so it makes no instance after, and
 // the bodies of those made before aren't checked.
 void check_generic_names(Checker *c, Ast_Proc *generic);
+
+// In editor mode (Ast_File.editor), last in check(), after every instance's
+// body: each generic's own code resolved once, as far as it can be without
+// its parameters, for an editor (names.h's index), saying nothing. Each
+// generic procedure in file->procs that isn't broken gets a shadow
+// (Ast_Instance.shadow, in Ast_File.shadows, in that order): a copy, as an
+// instance is, without its baked parameters, each type parameter bound to
+// an Ast_Alias of no type, a type no message is said of, as after an
+// error, and each constant one to an Ast_Const of its type and no value;
+// then its signature and its body are checked (Checker.shadowing). And the
+// names in each generic struct's own fields' types are linked by name: a
+// parameter's to its Ast_Param, any other to what the top level gives it
+// (Ast_Type.decl, qualifier_decl; Ast_Name.decl of a count's name). What
+// the shadows say is withdrawn, and the "'X' is not a type" notes they
+// recorded are dropped: the program's messages stay the same.
+void check_generic_shadows(Checker *c);
 
 // The lines an error inside instance inst is followed by (spec 7.11,
 // Diagnostic.context): "    in 'max' with T = Vec2, called at

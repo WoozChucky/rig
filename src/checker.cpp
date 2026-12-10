@@ -3741,8 +3741,11 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // walked first, once (check_generic_names), so their mistakes are the
     // generic's, said with no instance chain. After one, the body isn't
     // checked: its errors would only say the walk's again. It has errors,
-    // so a #run that reaches it doesn't run.
-    if (proc->instance) {
+    // so a #run that reaches it doesn't run. A generic's shadow
+    // (check_generic.cpp's check_generic_shadows), checked after every
+    // instance's body, is checked whatever its generic's errors: it's
+    // checked for an editor's links alone, and says nothing.
+    if (proc->instance && !proc->instance->shadow) {
         Ast_Proc *generic = proc->instance->generic;
         if (generic->body_resolve == RESOLVE_NOT_YET) check_generic_names(c, generic);
         if (generic->had_errors) {
@@ -6305,6 +6308,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
+    // In editor mode, last, each generic's own code, resolved as far as it
+    // can be without its parameters, for an editor's links: it makes
+    // nothing, runs nothing, and what it says is withdrawn.
+    if (file->editor) check_generic_shadows(&c);
     mark_test_only(file);
     // The C parts named before their layouts were known, every struct now
     // laid out: one of size 0, or holding one, is refused, as it would have

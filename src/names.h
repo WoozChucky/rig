@@ -26,17 +26,19 @@
 // says: after `NAME ::`, struct, union or enum is one, and `(` is a
 // procedure, as `NAME (` is; `NAME :` is a global; any other, a constant.
 // Each is at its name, as written. A generic's clones (an instance's tree,
-// check_generic.cpp's make_instance) have the same positions as the
-// generic, so a declaration is known by its name's place and the name
-// itself: a clone's local, an instance's binding of T (an Ast_Alias at the
-// $T's '$', which the name follows), a type alias's Ast_Alias (at its
-// constant's name) and a struct instance's field all stand for the
-// declaration written there, the generic's own node or the constant's. The
-// generics' own trees, never checked, are walked first, so that's theirs,
-// but for a declaration the checker makes only in a body it checks (a
-// tagged union's case's it, a broken switch's guessed it), which a
-// generic's own body has none of: that's the first instance's clone's that
-// reaches it. A top-level #if's branches not taken, never checked either,
+// check_generic.cpp's make_instance, and its shadow's, the copy of its
+// body checked once for an editor, check_generic_shadows) have the same
+// positions as the generic, so a declaration is known by its name's place
+// and the name itself: a clone's local, an instance's or a shadow's
+// binding of T (an Ast_Alias at the $T's '$', which the name follows), a
+// type alias's Ast_Alias (at its constant's name) and a struct instance's
+// field all stand for the declaration written there, the generic's own
+// node or the constant's. The generics' own trees, never checked, are
+// walked first, so that's theirs, but for a declaration the checker makes
+// only in a body it checks (a tagged union's case's it, a broken switch's
+// guessed it), which a generic's own body has none of: that's the clone's
+// that first reaches it, its shadow's, or an instance's where the shadow
+// made none. A top-level #if's branches not taken, never checked either,
 // declare theirs too, as an #if's in a body do.
 // A declaration the checker made with no name of its own written at its
 // place, the implicit it and it_index of a for (at its 'for') and a
@@ -59,10 +61,14 @@
 // chain was never made, its mistake said, has the parameter). A built-in
 // has no place, and no reference (array_add, int). The first reference at
 // a place wins:
-// the generics' own trees and the program's checked code are walked before
-// the instances, whose references are marked dependent: a name in a
-// generic's body that only its instances checked (a.x for a: $T) means
-// what it means in the first instance, which another may not share. A
+// the generics' own trees, the program's checked code and then the
+// generics' shadows are walked before the instances, whose references are
+// marked dependent. A name in a generic's body that doesn't depend on its
+// parameters (scale.x for scale: Vec2, T itself, a local) is linked by its
+// shadow, as anywhere else; one that does (a.x for a: $T), which the
+// shadow can't link, means what it means in the first instance, which
+// another may not share. A generic struct's own fields' types are linked
+// by name (check_generic_shadows): its parameter's, or the top level's. A
 // reference to a declaration with no name of its own written (it) is
 // marked implicit. The declarations' own names are no references.
 //
@@ -104,8 +110,9 @@ enum Name_Flags : u8 { NAME_DEPENDENT = 1, NAME_IMPLICIT = 2 };
 // A declaration of the index.
 struct Name_Declaration {
     Ast *decl;      // the declaration's own node (a generic's, not a clone's, but for a tagged case's
-                    // it in a generic, or a broken switch's guessed one: the first instance's clone's
-                    // that reaches it): its range is the node's, start to span_end
+                    // it in a generic, or a broken switch's guessed one: the clone's that first
+                    // reaches it, its shadow's or an instance's): its range is the node's, start to
+                    // span_end
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;
@@ -142,9 +149,10 @@ struct Names {
 // d's, into n, which starts zeroed ({}). It walks, in order: the generic
 // procedures and structs, as written; the program's checked code, its
 // procedures, #modify blocks, globals, top-level #runs, loads and
-// top-level #ifs (their conditions, and their branches not taken); then,
-// marking what it finds dependent, the instances of generic procedures and
-// structs. A program with errors is indexed as far as it was checked.
+// top-level #ifs (their conditions, and their branches not taken); then
+// the generic procedures' shadows (Ast_File.shadows); then, marking what it
+// finds dependent, the instances of generic procedures and structs. A
+// program with errors is indexed as far as it was checked.
 void names_build(Names *n, Ast_File *file, Diagnostics *d);
 
 // The declaration whose name, or a reference to it, starts at `at`; -1 for

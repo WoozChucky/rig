@@ -447,7 +447,8 @@ static void walk_modify(Names_Walk *w, Ast_Modify *modify) {
 
 // One pass over the program, in names_build's order: the generics as
 // written, then the checked code, then (references only: a clone declares
-// what its generic does) the instances, marked dependent.
+// what its generic does) the generics' shadows, then the instances, marked
+// dependent.
 static void walk_program(Names_Walk *w, Ast_File *file) {
     w->flags = 0;
     for (s64 i = 0; i < file->procs.count; i++) {
@@ -480,6 +481,10 @@ static void walk_program(Names_Walk *w, Ast_File *file) {
     // known.
     for (s64 i = 0; i < file->ifs.count; i++) walk(file->ifs[i], w);
     if (!w->references) return;
+    // The generics' shadows (Ast_File.shadows): what doesn't depend on
+    // their parameters, as anywhere else. What does depends on them, and
+    // only an instance links it.
+    for (s64 i = 0; i < file->shadows.count; i++) walk(file->shadows[i]->proc, w);
     w->flags = NAME_DEPENDENT;
     for (s64 i = 0; i < file->instances.count; i++) walk(file->instances[i]->proc, w);
     for (s64 i = 0; i < file->struct_instances.count; i++) walk(file->struct_instances[i]->structure, w);

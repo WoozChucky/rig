@@ -5,15 +5,15 @@
 8:6-8:10 Vec2 -> tests/names/type_values.rig:6:1 struct
 10:1-10:5 make declares procedure
 10:11-10:12 T declares parameter
-10:23-10:24 T -> tests/names/type_values.rig:10:11 parameter dependent
+10:23-10:24 T -> tests/names/type_values.rig:10:11 parameter
 11:5-11:6 v declares local
-11:8-11:9 T -> tests/names/type_values.rig:10:11 parameter dependent
-12:12-12:13 v -> tests/names/type_values.rig:11:5 local dependent
+11:8-11:9 T -> tests/names/type_values.rig:10:11 parameter
+12:12-12:13 v -> tests/names/type_values.rig:11:5 local
 15:1-15:9 describe declares procedure
 15:14-15:15 v declares parameter
 15:18-15:19 T declares parameter
-16:9-16:10 T -> tests/names/type_values.rig:15:18 parameter dependent
-16:14-16:18 Vec2 -> tests/names/type_values.rig:6:1 struct dependent
+16:9-16:10 T -> tests/names/type_values.rig:15:18 parameter
+16:14-16:18 Vec2 -> tests/names/type_values.rig:6:1 struct
 23:1-23:5 main declares procedure
 24:5-24:6 v declares local
 24:10-24:14 make -> tests/names/type_values.rig:10:1 procedure

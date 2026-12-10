@@ -212,10 +212,15 @@ struct Ast_Type : Ast {
                                 // constant's place, at the constant's name, or an instance's binding), or
                                 // whatever else the name names; and
                                 // AST_TYPE_INSTANCE: the generic Ast_Struct (check_generic.cpp's
-                                // written_generic). Null for a built-in type's name, and until resolved
+                                // written_generic). Null for a built-in type's name, and until resolved.
+                                // In a generic struct's own field's type, which only its instances
+                                // resolve, set in editor mode by name, last (check_generic.cpp's
+                                // check_generic_shadows): its parameter's Ast_Param, or what the top level
+                                // gives the name
     Ast_Load *qualifier_decl;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: the named import its qualifier, J in
                                 // J.Value, names, set where the checker looks the qualifier up
-                                // (resolve_qualified_name, find_qualified); null when it names none
+                                // (resolve_qualified_name, find_qualified, and check_generic_shadows for a
+                                // generic struct's own field's type); null when it names none
     Type *resolved;             // the type it resolved to, the last time the checker resolved it with no
                                 // mistake (checker.cpp's resolve_written); null until then
 };
@@ -510,6 +515,12 @@ struct Ast_Instance {
     // or the procedure of a test_only instance.
     Array<Ast_Proc *> users;
     bool test_only;
+    // A generic procedure's shadow, in editor mode (Ast_File.shadows): its
+    // copy is checked once, never compiled, its bindings an Ast_Alias of no
+    // type for each type parameter and an Ast_Const of no value for each
+    // constant one. It's in no generic's `instances`, and in no program's
+    // list but Ast_File.shadows.
+    bool shadow;
 };
 
 // A variable: `x : T = e;`, `x := e;` (its type is e's), `x : T;` (zeroed)
@@ -943,7 +954,10 @@ struct Ast_Name : Ast {
                 // or make(Vec2), which keeps the declaration its type resolved to, nothing
                 // reported (check_expr.cpp's keep_type_value_decl); or an Ast_Builtin, which
                 // only a call's callee may name (spec 3.17); or a named import's Ast_Load, J
-                // alone, which is no value (reported)
+                // alone, which is no value (reported). In editor mode, a name in a generic
+                // struct's own field's type, N in [N]T, which only its instances check, is set
+                // by name, last (check_generic.cpp's check_generic_shadows): its parameter's
+                // Ast_Param, or what the top level gives it
     Ast *through;  // a using parameter's field (spec 3.21): the chain it means, e.position, whose innermost
                    // operand is an Ast_Name naming the parameter; decl is the parameter. Null otherwise
     Ast_Load *module;     // J.x: the named import J it's reached through, whose module's public names
@@ -1393,12 +1407,20 @@ struct Ast_File {
     // index), so the checker keeps a little more for it, after everything
     // it does for any program: a type's name written where a value goes
     // keeps the declaration it found (check_expr.cpp's check_type_value),
-    // and a generic's call the arguments of its baked parameters
-    // (Ast_Call.baked). What the program means, and every message about it,
-    // stay the same. Only an editor's paths set it (bin/unit-tests --names,
-    // and the unit tests of the index); rig build, rig test and rig check
-    // never do. False by default.
+    // a generic's call the arguments of its baked parameters
+    // (Ast_Call.baked), and each generic procedure's own body is checked
+    // once more, last, as its shadow (shadows, below). What the program
+    // means, and every message about it, stay the same. Only an editor's
+    // paths set it (bin/unit-tests --names, and the unit tests of the
+    // index); rig build, rig test and rig check never do. False by default.
     bool editor;
+    // In editor mode, the shadow of each generic procedure that isn't
+    // broken, in the order of procs (check_generic.cpp's
+    // check_generic_shadows): its body checked once more, its parameters
+    // bound to nothing, so the names in it that don't depend on them link
+    // as anywhere else, for an editor (names.h's index). No later stage
+    // goes through them; empty outside editor mode.
+    Array<Ast_Instance *> shadows;
 };
 
 // Whether node e was written in parentheses, (e): they leave no node, but

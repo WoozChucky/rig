@@ -1,0 +1,63 @@
+6:1-6:5 Vec2 declares struct
+6:18-6:19 x declares field
+6:28-6:29 y declares field
+7:1-7:5 Vec3 declares struct
+7:18-7:19 x declares field
+7:28-7:29 y declares field
+7:38-7:39 z declares field
+9:1-9:10 Pair_List declares struct
+9:22-9:23 K declares parameter
+9:31-9:32 V declares parameter
+10:5-10:9 keys declares field
+10:15-10:16 K -> tests/names/generics.rig:9:22 parameter
+11:5-11:11 values declares field
+11:17-11:18 V -> tests/names/generics.rig:9:31 parameter
+14:1-14:6 sum_x declares procedure
+14:11-14:12 a declares parameter
+14:15-14:16 T declares parameter
+14:18-14:19 b declares parameter
+14:21-14:22 T -> tests/names/generics.rig:14:15 parameter
+14:24-14:29 scale declares parameter
+14:31-14:35 Vec2 -> tests/names/generics.rig:6:1 struct
+15:5-15:10 total declares local
+15:14-15:15 a -> tests/names/generics.rig:14:11 parameter
+15:16-15:17 x -> tests/names/generics.rig:6:18 field dependent
+15:20-15:21 b -> tests/names/generics.rig:14:18 parameter
+15:22-15:23 x -> tests/names/generics.rig:6:18 field dependent
+16:12-16:17 total -> tests/names/generics.rig:15:5 local
+16:20-16:25 scale -> tests/names/generics.rig:14:24 parameter
+16:26-16:27 x -> tests/names/generics.rig:6:18 field
+19:1-19:13 never_called declares procedure
+19:18-19:19 a declares parameter
+19:22-19:23 T declares parameter
+19:25-19:31 origin declares parameter
+19:33-19:37 Vec2 -> tests/names/generics.rig:6:1 struct
+20:12-20:18 origin -> tests/names/generics.rig:19:25 parameter
+20:19-20:20 y -> tests/names/generics.rig:6:28 field
+20:23-20:24 a -> tests/names/generics.rig:19:18 parameter
+23:1-23:7 repeat declares procedure
+23:13-23:14 N declares parameter
+23:21-23:22 v declares parameter
+23:24-23:28 Vec2 -> tests/names/generics.rig:6:1 struct
+24:12-24:13 v -> tests/names/generics.rig:23:21 parameter
+24:14-24:15 x -> tests/names/generics.rig:6:18 field
+24:30-24:31 N -> tests/names/generics.rig:23:13 parameter
+27:1-27:5 main declares procedure
+28:5-28:6 v declares local
+28:10-28:14 Vec2 -> tests/names/generics.rig:6:1 struct
+29:5-29:6 w declares local
+29:10-29:14 Vec3 -> tests/names/generics.rig:7:1 struct
+30:5-30:10 sum_x -> tests/names/generics.rig:14:1 procedure
+30:11-30:12 v -> tests/names/generics.rig:28:5 local
+30:14-30:15 v -> tests/names/generics.rig:28:5 local
+30:17-30:18 v -> tests/names/generics.rig:28:5 local
+31:5-31:10 sum_x -> tests/names/generics.rig:14:1 procedure
+31:11-31:12 w -> tests/names/generics.rig:29:5 local
+31:14-31:15 w -> tests/names/generics.rig:29:5 local
+31:17-31:18 v -> tests/names/generics.rig:28:5 local
+32:5-32:11 repeat -> tests/names/generics.rig:23:1 procedure
+32:15-32:16 v -> tests/names/generics.rig:28:5 local
+33:5-33:9 list declares local
+33:11-33:20 Pair_List -> tests/names/generics.rig:9:1 struct
+34:5-34:9 list -> tests/names/generics.rig:33:5 local
+34:10-34:14 keys -> tests/names/generics.rig:10:5 field

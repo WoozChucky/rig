@@ -2094,6 +2094,16 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // other, named and chained by them.
     String shown = ast_written_as(c->file, c->arena, callee, generic, generic->name);
     bool inferred = infer_bindings(c, generic, shown, args, callee, &bindings);
+    // A shadow's call (check_generic_shadows) makes nothing and runs
+    // nothing: it gets the instance of its bindings made already, if any,
+    // and none for a generic with a #modify block, whose instances are of
+    // the bindings the block leaves. No user is recorded: the shadow is no
+    // code of the program's.
+    if (c->shadowing) {
+        Ast_Instance *inst = inferred && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        array_free(&bindings);
+        return inst && !inst->had_errors ? inst->proc : nullptr;
+    }
     if (inferred && generic->modify &&
         !modify_bindings(c, generic->modify, generic->name, shown, &bindings, called_at, called_at, false)) {
         generic->had_errors |= generic->modify->had_errors;
@@ -2918,6 +2928,14 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     for (s64 i = 0; i < count; i++) {
         bound = bind_struct_argument(c, generic, shown, args[i], i, &bindings[i]) && bound;
     }
+    // A shadow's written type (check_generic_shadows) makes nothing and
+    // runs nothing, as its call doesn't (check_instance): the instance made
+    // already, if any, and none for a generic with a #modify block.
+    if (c->shadowing) {
+        Ast_Instance *inst = bound && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        array_free(&bindings);
+        return inst ? inst->structure->declared : nullptr;
+    }
     // Then its #modify block (spec 7.12) decides which bindings make the
     // instance, as a generic procedure's does (check_instance): a block
     // with a mistake, a refusal, said at the instance's name, or a failure,
@@ -3243,4 +3261,143 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
     // whether written before the walk or after it.
     generic->had_errors |= c->diag->error_count - w.others != errors;
     c->diag->context = outer_context;
+}
+
+// Shadows (issue #309). In editor mode, a generic's own code is resolved
+// once, as far as it can be without its parameters (check_generic_shadows),
+// so an editor links the names in it that don't depend on them as anywhere
+// else: the generic itself is never type-checked (spec 7.11), and its
+// instances' meanings of a name may differ.
+
+// The shadow of generic procedure `generic`: its tree copied, as an
+// instance's is (make_instance), no longer generic, without its baked
+// parameters; each type parameter bound to an Ast_Alias at its '$' with no
+// type (aliased null), which resolves to no type and says nothing more,
+// as one whose own mistake was said does; each constant one to an
+// Ast_Const at its '$' with its name and type, worked out, but no value. Its
+// signature is checked, then its body, with the generic's had_errors
+// passed over (checker.cpp's check_body). It joins file->shadows alone.
+static void check_shadow(Checker *c, Ast_Proc *generic) {
+    Ast_Instance *inst = arena_new<Ast_Instance>(c->arena);
+    inst->generic = generic;
+    inst->shadow = true;
+    inst->proc = (Ast_Proc *)ast_clone(c->arena, generic);
+    inst->proc->is_generic = false;
+    inst->proc->instance = inst;
+    Array<Ast_Param *> &params = inst->proc->params;
+    s64 kept = 0;
+    for (s64 i = 0; i < params.count; i++) {
+        if (!params[i]->is_baked) params[kept++] = params[i];
+    }
+    params.count = kept;
+    Array<Generic_Binding> declared = generic_parameters(c, generic);
+    for (s64 i = 0; i < declared.count; i++) {
+        Generic_Binding *b = &declared[i];
+        if (b->is_type) {
+            Ast_Alias *alias = ast_new<Ast_Alias>(c->arena, AST_ALIAS, b->declared);
+            alias->name = b->name;
+            array_add(&inst->bindings, (Ast *)alias);
+            continue;
+        }
+        // Its type is needed: what finds a constant worked out
+        // (RESOLVE_DONE) may take it to have one, as an instance's binding
+        // always does (ring_sum's r: Ring($T, $N) crashed without it).
+        Ast_Const *constant = ast_new<Ast_Const>(c->arena, AST_CONST, b->declared);
+        constant->name = b->name;
+        constant->type = b->type;
+        constant->resolve = RESOLVE_DONE;
+        array_add(&inst->bindings, (Ast *)constant);
+    }
+    array_free(&declared);
+    // Its chain, never said: the generic's name, at the generic.
+    inst->name = generic->name;
+    inst->debug_name = generic->name;
+    inst->called_at = generic->pos;
+    inst->depth = 1;
+    array_add(&c->file->shadows, inst);
+    if (check_proc_signature(c, inst->proc)) check_reached_body(c, inst->proc, generic->pos);
+}
+
+// What the walk over a generic struct's own fields' types knows
+// (shadow_fields): the checker, and the generic.
+struct Field_Names {
+    Checker *c;
+    Ast_Struct *generic;
+};
+
+// The declaration the name `name`, written at `at` in one of the generic's
+// own fields' types, means by its name: its parameter of the name, or what
+// the top level gives it, looked up quietly (check_top_level_name); null for
+// a built-in type's name, and where two imports have it (said where an
+// instance's field has it: check_said_ambiguous).
+static Ast *field_name_decl(Field_Names *w, String name, Position at) {
+    for (s64 i = 0; i < w->generic->params.count; i++) {
+        if (string_eq(w->generic->params[i]->name, name)) return w->generic->params[i];
+    }
+    if (type_from_name(name) || check_said_ambiguous(w->c, at)) return nullptr;
+    return check_top_level_name(w->c, name, at, true);
+}
+
+// Links the names in node, part of a generic struct's field's type, and all
+// it holds: a written type's name and qualifier (Ast_Type.decl,
+// qualifier_decl), J.Value's through J's module's public names, and a
+// plain name's in a count or an instance's argument (Ast_Name.decl). A
+// #run's code, whose names may be its own locals, isn't walked. Nothing
+// already linked is changed.
+static void link_field_names(Ast *node, void *data) {
+    Field_Names *w = (Field_Names *)data;
+    if (node->kind == AST_RUN) return;
+    if (node->kind == AST_TYPE_NAME || node->kind == AST_TYPE_INSTANCE) {
+        Ast_Type *written = (Ast_Type *)node;
+        if (!written->qualifier.count) {
+            if (!written->decl) written->decl = field_name_decl(w, written->name, written->pos);
+        } else if (!written->qualifier_decl) {
+            Ast *found = check_top_level_name(w->c, written->qualifier, written->qualifier_pos, true);
+            if (found && found->kind == AST_LOAD) {
+                written->qualifier_decl = (Ast_Load *)found;
+                if (!written->decl) written->decl = check_module_name(w->c, (Ast_Load *)found, written->name, true);
+            }
+        }
+    } else if (node->kind == AST_NAME) {
+        Ast_Name *name = (Ast_Name *)node;
+        if (!name->decl && !name->module) name->decl = field_name_decl(w, name->name, name->pos);
+    }
+    ast_each_child(node, link_field_names, w);
+}
+
+// The names in generic struct `generic`'s own fields' types, which only its
+// instances check (spec 3.23), linked by name (link_field_names), its
+// anonymous members' fields' too: K in `keys: [..]K;` to its parameter K,
+// Vec2 in `at: Vec2;` to the struct. Nothing is worked out or said.
+static void shadow_fields(Checker *c, Ast_Struct *generic) {
+    Field_Names w = {c, generic};
+    for (s64 i = 0; i < generic->fields.count; i++) link_field_names(generic->fields[i], &w);
+}
+
+void check_generic_shadows(Checker *c) {
+    Ast_File *file = c->file;
+    Diagnostics *d = c->diag;
+    s64 said = d->messages.count;
+    s64 notes = file->constants_not_types.count;
+    s64 unsized = c->unsized_c_parts.count;
+    c->shadowing = true;
+    for (s64 i = 0; i < file->procs.count; i++) {
+        Ast_Proc *proc = file->procs[i];
+        if (proc->is_generic && !proc->is_broken) check_shadow(c, proc);
+    }
+    for (s64 i = 0; i < file->globals.count; i++) {
+        Ast *decl = file->globals[i];
+        if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) shadow_fields(c, (Ast_Struct *)decl);
+    }
+    c->shadowing = false;
+    // Nothing a shadow said is the program's: every message is withdrawn,
+    // its notes with it (withdraw_repeated_not_a_type reads them by their
+    // messages' places), and so are the C parts it named, which
+    // check_c_sizes would size and say again.
+    Array<bool> withdrawn = {};
+    for (s64 m = 0; m < d->messages.count; m++) array_add(&withdrawn, m >= said);
+    diag_withdraw(d, withdrawn.data);
+    array_free(&withdrawn);
+    file->constants_not_types.count = notes;
+    c->unsized_c_parts.count = unsized;
 }

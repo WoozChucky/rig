@@ -1,7 +1,7 @@
 // A type's name written where a value goes links to the type's declaration
 // (issue #309): an alias's value, an argument for a $T: Type parameter, and
-// a comparison of types in a generic's body, which is linked through the
-// generic's instances.
+// a comparison of types in a generic's body, which the generic's shadow
+// links, depending on no instance.
 
 Vec2 :: struct { x: float; y: float; }
 

@@ -645,7 +645,8 @@ bool reach_descriptions(Checker *c, Position at, Array<Type *> types) {
 //    gets its default type (check_default_type), so `C :: #run 7;` is a
 //    typed int, as `x := 7;` is.
 // 3. An operand that is a constant already runs nothing: the #run is that
-//    constant, and its value the operand.
+//    constant, and its value the operand. Any other in a generic's shadow
+//    (Checker.shadowing) stops here, with no value: a shadow runs nothing.
 // 4. Anything else must reach no errors (reach_run); if it does, it has no
 //    value, and what needs it says nothing more (has_failed_run). One whose
 //    operand had errors isn't walked: only the locals in it are said.
@@ -693,6 +694,10 @@ Type *check_run(Checker *c, Ast_Run *run) {
         run->value = operand;
         return t;
     }
+    // A generic's shadow (check_generic.cpp's check_generic_shadows) runs
+    // nothing: its #run has no value, and what needs it says nothing more
+    // (has_failed_run).
+    if (c->shadowing) return t;
     if (c->diag->error_count != errors) {
         // Its operand's error was said; what it reaches isn't walked, as a
         // top-level #run's isn't, so nothing more is said about it (main, a
