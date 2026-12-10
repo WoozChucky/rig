@@ -21,12 +21,15 @@ static Array<s64> *line_starts_of(Names *n, s32 file) {
 }
 
 // The byte place `at` is at in its file's text, or -1 when it's at no
-// line of it (a node the checker made with no place, 0:0).
+// line of it (a node the checker made with no place, 0:0), or past its
+// line's end: a column may be its line's '\n', just past its last byte, or
+// on the last line the text's end, but not on a later line.
 static s64 offset_of(Names *n, Position at) {
     if (at.file < 0 || at.file >= n->d->files.count || at.line < 1 || at.col < 1) return -1;
     Array<s64> *starts = line_starts_of(n, at.file);
     if (at.line > starts->count) return -1;
     s64 offset = (*starts)[at.line - 1] + at.col - 1;
+    if (at.line < starts->count && offset >= (*starts)[at.line]) return -1;
     return offset <= n->d->files[at.file].text.count ? offset : -1;
 }
 
@@ -91,12 +94,17 @@ static String place_key(Position at, s32 bytes[3]) {
 // The name declaration `decl` declares, and its place in *at; {} for a node
 // that declares none. A node whose place is a '$' (an instance's binding of
 // $T or $N, a #modify block's variable for one) stands for the name after
-// it, where the parameter declares it.
+// it, where the parameter declares it. A top-level #run's block and a
+// #modify block are procedures the parser names after their directive,
+// "#run" and "#modify", which no name is: they declare none.
 static String declared_name(Names *n, Ast *decl, Position *at) {
     String name = {};
     *at = decl->pos;
     switch (decl->kind) {
-    case AST_PROC: name = ((Ast_Proc *)decl)->name; break;
+    case AST_PROC:
+        name = ((Ast_Proc *)decl)->name;
+        if (name.count && name.data[0] == '#') name = {};
+        break;
     case AST_PARAM: name = ((Ast_Param *)decl)->name; break;
     case AST_VAR: name = ((Ast_Var *)decl)->name; break;
     case AST_CONST: name = ((Ast_Const *)decl)->name; break;
@@ -434,6 +442,10 @@ static void walk_program(Names_Walk *w, Ast_File *file) {
     }
     for (s64 i = 0; i < file->runs.count; i++) walk(file->runs[i], w);
     for (s64 i = 0; i < file->loads.count; i++) walk(file->loads[i], w);
+    // The top-level #ifs, for their conditions, and the branches not
+    // taken: the taken one's declarations, among the globals already, are
+    // known.
+    for (s64 i = 0; i < file->ifs.count; i++) walk(file->ifs[i], w);
     if (!w->references) return;
     w->flags = NAME_DEPENDENT;
     for (s64 i = 0; i < file->instances.count; i++) walk(file->instances[i]->proc, w);
@@ -602,11 +614,11 @@ String names_dump(Arena *a, Names *n, s32 file) {
             Name_Reference *r = &n->references[entry->index];
             Name_Declaration *d = &n->declarations[r->declaration];
             length = r->length;
-            const char *flag = r->flags & NAME_DEPENDENT ? " dependent" : r->flags & NAME_IMPLICIT ? " implicit" : "";
-            line = string_printf(a, " " STR_FMT " -> " STR_FMT ":%d:%d %s%s\n",
+            line = string_printf(a, " " STR_FMT " -> " STR_FMT ":%d:%d %s%s%s\n",
                                  STR_ARG(string_slice(text, offset_of(n, at), length)),
                                  STR_ARG(dump_path(a, n, here, d->name.file)), d->name.line, d->name.col,
-                                 names_kind(d->kind), flag);
+                                 names_kind(d->kind), r->flags & NAME_DEPENDENT ? " dependent" : "",
+                                 r->flags & NAME_IMPLICIT ? " implicit" : "");
         } else {
             Name_String *s = &n->strings[entry->index];
             length = s->length;
@@ -682,6 +694,7 @@ bool names_check(Names *n, Ast_File *file, String *why) {
     for (s64 i = 0; i < file->globals.count && !w.wrong; i++) check_ranges(file->globals[i], &w);
     for (s64 i = 0; i < file->runs.count && !w.wrong; i++) check_ranges(file->runs[i], &w);
     for (s64 i = 0; i < file->loads.count && !w.wrong; i++) check_ranges(file->loads[i], &w);
+    for (s64 i = 0; i < file->ifs.count && !w.wrong; i++) check_ranges(file->ifs[i], &w);
     if (w.wrong) {
         Ast *node = w.wrong;
         return broken(n, node->pos, why,

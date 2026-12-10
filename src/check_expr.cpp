@@ -3345,12 +3345,12 @@ static Ast_Type *written_type_of(Checker *c, Ast *e) {
 // e found, once `written`, the type written_type_of made of e, is resolved:
 // kept on the name as the declaration it means (Ast_Name.decl), so an
 // editor reaches Vec2's declaration from V :: Vec2; or make(Vec2) as from
-// any written type (names.h). An Ast_Name has no room for a field of its
-// own (an Ast_Member becomes one in place, name_module_member), and the
-// throwaway Ast_Type isn't in the tree. A name that has a declaration
-// already keeps it; a type value's own written type (Ast_Type_Value) keeps
-// its own, as any written type does. Outside editor mode nothing is kept,
-// so what rig build does is the same.
+// any written type (names.h). It's kept there because the names index
+// reads Ast_Name.decl for every name, so the type value's name links as
+// every other name does, and the throwaway Ast_Type isn't in the tree. A
+// name that has a declaration already keeps it; a type value's own written
+// type (Ast_Type_Value) keeps its own, as any written type does. Outside
+// editor mode nothing is kept, so what rig build does is the same.
 static void keep_type_value_decl(Checker *c, Ast *e, Ast_Type *written) {
     if (!c->file->editor) return;
     while (e->kind == AST_UNARY && written->kind == AST_TYPE_POINTER) {

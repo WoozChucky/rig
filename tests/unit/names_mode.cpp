@@ -10,15 +10,16 @@
 // the diagnostics as rig check prints them, on stderr: bin/run-tests holds
 // it to exactly what it holds rig check to, on every program of tests/run
 // and tests/errors, so the editor's check says what rig check says. A
-// program that can't be loaded (FILE not read, Preload not found or not
-// read, a project's rig.lock not right) is said as rig check says it,
-// "rig: error: ...", and isn't indexed. Then it builds the index
-// (names_build) and checks its invariants (names_check): a broken one is
-// "unit-tests: names: PATH:L:C: WHAT" on stderr, and exit status 3. With
-// --dump it writes the main file's names (names_dump) to stdout, which
-// bin/run-tests holds to tests/names/NAME.names. It exits with 1 when the
-// program has errors, or couldn't be loaded, as rig check does, and 0
-// otherwise; 2 for a malformed line, with the usage.
+// FILE not named .rig (source_named_rig), or a program that can't be loaded
+// (FILE not read, Preload not found or not read, a project's rig.lock not
+// right), is said as rig check says it, "rig: error: ...", and isn't
+// indexed. Then it builds the index (names_build) and checks its
+// invariants (names_check): a broken one is "unit-tests: names: PATH:L:C:
+// WHAT" on stderr, and exit status 3. With --dump it writes the main
+// file's names (names_dump) to stdout, which bin/run-tests holds to
+// tests/names/NAME.names. It exits with 1 when the program has errors, or
+// couldn't be loaded or was refused, as rig check does, and 0 otherwise; 2
+// for a malformed line, with the usage.
 //
 // stdout and stderr are binary, so a dump has '\n' line endings on Windows
 // too. The whole of it runs on the compiler's stack (main's
@@ -58,10 +59,10 @@ static void names_mode(void *data) {
     }
 
     // rig check's steps (command_check), with the tree in editor mode
-    // before it's checked.
+    // before it's checked: a FILE not named .rig refused first.
     Compilation c = {};
     c.arena = &a;
-    if (!compilation_load(&c, path, false, {})) {
+    if (!source_named_rig(path) || !compilation_load(&c, path, false, {})) {
         compilation_free(&c);
         arena_free(&a);
         mode->status = 1;

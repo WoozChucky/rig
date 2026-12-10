@@ -10,4 +10,6 @@ main :: () {
     c: S.Circle;
     c.radius = cast(float) other_value();
     total := S.area(c) + area(c) + cast(float) OTHER_LIMIT;
+    two: S.Pair(int);
+    two.first = 1;
 }

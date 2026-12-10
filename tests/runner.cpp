@@ -97,7 +97,9 @@
 // those in its subdirectories, which the programs load, with --dump: its
 // stdout, the names written in the program and what each means, must be
 // NAME.names, its stderr empty and its exit 0 (names_dump_tests), reported
-// as `names tests/names/NAME`.
+// as `names tests/names/NAME`. And --names's command line, malformed or
+// naming a file it can't check (NAMES_LINE_CASES), reported as
+// `names: CASE`.
 //
 // Then C of the runner's own, built as a NAME.c is: rig build of a program
 // given three objects and two static libraries with --link, each linked,
@@ -7134,6 +7136,52 @@ static void names_dump_tests(Arena *a, String unit_tests, s64 *passed, s64 *fail
         report(string_cstr(a, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name))), why, passed, failed);
     }
     array_free(&names);
+}
+
+// bin/unit-tests --names's command line, right and wrong: each case's
+// words after --names, and what it must do, its stderr whole, its stdout
+// empty, nothing indexed (the stderr's @NO_SUCH_FILE@ replaced,
+// no_such_file_message).
+struct Names_Line_Case {
+    const char *what;
+    const char *args[3];  // up to the first nullptr
+    s32 exit_code;
+    const char *err;
+};
+
+#define NAMES_USAGE "usage: unit-tests --names FILE.rig [--dump]\n"
+
+// A malformed line (exit 2, the usage), then a file it can't check: as rig
+// check says it (exit 1).
+static const Names_Line_Case NAMES_LINE_CASES[] = {
+    {"no file", {nullptr}, 2, NAMES_USAGE},
+    {"--dump with no file", {"--dump", nullptr}, 2, NAMES_USAGE},
+    {"two files", {"tests/names/links.rig", "tests/names/links.rig", nullptr}, 2, NAMES_USAGE},
+    {"--dump twice", {"tests/names/links.rig", "--dump", "--dump"}, 2, NAMES_USAGE},
+    {"an unknown option", {"tests/names/links.rig", "--verbose", nullptr}, 2, NAMES_USAGE},
+    {"a file that isn't there",
+     {"tests/names/no_such.rig", "--dump", nullptr},
+     1,
+     "rig: error: cannot read 'tests/names/no_such.rig': @NO_SUCH_FILE@\n"},
+    {"a file not named .rig",
+     {"tests/names/links.names", "--dump", nullptr},
+     1,
+     "rig: error: 'tests/names/links.names' isn't a .rig file\n"},
+};
+
+// One case of NAMES_LINE_CASES, reported as `names: CASE`.
+static String names_line_test(Arena *a, String unit_tests, const Names_Line_Case *c) {
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--names"));
+    for (s64 i = 0; i < 3 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
+    Process_Result r = {};
+    String why = {};
+    bool started = run(a, argv, {}, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String err = replace_all(a, str(c->err), "@NO_SUCH_FILE@", no_such_file_message(a));
+    return check_result(a, "unit-tests --names", &r, c->exit_code, err);
 }
 
 // rig check, run in CHECK_DIR, where check_tests removed any .build, leaves
@@ -14358,6 +14406,10 @@ int main(int argc, char **argv) {
     run_directory(&a, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, &passed, &failed);
     run_directory(&a, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, &passed, &failed);
     names_dump_tests(&a, unit_tests, &passed, &failed);
+    for (const Names_Line_Case &c : NAMES_LINE_CASES) {
+        report(string_cstr(&a, string_printf(&a, "names: %s", c.what)), names_line_test(&a, unit_tests, &c), &passed,
+               &failed);
+    }
     report("rig build links an object and two static libraries, in the order given", link_order_test(&a, rig, false),
            &passed, &failed);
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,

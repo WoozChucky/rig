@@ -169,9 +169,11 @@ struct Ast_Load;
 // is at its name, as a member is, and starts at its qualifier.
 //
 // Its last three fields are what the checker found it to mean, kept for an
-// editor (names.h's index; issue #309) and read by nothing in the compiler:
-// a result's type is in its Ast.type already, which lowering reads
-// (checker.cpp's resolve_signature), so `resolved` is a field of its own.
+// editor (names.h's index; issue #309): read by names.cpp, and in editor
+// mode by the checker itself (check_expr.cpp's keep_type_value_decl), never
+// by lowering, the interpreter or a #run. A result's type is in its
+// Ast.type already, which lowering reads (checker.cpp's resolve_signature),
+// so `resolved` is a field of its own.
 struct Ast_Type : Ast {
     String name;        // AST_TYPE_NAME; AST_TYPE_INSTANCE: the generic struct's
     String qualifier;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: J in J.Value or J.Map(K, V), the name of
@@ -933,9 +935,12 @@ struct Ast_Name : Ast {
     String name;
     Ast *decl;  // what it means, found by the checker: an Ast_Var, Ast_Const, Ast_Param or Ast_Proc,
                 // or an Ast_Struct, an Ast_Enum, an instance's Ast_Alias (spec 7.11) or a type
-                // alias's (spec 3.22), whose name is a type, not a value (reported),
-                // or an Ast_Builtin, which only a call's callee may name (spec 3.17); or a named
-                // import's Ast_Load, J alone, which is no value (reported)
+                // alias's (spec 3.22), whose name is a type, not a value (reported); in editor
+                // mode (Ast_File.editor) also a type's name written as a type value, V :: Vec2;
+                // or make(Vec2), which keeps the declaration its type resolved to, nothing
+                // reported (check_expr.cpp's keep_type_value_decl); or an Ast_Builtin, which
+                // only a call's callee may name (spec 3.17); or a named import's Ast_Load, J
+                // alone, which is no value (reported)
     Ast *through;  // a using parameter's field (spec 3.21): the chain it means, e.position, whose innermost
                    // operand is an Ast_Name naming the parameter; decl is the parameter. Null otherwise
     Ast_Load *module;     // J.x: the named import J it's reached through, whose module's public names

@@ -16,3 +16,8 @@
 12:26-12:30 area -> tests/names/modules/Shapes/module.rig:6:1 procedure
 12:31-12:32 c -> tests/names/modules.rig:10:5 local
 12:48-12:59 OTHER_LIMIT -> tests/names/load/other.rig:6:1 constant
+13:5-13:8 two declares local
+13:10-13:11 S -> tests/names/modules.rig:6:1 module
+13:12-13:16 Pair -> tests/names/modules/Shapes/module.rig:9:1 struct
+14:5-14:8 two -> tests/names/modules.rig:13:5 local
+14:9-14:14 first -> tests/names/modules/Shapes/module.rig:9:28 field

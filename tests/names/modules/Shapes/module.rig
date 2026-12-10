@@ -4,3 +4,6 @@ Circle :: struct { radius: float; }
 
 // The area of c.
 area :: (c: Circle) -> float { return c.radius * c.radius * 3; }
+
+// Two of a kind.
+Pair :: struct (T: Type) { first: T; second: T; }
