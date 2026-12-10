@@ -2777,8 +2777,10 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
                   (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
         return false;
     }
+    Ast_Type *written = nullptr;  // a bare name the parser read as a type, checked as the value `name`
+    Ast_Name *name = nullptr;
     if (is_written_type(arg)) {
-        Ast_Type *written = (Ast_Type *)arg;
+        written = (Ast_Type *)arg;
         if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
             arg = instance_as_call(c, written);  // checked below, as any call
         } else if (written->kind != AST_TYPE_NAME) {
@@ -2789,7 +2791,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
             report_generic_struct(c, named, written->pos, {});
             return false;
         } else {
-            Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+            name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
             name->name = written->name;
             if (expr_names_type(c, name)) {
                 report_type_as_value(c, name);
@@ -2806,6 +2808,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
     Type *t = check_value(c, arg);
     c->contextless = outer_contextless;
     if (!t || c->diag->error_count != errors) return false;
+    if (name) written->decl = name->decl;  // for an editor, what the written name means (Ast_Type.decl)
     return bake_constant(c, arg, b, index, shown, struct_parameter_text(c, param));
 }
 

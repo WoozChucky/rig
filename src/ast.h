@@ -205,9 +205,12 @@ struct Ast_Type : Ast {
     bool instance_checked;      // ... its arguments checked, once, as count_checked
     Ast *decl;                  // AST_TYPE_NAME: the declaration its name found, set by the checker wherever
                                 // it resolves the name (checker.cpp's resolve_declared_type), whether it
-                                // is a type or not: an Ast_Struct or Ast_Enum, an Ast_Alias (a type alias's,
-                                // which find_name gives in its constant's place, at the constant's name, or
-                                // an instance's binding), or whatever else the name names; and
+                                // is a type or not, or checks it as a value's name (check_generic.cpp's
+                                // bind_struct_argument, a constant parameter's argument; check_expr.cpp's
+                                // check_type_info, a #modify block's Type variable): an Ast_Struct or
+                                // Ast_Enum, an Ast_Alias (a type alias's, which find_name gives in its
+                                // constant's place, at the constant's name, or an instance's binding), or
+                                // whatever else the name names; and
                                 // AST_TYPE_INSTANCE: the generic Ast_Struct (check_generic.cpp's
                                 // written_generic). Null for a built-in type's name, and until resolved
     Ast_Load *qualifier_decl;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: the named import its qualifier, J in

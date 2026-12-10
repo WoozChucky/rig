@@ -27,6 +27,12 @@ TEST(a_declarations_comment) {
     CHECK_STR(names_comment(&a, text, {0, 9, 1}), "");
     CHECK_STR(names_comment(&a, text, {0, 11, 5}), "  Indented.");
     CHECK_STR(names_comment(&a, text, {0, 12, 23}), "");
+    // A \r\n's \r is no part of a comment, and line 1 starts after a
+    // UTF-8 byte-order mark, which a run of comments may start at.
+    CHECK_STR(names_comment(&a, str("// One.\r\n// Two.\r\nf :: () {}\r\n"), {0, 3, 1}), "One.\nTwo.");
+    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\r\n//\r\n// Two.\r\nf :: () {}\r\n"), {0, 4, 1}),
+              "One.\n\nTwo.");
+    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\nf :: () {}\n"), {0, 2, 1}), "One.");
     arena_free(&a);
 }
 
@@ -38,14 +44,14 @@ struct Indexed {
 };
 
 // `text`, as test.rig, checked alone (no Preload) in editor mode, its
-// messages none, and its index built, its invariants holding (names_check).
-// In the arena; indexed_free frees the rest.
-static void indexed(Arena *a, const char *text, Indexed *x) {
+// messages `said` (none by default), and its index built, its invariants
+// holding (names_check). In the arena; indexed_free frees the rest.
+static void indexed(Arena *a, const char *text, Indexed *x, const char *said = "") {
     x->list = src(text);
     x->file = parse(x->list->tokens, a, &x->list->diag);
     x->file->editor = true;
     check(x->file, a, &x->list->diag);
-    CHECK_STR(messages(a, &x->list->diag), "");
+    CHECK_STR(messages(a, &x->list->diag), said);
     x->n = {};
     names_build(&x->n, x->file, &x->list->diag);
     String why = {};
@@ -58,10 +64,11 @@ static void indexed_free(Indexed *x) {
     token_list_free(x->list);
 }
 
-// The names dump (names_dump) of `text` (indexed). In the arena.
-static String names_of(Arena *a, const char *text) {
+// The names dump (names_dump) of `text` (indexed, its messages `said`). In
+// the arena.
+static String names_of(Arena *a, const char *text, const char *said = "") {
     Indexed x;
-    indexed(a, text, &x);
+    indexed(a, text, &x, said);
     String dump = names_dump(a, &x.n, 0);
     indexed_free(&x);
     return dump;
@@ -228,5 +235,185 @@ TEST(an_alias_before_a_member_links_to_the_alias) {
                     "4:27-4:31 Mode -> test.rig:1:1 enum\n"
                     "4:33-4:38 reset -> test.rig:3:1 procedure\n"
                     "4:40-4:41 y -> test.rig:4:24 local\n");
+    arena_free(&a);
+}
+
+TEST(a_reference_names_the_generics_own_declaration) {
+    // A reference through an instance's clone, a struct instance's field or
+    // a type alias's Ast_Alias names the declaration written there: the
+    // generic's own node, or the constant's, never the clone's or the
+    // alias's (the dump can't tell: a clone has its generic's places).
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "Vec2 :: struct { x: int; }\n"
+                "V :: Vec2;\n"
+                "Pair :: struct (T: Type) { first: T; }\n"
+                "make :: ($T: Type) -> T {\n"
+                "    v: T;\n"
+                "    return v;\n"
+                "}\n"
+                "main :: () {\n"
+                "    x := make(int);\n"
+                "    p: Pair(int);\n"
+                "    p.first = 1;\n"
+                "    w: V;\n"
+                "}\n",
+            &x);
+    Ast_Proc *make = proc_named(&x, "make");
+    CHECK(make && make->body && make->body->statements.count == 2);
+    s32 v = names_declaration_at(&x.n, {0, 6, 12});
+    CHECK(v >= 0 && x.n.declarations[v].decl == make->body->statements[0]);
+    Ast *pair = nullptr, *alias = nullptr;
+    for (s64 i = 0; i < x.file->globals.count; i++) {
+        Ast *g = x.file->globals[i];
+        if (g->kind == AST_STRUCT && string_eq(((Ast_Struct *)g)->name, str("Pair"))) pair = g;
+        if (g->kind == AST_CONST && string_eq(((Ast_Const *)g)->name, str("V"))) alias = g;
+    }
+    CHECK(pair && ((Ast_Struct *)pair)->fields.count == 1 && alias);
+    s32 first = names_declaration_at(&x.n, {0, 11, 7});
+    CHECK(first >= 0 && x.n.declarations[first].decl == ((Ast_Struct *)pair)->fields[0]);
+    s32 w = names_declaration_at(&x.n, {0, 12, 8});
+    CHECK(w >= 0 && x.n.declarations[w].decl == alias);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(names_after_a_byte_order_mark) {
+    // Line 1 starts after a UTF-8 byte-order mark: its names are at their
+    // columns from there, the declarations and the references.
+    Arena a = arena_make();
+    String dump = names_of(&a, "\xEF\xBB\xBFX :: 1; main :: () { y := X; }\n");
+    CHECK_STR(dump, "1:1-1:2 X declares constant\n"
+                    "1:9-1:13 main declares procedure\n"
+                    "1:22-1:23 y declares local\n"
+                    "1:27-1:28 X -> test.rig:1:1 constant\n");
+    arena_free(&a);
+}
+
+TEST(a_union_is_a_union) {
+    // A plain union is a union, as a tagged one is.
+    Arena a = arena_make();
+    String dump = names_of(&a, "U :: union { a: int; b: float; }\n"
+                               "main :: () { u: U; u.a = 1; }\n");
+    CHECK_STR(dump, "1:1-1:2 U declares union\n"
+                    "1:14-1:15 a declares field\n"
+                    "1:22-1:23 b declares field\n"
+                    "2:1-2:5 main declares procedure\n"
+                    "2:14-2:15 u declares local\n"
+                    "2:17-2:18 U -> test.rig:1:1 union\n"
+                    "2:20-2:21 u -> test.rig:2:14 local\n"
+                    "2:22-2:23 a -> test.rig:1:14 field\n");
+    arena_free(&a);
+}
+
+TEST(a_long_name) {
+    // A name longer than a declaration's key holds on the stack (names.cpp's
+    // KEY_ROOM) is declared and referred to as any.
+    Arena a = arena_make();
+    char name[201];
+    for (s64 i = 0; i < 200; i++) name[i] = (char)('a' + i % 26);
+    name[200] = 0;
+    String text = string_printf(&a, "%s :: 1;\nmain :: () { y := %s; }\n", name, name);
+    String dump = names_of(&a, string_cstr(&a, text));
+    CHECK_STR(dump, string_cstr(&a, string_printf(&a,
+                                    "1:1-1:201 %s declares constant\n"
+                                    "2:1-2:5 main declares procedure\n"
+                                    "2:14-2:15 y declares local\n"
+                                    "2:19-2:219 %s -> test.rig:1:1 constant\n",
+                                    name, name)));
+    arena_free(&a);
+}
+
+TEST(the_dump_names_a_file_elsewhere_as_given) {
+    // A file not under the current directory is named in the dump as the
+    // loader named it.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "X :: 1;\nmain :: () { y := X; }\n", &x);
+    const char *elsewhere = HOST_IS_WINDOWS ? "Q:\\elsewhere\\test.rig" : "/elsewhere/test.rig";
+    x.list->diag.files[0].path = str(elsewhere);
+    String dump = names_dump(&a, &x.n, 0);
+    CHECK_STR(dump, string_cstr(&a, string_printf(&a,
+                                    "1:1-1:2 X declares constant\n"
+                                    "2:1-2:5 main declares procedure\n"
+                                    "2:14-2:15 y declares local\n"
+                                    "2:19-2:20 X -> %s:1:1 constant\n",
+                                    elsewhere)));
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(a_broken_declaration_keeps_its_kind) {
+    // A declaration the parser gave up on (Ast_Proc.is_broken) declares
+    // what the text after its name says: a struct, a union, an enum, a
+    // procedure, a global.
+    Arena a = arena_make();
+    String dump = names_of(&a,
+                           "Vec2 :: struct { x: float = 1; y: float; }\n"
+                           "U :: union { a: int = 1; }\n"
+                           "E :: enum { A: int; }\n"
+                           "f :: (x: int {}\n"
+                           "g : int = ;\n"
+                           "main :: () { v: Vec2; u: U; f(1); g = 2; }\n",
+                           "1:27: expected ';', found '='\n"
+                           "2:21: expected ';', found '='\n"
+                           "3:14: expected ';', found ':'\n"
+                           "4:14: expected ')', found '{'\n"
+                           "5:11: expected an expression, found ';'\n");
+    CHECK_STR(dump, "1:1-1:5 Vec2 declares struct\n"
+                    "2:1-2:2 U declares union\n"
+                    "3:1-3:2 E declares enum\n"
+                    "4:1-4:2 f declares procedure\n"
+                    "5:1-5:2 g declares global\n"
+                    "6:1-6:5 main declares procedure\n"
+                    "6:14-6:15 v declares local\n"
+                    "6:17-6:21 Vec2 -> test.rig:1:1 struct\n"
+                    "6:23-6:24 u declares local\n"
+                    "6:26-6:27 U -> test.rig:2:1 union\n"
+                    "6:29-6:30 f -> test.rig:4:1 procedure\n"
+                    "6:35-6:36 g -> test.rig:5:1 global\n");
+    arena_free(&a);
+}
+
+TEST(names_check_reaches_modify_blocks_and_baked_arguments) {
+    // The range invariant holds for a #modify block's code and a generic's
+    // call's baked arguments (Ast_Call.baked), which the index walks too.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "twice :: ($T: Type, x: T) -> T #modify {\n"
+                "    return T == int, \"ints only\";\n"
+                "} { return x + x; }\n"
+                "main :: () { t := twice(int, 2); }\n",
+            &x);
+    Ast_Proc *twice = proc_named(&x, "twice");
+    Ast_Proc *entry = proc_named(&x, "main");
+    CHECK(twice && twice->modify && twice->modify->proc->body->statements.count == 1);
+    CHECK(entry && entry->body && entry->body->statements.count == 1);
+    Ast *ret = twice->modify->proc->body->statements[0];
+    Position end = ret->span_end;
+    String why = {};
+    ret->span_end = {0, 2, 1};
+    CHECK(!names_check(&x.n, x.file, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                 "test.rig:2:5: a node of kind %d has no range on its file's lines from its start: "
+                                 "2:5-2:1",
+                                 (int)AST_RETURN)));
+    ret->span_end = end;
+    Ast_Var *t = (Ast_Var *)entry->body->statements[0];
+    CHECK(t->kind == AST_VAR && t->value && t->value->kind == AST_CALL);
+    Ast_Call *call = (Ast_Call *)t->value;
+    CHECK(call->baked.count == 1 && call->baked[0]->start.line == 4 && call->baked[0]->start.col == 25);
+    end = call->baked[0]->span_end;
+    call->baked[0]->span_end = {0, 4, 1};
+    CHECK(!names_check(&x.n, x.file, &why));
+    CHECK_STR(why, string_cstr(&a, string_printf(&a,
+                                 "test.rig:4:25: a node of kind %d has no range on its file's lines from its start: "
+                                 "4:25-4:1",
+                                 (int)call->baked[0]->kind)));
+    call->baked[0]->span_end = end;
+    why = {};
+    CHECK(names_check(&x.n, x.file, &why));
+    CHECK_STR(why, "");
+    indexed_free(&x);
     arena_free(&a);
 }

@@ -4,6 +4,11 @@
 
 // Places and the text at them.
 
+// Whether byte b is a space or a tab.
+static bool blank(u8 b) {
+    return b == ' ' || b == '\t';
+}
+
 // Where each line of file `file` starts, in bytes (Names.line_starts),
 // made the first time it's asked for: line 1 after the UTF-8 byte-order
 // mark (diag_line_start), each later line after a '\n'. Every text has a
@@ -130,11 +135,39 @@ static String declared_name(Names *n, Ast *decl, Position *at) {
     return name;
 }
 
+// What a broken entry (Ast_Proc.is_broken), all the parser kept of a
+// declaration it gave up on, declares, by the text after its name: `NAME ::
+// struct`, union or enum is one, `NAME :: (` or `NAME (` a procedure,
+// `NAME :` or `NAME :=` a global, anything else a constant.
+static Name_Kind broken_kind(Names *n, Ast_Proc *broken) {
+    s64 offset = offset_of(n, broken->pos);
+    if (offset < 0) return NAME_CONSTANT;
+    String text = n->d->files[broken->pos.file].text;
+    s64 i = offset + broken->name.count;
+    while (i < text.count && blank(text.data[i])) i++;
+    if (i < text.count && text.data[i] == '(') return NAME_PROCEDURE;
+    if (i >= text.count || text.data[i] != ':') return NAME_CONSTANT;
+    if (i + 1 >= text.count || text.data[i + 1] != ':') return NAME_GLOBAL;
+    i += 2;
+    while (i < text.count && (blank(text.data[i]) || text.data[i] == '\r' || text.data[i] == '\n')) i++;
+    if (i < text.count && text.data[i] == '(') return NAME_PROCEDURE;
+    s64 end = i;
+    while (end < text.count &&
+           (is_letter(text.data[end]) || is_digit(text.data[end]) || is_non_ascii(text.data[end]))) {
+        end++;
+    }
+    String word = string_slice(text, i, end - i);
+    if (string_eq(word, str("struct"))) return NAME_STRUCT;
+    if (string_eq(word, str("union"))) return NAME_UNION;
+    if (string_eq(word, str("enum"))) return NAME_ENUM;
+    return NAME_CONSTANT;
+}
+
 // What declaration `decl` is, for a node that declares a name
 // (declared_name): an enum's member is said by its enum's walk.
-static Name_Kind kind_of(Ast *decl) {
+static Name_Kind kind_of(Names *n, Ast *decl) {
     switch (decl->kind) {
-    case AST_PROC: return NAME_PROCEDURE;
+    case AST_PROC: return ((Ast_Proc *)decl)->is_broken ? broken_kind(n, (Ast_Proc *)decl) : NAME_PROCEDURE;
     case AST_STRUCT: {
         Ast_Struct *s = (Ast_Struct *)decl;
         return s->is_union || s->is_tagged ? NAME_UNION : NAME_STRUCT;
@@ -187,7 +220,7 @@ static s32 declaration_of(Names *n, Ast *decl) {
     s32 known = find_declaration(n, at, name);
     if (known >= 0) return known;
     if (decl->kind != AST_VAR && !written_at(n, at, name)) return -1;
-    return declare(n, decl, kind_of(decl));
+    return declare(n, decl, kind_of(n, decl));
 }
 
 // The walk over the tree.
@@ -268,7 +301,7 @@ static void declare_node(Names *n, Ast *node) {
     case AST_STRUCT:
     case AST_FIELD:
     case AST_LIBRARY:
-    case AST_LOAD: declare(n, node, kind_of(node)); break;
+    case AST_LOAD: declare(n, node, kind_of(n, node)); break;
     case AST_TYPE_NAME:
         if (((Ast_Type *)node)->declares) declare(n, node, NAME_PARAMETER);
         break;
@@ -477,11 +510,6 @@ s32 names_declaration_at(Names *n, Position at) {
 
 // Comments.
 
-// Whether byte b is a space or a tab.
-static bool blank(u8 b) {
-    return b == ' ' || b == '\t';
-}
-
 String names_comment(Arena *a, String text, Position start) {
     if (start.line < 1 || start.col < 1) return {};  // a node the checker made, at no place
     s64 line = diag_line_start(text, start.line);
@@ -677,6 +705,28 @@ static void check_ranges(Ast *node, void *data) {
             }
             continue;
         }
+        if (arm->kind == AST_RETURN) {
+            // A #modify block's `return CONDITION;` takes an empty message,
+            // the checker's Ast_String with no text of its own (checker.cpp's
+            // check_return), which has no range: the rest of the return has.
+            Ast_Return *ret = (Ast_Return *)arm;
+            for (s64 i = 0; i < ret->values.count && !w->wrong; i++) {
+                Ast *value = ret->values[i];
+                if (!(value->kind == AST_STRING && value->span_end.line == 0)) check_ranges(value, w);
+            }
+            continue;
+        }
+        // What the index walks that no child holds: a generic's call's
+        // baked arguments (Ast_Call.baked), and a generic's #modify block
+        // (Ast_Proc.modify, Ast_Struct.modify).
+        if (arm->kind == AST_CALL) {
+            Ast_Call *call = (Ast_Call *)arm;
+            for (s64 i = 0; i < call->baked.count && !w->wrong; i++) check_ranges(call->baked[i], w);
+        }
+        Ast_Modify *modify = nullptr;
+        if (arm->kind == AST_PROC) modify = ((Ast_Proc *)arm)->modify;
+        if (arm->kind == AST_STRUCT) modify = ((Ast_Struct *)arm)->modify;
+        if (modify && !w->wrong) check_ranges(modify->proc, w);
         ast_each_child(arm, check_ranges, w);
     }
 }

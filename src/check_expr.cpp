@@ -4297,6 +4297,7 @@ static Type *check_type_info(Checker *c, Ast_Type_Info *info) {
     }
     if (variable) {
         info->of = variable;
+        written->decl = ((Ast_Name *)variable)->decl;  // for an editor, what the written name means (Ast_Type.decl)
         c->modify->describes = true;
     } else {
         info->described = t;

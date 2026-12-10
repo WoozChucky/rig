@@ -96,8 +96,10 @@
 // reported as `names tests/DIR/NAME`. And each tests/names/NAME.rig, not
 // those in its subdirectories, which the programs load, with --dump: its
 // stdout, the names written in the program and what each means, must be
-// NAME.names, its stderr empty and its exit 0 (names_dump_tests), reported
-// as `names tests/names/NAME`. And --names's command line, malformed or
+// NAME.names, \n line endings and all, its stderr empty and its exit 0
+// (names_dump_tests), reported as `names tests/names/NAME`; modules.rig
+// once more with --dump before it, as `names tests/names/modules (--dump
+// first)`. And --names's command line, malformed or
 // naming a file it can't check (NAMES_LINE_CASES), reported as
 // `names: CASE`.
 //
@@ -1090,22 +1092,29 @@ static String with_stderr(Arena *a, String why, String err) {
     return string_printf(a, STR_FMT "; its stderr:\n" STR_FMT, STR_ARG(why), STR_ARG(err));
 }
 
-// Runs argv in `directory` ({} for this one), with its newlines normalised;
-// false with `why` set when it couldn't start or took longer than
-// `seconds`.
-static bool run_within(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
-                       String *why) {
+// Runs argv in `directory` ({} for this one), with its stderr's newlines
+// normalised and its stdout as written; false with `why` set when it
+// couldn't start or took longer than `seconds`.
+static bool run_as_written(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
+                           String *why) {
     if (!os_run_for(a, argv, directory, seconds, result)) {
         *why = string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(argv[0]), STR_ARG(os_error_message(a)));
         return false;
     }
-    result->out = normalise_newlines(a, result->out);
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
         *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
                            result->err);
         return false;
     }
+    return true;
+}
+
+// run_as_written, with its stdout's newlines normalised too.
+static bool run_within(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
+                       String *why) {
+    if (!run_as_written(a, argv, directory, seconds, result, why)) return false;
+    result->out = normalise_newlines(a, result->out);
     return true;
 }
 
@@ -7052,18 +7061,21 @@ static String check_run_test(Arena *a, String rig, const Program_Dir *place, Str
 // the editor's mode, then builds its names index (src/names.h) and checks
 // the index's invariants.
 
-// `unit_tests` --names FILE, with --dump when `dump`, from the repository's
-// root; false with `why` when it couldn't run. A module's file in its
-// stderr is named by its placeholder (with_module_placeholders), as
-// bin/unit-tests's loader found it, against `place`'s project.
+// `unit_tests` --names FILE, with --dump when `dump` (before FILE when
+// `dump_first`), from the repository's root; false with `why` when it
+// couldn't run. Its stdout is as written, a dump's line endings too
+// (run_as_written). A module's file in its stderr is named by its
+// placeholder (with_module_placeholders), as bin/unit-tests's loader found
+// it, against `place`'s project.
 static bool run_names(Arena *a, String unit_tests, String file, bool dump, const Program_Dir *place,
-                      Process_Result *result, String *why) {
+                      Process_Result *result, String *why, bool dump_first = false) {
     Array<String> argv = {};
     array_add(&argv, unit_tests);
     array_add(&argv, str("--names"));
+    if (dump && dump_first) array_add(&argv, str("--dump"));
     array_add(&argv, file);
-    if (dump) array_add(&argv, str("--dump"));
-    bool started = run(a, argv, {}, result, why);
+    if (dump && !dump_first) array_add(&argv, str("--dump"));
+    bool started = run_as_written(a, argv, {}, TIMEOUT, result, why);
     array_free(&argv);
     if (started) {
         result->err = with_module_placeholders(a, result->err, unit_tests_modules, unit_tests_bin_modules,
@@ -7101,10 +7113,37 @@ static String names_run_test(Arena *a, String unit_tests, const Program_Dir *pla
     return check_result(a, "unit-tests --names", &r, 0, {});
 }
 
+// tests/names/NAME.rig checked by `unit_tests` --names --dump (before the
+// file when `dump_first`): its stdout, the names written in it, must be
+// NAME.names, with \n line endings on Windows too, its stderr empty, and its
+// exit 0.
+static String names_dump_test(Arena *a, String unit_tests, const Program_Dir *place, String name, bool dump_first) {
+    String expected = {};
+    Process_Result r = {};
+    String why = {};
+    if (!os_read_file(a, program_file(a, place, name, ".names"), &expected)) return str("no .names file");
+    if (!run_names(a, unit_tests, program_file(a, place, name, ".rig"), true, place, &r, &why, dump_first)) {
+        return why;
+    }
+    if (r.exit_code != 0) {
+        return with_stderr(a,
+                           string_printf(a, "unit-tests --names exited with " STR_FMT ", expected 0",
+                                         STR_ARG(exit_code_text(a, r.exit_code))),
+                           r.err);
+    }
+    if (r.err.count) return string_printf(a, "unit-tests --names wrote to stderr: \"" STR_FMT "\"", STR_ARG(r.err));
+    for (s64 i = 0; i < r.out.count; i++) {
+        if (r.out.data[i] == '\r') return str("the dump has \\r\\n line endings");
+    }
+    if (!string_eq(r.out, expected)) return first_difference(a, "the names", expected, r.out);
+    return {};
+}
+
 // Each program tests/names/NAME.rig (not those of its subdirectories, which
-// the programs load and import) checked by `unit_tests` --names --dump:
-// its stdout, the names written in it, must be NAME.names, its stderr
-// empty, and its exit 0. Reported as names tests/names/NAME.
+// the programs load and import) checked by names_dump_test, reported as
+// names tests/names/NAME; and modules.rig with --dump before the file
+// (--names takes them in any order), reported as names tests/names/modules
+// (--dump first).
 static void names_dump_tests(Arena *a, String unit_tests, s64 *passed, s64 *failed) {
     Program_Dir place = program_dir(a, str("tests/names"), str(".build/tests"), str("tests/names"));
     Array<String> names = {};
@@ -7116,26 +7155,12 @@ static void names_dump_tests(Arena *a, String unit_tests, s64 *passed, s64 *fail
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        String expected = {};
-        Process_Result r = {};
-        String why = {};
-        if (!os_read_file(a, program_file(a, &place, name, ".names"), &expected)) {
-            why = str("no .names file");
-        } else if (run_names(a, unit_tests, program_file(a, &place, name, ".rig"), true, &place, &r, &why)) {
-            if (r.exit_code != 0) {
-                why = with_stderr(a,
-                                  string_printf(a, "unit-tests --names exited with " STR_FMT ", expected 0",
-                                                STR_ARG(exit_code_text(a, r.exit_code))),
-                                  r.err);
-            } else if (r.err.count) {
-                why = string_printf(a, "unit-tests --names wrote to stderr: \"" STR_FMT "\"", STR_ARG(r.err));
-            } else if (!string_eq(r.out, expected)) {
-                why = first_difference(a, "the names", expected, r.out);
-            }
-        }
-        report(string_cstr(a, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name))), why, passed, failed);
+        report(string_cstr(a, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name))),
+               names_dump_test(a, unit_tests, &place, name, false), passed, failed);
     }
     array_free(&names);
+    report("names tests/names/modules (--dump first)", names_dump_test(a, unit_tests, &place, str("modules"), true),
+           passed, failed);
 }
 
 // bin/unit-tests --names's command line, right and wrong: each case's

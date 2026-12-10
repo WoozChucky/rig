@@ -30,6 +30,7 @@
 31:24-31:25 T -> tests/names/links.rig:31:12 parameter dependent
 31:30-31:31 T -> tests/names/links.rig:31:12 parameter dependent
 32:12-32:13 T -> tests/names/links.rig:31:12 parameter
+32:34-32:35 T -> tests/names/links.rig:31:12 parameter
 33:12-33:13 x -> tests/names/links.rig:31:21 parameter dependent
 33:16-33:17 x -> tests/names/links.rig:31:21 parameter dependent
 35:1-35:5 area declares procedure
@@ -69,3 +70,22 @@
 57:17-57:22 LIMIT -> tests/names/links.rig:20:1 constant
 58:5-58:6 t declares local
 58:10-58:15 twice -> tests/names/links.rig:31:1 procedure
+61:1-61:5 Ring declares struct
+61:17-61:18 T declares parameter
+61:26-61:27 N declares parameter
+61:36-61:41 items declares field
+61:44-61:45 N -> tests/names/links.rig:61:26 parameter dependent
+61:46-61:47 T -> tests/names/links.rig:61:17 parameter dependent
+63:1-63:6 first declares procedure
+63:11-63:12 r declares parameter
+63:14-63:18 Ring -> tests/names/links.rig:61:1 struct
+63:24-63:29 LIMIT -> tests/names/links.rig:20:1 constant
+63:48-63:49 r -> tests/names/links.rig:63:11 parameter
+63:50-63:55 items -> tests/names/links.rig:61:36 field
+65:1-65:6 rings declares procedure
+66:5-66:6 r declares local
+66:8-66:12 Ring -> tests/names/links.rig:61:1 struct
+66:18-66:23 LIMIT -> tests/names/links.rig:20:1 constant
+67:5-67:6 x declares local
+67:10-67:15 first -> tests/names/links.rig:63:1 procedure
+67:16-67:17 r -> tests/names/links.rig:66:5 local
