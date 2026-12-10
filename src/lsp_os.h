@@ -1,0 +1,125 @@
+// lsp_os.h: what rig lsp needs of the system beyond os.h (issue #311):
+// threads, a lock with a wake-up, a clock, and a child process another
+// thread can stop. The server's main thread owns all of its state; the
+// other threads (the stdin reader, the workspace scan, one worker per
+// running check) only post events to a queue under the one lock here
+// (Lsp_Lock), and a worker runs its check's child with lsp_run_child,
+// which the main thread can end at any moment with lsp_stop, when a newer
+// edit makes the check useless.
+//
+// os.h's runners wait for their program on the calling thread, and nothing
+// else can end them, so lsp_run_child is new (lsp_os_windows.cpp,
+// lsp_os_linux.cpp), built from os_windows.cpp's and os_linux.cpp's own
+// pipe helpers, which the unity build lets it call. Two things os.h's
+// runners don't need to care about, because Rig runs them one at a time,
+// matter here, where up to four children start and end at once:
+// - On Windows a child must inherit only its own pipes: CreateProcessW
+//   gives a child every inheritable handle of the process, so one started
+//   while another's pipes were open would hold them, and that other's
+//   output wouldn't end until it did.
+// - On Linux a child that exits without reading its input makes the
+//   writing thread's write() raise SIGPIPE, which would end the server.
+//
+// os_last_error, behind os_error_message, is one for the process; the
+// functions here that fail on a worker (lsp_run_child) give their own
+// reason, from the thread's own error code, rather than set it.
+
+#pragma once
+
+#include "os.h"
+
+// A lock and a condition to wait on under it, for the server's event queue:
+// threads post under the lock and wake the main thread, which waits for an
+// event or the next time something is due. Windows: an SRWLOCK and a
+// CONDITION_VARIABLE; Linux: a mutex and a condition variable on
+// CLOCK_MONOTONIC, the clock lsp_milliseconds reads, so a wait isn't
+// lengthened or cut short when the time of day is set.
+struct Lsp_Lock;
+Lsp_Lock *lsp_lock_make();
+void lsp_lock_free(Lsp_Lock *lock);
+void lsp_lock(Lsp_Lock *lock);
+void lsp_unlock(Lsp_Lock *lock);
+// Wakes every thread waiting on the lock.
+void lsp_wake(Lsp_Lock *lock);
+// With the lock held: lets it go and waits until woken, until `milliseconds`
+// have passed (-1: for ever), or for no reason at all (a spurious wake-up,
+// which both systems allow), then takes it again. So callers wait in a loop
+// on their own condition.
+void lsp_wait(Lsp_Lock *lock, s64 milliseconds);
+
+// Starts fn(data) on a new thread, detached: nothing waits for it, and it
+// frees what it has when fn returns. False, with the reason for
+// os_error_message, when it can't be started.
+bool lsp_thread_start(void (*fn)(void *data), void *data);
+
+// Milliseconds on a clock that only goes forward, the one the children's
+// time limits use: GetTickCount64 on Windows, CLOCK_MONOTONIC on Linux.
+s64 lsp_milliseconds();
+
+// The processors the system has online, at least 1: how many checks may run
+// at once (at most 4 of them).
+s32 lsp_processor_count();
+
+// This program's own file, absolute, for starting rig lsp-check: the same
+// executable, whatever the editor called it by. Windows: GetModuleFileNameW,
+// with room grown until the path fits; Linux: /proc/self/exe's target.
+String lsp_executable_path(Arena *a);
+
+// A stop for one child: any thread may call lsp_stop, any number of times,
+// and lsp_run_child, waiting on it with the child, then ends the child at
+// once. Once stopped it stays so. Windows: a manual-reset event; Linux: a
+// non-blocking pipe, which poll waits on with the child's pipes, written a
+// byte to stop. Made before the worker starts and freed only once the
+// worker has finished, so it never dangles. lsp_stop_make gives null, with
+// the reason for os_error_message, when the system has no room for one
+// (Linux: no descriptors left).
+struct Lsp_Stop;
+Lsp_Stop *lsp_stop_make();
+void lsp_stop(Lsp_Stop *stop);
+void lsp_stop_free(Lsp_Stop *stop);
+
+// How lsp_run_child's child ended.
+enum Child_End {
+    CHILD_EXITED,       // it ended by itself (a crash included): result holds its status and output
+    CHILD_TIMED_OUT,    // it, or what it started, ran past the time limit and was killed
+    CHILD_STOPPED,      // lsp_stop ended it
+    CHILD_NOT_STARTED,  // it couldn't be started: *why says why
+};
+
+// Runs argv[0] with the other arguments exactly as given, in `directory`
+// (empty: this process's), with `input` on its stdin, then the end of its
+// input, and its stdout and stderr read into result->out and err, all at
+// once, so a child that writes while it reads never waits on this one.
+// argv[0] is a path, used as it is (no search, no .exe added); a relative
+// one is from this process's directory, whatever the child's.
+//
+// It waits for the child to end and then for its output to end (something
+// the child started may still hold it), within `milliseconds` (0: no limit)
+// and until `stop` (null: none) is stopped. Late or stopped, the child and
+// everything it started are killed: on Windows it runs in a job of its own,
+// which also kills them when the job's handle closes, at the end of every
+// run and when this process dies, however it dies; on Linux in a process
+// group of its own, which is killed at the end of every run too, so nothing
+// it started outlives the check. What it wrote until then is in result.
+//
+// result->exit_code is the child's status, on Linux 128 + the signal that
+// ended it, as os_run_for gives it (a crash is an exit: 0xC0000005 on
+// Windows, 139 on Linux); result->timed_out is set for CHILD_TIMED_OUT.
+// *why is set only for CHILD_NOT_STARTED, from this thread's own error
+// code. A child that ends without reading its input is fine: the rest is
+// dropped. Safe to call from several threads at once, each with its own
+// arena.
+Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
+                        Lsp_Stop *stop, Process_Result *result, String *why);
+
+// The server's own stdin and stdout, which carry the protocol: bytes, never
+// text. lsp_stdio_binary makes the C library's stdin and stdout binary on
+// Windows (_setmode), so nothing in the process ever turns a \n into \r\n
+// on them or stops at a Ctrl+Z; nothing on Linux. lsp_read_stdin reads at
+// most `size` bytes, as many as have come: 0 at the end of the input, a
+// closed pipe included, -1 on an error. lsp_write_stdout writes all of
+// `bytes` on the handle itself, bypassing the C library's buffer, or gives
+// false.
+void lsp_stdio_binary();
+s64 lsp_read_stdin(u8 *buffer, s64 size);
+bool lsp_write_stdout(String bytes);

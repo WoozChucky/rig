@@ -68,3 +68,8 @@
 // children (lsp_os.h), the host's, its documents (lsp_text.h), its programs
 // (lsp_programs.h), its scheduler (lsp_checks.h) and the server (lsp.h).
 #include "json.cpp"
+#ifdef _WIN32
+#include "lsp_os_windows.cpp"
+#else
+#include "lsp_os_linux.cpp"
+#endif

@@ -1,0 +1,377 @@
+// lsp_os_linux.cpp: lsp_os.h on Linux, through POSIX calls. It comes after
+// os_linux.cpp in the unity build and calls its static helpers: read_some
+// for the child's output, milliseconds_now for the clock, Thread_Start for
+// a thread's function, os_compiler_c_locale for the reasons' words, and
+// os_last_error for the reasons os_error_message gives.
+
+#include "lsp_os.h"
+
+struct Lsp_Lock {
+    pthread_mutex_t mutex;
+    pthread_cond_t wake;
+};
+
+// The condition variable waits on CLOCK_MONOTONIC, lsp_milliseconds'
+// clock: on the default, the time of day, a wait would end early or late
+// when the time was set.
+Lsp_Lock *lsp_lock_make() {
+    Lsp_Lock *lock = (Lsp_Lock *)heap_realloc(nullptr, sizeof(Lsp_Lock));
+    pthread_mutex_init(&lock->mutex, nullptr);
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+    pthread_cond_init(&lock->wake, &attributes);
+    pthread_condattr_destroy(&attributes);
+    return lock;
+}
+
+void lsp_lock_free(Lsp_Lock *lock) {
+    pthread_cond_destroy(&lock->wake);
+    pthread_mutex_destroy(&lock->mutex);
+    free(lock);
+}
+
+void lsp_lock(Lsp_Lock *lock) {
+    pthread_mutex_lock(&lock->mutex);
+}
+
+void lsp_unlock(Lsp_Lock *lock) {
+    pthread_mutex_unlock(&lock->mutex);
+}
+
+void lsp_wake(Lsp_Lock *lock) {
+    pthread_cond_broadcast(&lock->wake);
+}
+
+// pthread_cond_timedwait takes the time to wait until, not how long.
+void lsp_wait(Lsp_Lock *lock, s64 milliseconds) {
+    if (milliseconds < 0) {
+        pthread_cond_wait(&lock->wake, &lock->mutex);
+        return;
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec += (time_t)(milliseconds / 1000);
+    until.tv_nsec += (long)(milliseconds % 1000) * 1000000;
+    if (until.tv_nsec >= 1000000000) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000;
+    }
+    pthread_cond_timedwait(&lock->wake, &lock->mutex, &until);
+}
+
+// The thread's function and data are copied to the heap, since the caller's
+// may be gone before the thread runs; the thread frees the copy.
+static void *detached_thread_start(void *start) {
+    Thread_Start s = *(Thread_Start *)start;
+    free(start);
+    s.fn(s.data);
+    return nullptr;
+}
+
+// A detached thread's resources go when it ends; nothing joins it.
+bool lsp_thread_start(void (*fn)(void *data), void *data) {
+    Thread_Start *start = (Thread_Start *)heap_realloc(nullptr, sizeof(Thread_Start));
+    *start = {fn, data};
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    int error = pthread_create(&thread, &attributes, detached_thread_start, start);
+    pthread_attr_destroy(&attributes);
+    if (error) {
+        os_last_error = error;
+        free(start);
+        return false;
+    }
+    return true;
+}
+
+s64 lsp_milliseconds() {
+    return milliseconds_now();
+}
+
+s32 lsp_processor_count() {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n < 1 ? 1 : n > 4096 ? 4096 : (s32)n;
+}
+
+// readlink says nothing of the room a path needs: given too little, it
+// fills it all. So the room doubles until the path is shorter.
+String lsp_executable_path(Arena *a) {
+    for (size_t capacity = 256;; capacity *= 2) {
+        char *path = (char *)heap_realloc(nullptr, capacity);
+        ssize_t n = readlink("/proc/self/exe", path, capacity);
+        if (n > 0 && (size_t)n < capacity) {
+            String s = string_copy(a, {(const u8 *)path, (s64)n});
+            free(path);
+            return s;
+        }
+        free(path);
+        RIG_ASSERT(n > 0);
+    }
+}
+
+struct Lsp_Stop {
+    int pipe[2];  // read end, polled with the child's pipes; write end, written a byte to stop
+};
+
+// Both ends are non-blocking: a stop never waits on a full pipe (one byte
+// is enough, and once stopped it stays so), and the read end is only ever
+// polled, never read, so it stays readable.
+Lsp_Stop *lsp_stop_make() {
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) < 0) {
+        os_fail();
+        return nullptr;
+    }
+    Lsp_Stop *stop = (Lsp_Stop *)heap_realloc(nullptr, sizeof(Lsp_Stop));
+    stop->pipe[0] = ends[0];
+    stop->pipe[1] = ends[1];
+    return stop;
+}
+
+// The read end is open until lsp_stop_free, so the write raises no SIGPIPE;
+// a full pipe (EAGAIN) is a stop already made.
+void lsp_stop(Lsp_Stop *stop) {
+    u8 byte = 1;
+    ssize_t n = write(stop->pipe[1], &byte, 1);
+    (void)n;
+}
+
+void lsp_stop_free(Lsp_Stop *stop) {
+    close(stop->pipe[0]);
+    close(stop->pipe[1]);
+    free(stop);
+}
+
+// strerror's sentence for `code`, in the "C" locale's words, as
+// os_error_message gives os_last_error's: a worker's reason is its own
+// thread's errno, which os_last_error, the process's one, could have
+// changed under it. strerror_l is safe on any thread.
+static String child_error_reason(Arena *a, int code) {
+    locale_t c_locale = os_compiler_c_locale();
+    const char *message = c_locale ? strerror_l(code, c_locale) : strerror(code);
+    return string_copy(a, str(message));
+}
+
+// Closes each descriptor that is open, and marks it closed.
+static void close_descriptors(int *fds, s32 count) {
+    for (s32 i = 0; i < count; i++) {
+        if (fds[i] >= 0) close(fds[i]);
+        fds[i] = -1;
+    }
+}
+
+// The milliseconds poll may wait before `deadline` (0: none): -1, for ever,
+// without one; at most `most` (-1: no most) with one; 0 once it's past.
+static int poll_wait(s64 deadline, int most) {
+    if (!deadline) return most;
+    s64 left = deadline - milliseconds_now();
+    if (left <= 0) return 0;
+    if (most >= 0 && left > most) return most;
+    return left > (1 << 30) ? (1 << 30) : (int)left;
+}
+
+Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
+                        Lsp_Stop *stop, Process_Result *result, String *why) {
+    RIG_ASSERT(argv.count > 0 && milliseconds >= 0);
+    *result = {};
+    char **cargv = arena_new_array<char *>(a, argv.count + 1);
+    for (s64 i = 0; i < argv.count; i++) cargv[i] = (char *)string_cstr(a, argv[i]);
+    cargv[argv.count] = nullptr;
+    // The child changes directory before it starts the program, so a
+    // relative path to the program is made absolute first: it's this
+    // process's, as on Windows.
+    if (directory.count && argv[0].count && argv[0].data[0] != '/') {
+        cargv[0] = (char *)string_cstr(a, string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(os_current_directory(a)),
+                                                         STR_ARG(argv[0])));
+    }
+
+    // Three pipes: the child's stdin, stdout and stderr, each end closed
+    // on exec (O_CLOEXEC), so a child started by another thread at the same
+    // moment inherits none of them. dup2 clears O_CLOEXEC on the copies the
+    // child gets as 0, 1 and 2, so only those survive into it.
+    int fds[6] = {-1, -1, -1, -1, -1, -1};  // the stdin, stdout and stderr pipes' read and write ends
+    int *in_pipe = fds, *out_pipe = fds + 2, *err_pipe = fds + 4;
+    if (pipe2(in_pipe, O_CLOEXEC) < 0 || pipe2(out_pipe, O_CLOEXEC) < 0 || pipe2(err_pipe, O_CLOEXEC) < 0) {
+        int error = errno;
+        close_descriptors(fds, 6);
+        *why = child_error_reason(a, error);
+        return CHILD_NOT_STARTED;
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, in_pipe[0], 0);
+    posix_spawn_file_actions_adddup2(&actions, out_pipe[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, err_pipe[1], 2);
+    if (directory.count) posix_spawn_file_actions_addchdir_np(&actions, string_cstr(a, directory));
+    // The child gets a process group of its own, whose number is its pid,
+    // so kill(-pid) ends it and whatever it started. It starts with no
+    // signal blocked and SIGPIPE's default action: it inherits this
+    // thread's mask, in which SIGPIPE is blocked while the input is
+    // written (below), and the server ignores SIGPIPE for the whole
+    // process, which a program would inherit too.
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    sigset_t none, pipe_signal;
+    sigemptyset(&none);
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setsigdefault(&attributes, &pipe_signal);
+    pid_t pid;
+    int spawn_error = posix_spawn(&pid, cargv[0], &actions, &attributes, cargv, environ);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    // This process's copies of the child's ends close: the output's read
+    // ends would otherwise never see the end, and the input's writer would
+    // never learn that the child had gone.
+    close_descriptors(&in_pipe[0], 1);
+    close_descriptors(&out_pipe[1], 1);
+    close_descriptors(&err_pipe[1], 1);
+    if (spawn_error) {
+        close_descriptors(fds, 6);
+        *why = child_error_reason(a, spawn_error);
+        return CHILD_NOT_STARTED;
+    }
+
+    // Writing to a pipe whose reader has gone (a child that ended without
+    // reading all its input) raises SIGPIPE, which would end this process.
+    // os_run_with_input ignores it for the whole process while it writes,
+    // which is fine for its callers, one at a time, but not here: several
+    // workers write at once, each would put back what another had set, and
+    // the server's other threads (or the tests') would lose their own
+    // SIGPIPE meanwhile. So it's blocked in this thread alone, for the
+    // run: write() then fails with EPIPE, and the signal, which went to
+    // this thread, waits blocked, and is taken (sigtimedwait) before the
+    // mask is put back, so it's never delivered. When the server ignores
+    // SIGPIPE, as rig lsp does, none is raised, and there's nothing to take.
+    sigset_t mask_before;
+    pthread_sigmask(SIG_BLOCK, &pipe_signal, &mask_before);
+    bool broken_pipe = false;
+    // A write mustn't block when the pipe is full, so the loop below goes
+    // on reading the child's output meanwhile. Without input the pipe
+    // closes at once: the child reads the end of its input.
+    if (input.count) fcntl(in_pipe[1], F_SETFL, fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
+    else close_descriptors(&in_pipe[1], 1);
+
+    // Read both output pipes as data arrives (reading one to its end first
+    // would deadlock with a child that fills the other), write the input
+    // whenever its pipe has room (POLLOUT), and watch the stop's pipe, all
+    // in one poll, which waits no longer than the time left. The output
+    // ends when everything holding its pipes has ended or closed them.
+    Array<u8> out = {}, err = {};
+    Array<u8> *buffers[2] = {&out, &err};
+    struct pollfd polled[4] = {{out_pipe[0], POLLIN, 0},
+                               {err_pipe[0], POLLIN, 0},
+                               {in_pipe[1], POLLOUT, 0},
+                               {stop ? stop->pipe[0] : -1, POLLIN, 0}};
+    s64 written = 0;
+    s64 deadline = milliseconds ? milliseconds_now() + milliseconds : 0;
+    Child_End end = CHILD_EXITED;
+    while (polled[0].fd >= 0 || polled[1].fd >= 0) {
+        int wait = poll_wait(deadline, -1);
+        if (deadline && wait == 0) {
+            end = CHILD_TIMED_OUT;
+            break;
+        }
+        if (poll(polled, 4, wait) < 0) {
+            if (errno == EINTR) continue;
+            break;  // left to the wait for the child's end, below
+        }
+        if (polled[3].revents & POLLIN) {
+            end = CHILD_STOPPED;
+            break;
+        }
+        for (int i = 0; i < 2; i++) {
+            if (polled[i].fd < 0 || !(polled[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            if (!read_some(polled[i].fd, buffers[i])) {
+                close(polled[i].fd);
+                polled[i].fd = -1;  // poll ignores negative descriptors
+            }
+        }
+        if (polled[2].fd >= 0 && (polled[2].revents & (POLLOUT | POLLHUP | POLLERR))) {
+            ssize_t n = write(polled[2].fd, input.data + written, (size_t)(input.count - written));
+            int error = n < 0 ? errno : 0;
+            if (n > 0) written += n;
+            if (error == EPIPE) broken_pipe = true;  // the child has gone
+            if ((error && error != EINTR && error != EAGAIN) || written == input.count) {
+                close(polled[2].fd);
+                polled[2].fd = -1;
+            }
+        }
+    }
+
+    // The output can end before the child does: it may close its stdout
+    // and stderr and run on. Within the time left and until the stop, look
+    // every 10 ms whether it has ended, waiting on the stop's pipe between
+    // looks; waitid's WNOWAIT leaves it unreaped, so its pid, and its
+    // process group's number, are still its own below.
+    while (end == CHILD_EXITED) {
+        siginfo_t ended = {};
+        int found = waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT);
+        if (found == 0 && ended.si_pid == pid) break;
+        if (found < 0 && errno != EINTR) break;
+        int wait = poll_wait(deadline, 10);
+        if (deadline && wait == 0) {
+            end = CHILD_TIMED_OUT;
+            break;
+        }
+        struct pollfd stopped = {stop ? stop->pipe[0] : -1, POLLIN, 0};
+        if (poll(&stopped, 1, wait) > 0 && (stopped.revents & POLLIN)) end = CHILD_STOPPED;
+    }
+    // The whole group is killed, however the run ended: late or stopped,
+    // the child and everything it started; ended, whatever it started that
+    // runs on, so nothing outlives the check (as the job's closing does on
+    // Windows). The child isn't reaped yet, so the group's number can't
+    // have gone to another. Then the child is reaped, and the output's
+    // pipes, which nothing can be writing to any more, are closed: what
+    // came until then is the output.
+    kill(-pid, SIGKILL);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    close_descriptors(&polled[0].fd, 1);
+    close_descriptors(&polled[1].fd, 1);
+    close_descriptors(&polled[2].fd, 1);
+    if (broken_pipe) {
+        struct timespec now = {0, 0};
+        sigtimedwait(&pipe_signal, nullptr, &now);
+    }
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+
+    result->timed_out = end == CHILD_TIMED_OUT;
+    // A child killed by a signal reports 128 + the signal, as shells do.
+    result->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    result->out = string_copy(a, {out.data, out.count});
+    result->err = string_copy(a, {err.data, err.count});
+    array_free(&out);
+    array_free(&err);
+    return end;
+}
+
+void lsp_stdio_binary() {}
+
+s64 lsp_read_stdin(u8 *buffer, s64 size) {
+    for (;;) {
+        ssize_t n = read(0, buffer, (size_t)size);
+        if (n >= 0) return (s64)n;
+        if (errno != EINTR) return -1;
+    }
+}
+
+// An editor that has closed the pipe gives EPIPE here, since rig lsp
+// ignores SIGPIPE; a write that fails ends the write.
+bool lsp_write_stdout(String bytes) {
+    s64 done = 0;
+    while (done < bytes.count) {
+        ssize_t n = write(1, bytes.data + done, (size_t)(bytes.count - done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        done += n;
+    }
+    return true;
+}

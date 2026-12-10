@@ -121,7 +121,8 @@ static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
 }
 #endif
 
-// Helper modes for test_os.cpp, which runs this program as a child process.
+// Helper modes for test_os.cpp and test_lsp_os.cpp, which run this program
+// as a child process.
 static int helper_mode(int argc, char **argv) {
 #ifdef _WIN32
     // Bytes out exactly as written: no \n turned into \r\n.
@@ -187,6 +188,59 @@ static int helper_mode(int argc, char **argv) {
             fwrite(chunk, 1, sizeof chunk, stderr);
         }
         return 0;
+    }
+    if (strcmp(argv[1], "--lsp-child") == 0 && argc >= 3) {
+        // The stand-in for rig lsp-check, for test_lsp_os.cpp and the
+        // server's tests: it reads its input whole first, as rig lsp-check
+        // does, then, by MODE:
+        //   echo      the input back on stdout, a line on stderr (a #run's
+        //             output), exit 0;
+        //   sleep MS  MS milliseconds, then as echo;
+        //   exit N    nothing written, exit N;
+        //   crash     a write through a null pointer;
+        //   garbage   a line that isn't JSON on stdout, exit 0.
+        Arena a = arena_make();
+        String input = {};
+        if (!os_read_stdin(&a, &input)) {
+            fprintf(stderr, "can't read stdin: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+            return 1;
+        }
+        const char *mode = argv[2];
+        if (strcmp(mode, "sleep") == 0 && argc >= 4) {
+#ifdef _WIN32
+            Sleep((DWORD)atoi(argv[3]));
+#else
+            long ms = atol(argv[3]);
+            struct timespec pause = {ms / 1000, ms % 1000 * 1000000};
+            nanosleep(&pause, nullptr);
+#endif
+            mode = "echo";
+        }
+        if (strcmp(mode, "echo") == 0) {
+            fwrite(input.data, 1, (size_t)input.count, stdout);
+            fprintf(stderr, "a #run printed this\n");
+            return 0;
+        }
+        if (strcmp(mode, "exit") == 0 && argc >= 4) return atoi(argv[3]);
+        if (strcmp(mode, "crash") == 0) {
+#ifdef _WIN32
+            SetErrorMode(SEM_NOGPFAULTERRORBOX);  // no dialog box waiting for a click
+#else
+            struct rlimit no_core = {0, 0};  // no core file left where it runs
+            setrlimit(RLIMIT_CORE, &no_core);
+#endif
+            // The pointer is volatile, so the compiler can't know it's null
+            // and drop the write, or make it a trap of another kind.
+            int *volatile nothing = nullptr;
+            *nothing = 1;
+            return 0;
+        }
+        if (strcmp(mode, "garbage") == 0) {
+            printf("not json\n");
+            return 0;
+        }
+        fprintf(stderr, "unknown --lsp-child mode %s\n", mode);
+        return 2;
     }
     if (strcmp(argv[1], "--sleep") == 0) {
         // A program that runs too long, for os_run_for's timeout.
@@ -546,3 +600,4 @@ int main(int argc, char **argv) {
 // After test_bindings.cpp: its bindings_test_directory, for the headers.
 #include "test_bindings_clang.cpp"
 #include "test_json.cpp"
+#include "test_lsp_os.cpp"
