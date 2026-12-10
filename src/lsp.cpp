@@ -605,8 +605,10 @@ static void lsp_rescan_open_documents(Lsp_Server *s) {
 }
 
 // Scans the file at `path` again from the disk: gone when it isn't there,
-// an empty text when it is but can't be read (its check says why).
+// an empty text when it is but can't be read (its check says why). One the
+// scan wouldn't take isn't read at all.
 static void lsp_rescan_from_disk(Lsp_Server *s, String path) {
+    if (!workspace_takes(&s->workspace, path)) return;
     String text = {};
     bool exists = os_read_file(&s->scratch, path, &text);
     if (!exists) {

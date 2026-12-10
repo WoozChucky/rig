@@ -15,8 +15,11 @@
 //   there or not: the project's files an import reaches. The programs reach
 //   the latter only when it's a scanned file whose directory is named NAME
 //   byte for byte, as the compiler finds a module (on Windows too), so a
-//   module made later joins its importers' programs once it's scanned. A
-//   library's module, or rig's own, is no file of the project.
+//   module made later joins its importers' programs once it's scanned. When
+//   PROJECT/module.rig is no scanned file, the own module's import reaches
+//   PROJECT/modules/NAME/module.rig that way, as the compiler looks there
+//   when module.rig isn't there (module_find). A library's module, or rig's
+//   own, is no file of the project.
 // - `#import "Compiler"`: the file may make a build program (spec 7.9).
 // - `main` then `::` at the top level: outside every brace but an #if's
 //   branch at the top level (the `{` after `#if COND`, after `else`, or
@@ -116,6 +119,10 @@ struct Scanned_File {
     // The PROJECT/modules/NAME/module.rig of each of its other imports,
     // absolute, there or not, in the order written; on the heap.
     Array<String> imports;
+    // When it imports the project's own module NAME, PROJECT/modules/NAME/
+    // module.rig, which the import reaches when PROJECT/module.rig is no
+    // scanned file; else empty.
+    String own_module_elsewhere;
     String project;       // its project's directory
     bool project_module;  // it is its project's own module.rig
     bool modules_module;  // it is PROJECT/modules/NAME/module.rig
@@ -135,7 +142,9 @@ void scanned_file_free(Scanned_File *f);
 // whole name of its own any number of names, none included, `?` one
 // character; anything else itself. Names are separated by '/', and with
 // `windows` by '\' too, in either; empty names are dropped. With `windows`
-// the case of ASCII letters doesn't count, as Windows' names' doesn't.
+// the case doesn't count, as Windows' names' doesn't: on Windows every
+// letter's, folded as os_fold_case folds names (ä as Ä); on another system
+// (a test of Windows' rules) the ASCII letters' alone.
 bool lsp_glob_match(String glob, String relative, bool windows);
 
 // What scan_folders found: the files, on the heap, each with its own arena;
@@ -211,10 +220,14 @@ void workspace_free(Lsp_Workspace *w);
 // are freed; *r is left empty.
 void workspace_take_scan(Lsp_Workspace *w, Scan_Result *r);
 
+// Whether the scan would take the file at `path`: a .rig file under a
+// folder, below no directory the walk leaves out or doesn't enter (a link
+// to one, which it never follows), and no exclude glob's.
+bool workspace_takes(Lsp_Workspace *w, String path);
+
 // Scans the file at `path` again: from `text`, when it `exists`; else
-// takes it away. A path the scan wouldn't take (under no folder, in a
-// directory the walk leaves out, not a .rig file, or one the exclude
-// setting leaves out) is ignored, as the scan ignores it.
+// takes it away. A path the scan wouldn't take (workspace_takes) is
+// ignored, as the scan ignores it.
 void workspace_rescan_file(Lsp_Workspace *w, String path, String text, bool exists);
 
 // The rig.lock at `lock_path` changed: the projects of its directory and

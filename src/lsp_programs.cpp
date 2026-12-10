@@ -214,11 +214,16 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
                 // later joins the program as it's scanned). Anything else
                 // is a library's or rig's own.
                 if (!lsp_module_name(name)) break;
+                String modules = path_join(&scratch, imports_from, str("modules"));
+                String module = path_join(&f->arena, path_join(&scratch, modules, name), str("module.rig"));
                 if (project->own_module.count && string_eq(name, project->own_module)) {
+                    // Its modules/NAME too, which the compiler looks in
+                    // when there's no module.rig beside the lock
+                    // (module_find).
                     array_add(&f->reaches, path_join(&f->arena, project->directory, str("module.rig")));
+                    f->own_module_elsewhere = module;
                 } else {
-                    String modules = path_join(&scratch, imports_from, str("modules"));
-                    array_add(&f->imports, path_join(&f->arena, path_join(&scratch, modules, name), str("module.rig")));
+                    array_add(&f->imports, module);
                 }
             }
             break;
@@ -247,7 +252,7 @@ static bool lsp_glob_separator(u8 c, bool windows) {
     return c == '/' || (windows && c == '\\');
 }
 
-// `s`'s names, the empty ones dropped, in the arena.
+// `s`'s names, slices of it, the empty ones dropped; the array on the heap.
 static Array<String> lsp_glob_names(String s, bool windows) {
     Array<String> names = {};
     for (s64 at = 0; at < s.count;) {
@@ -271,8 +276,8 @@ static u8 lsp_ascii_lower(u8 c) {
 }
 
 // Whether the glob's name `pattern` matches the name `name`: `*` any run of
-// characters, `?` one, anything else itself (in either case with
-// `windows`). The usual way, backtracking to the last `*` on a mismatch:
+// characters, `?` one, anything else itself (an ASCII letter in either case
+// with `windows`). The usual way, backtracking to the last `*` on a mismatch:
 // each `*` only ever takes one more character, so it's quadratic at worst.
 static bool lsp_glob_name_match(String pattern, String name, bool windows) {
     s64 p = 0, n = 0, star = -1, star_n = 0;
@@ -315,11 +320,21 @@ static bool lsp_glob_names_match(Array<String> glob, s64 g, Array<String> names,
 }
 
 bool lsp_glob_match(String glob, String relative, bool windows) {
+    // With `windows` the case doesn't count: on Windows both are folded as
+    // its names are (os_fold_case: every letter, ä as Ä), which leaves `*`,
+    // `?` and the separators as they are; on another system, which has no
+    // such fold, the match folds the ASCII letters alone.
+    Arena scratch = {};
+    if (windows && HOST_IS_WINDOWS) {
+        glob = os_fold_case(&scratch, glob);
+        relative = os_fold_case(&scratch, relative);
+    }
     Array<String> glob_names = lsp_glob_names(glob, windows);
     Array<String> names = lsp_glob_names(relative, windows);
     bool match = lsp_glob_names_match(glob_names, 0, names, 0, windows);
     array_free(&glob_names);
     array_free(&names);
+    arena_free(&scratch);
     return match;
 }
 
@@ -489,18 +504,20 @@ void workspace_take_scan(Lsp_Workspace *w, Scan_Result *r) {
     *r = {};
 }
 
-// Whether the scan would take the file at `path`: a .rig file under a
-// folder, in no directory the walk leaves out, and no exclude glob's.
-static bool lsp_workspace_takes(Lsp_Workspace *w, Arena *scratch, String path) {
+bool workspace_takes(Lsp_Workspace *w, String path) {
     if (!is_rig_file(path)) return false;
-    Array<String> skipped = lsp_skipped_places(scratch, &w->places, w->cache);
-    String folded = os_fold_case(scratch, path);
+    Arena scratch = arena_make();
+    Array<String> skipped = lsp_skipped_places(&scratch, &w->places, w->cache);
+    String folded = os_fold_case(&scratch, path);
     bool takes = false;
     for (s64 i = 0; i < w->folders.count && !takes; i++) {
         String folder = w->folders[i];
-        String folded_folder = os_fold_case(scratch, folder);
+        String folded_folder = os_fold_case(&scratch, folder);
         if (!lsp_path_within(folded, folded_folder) || folded.count == folded_folder.count) continue;
-        // The relative path's names, each of a directory but the last.
+        // The relative path's names, each of a directory but the last: one
+        // the walk enters, no link (to a directory, which it never follows)
+        // and none it leaves out. One that's gone is no link: a file
+        // deleted with its directory is taken away.
         String relative = lsp_relative(path, folder);
         takes = !lsp_excluded(w->exclude, relative);
         for (s64 at = 0; takes;) {
@@ -508,17 +525,19 @@ static bool lsp_workspace_takes(Lsp_Workspace *w, Arena *scratch, String path) {
             while (end < relative.count && !lsp_is_separator(relative.data[end], HOST_IS_WINDOWS)) end++;
             if (end == relative.count) break;
             String directory = string_slice(path, 0, path.count - relative.count + end);
-            takes = !lsp_skips_directory(scratch, directory, string_slice(relative, at, end - at), skipped);
+            takes = os_file_kind(directory) != FILE_KIND_LINK &&
+                    !lsp_skips_directory(&scratch, directory, string_slice(relative, at, end - at), skipped);
             at = end + 1;
         }
     }
     array_free(&skipped);
+    arena_free(&scratch);
     return takes;
 }
 
 void workspace_rescan_file(Lsp_Workspace *w, String path, String text, bool exists) {
     Arena scratch = arena_make();
-    if (lsp_workspace_takes(w, &scratch, path)) {
+    if (workspace_takes(w, path)) {
         if (exists) {
             Scanned_File *f = (Scanned_File *)heap_realloc(nullptr, sizeof(Scanned_File));
             scan_text(f, path, text, w->projects);
@@ -711,9 +730,19 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     for (s64 i = 0; i < n; i++) {
         work.edge_start[i] = work.edges.count;
         Scanned_File *f = work.files[i].file;
-        for (s64 k = 0; k < f->reaches.count + f->imports.count; k++) {
+        // An import of the project's own module reaches its modules/NAME,
+        // one more import, only when its module.rig is no scanned file, as
+        // the compiler takes the module.rig when there is one.
+        s64 imports = f->imports.count;
+        if (f->own_module_elsewhere.count &&
+            !table_get(&work.index, os_fold_case(&scratch, path_join(&scratch, f->project, str("module.rig"))))) {
+            imports++;
+        }
+        for (s64 k = 0; k < f->reaches.count + imports; k++) {
             bool import = k >= f->reaches.count;
-            String path = import ? f->imports[k - f->reaches.count] : f->reaches[k];
+            String path = !import                                   ? f->reaches[k]
+                          : k - f->reaches.count < f->imports.count ? f->imports[k - f->reaches.count]
+                                                                    : f->own_module_elsewhere;
             s64 *j = table_get(&work.index, os_fold_case(&scratch, path));
             if (!j || *j == i) continue;
             // A module's directory is named as the import names it, byte
