@@ -331,6 +331,56 @@ TEST(an_instance_argument_read_as_a_call_links_its_callee) {
     arena_free(&a);
 }
 
+TEST(a_shadows_undecided_branches_keep_no_scopes) {
+    // A generic's shadow checks each branch of an #if on T, which it can't
+    // decide, in a scope of its own (checker.cpp's
+    // check_undecided_branches), for its links: neither that scope nor one
+    // inside it, the for's, is kept, as in an instance the branch is no
+    // scope, and what it declares is in none.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "f :: (a: $T) -> int {\n"
+                "    #if T == int { for 0..1 { k := it; } }\n"
+                "    return LIMIT;\n"
+                "}\n"
+                "LIMIT :: 1;\n"
+                "main :: () {}\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0),
+              "1:21-4:2 in the top level: a from 1:21, T from 1:21\n"
+              "6:12-6:14 in the top level: (none)\n");
+    s64 k = names_declaration_at(&x.n, {0, 2, 31});
+    CHECK(k >= 0 && x.n.declarations[k].scope == -1);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(an_instance_argument_read_as_a_call_links_its_arguments) {
+    // The names written in a call read as Ring's argument, LIMIT in
+    // size(LIMIT), and a call nested in it, twice(LIMIT), whose generic
+    // callee bakes its argument (Ast_Call.baked, out of its args): each
+    // links as written (check_generic.cpp's link_made_arguments).
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "Ring :: struct (T: Type, N: int) { items: [N]T; }\n"
+                "size :: (n: int) -> int { return n; }\n"
+                "twice :: ($N: int) -> int { return N * 2; }\n"
+                "LIMIT :: 3;\n"
+                "main :: () {\n"
+                "    a: Ring(int, size(LIMIT));\n"
+                "    b: Ring(int, size(twice(LIMIT)));\n"
+                "}\n",
+            &x,
+            "6:18: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n"
+            "7:18: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
+    const char *dump = string_cstr(&a, names_dump(&a, &x.n, 0));
+    CHECK(strstr(dump, "6:23-6:28 LIMIT -> test.rig:4:1 constant\n"));
+    CHECK(strstr(dump, "7:23-7:28 twice -> test.rig:3:1 procedure\n"));
+    CHECK(strstr(dump, "7:29-7:34 LIMIT -> test.rig:4:1 constant\n"));
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(names_after_a_byte_order_mark) {
     // Line 1 starts after a UTF-8 byte-order mark: its names are at their
     // columns from there, the declarations and the references.

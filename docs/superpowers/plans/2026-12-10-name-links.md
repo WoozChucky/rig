@@ -982,11 +982,15 @@ A path under the current directory is shown relative, with `/`; any other is sho
 ## Notes
 
 - **What later issues add on this.**
-  - #310: `rig lsp-check` sets `editor`, calls `diag_fill_ends`, and writes the index from `Names` and `Ast_File.kept`. It also adds `declarations` display text, each `:=`'s type (`Ast_Var.type`), call signatures and `unchecked` ranges.
+  - #310: `rig lsp-check` sets `editor`, calls `diag_fill_ends`, and writes the index from `Names` and `Ast_File.kept`. It also adds `declarations` display text, each `:=`'s type (`Ast_Var.type`) and call signatures. Its `unchecked` list is `Names.unchecked` (below), plus the project files only such branches load.
   - #313: hover uses `names_comment`. Go to type definition uses `Ast_Type.resolved` and a node's `type`.
   - #314: completion uses `Name_Scope`, `check_visible_names` and `Ast_Error.partial`.
   - #315: rename refuses through `NAME_DEPENDENT`, scans `#if` branches' text, and checks clashes with `Name_Scope`.
 - **Built-in names** (`array_add`, `size_of`, `int`) get no link: they have no place to go to. Hover on them, if wanted, is #313's.
+- **After the branch review** (findings on PR #319):
+  - **Members of a struct instance a shadow can't make** (`b.count` for `b: *Box($T)`, `local.count` for a `Box(int)` nothing else writes) link by what's written (`names.cpp`'s `written_type`): the struct the value's written type names and its own field of the name. That's the generic struct's own field for every instance, so it isn't `dependent`, `item: T` included. A name none of its own fields has (one a `using` field may reach) is left to the instances. The same reading links a struct literal's field names and `E.X` in a generic struct's own field's `#run` count (rename stays correct: the link is the same in every instance).
+  - **`#if` on `T` in a shadow.** Every condition is checked, and every branch, each in a scope of its own that isn't kept (`check_undecided_branches`), so `T` in each arm and `LIMIT` link as anywhere else. Each `#if` branch no check reached (one not taken, top-level or in a body, and a generic's that none of its clones took) is in `Names.unchecked` and the dump (`L:C-L:C unchecked`), for #315's refusal.
+  - **Left, by design:** in a generic no call instantiates, a name that depends on `T` (`a.size` for `a: $T`) links nothing, as it means nothing yet. So does, in a shadow, a `.{...}`'s field name where only an argument's or a result's type would give the struct, and a member of a call result that isn't one written result. With an instance, these link `dependent`. #315 should treat such a written name as it treats one in an `unchecked` range.
 - **Linux** wasn't prototyped. Nothing here depends on the system, but paths in a dump are shown with `/` on both.
 
 ## Questions for the maintainer

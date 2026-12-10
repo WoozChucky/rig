@@ -2675,7 +2675,20 @@ static String struct_parameter_text(Checker *c, Ast_Param *param) {
 // struct as a call (instance_as_call), and any other written type as a
 // type written where a value goes (Ast_Type_Value), which the call's
 // check says is no value, or takes as a generic procedure's type argument.
-static Ast *call_argument(Checker *c, Ast *arg);
+// A name made of a written one spans it, as the call made of one does.
+// Each name and call made of a written type is added to *made, when given
+// (Made_Argument), so the written type can take its link once checked.
+struct Made_Argument;
+static Ast *call_argument(Checker *c, Ast *arg, Array<Made_Argument> *made);
+
+// A written type in a constant parameter's argument read as a call, a bare
+// name or a name with arguments (call_argument), and the node made of it,
+// which is what's checked: the written type, which an editor reads
+// (Ast_Type.decl), takes its link from it (link_made_arguments).
+struct Made_Argument {
+    Ast_Type *written;
+    Ast *made;  // an Ast_Name, or an Ast_Call
+};
 
 // The generic struct the name of written instance `written` names where a
 // value goes, or null, nothing said: looked up as a value's name is
@@ -2697,8 +2710,9 @@ static Ast_Struct *instance_struct_named(Checker *c, Ast_Type *written) {
 // callee, as the parser reads one where a value goes, which the call's
 // check makes the module's name it is. The call spans the written type,
 // and its callee the name as written, J.size, so a message about either
-// spans what it's about.
-static Ast_Call *instance_as_call(Checker *c, Ast_Type *written) {
+// spans what it's about. The call and what its arguments make are added to
+// *made, when given (call_argument).
+static Ast_Call *instance_as_call(Checker *c, Ast_Type *written, Array<Made_Argument> *made) {
     Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, written->pos);
     call->start = written->start;
     call->span_end = written->span_end;
@@ -2721,20 +2735,23 @@ static Ast_Call *instance_as_call(Checker *c, Ast_Type *written) {
         name->name = written->name;
         call->callee = name;
     }
-    for (s64 i = 0; i < written->args.count; i++) array_add(&call->args, call_argument(c, written->args[i]));
+    if (made) array_add(made, Made_Argument{written, call});
+    for (s64 i = 0; i < written->args.count; i++) array_add(&call->args, call_argument(c, written->args[i], made));
     return call;
 }
 
-static Ast *call_argument(Checker *c, Ast *arg) {
+static Ast *call_argument(Checker *c, Ast *arg, Array<Made_Argument> *made) {
     if (!is_written_type(arg)) return arg;
     Ast_Type *written = (Ast_Type *)arg;
     if (written->kind == AST_TYPE_NAME) {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+        name->span_end = written->span_end;
         name->name = written->name;
+        if (made) array_add(made, Made_Argument{written, name});
         return name;
     }
     if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
-        return instance_as_call(c, written);
+        return instance_as_call(c, written, made);
     }
     Ast_Type_Value *value = ast_new<Ast_Type_Value>(c->arena, AST_TYPE_VALUE, written->pos);
     value->type_expr = written;
@@ -2773,6 +2790,23 @@ static Ast *call_argument(Checker *c, Ast *arg) {
 //   written, as an array's count is (a local there is in sight, and no
 //   constant), needing no context, as a count doesn't (checker.cpp's
 //   check_array_count).
+// For an editor, what each written type of a call read as an instance's
+// argument means (Ast_Type.decl), from the node checked in its place
+// (Made_Argument): a call's name, size in size(3) or J.size(3), its
+// callee's declaration, and a bare name's, LIMIT in size(LIMIT), the
+// name's, which the call's check found though an argument may be mistaken,
+// as any call's names'. A using parameter's field, n or f in f(3), means
+// the parameter (Ast_Name.through), whose name isn't written there: it
+// gives none. Matched by the nodes, not by their places in the call: a
+// generic callee's baked arguments leave its args (Ast_Call.baked).
+static void link_made_arguments(Array<Made_Argument> made) {
+    for (s64 i = 0; i < made.count; i++) {
+        Ast *name = made[i].made;
+        if (name->kind == AST_CALL) name = ((Ast_Call *)name)->callee;
+        if (name->kind == AST_NAME && !((Ast_Name *)name)->through) made[i].written->decl = ((Ast_Name *)name)->decl;
+    }
+}
+
 static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, Ast *arg, s64 index,
                                  Generic_Binding *b) {
     Ast_Param *param = generic->params[index];
@@ -2797,12 +2831,11 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
     }
     Ast_Type *written = nullptr;  // what the parser read as a type: a bare name, checked as the value `name`,
     Ast_Name *name = nullptr;     // or a name with arguments that names no generic struct, as the call it is
-    Ast_Call *call = nullptr;
+    Array<Made_Argument> made = {};  // the call's, and what it holds, made of written types
     if (is_written_type(arg)) {
         written = (Ast_Type *)arg;
         if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
-            call = instance_as_call(c, written);  // checked below, as any call
-            arg = call;
+            arg = instance_as_call(c, written, &made);  // checked below, as any call
         } else if (written->kind != AST_TYPE_NAME) {
             diag_error(c->diag, written->pos, "'" STR_FMT "' is a type, not a value",
                        STR_ARG(written_type_text(c, written)));
@@ -2812,6 +2845,7 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
             return false;
         } else {
             name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+            name->span_end = written->span_end;
             name->name = written->name;
             if (expr_names_type(c, name)) {
                 report_type_as_value(c, name);
@@ -2827,14 +2861,8 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
     s64 errors = c->diag->error_count;
     Type *t = check_value(c, arg);
     c->contextless = outer_contextless;
-    // For an editor, what a call's written name means (Ast_Type.decl): its
-    // callee's declaration, size in size(3) or J.size(3), which its check
-    // found though an argument may be mistaken, as any call's name's.
-    // A using parameter's field, n or f in f(3), means the parameter
-    // (Ast_Name.through), whose name isn't written there: it gives none.
-    if (call && call->callee->kind == AST_NAME && !((Ast_Name *)call->callee)->through) {
-        written->decl = ((Ast_Name *)call->callee)->decl;
-    }
+    link_made_arguments(made);
+    array_free(&made);
     if (!t || c->diag->error_count != errors) return false;
     if (name && !name->through) written->decl = name->decl;  // for an editor, what the written name means
     return bake_constant(c, arg, b, index, shown, struct_parameter_text(c, param));
@@ -3072,7 +3100,7 @@ static bool at_body_name(void *data, Ast *name, Name_Place place) {
     Ast_Param *param = argument_parameter(w->c, place);
     bool value = name->kind == AST_NAME || (param && !struct_takes_a_type(param));
     if (value && name->kind == AST_TYPE_INSTANCE && !instance_generic(w->c, (Ast_Type *)name)) {
-        names_expression(w, instance_as_call(w->c, (Ast_Type *)name));
+        names_expression(w, instance_as_call(w->c, (Ast_Type *)name, nullptr));
         return false;
     }
     if (value && name->kind != AST_TYPE_INSTANCE) {
@@ -3364,7 +3392,9 @@ static Ast *field_name_decl(Field_Names *w, String name, Position at) {
 // plain name's or a module's name's, J.X, in a count or an instance's
 // argument (Ast_Name.decl), a #run's too: a field's #run is an
 // expression's, which declares no locals. Nothing already linked is
-// changed.
+// changed. A member's name, E.X, and a struct literal's field names,
+// Vec2.{x = 1}, have no node to link here: the index links them by what's
+// written, from the names linked here (names.h).
 static void link_field_names(Ast *node, void *data) {
     Field_Names *w = (Field_Names *)data;
     if (node->kind == AST_TYPE_NAME || node->kind == AST_TYPE_INSTANCE) {

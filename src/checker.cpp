@@ -546,12 +546,23 @@ Type *resolve_type_value(Checker *c, Ast_Type *written) {
 // declaration made in one, is kept for an editor (Ast_File.kept_scopes,
 // kept_declarations), so it knows which names each scope holds; but not
 // while an instance of a generic is checked, whose code is its generic's,
-// which its shadow stands for (check_generic.cpp's check_generic_shadows).
+// which its shadow stands for (check_generic.cpp's check_generic_shadows);
+// nor while the shadow checks the branches of an #if it couldn't decide
+// (check_undecided_branches), which make no scope of their own in any
+// instance.
 
 // Whether the scopes opened now, and what's declared in them, are kept for
 // an editor (above).
 static bool keeps_scopes(Checker *c) {
-    return c->file->editor && (!c->instance || c->instance->shadow);
+    return c->file->editor && (!c->instance || c->instance->shadow) && !c->undecided;
+}
+
+// Whether the code being checked is a generic's shadow's
+// (check_generic.cpp's check_generic_shadows): its body, or its default
+// values.
+static bool in_shadow(Checker *c) {
+    Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
+    return c->shadowing && proc && proc->instance && proc->instance->shadow;
 }
 
 static void push_scope(Checker *c, Ast *owner) {
@@ -965,8 +976,8 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // unknown there, said to no one: the shadow links nothing at it, and its
 // instances link it, dependent (names.h).
 static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
+    if (!in_shadow(c)) return false;
     Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
-    if (!c->shadowing || !proc || !proc->instance || !proc->instance->shadow) return false;
     for (s64 i = c->lost_names.count - 1; i >= 0 && c->lost_names[i].scope > found_in; i--) {
         String lost = c->lost_names[i].name;
         if (!lost.count || string_eq(lost, name)) return true;
@@ -3066,7 +3077,10 @@ static bool check_if_condition(Checker *c, Ast *condition) {
 // Conditions after the true one aren't checked: they belong to what isn't
 // taken. A condition that fails sets first->failed and takes none. Sets
 // first->decided and first->taken. Along the chain in a loop, as check_if
-// (parse_if says why).
+// (parse_if says why). In a generic's shadow, where a condition on T fails
+// (T has no type there), the conditions after the one that failed are
+// checked all the same, deciding nothing, so an editor links their names
+// as it does the first's (names.h).
 static void decide_if(Checker *c, Ast_If_Directive *first) {
     first->decided = true;
     Ast *part = first;
@@ -3074,6 +3088,9 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
         if (!check_if_condition(c, arm->condition)) {
             first->failed = true;
+            for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
+                check_if_condition(c, ((Ast_If_Directive *)rest)->condition);
+            }
             return;
         }
         if (arm->condition->constant) {
@@ -3085,6 +3102,26 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
     first->taken = (Ast_Block *)part;
 }
 
+// In a generic's shadow, the branches of the #if chain `first` begins,
+// which the shadow couldn't decide (an #if on T): each checked as an
+// instance taking it would check it, but in a scope of its own, so what one
+// declares is seen neither by the others nor after the #if, where the
+// shadow has lost it (lose_branch_locals). That scope, and every one opened
+// inside it, isn't kept (keeps_scopes): in an instance the branch is no
+// scope, and in the shadow the code is no instance's. A name the branch
+// reads that an earlier undecided branch may have declared stays unknown
+// (shadow_unsure). What's said is withdrawn with the rest of the shadow's.
+static void check_undecided_branches(Checker *c, Ast_If_Directive *first) {
+    c->undecided++;
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+        Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+        Ast *last = ast_next_arm(arm) ? nullptr : directive->else_part;
+        check_scoped_block(c, directive->then_block);
+        if (last) check_scoped_block(c, (Ast_Block *)last);
+    }
+    c->undecided--;
+}
+
 // A body's #if: decide_if, then the taken branch's statements checked in the
 // current scope (check_block, no push_scope): #if makes no scope, so what
 // the branch declares is the enclosing block's. The branches not taken are
@@ -3092,9 +3129,14 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
 // branch declares are declared nowhere: the rest of the body says nothing
 // about them (Checker.lost_a_local), the condition's message being the only
 // one; which they are is kept (lose_branch_locals).
+//
+// In a generic's shadow a condition on T fails, and every branch is
+// checked (check_undecided_branches) before its locals are lost, so an
+// editor links what in them doesn't depend on T (names.h).
 static void check_if_directive(Checker *c, Ast_If_Directive *first) {
     decide_if(c, first);
     if (first->failed) {
+        if (in_shadow(c)) check_undecided_branches(c, first);
         c->lost_a_local = true;
         lose_branch_locals(c, first);
     }

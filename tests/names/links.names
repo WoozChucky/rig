@@ -1,6 +1,7 @@
 7:1-7:5 FAST declares constant
 8:5-8:9 FAST -> tests/names/links.rig:7:1 constant
 9:5-9:10 speed declares constant
+10:8-12:2 unchecked
 11:5-11:10 speed declares constant
 14:1-14:6 Shape declares union
 14:26-14:32 circle declares field

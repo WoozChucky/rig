@@ -70,14 +70,38 @@
 // shadow, as anywhere else; one that does (a.x for a: $T), or may (a
 // using parameter's field, its type T's; a local an #if on T declares:
 // checker.cpp's shadow_unsure), which the shadow can't link, means what it
-// means in the first instance, which another may not share. A generic
-// struct's own fields' types are linked by name (check_generic_shadows):
-// its parameter's, or the top level's. A reference to a declaration with
+// means in the first instance, which another may not share. An #if on T
+// decides nothing in the shadow: its conditions are all checked there, and
+// each of its branches, in a scope of its own that isn't kept, so what in
+// them doesn't depend on T links as anywhere else too. A member of a value
+// whose type the shadow can't make, an instance of a generic struct
+// (Box(T), or Box(int) when the program wrote it nowhere else), links by
+// what's written: the struct the value's written type names (a
+// parameter's, a variable's, a field's, a cast's, a literal's, a called
+// procedure's one result's, through an element or a pointer), and its own
+// field of the name, an anonymous member's included. That's the generic
+// struct's own field whatever its arguments, so it's not marked dependent;
+// a name none of its own fields has (one a using field may reach) is left
+// to the instances. So is a literal's field name there, by its written
+// type, or for .{...}, its variable's or its assignment's target's. A
+// generic struct's own fields' types are linked by name
+// (check_generic_shadows): its parameter's, or the top level's, and so,
+// by what's written, are the members E.X of an enum and a struct literal's
+// field names in them (a #run's count). A reference to a declaration with
 // no name of its own written (it) is marked implicit. The declarations' own
 // names are no references.
 //
 // Strings. Each #load's or #import's string, its quotes included, and the
 // file it names: a #load's file, an #import's module's module.rig.
+//
+// Unchecked. The range of each #if branch no check reached, from its '{'
+// to just past its '}': one not taken, a top-level #if's or a body's, all
+// it holds with it; and a generic's that none of its clones took, its
+// shadow or its instances (the shadow's links in it notwithstanding: what
+// in it depends on T links nowhere). What a name written there means isn't
+// known, so an editor doesn't rename what it may name (the language
+// server's design, section 5). A branch of a condition that failed (its
+// mistake said) is one too.
 //
 // Scopes. The checker's, as it kept them in editor mode (Ast_File's
 // kept_scopes and kept_declarations): each scope its range, the scope
@@ -99,20 +123,25 @@
 // checked: in x := x + 1;, the x read is an outer one. A declaration is in
 // each scope that holds it, once: a generic's $T in its #modify block's
 // and in its shadow's body's. One in no scope is the top level's, a field,
-// a generic struct's parameter, a parameter of a procedure type or of a
-// procedure with neither a body nor a default value, or one no scope of
-// the checker held: in an #if's branch not taken, in a broken generic's
-// code (it has no shadow), or a broken statement's guess of a name its
-// scope declared already or that a later declaration took the place of.
+// a generic struct's parameter, a parameter of a procedure with neither a
+// body nor a default value, or one no scope of the checker held: in an
+// #if's branch not taken (or, in a generic, one its shadow couldn't
+// decide), in a broken generic's code (it has no shadow), or a broken
+// statement's guess of a name its scope declared already or that a later
+// declaration took the place of. (A procedure type's parameters keep no
+// names: Ast_Type.params.)
 //
 // The dump (names_dump), for a test to compare: the declarations,
-// references and strings written in one file, sorted by place, one a line:
+// references, strings and unchecked branches written in one file, sorted
+// by place (by start), one a line:
 //   L:C-L:C NAME declares KIND           a declaration whose name is written
 //       // TEXT                          each line of its comment (names_comment)
 //   L:C-L:C NAME -> PATH:L:C KIND        a reference: its declaration's file and
 //                                        name's place, then ` dependent` when so
 //                                        flagged, then ` implicit` when so flagged
 //   L:C-L:C "STRING" -> PATH             a #load's or #import's string
+//   L:C-L:C unchecked                    an #if branch never checked, the range
+//                                        across its lines
 // Each L:C-L:C runs from the first byte to just past the last. KIND is
 // names_kind's. A PATH under the current directory is shown relative to it,
 // with '/'; any other as the loader named it.
@@ -186,6 +215,11 @@ struct Name_String {
     s32 file;
 };
 
+// A range of a file: from `start`, its first byte, to just past its last.
+struct Name_Range {
+    Position start, end;
+};
+
 // The index of a checked program's names (names_build).
 struct Names {
     Diagnostics *d;                       // the program's files: their paths and texts
@@ -193,6 +227,7 @@ struct Names {
     Array<Name_Declaration> declarations;
     Array<Name_Reference> references;     // the declarations' own names are not among them
     Array<Name_String> strings;
+    Array<Name_Range> unchecked;          // the #if branches never checked (the header's Unchecked)
     Array<Name_Scope> scopes;
     Table<s32> by_name;                 // a declaration's index, by its name's place and the name
     Table<s32> by_reference;              // a reference's index, by its place
@@ -207,8 +242,8 @@ struct Names {
 // the generic procedures' shadows (Ast_File.shadows); then, marking what it
 // finds dependent, the instances of generic procedures and structs. Then
 // it makes the scopes the checker kept (Ast_File.kept_scopes,
-// kept_declarations). A program with errors is indexed as far as it was
-// checked.
+// kept_declarations), and finds the #if branches never checked. A program
+// with errors is indexed as far as it was checked.
 void names_build(Names *n, Ast_File *file, Diagnostics *d);
 
 // The declaration whose name, or a reference to it, starts at `at`; -1 for

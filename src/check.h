@@ -202,6 +202,10 @@ struct Checker {
                                  // instance is made, no #modify block or #run runs (check_instance,
                                  // check_struct_instance, check_run.cpp's check_run), and what's said is
                                  // withdrawn after
+    s32 undecided;               // in a generic's shadow, how many branches of #ifs it couldn't decide
+                                 // (an #if on T) are being checked, one inside another: their scopes
+                                 // and what's declared in them aren't kept (checker.cpp's
+                                 // check_undecided_branches)
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -1068,7 +1072,9 @@ void check_generic_names(Checker *c, Ast_Proc *generic);
 // instance is, without its baked parameters, each type parameter bound to
 // an Ast_Alias of no type, a type no message is said of, as after an
 // error, and each constant one to an Ast_Const of its type and no value;
-// then its signature and its body are checked (Checker.shadowing). And the
+// then its signature and its body are checked (Checker.shadowing), every
+// branch of an #if it can't decide, one on T, among them, each in a scope
+// of its own that isn't kept (checker.cpp's check_undecided_branches). And the
 // names in each generic struct's own fields' types are linked by name: a
 // parameter's to its Ast_Param, any other to what the top level gives it
 // (Ast_Type.decl, qualifier_decl; Ast_Name.decl of a count's name). What

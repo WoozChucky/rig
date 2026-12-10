@@ -44,9 +44,9 @@ y: float;
 
 // A name the shadow can't be sure of, which its blocks don't declare: a
 // using parameter's field, its type T's, may be what x means; and after an
-// #if on T, which the shadow takes neither branch of, a local the branch
-// declares may be what y means. Only an instance links them, dependent,
-// never to the globals of their names.
+// #if on T, which the shadow decides nothing of, a local a branch declares
+// may be what y means. Only an instance links them, dependent, never to the
+// globals of their names. The shadow checks each branch (a links there).
 bump :: (using p: *$T) { x += 1; }
 
 pick :: (a: $T) -> float {
@@ -64,9 +64,9 @@ reuse :: (a: $T, scale: Vec2) -> float {
 }
 
 // A generic struct's fields of a type, and of a count, of the top level's:
-// the names in them link as anywhere else, not as its instance's; a
-// literal's field names in a count, which only a type gives, are left to
-// the instance, dependent.
+// the names in them link as anywhere else, not as its instance's; so do a
+// literal's field names in a count, by its written type, which no check of
+// the generic gives it.
 Holder :: struct (T: Type) {
     origin: Vec2;
     item: T;
@@ -102,8 +102,8 @@ Point :: struct { id: int; }
 nearest :: (using a: *$T, using b: *Base) -> int { return id; }
 
 // A generic with a #modify block, whose instances' bindings the block
-// decides: a shadow takes none, so the members of what they give are left
-// to the instances.
+// decides: a shadow takes none, so the members of what a call gives are left
+// to the instances; Box(int)'s link by what's written, to Box's own field.
 kept :: (v: $T) -> T #modify { return true; } { return v; }
 reuse_kept :: (a: $T, scale: Vec2) -> float { return kept(scale).y; }
 Box :: struct (T: Type) #modify { return true; } { item: T; }

@@ -76,9 +76,9 @@
 50:1-50:5 bump declares procedure
     // A name the shadow can't be sure of, which its blocks don't declare: a
     // using parameter's field, its type T's, may be what x means; and after an
-    // #if on T, which the shadow takes neither branch of, a local the branch
-    // declares may be what y means. Only an instance links them, dependent,
-    // never to the globals of their names.
+    // #if on T, which the shadow decides nothing of, a local a branch declares
+    // may be what y means. Only an instance links them, dependent, never to the
+    // globals of their names. The shadow checks each branch (a links there).
 50:16-50:17 p declares parameter
 50:21-50:22 T declares parameter
 50:26-50:27 x -> tests/names/generics.rig:6:18 field dependent
@@ -88,8 +88,9 @@
 53:9-53:10 T -> tests/names/generics.rig:52:14 parameter
 53:14-53:18 Vec2 -> tests/names/generics.rig:6:1 struct
 53:21-53:22 y declares local
-53:26-53:27 a -> tests/names/generics.rig:52:10 parameter dependent
+53:26-53:27 a -> tests/names/generics.rig:52:10 parameter
 53:28-53:29 x -> tests/names/generics.rig:6:18 field dependent
+53:38-53:51 unchecked
 53:40-53:41 y declares local
 54:12-54:13 y -> tests/names/generics.rig:53:21 local dependent
 59:1-59:5 same declares procedure
@@ -113,9 +114,9 @@
 63:45-63:51 values -> tests/names/generics.rig:11:5 field
 70:1-70:7 Holder declares struct
     // A generic struct's fields of a type, and of a count, of the top level's:
-    // the names in them link as anywhere else, not as its instance's; a
-    // literal's field names in a count, which only a type gives, are left to
-    // the instance, dependent.
+    // the names in them link as anywhere else, not as its instance's; so do a
+    // literal's field names in a count, by its written type, which no check of
+    // the generic gives it.
 70:19-70:20 T declares parameter
 71:5-71:11 origin declares field
 71:13-71:17 Vec2 -> tests/names/generics.rig:6:1 struct
@@ -127,8 +128,8 @@
 74:5-74:12 counted declares field
 74:20-74:24 area -> tests/names/generics.rig:79:1 procedure
 74:25-74:29 Vec2 -> tests/names/generics.rig:6:1 struct
-74:31-74:32 x -> tests/names/generics.rig:6:18 field dependent
-74:38-74:39 y -> tests/names/generics.rig:6:28 field dependent
+74:31-74:32 x -> tests/names/generics.rig:6:18 field
+74:38-74:39 y -> tests/names/generics.rig:6:28 field
 74:46-74:47 T -> tests/names/generics.rig:70:19 parameter
 77:1-77:6 SLOTS declares constant
 79:1-79:5 area declares procedure
@@ -159,7 +160,7 @@
 93:10-93:14 Vec2 -> tests/names/generics.rig:6:1 struct
 94:11-94:12 T -> tests/names/generics.rig:92:21 parameter
 94:22-94:23 V declares constant
-94:27-94:31 Vec3 -> tests/names/generics.rig:7:1 struct dependent
+94:27-94:31 Vec3 -> tests/names/generics.rig:7:1 struct
 94:35-94:36 w declares local
 94:38-94:39 V -> tests/names/generics.rig:94:22 constant dependent
 94:48-94:49 w -> tests/names/generics.rig:94:35 local
@@ -181,8 +182,8 @@
 102:59-102:61 id -> tests/names/generics.rig:101:19 field dependent
 107:1-107:5 kept declares procedure
     // A generic with a #modify block, whose instances' bindings the block
-    // decides: a shadow takes none, so the members of what they give are left
-    // to the instances.
+    // decides: a shadow takes none, so the members of what a call gives are left
+    // to the instances; Box(int)'s link by what's written, to Box's own field.
 107:10-107:11 v declares parameter
 107:14-107:15 T declares parameter
 107:20-107:21 T -> tests/names/generics.rig:107:14 parameter
@@ -205,7 +206,7 @@
 110:27-110:28 b declares local
 110:30-110:33 Box -> tests/names/generics.rig:109:1 struct
 110:47-110:48 b -> tests/names/generics.rig:110:27 local
-110:49-110:53 item -> tests/names/generics.rig:109:52 field dependent
+110:49-110:53 item -> tests/names/generics.rig:109:52 field
 114:1-114:11 bump_typed declares procedure
     // Past a using parameter of type T, a type's name links as anywhere else, a
     // field being no type; but a default value's x may be p's field.
@@ -249,11 +250,13 @@
 135:19-135:25 origin declares parameter
 135:27-135:31 Vec2 -> tests/names/generics.rig:6:1 struct
 136:11-136:12 T -> tests/names/generics.rig:135:16 parameter
+136:20-136:31 unchecked
 136:22-136:23 m declares local
 137:5-137:6 m declares local
 137:10-137:14 area -> tests/names/generics.rig:79:1 procedure
 137:15-137:21 origin -> tests/names/generics.rig:135:19 parameter
 138:9-138:10 T -> tests/names/generics.rig:135:16 parameter
+138:20-138:31 unchecked
 138:22-138:23 n declares local
 139:5-139:6 v declares local
 139:8-139:12 Vec2 -> tests/names/generics.rig:6:1 struct

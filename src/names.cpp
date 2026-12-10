@@ -294,6 +294,143 @@ static Ast *member_named(Type *t, String name) {
     return nullptr;
 }
 
+// What's written. A generic's shadow can't type a value whose type is an
+// instance of a generic struct it can't find (check_generic.cpp's
+// check_struct_instance makes none there): Box(T) with T bound to nothing,
+// or Box(int) when nothing else in the program wrote it. Its members and
+// its literal's field names are then linked by what's written: the struct
+// the value's written type names, and its field of the name. That is the
+// generic struct's own field, whatever its arguments, as every instance's
+// is (a clone's field stands for the generic's: declare), so the link
+// depends on no parameter and isn't marked dependent. The same reading
+// links an enum's member, E.X, whose operand names the enum but has no
+// type: in a generic struct's own field's type, which only its instances
+// check (check_generic.cpp's link_field_names linked the names in it).
+
+// How deep written_type follows a value to what's written: a variable's
+// value may be another variable's, which is checked no deeper.
+const s32 WRITTEN_DEPTH = 32;
+
+// The written type of value e, as far as what's written says: a
+// parameter's or a variable's own type (a := variable's, its value's), a
+// field's (a member's, the field written_field finds), a cast's, a struct
+// literal's, the one result of a procedure called by its name, an
+// element's (a[i]: the array's, view's or resizable array's element; a
+// pointer's, C's p[i], what it points at) and what a pointer points at
+// (p.*). A value's address, *v, is taken to be v's: only the struct at the
+// end matters (written_struct, through any pointer). Null for anything
+// else, a using parameter's field (Ast_Name.through) among them.
+static Ast_Type *written_type(Ast *e, s32 depth);
+
+// The struct written type t names, through any pointer: a struct's name, a
+// generic struct's instance (Ast_Type.decl, the generic), or an alias of
+// either (its Ast_Alias's type); null for any other.
+static Ast_Struct *written_struct(Ast_Type *t) {
+    while (t && t->kind == AST_TYPE_POINTER) t = t->pointee;
+    if (!t || (t->kind != AST_TYPE_NAME && t->kind != AST_TYPE_INSTANCE) || !t->decl) return nullptr;
+    if (t->decl->kind == AST_STRUCT) return (Ast_Struct *)t->decl;
+    if (t->decl->kind == AST_ALIAS) return struct_of(((Ast_Alias *)t->decl)->aliased);
+    return nullptr;
+}
+
+// The field of struct s named `name` among its own, its anonymous members'
+// at any depth included (Ast_Field.anonymous): where a member's name is
+// found first, before any using field's struct (check_expr.cpp's
+// find_through_using), so it's the one every instance finds; null when
+// none of them has it, as one a using field reaches, which may depend on
+// the instance.
+static Ast_Field *own_field_named(Ast_Struct *s, String name, s32 depth) {
+    if (!s || !name.count || depth > WRITTEN_DEPTH) return nullptr;
+    for (s64 i = 0; i < s->fields.count; i++) {
+        Ast_Field *field = s->fields[i];
+        if (field->anonymous) {
+            Ast_Field *inside = own_field_named(field->anonymous, name, depth + 1);
+            if (inside) return inside;
+        } else if (string_eq(field->name, name)) {
+            return field;
+        }
+    }
+    return nullptr;
+}
+
+// The field member m names, found by its operand's written type, for a
+// member whose operand has no type (above); null for none.
+static Ast_Field *written_field(Ast_Member *m, s32 depth) {
+    if (m->operand->type || depth > WRITTEN_DEPTH) return nullptr;
+    return own_field_named(written_struct(written_type(m->operand, depth + 1)), m->name, 0);
+}
+
+static Ast_Type *written_type(Ast *e, s32 depth) {
+    if (!e || depth > WRITTEN_DEPTH) return nullptr;
+    switch (e->kind) {
+    case AST_NAME: {
+        Ast_Name *name = (Ast_Name *)e;
+        if (!name->decl || name->through) return nullptr;
+        if (name->decl->kind == AST_PARAM) {
+            Ast_Param *param = (Ast_Param *)name->decl;
+            return param->is_variadic ? nullptr : param->type_expr;  // ..T's is []T, written T
+        }
+        if (name->decl->kind != AST_VAR) return nullptr;
+        Ast_Var *var = (Ast_Var *)name->decl;
+        return var->type_expr ? var->type_expr : written_type(var->value, depth + 1);
+    }
+    case AST_MEMBER: {
+        Ast_Member *m = (Ast_Member *)e;
+        Ast_Field *field = written_field(m, depth);
+        if (!field && !m->of_enum && !m->of_tagged) field = field_of(struct_of(m->operand->type), m->index);
+        return field ? field->type_expr : nullptr;
+    }
+    case AST_CAST: return ((Ast_Cast *)e)->type_expr;
+    case AST_LITERAL: return ((Ast_Literal *)e)->is_array ? nullptr : ((Ast_Literal *)e)->type_expr;
+    case AST_DEREF: {
+        Ast_Type *t = written_type(((Ast_Deref *)e)->operand, depth + 1);
+        return t && t->kind == AST_TYPE_POINTER ? t->pointee : nullptr;
+    }
+    case AST_UNARY: {
+        Ast_Unary *unary = (Ast_Unary *)e;
+        return unary->op == TOKEN_STAR ? written_type(unary->operand, depth + 1) : nullptr;
+    }
+    case AST_INDEX: {
+        Ast_Type *t = written_type(((Ast_Index *)e)->operand, depth + 1);
+        if (!t) return nullptr;
+        if (t->kind == AST_TYPE_ARRAY || t->kind == AST_TYPE_VIEW || t->kind == AST_TYPE_RESIZABLE) return t->element;
+        return t->kind == AST_TYPE_POINTER ? t->pointee : nullptr;
+    }
+    case AST_CALL: {
+        Ast *callee = ((Ast_Call *)e)->callee;
+        Ast *decl = callee->kind == AST_NAME && !((Ast_Name *)callee)->through ? ((Ast_Name *)callee)->decl : nullptr;
+        if (!decl || decl->kind != AST_PROC || ((Ast_Proc *)decl)->results.count != 1) return nullptr;
+        return ((Ast_Proc *)decl)->results[0];
+    }
+    default: return nullptr;
+    }
+}
+
+// E.X with no type whose operand's name means enum E (Ast_Name.decl, as
+// link_field_names left it): X, E's member; null for none.
+static Ast *written_enum_member(Ast_Member *m) {
+    if (m->operand->kind != AST_NAME) return nullptr;
+    Ast *decl = ((Ast_Name *)m->operand)->decl;
+    if (!decl || decl->kind != AST_ENUM) return nullptr;
+    Ast_Enum *e = (Ast_Enum *)decl;
+    for (s64 i = 0; i < e->members.count; i++) {
+        if (string_eq(e->members[i]->name, m->name)) return e->members[i];
+    }
+    return nullptr;
+}
+
+// The field names of struct literal `literal`, which has no struct for its
+// type, linked to struct s's own fields of their names (own_field_named);
+// nothing for no s, or for an array's literal.
+static void refer_written_fields(Names_Walk *w, Ast_Literal *literal, Ast_Struct *s) {
+    if (literal->is_array) return;
+    s64 count = literal->names.count;
+    if (literal->name_positions.count < count) count = literal->name_positions.count;
+    for (s64 i = 0; s && i < count; i++) {
+        refer(w, literal->name_positions[i], literal->names[i], own_field_named(s, literal->names[i], 0));
+    }
+}
+
 static void walk(Ast *node, void *data);
 
 // Notes, in the first pass, the place variable `var` of a statement is
@@ -401,6 +538,8 @@ static void refer_node(Names_Walk *w, Ast *node) {
             field = field_of(m->of_tagged, m->index);
         } else {
             field = field_of(struct_of(m->operand->type), m->index);
+            if (!field) field = written_field(m, 0);
+            if (!field && !m->operand->type) field = written_enum_member(m);
         }
         refer(w, m->pos, m->name, field);
         if (m->operand_alias && m->operand->kind == AST_NAME) {
@@ -421,6 +560,28 @@ static void refer_node(Names_Walk *w, Ast *node) {
         if (literal->fields.count < count) count = literal->fields.count;
         for (s64 i = 0; s && i < count; i++) {
             refer(w, literal->name_positions[i], literal->names[i], field_of(s, literal->fields[i]));
+        }
+        // One with no struct for its type, its struct written
+        // (Box(int).{count = 1}) or, for .{count = 1}, which stays untyped
+        // (type_untyped_literal), its variable's (walked at the variable).
+        if (!s) refer_written_fields(w, literal, written_struct(literal->type_expr));
+        break;
+    }
+    case AST_VAR: {
+        // local: Box(int) = .{count = 1}; with no struct for the literal's
+        // type: its names by the variable's written type (above).
+        Ast_Var *var = (Ast_Var *)node;
+        if (var->value && var->value->kind == AST_LITERAL && !struct_of(var->value->type)) {
+            refer_written_fields(w, (Ast_Literal *)var->value, written_struct(var->type_expr));
+        }
+        break;
+    }
+    case AST_ASSIGN: {
+        // local = .{count = 1}; the same, by its target's written type.
+        Ast_Assign *assign = (Ast_Assign *)node;
+        if (assign->targets.count == 1 && assign->value && assign->value->kind == AST_LITERAL &&
+            !struct_of(assign->value->type)) {
+            refer_written_fields(w, (Ast_Literal *)assign->value, written_struct(written_type(assign->targets[0], 0)));
         }
         break;
     }
@@ -635,6 +796,93 @@ static void make_scopes(Names_Walk *w, Ast_File *file) {
     table_free(&made.by_range);
 }
 
+// Code never checked (names.h's Unchecked).
+
+// What the walk for the #if branches never checked knows: the branches the
+// clones of a generic took, its shadow and its instances (a generic's own
+// tree is never checked, so its #ifs decide nothing), and those recorded
+// so far, each by its range (range_key): a clone's branch has its
+// generic's. A top-level #if's branch taken holds declarations the
+// program's lists hold too, and a top-level #if nested in it is in
+// Ast_File.ifs too, so a branch may be met twice: it's recorded once.
+struct Branches {
+    Names *n;
+    bool clones;            // walking the clones, noting the branches they took
+    Table<bool> taken;
+    Table<bool> recorded;
+};
+
+static void branch_walk(Ast *node, void *data);
+
+// Branch `block` of the #if chain `first` begins: walked on when it was
+// checked (the branch the #if took, or for a generic's own #if, one a
+// clone took); recorded otherwise, all it holds with it.
+static void branch(Branches *b, Ast_If_Directive *first, Ast *block) {
+    if (!block || block->start.line < 1) return;
+    s32 bytes[5];
+    String key = range_key(block->start, block->span_end, bytes);
+    bool checked = first->decided ? first->taken == block : table_get(&b->taken, key) != nullptr;
+    if (checked) {
+        branch_walk(block, b);
+    } else if (!table_get(&b->recorded, key)) {
+        table_put(&b->recorded, string_copy(&b->n->arena, key), true);
+        array_add(&b->n->unchecked, Name_Range{block->start, block->span_end});
+    }
+}
+
+// Walks node and all it holds: noting each #if's branch taken, for the
+// clones; else following each #if's branches (branch), an arm's then_block
+// and the last else block, along a loop (ast_next_arm).
+static void branch_walk(Ast *node, void *data) {
+    Branches *b = (Branches *)data;
+    if (node->kind != AST_IF_DIRECTIVE) {
+        ast_each_child(node, branch_walk, b);
+        return;
+    }
+    Ast_If_Directive *first = (Ast_If_Directive *)node;
+    if (b->clones && first->taken) {
+        s32 bytes[5];
+        String key = range_key(first->taken->start, first->taken->span_end, bytes);
+        if (!table_get(&b->taken, key)) table_put(&b->taken, string_copy(&b->n->arena, key), true);
+    }
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+        Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+        Ast *last = ast_next_arm(arm) ? nullptr : directive->else_part;
+        if (b->clones) {
+            branch_walk(directive->then_block, b);
+            if (last) branch_walk(last, b);
+        } else {
+            branch(b, first, directive->then_block);
+            branch(b, first, last);
+        }
+    }
+}
+
+// The #if branches never checked (Names.unchecked): the clones' first, for
+// the branches they took; then the program's code, as walk_program walks
+// it, the generics as written and their #modify blocks, the rest as
+// checked.
+static void find_unchecked(Names *n, Ast_File *file) {
+    Branches b = {n, true, {}, {}};
+    for (s64 i = 0; i < file->shadows.count; i++) branch_walk(file->shadows[i]->proc, &b);
+    for (s64 i = 0; i < file->instances.count; i++) branch_walk(file->instances[i]->proc, &b);
+    b.clones = false;
+    for (s64 i = 0; i < file->procs.count; i++) {
+        Ast_Proc *proc = file->procs[i];
+        branch_walk(proc, &b);
+        if (proc->modify) branch_walk(proc->modify->proc, &b);
+    }
+    for (s64 i = 0; i < file->globals.count; i++) {
+        Ast *g = file->globals[i];
+        branch_walk(g, &b);
+        if (g->kind == AST_STRUCT && ((Ast_Struct *)g)->modify) branch_walk(((Ast_Struct *)g)->modify->proc, &b);
+    }
+    for (s64 i = 0; i < file->runs.count; i++) branch_walk(file->runs[i], &b);
+    for (s64 i = 0; i < file->ifs.count; i++) branch_walk(file->ifs[i], &b);
+    table_free(&b.taken);
+    table_free(&b.recorded);
+}
+
 void names_build(Names *n, Ast_File *file, Diagnostics *d) {
     n->d = d;
     Names_Walk w = {n, false, 0, {}};
@@ -643,6 +891,7 @@ void names_build(Names *n, Ast_File *file, Diagnostics *d) {
     w.references = true;
     walk_program(&w, file);
     make_scopes(&w, file);
+    find_unchecked(n, file);
     table_free(&w.statement_ends);
 }
 
@@ -720,7 +969,7 @@ const char *names_kind(Name_Kind kind) {
 
 // One line of the dump, before it's written: a declaration's, a
 // reference's or a string's, by its index in its list.
-enum Dump_What : u8 { DUMP_DECLARATION, DUMP_REFERENCE, DUMP_STRING };
+enum Dump_What : u8 { DUMP_DECLARATION, DUMP_REFERENCE, DUMP_STRING, DUMP_UNCHECKED };
 struct Dump_Entry {
     Position at;
     Dump_What what;
@@ -767,6 +1016,11 @@ String names_dump(Arena *a, Names *n, s32 file) {
     for (s64 i = 0; i < n->strings.count; i++) {
         if (n->strings[i].at.file == file) array_add(&entries, Dump_Entry{n->strings[i].at, DUMP_STRING, (s32)i});
     }
+    for (s64 i = 0; i < n->unchecked.count; i++) {
+        if (n->unchecked[i].start.file == file) {
+            array_add(&entries, Dump_Entry{n->unchecked[i].start, DUMP_UNCHECKED, (s32)i});
+        }
+    }
     if (entries.count) qsort(entries.data, (size_t)entries.count, sizeof(Dump_Entry), compare_entries);
     String here = os_current_directory(a);
     String text = n->d->files[file].text;
@@ -798,11 +1052,17 @@ String names_dump(Arena *a, Names *n, s32 file) {
                                  STR_ARG(dump_path(a, n, here, d->name.file)), d->name.line, d->name.col,
                                  names_kind(d->kind), r->flags & NAME_DEPENDENT ? " dependent" : "",
                                  r->flags & NAME_IMPLICIT ? " implicit" : "");
-        } else {
+        } else if (entry->what == DUMP_STRING) {
             Name_String *s = &n->strings[entry->index];
             length = s->length;
             line = string_printf(a, " " STR_FMT " -> " STR_FMT "\n", STR_ARG(string_slice(text, offset_of(n, at), length)),
                                  STR_ARG(dump_path(a, n, here, s->file)));
+        } else {
+            Name_Range *r = &n->unchecked[entry->index];
+            String place = string_printf(a, "%d:%d-%d:%d unchecked\n", r->start.line, r->start.col, r->end.line,
+                                         r->end.col);
+            for (s64 i = 0; i < place.count; i++) array_add(&out, place.data[i]);
+            continue;
         }
         String place = string_printf(a, "%d:%d-%d:%d", at.line, at.col, at.line, at.col + length);
         for (s64 i = 0; i < place.count; i++) array_add(&out, place.data[i]);
@@ -980,6 +1240,7 @@ void names_free(Names *n) {
     array_free(&n->declarations);
     array_free(&n->references);
     array_free(&n->strings);
+    array_free(&n->unchecked);
     for (s64 i = 0; i < n->scopes.count; i++) array_free(&n->scopes[i].names);
     array_free(&n->scopes);
     table_free(&n->by_name);
