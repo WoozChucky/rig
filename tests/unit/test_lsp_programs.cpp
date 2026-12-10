@@ -1,0 +1,733 @@
+// test_lsp_programs.cpp: the programs of rig lsp's workspace
+// (src/lsp_programs.h, issue #311). Each case writes a workspace under
+// .build/tests/lsp/NAME (no rig.lock is above it in Rig's repository),
+// scans it as the server does, and holds its programs, a line each, to
+// what they must be: a library project, as rig-json is; each mode, and
+// main where it counts and where it doesn't; a file loaded in an #if
+// branch; a project's modules/, a vendored copy among them; directories
+// starting with '.'; two projects in one folder; a cycle of #loads; the
+// main setting; the programs as files change, are made and deleted, and a
+// rig.lock changes; the open documents the scan doesn't hold; the programs
+// a file belongs to; the exclude setting and its globs. Then the server's
+// own: the programs in its log as the scan comes in, as a document opens
+// and closes, a watched file changes and the settings do.
+
+#include "test.h"
+
+#include "../../src/lsp.h"
+
+// The folder .build/tests/lsp/NAME, emptied, made again, and absolute.
+static String programs_folder(Arena *a, const char *name) {
+    String relative = string_printf(a, ".build/tests/lsp/%s", name);
+    CHECK(os_remove_tree(relative));
+    CHECK(os_make_directories(relative));
+    return path_absolute(a, os_current_directory(a), relative, HOST_IS_WINDOWS);
+}
+
+// FOLDER/RELATIVE ('/' between names), with the host's separators.
+static String programs_path(Arena *a, String folder, const char *relative) {
+    return path_absolute(a, folder, str(relative), HOST_IS_WINDOWS);
+}
+
+// Writes FOLDER/RELATIVE, the directories on the way made.
+static void programs_write(Arena *a, String folder, const char *relative, const char *text) {
+    String path = programs_path(a, folder, relative);
+    CHECK(os_make_directories(path_directory(path, HOST_IS_WINDOWS)));
+    CHECK(os_write_file(path, str(text)));
+}
+
+// Writes each of `files`, pairs of a relative path and its text.
+static void programs_write_all(Arena *a, String folder, const char *const *files, s64 count) {
+    for (s64 i = 0; i + 1 < count; i += 2) programs_write(a, folder, files[i], files[i + 1]);
+}
+
+// x before y, byte by byte, a shorter one first when it's the other's
+// start: -1, 0 or 1.
+static int programs_compare(String x, String y) {
+    s64 n = x.count < y.count ? x.count : y.count;
+    int c = n ? memcmp(x.data, y.data, (size_t)n) : 0;
+    if (c) return c < 0 ? -1 : 1;
+    return x.count < y.count ? -1 : x.count > y.count ? 1 : 0;
+}
+
+// `path` relative to `folder`, '/' between names; a path outside it whole.
+static String programs_relative(Arena *a, String folder, String path) {
+    if (path.count <= folder.count + 1 || memcmp(path.data, folder.data, (size_t)folder.count) != 0) return path;
+    String rest = string_copy(a, string_slice(path, folder.count + 1, path.count - folder.count - 1));
+    for (s64 i = 0; i < rest.count; i++) {
+        if (rest.data[i] == '\\') ((u8 *)rest.data)[i] = '/';
+    }
+    return rest;
+}
+
+// The workspace's programs, a line each: `MODE MAIN: FILE, FILE`, the
+// paths relative to `folder`, the files sorted. A file is named by its
+// scanned path (a key is folded: upper case on Windows), the main file of
+// a program the scan doesn't hold by its own.
+static String programs_dump(Arena *a, Lsp_Workspace *w, String folder) {
+    String dump = string_printf(a, "");
+    for (s64 i = 0; i < w->programs.count; i++) {
+        Lsp_Program *p = &w->programs[i];
+        Array<String> names = {};
+        for (s64 k = 0; k < p->files.count; k++) {
+            Scanned_File **f = table_get(&w->files, p->files[k]);
+            String path = f && *f ? (*f)->path : string_eq(p->files[k], p->key) ? p->main : p->files[k];
+            String name = programs_relative(a, folder, path);
+            // Into its place among those before it.
+            array_add(&names, name);
+            for (s64 j = names.count - 1; j > 0 && programs_compare(names[j - 1], names[j]) > 0; j--) {
+                String t = names[j - 1];
+                names[j - 1] = names[j];
+                names[j] = t;
+            }
+        }
+        dump = string_printf(a, STR_FMT "%s " STR_FMT ":", STR_ARG(dump), program_mode_name(p->mode),
+                             STR_ARG(programs_relative(a, folder, p->main)));
+        for (s64 k = 0; k < names.count; k++) {
+            dump = string_printf(a, STR_FMT "%s " STR_FMT, STR_ARG(dump), k ? "," : "", STR_ARG(names[k]));
+        }
+        dump = string_printf(a, STR_FMT "\n", STR_ARG(dump));
+        array_free(&names);
+    }
+    return dump;
+}
+
+// The ids, space-separated.
+static String programs_ids(Arena *a, Array<s64> ids) {
+    String text = string_printf(a, "");
+    for (s64 i = 0; i < ids.count; i++) {
+        text = string_printf(a, STR_FMT "%s%lld", STR_ARG(text), i ? " " : "", (long long)ids[i]);
+    }
+    return text;
+}
+
+// A workspace under test: one folder, and the settings and open documents
+// it's given, kept here for the workspace's views.
+struct Programs_Test {
+    Arena a;
+    String folder;
+    Array<String> folders;
+    Array<String> mains;
+    Array<String> exclude;
+    Array<String> open;
+    Lsp_Workspace w;
+    Array<s64> added, removed;
+};
+
+// Makes `t` for the folder `name`, emptied, which the caller then fills.
+static void programs_begin(Programs_Test *t, const char *name) {
+    *t = {};
+    t->a = arena_make();
+    t->folder = programs_folder(&t->a, name);
+    array_add(&t->folders, t->folder);
+    workspace_make(&t->w);
+}
+
+// Scans the folder, as the scan thread does, and works the programs out:
+// their dump.
+static String programs_scan(Programs_Test *t) {
+    t->w.folders = t->folders;
+    t->w.mains = t->mains;
+    t->w.exclude = t->exclude;
+    Scan_Result r = {};
+    scan_folders(t->folders, t->exclude, &t->w.places, t->w.cache, &r);
+    CHECK(!r.capped);
+    workspace_take_scan(&t->w, &r);
+    CHECK_EQ(r.files.count, 0);
+    CHECK(!r.projects);
+    t->added.count = 0;
+    t->removed.count = 0;
+    workspace_programs(&t->w, t->open, &t->added, &t->removed);
+    return programs_dump(&t->a, &t->w, t->folder);
+}
+
+// Works the programs out again, after a change: their dump. *changed is
+// what workspace_programs said.
+static String programs_again(Programs_Test *t, bool *changed) {
+    t->w.mains = t->mains;
+    t->added.count = 0;
+    t->removed.count = 0;
+    *changed = workspace_programs(&t->w, t->open, &t->added, &t->removed);
+    return programs_dump(&t->a, &t->w, t->folder);
+}
+
+static void programs_end(Programs_Test *t) {
+    workspace_free(&t->w);
+    array_free(&t->folders);
+    array_free(&t->mains);
+    array_free(&t->exclude);
+    array_free(&t->open);
+    array_free(&t->added);
+    array_free(&t->removed);
+    arena_free(&t->a);
+}
+
+// rig-json's shape: a project whose own module is json, with a test
+// program that imports it and loads the files of #test procedures.
+static const char *const LIBRARY_PROJECT[] = {
+    "rig.lock", "rig.lock 1\nmodule json\n",
+    "module.rig", "#load \"src/parse.rig\";\n",
+    "src/parse.rig", "parse :: () {}\n",
+    "tests/main.rig", "#import \"json\";\n#load \"parse_tests.rig\";\n",
+    "tests/parse_tests.rig", "test_parse :: (t: *int) #test {}\n",
+};
+
+TEST(programs_of_a_library_project) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_of_a_library_project");
+    programs_write_all(&t.a, t.folder, LIBRARY_PROJECT, sizeof(LIBRARY_PROJECT) / sizeof(LIBRARY_PROJECT[0]));
+    CHECK_STR(programs_scan(&t), "test tests/main.rig: module.rig, src/parse.rig, tests/main.rig, tests/parse_tests.rig\n"
+                                 "module module.rig: module.rig, src/parse.rig\n");
+    CHECK_STR(programs_ids(&t.a, t.added), "1 2");
+    CHECK_EQ(t.removed.count, 0);
+    // Each main file's key is its path folded.
+    if (t.w.programs.count == 2) {
+        CHECK_STR(t.w.programs[0].main, string_cstr(&t.a, programs_path(&t.a, t.folder, "tests/main.rig")));
+        CHECK_STR(t.w.programs[0].key, string_cstr(&t.a, os_fold_case(&t.a, t.w.programs[0].main)));
+    }
+    programs_end(&t);
+}
+
+// scan_text's flags for the file `relative` of `folder`, as written there.
+static Scanned_File programs_scan_file(Arena *a, String folder, Lsp_Projects *projects, const char *relative) {
+    String path = programs_path(a, folder, relative);
+    String text = {};
+    CHECK(os_read_file(a, path, &text));
+    Scanned_File f = {};
+    scan_text(&f, path, text, projects);
+    CHECK_STR(f.path, string_cstr(a, path));
+    CHECK_STR(f.key, string_cstr(a, os_fold_case(a, path)));
+    return f;
+}
+
+TEST(programs_modes) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_modes");
+    const char *const files[] = {
+        "a.rig", "main :: () {}\n",
+        "b.rig", "#import \"Compiler\";\nbuild :: () {}\n",
+        "c.rig", "#load \"c_main.rig\";\n#import \"Compiler\";\n",
+        "c_main.rig", "main :: () {}\n",
+        "d.rig", "#if OS == .WINDOWS {\n    main :: () {}\n} else {\n    main :: () {}\n}\n",
+        "e.rig", "f :: () {\n    main :: () {}\n}\n",
+        "g.rig", "// main :: () {}\nx := \"main :: ()\";\n",
+        "h.rig", "/* /* */ main :: () {} */\n",
+        "t.rig", "#load \"t_tests.rig\";\n",
+        "t_tests.rig", "x :: () #test {}\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program a.rig: a.rig\n"
+                                 "build b.rig: b.rig\n"
+                                 "program c.rig: c.rig, c_main.rig\n"
+                                 "program d.rig: d.rig\n"
+                                 "program e.rig: e.rig\n"
+                                 "program g.rig: g.rig\n"
+                                 "program h.rig: h.rig\n"
+                                 "test t.rig: t.rig, t_tests.rig\n");
+
+    // What each file says of itself.
+    Lsp_Projects *projects = lsp_projects_make();
+    struct {
+        const char *name;
+        bool main, tests, compiler;
+    } flags[] = {
+        {"a.rig", true, false, false},  {"b.rig", false, false, true},       {"c.rig", false, false, true},
+        {"c_main.rig", true, false, false}, {"d.rig", true, false, false},   {"e.rig", false, false, false},
+        {"g.rig", false, false, false}, {"h.rig", false, false, false},      {"t.rig", false, false, false},
+        {"t_tests.rig", false, true, false},
+    };
+    for (auto &expected : flags) {
+        Scanned_File f = programs_scan_file(&t.a, t.folder, projects, expected.name);
+        if (f.declares_main != expected.main || f.has_tests != expected.tests ||
+            f.imports_compiler != expected.compiler) {
+            fprintf(stderr, "  %s: main %d, tests %d, compiler %d\n", expected.name, f.declares_main, f.has_tests,
+                    f.imports_compiler);
+            test_fail(__FILE__, __LINE__, "programs_modes' flags");
+        }
+        scanned_file_free(&f);
+    }
+
+    // What a file reaches: c.rig's #load, absolute; no project files for
+    // an import of rig's own module.
+    Scanned_File c = programs_scan_file(&t.a, t.folder, projects, "c.rig");
+    CHECK_EQ(c.reaches.count, 1);
+    if (c.reaches.count == 1) CHECK_STR(c.reaches[0], string_cstr(&t.a, programs_path(&t.a, t.folder, "c_main.rig")));
+    CHECK_STR(c.project, string_cstr(&t.a, t.folder));
+    CHECK(!c.project_module);
+    CHECK(!c.modules_module);
+    scanned_file_free(&c);
+    lsp_projects_free(projects);
+    programs_end(&t);
+}
+
+TEST(programs_main_in_branches) {
+    // main in an #if's branch at the top level counts, after else #if and
+    // in an #if inside such a branch too; in a branch inside a procedure,
+    // or in a struct, it doesn't, nor main without its ::. An #if's
+    // branches, closed, leave the top level as it was.
+    Lsp_Projects *projects = lsp_projects_make();
+    Arena a = arena_make();
+    String folder = programs_folder(&a, "programs_main_in_branches");
+    struct {
+        const char *text;
+        bool main;
+    } cases[] = {
+        {"#if A {\n} else #if B {\n    main :: () {}\n}\n", true},
+        {"#if A { #if B { main :: () {} } }\n", true},
+        {"f :: () {\n    #if A { main :: () {} }\n}\n", false},
+        {"S :: struct { main :: 1; }\n", false},
+        {"main := 1;\n", false},
+        {"#if A { f :: () {} } else { g :: () { main :: () {} } }\n", false},
+        {"f :: () {}\n#if A {} else {}\nmain :: () {}\n", true},
+    };
+    for (auto &c : cases) {
+        String path = programs_path(&a, folder, "x.rig");
+        Scanned_File f = {};
+        scan_text(&f, path, str(c.text), projects);
+        if (f.declares_main != c.main) {
+            fprintf(stderr, "  %s: declares_main %d\n", c.text, f.declares_main);
+            test_fail(__FILE__, __LINE__, "programs_main_in_branches");
+        }
+        scanned_file_free(&f);
+    }
+    lsp_projects_free(projects);
+    arena_free(&a);
+}
+
+TEST(programs_loaded_in_a_branch) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_loaded_in_a_branch");
+    const char *const files[] = {
+        "main.rig", "#if OS == .LINUX { #load \"linux.rig\"; }\nmain :: () {}\n",
+        "linux.rig", "x :: 1;\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program main.rig: linux.rig, main.rig\n");
+    programs_end(&t);
+}
+
+TEST(programs_of_modules) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_of_modules");
+    const char *const files[] = {
+        "rig.lock", "rig.lock 1\n",
+        "main.rig", "#import \"shapes\";\nmain :: () {}\n",
+        "modules/shapes/module.rig", "#load \"circle.rig\";\n",
+        "modules/shapes/circle.rig", "circle :: () {}\n",
+        "modules/unused/module.rig", "u :: 1;\n",
+        "modules/json/.rig-vendor", "",
+        "modules/json/module.rig", "j :: 1;\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program main.rig: main.rig, modules/shapes/circle.rig, modules/shapes/module.rig\n"
+                                 "module modules/unused/module.rig: modules/unused/module.rig\n");
+    // The vendored copy is no file of the project's, and a library's.
+    String vendored = programs_path(&t.a, t.folder, "modules/json/module.rig");
+    CHECK(!table_get(&t.w.files, os_fold_case(&t.a, vendored)));
+    CHECK(workspace_is_library(&t.w, vendored));
+    CHECK(!workspace_is_library(&t.w, programs_path(&t.a, t.folder, "modules/unused/module.rig")));
+    programs_end(&t);
+}
+
+TEST(programs_skip_dot_directories) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_skip_dot_directories");
+    const char *const files[] = {
+        ".build/x.rig", "main :: () {}\n",
+        ".git/y.rig", "main :: () {}\n",
+        "main.rig", "main :: () {}\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program main.rig: main.rig\n");
+    programs_end(&t);
+}
+
+TEST(programs_of_two_projects) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_of_two_projects");
+    const char *const files[] = {
+        "a/rig.lock", "rig.lock 1\nmodule a\n",
+        "a/module.rig", "a :: 1;\n",
+        "a/main.rig", "#import \"a\";\nmain :: () {}\n",
+        "b/main.rig", "main :: () {}\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program a/main.rig: a/main.rig, a/module.rig\n"
+                                 "program b/main.rig: b/main.rig\n"
+                                 "module a/module.rig: a/module.rig\n");
+    programs_end(&t);
+}
+
+TEST(programs_cycle) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_cycle");
+    const char *const files[] = {
+        "x.rig", "#load \"y.rig\";\n",
+        "y.rig", "#load \"x.rig\";\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    CHECK_STR(programs_scan(&t), "program x.rig: x.rig, y.rig\n"
+                                 "program y.rig: x.rig, y.rig\n");
+    programs_end(&t);
+}
+
+TEST(programs_main_setting) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_main_setting");
+    const char *const files[] = {
+        "src/main.rig", "#load \"world.rig\";\n",
+        "src/world.rig", "greet :: () {}\n",
+    };
+    programs_write_all(&t.a, t.folder, files, sizeof(files) / sizeof(files[0]));
+    array_add(&t.mains, programs_path(&t.a, t.folder, "src/world.rig"));
+    CHECK_STR(programs_scan(&t), "program src/main.rig: src/main.rig, src/world.rig\n"
+                                 "program src/world.rig: src/world.rig\n");
+    // A main file listed already keeps its place, as a program; one that
+    // isn't there is still a program.
+    t.mains.count = 0;
+    array_add(&t.mains, programs_path(&t.a, t.folder, "src/nowhere.rig"));
+    array_add(&t.mains, programs_path(&t.a, t.folder, "src/main.rig"));
+    bool changed = false;
+    CHECK_STR(programs_again(&t, &changed), "program src/main.rig: src/main.rig, src/world.rig\n"
+                                            "program src/nowhere.rig: src/nowhere.rig\n");
+    CHECK(changed);
+    programs_end(&t);
+}
+
+TEST(programs_follow_changes) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_follow_changes");
+    programs_write_all(&t.a, t.folder, LIBRARY_PROJECT, sizeof(LIBRARY_PROJECT) / sizeof(LIBRARY_PROJECT[0]));
+    CHECK_STR(programs_scan(&t), "test tests/main.rig: module.rig, src/parse.rig, tests/main.rig, tests/parse_tests.rig\n"
+                                 "module module.rig: module.rig, src/parse.rig\n");
+    CHECK_STR(programs_ids(&t.a, t.added), "1 2");
+    // Nothing changed: nothing said.
+    bool changed = true;
+    programs_again(&t, &changed);
+    CHECK(!changed);
+    CHECK_EQ(t.added.count + t.removed.count, 0);
+
+    // A new file, first by its path.
+    String extra = programs_path(&t.a, t.folder, "tests/extra.rig");
+    programs_write(&t.a, t.folder, "tests/extra.rig", "main :: () {}\n");
+    workspace_rescan_file(&t.w, extra, str("main :: () {}\n"), true);
+    CHECK_STR(programs_again(&t, &changed), "program tests/extra.rig: tests/extra.rig\n"
+                                            "test tests/main.rig: module.rig, src/parse.rig, tests/main.rig, "
+                                            "tests/parse_tests.rig\n"
+                                            "module module.rig: module.rig, src/parse.rig\n");
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "3");
+    CHECK_STR(programs_ids(&t.a, t.removed), "");
+
+    // tests/main.rig's #load gone: it's a program now, with a new id, and
+    // parse_tests.rig a test program of its own.
+    programs_write(&t.a, t.folder, "tests/main.rig", "#import \"json\";\n");
+    workspace_rescan_file(&t.w, programs_path(&t.a, t.folder, "tests/main.rig"), str("#import \"json\";\n"), true);
+    CHECK_STR(programs_again(&t, &changed), "program tests/extra.rig: tests/extra.rig\n"
+                                            "program tests/main.rig: module.rig, src/parse.rig, tests/main.rig\n"
+                                            "test tests/parse_tests.rig: tests/parse_tests.rig\n"
+                                            "module module.rig: module.rig, src/parse.rig\n");
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "4 5");
+    CHECK_STR(programs_ids(&t.a, t.removed), "1");
+
+    // tests/extra.rig deleted.
+    CHECK(os_remove_tree(extra));
+    workspace_rescan_file(&t.w, extra, {}, false);
+    CHECK_STR(programs_again(&t, &changed), "program tests/main.rig: module.rig, src/parse.rig, tests/main.rig\n"
+                                            "test tests/parse_tests.rig: tests/parse_tests.rig\n"
+                                            "module module.rig: module.rig, src/parse.rig\n");
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "");
+    CHECK_STR(programs_ids(&t.a, t.removed), "3");
+
+    // The lock without its module line: json is no module of the project
+    // any more, so tests/main.rig's import reaches none of its files, and
+    // module.rig is a root like any other.
+    programs_write(&t.a, t.folder, "rig.lock", "rig.lock 1\n");
+    workspace_lock_changed(&t.w, programs_path(&t.a, t.folder, "rig.lock"));
+    CHECK_STR(programs_again(&t, &changed), "program module.rig: module.rig, src/parse.rig\n"
+                                            "program tests/main.rig: tests/main.rig\n"
+                                            "test tests/parse_tests.rig: tests/parse_tests.rig\n");
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "6");
+    CHECK_STR(programs_ids(&t.a, t.removed), "2");
+
+    // A program whose files alone change keeps its id, and the change is
+    // said: tests/main.rig loads parse_tests.rig again.
+    programs_write(&t.a, t.folder, "tests/main.rig", "#load \"parse_tests.rig\";\nmain :: () {}\n");
+    workspace_rescan_file(&t.w, programs_path(&t.a, t.folder, "tests/main.rig"),
+                          str("#load \"parse_tests.rig\";\nmain :: () {}\n"), true);
+    CHECK_STR(programs_again(&t, &changed), "program module.rig: module.rig, src/parse.rig\n"
+                                            "program tests/main.rig: tests/main.rig, tests/parse_tests.rig\n");
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "");
+    CHECK_STR(programs_ids(&t.a, t.removed), "5");
+    programs_end(&t);
+}
+
+TEST(programs_of_open_documents) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_of_open_documents");
+    programs_write_all(&t.a, t.folder, LIBRARY_PROJECT, sizeof(LIBRARY_PROJECT) / sizeof(LIBRARY_PROJECT[0]));
+    programs_scan(&t);
+    // A document under no folder is a program of its own, last; one of
+    // Basic, rig's own module, is a library's, never checked alone; a
+    // document the scan holds adds nothing.
+    String loose = path_absolute(&t.a, os_current_directory(&t.a), str(".build/tests/lsp/elsewhere/loose.rig"),
+                                 HOST_IS_WINDOWS);
+    String basic = path_join(&t.a, path_join(&t.a, t.w.places.places[1], str("Basic")), str("module.rig"));
+    CHECK(os_file_exists(basic));
+    CHECK(workspace_is_library(&t.w, basic));
+    CHECK(!workspace_is_library(&t.w, loose));
+    array_add(&t.open, loose);
+    array_add(&t.open, basic);
+    array_add(&t.open, programs_path(&t.a, t.folder, "src/parse.rig"));
+    bool changed = false;
+    CHECK_STR(programs_again(&t, &changed),
+              string_cstr(&t.a, string_printf(&t.a,
+                                              "test tests/main.rig: module.rig, src/parse.rig, tests/main.rig, "
+                                              "tests/parse_tests.rig\n"
+                                              "module module.rig: module.rig, src/parse.rig\n"
+                                              "program " STR_FMT ": " STR_FMT "\n",
+                                              STR_ARG(loose), STR_ARG(loose))));
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.added), "3");
+    // Closed, it's gone.
+    t.open.count = 0;
+    programs_again(&t, &changed);
+    CHECK(changed);
+    CHECK_STR(programs_ids(&t.a, t.removed), "3");
+    CHECK_EQ(t.w.programs.count, 2);
+    programs_end(&t);
+}
+
+TEST(programs_of_a_file) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_of_a_file");
+    programs_write_all(&t.a, t.folder, LIBRARY_PROJECT, sizeof(LIBRARY_PROJECT) / sizeof(LIBRARY_PROJECT[0]));
+    programs_scan(&t);
+    Array<s64> ids = {};
+    workspace_programs_of(&t.w, programs_path(&t.a, t.folder, "src/parse.rig"), &ids);
+    CHECK_STR(programs_ids(&t.a, ids), "1 2");
+    ids.count = 0;
+    workspace_programs_of(&t.w, programs_path(&t.a, t.folder, "tests/parse_tests.rig"), &ids);
+    CHECK_STR(programs_ids(&t.a, ids), "1");
+    ids.count = 0;
+    workspace_programs_of(&t.w, programs_path(&t.a, t.folder, "nowhere.rig"), &ids);
+    CHECK_EQ(ids.count, 0);
+    // On Windows a path in another case is the same file.
+    if (HOST_IS_WINDOWS) {
+        ids.count = 0;
+        workspace_programs_of(&t.w, programs_path(&t.a, t.folder, "SRC/PARSE.RIG"), &ids);
+        CHECK_STR(programs_ids(&t.a, ids), "1 2");
+    }
+    array_free(&ids);
+    programs_end(&t);
+}
+
+// Whether `glob` matches `relative`, with `windows`' rules.
+static bool glob(const char *glob, const char *relative, bool windows) {
+    return lsp_glob_match(str(glob), str(relative), windows);
+}
+
+TEST(lsp_globs) {
+    for (int windows = 0; windows < 2; windows++) {
+        // * within one name.
+        CHECK(glob("tests/*.rig", "tests/a.rig", windows));
+        CHECK(!glob("tests/*.rig", "tests/x/a.rig", windows));
+        CHECK(!glob("*.rig", "x/a.rig", windows));
+        CHECK(glob("*", "a.rig", windows));
+        CHECK(glob("a*b*.rig", "axxbyy.rig", windows));
+        CHECK(!glob("a*b*.rig", "axxyy.rig", windows));
+        // ** across names, none included.
+        CHECK(glob("tests/**", "tests/a.rig", windows));
+        CHECK(glob("tests/**", "tests/x/y/a.rig", windows));
+        CHECK(!glob("tests/**", "src/a.rig", windows));
+        CHECK(glob("**/gen.rig", "gen.rig", windows));
+        CHECK(glob("**/gen.rig", "a/b/gen.rig", windows));
+        CHECK(!glob("**/gen.rig", "a/b/gen.rigs", windows));
+        CHECK(glob("a/**/b.rig", "a/b.rig", windows));
+        CHECK(glob("a/**/b.rig", "a/x/y/b.rig", windows));
+        CHECK(!glob("a/**/b.rig", "x/a/b.rig", windows));
+        CHECK(glob("**", "a/b/c.rig", windows));
+        // ? one character: é is two bytes and one character.
+        CHECK(glob("t?.rig", "t1.rig", windows));
+        CHECK(!glob("t?.rig", "t12.rig", windows));
+        CHECK(!glob("t?.rig", "t.rig", windows));
+        CHECK(glob("t?.rig", "t\xC3\xA9.rig", windows));
+        // Anything else is itself; empty names are dropped.
+        CHECK(glob("a.rig", "a.rig", windows));
+        CHECK(!glob("a.rig", "b.rig", windows));
+        CHECK(glob("tests//a.rig", "tests/a.rig", windows));
+        // On Windows \ separates too, and the case doesn't count; on Linux
+        // \ is a name's own and the case counts.
+        CHECK_EQ(glob("tests\\**", "tests/a.rig", windows), windows);
+        CHECK_EQ(glob("tests/**", "TESTS/A.RIG", windows), windows);
+        CHECK_EQ(glob("tests\\**", "TESTS/A.RIG", windows), windows);
+        CHECK_EQ(glob("tests/*.rig", "tests\\a.rig", windows), windows);
+    }
+    // The host's.
+    CHECK_EQ(lsp_glob_match(str("tests\\**"), str("TESTS/A.RIG"), HOST_IS_WINDOWS), HOST_IS_WINDOWS);
+}
+
+TEST(programs_exclude) {
+    Programs_Test t = {};
+    programs_begin(&t, "programs_exclude");
+    programs_write_all(&t.a, t.folder, LIBRARY_PROJECT, sizeof(LIBRARY_PROJECT) / sizeof(LIBRARY_PROJECT[0]));
+    array_add(&t.exclude, str("tests/**"));
+    CHECK_STR(programs_scan(&t), "module module.rig: module.rig, src/parse.rig\n");
+    // An excluded file is checked alone while it's open, as a program,
+    // whatever it holds.
+    String parse_tests = programs_path(&t.a, t.folder, "tests/parse_tests.rig");
+    array_add(&t.open, parse_tests);
+    // Its text, scanned again as the server does for an open document,
+    // stays out.
+    workspace_rescan_file(&t.w, parse_tests, str("test_parse :: (t: *int) #test {}\n"), true);
+    bool changed = false;
+    CHECK_STR(programs_again(&t, &changed), "module module.rig: module.rig, src/parse.rig\n"
+                                            "program tests/parse_tests.rig: tests/parse_tests.rig\n");
+    CHECK(changed);
+    t.open.count = 0;
+    CHECK_STR(programs_again(&t, &changed), "module module.rig: module.rig, src/parse.rig\n");
+    CHECK(changed);
+    programs_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// The server's, writing and logging into arrays (test_lsp.cpp's
+// lsp_test_server)
+
+// Posts `body`, a message, to `server`.
+static void programs_post(Lsp_Server *server, String body) {
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_heap_copy(body), {}, nullptr});
+}
+
+// Runs the server's loop until it's idle.
+static void programs_run(Lsp_Server *server) {
+    lsp_post(server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
+    CHECK_EQ(lsp_loop(server), 0);
+}
+
+// A didOpen or a didClose of the file at `path`, with `text`.
+static String programs_document(Arena *a, const char *method, String path, const char *text) {
+    String uri = lsp_uri_from_path(a, path);
+    Json_Writer w = {};
+    json_write_string(&w, str(text));
+    String text_json = json_take(a, &w);
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/%s\",\"params\":{\"textDocument\":"
+                         "{\"uri\":\"" STR_FMT "\",\"languageId\":\"rig\",\"version\":1,\"text\":" STR_FMT "}}}",
+                         method, STR_ARG(uri), STR_ARG(text_json));
+}
+
+TEST(lsp_programs_in_the_log) {
+    Arena a = arena_make();
+    String folder = programs_folder(&a, "lsp_programs_in_the_log");
+    programs_write(&a, folder, "main.rig", "#load \"world.rig\";\nmain :: () {}\n");
+    programs_write(&a, folder, "world.rig", "greet :: () {}\n");
+    // The folder by its URI, as the server has it (test_lsp.cpp's
+    // lsp_settings).
+    String uri = lsp_uri_from_path(&a, folder);
+    CHECK(lsp_path_from_uri(&a, uri, &folder));
+    String main = path_join(&a, folder, str("main.rig"));
+    String world = path_join(&a, folder, str("world.rig"));
+    String main_line = string_printf(&a, "rig lsp: program " STR_FMT "\n", STR_ARG(main));
+    String world_line = string_printf(&a, "rig lsp: program " STR_FMT "\n", STR_ARG(world));
+
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    // world.rig left out: main.rig is the one program, and world.rig is no
+    // file of it.
+    programs_post(server, string_printf(&a,
+                                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                        "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":{},"
+                                        "\"initializationOptions\":{\"exclude\":[\"**/world.rig\"]}}}",
+                                        STR_ARG(uri)));
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
+    programs_run(server);
+    String log = lsp_test_log_text(&out);
+    CHECK(contains(log, "rig lsp: scanned 1 .rig file in 1 directory in "));
+    CHECK_EQ(count_of(log, string_cstr(&a, main_line)), 1);
+    CHECK_EQ(count_of(log, string_cstr(&a, world_line)), 0);
+    CHECK_EQ(server->workspace.programs.count, 1);
+
+    // Open, world.rig is checked alone; closed, it's gone again.
+    programs_post(server, programs_document(&a, "didOpen", world, "greet :: () {}\n"));
+    programs_run(server);
+    log = lsp_test_log_text(&out);
+    CHECK_EQ(count_of(log, string_cstr(&a, main_line)), 2);
+    CHECK_EQ(count_of(log, string_cstr(&a, world_line)), 1);
+    CHECK_EQ(server->workspace.programs.count, 2);
+    programs_post(server, programs_document(&a, "didClose", world, ""));
+    programs_run(server);
+    log = lsp_test_log_text(&out);
+    CHECK_EQ(count_of(log, string_cstr(&a, main_line)), 3);
+    CHECK_EQ(count_of(log, string_cstr(&a, world_line)), 1);
+    CHECK_EQ(server->workspace.programs.count, 1);
+
+    // A new file, which the client says was made: a program of its own.
+    programs_write(&a, folder, "extra.rig", "main :: () {}\n");
+    String extra = path_join(&a, folder, str("extra.rig"));
+    programs_post(server,
+                  string_printf(&a,
+                                "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":"
+                                "{\"changes\":[{\"uri\":\"" STR_FMT "\",\"type\":1}]}}",
+                                STR_ARG(lsp_uri_from_path(&a, extra))));
+    programs_run(server);
+    log = lsp_test_log_text(&out);
+    CHECK_EQ(count_of(log, string_cstr(&a, string_printf(&a, "rig lsp: program " STR_FMT "\n", STR_ARG(extra)))), 1);
+    CHECK_EQ(server->workspace.programs.count, 2);
+
+    // The exclude setting emptied: the folder is scanned again, and
+    // world.rig is main.rig's.
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":"
+                              "{\"settings\":{\"rig\":{\"exclude\":[]}}}}"));
+    programs_run(server);
+    log = lsp_test_log_text(&out);
+    CHECK(contains(log, "rig lsp: scanned 3 .rig files in 1 directory in "));
+    CHECK_EQ(server->workspace.programs.count, 2);
+    Array<s64> ids = {};
+    workspace_programs_of(&server->workspace, world, &ids);
+    CHECK_EQ(ids.count, 1);
+    array_free(&ids);
+
+    // An exclude setting that isn't a list of strings is said and kept.
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":"
+                              "{\"settings\":{\"rig\":{\"exclude\":\"tests/**\"}}}}"));
+    programs_run(server);
+    CHECK(contains(lsp_test_log_text(&out), "rig lsp: the setting exclude must be a list of globs\n"));
+    CHECK_EQ(server->settings.exclude.count, 0);
+
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(server), 0);
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    arena_free(&a);
+}
+
+TEST(lsp_exit_waits_for_the_scan) {
+    // exit right after initialized, the scan running: the loop returns once
+    // the scan's event is in, which nothing then handles, so no thread
+    // posts to the server once it's freed.
+    Arena a = arena_make();
+    String folder = programs_folder(&a, "lsp_exit_waits_for_the_scan");
+    programs_write(&a, folder, "main.rig", "main :: () {}\n");
+    String uri = lsp_uri_from_path(&a, folder);
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    programs_post(server, string_printf(&a,
+                                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                        "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":{}}}",
+                                        STR_ARG(uri)));
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
+    programs_post(server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(server), 1);
+    CHECK(!server->scanning);
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    arena_free(&a);
+}
