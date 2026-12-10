@@ -1,69 +1,78 @@
-tests/errors/body_recovery_braces.rig:20:9: error: expected '{', found 'return'
+tests/errors/body_recovery_braces.rig:21:9: error: expected '{', found 'return'
             return 1;
             ^
-tests/errors/body_recovery_braces.rig:22:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:23:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         a: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:28:5: error: expected an expression, found 'case'
+tests/errors/body_recovery_braces.rig:29:5: error: expected an expression, found 'case'
         case .A; print("a");
         ^
-tests/errors/body_recovery_braces.rig:31:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:32:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         b: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:36:9: error: expected '{', found identifier 'print'
+tests/errors/body_recovery_braces.rig:37:9: error: expected '{', found identifier 'print'
             print("%\n", i);
             ^
-tests/errors/body_recovery_braces.rig:38:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:39:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         c: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:44:5: error: expected '}', found 'else'
+tests/errors/body_recovery_braces.rig:45:5: error: expected '}', found 'else'
         else {
         ^
-tests/errors/body_recovery_braces.rig:47:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:48:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         d: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:53:15: error: expected a field's name, found integer literal
+tests/errors/body_recovery_braces.rig:54:15: error: expected a field's name, found integer literal
         show(Vec2.1, 2}, 3);
                   ^
-tests/errors/body_recovery_braces.rig:54:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:55:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         e: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:59:5: error: expected '}', found identifier 'y'
+tests/errors/body_recovery_braces.rig:60:5: error: expected '}', found identifier 'y'
         y := 3;
         ^
-tests/errors/body_recovery_braces.rig:61:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:62:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         f: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:66:7: error: expected ';', found ':='
+tests/errors/body_recovery_braces.rig:67:7: error: expected ';', found ':='
         y := 2;
           ^
-tests/errors/body_recovery_braces.rig:68:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:69:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         g: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:72:11: error: expected ';', found identifier 'int'
+tests/errors/body_recovery_braces.rig:73:11: error: expected ';', found identifier 'int'
         count int = 5;
               ^
-tests/errors/body_recovery_braces.rig:74:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:75:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         h: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:78:15: error: expected an expression, found ';'
+tests/errors/body_recovery_braces.rig:79:15: error: expected an expression, found ';'
         x := (1 + ; y := 2;
                   ^
-tests/errors/body_recovery_braces.rig:80:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:81:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         i: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:85:18: error: unknown identifier 'undeclared'
+tests/errors/body_recovery_braces.rig:86:18: error: unknown identifier 'undeclared'
         print("%\n", undeclared);
                      ^
-tests/errors/body_recovery_braces.rig:85:29: error: expected ')', found ';'
+tests/errors/body_recovery_braces.rig:86:29: error: expected ')', found ';'
         print("%\n", undeclared);
                                 ^
-tests/errors/body_recovery_braces.rig:86:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:87:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         j: int = "real";
                  ^
-tests/errors/body_recovery_braces.rig:93:13: error: expected '}', found ';'
+tests/errors/body_recovery_braces.rig:94:13: error: expected '}', found ';'
             1, 2;
                 ^
-tests/errors/body_recovery_braces.rig:95:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_braces.rig:96:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         z: int = "real";
+                 ^
+tests/errors/body_recovery_braces.rig:101:9: error: expected '{', found identifier 'print'
+            print("%\n", n);
+            ^
+tests/errors/body_recovery_braces.rig:102:18: error: unknown identifier 'undeclared'
+        print("%\n", undeclared);
+                     ^
+tests/errors/body_recovery_braces.rig:103:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        k: int = "real";
                  ^

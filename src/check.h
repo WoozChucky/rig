@@ -253,8 +253,10 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // once ("'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
 // import one by name, as in R :: #import "raylib";", the first two in
 // load order), and the use means neither, with nothing more said
-// (check_said_ambiguous). Only looked up: nothing is worked out.
-Ast *check_top_level_name(Checker *c, String name, Position at);
+// (check_said_ambiguous). Only looked up: nothing is worked out. Quiet,
+// nothing is said, and the first of the two is returned: whether the name
+// is declared at all (checker.cpp's visible).
+Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
 
 // The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
 // program's, for a file past its end and in a tree no loader made.

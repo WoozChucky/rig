@@ -718,7 +718,7 @@ static void say_ambiguous(Checker *c, String name, Position at, Ast *first, Ast 
                STR_ARG(c->diag->files[b.file].path), b.line, b.col, letter, STR_ARG(one));
 }
 
-Ast *check_top_level_name(Checker *c, String name, Position at) {
+Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
@@ -752,7 +752,7 @@ Ast *check_top_level_name(Checker *c, String name, Position at) {
             }
         }
     }
-    if (second) {
+    if (second && !quiet) {
         say_ambiguous(c, name, at, first, second);
         return nullptr;
     }
@@ -1030,6 +1030,17 @@ static bool is_broken_value(Ast *value) {
 static bool is_guess(Ast *decl) {
     if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
     return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
+}
+
+// Whether `name` is declared where the checker is, for a use at `at`: in a
+// block open around it, as a binding of the instance being checked, or at
+// the top level, as find_name finds it, but nothing worked out or said.
+static bool visible(Checker *c, String name, Position at) {
+    for (s64 i = c->scopes.count - 1; i >= 0; i--) {
+        if (table_get(&c->scopes[i], name)) return true;
+    }
+    if (c->instance && instance_binding(c->instance, name)) return true;
+    return check_top_level_name(c, name, at, true) != nullptr;
 }
 
 // Declares `name` in the innermost block, from here to its end. The same
@@ -3502,12 +3513,17 @@ static void check_statement(Checker *c, Ast *statement) {
         // A statement that failed to parse, its error said (spec 9.2): the
         // names it would have declared are, with no type, so their uses say
         // nothing more; each is a guess, which gives way to a declaration of
-        // its name in this block, before or after it (declare). After a
-        // broken #if, any name may have been declared in its branches, as
-        // after one whose condition failed (check_if_directive).
+        // its name in this block, before or after it (declare), and to one
+        // visible here already, in a block around or at the top level: the
+        // statement wasn't written as a declaration, and `square 3;`, a
+        // call's parentheses forgotten, means the procedure square, whose
+        // later calls are checked still. After a broken #if, any name may
+        // have been declared in its branches, as after one whose condition
+        // failed (check_if_directive).
         Ast_Error *error = (Ast_Error *)statement;
         for (s64 i = 0; i < error->declares.count; i++) {
-            declare(c, error->declares[i]->name, error->declares[i]);
+            Ast_Var *guess = error->declares[i];
+            if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
         }
         if (error->might_declare) c->lost_a_local = true;
         break;

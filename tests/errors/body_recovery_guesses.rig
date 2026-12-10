@@ -3,8 +3,10 @@
 // declaration with its ':=' or ':' forgotten before a literal, a cast or
 // an array's type; a list of names one of them missing; a name missing
 // altogether, before a ':=' or a ':'; and a for whose iterator's name is
-// missing. A type that went wrong itself is given up with the value. Each
-// procedure's real error is said after.
+// missing. A type that went wrong itself is given up with the value. A
+// name such a statement wasn't written to declare gives way to one
+// declared already: `square 3;`, a call's parentheses forgotten, hides no
+// procedure. Each procedure's real error is said after.
 #import "Basic";
 
 Table :: struct (K: Type, V: Type) { key: K; value: V; }
@@ -70,6 +72,14 @@ type_gone_wrong :: () {
     t : Table string, int);
     print("%\n", t.key);
     g: int = "real";
+}
+
+square :: (n: int) -> int { return n * n; }
+
+call_parentheses_forgotten :: () {
+    square 3;
+    wrong: string = square(4);
+    print("%\n", square(1, 2));
 }
 
 main :: () {}

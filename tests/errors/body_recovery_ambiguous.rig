@@ -1,0 +1,11 @@
+// A name a broken statement wasn't written to declare gives way to one
+// declared already (spec 9.2), even one two imports have, which only a use
+// of it says is both theirs: left and right, of tests/errors/modules, both
+// make a Color public, and `Color 3;` says its syntax error alone.
+#import "left";
+#import "right";
+
+main :: () {
+    Color 3;
+    wrong: int = "real";
+}

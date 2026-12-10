@@ -6062,9 +6062,20 @@ TEST(body_recovery_ends_a_statement) {
         // At its ';': not the one inside the parentheses, the one after
         // them, so g(); on the same line is the next statement.
         {"x := (1; y := 1); g();", "(block (var x _ (error)) (call g))", "2:12: expected ')', found ';'\n"},
-        // But the one inside them when no ')' follows on its line.
+        // But the one inside them when no ')' follows on its line, a ')'
+        // whose '(' opens after it closing none of them.
         {"x := (1 + ; y := 2;", "(block (var x _ (error (int 1))) (var y _ (int 2)))",
          "2:15: expected an expression, found ';'\n"},
+        {"x := (1 + ; y := f(2);", "(block (var x _ (error (int 1))) (var y _ (call f (int 2))))",
+         "2:15: expected an expression, found ';'\n"},
+        // A '}' a ';' follows is the statement's, a literal's whose '{' was
+        // forgotten, h(); the next statement.
+        {"x := V.1, 2};\n    h();", "(block (var x _ (error (name V))) (call h))",
+         "2:12: expected a field's name, found integer literal\n"},
+        // But it closes the block when the statement opened parentheses and
+        // no '{', `};` after a block, the ';' a statement of its own.
+        {"if x { g(a };\n    h();", "(block (if (name x) (block (error))) (error) (call h))",
+         "2:16: expected ')', found '}'\n2:17: expected an expression, found ';'\n"},
         // At its ';' when the error is said after it, the statement read
         // whole: g(); on the same line is the next statement.
         {"defer x := 1; g();", "(block (error (declares x)) (call g))",
@@ -6189,6 +6200,10 @@ TEST(body_recovery_reads_the_block_of_a_broken_header) {
         // Not a '{' on the next line, nor one after a ';' or a '}' on its
         // line: the statement is given up whole.
         {"push_context c;\n    g();", "(block (error) (call g))", "2:19: expected '{', found ';'\n"},
+        // Nor one inside parentheses opened before the error, which a ')'
+        // later on the line closes, nor a ';' inside its braces.
+        {"if f(() { g(); }, x) {\n        w := 1;\n    }", "(block (if (error) (block (var w _ (int 1)))))",
+         "2:11: expected an expression, found ')'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -6260,6 +6275,15 @@ TEST(body_recovery_ends_a_then_block_at_an_else) {
     CHECK_STR(body_dump(&a, "g();\n    else {\n    }\n    y := 2;", &errors),
               "(block (call g) (error) (var y _ (int 2)))");
     CHECK_STR(errors, "3:5: expected an expression, found 'else'\n");
+    // So is an else that neither a '{' nor an 'if' follows, nor a '{' on its
+    // line: no if's, in a while's block in an if's.
+    CHECK_STR(body_dump(&a,
+                        "if n > 0 {\n        while x {\n            g();\n        else\n            h();\n"
+                        "        }\n    }\n    y := 2;",
+                        &errors),
+              "(block (if (binary > (name n) (int 0)) (block (while (name x) (block (call g) (error))))) "
+              "(var y _ (int 2)))");
+    CHECK_STR(errors, "5:9: expected an expression, found 'else'\n");
     // The block ends at the else, which is its end.
     Token_List *list = src("f :: () {\n    if x {\n        g();\n    else {\n    }\n}\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);

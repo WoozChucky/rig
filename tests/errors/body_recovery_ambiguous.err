@@ -1,0 +1,6 @@
+tests/errors/body_recovery_ambiguous.rig:9:11: error: expected ';', found integer literal
+        Color 3;
+              ^
+tests/errors/body_recovery_ambiguous.rig:10:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "real";
+                     ^

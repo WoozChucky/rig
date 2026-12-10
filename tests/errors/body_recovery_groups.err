@@ -1,0 +1,42 @@
+tests/errors/body_recovery_groups.rig:20:22: error: expected ')', found '}'
+        if x { print("a" } else { print("b"); }
+                         ^
+tests/errors/body_recovery_groups.rig:21:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        a: int = "real";
+                 ^
+tests/errors/body_recovery_groups.rig:25:21: error: expected ')', found '}'
+        for 0..3 { h(it } h(1);
+                        ^
+tests/errors/body_recovery_groups.rig:26:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b: int = "real";
+                 ^
+tests/errors/body_recovery_groups.rig:29:28: error: expected ')', found '}'
+    one_line :: () { print("a" } next_on_its_line :: () { c: int = "real"; }
+                               ^
+tests/errors/body_recovery_groups.rig:29:64: error: a value of type 'string' doesn't convert to 'int' implicitly
+    one_line :: () { print("a" } next_on_its_line :: () { c: int = "real"; }
+                                                                   ^
+tests/errors/body_recovery_groups.rig:34:7: error: expected ')', found integer literal
+        3 4);
+          ^
+tests/errors/body_recovery_groups.rig:36:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        d: int = "real";
+                 ^
+tests/errors/body_recovery_groups.rig:41:6: error: expected ')', found ':'
+        y: 2, 3);
+         ^
+tests/errors/body_recovery_groups.rig:42:11: error: a value of type 'string' doesn't convert to 'int' implicitly
+    	e: int = "real";
+    	         ^
+tests/errors/body_recovery_groups.rig:46:17: error: expected '}', found ';'
+        v := Vec2.{1;
+                    ^
+tests/errors/body_recovery_groups.rig:48:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        f: int = "real";
+                 ^
+tests/errors/body_recovery_groups.rig:56:9: error: expected an expression, found 'else'
+            else
+            ^
+tests/errors/body_recovery_groups.rig:60:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        i: int = "real";
+                 ^

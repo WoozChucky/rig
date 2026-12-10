@@ -1,0 +1,59 @@
+// In a body a '}' is missing from (spec 9.2), a statement left of the
+// first of its block ends that block, its '}' forgotten; but a block's
+// statements may be written in any style, none of which ends it: an #if's
+// branch's not indented, a case's under its 'case' at its column, under a
+// condition that goes on to a line further right, or indented with tabs
+// under a '{' line indented with spaces (a tab is one column); nor does a
+// statement right of the '{' line's start, under a first statement written
+// further right still. The
+// statements after each are checked in place, each body's real error said,
+// and its '}' missing where the next procedure begins.
+#import "Basic";
+
+Mode :: enum { A; B; }
+
+condition_on_two_lines :: (a: bool, b: bool) {
+    if a ||
+            b {
+        print("x\n");
+    }
+    y := 2;
+    print("%\n", y);
+    a1: int = "real";
+
+directive_not_indented :: () {
+    #if OS == .WINDOWS {
+    x := 1;
+    } else {
+    x := 2;
+    }
+    print("%\n", x);
+    b1: int = "real";
+
+cases_at_their_column :: (m: Mode) {
+    if m == {
+    case .A;
+    print("a\n");
+    case .B;
+    print("b\n");
+    }
+    for i: 0..3 {
+    print("%\n", i);
+    }
+    c1: int = "real";
+
+tabs_under_spaces :: (a: bool) {
+    if a {
+		print("x\n");
+		y := 1;
+    }
+    d1: int = "real";
+
+first_further_right :: (a: bool) {
+    if a {
+            x := 1;
+        print("%\n", x);
+    }
+    e1: int = "real";
+
+main :: () {}

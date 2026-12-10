@@ -1,0 +1,63 @@
+// Where a broken statement ends among parentheses and lines (spec 9.2), so
+// that no message after its error is one it caused, each procedure's real
+// error said after it: a '}' in a call's parentheses closes the block when
+// no ')' later on its line closes them, though one whose '(' opens after it
+// follows (on a procedure's line too); a call's arguments on lines of their
+// own at the statement's column go on with it; a line a declaration starts
+// further right, while a call's parentheses are open, is an argument gone
+// wrong, not the next statement; a ';' typed inside a literal whose next
+// line is further right doesn't end it; and an else with no '{' after it,
+// in a while's block, is a statement gone wrong, not the if's else.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+g :: (a: int, b: int, c: int) -> int { return a + b + c; }
+h :: (a: int) {}
+
+brace_then_else :: () {
+    x := true;
+    if x { print("a" } else { print("b"); }
+    a: int = "real";
+}
+
+brace_then_call :: () {
+    for 0..3 { h(it } h(1);
+    b: int = "real";
+}
+
+one_line :: () { print("a" } next_on_its_line :: () { c: int = "real"; }
+
+arguments_at_its_column :: () {
+    x := g(
+    1, 2,
+    3 4);
+    print("%\n", x);
+    d: int = "real";
+}
+
+argument_declared :: () {
+	x := g(1,
+    y: 2, 3);
+	e: int = "real";
+}
+
+semicolon_in_a_literal :: () {
+    v := Vec2.{1;
+        2};
+    f: int = "real";
+}
+
+else_in_a_while :: (n: int) {
+    m := n;
+    if m > 0 {
+        while m > 0 {
+            m -= 1;
+        else
+            print("x");
+        }
+    }
+    i: int = "real";
+}
+
+main :: () {}

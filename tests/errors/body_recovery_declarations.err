@@ -1,21 +1,33 @@
-tests/errors/body_recovery_declarations.rig:10:13: error: expected an expression, found ';'
+tests/errors/body_recovery_declarations.rig:11:13: error: expected an expression, found ';'
         a := 1 +;
                 ^
-tests/errors/body_recovery_declarations.rig:11:15: error: expected an expression, found ';'
+tests/errors/body_recovery_declarations.rig:12:15: error: expected an expression, found ';'
         b: Vec2 = ;
                   ^
-tests/errors/body_recovery_declarations.rig:12:10: error: expected an expression, found ';'
+tests/errors/body_recovery_declarations.rig:13:10: error: expected an expression, found ';'
         c :: ;
              ^
-tests/errors/body_recovery_declarations.rig:13:13: error: expected an expression, found ';'
+tests/errors/body_recovery_declarations.rig:14:13: error: expected an expression, found ';'
         d, e := ;
                 ^
-tests/errors/body_recovery_declarations.rig:14:9: error: expected a type, found ';'
+tests/errors/body_recovery_declarations.rig:15:9: error: expected a type, found ';'
         f : ;
             ^
-tests/errors/body_recovery_declarations.rig:17:7: error: 'Vec2' has no field 'z'
+tests/errors/body_recovery_declarations.rig:18:7: error: 'Vec2' has no field 'z'
         b.z = 1.0;
           ^
-tests/errors/body_recovery_declarations.rig:18:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_declarations.rig:19:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_declarations.rig:23:5: error: procedures can only be declared at the top level, for now
+        twice :: (x: int) -> int {
+        ^
+tests/errors/body_recovery_declarations.rig:30:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_declarations.rig:34:5: error: structs can only be declared at the top level, for now
+        Pair :: struct {
+        ^
+tests/errors/body_recovery_declarations.rig:40:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^

@@ -1,7 +1,8 @@
 // A declaration whose statement fails to parse still declares its names
 // (spec 9.2): with the type written, or with no type, which every use
 // accepts silently. Only the syntax errors and the real type errors after
-// them are said.
+// them are said. A procedure or a struct declared in a body is skipped
+// whole, its braces with it, though its lines aren't indented.
 #import "Basic";
 
 Vec2 :: struct { x: float; y: float; }
@@ -15,6 +16,27 @@ declarations :: () -> int {
     print("%\n", a + c + d + e + f);
     b.x = 2.0;
     b.z = 1.0;
+    wrong: int = "a string";
+}
+
+local_procedure :: () {
+    twice :: (x: int) -> int {
+    return x * 2;
+    }
+    t := 1;
+    if t > 0 {
+        print("%\n", t);
+    }
+    wrong: int = "a string";
+}
+
+local_struct :: () {
+    Pair :: struct {
+    x: int;
+    y: int;
+    }
+    p: Pair;
+    print("%\n", p.x);
     wrong: int = "a string";
 }
 

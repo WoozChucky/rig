@@ -8,8 +8,9 @@
 // under a tab's is still the next statement; a C-style declaration keeps
 // its name; a ';' inside parentheses no ')' closes on its line ends the
 // statement; a line at the statement's indent, a group open, is the next
-// statement; and a literal whose '{' ends its line keeps a ';' typed in
-// it, so its '}' isn't the body's.
+// statement; a literal whose '{' ends its line keeps a ';' typed in it,
+// so its '}' isn't the body's; and a header whose '{' is missing, its
+// block's '}' too, ends at the next line at its column.
 #import "Basic";
 
 Vec2 :: struct { x: float; y: float; }
@@ -93,4 +94,11 @@ literal_with_a_semicolon :: () {
         1, 2;
     };
     z: int = "real";
+}
+
+block_never_closed :: (n: int) {
+    if n > 2
+        print("%\n", n);
+    print("%\n", undeclared);
+    k: int = "real";
 }
