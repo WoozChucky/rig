@@ -1452,8 +1452,10 @@ struct Ast_File {
     // scopes (names.h's Name_Scope): each scope it opened, in the order
     // opened, and each declaration it made in one, in the order made, but
     // none while an instance of a generic is checked, whose code its shadow
-    // stands for (checker.cpp's push_scope, declare). Empty outside editor
-    // mode, and once check_kept_free has freed them.
+    // stands for, and no guess a later declaration took the place of
+    // (checker.cpp's push_scope, declare); an enum the loader's decider
+    // worked out kept as check() begins (keep_decided_enum). Empty outside
+    // editor mode, and once check_kept_free has freed them.
     Array<Kept_Scope> kept_scopes;
     Array<Kept_Declaration> kept_declarations;
     // In editor mode, the checker's top level, kept once check() ends

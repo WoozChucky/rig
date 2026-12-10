@@ -608,20 +608,30 @@ static Position visible_from(Names_Walk *w, Ast *decl, Position start) {
 
 // The scopes the checker kept (Ast_File.kept_scopes), in the order opened,
 // then what it declared in each (kept_declarations): each declaration of
-// the index once, in the first scope that holds it.
+// the index in every scope that holds it, once in each, though two owners
+// of one range declared it (a procedure's parameters, which its default
+// values' scope and its body's both declare); a generic's $T, which its
+// #modify block's scope and its shadow's body's both hold, in both. Its
+// own scope (Name_Declaration.scope) is the first.
 static void make_scopes(Names_Walk *w, Ast_File *file) {
     Names *n = w->n;
     Scopes_Made made = {n, {}};
+    Table<bool> listed = {};  // each scope's declarations so far, by scope and declaration
     for (s64 i = 0; i < file->kept_scopes.count; i++) make_scope(&made, file->kept_scopes[i]);
     for (s64 i = 0; i < file->kept_declarations.count; i++) {
         Kept_Declaration kept = file->kept_declarations[i];
         s32 scope = scope_owned_by(&made, kept.owner);
         s32 declaration = scope >= 0 ? declaration_of(n, kept.decl) : -1;
-        if (declaration < 0 || n->declarations[declaration].scope >= 0) continue;
-        n->declarations[declaration].scope = scope;
+        if (declaration < 0) continue;
+        s32 bytes[2] = {scope, declaration};
+        String key = {(u8 *)bytes, (s64)sizeof bytes};
+        if (table_get(&listed, key)) continue;
+        table_put(&listed, string_copy(&n->arena, key), true);
+        if (n->declarations[declaration].scope < 0) n->declarations[declaration].scope = scope;
         Name_Scope *s = &n->scopes[scope];
         array_add(&s->names, Name_Visible{declaration, visible_from(w, kept.decl, s->start)});
     }
+    table_free(&listed);
     table_free(&made.by_range);
 }
 

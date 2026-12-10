@@ -86,17 +86,24 @@
 // procedure's body's for its parameters (its own, for one with no body), a
 // for's or a while's body's for its own, a defer's statement's, and an
 // enum's, a block's or a case's own; owners of one range are one scope (a
-// generic's shadow's and its own, a procedure's default values' and its
-// body's). A body's outermost scope is in the top level, and so is an
-// enum's, whose members' values see nothing else. A parameter, an
-// instance's or a shadow's binding, a #modify block's variable, a for's
+// procedure's default values' and its body's, a shadow's too, and a
+// defer's and its block's). A body's outermost scope is in the top level,
+// and so is an enum's, whose members' values see nothing else. Nothing of
+// an instance is kept: its generic's shadow stands for its code. A
+// parameter, a shadow's binding, a #modify block's variable, a for's
 // iterator and it_index (and the names its broken header would have
 // declared), and a case's it are visible from their scope's start; a
 // statement's declarations (a variable, a constant, an enum's member, a
 // multiple declaration's names, a broken statement's guesses) from the
 // statement's end, as the checker declares them once their values are
-// checked: in x := x + 1;, the x read is an outer one. A declaration in no
-// scope is the top level's, or a field.
+// checked: in x := x + 1;, the x read is an outer one. A declaration is in
+// each scope that holds it, once: a generic's $T in its #modify block's
+// and in its shadow's body's. One in no scope is the top level's, a field,
+// a generic struct's parameter, a parameter of a procedure type or of a
+// procedure with neither a body nor a default value, or one no scope of
+// the checker held: in an #if's branch not taken, in a broken generic's
+// code (it has no shadow), or a broken statement's guess of a name its
+// scope declared already or that a later declaration took the place of.
 //
 // The dump (names_dump), for a test to compare: the declarations,
 // references and strings written in one file, sorted by place, one a line:
@@ -146,7 +153,8 @@ struct Name_Declaration {
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;
-    s32 scope;      // its Name_Scope; -1 for one in none: the top level's, and a field
+    s32 scope;      // its Name_Scope, the first of those that hold it; -1 for one in none: the top
+                    // level's, a field, and the rest the header's Scopes lists
 };
 
 // A declaration a scope holds, and the place it's visible from (the

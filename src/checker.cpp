@@ -1141,7 +1141,8 @@ static bool visible(Checker *c, String name, Position at) {
 // declared after it takes its place, so the statement says one message,
 // its syntax error, and nothing is wrong once it's fixed. In editor mode a
 // declaration the block takes is kept, with its scope's owner
-// (Ast_File.kept_declarations, push_scope).
+// (Ast_File.kept_declarations, push_scope), and a guess one takes the place
+// of is no longer kept: the block no longer holds it.
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
@@ -1152,10 +1153,17 @@ static void declare(Checker *c, String name, Ast *decl) {
                    STR_ARG(c->diag->files[at.file].path), at.line, at.col);
         return;
     }
-    table_put(scope, name, decl);
     if (keeps_scopes(c)) {
-        array_add(&c->file->kept_declarations, Kept_Declaration{decl, c->scope_owners[c->scope_owners.count - 1]});
+        Array<Kept_Declaration> &kept = c->file->kept_declarations;
+        s64 guess = kept.count - 1;
+        while (earlier && guess >= 0 && kept[guess].decl != *earlier) guess--;
+        if (earlier && guess >= 0) {
+            for (s64 i = guess; i + 1 < kept.count; i++) kept[i] = kept[i + 1];
+            kept.count--;
+        }
+        array_add(&kept, Kept_Declaration{decl, c->scope_owners[c->scope_owners.count - 1]});
     }
+    table_put(scope, name, decl);
 }
 
 // x : T = e;  x := e;  x : T;  x : T = ---;  a local or a global: works out
@@ -2035,6 +2043,23 @@ static bool resolve_enum(Checker *c, Ast_Enum *e) {
     }
     e->resolve = RESOLVE_DONE;
     return true;
+}
+
+// Keeps, in editor mode, the scope of enum e, whose members a decider
+// worked out as the program loaded (check_decide), before the tree was in
+// editor mode (bin/unit-tests --names sets it once the program is
+// loaded), so nothing was kept then: kept as check_enum_members keeps it,
+// with each member its scope took, the first of each name.
+static void keep_decided_enum(Checker *c, Ast_Enum *e) {
+    array_add(&c->file->kept_scopes, Kept_Scope{e, nullptr});
+    Table<bool> taken = {};
+    for (s64 i = 0; i < e->members.count; i++) {
+        Ast_Const *member = e->members[i];
+        if (table_get(&taken, member->name)) continue;
+        table_put(&taken, member->name, true);
+        array_add(&c->file->kept_declarations, Kept_Declaration{member, e});
+    }
+    table_free(&taken);
 }
 
 bool check_enum_values(Checker *c, Type *t) {
@@ -4326,6 +4351,17 @@ static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
     push_scope(c, proc);
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     for (s64 i = 0; i < params.count; i++) table_put(scope, params[i]->name, (Ast *)params[i]);
+    // In editor mode the parameters the scope holds (a name given twice,
+    // its last) are kept as declare() keeps a declaration: a procedure with
+    // no body has no other scope that holds them. They're put in above, not
+    // declared, which would say a name given twice: no message here.
+    if (keeps_scopes(c)) {
+        for (s64 i = 0; i < params.count; i++) {
+            if (*table_get(scope, params[i]->name) == params[i]) {
+                array_add(&c->file->kept_declarations, Kept_Declaration{params[i], proc});
+            }
+        }
+    }
     add_using_params(c, proc);
     c->default_of = proc;
     s32 depth = 0;
@@ -6364,6 +6400,19 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // First every name (declare_top_level), saying what's wrong with them.
     Array<Ast *> declarations = ast_declarations(file);
     bool lost_a_name = declare_top_level(&c, declarations, true);
+    // In editor mode, the scope of each enum the loader's decider worked out
+    // already, for a top-level #if's condition that uses it, kept
+    // (keep_decided_enum): its members are never worked out again. None
+    // when something is kept already: the tree was in editor mode as it
+    // loaded, and the decider kept its scopes itself.
+    if (file->editor && file->kept_scopes.count == 0) {
+        for (s64 i = 0; i < declarations.count; i++) {
+            Ast *decl = declarations[i];
+            if (decl->kind == AST_ENUM && ((Ast_Enum *)decl)->resolve == RESOLVE_DONE) {
+                keep_decided_enum(&c, (Ast_Enum *)decl);
+            }
+        }
+    }
     // Then the libraries (check_library), before anything can run: a #run
     // the pass below reaches may call a foreign procedure of one declared
     // after it, and needs its string checked and its written_base made.

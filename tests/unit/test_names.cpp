@@ -567,7 +567,7 @@ TEST(scopes_are_kept) {
 
 TEST(a_local_is_visible_after_its_statement) {
     // A local is visible from its statement's end, as the checker declares
-    // it (spec 3.22, 4.7): in x := x + 1;, the x read is the outer one.
+    // it (spec 4.7): in x := x + 1;, the x read is the outer one.
     Arena a = arena_make();
     Indexed x;
     indexed(&a, "main :: () {\n    x := 1;\n    {\n        x := x + 1;\n    }\n}\n", &x);
@@ -619,6 +619,28 @@ TEST(each_owner_keeps_its_scope) {
     arena_free(&a);
 }
 
+TEST(a_switchs_cases_keep_their_scopes) {
+    // A switch that isn't tagged keeps a scope for each case, as a tagged
+    // one does, a local in it visible from its statement's end, the switch
+    // itself none.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "main :: () {\n"
+            "    n := 1;\n"
+            "    if n == {\n"
+            "        case 1; k := n;\n"
+            "        case 2;\n"
+            "    }\n"
+            "}\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:12-7:2 in the top level: n from 2:12\n"
+                                              "4:9-4:24 in 1:12-7:2: k from 4:24\n"
+                                              "5:9-5:16 in 1:12-7:2: (none)\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(instances_keep_no_scopes) {
     // An instance's body is its generic's, which its shadow stands for: the
     // checker keeps no scope and no declaration of it, only the shadow's
@@ -638,6 +660,113 @@ TEST(instances_keep_no_scopes) {
     arena_free(&a);
 }
 
+TEST(a_declaration_is_in_every_scope_that_holds_it) {
+    // A #modify block's variable is its generic's $T, and so is the
+    // shadow's binding of T: each scope the checker declared it in holds
+    // it, the block's from its start (the checker's variable has no range
+    // of its own) and the shadow's body's from its start, beside its
+    // parameter. Its declaration's scope is the first, the block's.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "g :: (x: $T) -> T #modify {\n"
+            "    return true;\n"
+            "} {\n"
+            "    y := x;\n"
+            "    return y;\n"
+            "}\n"
+            "main :: () { a := g(1); }\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:27-3:2 in the top level: T from 1:27\n"
+                                              "3:3-6:2 in the top level: x from 3:3, T from 3:3, y from 4:12\n"
+                                              "7:12-7:26 in the top level: a from 7:24\n");
+    s32 t = names_declaration_at(&x.n, {0, 1, 11});
+    CHECK(t >= 0 && x.n.declarations[t].scope == 0);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(default_values_are_in_their_procedures_scope) {
+    // A procedure's default values are checked in a scope holding its
+    // parameters, whose range is its body's, so one scope with its body's;
+    // a procedure with no body, a foreign one, has it all the same, its
+    // range the procedure's own.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "f :: (a: int, b: int = 2) #foreign libc;\n"
+            "h :: (a: int = 1, b: int = 2) -> int { return b; }\n"
+            "main :: () { c := h(); }\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:1-1:41 in the top level: a from 1:1, b from 1:1\n"
+                                              "2:38-2:51 in the top level: a from 2:38, b from 2:38\n"
+                                              "3:12-3:25 in the top level: c from 3:23\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(a_broken_statements_names_are_visible_after_it) {
+    // The names a broken statement would have declared (Ast_Error.declares)
+    // are visible from the statement's end, as any statement's, not from
+    // their own names' ends; a for's broken header's from its body's
+    // start, as its iterator's.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "main :: () {\n    y := 1 +;\n    for i 0..9 { z := i; }\n}\n", &x,
+            "2:13: expected an expression, found ';'\n"
+            "3:11: expected ':' after the iterator's name, as in for i: 0..9\n");
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0),
+              "1:12-4:2 in the top level: y from 2:14\n"
+              "3:16-3:27 in 1:12-4:2: it from 3:16, it_index from 3:16, i from 3:16, z from 3:25\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(a_guess_a_declaration_replaces_leaves_its_scope) {
+    // A declaration after a broken statement that guessed its name takes
+    // the guess's place in the scope (checker.cpp's declare): the scope
+    // holds it alone, and the guess is in none.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "main :: () {\n    y := 1 +;\n    y := 2;\n}\n", &x, "2:13: expected an expression, found ';'\n");
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:12-4:2 in the top level: y from 3:12\n");
+    s32 guess = names_declaration_at(&x.n, {0, 2, 5});
+    CHECK(guess >= 0 && x.n.declarations[guess].scope == -1);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(an_enum_a_top_level_if_worked_out_keeps_its_scope) {
+    // A top-level #if is decided as the program loads (load.cpp's
+    // decide_in_load_order), before the tree is in editor mode, and the
+    // members of an enum its condition uses are worked out there: the
+    // enum's scope is kept all the same, as any enum's.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    Load_Options options = {};
+    options.no_preload = true;
+    Ast_File *file = load_program(&a, &d, str("test.rig"),
+                                  str("Mode :: enum { A; B :: A + 2; }\n"
+                                      "#if Mode.B == .B { f :: () {} }\n"
+                                      "main :: () { m := Mode.A; }\n"),
+                                  &options);
+    file->editor = true;
+    check(file, &a, &d);
+    CHECK_STR(messages(&a, &d), "");
+    Names n = {};
+    names_build(&n, file, &d);
+    String why = {};
+    CHECK(names_check(&n, file, &why));
+    CHECK_STR(why, "");
+    CHECK_STR(names_scopes_dump(&a, &n, 0), "1:1-1:32 in the top level: A from 1:18, B from 1:30\n"
+                                            "2:28-2:30 in the top level: (none)\n"
+                                            "3:12-3:28 in the top level: m from 3:26\n");
+    names_free(&n);
+    check_kept_free(file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 // The name top-level declaration `decl` declares, for the_top_level_is_kept.
 static String top_level_name(Ast *decl) {
     switch (decl->kind) {
@@ -646,6 +775,8 @@ static String top_level_name(Ast *decl) {
     case AST_VAR: return ((Ast_Var *)decl)->name;
     case AST_STRUCT: return ((Ast_Struct *)decl)->name;
     case AST_ENUM: return ((Ast_Enum *)decl)->name;
+    case AST_LIBRARY: return ((Ast_Library *)decl)->name;
+    case AST_LOAD: return ((Ast_Load *)decl)->alias;
     default: return str("?");
     }
 }
@@ -690,5 +821,81 @@ TEST(the_top_level_is_kept) {
     CHECK_STR(messages(&a, &list->diag), "");
     CHECK(file->kept == nullptr && file->kept_scopes.count == 0 && file->kept_declarations.count == 0);
     token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(the_top_level_a_file_sees) {
+    // What a file sees at the top level (check_visible_names), tier by tier
+    // as a lookup looks (check_top_level_name, spec 2.14): the program's own
+    // g hides its import m's; m's #scope_module hidden, and the names of a
+    // named import's module k, are left out, the import's name K listed; m,
+    // imported by the file and by its scope, gives its names once; m's f
+    // and n's f, two imports' of one name, are both listed; Preload's names
+    // are listed once. Each name listed, but the two f's, which a use
+    // would find ambiguous, is the one a lookup finds. The file's own
+    // #scope_file mine is listed, and its loaded other.rig's other_pub, but
+    // not other.rig's #scope_file other_only, nor a predeclared name (OS,
+    // Operating_System), which no table of the top level holds.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "the_top_level_a_file_sees");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/other.rig", STR_ARG(dir)),
+                        str("other_pub :: () {}\n#scope_file\nother_only :: () {}\n")));
+    write_scope_module(&a, dir, "m", "module.rig", "f :: () {}\ng :: () {}\n#scope_module\nhidden :: () {}\n");
+    write_scope_module(&a, dir, "n", "module.rig", "f :: () {}\n");
+    write_scope_module(&a, dir, "k", "module.rig", "k_only :: () {}\n");
+    const char *text = "#load \"other.rig\";\n"
+                       "#import \"m\";\n"
+                       "#import \"n\";\n"
+                       "K :: #import \"k\";\n"
+                       "g :: () {}\n"
+                       "main :: () {}\n"
+                       "#scope_file\n"
+                       "#import \"m\";\n"
+                       "mine :: () {}\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Ast_File *file = load_program(&a, &d, path, str(text));
+    CHECK_STR(file->load_failure, "");
+    file->editor = true;
+    check(file, &a, &d);
+    CHECK_STR(messages(&a, &d), "");
+    s32 main_file = -1;
+    for (s32 i = 0; i < (s32)d.files.count; i++) {
+        if (string_eq(d.files[i].path, path)) main_file = i;
+    }
+    CHECK(main_file >= 0 && file->kept != nullptr && file->preload_scope > 0);
+    Array<Ast *> out = {};
+    check_visible_names(file->kept, main_file, &out);
+    s32 fs = 0, gs = 0, ks = 0, mains = 0, mines = 0, other_pubs = 0, allocators = 0, left_out = 0;
+    s32 f_files[2] = {-1, -1};
+    for (s64 i = 0; i < out.count; i++) {
+        Ast *decl = out[i];
+        String name = top_level_name(decl);
+        if (string_eq(name, str("f"))) {
+            if (fs < 2) f_files[fs] = decl->pos.file;
+            fs++;
+            continue;
+        }
+        if (string_eq(name, str("g"))) {
+            gs++;
+            CHECK(decl->pos.file == main_file);
+        }
+        if (string_eq(name, str("K"))) ks++;
+        if (string_eq(name, str("main"))) mains++;
+        if (string_eq(name, str("mine"))) mines++;
+        if (string_eq(name, str("other_pub"))) other_pubs++;
+        if (string_eq(name, str("Allocator"))) allocators++;
+        if (string_eq(name, str("hidden")) || string_eq(name, str("k_only")) || string_eq(name, str("other_only")) ||
+            string_eq(name, str("OS")) || string_eq(name, str("Operating_System"))) {
+            left_out++;
+        }
+        CHECK(check_top_level_name(file->kept, name, {main_file, 1, 1}, true) == decl);
+    }
+    CHECK(fs == 2 && f_files[0] >= 0 && f_files[1] >= 0 && f_files[0] != f_files[1]);
+    CHECK(gs == 1 && ks == 1 && mains == 1 && mines == 1 && other_pubs == 1 && allocators == 1 && left_out == 0);
+    array_free(&out);
+    check_kept_free(file);
+    diag_free(&d);
     arena_free(&a);
 }
