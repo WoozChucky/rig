@@ -139,15 +139,22 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
     String directory = path_directory(f->path, HOST_IS_WINDOWS);
 
     // Its project, and whether it is the project's own module or one of
-    // its modules/.
+    // its modules/. With no rig.lock above it, its project is its own
+    // directory; but a module.rig in DIR/modules/NAME/ is then a module of
+    // a program in DIR, which the compiler reads with the main file's
+    // project, DIR: its imports are looked for in DIR/modules.
     const Project *project = &lsp_project_of(projects, &scratch, f->path)->project;
     f->project = string_copy(&f->arena, project->directory);
     if (project->own_module.count) {
         f->project_module = lsp_same_name(&scratch, f->path, path_join(&scratch, project->directory, str("module.rig")));
     }
+    String imports_from = project->directory;
     if (lsp_same_name(&scratch, path_last_name(f->path, HOST_IS_WINDOWS), str("module.rig"))) {
-        f->modules_module = lsp_same_name(&scratch, path_directory(directory, HOST_IS_WINDOWS),
-                                          path_join(&scratch, project->directory, str("modules")));
+        String modules = path_directory(directory, HOST_IS_WINDOWS);
+        if (!project->lock_path.count && lsp_same_name(&scratch, path_last_name(modules, HOST_IS_WINDOWS), str("modules"))) {
+            imports_from = path_directory(modules, HOST_IS_WINDOWS);
+        }
+        f->modules_module = lsp_same_name(&scratch, modules, path_join(&scratch, imports_from, str("modules")));
     }
 
     // Its tokens, read as the compiler reads them; its errors go nowhere.
@@ -202,16 +209,16 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
                 String name = next->string_value;
                 if (string_eq(name, str("Compiler"))) f->imports_compiler = true;
                 // The project's files the import reaches: its own module,
-                // or one of its modules/. Anything else is a library's or
-                // rig's own.
+                // or one of its modules/, whether it's there yet or not
+                // (it's reached when it's a scanned file, so one made
+                // later joins the program as it's scanned). Anything else
+                // is a library's or rig's own.
                 if (!lsp_module_name(name)) break;
                 if (project->own_module.count && string_eq(name, project->own_module)) {
                     array_add(&f->reaches, path_join(&f->arena, project->directory, str("module.rig")));
                 } else {
-                    String module = path_join(
-                        &scratch, path_join(&scratch, path_join(&scratch, project->directory, str("modules")), name),
-                        str("module.rig"));
-                    if (os_is_file(module)) array_add(&f->reaches, string_copy(&f->arena, module));
+                    String modules = path_join(&scratch, imports_from, str("modules"));
+                    array_add(&f->imports, path_join(&f->arena, path_join(&scratch, modules, name), str("module.rig")));
                 }
             }
             break;
@@ -227,6 +234,7 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
 
 void scanned_file_free(Scanned_File *f) {
     array_free(&f->reaches);
+    array_free(&f->imports);
     arena_free(&f->arena);
     *f = {};
 }
@@ -251,13 +259,11 @@ static Array<String> lsp_glob_names(String s, bool windows) {
     return names;
 }
 
-// The length of the UTF-8 character starting at `at`: its lead byte's,
-// within the text; a byte that leads none is one.
+// The length of the character starting at `at`: utf8_length's, or one for
+// a byte that isn't part of valid UTF-8, as lsp_text.cpp counts it.
 static s64 lsp_character_length(String s, s64 at) {
-    u8 c = s.data[at];
-    s64 n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
-    if (at + n > s.count) n = 1;
-    return n;
+    int n = utf8_length(s, at);
+    return n ? n : 1;
 }
 
 static u8 lsp_ascii_lower(u8 c) {
@@ -705,9 +711,19 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     for (s64 i = 0; i < n; i++) {
         work.edge_start[i] = work.edges.count;
         Scanned_File *f = work.files[i].file;
-        for (s64 k = 0; k < f->reaches.count; k++) {
-            s64 *j = table_get(&work.index, os_fold_case(&scratch, f->reaches[k]));
+        for (s64 k = 0; k < f->reaches.count + f->imports.count; k++) {
+            bool import = k >= f->reaches.count;
+            String path = import ? f->imports[k - f->reaches.count] : f->reaches[k];
+            s64 *j = table_get(&work.index, os_fold_case(&scratch, path));
             if (!j || *j == i) continue;
+            // A module's directory is named as the import names it, byte
+            // for byte, as the compiler finds it (module_in_place): on
+            // Windows too, #import "Shapes" finds no modules/shapes.
+            if (import && !string_eq(path_last_name(path_directory(work.files[*j].file->path, HOST_IS_WINDOWS),
+                                                    HOST_IS_WINDOWS),
+                                     path_last_name(path_directory(path, HOST_IS_WINDOWS), HOST_IS_WINDOWS))) {
+                continue;
+            }
             array_add(&work.edges, *j);
             reached[*j] = true;
         }

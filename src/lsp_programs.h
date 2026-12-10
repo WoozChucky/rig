@@ -11,8 +11,11 @@
 //   is in the file. In any #if branch too: a file some branch loads is no
 //   main file, whichever branch the condition takes.
 // - `#import "NAME"`: the project's own module, PROJECT/module.rig, when
-//   NAME is its lock's `module` line, else PROJECT/modules/NAME/module.rig
-//   when that is a file: the project's files an import reaches. A
+//   NAME is its lock's `module` line, else PROJECT/modules/NAME/module.rig,
+//   there or not: the project's files an import reaches. The programs reach
+//   the latter only when it's a scanned file whose directory is named NAME
+//   byte for byte, as the compiler finds a module (on Windows too), so a
+//   module made later joins its importers' programs once it's scanned. A
 //   library's module, or rig's own, is no file of the project.
 // - `#import "Compiler"`: the file may make a build program (spec 7.9).
 // - `main` then `::` at the top level: outside every brace but an #if's
@@ -21,7 +24,13 @@
 //   comment or a string isn't one.
 // - `#test`, anywhere: the file has tests.
 // A file's project is project_find's (spec 10.1), looked for once per
-// directory and kept until a rig.lock changes (Lsp_Projects).
+// directory and kept until a rig.lock changes (Lsp_Projects). With no
+// rig.lock above it, that's the file's own directory, whereas the compiler
+// looks for every import of a program from its main file's directory. So
+// a module.rig in DIR/modules/NAME/, with no lock above, is taken for a
+// module of a program in DIR: its imports are looked for in DIR/modules.
+// The scan can't tell a lock-less module's other files from main files,
+// though: their imports are looked for from their own directory.
 //
 // The programs, from the scanned files (workspace_programs):
 // - Each scanned file that no other scanned file reaches is a main file
@@ -101,9 +110,12 @@ struct Scanned_File {
     bool declares_main;     // main :: at the top level
     bool has_tests;         // #test
     bool imports_compiler;  // #import "Compiler"
-    // The project files its #loads and #imports name, absolute, in the
-    // order written; on the heap.
+    // The project files its #loads and its imports of the project's own
+    // module name, absolute, in the order written; on the heap.
     Array<String> reaches;
+    // The PROJECT/modules/NAME/module.rig of each of its other imports,
+    // absolute, there or not, in the order written; on the heap.
+    Array<String> imports;
     String project;       // its project's directory
     bool project_module;  // it is its project's own module.rig
     bool modules_module;  // it is PROJECT/modules/NAME/module.rig
