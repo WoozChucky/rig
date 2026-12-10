@@ -458,7 +458,9 @@ const s64 MODIFY_SLOT_SIZE = 16;
 struct Ast_Alias : Ast {
     String name;
     Type *aliased;  // null when it has no type once every struct is laid out (checker.cpp's
-                    // made_again): a struct in it was found in a circle, or too big
+                    // made_again): a struct in it was found in a circle, or too big; and
+                    // for a generic's shadow's binding of a type parameter (check_generic.cpp's
+                    // check_shadow), which resolves to no type, nothing said of it
 };
 
 struct Ast_Struct;
@@ -1409,7 +1411,8 @@ struct Ast_File {
     // keeps the declaration it found (check_expr.cpp's check_type_value),
     // a generic's call the arguments of its baked parameters
     // (Ast_Call.baked), and each generic procedure's own body is checked
-    // once more, last, as its shadow (shadows, below). What the program
+    // once more, after every instance's body, as its shadow (shadows,
+    // below). What the program
     // means, and every message about it, stay the same. Only an editor's
     // paths set it (bin/unit-tests --names, and the unit tests of the
     // index); rig build, rig test and rig check never do. False by default.

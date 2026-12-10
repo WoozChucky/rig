@@ -548,11 +548,22 @@ static void pop_scope(Checker *c) {
     c->scopes.count--;
 }
 
+// From here on, a local that a failed #if's branch or a broken statement
+// may have declared in the innermost scope is declared nowhere
+// (Checker.lost_a_local); lost_from keeps the outermost scope one was lost
+// in.
+static void lose_a_local(Checker *c) {
+    s64 innermost = c->scopes.count - 1;
+    if (!c->lost_a_local || innermost < c->lost_from) c->lost_from = innermost;
+    c->lost_a_local = true;
+}
+
 // What leave_scopes sets aside, and return_to_scopes returns to.
 struct Outer_Scopes {
     Array<Table<Ast *>> scopes;       // Checker.scopes
     Array<Ast_Param *> using_params;  // Checker.using_params
     bool lost_a_local;                // Checker.lost_a_local
+    s64 lost_from;                    // Checker.lost_from
     Ast_Proc *default_of;             // Checker.default_of
     s32 filled_depth;                 // Checker.filled_depth
     bool needs_context;               // Checker.needs_context
@@ -569,9 +580,10 @@ struct Outer_Scopes {
 // scopes open where it's needed are set aside, returned here, and the
 // checker goes on with none; and so are the using parameters whose fields
 // the body names (spec 3.21), which are the body's as its parameters are,
-// never the declaration's. So is lost_a_local, which is about those
-// scopes: a failed #if in the body that needed it may hide a local's name,
-// never a top-level one, so the declaration's unknown names are reported.
+// never the declaration's. So are lost_a_local and lost_from, which are
+// about those scopes: a failed #if in the body that needed it may hide a
+// local's name, never a top-level one, so the declaration's unknown names
+// are reported.
 // So are default_of, filled_depth and needs_context, which are about the
 // default value being checked (check_defaults): a declaration worked out
 // inside one is no default's, so a body's parameters aren't refused in it,
@@ -592,9 +604,9 @@ struct Outer_Scopes {
 // declaration worked out inside it, or a body it reaches, takes a written
 // type for no value.
 static Outer_Scopes leave_scopes(Checker *c) {
-    Outer_Scopes outer = {c->scopes,        c->using_params, c->lost_a_local, c->default_of,
-                          c->filled_depth,  c->needs_context, c->in_code,     c->contextless,
-                          c->instance,      c->modify};
+    Outer_Scopes outer = {c->scopes,       c->using_params,  c->lost_a_local, c->lost_from,
+                          c->default_of,   c->filled_depth,  c->needs_context, c->in_code,
+                          c->contextless,  c->instance,      c->modify};
     c->modify = nullptr;
     c->scopes = {};
     c->using_params = {};
@@ -609,8 +621,9 @@ static Outer_Scopes leave_scopes(Checker *c) {
 }
 
 // Back to the scopes leave_scopes set aside, every scope opened since
-// closed, and to their using parameters, lost_a_local, default_of,
-// filled_depth, needs_context, in_code, contextless, instance and modify.
+// closed, and to their using parameters, lost_a_local, lost_from,
+// default_of, filled_depth, needs_context, in_code, contextless, instance
+// and modify.
 static void return_to_scopes(Checker *c, Outer_Scopes outer) {
     RIG_ASSERT(c->scopes.count == 0);
     array_free(&c->scopes);
@@ -618,6 +631,7 @@ static void return_to_scopes(Checker *c, Outer_Scopes outer) {
     c->scopes = outer.scopes;
     c->using_params = outer.using_params;
     c->lost_a_local = outer.lost_a_local;
+    c->lost_from = outer.lost_from;
     c->default_of = outer.default_of;
     c->filled_depth = outer.filled_depth;
     c->needs_context = outer.needs_context;
@@ -864,23 +878,27 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 }
 
 // In a generic's shadow (check_generic.cpp's check_generic_shadows), whether
-// a name its blocks don't declare may still mean, in each instance,
-// something nearer than the top level, which the shadow can't see: after an
-// #if it took neither branch of (lost_a_local), a local a branch declares;
-// and for a value's name (`value`), a field of a using parameter whose type
-// depends on T, which has none in the shadow, so using takes it nowhere
-// there: its copy's is_using is cleared (check_signature_params), the
-// generic's kept. Such a name is then left unknown there, said to no one:
-// the shadow links nothing at it, and its instances link it, dependent
-// (names.h).
-static bool shadow_unsure(Checker *c, bool value) {
+// a name the shadow found in its scope `found_in` (an index of
+// Checker.scopes), or past its scopes (-1), may still mean, in each
+// instance, something nearer, which the shadow can't see: after an #if it
+// took neither branch of (lost_a_local), a local a branch declares in a
+// block that holds the use, as deep as lost_from or deeper; and for a
+// value's name (`value`) past the scopes, a field of a using parameter
+// whose type depends on T, which has none in the shadow, so using takes it
+// nowhere there: its copy's is_using is cleared (check_signature_params),
+// the generic's kept. That field hides the top level's of its name, and a
+// field the other using parameters reach no nearer. Such a name is then
+// left unknown there, said to no one: the shadow links nothing at it, and
+// its instances link it, dependent (names.h).
+static bool shadow_unsure(Checker *c, bool value, s64 found_in) {
     Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
     if (!c->shadowing || !proc || !proc->instance || !proc->instance->shadow) return false;
-    if (c->lost_a_local) return true;
+    if (c->lost_a_local && found_in < c->lost_from) return true;
+    if (!value || found_in >= 0) return false;
     // The shadow's parameters are the generic's but its baked ones, in order.
     Array<Ast_Param *> &declared = proc->instance->generic->params;
     s64 own = 0;
-    for (s64 i = 0; value && i < declared.count && own < proc->params.count; i++) {
+    for (s64 i = 0; i < declared.count && own < proc->params.count; i++) {
         if (declared[i]->is_baked) continue;
         if (declared[i]->is_using && !proc->params[own]->is_using) return true;
         own++;
@@ -902,17 +920,17 @@ static bool shadow_unsure(Checker *c, bool value) {
 // circle. When C's own declaration fails, leaving it no type, `C ::
 // size_of(S) + "a";`, only its mistake is said: the note is withdrawn at
 // the end (withdraw_repeated_not_a_type). In a generic's shadow, null too
-// past its blocks, where it can't be sure (shadow_unsure).
+// where it can't be sure (shadow_unsure).
 static Ast *find_name(Checker *c, String name, Position at) {
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
-        if (found) return alias_in_place(*found);
+        if (found) return shadow_unsure(c, false, i) ? nullptr : alias_in_place(*found);
     }
     if (c->instance) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
-    if (shadow_unsure(c, false)) return nullptr;
+    if (shadow_unsure(c, false, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_CONST && may_be_alias(c, (Ast_Const *)found)) resolve_global(c, found);
@@ -942,10 +960,12 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     *walk = {};
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
-        if (found) return alias_in_place(*found);
+        if (found) return shadow_unsure(c, true, i) ? nullptr : alias_in_place(*found);
     }
     if (c->using_params.count) {
         walk->found = check_find_using(c, name, &walk->path, &walk->root, &walk->other, &walk->other_root);
+        // A field a shadow can't be sure of is left unknown (shadow_unsure).
+        if (walk->found && shadow_unsure(c, true, -1)) walk->found = 0;
         // Only a caller that passes through reads the paths, and only when
         // the name is there.
         if (!through || !walk->found) {
@@ -958,7 +978,7 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
-    if (shadow_unsure(c, true)) return nullptr;
+    if (shadow_unsure(c, true, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_VAR || found->kind == AST_CONST) resolve_global(c, found);
@@ -2984,7 +3004,7 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
 // one.
 static void check_if_directive(Checker *c, Ast_If_Directive *first) {
     decide_if(c, first);
-    if (first->failed) c->lost_a_local = true;
+    if (first->failed) lose_a_local(c);
     if (first->taken) check_block(c, first->taken);
 }
 
@@ -3083,13 +3103,15 @@ static void check_for(Checker *c, Ast_For *loop) {
     // (`for : 0..9 {`, Ast_Error.might_declare) might have named any, so
     // no name in the body is unknown.
     bool outer_lost = c->lost_a_local;
+    s64 outer_from = c->lost_from;
     if (is_broken_value(loop->sequence)) {
         Ast_Error *error = (Ast_Error *)loop->sequence;
         for (s64 i = 0; i < error->declares.count; i++) declare(c, error->declares[i]->name, error->declares[i]);
-        if (error->might_declare) c->lost_a_local = true;
+        if (error->might_declare) lose_a_local(c);
     }
     check_loop_body(c, loop, loop->body);
     c->lost_a_local = outer_lost;
+    c->lost_from = outer_from;
     pop_scope(c);
 }
 
@@ -3567,7 +3589,7 @@ static void check_statement(Checker *c, Ast *statement) {
             Ast_Var *guess = error->declares[i];
             if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
         }
-        if (error->might_declare) c->lost_a_local = true;
+        if (error->might_declare) lose_a_local(c);
         break;
     }
     default:
@@ -6336,9 +6358,10 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
-    // In editor mode, last, each generic's own code, resolved as far as it
-    // can be without its parameters, for an editor's links: it makes
-    // nothing, runs nothing, and what it says is withdrawn.
+    // In editor mode, after every instance's body, each generic's own code,
+    // resolved as far as it can be without its parameters, for an editor's
+    // links: it makes nothing, runs nothing, and what it says is withdrawn,
+    // the C parts it named too, before they're sized below.
     if (file->editor) check_generic_shadows(&c);
     mark_test_only(file);
     // The C parts named before their layouts were known, every struct now

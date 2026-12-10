@@ -1385,10 +1385,10 @@
 //   A walk that said something counts as the generic's errors
 //   (had_errors): it makes no instance after, and the bodies of the
 //   instances made before aren't checked. In editor mode (Ast_File.editor)
-//   the body is also checked once more on its own, last, as its shadow
-//   (check_generic.cpp's check_generic_shadows), its parameters bound to
-//   nothing, for the names index alone: everything that check says is
-//   withdrawn.
+//   the body is also checked once more on its own, after every
+//   instance's body, as its shadow (check_generic.cpp's
+//   check_generic_shadows), its parameters bound to nothing, for the names
+//   index alone: everything that check says is withdrawn.
 // - A call of one (check_expr.cpp's check_generic_call) checks its
 //   arguments as any call's, counts them as any call does (the same
 //   messages), and infers the type parameters from them

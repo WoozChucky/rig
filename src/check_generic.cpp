@@ -3344,11 +3344,11 @@ static Ast *field_name_decl(Field_Names *w, String name, Position at) {
 // it holds: a written type's name and qualifier (Ast_Type.decl,
 // qualifier_decl), J.Value's through J's module's public names, and a
 // plain name's or a module's name's, J.X, in a count or an instance's
-// argument (Ast_Name.decl). A #run's code, whose names may be its own
-// locals, isn't walked. Nothing already linked is changed.
+// argument (Ast_Name.decl), a #run's too: a field's #run is an
+// expression's, which declares no locals. Nothing already linked is
+// changed.
 static void link_field_names(Ast *node, void *data) {
     Field_Names *w = (Field_Names *)data;
-    if (node->kind == AST_RUN) return;
     if (node->kind == AST_TYPE_NAME || node->kind == AST_TYPE_INSTANCE) {
         Ast_Type *written = (Ast_Type *)node;
         if (!written->qualifier.count) {

@@ -121,7 +121,10 @@ struct Checker {
                                  // unknown (checker.cpp's check_if_directive); or a body's #if
                                  // statement that failed to parse (Ast_Error.might_declare), the
                                  // same; set aside with the scopes (leave_scopes)
-    Ast_Proc *default_of;        // the procedure whose default values are being checked (spec 7.2): its
+    s64 lost_from;               // while lost_a_local, the outermost scope (an index of scopes) a lost
+                                 // local may be declared in: a name found in a scope outside it may
+                                 // be hidden by one (checker.cpp's shadow_unsure)
+    Ast_Proc *default_of;       // the procedure whose default values are being checked (spec 7.2): its
                                  // parameters are refused there; null elsewhere. Set aside with the
                                  // scopes (checker.cpp's check_defaults, leave_scopes)
     s32 filled_depth;            // the deepest defaults_depth of the procedures whose default values the
@@ -888,8 +891,9 @@ Type *check_run(Checker *c, Ast_Run *run);
 void check_top_level_run(Checker *c, Ast_Run *run);
 
 // Whether e is, or holds through its operands, a #run that was checked and
-// has no value: its failure (or its reached errors) was said already, so a
-// value needing it says nothing more.
+// has no value: its failure (or its reached errors) was said already, or,
+// in a generic's shadow (Checker.shadowing), it wasn't run; so a value
+// needing it says nothing more.
 bool has_failed_run(Ast *e);
 
 // What a #modify block reaches (spec 7.12), walked as a block #run's is
@@ -1021,9 +1025,10 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 // the bodies of those made before aren't checked.
 void check_generic_names(Checker *c, Ast_Proc *generic);
 
-// In editor mode (Ast_File.editor), last in check(), after every instance's
-// body: each generic's own code resolved once, as far as it can be without
-// its parameters, for an editor (names.h's index), saying nothing. Each
+// In editor mode (Ast_File.editor), in check() after every instance's
+// body, before the C parts are sized and main is checked: each generic's
+// own code resolved once, as far as it can be without its parameters, for
+// an editor (names.h's index), saying nothing. Each
 // generic procedure in file->procs that isn't broken gets a shadow
 // (Ast_Instance.shadow, in Ast_File.shadows, in that order): a copy, as an
 // instance is, without its baked parameters, each type parameter bound to
@@ -1034,7 +1039,9 @@ void check_generic_names(Checker *c, Ast_Proc *generic);
 // parameter's to its Ast_Param, any other to what the top level gives it
 // (Ast_Type.decl, qualifier_decl; Ast_Name.decl of a count's name). What
 // the shadows say is withdrawn, and the "'X' is not a type" notes they
-// recorded are dropped: the program's messages stay the same.
+// recorded are dropped, and so are the C parts they named
+// (Checker.unsized_c_parts), so check_c_sizes says nothing of them: the
+// program's messages stay the same.
 void check_generic_shadows(Checker *c);
 
 // The lines an error inside instance inst is followed by (spec 7.11,

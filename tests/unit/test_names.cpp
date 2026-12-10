@@ -489,6 +489,16 @@ TEST(shadows_say_nothing) {
                                     "outer :: (a: $T) { helper(1); p: Pair(int); picky(2); }\n"
                                     "main :: () {}\n"),
                                 false);
+    // A generic whose shadow says "'C' is not a type", a note of it
+    // recorded (Ast_File.constants_not_types): it isn't left behind. check()
+    // frees the notes at its end, so their count can't be compared after
+    // it, but a note left would be read there, indexing a message withdrawn,
+    // and stop on an assertion.
+    check_shadows_leave_nothing(&a,
+                                str("C :: 5;\n"
+                                    "shaped :: (a: $T) { v: C; }\n"
+                                    "main :: () {}\n"),
+                                false);
     arena_free(&a);
 }
 

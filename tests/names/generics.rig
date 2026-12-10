@@ -69,6 +69,60 @@ Holder :: struct (T: Type) {
     origin: Vec2;
     item: T;
     slots: [SLOTS]T;
+    counted: [#run area(Vec2.{x = 1, y = 2})]T;
 }
 
 SLOTS :: 2;
+
+area :: (v: Vec2) -> int { return cast(int) (v.x * v.y); }
+
+// After an #if on T in an inner block, which the shadow takes neither
+// branch of, a name an outer block declares may be hidden there, in an
+// instance, by a local or a constant the branch declares: only the
+// instances link it, dependent.
+hidden :: (v: $T) {
+    n := 1;
+    { #if T == int { n := 2; } keep_int(n); }
+}
+
+keep_int :: (n: int) {}
+
+hidden_type :: (v: $T) -> float {
+    V :: Vec2;
+    { #if T == int { V :: Vec3; } w: V; return w.x; }
+}
+
+// A field a using parameter of type T reaches may hide one another using
+// parameter reaches: only the instance links id, dependent.
+Inner :: struct { id: int; }
+Base :: struct { using inner: Inner; }
+Point :: struct { id: int; }
+nearest :: (using a: *$T, using b: *Base) -> int { return id; }
+
+// A generic with a #modify block, whose instances' bindings the block
+// decides: a shadow takes none, so the members of what they give are left
+// to the instances.
+kept :: (v: $T) -> T #modify { return true; } { return v; }
+reuse_kept :: (a: $T, scale: Vec2) -> float { return kept(scale).y; }
+Box :: struct (T: Type) #modify { return true; } { item: T; }
+boxed :: (a: $T) -> int { b: Box(int); return b.item; }
+
+// Past a using parameter of type T, a type's name links as anywhere else, a
+// field being no type; but a default value's x may be p's field.
+bump_typed :: (using p: *$T) { v: Vec2; x += 1; }
+defaulted :: (using p: *$T, n: float = x) {}
+
+calls :: () {
+    v := Vec2.{1, 2};
+    hidden(3);
+    hidden(2.0);
+    hidden_type(3);
+    p: Point;
+    q: Base;
+    nearest(*p, *q);
+    kept(v);
+    reuse_kept(1, v);
+    c: Box(int);
+    boxed(1);
+    bump_typed(*v);
+}
