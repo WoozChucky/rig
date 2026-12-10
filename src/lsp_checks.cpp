@@ -75,6 +75,14 @@ void checks_forget(Checks *c, s64 program) {
     p->forgotten = true;
 }
 
+void checks_cancel_waiting(Checks *c) {
+    for (s64 i = 0; i < c->programs.count; i++) {
+        Program_Check *p = &c->programs[i];
+        if (p->state == CHECK_WAITING) p->state = CHECK_IDLE;
+        p->again = false;  // a running one's check, stopped already, ends it
+    }
+}
+
 // Whether the waiting `x` starts before the waiting `y` (lsp_checks.h's
 // order).
 static bool checks_before(const Program_Check *x, const Program_Check *y) {

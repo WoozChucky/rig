@@ -118,9 +118,10 @@ struct Lsp_Setup {
     // Called on the main thread only.
     void (*log)(void *data, String line);
     void *log_data;
-    // When not null, called with each check as it ends (a stopped one
-    // included), once its answer is taken, before the run is freed: for
-    // the unit tests. Called on the main thread only.
+    // When not null, called with each check as it ends (a stopped one, and
+    // one whose program is gone, included), after its end is logged and its
+    // answer kept (lsp_program_answer), when they are, and before the run is
+    // freed: for the unit tests. Called on the main thread only.
     void (*checked)(void *data, const Check_Run *run);
     void *checked_data;
 };

@@ -81,6 +81,12 @@ void checks_request(Checks *c, s64 program, s64 due, s32 rank);
 // that check's finish when it runs, else at once).
 void checks_forget(Checks *c, s64 program);
 
+// Nothing is to be checked any more (the check setting turned off): every
+// waiting program is idle again, and a running one, its check stopped by a
+// request, doesn't wait again once that check has ended. A check that runs
+// runs on.
+void checks_cancel_waiting(Checks *c);
+
 // Starts the waiting programs whose due has come by `now`, while a slot is
 // free, in the order above.
 void checks_poll(Checks *c, s64 now);

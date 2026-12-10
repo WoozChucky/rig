@@ -201,6 +201,7 @@ static int helper_mode(int argc, char **argv) {
         //   exit N    nothing written, exit N;
         //   crash     a write through a null pointer;
         //   garbage   a line that isn't JSON on stdout, exit 0;
+        //   print TEXT  TEXT on stdout, exit 0;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0.
         Arena a = arena_make();
@@ -250,6 +251,10 @@ static int helper_mode(int argc, char **argv) {
         }
         if (strcmp(mode, "garbage") == 0) {
             printf("not json\n");
+            return 0;
+        }
+        if (strcmp(mode, "print") == 0 && argc >= 4) {
+            fputs(argv[3], stdout);
             return 0;
         }
 #ifndef _WIN32

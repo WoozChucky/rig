@@ -171,7 +171,7 @@ enum Lsp_State {
 
 // The check setting: when a program is checked.
 enum Lsp_Check_When {
-    LSP_CHECK_ON_TYPE,  // after a pause in typing, and when a file is saved
+    LSP_CHECK_ON_TYPE,  // after a pause in typing (a save adds nothing: its edits asked already)
     LSP_CHECK_ON_SAVE,  // when a file is saved
     LSP_CHECK_OFF,      // never
 };
@@ -262,10 +262,11 @@ struct Lsp_Server {
     Array<String> changed;
     Arena changed_arena;
 
-    // The checks: the scheduler; the runs whose workers haven't posted them
-    // yet, which the server stops and waits for when it exits; each
-    // program's answer; and whether an open document was edited since the
-    // scan last read the open texts.
+    // The checks: the scheduler; the runs whose LSP_EVENT_CHECKED the main
+    // thread hasn't handled yet (their workers may have posted them), which
+    // the server stops and waits for when it exits; each program's answer;
+    // and whether an open document was edited since the scan last read the
+    // open texts.
     Checks checks;
     Array<Check_Run *> runs;
     Array<Program_Answer> answers;
@@ -1035,9 +1036,11 @@ static void lsp_checked(Lsp_Server *s, Check_Run *run) {
         }
     }
     bool kept = checks_finished(&s->checks, run->program, run->generation, s->now);
-    if (kept) lsp_log_check(s, run);
+    if (kept) {
+        lsp_log_check(s, run);
+        lsp_keep_answer(s, run);  // its index, when kept, stays where run->index points
+    }
     if (s->setup.checked) s->setup.checked(s->setup.checked_data, run);
-    if (kept) lsp_keep_answer(s, run);
     lsp_run_free(run);
 }
 
@@ -1420,7 +1423,9 @@ static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
 // nothing. A new exclude setting has the folders scanned again; any other
 // change works the programs out again (the main setting's). When
 // runCompileTimeCode turns true (the editor trusts the workspace now), or
-// the check setting turns on, every program is checked now.
+// the check setting turns on, every program is checked now. When it turns
+// off, the checks asked for are dropped (a check that runs ends as it
+// would).
 static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     bool ran = s->settings.run_compile_time_code;
     bool checked = s->settings.check != LSP_CHECK_OFF;
@@ -1429,6 +1434,7 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     } else {
         lsp_update_programs(s);
     }
+    if (checked && s->settings.check == LSP_CHECK_OFF) checks_cancel_waiting(&s->checks);
     if ((!ran && s->settings.run_compile_time_code) || (!checked && s->settings.check != LSP_CHECK_OFF)) {
         lsp_request_all(s);
     }
