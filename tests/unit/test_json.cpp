@@ -88,6 +88,32 @@ TEST(json_reads_every_kind_and_writes_it_back) {
     // The wrong kind, or no value, is no string and no boolean.
     CHECK(!json_string(array->items[0], &s));
     CHECK(!json_bool(nullptr, &b));
+    // White space, all four kinds, around the value and between tokens.
+    Json *spaced = json_parsed(&a, " \t\r\n{ \"a\" :\r\n[ 1 ,\t2 ] }\n ");
+    if (spaced) CHECK_STR(json_written(&a, spaced), "{\"a\":[1,2]}");
+    arena_free(&a);
+}
+
+TEST(json_tree_outlives_its_text) {
+    Arena a = {};
+    // The text read from a buffer then overwritten, as the server reuses
+    // the one it reads messages into: keys, strings and numbers stay.
+    const char *message = "{\"k\":\"text\",\"n\":12}";
+    s64 count = (s64)strlen(message);
+    u8 *buffer = arena_new_array<u8>(&a, count);
+    memcpy(buffer, message, (size_t)count);
+    Json *j = json_parsed(&a, String{buffer, count});
+    memset(buffer, '#', (size_t)count);
+    if (!j) return;
+    CHECK(j->count == 2);
+    CHECK_STR(j->members[0].key, "k");
+    CHECK_STR(j->members[1].key, "n");
+    String s = {};
+    CHECK(json_string(json_get(j, "k"), &s));
+    CHECK_STR(s, "text");
+    Json *n = json_get(j, "n");
+    CHECK(n && n->kind == JSON_NUMBER);
+    if (n) CHECK_STR(n->text, "12");
     arena_free(&a);
 }
 
@@ -109,6 +135,17 @@ TEST(json_reads_escapes) {
     CHECK(json_bytes_are(json_string_of(&a, R"("\ude00x")"), replacement_x, 4));
     CHECK(json_bytes_are(json_string_of(&a, R"("\ud83dA")"), replacement_a, 4));
     CHECK(json_bytes_are(json_string_of(&a, R"("\ud83d\u0041")"), replacement_a, 4));
+    // Hex digits are read in either case.
+    static const u8 upper[] = {0xF0, 0x9F, 0x98, 0x80, 0xC3, 0xA9};
+    CHECK(json_bytes_are(json_string_of(&a, R"("\uD83D\uDE00\u00E9")"), upper, sizeof upper));
+    // UTF-8 as it is, 2-, 3- and 4-byte characters and spaces, is the
+    // string's text: without escapes, and with one, which the decoding
+    // pass copies it around.
+    static const u8 raw[] = {'a', ' ', 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80, ' ', 'b'};
+    CHECK(json_bytes_are(json_string_of(&a, "\"a \xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80 b\""), raw, sizeof raw));
+    static const u8 raw_escaped[] = {0xC3, 0xA9, '\n', ' ', 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80};
+    CHECK(json_bytes_are(json_string_of(&a, "\"\xc3\xa9\\n \xe2\x82\xac\xf0\x9f\x98\x80\""), raw_escaped,
+                         sizeof raw_escaped));
     // A key's escapes are decoded as a string's.
     Json *j = json_parsed(&a, R"({"\u0061b":1})");
     CHECK(json_get(j, "ab") != nullptr);
@@ -128,7 +165,14 @@ TEST(json_refuses_with_a_place) {
     CHECK_STR(json_refusal(&a, R"("a\qb")"), "byte 2: '\\' followed by 'q' isn't an escape");
     CHECK_STR(json_refusal(&a, R"("\u12G4")"), "byte 1: '\\u' needs four hex digits");
     CHECK_STR(json_refusal(&a, "\"a\tb\""), "byte 2: a control character (0x09) in a string");
+    CHECK_STR(json_refusal(&a, "\"a\x1f" "b\""), "byte 2: a control character (0x1f) in a string");
     CHECK_STR(json_refusal(&a, "\"a\xff\""), "byte 2: invalid UTF-8 in a string");
+    // An overlong form, a surrogate, a character cut short, one past
+    // U+10FFFF.
+    CHECK_STR(json_refusal(&a, "\"a\xc0\xaf\""), "byte 2: invalid UTF-8 in a string");
+    CHECK_STR(json_refusal(&a, "\"\xed\xa0\x80\""), "byte 1: invalid UTF-8 in a string");
+    CHECK_STR(json_refusal(&a, "\"\xe2\x82\""), "byte 1: invalid UTF-8 in a string");
+    CHECK_STR(json_refusal(&a, "\"\xf4\x90\x80\x80\""), "byte 1: invalid UTF-8 in a string");
     CHECK_STR(json_refusal(&a, "-"), "byte 1: expected a digit, found the end of the text");
     CHECK_STR(json_refusal(&a, "1."), "byte 2: expected a digit, found the end of the text");
     CHECK_STR(json_refusal(&a, "1e+"), "byte 3: expected a digit, found the end of the text");
@@ -150,6 +194,35 @@ TEST(json_refuses_with_a_place) {
             CHECK(!ok);
             CHECK_STR(why, "byte 512: nested deeper than 512");
         }
+    }
+    // Objects as well: {"a":{"a":...1...}}, the 513th '{' at byte 512 * 5.
+    for (s64 depth = 512; depth <= 513; depth++) {
+        s64 count = 6 * depth + 1;
+        u8 *text = arena_new_array<u8>(&a, count);
+        for (s64 i = 0; i < depth; i++) memcpy(text + 5 * i, "{\"a\":", 5);
+        text[5 * depth] = '1';
+        memset(text + 5 * depth + 1, '}', (size_t)depth);
+        Json *j = nullptr;
+        String why = {};
+        bool ok = json_parse(&a, String{text, count}, &j, &why);
+        if (depth == 512) {
+            CHECK(ok);
+        } else {
+            CHECK(!ok);
+            CHECK_STR(why, "byte 2560: nested deeper than 512");
+        }
+    }
+    // Depth counts the containers around a value, not those before it: 600
+    // empty arrays and 600 empty objects side by side are read.
+    {
+        s64 pairs = 600;
+        s64 count = 1 + 6 * pairs + 2;
+        u8 *text = arena_new_array<u8>(&a, count);
+        text[0] = '[';
+        for (s64 i = 0; i < pairs; i++) memcpy(text + 1 + 6 * i, "[],{},", 6);
+        memcpy(text + 1 + 6 * pairs, "0]", 2);
+        Json *j = json_parsed(&a, String{text, count});
+        CHECK(j && j->count == 2 * pairs + 1);
     }
     arena_free(&a);
 }
@@ -185,7 +258,8 @@ TEST(json_reads_numbers) {
         s64 value;
     };
     static const Scaled scaled[] = {
-        {"10", 10000}, {"0.3", 300}, {"1.25", 1250}, {"2e1", 20000}, {"-0.5", -500},
+        {"10", 10000},  {"0.3", 300},  {"1.25", 1250},    {"2e1", 20000},
+        {"-0.5", -500}, {"5e-1", 500}, {"1500E-3", 1500}, {"1.5E+1", 15000},
     };
     for (const Scaled &s : scaled) {
         s64 value = 0;
@@ -194,7 +268,18 @@ TEST(json_reads_numbers) {
     }
     s64 value = 0;
     CHECK(!json_scaled(json_parsed(&a, "0.0001"), 3, &value));  // not an integer
+    CHECK(!json_scaled(json_parsed(&a, "1e-4"), 3, &value));    // not an integer
     CHECK(!json_scaled(json_parsed(&a, "1e30"), 3, &value));    // too big
+    // Too big only once the zeros the power adds are counted, and just
+    // small enough.
+    CHECK(!json_scaled(json_parsed(&a, "1e19"), 0, &value));
+    CHECK(!json_scaled(json_parsed(&a, "9223372036854776e3"), 0, &value));
+    CHECK(json_scaled(json_parsed(&a, "922337203685477580e1"), 0, &value));
+    CHECK_EQ(value, (s64)9223372036854775800);
+    // Too big in the digits themselves, and just small enough.
+    CHECK(!json_scaled(json_parsed(&a, "9223372036854775.808"), 3, &value));
+    CHECK(json_scaled(json_parsed(&a, "9223372036854775.807"), 3, &value));
+    CHECK_EQ(value, INT64_MAX);
     arena_free(&a);
 }
 
@@ -213,12 +298,20 @@ TEST(json_keeps_duplicate_keys) {
 TEST(json_writes_strings_validly) {
     Arena a = {};
     CHECK_STR(json_string_written(&a, str("a\x01" "b")), "\"a\\u0001b\"");
+    CHECK_STR(json_string_written(&a, str("\x1b")), "\"\\u001b\"");
     CHECK_STR(json_string_written(&a, str("\x7f")), "\"\x7f\"");
     // A byte that isn't part of valid UTF-8 is U+FFFD, each byte of a
     // character cut short one of its own.
     CHECK_STR(json_string_written(&a, str("a\xff" "b")), "\"a\xEF\xBF\xBD" "b\"");
     CHECK_STR(json_string_written(&a, str("\xe2\x82")), "\"\xEF\xBF\xBD\xEF\xBF\xBD\"");
     CHECK_STR(json_string_written(&a, str("\xe2\x82\xac")), "\"\xe2\x82\xac\"");
+    // A run longer than the writer's room doubled, written whole.
+    char *long_run = arena_new_array<char>(&a, 300 + 3);
+    long_run[0] = '"';
+    memset(long_run + 1, 'x', 300);
+    long_run[301] = '"';
+    long_run[302] = 0;
+    CHECK_STR(json_string_written(&a, String{(u8 *)long_run + 1, 300}), long_run);
     arena_free(&a);
 }
 
@@ -241,5 +334,15 @@ TEST(json_writer_places_commas) {
     CHECK_EQ(w.out.count, 0);
     json_write_s64(&w, -9);
     CHECK_STR(json_take(&a, &w), "-9");
+    // A key is escaped as a string is, and reads back the same.
+    String key = str("C:\\x\"y\n");
+    json_begin_object(&w);
+    json_write_key(&w, key);
+    json_write_s64(&w, 1);
+    json_end_object(&w);
+    String text = json_take(&a, &w);
+    CHECK_STR(text, "{\"C:\\\\x\\\"y\\n\":1}");
+    Json *j = json_parsed(&a, text);
+    CHECK(j && j->count == 1 && string_eq(j->members[0].key, key));
     arena_free(&a);
 }

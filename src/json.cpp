@@ -414,7 +414,10 @@ static u64 json_digit(const u8 *digits, s64 integer_count, s64 k) {
 // zeros into it, isn't negative; and it fits when D's significant digits,
 // then as many zeros as the power says, stay within an s64. Each step is
 // checked against the limit before it's taken, so nothing overflows, and
-// an exponent of any length is held at a billion, far past any s64.
+// an exponent of any length is held at 10^15: past the length of any text
+// in memory, so neither D's trailing zeros nor the fraction's digits, which
+// the power adds and takes away, can bring the power of a held exponent
+// back to between 0 and 19, where it could give an s64.
 bool json_scaled(const Json *j, s32 decimals, s64 *out) {
     if (!j || j->kind != JSON_NUMBER) return false;
     String t = j->text;
@@ -437,7 +440,7 @@ bool json_scaled(const Json *j, s32 decimals, s64 *out) {
         bool exponent_negative = i < t.count && t.data[i] == '-';
         if (i < t.count && (t.data[i] == '-' || t.data[i] == '+')) i++;
         while (i < t.count && json_is_digit(t.data[i])) {
-            if (exponent < 1000000000) exponent = exponent * 10 + (t.data[i] - '0');
+            if (exponent < 1000000000000000) exponent = exponent * 10 + (t.data[i] - '0');
             i++;
         }
         if (exponent_negative) exponent = -exponent;
