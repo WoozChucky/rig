@@ -481,6 +481,16 @@ s32 lex_token_end(String text, Position at) {
         (text.data[i] == '\r' && i + 1 < text.count && text.data[i + 1] == '\n')) {
         return at.col + 1;
     }
+    // A comment isn't a token (lex() skips it, skip_space_and_comments): a
+    // block comment's message is at its '/*', which ends there, since the
+    // comment may run on to other lines; a line comment ends with its line.
+    if (text.data[i] == '/' && i + 1 < text.count && text.data[i + 1] == '*') return at.col + 2;
+    if (text.data[i] == '/' && i + 1 < text.count && text.data[i + 1] == '/') {
+        s64 end = i;
+        while (end < text.count && text.data[end] != '\n') end++;
+        if (text.data[end - 1] == '\r') end--;
+        return at.col + (s32)(end - i);
+    }
 
     // One token, read by lex()'s own functions on a lexer of this text's,
     // whose diagnostics and decoded strings are thrown away.
@@ -497,11 +507,18 @@ s32 lex_token_end(String text, Position at) {
     l->col = at.col;
     // lex_other reads a '*' right after a '.' token as a token alone (p.*=5
     // is . * = 5), and it knows the token before only from l->tokens. The
-    // dots before this byte are, by the longest match, '..' tokens two by
-    // two, then a '.' when there's one left over: an odd count ends in a
-    // '.' token, which is given to the lexer as the token before.
+    // dots before this byte, past any spaces and line breaks, are, by the
+    // longest match, '..' tokens two by two, then a '.' when there's one
+    // left over: an odd count ends in a '.' token, which is given to the
+    // lexer as the token before. (A comment between them isn't looked
+    // through.)
+    s64 before = i;
+    while (before > 0 && (text.data[before - 1] == ' ' || text.data[before - 1] == '\t' ||
+                          text.data[before - 1] == '\r' || text.data[before - 1] == '\n')) {
+        before--;
+    }
     s64 dots = 0;
-    while (i - dots > 0 && text.data[i - dots - 1] == '.') dots++;
+    while (before - dots > 0 && text.data[before - dots - 1] == '.') dots++;
     if (dots % 2 == 1) {
         Token dot = {};
         dot.kind = TOKEN_DOT;
