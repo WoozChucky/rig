@@ -163,6 +163,22 @@ static void close_descriptors(int *fds, s32 count) {
     }
 }
 
+// Writes what it can of the rest of `input` to the child's stdin, `in`,
+// once poll has found room in it (or its end), from `*written` on. The
+// pipe closes once it's all written, or on an error: EPIPE, the child gone
+// without reading the rest, sets *broken_pipe.
+static void write_input(struct pollfd *in, String input, s64 *written, bool *broken_pipe) {
+    if (in->fd < 0 || !(in->revents & (POLLOUT | POLLHUP | POLLERR))) return;
+    ssize_t n = write(in->fd, input.data + *written, (size_t)(input.count - *written));
+    int error = n < 0 ? errno : 0;
+    if (n > 0) *written += n;
+    if (error == EPIPE) *broken_pipe = true;
+    if ((error && error != EINTR && error != EAGAIN) || *written == input.count) {
+        close(in->fd);
+        in->fd = -1;  // poll ignores negative descriptors
+    }
+}
+
 // The milliseconds poll may wait before `deadline` (0: none): -1, for ever,
 // without one; at most `most` (-1: no most) with one; 0 once it's past.
 static int poll_wait(s64 deadline, int most) {
@@ -208,10 +224,10 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     if (directory.count) posix_spawn_file_actions_addchdir_np(&actions, string_cstr(a, directory));
     // The child gets a process group of its own, whose number is its pid,
     // so kill(-pid) ends it and whatever it started. It starts with no
-    // signal blocked and SIGPIPE's default action: it inherits this
-    // thread's mask, in which SIGPIPE is blocked while the input is
-    // written (below), and the server ignores SIGPIPE for the whole
-    // process, which a program would inherit too.
+    // signal blocked, whatever this thread's mask (a thread starts with its
+    // creator's, and the caller may block signals), and with SIGPIPE's
+    // default action: the server ignores SIGPIPE for the whole process,
+    // and a program would inherit that too.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
@@ -239,7 +255,8 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     }
 
     // Writing to a pipe whose reader has gone (a child that ended without
-    // reading all its input) raises SIGPIPE, which would end this process.
+    // reading all its input) raises SIGPIPE, which would end this process
+    // unless it ignores the signal.
     // os_run_with_input ignores it for the whole process while it writes,
     // which is fine for its callers, one at a time, but not here: several
     // workers write at once, each would put back what another had set, and
@@ -247,8 +264,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // SIGPIPE meanwhile. So it's blocked in this thread alone, for the
     // run: write() then fails with EPIPE, and the signal, which went to
     // this thread, waits blocked, and is taken (sigtimedwait) before the
-    // mask is put back, so it's never delivered. When the server ignores
-    // SIGPIPE, as rig lsp does, none is raised, and there's nothing to take.
+    // mask is put back, so it's never delivered. It's raised and waits so
+    // even when the process ignores SIGPIPE, as rig lsp does: a blocked
+    // signal is kept, since its action could change before it's unblocked.
     sigset_t mask_before;
     pthread_sigmask(SIG_BLOCK, &pipe_signal, &mask_before);
     bool broken_pipe = false;
@@ -293,22 +311,15 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
                 polled[i].fd = -1;  // poll ignores negative descriptors
             }
         }
-        if (polled[2].fd >= 0 && (polled[2].revents & (POLLOUT | POLLHUP | POLLERR))) {
-            ssize_t n = write(polled[2].fd, input.data + written, (size_t)(input.count - written));
-            int error = n < 0 ? errno : 0;
-            if (n > 0) written += n;
-            if (error == EPIPE) broken_pipe = true;  // the child has gone
-            if ((error && error != EINTR && error != EAGAIN) || written == input.count) {
-                close(polled[2].fd);
-                polled[2].fd = -1;
-            }
-        }
+        write_input(&polled[2], input, &written, &broken_pipe);
     }
 
     // The output can end before the child does: it may close its stdout
-    // and stderr and run on. Within the time left and until the stop, look
-    // every 10 ms whether it has ended, waiting on the stop's pipe between
-    // looks; waitid's WNOWAIT leaves it unreaped, so its pid, and its
+    // and stderr and run on, perhaps still reading its input. Within the
+    // time left and until the stop, look every 10 ms whether it has ended,
+    // waiting between looks on its stdin's pipe, which goes on being
+    // written to its end, as on Windows, and on the stop's (polled[2] and
+    // [3]); waitid's WNOWAIT leaves it unreaped, so its pid, and its
     // process group's number, are still its own below.
     while (end == CHILD_EXITED) {
         siginfo_t ended = {};
@@ -320,8 +331,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
             end = CHILD_TIMED_OUT;
             break;
         }
-        struct pollfd stopped = {stop ? stop->pipe[0] : -1, POLLIN, 0};
-        if (poll(&stopped, 1, wait) > 0 && (stopped.revents & POLLIN)) end = CHILD_STOPPED;
+        if (poll(&polled[2], 2, wait) <= 0) continue;
+        if (polled[3].revents & POLLIN) end = CHILD_STOPPED;
+        else write_input(&polled[2], input, &written, &broken_pipe);
     }
     // The whole group is killed, however the run ended: late or stopped,
     // the child and everything it started; ended, whatever it started that

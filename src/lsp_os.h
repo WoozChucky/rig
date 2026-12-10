@@ -18,7 +18,10 @@
 //   while another's pipes were open would hold them, and that other's
 //   output wouldn't end until it did.
 // - On Linux a child that exits without reading its input makes the
-//   writing thread's write() raise SIGPIPE, which would end the server.
+//   writing thread's write() raise SIGPIPE, which ends a process that
+//   doesn't ignore it (the unit tests, any other caller); ignoring it for
+//   the whole process while writing, as os_run_with_input does, isn't safe
+//   with several workers writing at once.
 //
 // os_last_error, behind os_error_message, is one for the process; the
 // functions here that fail on a worker (lsp_run_child) give their own

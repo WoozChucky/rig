@@ -198,7 +198,9 @@ static int helper_mode(int argc, char **argv) {
         //   sleep MS  MS milliseconds, then as echo;
         //   exit N    nothing written, exit N;
         //   crash     a write through a null pointer;
-        //   garbage   a line that isn't JSON on stdout, exit 0.
+        //   garbage   a line that isn't JSON on stdout, exit 0;
+        //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
+        //             on stdout, exit 0.
         Arena a = arena_make();
         String input = {};
         if (!os_read_stdin(&a, &input)) {
@@ -239,6 +241,18 @@ static int helper_mode(int argc, char **argv) {
             printf("not json\n");
             return 0;
         }
+#ifndef _WIN32
+        if (strcmp(mode, "signals") == 0) {
+            // A null new mask and action only read the current ones.
+            sigset_t mask;
+            pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+            struct sigaction action;
+            sigaction(SIGPIPE, nullptr, &action);
+            printf("SIGPIPE %s, %s\n", sigismember(&mask, SIGPIPE) ? "blocked" : "not blocked",
+                   action.sa_handler == SIG_IGN ? "ignored" : action.sa_handler == SIG_DFL ? "default" : "handled");
+            return 0;
+        }
+#endif
         fprintf(stderr, "unknown --lsp-child mode %s\n", mode);
         return 2;
     }
@@ -265,14 +279,21 @@ static int helper_mode(int argc, char **argv) {
 #endif
         return 0;
     }
-    if (strcmp(argv[1], "--spawn-sleeper") == 0) {
-        // Starts this program again with --sleep N, giving it this one's
-        // stdout and stderr, and ends at once: the sleeper holds the pipes.
+    if (strcmp(argv[1], "--spawn-sleeper") == 0 || (strcmp(argv[1], "--start-and-tell") == 0 && argc >= 4)) {
+        // --spawn-sleeper N starts this program again with --sleep N,
+        // giving it this one's stdout and stderr, and ends at once: the
+        // sleeper holds the pipes. --start-and-tell MODE N starts it with
+        // MODE N instead (--sleep or --close-and-sleep), and prints the new
+        // process's pid on stdout before it ends, so test_lsp_os.cpp can
+        // see that it was killed.
+        bool tell = strcmp(argv[1], "--start-and-tell") == 0;
+        const char *mode = tell ? argv[2] : "--sleep";
+        const char *seconds = tell ? argv[3] : argv[2];
 #ifdef _WIN32
         wchar_t path[MAX_PATH];
         GetModuleFileNameW(nullptr, path, MAX_PATH);
         wchar_t command[MAX_PATH + 64];
-        swprintf(command, MAX_PATH + 64, L"\"%ls\" --sleep %hs", path, argv[2]);
+        swprintf(command, MAX_PATH + 64, L"\"%ls\" %hs %hs", path, mode, seconds);
         STARTUPINFOW startup = {};
         startup.cb = sizeof startup;
         startup.dwFlags = STARTF_USESTDHANDLES;
@@ -283,12 +304,32 @@ static int helper_mode(int argc, char **argv) {
         if (!CreateProcessW(path, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 1;
         CloseHandle(process.hProcess);
         CloseHandle(process.hThread);
+        long long pid = (long long)process.dwProcessId;
 #else
-        char *child[] = {argv[0], (char *)"--sleep", argv[2], nullptr};
-        pid_t pid;
-        if (posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 1;
+        char *child[] = {argv[0], (char *)mode, (char *)seconds, nullptr};
+        pid_t spawned;
+        if (posix_spawn(&spawned, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 1;
+        long long pid = (long long)spawned;
 #endif
+        if (tell) printf("%lld\n", pid);
         return 0;
+    }
+    if (strcmp(argv[1], "--close-then-read") == 0) {
+        // Ends its stdout and stderr, then reads its stdin to the end: a
+        // parent that stopped writing once the pipes ended would leave it
+        // waiting. Exits 0 when it read N bytes, 1 otherwise.
+#ifdef _WIN32
+        CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+        CloseHandle(GetStdHandle(STD_ERROR_HANDLE));
+#else
+        close(1);
+        close(2);
+#endif
+        Arena a = arena_make();
+        String input = {};
+        bool whole = os_read_stdin(&a, &input) && input.count == atoll(argv[2]);
+        arena_free(&a);
+        return whole ? 0 : 1;
     }
     if (strcmp(argv[1], "--touch-reserved") == 0) {
         // Reads a byte of what os_reserve_inaccessible reserved, which must
