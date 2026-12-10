@@ -2,8 +2,8 @@
 // after os_windows.cpp in the unity build and calls its static helpers:
 // append_quoted and to_wide for the child's command line, from_wide for
 // paths, read_pipe and write_pipe (with Pipe_Reader and Pipe_Writer) for
-// the child's pipes, time_left for the waits, Thread_Start for a thread's
-// function, and os_fail for the reasons os_error_message gives.
+// the child's pipes, Thread_Start for a thread's function, and os_fail for
+// the reasons os_error_message gives.
 
 #include "lsp_os.h"
 
@@ -151,12 +151,24 @@ static void close_handles(HANDLE *handles, s32 count) {
 // until `stop` (null: none) is set. Both at once is the object's end: a
 // child that has ended has ended. A wait that fails is taken as late, so
 // the child is killed rather than waited for without a way to end.
+//
+// A wait takes a DWORD of milliseconds, INFINITE being for ever, and a time
+// limit, an s64, can be longer: os_windows.cpp's time_left would keep only
+// its low 32 bits, so a limit of 2^32 ms and 300 would be over in 300. A
+// long wait stops just short of INFINITE instead, and waits again.
 static Child_End wait_or_stop(HANDLE object, HANDLE stop, ULONGLONG deadline) {
     HANDLE handles[2] = {object, stop};
-    DWORD n = WaitForMultipleObjects(stop ? 2 : 1, handles, FALSE, time_left(deadline));
-    if (n == WAIT_OBJECT_0) return CHILD_EXITED;
-    if (n == WAIT_OBJECT_0 + 1) return CHILD_STOPPED;
-    return CHILD_TIMED_OUT;
+    for (;;) {
+        DWORD wait = INFINITE;
+        if (deadline) {
+            ULONGLONG now = GetTickCount64();
+            wait = now >= deadline ? 0 : deadline - now >= INFINITE ? INFINITE - 1 : (DWORD)(deadline - now);
+        }
+        DWORD n = WaitForMultipleObjects(stop ? 2 : 1, handles, FALSE, wait);
+        if (n == WAIT_OBJECT_0) return CHILD_EXITED;
+        if (n == WAIT_OBJECT_0 + 1) return CHILD_STOPPED;
+        if (n != WAIT_TIMEOUT || GetTickCount64() >= deadline) return CHILD_TIMED_OUT;
+    }
 }
 
 // Kills the child and everything it started (the job), waits for the child,
@@ -301,20 +313,24 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     if (thread_count < 3) CloseHandle(in_write);  // no writer took it
 
     // First the child, then its output's end (something it started may
-    // still hold the pipes), each within the time left and until the stop.
+    // still hold the pipes), each within the time left and until the stop:
+    // the two readers' threads, not the writer's. Its input is written
+    // until both have ended, as on Linux, and then the rest is dropped,
+    // even when something the child started holds its stdin: the job is
+    // killed however the run ended (late or stopped, the child and
+    // everything it started; ended, whatever it started that runs on), which
+    // ends the writer too.
     ULONGLONG deadline = milliseconds ? GetTickCount64() + (ULONGLONG)milliseconds : 0;
     HANDLE stop_event = stop ? stop->event : nullptr;
     Child_End end = error ? CHILD_NOT_STARTED : wait_or_stop(process.hProcess, stop_event, deadline);
-    for (DWORD i = 0; i < thread_count && end == CHILD_EXITED; i++) {
+    for (DWORD i = 0; i < thread_count && i < 2 && end == CHILD_EXITED; i++) {
         end = wait_or_stop(threads[i], stop_event, deadline);
     }
-    if (end != CHILD_EXITED) kill_job(job, process.hProcess, threads, thread_count);
+    kill_job(job, process.hProcess, threads, thread_count);
     result->timed_out = end == CHILD_TIMED_OUT;
     close_handles(threads, 3);
     CloseHandle(out_read);
     CloseHandle(err_read);
-    // Closing the job ends anything the child started that runs on after
-    // it, its output closed.
     CloseHandle(job);
 
     DWORD exit_code = 0;

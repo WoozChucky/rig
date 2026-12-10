@@ -5,11 +5,12 @@
 // --close-then-read, --start-and-tell, --cwd): an answer, 8 MiB each way,
 // an exit status, a crash, the time limit, a stop from another thread, a
 // child that closes its output and runs on, a grandchild holding the pipes
-// or running on after the child, eight children at once, a child that
-// never reads its input, an empty input, the input after the output has
-// ended, SIGPIPE's default in the child (Linux), a directory, a relative
-// path, and a program that isn't there. Time limits are generous, for a
-// slow CI.
+// or running on after the child (holding its input too), eight children at
+// once, a child that never reads its input, an empty input, the input
+// after the output has ended, a limit past 32 bits, SIGPIPE's default in
+// the child (Linux), a directory, a relative path, a program that isn't
+// there, and no handle or descriptor left open by any of them; then the
+// lock's waits and wakes. Time limits are generous, for a slow CI.
 
 #include "test.h"
 
@@ -202,6 +203,24 @@ TEST(lsp_child_time_limit) {
     arena_free(&a);
 }
 
+TEST(lsp_child_time_limit_past_32_bits) {
+    // A limit too long for a Windows wait's 32 bits is no shorter for it,
+    // and one near the largest an s64 holds doesn't overflow the deadline
+    // on Linux: the child, which answers after half a second, isn't late.
+    Arena a = arena_make();
+    Array<String> argv = child_argv(&a, "sleep", "500");
+    s64 limits[3] = {(s64)1 << 32, ((s64)1 << 32) + 300, INT64_MAX};
+    for (s64 limit : limits) {
+        Process_Result result = {};
+        String why = {};
+        CHECK_EQ(lsp_run_child(&a, argv, {}, str("{}"), limit, nullptr, &result, &why), CHILD_EXITED);
+        CHECK_STR(result.out, "{}");
+        CHECK(!result.timed_out);
+    }
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // What a thread that stops a child after a pause needs, and whether it's
 // done with them: the test frees them only then.
 struct Delayed_Stop {
@@ -238,8 +257,10 @@ static Child_End run_and_stop(Arena *a, Array<String> argv, Process_Result *resu
             s64 start = lsp_milliseconds();
             end = lsp_run_child(a, argv, {}, {}, 0, d.stop, result, &why);
             *took = lsp_milliseconds() - start;
+            // In steps, which no wake needs to end: a broken lsp_wake fails
+            // lsp_lock's tests rather than hanging this one.
             lsp_lock(d.lock);
-            while (!d.done) lsp_wait(d.lock, -1);
+            while (!d.done) lsp_wait(d.lock, 100);
             lsp_unlock(d.lock);
             // Stopping it again, after the child has gone, does nothing.
             lsp_stop(d.stop);
@@ -336,6 +357,28 @@ TEST(lsp_child_grandchild_ends_with_the_child) {
     arena_free(&a);
 }
 
+TEST(lsp_child_input_held_by_a_grandchild) {
+    // As above, with 8 MiB of input that neither reads, the grandchild
+    // holding the child's stdin: the input is written only until the child
+    // and its output have ended, so the run ends as the child did, at once,
+    // on both systems, rather than at the limit.
+    Arena a = arena_make();
+    Array<String> argv = tell_argv(&a, "--close-and-sleep");
+    s64 size = 8 * 1024 * 1024;
+    u8 *bytes = (u8 *)arena_alloc(&a, (u64)size, 1);
+    memset(bytes, 'x', (size_t)size);
+    Process_Result result = {};
+    String why = {};
+    s64 start = lsp_milliseconds();
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {bytes, size}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK(lsp_milliseconds() - start < 5000);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK(!result.timed_out);
+    CHECK(process_gone(&a, result.out));
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // One of lsp_child_eight_at_once's children, run on a thread of its own:
 // what it ran, and how it ended. The checks are the test's, on its own
 // thread, since the harness's aren't made for other threads.
@@ -383,8 +426,9 @@ TEST(lsp_child_eight_at_once) {
         CHECK(running[i]);
         if (running[i]) started++;
     }
+    // In steps, as run_and_stop waits.
     lsp_lock(lock);
-    while (finished < started) lsp_wait(lock, -1);
+    while (finished < started) lsp_wait(lock, 100);
     lsp_unlock(lock);
     for (s32 i = 0; i < 8; i++) {
         if (!running[i]) continue;
@@ -495,11 +539,112 @@ TEST(lsp_child_not_started) {
     arena_free(&a);
 }
 
-// What lsp_lock_wakes_a_waiter's thread shares with the test.
+// How many handles (Windows) or descriptors (Linux, the entries of
+// /proc/self/fd, less the one reading it) this process has open.
+static s64 open_handle_count() {
+#ifdef _WIN32
+    DWORD count = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &count);
+    return (s64)count;
+#else
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir) return -1;
+    s64 count = 0;
+    while (struct dirent *entry = readdir(dir)) {
+        if (entry->d_name[0] != '.') count++;
+    }
+    closedir(dir);
+    return count - 1;
+#endif
+}
+
+// Runs a child that ends each way a run can end: an answer, an exit status,
+// a crash, the time limit, a stop, the limit with the input's pipe full, a
+// grandchild holding the output until the limit, one holding the input
+// after the child has ended, and a program that isn't there.
+static void run_every_end(Arena *a) {
+    s64 size = 1024 * 1024;
+    u8 *bytes = (u8 *)arena_alloc(a, (u64)size, 1);
+    memset(bytes, 'x', (size_t)size);
+    String input = {bytes, size};
+    Array<String> sleeper = child_argv(a, "sleep", "10000");
+    Array<String> closer = {};
+    array_add(&closer, unit_tests_path(a));
+    array_add(&closer, str("--close-and-sleep"));
+    array_add(&closer, str("30"));
+    Array<String> missing = {};
+    array_add(&missing, str(".build/no-such-program"));
+    struct Run {
+        Array<String> argv;
+        String input;
+        s64 milliseconds;
+    };
+    Run runs[8] = {
+        {child_argv(a, "echo"), str("{}"), 10000},
+        {child_argv(a, "exit", "7"), str("{}"), 10000},
+        {child_argv(a, "crash"), str("{}"), 10000},
+        {sleeper, {}, 300},
+        {closer, input, 300},
+        {tell_argv(a, "--sleep"), {}, 500},
+        {tell_argv(a, "--close-and-sleep"), input, 10000},
+        {missing, str("{}"), 10000},
+    };
+    for (Run &run : runs) {
+        Process_Result result = {};
+        String why = {};
+        lsp_run_child(a, run.argv, {}, run.input, run.milliseconds, nullptr, &result, &why);
+    }
+    Process_Result result = {};
+    s64 took = 0;
+    CHECK_EQ(run_and_stop(a, sleeper, &result, &took), CHILD_STOPPED);
+    for (Run &run : runs) array_free(&run.argv);
+}
+
+TEST(lsp_child_leaves_nothing_open) {
+    // However a run ends, it closes every handle or descriptor it opened.
+    // The first round opens what the system opens only once, for good (the
+    // C library's, a thread pool's); after three more, the count hasn't
+    // grown by one a round, as a handle any one kind of run left open would
+    // make it. Linux's stays the same; on Windows the system may still hold
+    // a couple of its own for a while.
+    Arena a = arena_make();
+    run_every_end(&a);
+    s64 before = open_handle_count();
+    for (s32 i = 0; i < 3; i++) run_every_end(&a);
+    s64 after = open_handle_count();
+    CHECK(before > 0);
+#ifdef _WIN32
+    CHECK(after - before < 3);
+#else
+    CHECK_EQ(after, before);
+#endif
+    if (after != before) fprintf(stderr, "  %lld open before, %lld after\n", (long long)before, (long long)after);
+    arena_free(&a);
+}
+
+// What lsp_lock's tests' threads share with the test: the flag a waiter
+// waits for, when it was set, how many threads are waiting for it and how
+// many have stopped, and the longest any of them took to see it (-1: one
+// gave up without it).
 struct Waker {
     Lsp_Lock *lock;
     bool flag;
+    s64 set_at;
+    s32 waiting;
+    s32 finished;
+    s64 longest;
 };
+
+// With the lock held: waits for w->flag, but no more than 5 seconds in all,
+// whether or not anything wakes it, so a wake that never comes fails the
+// test rather than hanging it. Whether the flag was set.
+static bool wait_for_the_flag(Waker *w) {
+    s64 give_up = lsp_milliseconds() + 5000;
+    for (s64 now = lsp_milliseconds(); !w->flag && now < give_up; now = lsp_milliseconds()) {
+        lsp_wait(w->lock, give_up - now);
+    }
+    return w->flag;
+}
 
 static void wake_after_a_while(void *data) {
     Waker *w = (Waker *)data;
@@ -511,18 +656,67 @@ static void wake_after_a_while(void *data) {
 }
 
 TEST(lsp_lock_wakes_a_waiter) {
-    Waker w = {lsp_lock_make(), false};
+    Waker w = {lsp_lock_make(), false, 0, 0, 0, 0};
     lsp_lock(w.lock);
-    // A thread that didn't start would never wake it.
     bool started = lsp_thread_start(wake_after_a_while, &w);
     CHECK(started);
-    while (started && !w.flag) lsp_wait(w.lock, -1);
-    CHECK(w.flag);
-    // Nothing wakes it now: it waits the time given.
     s64 start = lsp_milliseconds();
-    lsp_wait(w.lock, 50);
-    CHECK(lsp_milliseconds() - start >= 40);
+    CHECK(started && wait_for_the_flag(&w));
+    CHECK(lsp_milliseconds() - start < 2000);
+    // Nothing wakes it now: it waits the time given, and not much longer
+    // (a wait several times too long would make every due time late).
+    start = lsp_milliseconds();
+    lsp_wait(w.lock, 200);
+    s64 took = lsp_milliseconds() - start;
+    CHECK(took >= 180);
+    CHECK(took < 600);
     lsp_unlock(w.lock);
+    lsp_lock_free(w.lock);
+}
+
+// lsp_lock_wakes_every_waiter's waiters: each waits for the flag without a
+// wake of its own, so only the test's one lsp_wake can end its wait early.
+static void wait_and_tell(void *data) {
+    Waker *w = (Waker *)data;
+    lsp_lock(w->lock);
+    w->waiting++;
+    bool seen = wait_for_the_flag(w);
+    s64 took = lsp_milliseconds() - w->set_at;
+    if (!seen) w->longest = -1;
+    else if (w->longest >= 0 && took > w->longest) w->longest = took;
+    w->finished++;
+    lsp_unlock(w->lock);
+}
+
+TEST(lsp_lock_wakes_every_waiter) {
+    // Two threads wait on the lock; one lsp_wake must end both waits at
+    // once: a wake of only one would leave the other waiting until it gave
+    // up, 5 seconds later.
+    Waker w = {lsp_lock_make(), false, 0, 0, 0, 0};
+    s32 started = 0;
+    for (s32 i = 0; i < 2; i++) {
+        bool ok = lsp_thread_start(wait_and_tell, &w);
+        CHECK(ok);
+        if (ok) started++;
+    }
+    // Both are waiting once both have counted themselves, since a waiter
+    // lets the lock go only by waiting. The test waits in steps, which no
+    // wake needs to end.
+    lsp_lock(w.lock);
+    s64 give_up = lsp_milliseconds() + 5000;
+    while (w.waiting < started && lsp_milliseconds() < give_up) lsp_wait(w.lock, 100);
+    CHECK_EQ(w.waiting, started);
+    w.flag = true;
+    w.set_at = lsp_milliseconds();
+    lsp_wake(w.lock);
+    give_up = lsp_milliseconds() + 10000;
+    while (w.finished < started && lsp_milliseconds() < give_up) lsp_wait(w.lock, 100);
+    CHECK_EQ(w.finished, started);
+    CHECK(w.longest >= 0);
+    CHECK(w.longest < 2000);
+    s64 longest = w.longest;
+    lsp_unlock(w.lock);
+    if (longest < 0 || longest >= 2000) fprintf(stderr, "  a waiter took %lld ms\n", (long long)longest);
     lsp_lock_free(w.lock);
 }
 

@@ -2,7 +2,7 @@
 // os_linux.cpp in the unity build and calls its static helpers: read_some
 // for the child's output, milliseconds_now for the clock, Thread_Start for
 // a thread's function, os_compiler_c_locale for the reasons' words, and
-// os_last_error for the reasons os_error_message gives.
+// os_fail and os_last_error for the reasons os_error_message gives.
 
 #include "lsp_os.h"
 
@@ -179,8 +179,9 @@ static void write_input(struct pollfd *in, String input, s64 *written, bool *bro
     }
 }
 
-// The milliseconds poll may wait before `deadline` (0: none): -1, for ever,
-// without one; at most `most` (-1: no most) with one; 0 once it's past.
+// The milliseconds poll may wait before `deadline` (0: none): `most` (-1:
+// for ever) without one; with one, the time left, at most `most` (-1: no
+// most), and 0 once it's past.
 static int poll_wait(s64 deadline, int most) {
     if (!deadline) return most;
     s64 left = deadline - milliseconds_now();
@@ -288,6 +289,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
                                {in_pipe[1], POLLOUT, 0},
                                {stop ? stop->pipe[0] : -1, POLLIN, 0}};
     s64 written = 0;
+    // A limit is held to 2^62 ms, some 146 million years, so that adding it
+    // to the clock can't overflow.
+    if (milliseconds > ((s64)1 << 62)) milliseconds = (s64)1 << 62;
     s64 deadline = milliseconds ? milliseconds_now() + milliseconds : 0;
     Child_End end = CHILD_EXITED;
     while (polled[0].fd >= 0 || polled[1].fd >= 0) {
@@ -338,10 +342,12 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // The whole group is killed, however the run ended: late or stopped,
     // the child and everything it started; ended, whatever it started that
     // runs on, so nothing outlives the check (as the job's closing does on
-    // Windows). The child isn't reaped yet, so the group's number can't
-    // have gone to another. Then the child is reaped, and the output's
-    // pipes, which nothing can be writing to any more, are closed: what
-    // came until then is the output.
+    // Windows), unless it left the group (setsid or setpgid, as a daemon or
+    // a runner with a time limit of its own does), which a process group,
+    // unlike Windows' job, can't hold. The child isn't reaped yet, so the
+    // group's number can't have gone to another. Then the child is reaped,
+    // and the output's pipes, which nothing can be writing to any more, are
+    // closed: what came until then is the output.
     kill(-pid, SIGKILL);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {

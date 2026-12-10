@@ -96,22 +96,26 @@ enum Child_End {
 // argv[0] is a path, used as it is (no search, no .exe added); a relative
 // one is from this process's directory, whatever the child's.
 //
-// It waits for the child to end and then for its output to end (something
-// the child started may still hold it), within `milliseconds` (0: no limit)
-// and until `stop` (null: none) is stopped. Late or stopped, the child and
-// everything it started are killed: on Windows it runs in a job of its own,
-// which also kills them when the job's handle closes, at the end of every
-// run and when this process dies, however it dies; on Linux in a process
-// group of its own, which is killed at the end of every run too, so nothing
-// it started outlives the check. What it wrote until then is in result.
+// It waits for the child to end and for its output to end (something the
+// child started may still hold it), within `milliseconds` (0: no limit) and
+// until `stop` (null: none) is stopped. The input is written until both
+// have ended; then the rest is dropped, even when something the child
+// started still holds its stdin. Late or stopped, the child and everything
+// it started are killed: on Windows it runs in a job of its own, which also
+// kills them when the job's handle closes, at the end of every run and when
+// this process dies, however it dies, so nothing it started outlives the
+// check; on Linux in a process group of its own, which is killed at the end
+// of every run too, so nothing it started outlives the check unless it left
+// the group (setsid or setpgid, as a daemon or a runner with a time limit
+// of its own does), which a process group, unlike a job, can't hold. What
+// it wrote until then is in result.
 //
 // result->exit_code is the child's status, on Linux 128 + the signal that
 // ended it, as os_run_for gives it (a crash is an exit: 0xC0000005 on
 // Windows, 139 on Linux); result->timed_out is set for CHILD_TIMED_OUT.
 // *why is set only for CHILD_NOT_STARTED, from this thread's own error
-// code. A child that ends without reading its input is fine: the rest is
-// dropped. Safe to call from several threads at once, each with its own
-// arena.
+// code. A child that ends without reading its input is fine. Safe to call
+// from several threads at once, each with its own arena.
 Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
                         Lsp_Stop *stop, Process_Result *result, String *why);
 
