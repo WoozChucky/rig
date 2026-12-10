@@ -2,10 +2,12 @@
 // a byte at a time and many messages at once, and every header it refuses;
 // the lifecycle, by tests/lsp/session/lifecycle.in's messages; documents
 // followed through their edits, in UTF-16 and UTF-8, by documents.in's;
-// the settings, from initializationOptions and a configuration change; and
-// the event loop, left and entered again. The server writes into arrays
-// here, which the checks read: tests/runner.cpp runs the same sessions
-// through bin/rig lsp itself.
+// the settings, from initializationOptions and a configuration change; the
+// workspace's folders, from initialize and as they change; notifications
+// dropped before initialize and after shutdown; and the event loop, left
+// and entered again, and ended by exit or a write that fails. The server
+// writes into arrays here, which the checks read: tests/runner.cpp runs the
+// same sessions through bin/rig lsp itself.
 
 #include "test.h"
 
@@ -96,6 +98,7 @@ TEST(lsp_frames) {
     for (s64 i = 0; i < 1366; i++) lines = string_printf(&a, STR_FMT "X: y\r\n", STR_ARG(lines));
     CHECK_EQ(lines.count, 8196);
     check_frame((const char *)lines.data, lines.count, FRAME_BROKEN, "a message's header is longer than 8192 bytes");
+    check_frame((const char *)lines.data, 8192, FRAME_BROKEN, "a message's header is longer than 8192 bytes");
     check_frame((const char *)lines.data, 8191, FRAME_MORE, "");
     // A header of 8192 bytes, its empty line included, is taken.
     String longest = string_printf(&a, "Content-Length: 2\r\nX: %s\r\n\r\n{}", "");
@@ -115,15 +118,21 @@ TEST(lsp_frames) {
 }
 
 // What a server under test wrote: its messages, as they'd go to stdout,
-// and its log.
+// and its log. `writes` counts its calls to write; from the fail_from'th
+// on (counting from 1, none when 0) each fails, as when the editor has
+// gone, and writes nothing.
 struct Lsp_Test_Output {
     Array<u8> written;
     Array<u8> log;
+    s64 writes;
+    s64 fail_from;
 };
 
 static bool lsp_test_write(void *data, String bytes) {
-    Array<u8> *out = &((Lsp_Test_Output *)data)->written;
-    for (s64 i = 0; i < bytes.count; i++) array_add(out, bytes.data[i]);
+    Lsp_Test_Output *o = (Lsp_Test_Output *)data;
+    o->writes++;
+    if (o->fail_from && o->writes >= o->fail_from) return false;
+    for (s64 i = 0; i < bytes.count; i++) array_add(&o->written, bytes.data[i]);
     return true;
 }
 
@@ -265,10 +274,29 @@ TEST(lsp_documents_follow_edits) {
             CHECK_STR(d->uri, uri);
             CHECK_STR(d->path, path);
         }
+        // Character 13 of the first line is past its end in UTF-16, which
+        // counts 12 units in it, so the insert goes after the ';'; in UTF-8
+        // it's byte 13, just after 😀. The edits above fall at the same
+        // offset in both encodings; this one shows each pass applies edits
+        // in the encoding initialize agreed.
+        lsp_handle(server,
+                   string_printf(&a,
+                                 "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":"
+                                 "{\"textDocument\":{\"uri\":\"%s\",\"version\":5},\"contentChanges\":[{\"range\":"
+                                 "{\"start\":{\"line\":0,\"character\":13},\"end\":{\"line\":0,\"character\":13}},"
+                                 "\"text\":\"?\"}]}}",
+                                 uri),
+                   0);
+        if (server->documents.count == 1) {
+            CHECK_STR(lsp_test_text(&server->documents[0]),
+                      utf8 ? "x := \"\xC3\xA9!\xF0\x9F\x98\x80?\";\nstart :: () {}\n"
+                           : "x := \"\xC3\xA9!\xF0\x9F\x98\x80\";?\nstart :: () {}\n");
+            CHECK_EQ(server->documents[0].version, 5);
+        }
         // An edit of a document that isn't open changes nothing.
         lsp_test_handle_through(server, messages, &next, "never.rig");
         CHECK_EQ(server->documents.count, 1);
-        if (server->documents.count == 1) CHECK_EQ(server->documents[0].version, 4);
+        if (server->documents.count == 1) CHECK_EQ(server->documents[0].version, 5);
         // Closed, it's gone; closed again, nothing changes.
         lsp_test_handle_through(server, messages, &next, "didClose");
         CHECK_EQ(server->documents.count, 0);
@@ -310,8 +338,12 @@ TEST(lsp_settings) {
     CHECK_EQ(server->settings.check_delay, 150);
     CHECK_EQ(server->settings.main.count, 0);
 
+    // The folder, by its URI, as the server has it: on Windows the current
+    // directory may give its drive's letter in lower case, which the URI's
+    // path has upper-cased.
     String folder = path_absolute(&a, os_current_directory(&a), str(".build/tests/lsp/settings"), HOST_IS_WINDOWS);
     String uri = lsp_uri_from_path(&a, folder);
+    CHECK(lsp_path_from_uri(&a, uri, &folder));
     lsp_handle(server,
                string_printf(&a,
                              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,"
@@ -371,6 +403,18 @@ TEST(lsp_settings) {
     CHECK(contains(log, "rig lsp: the setting checkDelay must be a whole number of milliseconds\n"));
     CHECK(contains(log, "rig lsp: the setting runCompileTimeCode must be true or false\n"));
 
+    // A negative checkTimeout or checkDelay is said and kept, each a second
+    // time now.
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
+                   "{\"rig\":{\"checkTimeout\":-1,\"checkDelay\":-5}}}}"),
+               0);
+    CHECK_EQ(server->settings.check_timeout, 0);
+    CHECK_EQ(server->settings.check_delay, 20);
+    log = lsp_test_log_text(&out);
+    CHECK_EQ(count_of(log, "rig lsp: the setting checkTimeout must be a number of seconds\n"), 2);
+    CHECK_EQ(count_of(log, "rig lsp: the setting checkDelay must be a whole number of milliseconds\n"), 2);
+
     // A main that's neither is said and kept.
     lsp_handle(server,
                str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
@@ -383,6 +427,107 @@ TEST(lsp_settings) {
     array_free(&out.written);
     array_free(&out.log);
     arena_free(&a);
+}
+
+// The folder .build/tests/lsp/folders/NAME, absolute, by its URI as the
+// server has it (see lsp_settings), and that URI.
+static String lsp_test_folder(Arena *a, const char *name, String *uri) {
+    String folder = path_absolute(a, os_current_directory(a),
+                                  string_printf(a, ".build/tests/lsp/folders/%s", name), HOST_IS_WINDOWS);
+    *uri = lsp_uri_from_path(a, folder);
+    CHECK(lsp_path_from_uri(a, *uri, &folder));
+    return folder;
+}
+
+TEST(lsp_workspace_folders) {
+    Arena a = arena_make();
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    String root_uri = {}, one_uri = {}, two_uri = {}, three_uri = {}, gone_uri = {};
+    lsp_test_folder(&a, "root", &root_uri);
+    String one = lsp_test_folder(&a, "one", &one_uri);
+    String two = lsp_test_folder(&a, "two", &two_uri);
+    String three = lsp_test_folder(&a, "three", &three_uri);
+    // On Windows "ONE" is one, which is what removes it below.
+    lsp_test_folder(&a, HOST_IS_WINDOWS ? "ONE" : "one", &gone_uri);
+    const char *sep = HOST_IS_WINDOWS ? "\\" : "/";
+
+    // workspaceFolders replaces rootUri; main is made absolute from the
+    // first of them.
+    lsp_handle(server,
+               string_printf(&a,
+                             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,"
+                             "\"rootUri\":\"" STR_FMT "\",\"workspaceFolders\":[{\"uri\":\"" STR_FMT "\",\"name\":"
+                             "\"one\"},{\"uri\":\"" STR_FMT "\",\"name\":\"two\"}],\"capabilities\":{},"
+                             "\"initializationOptions\":{\"main\":\"src/main.rig\"}}}",
+                             STR_ARG(root_uri), STR_ARG(one_uri), STR_ARG(two_uri)),
+               0);
+    CHECK_EQ(server->folders.count, 2);
+    if (server->folders.count == 2) {
+        CHECK_STR(server->folders[0], string_cstr(&a, one));
+        CHECK_STR(server->folders[1], string_cstr(&a, two));
+    }
+    CHECK_EQ(server->settings.main.count, 1);
+    if (server->settings.main.count == 1) {
+        CHECK_STR(server->settings.main[0],
+                  string_cstr(&a, string_printf(&a, STR_FMT "%ssrc%smain.rig", STR_ARG(one), sep, sep)));
+    }
+
+    // The first folder removed (spelled in the other case on Windows), and
+    // three added after the others, two again left out; main is made again
+    // from the new first folder.
+    lsp_handle(server,
+               string_printf(&a,
+                             "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":"
+                             "{\"event\":{\"removed\":[{\"uri\":\"" STR_FMT "\",\"name\":\"one\"}],\"added\":"
+                             "[{\"uri\":\"" STR_FMT "\",\"name\":\"three\"},{\"uri\":\"" STR_FMT "\",\"name\":\"two\"}]}}}",
+                             STR_ARG(gone_uri), STR_ARG(three_uri), STR_ARG(two_uri)),
+               0);
+    CHECK_EQ(server->folders.count, 2);
+    if (server->folders.count == 2) {
+        CHECK_STR(server->folders[0], string_cstr(&a, two));
+        CHECK_STR(server->folders[1], string_cstr(&a, three));
+    }
+    CHECK_EQ(server->settings.main.count, 1);
+    if (server->settings.main.count == 1) {
+        CHECK_STR(server->settings.main[0],
+                  string_cstr(&a, string_printf(&a, STR_FMT "%ssrc%smain.rig", STR_ARG(two), sep, sep)));
+    }
+
+    // An event without added is dropped, and said.
+    lsp_handle(server,
+               string_printf(&a,
+                             "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":"
+                             "{\"event\":{\"removed\":[{\"uri\":\"" STR_FMT "\",\"name\":\"two\"}]}}}",
+                             STR_ARG(two_uri)),
+               0);
+    CHECK_EQ(server->folders.count, 2);
+    CHECK(contains(lsp_test_log_text(&out), "rig lsp: dropped workspace/didChangeWorkspaceFolders: its params need "
+                                            "an event with added and removed folders\n"));
+
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    arena_free(&a);
+}
+
+TEST(lsp_notifications_wait_for_initialize) {
+    // A didOpen before initialize, and one after shutdown, is dropped: no
+    // document is kept.
+    const char *open = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                       "{\"uri\":\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"\"}}}";
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    lsp_handle(server, str(open), 0);
+    CHECK_EQ(server->documents.count, 0);
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"),
+               0);
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"), 0);
+    lsp_handle(server, str(open), 0);
+    CHECK_EQ(server->documents.count, 0);
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
 }
 
 // `text` copied to the heap, as an event's body is.
@@ -444,4 +589,47 @@ TEST(lsp_loop_takes_events) {
     array_free(&out.written);
     array_free(&out.log);
     arena_free(&a);
+}
+
+TEST(lsp_loop_ends_at_exit_or_a_failed_write) {
+    const char *initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}";
+    const char *hover = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{}}";
+    // exit ends the loop, with 1 with no shutdown before it: the request
+    // after it isn't answered, and waits with the input's end, freed with
+    // the server.
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy(initialize), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy(hover), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_INPUT_ENDED, {}, {}, nullptr});
+    CHECK_EQ(lsp_loop(server), 1);
+    CHECK(server->exited);
+    CHECK_EQ(out.writes, 1);
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+
+    // A write that fails ends the loop with 1, even after a shutdown, said
+    // once: here the shutdown's answer, so the request and the exit after
+    // it are never handled.
+    out = {};
+    out.fail_from = 2;
+    server = lsp_test_server(&out);
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy(initialize), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"),
+                      {}, nullptr});
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy(hover), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_MESSAGE, lsp_test_heap_copy("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"), {}, nullptr});
+    lsp_post(server, {LSP_EVENT_INPUT_ENDED, {}, {}, nullptr});
+    CHECK_EQ(lsp_loop(server), 1);
+    CHECK(server->exited);
+    CHECK_EQ(server->status, 1);
+    CHECK_EQ(out.writes, 2);
+    CHECK_EQ(count_of(lsp_test_log_text(&out),
+                      "rig lsp: can't write a message to stdout: the editor has gone, so rig lsp ends\n"),
+             1);
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
 }

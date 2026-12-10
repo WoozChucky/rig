@@ -689,8 +689,9 @@
 // answer with the messages whose bodies are NAME.out's lines, then exit
 // with NAME.exit's status (0 without one), reported as `lsp session
 // tests/lsp/session/NAME`; then the framing's own cases, input no .in can
-// hold, a header that isn't right among them (LSP_FRAME_CASES), reported
-// as `lsp: CASE`.
+// hold, a header that isn't right among them (LSP_FRAME_CASES), and a
+// message bigger than rig lsp reads at a time (lsp_big_message_test), each
+// reported as `lsp: CASE`.
 //
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
@@ -6150,9 +6151,10 @@ static String lsp_bodies(Arena *a, String out, String *bodies) {
     return {};
 }
 
-// Runs rig lsp with `words` after "lsp" and `input` on its stdin, within
-// TIMEOUT, and holds it to `expected`, the bodies of the messages it must
-// write, a line each, and `expected_exit`. {} when it holds, else why not.
+// Runs rig lsp with `word` after "lsp" (none when null) and `input` on its
+// stdin, within TIMEOUT, and holds it to `expected`, the bodies of the
+// messages it must write, a line each, and `expected_exit`. {} when it
+// holds, else why not.
 static String lsp_run_test(Arena *a, String rig, const char *word, String input, String expected,
                            s32 expected_exit) {
     Array<String> argv = {};
@@ -6251,6 +6253,22 @@ static const Lsp_Frame_Case LSP_FRAME_CASES[] = {
     {"a Content-Length that isn't a number", nullptr, "Content-Length: 1x\r\n\r\n{}", {nullptr}, 1, ""},
     {"the input ends inside a message", nullptr, "Content-Length: 10\r\n\r\n{}", {nullptr}, 1, ""},
     {"a header line without ':'", nullptr, "Content-Length: 2\r\nnonsense\r\n\r\n{}", {nullptr}, 1, ""},
+    // At the broken header, not at the input's end: the exit after it, which
+    // would end rig lsp with 0 after the shutdown, is never read. 107 and
+    // 44: LSP_INITIALIZE's and LSP_SHUTDOWN's bytes.
+    {"a broken header after a shutdown",
+     nullptr,
+     "Content-Length: 107\r\n\r\n" LSP_INITIALIZE "Content-Length: 44\r\n\r\n" LSP_SHUTDOWN "Content-Length: 1x\r\n\r\n",
+     {LSP_EXIT, nullptr},
+     1,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+    // exit ends rig lsp: the request after it isn't answered.
+    {"a request after exit",
+     nullptr,
+     "",
+     {LSP_INITIALIZE, LSP_EXIT, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{}}"},
+     1,
+     LSP_INITIALIZE_RESULT "\n"},
     // 107: LSP_INITIALIZE's bytes.
     {"headers in any case, with Content-Type, then shutdown and exit",
      nullptr,
@@ -6275,6 +6293,35 @@ static String lsp_frame_test(Arena *a, String rig, const Lsp_Frame_Case *c) {
     array_free(&input);
     String expected = replace_all(a, str(c->bodies), "@VERSION@", version_file_line(a));
     return lsp_run_test(a, rig, c->word, in, expected, c->exit_code);
+}
+
+// A message bigger than the 64 KiB rig lsp reads at a time: a didOpen of a
+// text of LSP_BIG_TEXT bytes, between initialize and shutdown, so the
+// reader's buffer grows and the message comes in several reads. The
+// answers are only initialize's and shutdown's: one that comes broken
+// would be answered with an error, or end rig lsp. {} when it holds, else
+// why not.
+const s64 LSP_BIG_TEXT = 200000;
+
+static String lsp_big_message_test(Arena *a, String rig) {
+    Array<u8> text = {};
+    for (s64 i = 0; i < LSP_BIG_TEXT; i++) array_add(&text, (u8)(i % 80 == 79 ? ' ' : 'x'));
+    String open = string_printf(a,
+                                "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                                "{\"uri\":\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"" STR_FMT
+                                "\"}}}",
+                                (int)text.count, (const char *)text.data);
+    array_free(&text);
+    Array<u8> input = {};
+    lsp_frame(a, &input, str(LSP_INITIALIZE));
+    lsp_frame(a, &input, open);
+    lsp_frame(a, &input, str(LSP_SHUTDOWN));
+    lsp_frame(a, &input, str(LSP_EXIT));
+    String in = string_copy(a, {input.data, input.count});
+    array_free(&input);
+    String expected =
+        replace_all(a, str(LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"), "@VERSION@", version_file_line(a));
+    return lsp_run_test(a, rig, nullptr, in, expected, 0);
 }
 
 // --- rig build's report ------------------------------------------------------
@@ -14750,6 +14797,9 @@ int main(int argc, char **argv) {
     for (const Lsp_Frame_Case &c : LSP_FRAME_CASES) {
         report(string_cstr(&a, string_printf(&a, "lsp: %s", c.what)), lsp_frame_test(&a, rig, &c), &passed, &failed);
     }
+    report(string_cstr(&a, string_printf(&a, "lsp: a message of more than %lld bytes, in several reads",
+                                         (long long)LSP_BIG_TEXT)),
+           lsp_big_message_test(&a, rig), &passed, &failed);
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
     debug_tests(&a, rig, &passed, &failed, &skipped);
