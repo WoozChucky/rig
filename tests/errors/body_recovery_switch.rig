@@ -1,0 +1,28 @@
+// A case whose value fails keeps its statements, and the switch says
+// nothing of the values it doesn't cover: the broken case might have been
+// any (spec 9.2).
+#import "Basic";
+
+Mode :: enum { A; B; C; }
+Shape :: union #tagged { circle: float; square: float; }
+
+cases :: (m: Mode, s: Shape) {
+    if #complete m == {
+    case .A 1;
+        wrong: int = "in a broken case";
+    case .B;
+    }
+    if s == {
+    case .circle +;
+        print("%\n", it);
+    }
+    // A value forgotten doesn't take the declaration on the next line: its
+    // uses are known.
+    if m == {
+    case
+        n := 3;
+        print("%\n", n);
+    }
+}
+
+main :: () {}

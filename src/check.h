@@ -118,8 +118,9 @@ struct Checker {
     bool lost_a_local;           // a body's #if whose condition failed, in the body being checked:
                                  // neither branch's locals are declared, so from there on a name
                                  // declared nowhere may be one of them, and isn't reported as
-                                 // unknown (checker.cpp's check_if_directive); set aside with the
-                                 // scopes (leave_scopes)
+                                 // unknown (checker.cpp's check_if_directive); or a body's #if
+                                 // statement that failed to parse (Ast_Error.might_declare), the
+                                 // same; set aside with the scopes (leave_scopes)
     Ast_Proc *default_of;        // the procedure whose default values are being checked (spec 7.2): its
                                  // parameters are refused there; null elsewhere. Set aside with the
                                  // scopes (checker.cpp's check_defaults, leave_scopes)
@@ -252,8 +253,10 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // once ("'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
 // import one by name, as in R :: #import "raylib";", the first two in
 // load order), and the use means neither, with nothing more said
-// (check_said_ambiguous). Only looked up: nothing is worked out.
-Ast *check_top_level_name(Checker *c, String name, Position at);
+// (check_said_ambiguous). Only looked up: nothing is worked out. Quiet,
+// nothing is said, and the first of the two is returned: whether the name
+// is declared at all (checker.cpp's visible).
+Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
 
 // The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
 // program's, for a file past its end and in a tree no loader made.
@@ -1029,10 +1032,12 @@ String instance_context(Checker *c, Ast_Instance *inst);
 // the #modify), or change them; then the program's one instance for the
 // bindings it leaves, found in generic's cache or made (ast_clone) where
 // the call starting at `called_at` needs it, its signature checked then.
-// Its procedure, or null after saying why, or when the block has a mistake
-// (said once, as the generic's), or when the instance's signature had
-// errors (Ast_Instance.had_errors, said once, where it was made). Takes no
-// Ast_Call, so any construct that calls a generic may.
+// Its procedure, or null after saying why, or when the generic's body has
+// a syntax error (Ast_Proc.syntax_error, said by the parser), or when the
+// block has a mistake (said once, as the generic's), or when the
+// instance's signature had errors (Ast_Instance.had_errors, said once,
+// where it was made). Takes no Ast_Call, so any construct that calls a
+// generic may.
 Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *callee, Position called_at);
 
 // The binding of instance inst called `name`, an Ast_Alias for a type

@@ -814,6 +814,25 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         out(buffer, ")");
         break;
     }
+    case AST_ERROR: {
+        // (error), the expression read before the error after it, (error
+        // (name foo)), then each name the statement would have declared,
+        // (error (declares x)), and (might_declare) when it might declare any.
+        Ast_Error *error = (Ast_Error *)node;
+        out(buffer, "(error");
+        if (error->partial) {
+            out(buffer, " ");
+            dump(buffer, error->partial);
+        }
+        for (s64 i = 0; i < error->declares.count; i++) {
+            out(buffer, " (declares ");
+            out(buffer, error->declares[i]->name);
+            out(buffer, ")");
+        }
+        if (error->might_declare) out(buffer, " (might_declare)");
+        out(buffer, ")");
+        break;
+    }
     }
 }
 
@@ -878,6 +897,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->c_call_pos = from->c_call_pos;
         to->is_compiler = from->is_compiler;
         to->compiler_pos = from->compiler_pos;
+        to->syntax_error = from->syntax_error;
         to->foreign_library = from->foreign_library;
         to->library_pos = from->library_pos;
         to->has_c_name = from->has_c_name;
@@ -993,6 +1013,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->is_uninitialized = from->is_uninitialized;
         to->is_global = from->is_global;
         to->is_iterator = from->is_iterator;
+        to->is_guess = from->is_guess;
         to->levels = from->levels;
         return to;
     }
@@ -1244,6 +1265,18 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->type_expr = clone_type(a, from->type_expr);
         to->anonymous = (Ast_Struct *)ast_clone(a, from->anonymous);
         to->is_using = from->is_using;
+        return to;
+    }
+    case AST_ERROR: {
+        // No instance is made of a generic whose body has a syntax error
+        // (check_generic.cpp's check_instance), but a statement that failed
+        // to parse is copied as any node a body holds.
+        Ast_Error *from = (Ast_Error *)node;
+        Ast_Error *to = node_like(a, from);
+        to->end = from->end;
+        to->partial = ast_clone(a, from->partial);
+        to->declares = clone_list(a, from->declares);
+        to->might_declare = from->might_declare;
         return to;
     }
     case AST_ENUM:

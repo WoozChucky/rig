@@ -1,0 +1,19 @@
+// A procedure, a struct, an enum or a union declared in a body is refused
+// (spec 4.1), its braces skipped, and its name declared as a constant with
+// no value, so its uses say nothing more.
+#import "Basic";
+
+nested :: () {
+    helper :: () {
+        inside: int = "never checked";
+    }
+    helper();
+    Point :: struct { x: int; }
+    p: Point;
+    p.x = 1;
+    Mode :: enum { A; }
+    m := Mode.A;
+    wrong: int = "a string";
+}
+
+main :: () {}

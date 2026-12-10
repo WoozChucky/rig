@@ -1,0 +1,17 @@
+// A block whose '}' is missing ends before the declarations in column 1
+// right before the next procedure (spec 9.2), and the procedure is kept:
+// its body's errors, and those of its calls, are said; that it might not
+// return isn't.
+#import "Basic";
+
+unclosed :: (n: int) -> int {
+    if n > 0 {
+        wrong: int = "a string";
+        return n;
+
+counter := 1;
+
+main :: () {
+    unclosed("one");
+    print("%\n", counter);
+}

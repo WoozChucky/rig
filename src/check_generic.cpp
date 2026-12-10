@@ -211,6 +211,10 @@ static void walk_names(Ast *node, Name_Place place, bool (*action)(void *data, A
     case AST_CONTEXT:
     case AST_CALLER_LOCATION:
     case AST_DOT_NAME: return;  // no name
+    // A broken declaration's or switch case's value (Ast_Error), its
+    // syntax error said: the expression read before the error (partial) is
+    // never checked, as it would say a second error about the statement.
+    case AST_ERROR: return;
     case AST_PROC:
     case AST_PARAM:
     case AST_BLOCK:
@@ -2073,6 +2077,9 @@ static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, String 
 }
 
 Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *callee, Position called_at) {
+    // A generic whose body has a syntax error (said) makes none, whether its
+    // name walk has set had_errors yet or not (check_generic_names).
+    if (generic->syntax_error) return nullptr;
     Array<Generic_Binding> bindings = generic_parameters(c, generic);
     Ast_Proc *proc = nullptr;
     // Before any instance, the generic's #modify block (spec 7.12) decides
@@ -2950,7 +2957,9 @@ Type *check_written_instance(Checker *c, Ast_Type *written) {
 struct Name_Walk {
     Checker *c;
     Array<String> names;  // the parameters, the type parameters, then what the body declared so far
-    bool any_field;       // a using parameter: a name may be any of its fields, which depend on T
+    bool any_field;       // a using parameter: a name may be any of its fields, which depend on T; or a
+                          // broken #if statement walked (Ast_Error.might_declare): from there on, a
+                          // name may be one its branches declared. Either way none is unknown
     s64 others;           // the errors said by the own checks of the generic structs the walk needed
                           // (at_body_name): theirs, never the generic's
 };
@@ -3147,7 +3156,16 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         s64 outer = w->names.count;
         array_add(&w->names, loop->iterator->name);
         array_add(&w->names, loop->index->name);
+        // A header that failed to parse declares what it would have, or
+        // might have declared any name, as checker.cpp's check_for says.
+        bool outer_any = w->any_field;
+        if (loop->sequence && loop->sequence->kind == AST_ERROR) {
+            Ast_Error *error = (Ast_Error *)loop->sequence;
+            for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
+            w->any_field |= error->might_declare;
+        }
         names_statements(w, loop->body);
+        w->any_field = outer_any;
         w->names.count = outer;
         return;
     }
@@ -3178,6 +3196,16 @@ static void names_statement(Name_Walk *w, Ast *statement) {
     }
     case AST_BREAK:
     case AST_CONTINUE: return;
+    case AST_ERROR: {
+        // A statement that failed to parse declares what it would have, as
+        // check_statement says; after a broken #if, any name may have been
+        // declared, so none is reported unknown, as after a using
+        // parameter's.
+        Ast_Error *error = (Ast_Error *)statement;
+        for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
+        if (error->might_declare) w->any_field = true;
+        return;
+    }
     default: names_expression(w, statement); return;  // an expression, a #run's too
     }
 }
@@ -3200,6 +3228,12 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
     array_free(&declared);
     names_statements(&w, generic->body);
     array_free(&w.names);
+    // A syntax error in its body (Ast_Proc.syntax_error) isn't counted:
+    // that generic makes no instance whatever (check_instance), so no
+    // instance's body says the body's other errors again, and its calls'
+    // arguments are still counted against its parameters
+    // (check_expr.cpp's check_generic_call), as a broken procedure's are,
+    // whether written before the walk or after it.
     generic->had_errors |= c->diag->error_count - w.others != errors;
     c->diag->context = outer_context;
 }

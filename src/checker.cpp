@@ -718,7 +718,7 @@ static void say_ambiguous(Checker *c, String name, Position at, Ast *first, Ast 
                STR_ARG(c->diag->files[b.file].path), b.line, b.col, letter, STR_ARG(one));
 }
 
-Ast *check_top_level_name(Checker *c, String name, Position at) {
+Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
@@ -752,7 +752,7 @@ Ast *check_top_level_name(Checker *c, String name, Position at) {
             }
         }
     }
-    if (second) {
+    if (second && !quiet) {
         say_ambiguous(c, name, at, first, second);
         return nullptr;
     }
@@ -1017,13 +1017,44 @@ String name_as_written(Checker *c, String qualifier, String name) {
     return string_printf(c->arena, STR_FMT "." STR_FMT, STR_ARG(qualifier), STR_ARG(name));
 }
 
+// Whether `value`, a declaration's, is a statement's that failed to parse
+// (Ast_Error).
+static bool is_broken_value(Ast *value) {
+    return value && value->kind == AST_ERROR;
+}
+
+// Whether `decl` is a name a statement that failed to parse declares (spec
+// 9.2), only guessed: a variable, a constant or several variables whose
+// value is the error (Ast_Error), or a name among those the error lists
+// (Ast_Error.declares).
+static bool is_guess(Ast *decl) {
+    if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
+    return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
+}
+
+// Whether `name` is declared where the checker is, for a use at `at`: in a
+// block open around it, as a binding of the instance being checked, or at
+// the top level, as find_name finds it, but nothing worked out or said.
+static bool visible(Checker *c, String name, Position at) {
+    for (s64 i = c->scopes.count - 1; i >= 0; i--) {
+        if (table_get(&c->scopes[i], name)) return true;
+    }
+    if (c->instance && instance_binding(c->instance, name)) return true;
+    return check_top_level_name(c, name, at, true) != nullptr;
+}
+
 // Declares `name` in the innermost block, from here to its end. The same
 // block may not declare a name twice; an inner block may declare one an
-// outer block (or the program) already did, hiding it.
+// outer block (or the program) already did, hiding it. A name a broken
+// statement only guessed (is_guess) is never said to be declared twice:
+// one the block declared already is left to that declaration, and one
+// declared after it takes its place, so the statement says one message,
+// its syntax error, and nothing is wrong once it's fixed.
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
-    if (earlier) {
+    if (earlier && is_guess(decl)) return;
+    if (earlier && !is_guess(*earlier)) {
         Position at = (*earlier)->pos;
         diag_error(c->diag, decl->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
                    STR_ARG(c->diag->files[at.file].path), at.line, at.col);
@@ -3004,7 +3035,19 @@ static void check_for(Checker *c, Ast_For *loop) {
         declare(c, loop->iterator->name, loop->iterator);
     }
     declare(c, loop->index->name, loop->index);
+    // A header that failed to parse (an Ast_Error for what the loop goes
+    // over, spec 9.2) declares the names it would have, `for i 0..9 {` i,
+    // each a guess, with no type; one whose iterator's name is missing
+    // (`for : 0..9 {`, Ast_Error.might_declare) might have named any, so
+    // no name in the body is unknown.
+    bool outer_lost = c->lost_a_local;
+    if (is_broken_value(loop->sequence)) {
+        Ast_Error *error = (Ast_Error *)loop->sequence;
+        for (s64 i = 0; i < error->declares.count; i++) declare(c, error->declares[i]->name, error->declares[i]);
+        if (error->might_declare) c->lost_a_local = true;
+    }
     check_loop_body(c, loop, loop->body);
+    c->lost_a_local = outer_lost;
     pop_scope(c);
 }
 
@@ -3120,9 +3163,11 @@ static String member_list(Checker *c, String type, Array<String> names) {
 // - A case's value is a member's name, .circle or Shape.circle
 //   (tagged_member_named): anything else is "a tagged union's case names
 //   one of its members, as in case .circle;", at its start, and a name t
-//   has no member of "'Shape' has no member 'z'". Ast_Case.member is the
-//   member's index (-1 for `case;` and after a mistake); the value's type
-//   is t, with no constant: it's never worked out at run time.
+//   has no member of "'Shape' has no member 'z'"; one that failed to
+//   parse (an Ast_Error) is a mistake said already, so nothing more is
+//   said of it. Ast_Case.member is the member's index (-1 for `case;` and
+//   after a mistake); the value's type is t, with no constant: it's never
+//   worked out at run time.
 // - A member named twice is "'Shape.circle' already has a case at
 //   PATH:L:C", at the later value, naming the first's start; a second
 //   `case;` is check_switch's message.
@@ -3184,7 +3229,9 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
             check_scoped_block(c, k->block);
             continue;
         }
-        s32 member = laid_out ? tagged_member_named(c, t, k->value) : -1;
+        // A value that failed to parse (Ast_Error, its error said) names no
+        // member, and says so nowhere: it's as after a mistake in it.
+        s32 member = laid_out && k->value->kind != AST_ERROR ? tagged_member_named(c, t, k->value) : -1;
         if (member == -2) {
             diag_error(c->diag, k->value->start, "a tagged union's case names one of its members, as in case .circle;");
         }
@@ -3394,7 +3441,18 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             }
             cases_fine &= fine;
         }
-        check_scoped_block(c, k->block);
+        push_scope(c);
+        // A switched value that failed to parse (spec 9.2) might have been a
+        // tagged union's, whose cases each have an `it`: declared here as a
+        // guess, with no type, its uses say nothing more.
+        if (is_broken_value(s->value)) {
+            Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
+            it->name = str("it");
+            it->is_guess = true;
+            declare(c, it->name, it);
+        }
+        check_block(c, k->block);
+        pop_scope(c);
     }
 
     if (complete) {
@@ -3451,6 +3509,25 @@ static void check_statement(Checker *c, Ast *statement) {
         // checked further: it would run, for nothing.
         diag_error(c->diag, statement->pos, "#run in a body must be a value, as in x := #run f();");
         break;
+    case AST_ERROR: {
+        // A statement that failed to parse, its error said (spec 9.2): the
+        // names it would have declared are, with no type, so their uses say
+        // nothing more; each is a guess, which gives way to a declaration of
+        // its name in this block, before or after it (declare), and to one
+        // visible here already, in a block around or at the top level: the
+        // statement wasn't written as a declaration, and `square 3;`, a
+        // call's parentheses forgotten, means the procedure square, whose
+        // later calls are checked still. After a broken #if, any name may
+        // have been declared in its branches, as after one whose condition
+        // failed (check_if_directive).
+        Ast_Error *error = (Ast_Error *)statement;
+        for (s64 i = 0; i < error->declares.count; i++) {
+            Ast_Var *guess = error->declares[i];
+            if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
+        }
+        if (error->might_declare) c->lost_a_local = true;
+        break;
+    }
     default:
         // An expression, whose value is ignored (spec 6.7): only a call does
         // anything, so anything else is reported, unless it was already.
@@ -3636,6 +3713,15 @@ static void add_using_params(Checker *c, Ast_Proc *proc) {
 // circle.
 // Whether its check reported an error is kept (Ast_Proc.had_errors): a
 // #run that reaches it doesn't run.
+//
+// A body with a syntax error (Ast_Proc.syntax_error) is checked as any,
+// its broken statements given up (an Ast_Error, or a declaration whose
+// value is one), and its broken headers' expressions and switch cases'
+// values, so its other errors are said. A broken statement might have
+// returned, and so might the statements after a '}' the body is missing,
+// read as the top level's, so the body isn't said to reach its end
+// without a return. And it has errors, the parser's, whether its check
+// says more or not: no #run runs it.
 static void check_body(Checker *c, Ast_Proc *proc) {
     // An instance's body is its generic's (spec 7.11), whose names are
     // walked first, once (check_generic_names), so their mistakes are the
@@ -3698,7 +3784,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     check_block(c, proc->body);
     pop_scope(c);
     // main's results are reported by check() already: main returns nothing.
-    if (proc->results.count && !is_main && reaches_end(proc->body)) {
+    if (proc->results.count && !is_main && !proc->syntax_error && reaches_end(proc->body)) {
         // "a value" for one result, "its values" for several: every path
         // returns all of them. A #modify block returns a bool, its message
         // being optional (check_return).
@@ -3708,7 +3794,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     }
 
     c->resolving.count--;
-    proc->had_errors |= c->diag->error_count != errors;
+    proc->had_errors |= c->diag->error_count != errors || proc->syntax_error;
     proc->body_resolve = RESOLVE_DONE;
     array_free(&c->loops);
     c->loops = outer_loops;

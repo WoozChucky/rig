@@ -1,0 +1,28 @@
+// A statement whose header fails, an if's, a while's, a for's, a
+// push_context's or an else's, is given up alone when its block's '{' is
+// on its line: the block is read, and its statements checked (spec 9.2).
+// The statements after it are checked too, and the procedure isn't said
+// to be missing a return.
+#import "Basic";
+
+headers :: (n: int) -> int {
+    if (n == ) {
+        w: int = "checked";
+    }
+    while n > {
+    }
+    for i: 0.. {
+        print("%\n", i);
+    }
+    push_context {
+    }
+    if n > 0 {
+    } else n {
+        v: int = "checked too";
+    }
+    wrong: int = "a string";
+}
+
+main :: () {
+    headers(1);
+}

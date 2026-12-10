@@ -1,3 +1,6 @@
 tests/errors/load_in_a_broken_body.rig:7:10: error: expected an expression, found ';'
         x := ;
              ^
+tests/errors/load_in_a_broken_body.rig:8:5: error: #load can only be at the top level
+        #load "load/other_main.rig";
+        ^

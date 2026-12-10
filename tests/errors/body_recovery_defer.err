@@ -1,0 +1,12 @@
+tests/errors/body_recovery_defer.rig:8:11: error: a deferred statement can't declare anything: its block ends when it runs
+        defer x := 1;
+              ^
+tests/errors/body_recovery_defer.rig:11:11: error: a deferred statement can't declare anything: its block ends when it runs
+        defer y := 2;
+              ^
+tests/errors/body_recovery_defer.rig:13:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_defer.rig:17:11: error: a deferred statement can't declare anything: its block ends when it runs
+        defer z := a;
+              ^

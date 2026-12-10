@@ -1,0 +1,6 @@
+tests/errors/body_recovery_unclosed_header.rig:12:14: error: expected an expression, found ')'
+        if (1 == ) {
+                 ^
+tests/errors/body_recovery_unclosed_header.rig:15:1: error: expected '}', found identifier 'helper'
+    helper :: () {}
+    ^

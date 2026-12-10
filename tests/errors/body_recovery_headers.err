@@ -1,0 +1,24 @@
+tests/errors/body_recovery_headers.rig:9:14: error: expected an expression, found ')'
+        if (n == ) {
+                 ^
+tests/errors/body_recovery_headers.rig:10:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            w: int = "checked";
+                     ^
+tests/errors/body_recovery_headers.rig:12:15: error: expected an expression, found '{'
+        while n > {
+                  ^
+tests/errors/body_recovery_headers.rig:14:16: error: expected an expression, found '{'
+        for i: 0.. {
+                   ^
+tests/errors/body_recovery_headers.rig:17:18: error: expected an expression, found '{'
+        push_context {
+                     ^
+tests/errors/body_recovery_headers.rig:20:12: error: expected '{', found identifier 'n'
+        } else n {
+               ^
+tests/errors/body_recovery_headers.rig:21:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            v: int = "checked too";
+                     ^
+tests/errors/body_recovery_headers.rig:23:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

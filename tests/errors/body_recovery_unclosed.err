@@ -1,0 +1,9 @@
+tests/errors/body_recovery_unclosed.rig:9:22: error: a value of type 'string' doesn't convert to 'int' implicitly
+            wrong: int = "a string";
+                         ^
+tests/errors/body_recovery_unclosed.rig:12:1: error: expected '}', found identifier 'counter'
+    counter := 1;
+    ^
+tests/errors/body_recovery_unclosed.rig:15:14: error: argument 1 of 'unclosed' has type 'string', which can't be converted to 'int'
+        unclosed("one");
+                 ^

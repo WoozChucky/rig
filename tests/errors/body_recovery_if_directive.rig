@@ -1,0 +1,42 @@
+// An #if in a body whose header fails might have declared any name in its
+// branches, so no name after it is said to be unknown; other errors are.
+// A generic's body alike. Given up, it ends after its block, though its
+// statements aren't indented, its '{' after a '.' gone wrong; and when its
+// condition fails with no '{' on its line, the lines right of it and the
+// '}' at its column are its block (spec 9.2).
+#import "Basic";
+
+conditional :: () {
+    #if OS == {
+        only_here := 1;
+    }
+    print("%\n", only_here);
+    wrong: int = "a string";
+}
+
+generic :: (a: $T) {
+    #if OS == {
+        only_there := a;
+    }
+    print("%\n", only_there);
+}
+
+member_lost :: () {
+    #if OS == . {
+    only_here := 1;
+    also_here := 2;
+    }
+    print("%\n", only_here);
+    wrong: int = "a string";
+}
+
+condition_and_brace_lost :: () {
+    #if OS == ]
+        only_here := 1;
+    }
+    wrong: int = "a string";
+}
+
+main :: () {
+    generic(1);
+}

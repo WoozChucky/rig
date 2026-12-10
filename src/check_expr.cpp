@@ -1806,7 +1806,12 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
 // False, the call having no type, after a count that doesn't fit or an
 // inference that fails (said), or when the generic's signature isn't known
 // (a circle, said) or had errors, said already: it makes no instance; and
-// when the instance's own signature had errors (check_instance), said once.
+// when check_instance makes none: the instance's own signature had errors,
+// said once, or the generic's body has a syntax error
+// (Ast_Proc.syntax_error), said by the parser. That one is asked only
+// there, after the count, so a wrong count is said, as for a broken
+// procedure's call (check_call), whether the call is before the generic or
+// after it.
 //
 // A $T: Type parameter's argument (spec 7.11) is checked as a type value
 // (check_type_value) when it names a type, and as a value otherwise, which
@@ -5187,6 +5192,10 @@ Type *check_expression(Checker *c, Ast *e) {
     case AST_SPREAD: t = check_spread(c, (Ast_Spread *)e); break;
     case AST_DOT_NAME: t = &type_untyped_member; break;  // check_convert gives it its enum
     case AST_TYPE_VALUE: t = refuse_type_value(c, (Ast_Type_Value *)e); break;
+    // A broken declaration's or switch case's value (Ast_Error), its
+    // syntax error said: with no type, whatever uses what it declared says
+    // nothing more, nor a switch of the values no case covers.
+    case AST_ERROR: t = nullptr; break;
     default: RIG_ASSERT(!"not an expression");
     }
     e->type = t;

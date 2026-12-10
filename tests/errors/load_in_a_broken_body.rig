@@ -1,8 +1,8 @@
-// A #load in a body given up after another error (issue #112) is passed
-// over with the rest of the body, unreported, and the file it names isn't
-// loaded. It has still failed, as any #load in a body does: the program
-// lacks that file, so greet, which it declares, isn't reported as unknown.
-// The one mistake is said once.
+// A #load in a body after another error (issue #112) is misplaced, as
+// anywhere in a body: the statement with the error is skipped and the
+// body kept (spec 9.2), so the #load is reported. The file it names isn't
+// loaded, and the program lacks it: greet, which it declares, isn't
+// reported as unknown.
 f :: () {
     x := ;
     #load "load/other_main.rig";

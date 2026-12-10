@@ -210,9 +210,47 @@ TEST(calls_to_a_broken_procedure_are_not_reported) {
     Arena a = arena_make();
     CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( ) { IDENT:g ( ) ; IDENT:g ( INT:1 , STRING:x ) ; IDENT:g ; "
                                      "IDENT:g ( IDENT:nope ) ; } | "
+                                     "IDENT:g :: ( IDENT:x : ) { }"),
+              "1:41: unknown identifier 'nope'\n"
+              "2:11: expected a type, found ')'\n");
+    arena_free(&a);
+}
+
+TEST(a_body_never_closed_is_checked) {
+    // g's body is never closed, but its signature is whole: g is kept, and
+    // its calls are checked against it.
+    Arena a = arena_make();
+    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( ) { IDENT:g ( ) ; IDENT:g ( INT:1 , STRING:x ) ; IDENT:g ; "
+                                     "IDENT:g ( IDENT:nope ) ; } | "
                                      "IDENT:g :: ( ) {"),
+              "1:19: 'g' takes 0 arguments, but 2 were given\n"
+              "1:33: only a call can be a statement, for now\n"
+              "1:37: 'g' takes 0 arguments, but 1 was given\n"
               "1:41: unknown identifier 'nope'\n"
               "2:11: expected '}', found end of file\n");
+    arena_free(&a);
+}
+
+TEST(a_body_never_closed_never_runs) {
+    // Its statements after the end are the top level's, N's included, so f
+    // has a syntax error: it isn't said to be missing a return, and never
+    // runs while compiling, where it would divide by zero. N has no value,
+    // and b's type says nothing more.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: () -> int {\n"
+                                 "    a := 0;\n"
+                                 "    if a == 0 {\n"
+                                 "        return 1 / a;\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { b: [N]int; }\n"),
+              "5:1: expected '}', found identifier 'N'\n");
+    // A switch never closed marks it the same way, before its first case
+    // or after a #through.
+    CHECK_STR(check_with_preload(&a, "f :: (x: int) -> int {\n    if x == {\nmain :: () {}\n"),
+              "3:1: expected '}', found identifier 'main'\n");
+    CHECK_STR(check_with_preload(&a, "f :: (x: int) -> int {\n    if x == {\n    case 1; #through;\nmain :: () {}\n"),
+              "4:1: expected '}', found identifier 'main'\n");
     arena_free(&a);
 }
 
@@ -229,9 +267,9 @@ TEST(a_broken_main_is_still_main) {
     Arena a = arena_make();
     CHECK_STR(errors_after_parse(&a, PUTS "IDENT:main :: ( ) { IDENT:puts ( STRING:x ) }"),
               "2:19: expected ';', found '}'\n");
-    // Nor is its signature checked: main's (x: s32) is lost with the rest.
-    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( IDENT:x : IDENT:s32 ) { IDENT:x ( }"),
-              "1:21: expected an expression, found '}'\n");
+    // Nor is its signature checked: a signature that fails is lost with the
+    // rest.
+    CHECK_STR(errors_after_parse(&a, "IDENT:main :: ( IDENT:x : ) { }"), "1:11: expected a type, found ')'\n");
     arena_free(&a);
 }
 
@@ -242,6 +280,195 @@ TEST(a_broken_declaration_without_a_name_might_be_main) {
     CHECK_STR(errors_after_parse(&a, "} | IDENT:f :: ( ) { IDENT:putz ( ) ; }"),
               "1:1: expected identifier, found '}'\n"
               "2:11: unknown identifier 'putz'\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_declaration_is_used_silently) {
+    // A declaration whose statement failed in a body still declares its
+    // name (issue #308): with the type written, whose fields are then
+    // checked (v.z), or with none, which every use accepts silently.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Vec2 :: struct { x: float; y: float; }\n"
+                           "f :: () -> int {\n"
+                           "    x := 1 +;\n"
+                           "    v: Vec2 = ;\n"
+                           "    N :: ;\n"
+                           "    y := x + 1;\n"
+                           "    w := v.x;\n"
+                           "    z := v.z;\n"
+                           "    b: [N]int;\n"
+                           "    return x;\n"
+                           "}\n"
+                           "main :: () {}\n"),
+              "3:13: expected an expression, found ';'\n"
+              "4:15: expected an expression, found ';'\n"
+              "5:10: expected an expression, found ';'\n"
+              "8:12: 'Vec2' has no field 'z'\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_header_s_block_is_checked) {
+    // A header that failed in a body (issue #308) is given up alone, its
+    // block checked: its real errors are said, and nothing the header
+    // caused. A for's body has the names the header would have declared,
+    // with no type; a switch's cases each have an `it`, as a tagged union's
+    // switch's would.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Shape :: union #tagged { circle: float; square: int; }\n"
+                           "f :: (n: int, s: Shape) {\n"
+                           "    if (n == ) { a: int = \"if\"; }\n"
+                           "    while n > { b: int = \"while\"; }\n"
+                           "    for i: 0.. { c: string = i; d: int = \"for\"; }\n"
+                           "    for k 0..9 { e: string = k; g: int = \"for k\"; }\n"
+                           "    for v, w: s { h: string = v; j: string = w; }\n"
+                           "    if s. == { case .circle; k: string = it; }\n"
+                           "}\n"
+                           "main :: () {}\n"),
+              "3:14: expected an expression, found ')'\n"
+              "3:27: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "4:15: expected an expression, found '{'\n"
+              "4:26: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "5:16: expected an expression, found '{'\n"
+              "5:42: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "6:11: expected ':' after the iterator's name, as in for i: 0..9\n"
+              "6:42: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "7:10: expected ':' after the iterator's name, as in for i: 0..9\n"
+              "8:11: expected a field's name, found '=='\n");
+    // A generic's names are walked so too.
+    CHECK_STR(check_source(&a, "g :: (v: $T) { for k 0..9 { w := k + v; } }\nmain :: () { g(1); }\n"),
+              "1:22: expected ':' after the iterator's name, as in for i: 0..9\n");
+    // An iterator's name missing might have been any name, in a generic too.
+    CHECK_STR(check_source(&a, "f :: () { for : 0..9 { w := i; } }\nmain :: () {}\n"),
+              "1:15: expected an expression, found ':'\n");
+    CHECK_STR(check_source(&a, "g :: (v: $T) { for : 0..9 { w := i + v; } }\nmain :: () { g(1); }\n"),
+              "1:20: expected an expression, found ':'\n");
+    arena_free(&a);
+}
+
+TEST(a_syntax_error_says_no_missing_return) {
+    // The broken statement might have returned.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a, "f :: () -> int { x := ; }\nmain :: () {}\n"),
+              "1:23: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(a_syntax_error_stops_a_run) {
+    // A procedure with a syntax error never runs while compiling: the #run
+    // has no value, and what needs it says nothing more.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "f :: () -> int { x := ; return 1; }\n"
+                           "N :: #run f();\n"
+                           "main :: () { a: [N]int; }\n"),
+              "1:23: expected an expression, found ';'\n");
+    // Even when the broken statement is in a branch the #run would never
+    // take: f, run, would divide by zero.
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: () -> int { #if false { x := ; } a := 0; return 1 / a; }\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { b: [N]int; }\n"),
+              "1:35: expected an expression, found ';'\n");
+    // A top-level #run { } with one says the syntax error alone too, though
+    // no top-level #run runs in a program with errors anyway (spec 7.8); and
+    // a #modify block with one never runs.
+    CHECK_STR(check_with_preload(&a,
+                                 "#run { #if false { x := ; } a := 0; b := 1 / a; }\n"
+                                 "main :: () {}\n"),
+              "1:25: expected an expression, found ';'\n");
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: (v: $T) #modify { #if false { x := ; } a := 0; return 1 / a == 0; } { }\n"
+                                 "main :: () { f(1); }\n"),
+              "1:41: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(a_generic_with_a_syntax_error_makes_no_instance) {
+    // Its uses get no type, whether they come before the generic or after
+    // it, so they say nothing more: a call's, and a generic operator's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "main :: () { s: string = generic(1); }\n"
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"),
+              "2:35: expected an expression, found ';'\n");
+    CHECK_STR(check_source(&a,
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"
+                           "main :: () { s: string = generic(1); }\n"),
+              "1:35: expected an expression, found ';'\n");
+    // But a call that is wrong besides says so, as a call of a procedure
+    // with a syntax error does: its arguments are counted against the
+    // generic's parameters before check_instance makes no instance
+    // (check_generic_call), whether the call comes before the generic, its
+    // body's names not walked yet, or after it.
+    CHECK_STR(check_source(&a,
+                           "main :: () { s: string = generic(1, 2); }\n"
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"),
+              "1:26: 'generic' takes 1 argument, but 2 were given\n"
+              "2:35: expected an expression, found ';'\n");
+    CHECK_STR(check_source(&a,
+                           "generic :: (a: $T) -> T { b := a +; return b; }\n"
+                           "main :: () { s: string = generic(1, 2); }\n"),
+              "1:35: expected an expression, found ';'\n"
+              "2:26: 'generic' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_source(&a,
+                           "once :: (a: int) -> int { b := a +; return b; }\n"
+                           "main :: () { once(1, 2); }\n"),
+              "1:35: expected an expression, found ';'\n"
+              "2:14: 'once' takes 1 argument, but 2 were given\n");
+    CHECK_STR(check_source(&a,
+                           "V :: struct { x: int; }\n"
+                           "main :: () { v: V; s: string = v + 1; }\n"
+                           "operator + :: (a: V, b: $T) -> T { c := b +; return c; }\n"),
+              "3:44: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_declaration_of_a_name_declared_already_says_nothing_more) {
+    // The broken statement's name is a guess, as a broken statement's
+    // declared names are: one its block declared already isn't said to be
+    // declared again, and its uses are the earlier one's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "pair :: () -> int, int { return 1, 2; }\n"
+                           "main :: () {\n"
+                           "    y := 1;\n"
+                           "    y := 1 +;\n"
+                           "    N :: 1;\n"
+                           "    N :: ;\n"
+                           "    a, b := pair();\n"
+                           "    a, b := ;\n"
+                           "    s: string = y;\n"
+                           "}\n"),
+              "4:13: expected an expression, found ';'\n"
+              "6:10: expected an expression, found ';'\n"
+              "8:13: expected an expression, found ';'\n"
+              "9:17: a value of type 'int' doesn't convert to 'string' implicitly\n");
+    // Nor is a whole declaration after it: a name the broken statement only
+    // guessed gives way to it, so once the mistake is fixed, nothing more is
+    // wrong. Its uses after it are the whole one's.
+    CHECK_STR(check_source(&a,
+                           "pair :: () -> int, int { return 1, 2; }\n"
+                           "main :: () {\n"
+                           "    defer x := 1;\n"
+                           "    x := 2;\n"
+                           "    y z := 2;\n"
+                           "    z := 3;\n"
+                           "    a := 1 +;\n"
+                           "    a := 1;\n"
+                           "    N :: ;\n"
+                           "    N :: 1;\n"
+                           "    b, c := ;\n"
+                           "    b, c := pair();\n"
+                           "    s: string = x;\n"
+                           "}\n"),
+              "3:11: a deferred statement can't declare anything: its block ends when it runs\n"
+              "5:7: expected ';', found identifier 'z'\n"
+              "7:13: expected an expression, found ';'\n"
+              "9:10: expected an expression, found ';'\n"
+              "11:13: expected an expression, found ';'\n"
+              "13:17: a value of type 'int' doesn't convert to 'string' implicitly\n");
     arena_free(&a);
 }
 
@@ -12869,6 +13096,10 @@ static void tree_parts(Ast *n, Array<Ast *> *nodes, Array<const void *> *buffers
         tree_parts(((Ast_Case *)n)->value, nodes, buffers);
         tree_parts(((Ast_Case *)n)->block, nodes, buffers);
         break;
+    case AST_ERROR:
+        tree_parts(((Ast_Error *)n)->partial, nodes, buffers);
+        tree_list(((Ast_Error *)n)->declares, nodes, buffers);
+        break;
     default: break;  // a leaf
     }
 }
@@ -12882,7 +13113,8 @@ static bool same_place(Position p, Position q) {
 // it, and the levels it counted: its pos and start, and what its kind keeps
 // besides, a directive's place, a '..', an '=', an '==', a '}', a
 // '#through', a literal's field names and theirs, a .NAME's name, a module's
-// type's qualifier (J in J.Value). A message about an instance's code
+// type's qualifier (J in J.Value), the last token a broken statement
+// skipped. A message about an instance's code
 // points where one about the generic's would.
 static bool same_places(Ast *to, Ast *from) {
     if (!same_place(to->pos, from->pos) || !same_place(to->start, from->start)) return false;
@@ -12933,6 +13165,7 @@ static bool same_places(Ast *to, Ast *from) {
                same_place(t->end, f->end);
     }
     case AST_CASE: return same_place(((Ast_Case *)to)->through, ((Ast_Case *)from)->through);
+    case AST_ERROR: return same_place(((Ast_Error *)to)->end, ((Ast_Error *)from)->end);
     default: return true;
     }
 }
@@ -13116,6 +13349,60 @@ TEST(clones_keep_scopes_and_qualifiers) {
         CHECK_EQ(w->qualifier_pos.col, 18);
         CHECK_STR(((Ast_Proc *)copies[0])->results[0]->qualifier, "J");
         CHECK_STR(((Ast_Var *)copies[2])->type_expr->qualifier, "J");
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(clones_keep_what_a_broken_statement_kept) {
+    // Issue #308: a body with a syntax error is copied as any other, though
+    // no instance is made of a generic with one. The copy keeps its
+    // procedure's syntax_error, each broken statement's (error) with the
+    // expression read before the error, the names it declares and whether
+    // it might declare any, and a broken declaration's name is still a
+    // guess (is_guess); it dumps as the original does and shares no node
+    // and no Array's buffer with it.
+    Arena a = arena_make();
+    Token_List *list = src("f :: () { x := a.; defer y := 1; #if A == { } }\n"
+                           "g :: (v: $T) -> T { w := v +; return w; }\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "1:18: expected a field's name, found ';'\n"
+                                         "1:26: a deferred statement can't declare anything: its block ends "
+                                         "when it runs\n"
+                                         "1:40: expected '{', found '=='\n"
+                                         "2:29: expected an expression, found ';'\n");
+    CHECK_EQ(file->procs.count, 2);
+    for (s64 n = 0; n < file->procs.count; n++) {
+        Ast_Proc *original = file->procs[n];
+        Ast_Proc *copy = (Ast_Proc *)ast_clone(&a, original);
+        CHECK_STR(ast_dump_node(&a, copy), string_cstr(&a, ast_dump_node(&a, original)));
+        CHECK(original->syntax_error && copy->syntax_error);
+        Ast *first = copy->body->statements[0];
+        CHECK(first->kind == AST_VAR && ((Ast_Var *)first)->is_guess);
+        Array<Ast *> original_nodes = {}, copy_nodes = {};
+        Array<const void *> original_buffers = {}, copy_buffers = {};
+        tree_parts(original, &original_nodes, &original_buffers);
+        tree_parts(copy, &copy_nodes, &copy_buffers);
+        CHECK_EQ(copy_nodes.count, original_nodes.count);
+        CHECK_EQ(copy_buffers.count, original_buffers.count);
+        for (s64 i = 0; i < copy_nodes.count && i < original_nodes.count; i++) {
+            CHECK_EQ(copy_nodes[i]->kind, original_nodes[i]->kind);
+            if (copy_nodes[i]->kind == original_nodes[i]->kind) {
+                CHECK(same_places(copy_nodes[i], original_nodes[i]));
+            }
+            for (s64 k = 0; k < original_nodes.count; k++) CHECK(copy_nodes[i] != original_nodes[k]);
+        }
+        for (s64 i = 0; i < copy_buffers.count; i++) {
+            for (s64 k = 0; k < original_buffers.count; k++) CHECK(copy_buffers[i] != original_buffers[k]);
+        }
+        array_free(&original_nodes);
+        array_free(&copy_nodes);
+        array_free(&original_buffers);
+        array_free(&copy_buffers);
+    }
+    if (file->procs.count == 2) {
+        CHECK_STR(ast_dump_node(&a, ast_clone(&a, file->procs[0])),
+                  "(proc f (params) (block (var x _ (error (name a))) (error (declares y)) (error (might_declare))))");
     }
     token_list_free(list);
     arena_free(&a);
@@ -13509,13 +13796,13 @@ TEST(generic_refusals) {
               "(values: ..int)\n"
               "2:14: only a foreign procedure can take C's '..'; a Rig procedure takes more arguments as '..T', as in "
               "(values: ..int)\n");
-    // A generic the parser gave up on is a broken entry: its calls say
-    // nothing more, a type given for its $T: Type included, while an
-    // argument's own mistake is still one.
+    // A generic the parser gave up on, its signature broken, is a broken
+    // entry: its calls say nothing more, a type given for its $T: Type
+    // included, while an argument's own mistake is still one.
     CHECK_STR(check_source(&a,
-                           "get :: ($T: Type) -> int { x := 1 return 0; }\n"
+                           "get :: ($T: Type) -> { return 0; }\n"
                            "main :: () { a := get(int); b := get([]int); c := get(nope); }\n"),
-              "1:35: expected ';', found 'return'\n"
+              "1:22: expected a type, found '{'\n"
               "2:55: unknown identifier 'nope'\n");
     // An instance whose own signature has a mistake, a default that doesn't
     // convert to its T, says it once, where it's made, and stays cached:
@@ -17961,12 +18248,11 @@ TEST(operator_use_mistakes) {
               "3:44: 'operator+(Vec2, Vec2)' must return a value on every path, and this one reaches its end\n"
               "4:38: operator == returns a bool, not 'int'\n"
               "14:12: '==' needs numbers, bools, pointers, procedure values, strings or enums, not 'Vec3'\n");
-    // One the parser gave up on says its syntax error alone (spec 9.2): a
-    // use of its operator that nothing declared matches might have called
-    // it, so it says nothing more, as a call of a broken procedure doesn't;
-    // a != of a broken ==, and an op= of a broken op= or op, too. One that
-    // matches another declaration still calls it, and a use of numbers is
-    // the built-in's.
+    // One with a syntax error in its body is kept, its broken statement
+    // given up (spec 7.13, 9.2): its uses find it, and say nothing more, nor
+    // does it about a missing return; a != of an == so, and an op= of an
+    // op= or an op so, too. One that matches another declaration still
+    // calls it, and a use of numbers is the built-in's.
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
                                  "Vec2 :: struct { x: float; y: float; }\n"
@@ -17986,6 +18272,21 @@ TEST(operator_use_mistakes) {
     Ast_Binary *u = (Ast_Binary *)main_value(tree, "u");
     CHECK(u->call && u->call->proc);
     if (u->call && u->call->proc) CHECK_STR(u->call->proc->name, "operator*(Vec2, float32)");
+    // One the parser gave up on, its signature's mistake, says that error
+    // alone (spec 9.2): a use of its operator that nothing declared matches
+    // might have called it, so it says nothing more, as a call of a broken
+    // procedure doesn't; a != of a broken ==, and an op= of a broken op= or
+    // op, too.
+    CHECK_STR(check_with_preload(&a,
+                                 "Vec2 :: struct { x: float; y: float; }\n"
+                                 "operator * :: (a: Vec2, b: Vec2) -> Vec2 #c_call { return a; }\n"
+                                 "operator == :: (a: Vec2, b: Vec2) -> bool #c_call { return a.x == b.x; }\n"
+                                 "operator += :: (a: *Vec2, b: Vec2) #c_call { }\n"
+                                 "main :: () {\n    v := Vec2.{1, 2};\n    t := v * v;\n    v *= v;\n"
+                                 "    n := v != v;\n    v += v;\n}\n"),
+              "2:42: an operator takes no '#c_call'\n"
+              "3:43: an operator takes no '#c_call'\n"
+              "4:36: an operator takes no '#c_call'\n");
     arena_free(&a);
 }
 

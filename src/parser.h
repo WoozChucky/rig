@@ -90,7 +90,9 @@
 //                                                                  expression: never a comparison)
 //   case        = 'case' [expression] ';' statement* ['#through' ';']
 //                                                                  (the statements up to the next 'case'
-//                                                                  or the '}'; no #through in the last)
+//                                                                  or the '}'; no #through in the last;
+//                                                                  one whose value or ';' fails keeps
+//                                                                  its statements)
 //   while       = 'while' expression block
 //   for         = 'for' ['*'] [IDENT ':'] expression ['..' expression] block
 //   defer       = 'defer' statement                                (any statement but a declaration)
@@ -213,17 +215,15 @@
 // (below). Deeper is "this expression is nested too deeply (more than 1000
 // levels)", at the start of the outermost expression, or "blocks are nested
 // too deeply (more than 1000 levels)", at the '{' or 'defer' one too many;
-// the declaration is then given up, as after any other error below, not only
-// the statement: the parser has no recovery inside a body (but for a
-// misplaced #load, which declares nothing and is skipped, see below), and
-// skipping just the statement would leave a variable it declares
-// (`x := ((...));`) undeclared, so every later use of it would be one more
-// message. Types nest at most 1000 levels too, each '*', '[]', '[N]' and
-// procedure type's '(' one, and the levels of types and expressions inside
-// each other count together: an array's count is read inside its '[N]'
-// level, size_of's, type_info's and a cast's type a level down. The level
-// one too many, when it's a '*' or '[', is "types are nested too deeply
-// (more than 1000 levels)", there.
+// the statement is then given up, as after any other error in a body
+// (below), the names it declares still declared (`x := ((...));` declares
+// x), so no later use of them is one more message; outside a body, the
+// declaration is. Types nest at most 1000 levels too, each '*', '[]', '[N]'
+// and procedure type's '(' one, and the levels of types and expressions
+// inside each other count together: an array's count is read inside its
+// '[N]' level, size_of's, type_info's and a cast's type a level down. The
+// level one too many, when it's a '*' or '[', is "types are nested too
+// deeply (more than 1000 levels)", there.
 //
 // Several results (spec 6.7) are a list of types after '->', with or
 // without parentheses: `divmod :: (a: int, b: int) -> int, int { ... }` or
@@ -389,11 +389,12 @@
 // statement (Ast_Defer). S is any statement but a declaration: its block
 // ends when it runs, so what it declared would end with it, unused. `defer
 // x := 1;` is "a deferred statement can't declare anything: its block ends
-// when it runs", at the declaration's first name, and the procedure is
-// given up, as after any error below; a declaration inside a deferred
-// block, if or #if is that block's, and fine. return, break and continue
-// parse after a defer: the checker refuses those that would leave the
-// deferred statement. S is a block of its own, for the nesting limit
+// when it runs", at the declaration's first name, and the statement is
+// given up, as after any error in a body (below), the names it declares
+// still declared, so their uses say nothing more; a declaration inside a
+// deferred block, if or #if is that block's, and fine. return, break and
+// continue parse after a defer: the checker refuses those that would leave
+// the deferred statement. S is a block of its own, for the nesting limit
 // above too: each defer is a level, at its keyword, so `defer { ... }` is
 // two. Only a body has blocks to leave: at the top level, a top-level #if's
 // branch included, a defer is "defer can only be in a body", at the
@@ -435,10 +436,11 @@
 // skips it up to its ';' (or, with no ';' first, to the end of its line, a
 // brace on it, or the end of the file) and goes on with the body or the
 // fields, which lose nothing by it; anywhere else, the declaration is given
-// up, as after any error below. Either way the file it names isn't loaded,
-// so the tree records that the program lacks it, as for a #load with no
-// string. So it does for a #load the recovery passes over, unreported, with
-// a declaration given up after another error.
+// up, as after any error below, or in a body the statement. Either way the
+// file it names isn't loaded, so the tree records that the program lacks
+// it, as for a #load with no string. So it does for a #load the recovery
+// passes over, unreported, with a declaration given up after another error,
+// or with a body's statement skipped after its error.
 //
 // `#import "Basic";` (spec 2.14) names a module, which the loader finds
 // and reads (load.h): the project's or one that ships with rig. The parser
@@ -543,33 +545,34 @@
 // the recovery below skips as at the top level, but stops at the '}' that
 // closes the branch, so a mistake inside it doesn't swallow what follows
 // the #if; and the end of the file before that '}' is "expected '}'"
-// there (unless a body never closed in the branch said so already), the
-// whole #if given up as a broken entry with no name. Otherwise the
-// recovery treats an #if as it treats a #run: it resumes at one that starts
-// a line outside any braces, and after a signature it's where the body's
-// '{' should be; one in column 1 is among the column-1 declarations a body
-// never closed is taken to end before (it doesn't end a body by itself:
-// unindented, it's a statement there; unless a branch of it, or of an #if
-// right inside one of its branches, declares a procedure, a struct or a
-// library, or holds a #run { }, which only a top-level #if's branch can,
-// and it then ends the body as a procedure's declaration does), the
-// skipping resumes at it inside braces too, as at a procedure's
-// declaration in column 1, and it ends a struct's fields.
+// there (unless a body never closed in the branch said so already, or the
+// file ends in a block comment never closed, which the lexer said ran over
+// the '}'), the whole #if given up as a broken entry
+// with no name. Otherwise the recovery treats an #if as it treats a #run: it
+// resumes at one that starts a line outside any braces, and after a
+// signature it's where the body's '{' should be; one in column 1 is among
+// the column-1 declarations a body never closed is taken to end before (it
+// doesn't end a body by itself: unindented, it's a statement there; unless a
+// branch of it, or of an #if right inside one of its branches, declares a
+// procedure, a struct or a library, or holds a #run { }, which only a
+// top-level #if's branch can, and it then ends the body as a procedure's
+// declaration does), the skipping resumes at it inside braces too, as at a
+// procedure's declaration in column 1, and it ends a struct's fields.
 //
-// Errors read "expected ';', found '}'". After one, the parser keeps what it
-// can of the declaration, its name, as a broken entry (Ast_Proc.is_broken;
-// the name only where the tokens still look like a declaration of it, as in
-// `greet () {`, `greet := () {`, `counter : int = 1 2;` or C's `counter int
-// = 0;`), skips to the next declaration (an identifier at the start of a
-// line, followed by '::', outside the braces of the body it gave up in, or a
-// procedure's, `name :: (`, in column 1; a global variable's name in column
-// 1, followed by ':' or ':=', outside any braces or parameter list; or a
-// #load, a #run, an #if or a #scope_ directive starting a line outside any
-// braces) and goes on. Stray tokens in front of a declaration's name
-// (`*greet :: () {}`) are reported and skipped, and the declaration after
-// them is parsed whole; so is a declaration later on the line of a global
-// that failed (`counter : int = 1 2; f :: () {}`), the global keeping its
-// name.
+// Errors read "expected ';', found '}'". After one outside a body (a body's
+// is below), the parser keeps what it can of the declaration, its name, as a
+// broken entry (Ast_Proc.is_broken; the name only where the tokens still look
+// like a declaration of it, as in `greet () {`, `greet := () {`, `counter :
+// int = 1 2;` or C's `counter int = 0;`), skips to the next declaration (an
+// identifier at the start of a line, followed by '::', outside the braces of
+// the body it gave up in, or a procedure's, `name :: (`, in column 1; a
+// global variable's name in column 1, followed by ':' or ':=', outside any
+// braces or parameter list; or a #load, a #run, an #if or a #scope_ directive
+// starting a line outside any braces) and goes on. Stray tokens in front of a
+// declaration's name (`*greet :: () {}`) are reported and skipped, and the
+// declaration after them is parsed whole; so is a declaration later on the
+// line of a global that failed (`counter : int = 1 2; f :: () {}`), the
+// global keeping its name.
 //
 // A body never closed ends at the end of the file or at a procedure's, a
 // struct's or a library's declaration in column 1 (`name :: (`, `Name ::
@@ -590,11 +593,97 @@
 // isn't reported. A struct is taken to end before the #loads in column 1
 // right before that point, the same way, but not before fields in column 1:
 // a field is written as a global is, so they stay its fields. Without them,
-// "expected '}'" is reported where the end was found.
+// "expected '}'" is reported where the end was found; but not at the end
+// of the file right after a block comment never closed, which the lexer
+// reported: it runs to the end of the file, the '}' with it (a string
+// never closed ends at its line, and swallows no '}'). The body ends there, and so does every block and switch of
+// it still open, each kept with what was read before that point, the
+// column-1 declarations dropped: the procedure is kept, a top-level #run {
+// } too, so its other statements are checked, and its calls against its
+// signature. It's marked as having a syntax error (Ast_Proc.syntax_error),
+// as after a statement's error (below): the statements after the end
+// might have returned, and the body is never run while compiling. A
+// #modify block never closed gives its declaration up, the body or the
+// fields after it never read; and a struct never closed is given up, a
+// broken entry, as an enum is.
+//
+// Inside a body, an error gives up the statement, not the procedure (spec
+// 9.2): the statement is an Ast_Error in its block, and the parser goes on
+// at its end, the token after a ';' outside the braces, parentheses and
+// brackets it opened (its own ';' when the error was said after it, as a
+// deferred declaration's is; one with only literals' braces open, a '.{'
+// not ending its line, does too, unless the next line is further right and
+// starts no statement), its block's '}' (one beginning a line left of the
+// statement's first token is, though a '{' it opened is open; one a ')' or
+// ']' later on its line closes a group opened before it around, and one a
+// ';' follows, aren't, but in a call the statement opened no '{' in), a
+// case or #through in a case, or the next line whose first token is at or
+// left of the statement's first, outside the braces it opened (but a line
+// starting with ')', ']' or else), whichever comes first, at least one
+// token on; a line at or left of it that starts a declaration or a
+// keyword's statement ends it inside a literal's '{' it opened too (but not
+// in an #if). Or back at a line it ran into before its error, one at or
+// left of it that starts a declaration or a keyword's statement, or, a
+// group open, holds a ';' and closes none, or one that starts with a name
+// and its ':=', ':' or '::', at any column, when the statement failed by
+// them with no group open, nor a brace but a literal's. Whatever it opened,
+// it ends at the end of the file or where a body never closed ends (above):
+// a block it opened and never closed ends there, and the top level resumes
+// there, as it would without the error; "expected '}'" isn't said there
+// when the statement's error was (`x := [1` at the end of the file).
+//
+// The names it would have declared are declared still: `x := 1 +;`, `x:
+// Vec2 = ;`, `N :: ;` and `a, b := ;` are the Ast_Var, Ast_Const or
+// Ast_Multi_Var they began, valued by the Ast_Error (a variable keeping the
+// type written when a '=' or the next line follows it), and any other
+// statement lists the names a ':', ':=' or '::' followed outside its
+// braces, parentheses and brackets, but not a field's (`a.b := 1;`) nor one
+// in a for's header, and the names before a value, a cast or an array's
+// type a ':=' or ':' was forgotten before (`count int = 5;`), or the names
+// of a list one is missing from (Ast_Error.declares); one starting with
+// #if, or whose declaration's name is missing (`:= 5;`, `a, , c := f();`),
+// might have declared any (Ast_Error.might_declare). Each name is a guess,
+// which gives way to a declaration of it in its block, before or after it,
+// silently; one in Ast_Error.declares, of a statement not written as a
+// declaration, to one visible there already too (`square 3;` hides no
+// procedure square). A switch's case whose value or ';' fails is skipped
+// the same way, from its value (but not at all when the value's first token
+// is one the case ends at, the switch's '}', a case, a #through, the end of
+// the file or a declaration only the top level has in column 1, or begins a
+// line and starts a declaration or a keyword's statement, the value
+// forgotten), and kept, the Ast_Error its value and its statements read
+// after it, so the switch is kept too.
+//
+// A header's expression that fails (an if's, an else's, a while's, a for's
+// after its iterator, a switch's, a push_context's), or is read whole with
+// more after it before the '{', is an Ast_Error alone when its block's '{'
+// follows on its line, and the block is read as any; a for's declares the
+// names its header would have (`for i 0..9 {` i), or might declare any
+// (`for : 0..9 {`). An else with neither an 'if' nor a '{' after it is an
+// arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
+// switch whose '==' was ("expected '=='"). A header whose '{' is missing is
+// given up with the lines right of it and a '}' at its column, a switch's
+// cases too, as its block; on the header's own line, a '}' is its block's
+// when the statement begins the line. An else where a statement starts in
+// an if's block, or a 'case' in a block inside a switch's case, ends the
+// blocks up to the if's (the case's statements), "expected '}'", its '}'
+// forgotten (an else that neither a '{' nor an 'if' follows, nor a '{' at
+// its line's end, is a statement that fails); and in a body whose '{'
+// nothing in the file closes, a line left of the block's first statement (a
+// case's 'case', its first on its line) and at or left of the column its
+// block's (or switch's) '{' line begins at, that '{' ending its line, but
+// not in column 1, ends that block or switch, once. The procedure is kept,
+// marked (Ast_Proc.syntax_error), so the checker says nothing of its
+// missing return and never runs it; a message said again, the same text at
+// the same place, as by a statement read again, is dropped. A misplaced
+// #load or #import the skipping passes over isn't reported, but its file is
+// lost, as above.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is
-// known to be declared, so its uses aren't reported as unknown.
+// known to be declared, so its uses aren't reported as unknown, and a
+// procedure whose body has a syntax error, or was never closed, is kept,
+// so the rest of its body is checked, and its calls.
 
 #pragma once
 
@@ -604,12 +693,14 @@
 // The declarations of one file's tokens (which end with TOKEN_EOF), parsed
 // into `file`, appended to its lists: the loader parses each file of a
 // program into one tree this way, a file's declarations after those of the
-// files loaded before it. Nodes are allocated in the arena; errors go to d.
-// A declaration with errors is appended to `file` as a broken entry, in its
-// place in source order. A top-level #if is appended to file->ifs, and the
-// declarations in its branches, broken entries included, stay in the
-// branches' blocks: they join the file's lists only once the loader takes
-// a branch (ast_add_declaration).
+// files loaded before it. Nodes are allocated in the arena; errors go to d. A
+// declaration whose syntax error is outside a body is appended to `file` as a
+// broken entry, in its place in source order; one with a statement of its
+// body that failed to parse, or whose body was never closed, is appended
+// whole, marked (Ast_Proc.syntax_error). A top-level #if is appended to
+// file->ifs, and the declarations in its branches, broken entries included,
+// stay in the branches' blocks: they join the file's lists only once the
+// loader takes a branch (ast_add_declaration).
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d);
 
 // parse_into on a new Ast_File: a file on its own.

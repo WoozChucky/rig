@@ -1,0 +1,15 @@
+tests/errors/body_recovery_lines.rig:11:7: error: expected ';', found ':='
+        b := 2;
+          ^
+tests/errors/body_recovery_lines.rig:14:5: error: expected ')', found identifier 'c'
+        c: int = "a string";
+        ^
+tests/errors/body_recovery_lines.rig:14:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        c: int = "a string";
+                 ^
+tests/errors/body_recovery_lines.rig:15:10: error: unterminated string literal
+        s := "unterminated;
+             ^
+tests/errors/body_recovery_lines.rig:17:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        e: int = "another";
+                 ^

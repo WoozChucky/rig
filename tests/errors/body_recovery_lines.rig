@@ -1,0 +1,20 @@
+// A statement that runs on into the next line, at or left of where it
+// starts, ends before that line when the line begins a declaration or a
+// keyword's statement (spec 9.2): `x := foo.` then `y := 2;` keeps y. An
+// unclosed parenthesis or string ends at its line too.
+#import "Basic";
+
+Vec2 :: struct { x: float; y: float; }
+
+lines :: (v: Vec2) {
+    a := v.
+    b := 2;
+    print("%\n", a, b);
+    print("unclosed %\n", b
+    c: int = "a string";
+    s := "unterminated;
+    d: int = s;
+    e: int = "another";
+}
+
+main :: () {}

@@ -1,0 +1,30 @@
+tests/errors/body_recovery_short_body.rig:22:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        a1: int = "real";
+                  ^
+tests/errors/body_recovery_short_body.rig:24:1: error: expected '}', found identifier 'directive_not_indented'
+    directive_not_indented :: () {
+    ^
+tests/errors/body_recovery_short_body.rig:31:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        b1: int = "real";
+                  ^
+tests/errors/body_recovery_short_body.rig:33:1: error: expected '}', found identifier 'cases_at_their_column'
+    cases_at_their_column :: (m: Mode) {
+    ^
+tests/errors/body_recovery_short_body.rig:43:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        c1: int = "real";
+                  ^
+tests/errors/body_recovery_short_body.rig:45:1: error: expected '}', found identifier 'tabs_under_spaces'
+    tabs_under_spaces :: (a: bool) {
+    ^
+tests/errors/body_recovery_short_body.rig:50:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        d1: int = "real";
+                  ^
+tests/errors/body_recovery_short_body.rig:52:1: error: expected '}', found identifier 'first_further_right'
+    first_further_right :: (a: bool) {
+    ^
+tests/errors/body_recovery_short_body.rig:57:15: error: a value of type 'string' doesn't convert to 'int' implicitly
+        e1: int = "real";
+                  ^
+tests/errors/body_recovery_short_body.rig:59:1: error: expected '}', found identifier 'main'
+    main :: () {}
+    ^
