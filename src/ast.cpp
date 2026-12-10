@@ -1292,7 +1292,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
 }
 
 // Visiting a node's children (ast_each_child): one, if there is one, and
-// each of a list.
+// each of a list; and the arms of an if's chain (ast_next_arm).
 
 static void visit_child(Ast *child, void (*visit)(Ast *, void *), void *data) {
     if (child) visit(child, data);
@@ -1368,14 +1368,15 @@ void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data
         Ast_If *branch = (Ast_If *)node;
         visit_child(branch->condition, visit, data);
         visit_child(branch->then_block, visit, data);
-        visit_child(branch->else_part, visit, data);
+        // Its else part, unless that's the next arm (ast_next_arm).
+        if (!ast_next_arm(branch)) visit_child(branch->else_part, visit, data);
         break;
     }
     case AST_IF_DIRECTIVE: {
         Ast_If_Directive *arm = (Ast_If_Directive *)node;
         visit_child(arm->condition, visit, data);
         visit_child(arm->then_block, visit, data);
-        visit_child(arm->else_part, visit, data);
+        if (!ast_next_arm(arm)) visit_child(arm->else_part, visit, data);
         break;
     }
     case AST_WHILE: {
@@ -1488,6 +1489,13 @@ void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data
     case AST_ALIAS:
     case AST_LIBRARY: break;
     }
+}
+
+Ast *ast_next_arm(Ast *node) {
+    Ast *part = nullptr;
+    if (node->kind == AST_IF) part = ((Ast_If *)node)->else_part;
+    if (node->kind == AST_IF_DIRECTIVE) part = ((Ast_If_Directive *)node)->else_part;
+    return part && part->kind == node->kind ? part : nullptr;
 }
 
 static String finish(Arena *a, Array<u8> *buffer) {

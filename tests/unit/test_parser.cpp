@@ -6581,25 +6581,29 @@ static s64 text_offset(const char *text, Position at) {
     return offset < length ? offset : length;
 }
 
-// Adds node's line to r's ranges, then its children's (ast_each_child).
+// Adds node's line to r's ranges, then its children's (ast_each_child); an
+// if's arms after it, along a loop (ast_next_arm), as every walk follows
+// them.
 static void add_range(Ast *node, void *data) {
     Ranges *r = (Ranges *)data;
-    s64 from = text_offset(r->text, node->start);
-    s64 to = text_offset(r->text, node->span_end);
-    Array<u8> text = {};
-    for (s64 i = from; i >= 0 && i < to; i++) {
-        if (r->text[i] == '\n') {
-            array_add(&text, (u8)'\\');
-            array_add(&text, (u8)'n');
-        } else {
-            array_add(&text, (u8)r->text[i]);
+    for (; node; node = ast_next_arm(node)) {
+        s64 from = text_offset(r->text, node->start);
+        s64 to = text_offset(r->text, node->span_end);
+        Array<u8> text = {};
+        for (s64 i = from; i >= 0 && i < to; i++) {
+            if (r->text[i] == '\n') {
+                array_add(&text, (u8)'\\');
+                array_add(&text, (u8)'n');
+            } else {
+                array_add(&text, (u8)r->text[i]);
+            }
         }
+        String line = string_printf(r->a, "%d:%d-%d:%d " STR_FMT, node->start.line, node->start.col,
+                                    node->span_end.line, node->span_end.col, (int)text.count, (const char *)text.data);
+        array_free(&text);
+        array_add(&r->ranges, Node_Range{node->start, node->span_end, line});
+        ast_each_child(node, add_range, data);
     }
-    String line = string_printf(r->a, "%d:%d-%d:%d " STR_FMT, node->start.line, node->start.col,
-                                node->span_end.line, node->span_end.col, (int)text.count, (const char *)text.data);
-    array_free(&text);
-    array_add(&r->ranges, Node_Range{node->start, node->span_end, line});
-    ast_each_child(node, add_range, data);
 }
 
 // Whether range a comes before range b: by start, and the longer first.
@@ -6610,18 +6614,17 @@ static bool range_before(Node_Range *a, Node_Range *b) {
     return a->end.col > b->end.col;
 }
 
-// Every node `text` parses to that its procedures, globals, runs and loads
-// reach (ast_each_child), one line each, `L:C-L:C TEXT`: its range and the
-// text in it, each line break written \n. Sorted by start, the longer
-// range first.
-static String ranges_dump(Arena *a, const char *text) {
-    Token_List *list = src(text);
-    Ast_File *file = parse(list->tokens, a, &list->diag);
+// Every node of `file`, made from `text`, that its procedures, globals,
+// runs, loads and top-level #ifs reach (ast_each_child), one line each,
+// `L:C-L:C TEXT`: its range and the text in it, each line break written
+// \n. Sorted by start, the longer range first.
+static String tree_ranges(Arena *a, const char *text, Ast_File *file) {
     Ranges r = {a, text, {}};
     for (s64 i = 0; i < file->procs.count; i++) add_range(file->procs[i], &r);
     for (s64 i = 0; i < file->globals.count; i++) add_range(file->globals[i], &r);
     for (s64 i = 0; i < file->runs.count; i++) add_range(file->runs[i], &r);
     for (s64 i = 0; i < file->loads.count; i++) add_range(file->loads[i], &r);
+    for (s64 i = 0; i < file->ifs.count; i++) add_range(file->ifs[i], &r);
     // Insertion sort, stable: a program's nodes are few.
     for (s64 i = 1; i < r.ranges.count; i++) {
         Node_Range range = r.ranges[i];
@@ -6634,6 +6637,13 @@ static String ranges_dump(Arena *a, const char *text) {
         dump = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(dump), STR_ARG(r.ranges[i].line));
     }
     array_free(&r.ranges);
+    return dump;
+}
+
+// The ranges of what `text` parses to (tree_ranges).
+static String ranges_dump(Arena *a, const char *text) {
+    Token_List *list = src(text);
+    String dump = tree_ranges(a, text, parse(list->tokens, a, &list->diag));
     token_list_free(list);
     return dump;
 }
@@ -6693,5 +6703,314 @@ TEST(a_broken_statement_has_its_range) {
     String dump = ranges_dump(&a, "f :: () {\n    x := 1 +;\n}\n");
     CHECK_EQ(lines_equal(dump, "2:5-2:14 x := 1 +;"), 2);
     CHECK_EQ(lines_equal(dump, "2:10-2:11 1"), 1);
+    arena_free(&a);
+}
+
+TEST(ranges_of_parentheses_arms_and_assignments) {
+    // A value in parentheses spans them, balanced; an if's arm holds the
+    // arms after it, each to the chain's end; an assignment starts at its
+    // first target.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "f :: () {\n"
+                              "    x := (a + b) * (c);\n"
+                              "    if a { b(); } else if c { d(); } else { e(); }\n"
+                              "    a, b = g();\n"
+                              "    x += 1;\n"
+                              "}\n"),
+              "1:1-6:2 f :: () {\\n    x := (a + b) * (c);\\n    if a { b(); } else if c { d(); } else { e(); }\\n"
+              "    a, b = g();\\n    x += 1;\\n}\n"
+              "1:9-6:2 {\\n    x := (a + b) * (c);\\n    if a { b(); } else if c { d(); } else { e(); }\\n    a, b = g();\\n"
+              "    x += 1;\\n}\n"
+              "2:5-2:24 x := (a + b) * (c);\n"
+              "2:10-2:23 (a + b) * (c)\n"
+              "2:10-2:17 (a + b)\n"
+              "2:11-2:12 a\n"
+              "2:15-2:16 b\n"
+              "2:20-2:23 (c)\n"
+              "3:5-3:51 if a { b(); } else if c { d(); } else { e(); }\n"
+              "3:8-3:9 a\n"
+              "3:10-3:18 { b(); }\n"
+              "3:12-3:15 b()\n"
+              "3:12-3:13 b\n"
+              "3:24-3:51 if c { d(); } else { e(); }\n"
+              "3:27-3:28 c\n"
+              "3:29-3:37 { d(); }\n"
+              "3:31-3:34 d()\n"
+              "3:31-3:32 d\n"
+              "3:43-3:51 { e(); }\n"
+              "3:45-3:48 e()\n"
+              "3:45-3:46 e\n"
+              "4:5-4:16 a, b = g();\n"
+              "4:5-4:6 a\n"
+              "4:8-4:9 b\n"
+              "4:12-4:15 g()\n"
+              "4:12-4:13 g\n"
+              "5:5-5:12 x += 1;\n"
+              "5:5-5:6 x\n"
+              "5:10-5:11 1\n");
+    arena_free(&a);
+}
+
+TEST(ranges_of_loops_cases_and_literals) {
+    // A for's named iterator spans its name, the implicit it and it_index
+    // the 'for'; each name of a multiple declaration spans itself; a case, and
+    // its statements' block, end with its last statement; a literal's
+    // written type spans what names it.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "f :: () {\n"
+                              "    for i: 0..n { a(); }\n"
+                              "    for xs { }\n"
+                              "    a, b := g();\n"
+                              "    if x == {\n"
+                              "    case 1;\n"
+                              "        a();\n"
+                              "        b();\n"
+                              "    case;\n"
+                              "    }\n"
+                              "    p := Pair(u8, u8).{};\n"
+                              "    v := J.Value.{};\n"
+                              "    t := T.{};\n"
+                              "}\n"),
+              "1:1-14:2 f :: () {\\n    for i: 0..n { a(); }\\n    for xs { }\\n    a, b := g();\\n    if x == {\\n"
+              "    case 1;\\n        a();\\n        b();\\n    case;\\n    }\\n    p := Pair(u8, u8).{};\\n"
+              "    v := J.Value.{};\\n    t := T.{};\\n}\n"
+              "1:9-14:2 {\\n    for i: 0..n { a(); }\\n    for xs { }\\n    a, b := g();\\n    if x == {\\n    case 1;\\n"
+              "        a();\\n        b();\\n    case;\\n    }\\n    p := Pair(u8, u8).{};\\n    v := J.Value.{};\\n"
+              "    t := T.{};\\n}\n"
+              "2:5-2:25 for i: 0..n { a(); }\n"
+              "2:5-2:8 for\n"
+              "2:9-2:10 i\n"
+              "2:12-2:13 0\n"
+              "2:15-2:16 n\n"
+              "2:17-2:25 { a(); }\n"
+              "2:19-2:22 a()\n"
+              "2:19-2:20 a\n"
+              "3:5-3:15 for xs { }\n"
+              "3:5-3:8 for\n"
+              "3:5-3:8 for\n"
+              "3:9-3:11 xs\n"
+              "3:12-3:15 { }\n"
+              "4:5-4:17 a, b := g();\n"
+              "4:5-4:6 a\n"
+              "4:8-4:9 b\n"
+              "4:13-4:16 g()\n"
+              "4:13-4:14 g\n"
+              "5:5-10:6 if x == {\\n    case 1;\\n        a();\\n        b();\\n    case;\\n    }\n"
+              "5:8-5:9 x\n"
+              "6:5-8:13 case 1;\\n        a();\\n        b();\n"
+              "6:5-8:13 case 1;\\n        a();\\n        b();\n"
+              "6:10-6:11 1\n"
+              "7:9-7:12 a()\n"
+              "7:9-7:10 a\n"
+              "8:9-8:12 b()\n"
+              "8:9-8:10 b\n"
+              "9:5-9:10 case;\n"
+              "9:5-9:10 case;\n"
+              "11:5-11:26 p := Pair(u8, u8).{};\n"
+              "11:10-11:25 Pair(u8, u8).{}\n"
+              "11:10-11:22 Pair(u8, u8)\n"
+              "11:15-11:17 u8\n"
+              "11:19-11:21 u8\n"
+              "12:5-12:21 v := J.Value.{};\n"
+              "12:10-12:20 J.Value.{}\n"
+              "12:10-12:17 J.Value\n"
+              "13:5-13:15 t := T.{};\n"
+              "13:10-13:14 T.{}\n"
+              "13:10-13:11 T\n");
+    arena_free(&a);
+}
+
+TEST(ranges_of_declarations) {
+    // A declaration starts at its first token, a named import's at its
+    // name, a using or $ parameter's and a using field's at the 'using' or
+    // the '$'; a top-level #run { }'s procedure is the run's range.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "J :: #import \"json\";\n"
+                              "E :: enum u8 { A; B :: 5; }\n"
+                              "S :: union #tagged u8 { a: int; b: float; }\n"
+                              "T :: struct { using v: V; union { a: int; b: float; }; }\n"
+                              "P :: struct (N: int) { a: [N]int; }\n"
+                              "g :: (using p: P, $N: int, $U: Type) {}\n"
+                              "#run {}\n"),
+              "1:1-1:21 J :: #import \"json\";\n"
+              "2:1-2:28 E :: enum u8 { A; B :: 5; }\n"
+              "2:11-2:13 u8\n"
+              "2:16-2:18 A;\n"
+              "2:19-2:26 B :: 5;\n"
+              "2:24-2:25 5\n"
+              "3:1-3:44 S :: union #tagged u8 { a: int; b: float; }\n"
+              "3:20-3:22 u8\n"
+              "3:25-3:32 a: int;\n"
+              "3:28-3:31 int\n"
+              "3:33-3:42 b: float;\n"
+              "3:36-3:41 float\n"
+              "4:1-4:57 T :: struct { using v: V; union { a: int; b: float; }; }\n"
+              "4:15-4:26 using v: V;\n"
+              "4:24-4:25 V\n"
+              "4:27-4:55 union { a: int; b: float; };\n"
+              "4:27-4:54 union { a: int; b: float; }\n"
+              "4:35-4:42 a: int;\n"
+              "4:38-4:41 int\n"
+              "4:43-4:52 b: float;\n"
+              "4:46-4:51 float\n"
+              "5:1-5:36 P :: struct (N: int) { a: [N]int; }\n"
+              "5:14-5:20 N: int\n"
+              "5:17-5:20 int\n"
+              "5:24-5:34 a: [N]int;\n"
+              "5:27-5:33 [N]int\n"
+              "5:28-5:29 N\n"
+              "5:30-5:33 int\n"
+              "6:1-6:40 g :: (using p: P, $N: int, $U: Type) {}\n"
+              "6:7-6:17 using p: P\n"
+              "6:16-6:17 P\n"
+              "6:19-6:26 $N: int\n"
+              "6:23-6:26 int\n"
+              "6:28-6:36 $U: Type\n"
+              "6:32-6:36 Type\n"
+              "6:38-6:40 {}\n"
+              "7:1-7:8 #run {}\n"
+              "7:1-7:8 #run {}\n"
+              "7:6-7:8 {}\n");
+    arena_free(&a);
+}
+
+TEST(ranges_of_a_top_level_if) {
+    // Each arm holds the arms after it; each branch's block its '}'.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "#if A { B :: 1; } else #if C { D :: 2; } else { E :: 3; }\n"),
+              "1:1-1:58 #if A { B :: 1; } else #if C { D :: 2; } else { E :: 3; }\n"
+              "1:5-1:6 A\n"
+              "1:7-1:18 { B :: 1; }\n"
+              "1:9-1:16 B :: 1;\n"
+              "1:14-1:15 1\n"
+              "1:24-1:58 #if C { D :: 2; } else { E :: 3; }\n"
+              "1:28-1:29 C\n"
+              "1:30-1:41 { D :: 2; }\n"
+              "1:32-1:39 D :: 2;\n"
+              "1:37-1:38 2\n"
+              "1:47-1:58 { E :: 3; }\n"
+              "1:49-1:56 E :: 3;\n"
+              "1:54-1:55 3\n");
+    arena_free(&a);
+}
+
+TEST(ranges_of_broken_headers_and_loads) {
+    // A load missing its ';' ends at its string; a header with nothing
+    // before its '{' is an empty error there.
+    Arena a = arena_make();
+    CHECK_STR(ranges_dump(&a, "#import \"Basic\""), "1:1-1:16 #import \"Basic\"\n");
+    String dump = ranges_dump(&a, "f :: () {\n    while { }\n}\n");
+    CHECK_EQ(lines_equal(dump, "2:11-2:11 "), 1);
+    arena_free(&a);
+}
+
+TEST(a_modify_block_has_its_range) {
+    // A #modify block, reached through its generic (Ast_Proc.modify), is a
+    // procedure from its directive to its '}'; its results, written
+    // nowhere, span the directive.
+    Arena a = arena_make();
+    const char *text = "g :: ($T: Type) #modify { return true; } {}\n";
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK(file->procs.count == 1 && file->procs[0]->modify);
+    if (file->procs.count == 1 && file->procs[0]->modify) {
+        Ranges r = {&a, text, {}};
+        add_range(file->procs[0]->modify->proc, &r);
+        String dump = string_printf(&a, "");
+        for (s64 i = 0; i < r.ranges.count; i++) {
+            dump = string_printf(&a, STR_FMT STR_FMT "\n", STR_ARG(dump), STR_ARG(r.ranges[i].line));
+        }
+        CHECK_STR(dump, "1:17-1:41 #modify { return true; }\n"
+                        "1:17-1:24 #modify\n"
+                        "1:17-1:24 #modify\n"
+                        "1:25-1:41 { return true; }\n"
+                        "1:27-1:39 return true;\n"
+                        "1:34-1:38 true\n");
+        array_free(&r.ranges);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+// How many arms an if's chain, or an #if's, has from `first`, walked as
+// every walk does: along a loop (ast_next_arm), no call deeper an arm.
+static s64 count_arms(Ast *first) {
+    s64 arms = 0;
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) arms++;
+    return arms;
+}
+
+static void count_child(Ast *, void *data) {
+    (*(s64 *)data)++;
+}
+
+TEST(a_walk_follows_10000_arms_along_a_loop) {
+    // An arm's next arm is no child of it (ast_each_child), so a walk that
+    // recurses through its children goes no deeper an arm: a chain of
+    // generated arms may be long (else_if_chains_of_10000_arms).
+    const s64 ARMS = 10000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(2 * ARMS * 64 + 4096), 1);
+    char *at = text;
+    at += sprintf(at, "f :: () {\n");
+    at = else_if_arms(at, ARMS, "    ", "g(%lld);");
+    at += sprintf(at, "    else { }\n");
+    for (s64 i = 0; i < ARMS; i++) {
+        at += sprintf(at, "    %s#if X == %lld { g(%lld); }\n", i ? "else " : "", (long long)i, (long long)i);
+    }
+    sprintf(at, "}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    Ast_Block *body = file->procs[0]->body;
+    CHECK_EQ(body->statements.count, 2);
+    for (s64 i = 0; i < body->statements.count; i++) {
+        Ast *first = body->statements[i];
+        CHECK_EQ(count_arms(first), ARMS);
+        // The first arm's children: its condition and its block, not the
+        // arm after it.
+        s64 children = 0;
+        ast_each_child(first, count_child, &children);
+        CHECK_EQ(children, 2);
+    }
+    // And the whole tree, walked as the range tests walk it.
+    Ranges r = {&a, text, {}};
+    add_range(file->procs[0], &r);
+    CHECK(r.ranges.count > 2 * ARMS * 4);
+    array_free(&r.ranges);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_clone_keeps_its_ranges) {
+    // ast_clone copies every node's range (node_like): an instance's, a
+    // struct instance's and every other clone's nodes span the text their
+    // original does.
+    Arena a = arena_make();
+    const char *text = "f :: (n: int) -> int {\n"
+                       "    x := (n + 1) * 2;\n"
+                       "    if x > 2 { return x; } else if x < 0 { return 0; }\n"
+                       "    for i: 0..n { x += i; }\n"
+                       "    return x;\n"
+                       "}\n";
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    Ranges original = {&a, text, {}};
+    add_range(file->procs[0], &original);
+    Ranges clone = {&a, text, {}};
+    add_range(ast_clone(&a, file->procs[0]), &clone);
+    CHECK_EQ(clone.ranges.count, original.ranges.count);
+    for (s64 i = 0; i < original.ranges.count && i < clone.ranges.count; i++) {
+        CHECK(string_eq(clone.ranges[i].line, original.ranges[i].line));
+    }
+    CHECK(original.ranges.count > 20);
+    CHECK_STR(original.ranges[0].line, "1:1-6:2 f :: (n: int) -> int {\\n    x := (n + 1) * 2;\\n    if x > 2 { "
+                                       "return x; } else if x < 0 { return 0; }\\n    for i: 0..n { x += i; }\\n    "
+                                       "return x;\\n}");
+    array_free(&original.ranges);
+    array_free(&clone.ranges);
+    token_list_free(list);
     arena_free(&a);
 }

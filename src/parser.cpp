@@ -3578,7 +3578,8 @@ static Ast_Type *parse_whole_type(Parser *p) {
 // A parameter named operator, `(operator: int)`, is a keyword where a name
 // goes: "'operator' is a keyword; ...", at it (operator_keyword_misused).
 static Ast_Param *parse_param(Parser *p) {
-    bool is_using = peek(p)->kind == TOKEN_USING;
+    Token *first = peek(p);  // where its range starts: the 'using' or the '$' too
+    bool is_using = first->kind == TOKEN_USING;
     if (is_using) advance(p);
     Token *dollar = peek(p)->kind == TOKEN_DOLLAR ? advance(p) : nullptr;
     if (peek(p)->kind == TOKEN_OPERATOR && after_a_name(peek(p, 1)->kind)) {
@@ -3593,6 +3594,7 @@ static Ast_Param *parse_param(Parser *p) {
     }
     if (!expect(p, TOKEN_COLON)) return nullptr;
     Ast_Param *param = ast_new<Ast_Param>(p->arena, AST_PARAM, name->pos);
+    param->start = first->pos;
     param->name = name->text;
     param->is_using = is_using;
     if (dollar) {
@@ -4078,6 +4080,7 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
             array_add(&s->fields, field);
             continue;
         }
+        Token *first = field_name;  // where its range starts: the 'using' too
         bool is_using = field_name->kind == TOKEN_USING;
         if (is_using) {
             if (s->is_tagged) {
@@ -4095,6 +4098,7 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
         advance(p);
         if (!expect(p, TOKEN_COLON)) return false;
         Ast_Field *field = ast_new<Ast_Field>(p->arena, AST_FIELD, field_name->pos);
+        field->start = first->pos;
         field->name = field_name->text;
         field->is_using = is_using;
         field->type_expr = parse_whole_type(p);
@@ -4354,6 +4358,7 @@ static Ast *parse_load(Parser *p, Token *alias) {
     if (alias) {
         load->alias = alias->text;
         load->alias_pos = alias->pos;
+        load->start = alias->pos;  // its range holds its name, as a library's does
     }
     // It ends at its ';', or, missing it, at its string: what the recovery
     // passes over after it isn't its own.

@@ -118,17 +118,21 @@ struct Ast {
                        // outermost '(' around it included; a message about a whole
                        // value points here (ast_new sets it to pos, the parser
                        // moves it left for operators, calls, parentheses, a
-                       // module's type, J.Value, and an assignment, to its first
-                       // target)
+                       // module's type, J.Value, an assignment, to its first
+                       // target, a named import, to its name, and a using or $
+                       // parameter and a using field, to the 'using' or the '$')
     Position span_end; // just past its last token, set by the parser (parser.h's "Positions"): the node's
                        // range is start to span_end. A statement's or a declaration's includes its ';', a
                        // block's and a body's their '}', an expression's none (an expression statement,
                        // f(x);, is its expression's node), and one in parentheses, whose start is at the
-                       // outermost '(', the matching ')'. The checker gives the nodes it makes at a
-                       // written name that name's end (check_expr.cpp's name_module_member, member_link,
-                       // place_named_values); {} for one it makes with no text of its own (an instance's
-                       // binding, an enum member's implicit value, a #modify return's empty message).
-                       // Not the derived nodes' `end` fields, which each mean something else
+                       // outermost '(', the matching ')'. Of the nodes the checker makes, these have
+                       // a range (check_expr.cpp): name_module_member's name the member's, J.x;
+                       // member_link's members (member_chain's, a using parameter's field chain) the
+                       // written name's end; place_named_values' group literal from its first name to
+                       // its last value's end. Any other it makes has {} (an instance's binding, an
+                       // enum member's implicit value, an operator's call, a case's it, a #modify
+                       // return's empty message, ...). Not the derived nodes' `end` fields, which each
+                       // mean something else
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
@@ -1468,8 +1472,22 @@ Ast *ast_clone(Arena *a, Ast *node);
 // which no clone has: a walk reaches it through Ast_Proc.modify and
 // Ast_Struct.modify. After checking, a child may be one the checker put in
 // the parser's place (a literal's group of named values,
-// place_named_values; a J.x member made a name, name_module_member).
+// place_named_values; a J.x member made a name, name_module_member; the
+// members on the way to a field reached through anonymous members or using
+// fields, member_chain), or one it put where the parser left none (an
+// enum member written without a value gets one, its range {}).
+//
+// An if's or an #if's next arm (else if, else #if) is no child of it,
+// though its else part: a chain of generated arms may be long (parse_if),
+// so a walk recursing through visit would go one call deeper an arm. A
+// walk follows the arms along a loop instead (ast_next_arm), as ast_clone
+// does, and visits each arm's children; the last arm's else block is a
+// child of it.
 void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data);
+
+// The arm after `node` in an if's chain or an #if's (its else part, when
+// that is an arm of its kind); null for the last arm and any other node.
+Ast *ast_next_arm(Ast *node);
 
 // The binary operator a compound assignment applies: TOKEN_PLUS for
 // TOKEN_PLUS_EQUAL (x += e is x = x + e), and so on.

@@ -4699,19 +4699,21 @@ static Type *check_using_name(Checker *c, Ast_Name *name, Using_Name *through) {
                        "a default value can't use '" STR_FMT "', a field of the parameter '" STR_FMT "'",
                        STR_ARG(name->name), STR_ARG(param->name));
         } else {
+            // The base and every member, the last's too, are at the name
+            // written, and span it, its parentheses left out as their
+            // start leaves them.
+            Position end = {name->pos.file, name->pos.line, name->pos.col + (s32)name->name.count};
             Ast_Name *base = ast_new<Ast_Name>(c->arena, AST_NAME, name->pos);
-            base->span_end = name->span_end;
+            base->span_end = end;
             base->name = param->name;
             base->decl = param;
             base->type = param->type;
-            // Every member, the last's too, is at the name written, and
-            // spans it.
             Type *s = using_struct(param);
-            Ast *chain = member_chain(c, base, &s, through->path, name->pos, name->pos, name->span_end);
+            Ast *chain = member_chain(c, base, &s, through->path, name->pos, name->pos, end);
             s32 last = through->path[through->path.count - 1];
             // The last field's type may be a late one's, not made yet.
             check_late_field(c, s, last);
-            name->through = member_link(c, chain, s, last, name->pos, name->pos, name->span_end);
+            name->through = member_link(c, chain, s, last, name->pos, name->pos, end);
             t = name->through->type;
         }
     }

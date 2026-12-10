@@ -563,10 +563,11 @@
 // point, its name, its operator or its keyword (a call's '(', a member's
 // name); start, its first token, which is left of pos for an operator, a
 // call, a member, an element, a literal of a written type, a module's type
-// (J.Value) and an assignment (its first target's), and moves to the
-// outermost '(' of a value in parentheses; and span_end, just past its
-// last token. Its range, start to span_end, is what an editor shows of
-// it. A declaration's and a statement's range holds its ';' (a
+// (J.Value), an assignment (its first target's), a named import (its
+// name's, J :: #import "json";) and a using or $ parameter and a using
+// field (at the 'using' or the '$'), and moves to the outermost '(' of a
+// value in parentheses; and span_end, just past its last token. Its range,
+// start to span_end, is what an editor shows of it. A declaration's and a statement's range holds its ';' (a
 // variable's, a constant's, a field's, an enum member's, an assignment's,
 // a return's, a break's, a defer's, a load's), and a block's, a body's, a
 // struct's, an enum's and a switch's their '}'; an expression's never

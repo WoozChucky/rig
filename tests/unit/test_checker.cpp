@@ -19566,9 +19566,50 @@ TEST(named_import_reaches_public_names) {
     }
     Ast *f = main_value(tree, "f");
     CHECK(f->kind == AST_NAME && ((Ast_Name *)f)->module && ((Ast_Name *)f)->decl == parse);
+    // The name made of J.parse spans it, as the member did.
+    CHECK_EQ(f->start.line, 8);
+    CHECK_EQ(f->start.col, 10);
+    CHECK_EQ(f->span_end.line, 8);
+    CHECK_EQ(f->span_end.col, 17);
     CHECK(find_local(main->body, "p")->type == type_pointer_to(value));
     CHECK_STR(value->scope_name, "m");
     CHECK_STR(value->qualified_name, "m.Value");
+    arena_free(&a);
+}
+
+TEST(nodes_the_checker_makes_have_their_ranges) {
+    // A literal's group of named values (place_named_values) spans its
+    // first name to its last value; the members on the way to a field
+    // reached through a using field (member_chain) span the member written;
+    // a using parameter's field chain (Ast_Name.through) spans the name
+    // written, its parentheses left out (issue #309).
+    Arena a = arena_make();
+    const char *text = "S :: struct { k: int; union { a: int; b: float; }; }\n"
+                       "Entity :: struct { id: int; }\n"
+                       "P :: struct { using e: Entity; }\n"
+                       "main :: () { s := S.{k = 1, a = 2}; }\n"
+                       "get :: (p: P) -> int { return p.id; }\n"
+                       "own :: (using p: P) -> int { return (id); }\n";
+    Checked c = check_src(&a, text);
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    String dump = tree_ranges(&a, text, c.file);
+    CHECK_EQ(lines_equal(dump, "4:29-4:34 a = 2"), 1);
+    CHECK_EQ(lines_equal(dump, "5:31-5:35 p.id"), 2);
+    Ast_Proc *own = (Ast_Proc *)top_level_named(c.file, "own");
+    Ast_Name *id = (Ast_Name *)((Ast_Return *)own->body->statements[0])->values[0];
+    CHECK(id->kind == AST_NAME && id->through);
+    if (id->kind == AST_NAME && id->through) {
+        Ast_Member *e = (Ast_Member *)((Ast_Member *)id->through)->operand;
+        Ast *base = e->operand;
+        Ast *chain[] = {id->through, e, base};
+        for (Ast *node : chain) {
+            CHECK_EQ(node->start.line, 6);
+            CHECK_EQ(node->start.col, 38);
+            CHECK_EQ(node->span_end.line, 6);
+            CHECK_EQ(node->span_end.col, 40);
+        }
+    }
+    token_list_free(c.list);
     arena_free(&a);
 }
 
