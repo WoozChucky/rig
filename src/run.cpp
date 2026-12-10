@@ -399,7 +399,7 @@ static Ast *bake_value(Baking *b, Type *t, const u8 *at) {
                                                     : "%s failed: its result holds a view with a negative count");
         }
         if (t->kind == TYPE_VIEW) {
-            Type *array = check_array_type(b->c, t->element, (u64)count, b->at);
+            Type *array = check_array_type(b->c, t->element, (u64)count, b->at, {});
             Ast *elements = array ? bake_elements(b, array, data) : nullptr;
             if (elements && t->element == type_from_name(str("u8"))) {
                 ((Ast_Literal *)elements)->text = baked_string(b, data, count);

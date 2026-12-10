@@ -181,9 +181,10 @@ Array<Token> lex(Diagnostics *d, s32 file, Arena *a);
 
 // The column just past the token that starts at `at` in `text` (a file's
 // whole text, as Source_File.text), by the rules above, reported nowhere:
-// a bad token ends where its TOKEN_ERROR does. At a line's end, past the
-// text, or on line 0, it is at.col + 1. A '*' after a '.' token ends alone,
-// as lex() reads it, unless a comment comes between them. At a comment, the
-// end is that of its '/*', or of a line comment's line. For a diagnostic's
-// end (diag_fill_ends).
+// a bad token ends where its TOKEN_ERROR does, and an unknown escape, at its
+// '\', after the byte that follows. At a line's end, past the text, or on
+// line 0, it is at.col + 1. A '*' after a '.' token ends alone, as lex()
+// reads it, unless a comment comes between them; a '.' inside a string or a
+// comment is no token. At a comment, the end is that of its '/*', or of a
+// line comment's line. For a diagnostic's end (diag_fill_ends).
 s32 lex_token_end(String text, Position at);

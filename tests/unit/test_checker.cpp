@@ -20741,3 +20741,63 @@ TEST(diagnostics_have_ranges) {
               "4:13-4:14: expected an expression, found ';'\n");
     arena_free(&a);
 }
+
+TEST(whole_value_messages_span_the_value) {
+    // A message about a whole value spans all of it, not its first token
+    // alone: a condition, a generic's argument, a literal over two lines, a
+    // value given where only a call may give several (the parser's), one
+    // converting two ways through using fields, a literal too big. A
+    // message about a call's callee spans the callee, not the call.
+    Arena a = arena_make();
+    CHECK_STR(ranged_messages(&a, "f :: (a: int) { }\n"
+                                  "fill :: ($N: int) { }\n"
+                                  "main :: () {\n"
+                                  "    if 1 + 2 { }\n"
+                                  "    f(1, 2);\n"
+                                  "    n := 1;\n"
+                                  "    fill(n + 1);\n"
+                                  "    a: [3]int = .[1,\n"
+                                  "                  2];\n"
+                                  "}\n"),
+              "4:8-4:13: the condition of 'if' must be a bool, not 'int'\n"
+              "5:5-5:6: 'f' takes 1 argument, but 2 were given\n"
+              "7:10-7:15: argument 1 of 'fill' must be known while compiling, for '$N: int'\n"
+              "8:17-9:21: '[3]int' has 3 elements, but this literal gives 2\n");
+    CHECK_STR(ranged_messages(&a, "main :: () {\n"
+                                  "    q, r := 1 + 2, 3;\n"
+                                  "}\n"),
+              "2:13-2:18: only a call can give several values, as in q, r := divmod(7, 2);\n");
+    // A pointer converting two ways is said at the whole value, or target,
+    // wherever it converts: as a value, in a cast, on either side of a
+    // comparison, as a result assigned.
+    const char *two_ways = "' converts to '*Entity' two ways, through 'a' and through 'b'; take the address of the one "
+                           "meant\n";
+    CHECK_STR(ranged_messages(&a, "Entity :: struct { id: int; }\n"
+                                  "Twice :: struct { using a: Entity; using b: Entity; }\n"
+                                  "Holder :: struct { e: *Entity; }\n"
+                                  "both :: (t: *Twice) -> *Twice, int { return t, 1; }\n"
+                                  "Big :: struct { bytes: [549755813888]u8; }\n"
+                                  "main :: () {\n"
+                                  "    t: Twice;\n"
+                                  "    e: *Entity = (*t);\n"
+                                  "    f := cast(*Entity) (*t);\n"
+                                  "    x := e == (*t);\n"
+                                  "    y := (*t) != e;\n"
+                                  "    h: Holder;\n"
+                                  "    n: int;\n"
+                                  "    h.e, n = both(*t);\n"
+                                  "    b: *Big = null;\n"
+                                  "    big := Big.[b.*, b.*, b.*];\n"
+                                  "    v: []Big = .[b.*, b.*, b.*];\n"
+                                  "}\n"),
+              string_cstr(&a, string_printf(&a,
+                                            "8:18-8:22: '*Twice%s"
+                                            "9:24-9:28: '*Twice%s"
+                                            "10:15-10:19: '*Twice%s"
+                                            "11:10-11:14: '*Twice%s"
+                                            "14:5-14:8: '*Twice%s"
+                                            "16:12-16:31: '[3]Big' is too big\n"
+                                            "17:16-17:32: '[3]Big' is too big\n",
+                                            two_ways, two_ways, two_ways, two_ways, two_ways)));
+    arena_free(&a);
+}

@@ -602,7 +602,7 @@ static void check_stray_value(Checker *c, Ast *value);
 // 'int'".
 static void convert_array_literal(Checker *c, Ast_Literal *literal, Type *to) {
     if (to->kind == TYPE_VIEW) {
-        Type *array = check_array_type(c, to->element, (u64)literal->values.count, literal->start);
+        Type *array = check_array_type(c, to->element, (u64)literal->values.count, literal->start, literal->span_end);
         if (array) check_element_values(c, literal, to->element);
         literal->type = array;
         return;
@@ -965,7 +965,7 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // A *S whose struct S holds the struct `to` points at two ways through
     // using fields (spec 3.21) is said here, and the value's type cleared,
     // as a literal's mistake is, so nothing more is said of it.
-    if (!check_base_conversion(c, from, to, e->start)) {
+    if (!check_base_conversion(c, from, to, e)) {
         e->type = nullptr;
         return true;
     }
@@ -993,7 +993,7 @@ static bool declares_using(Ast_Struct *s) {
 // fields: one into a *void, or from a struct declaring none, needs nothing
 // of it, and laying it out in a body a #run reaches while the structs are
 // being laid out could close a circle that isn't there.
-bool check_base_conversion(Checker *c, Type *from, Type *to, Position at) {
+bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value) {
     if (!from || !to || !type_is_pointer(from) || !type_is_pointer(to)) return true;
     Type *t = from->pointee;
     if (t->kind != TYPE_STRUCT || to->pointee->kind != TYPE_STRUCT || t == to->pointee) return true;
@@ -1003,11 +1003,11 @@ bool check_base_conversion(Checker *c, Type *from, Type *to, Position at) {
     if (ambiguous) {
         String from_name, to_name;
         check_type_names(c, from, to, &from_name, &to_name);
-        diag_error(c->diag, at,
-                   "'" STR_FMT "' converts to '" STR_FMT "' two ways, through '" STR_FMT "' and through '" STR_FMT
-                   "'; take the address of the one meant",
-                   STR_ARG(from_name), STR_ARG(to_name), STR_ARG(member_path_text(c, t, path, {})),
-                   STR_ARG(member_path_text(c, t, other, {})));
+        ast_error(c->diag, value,
+                  "'" STR_FMT "' converts to '" STR_FMT "' two ways, through '" STR_FMT "' and through '" STR_FMT
+                  "'; take the address of the one meant",
+                  STR_ARG(from_name), STR_ARG(to_name), STR_ARG(member_path_text(c, t, path, {})),
+                  STR_ARG(member_path_text(c, t, other, {})));
     }
     array_free(&path);
     array_free(&other);
@@ -1514,7 +1514,7 @@ static void check_variadic_arguments(Checker *c, Ast_Call *call, s64 fixed, s64 
     Type *t = view->element;
     for (s64 i = fixed; i < given; i++) check_argument(c, call->args[i], t, written_index(call->proc, i), name);
     Position at = fixed < given ? call->args[fixed]->start : call->pos;
-    call->gathered = check_array_type(c, t, (u64)(given - fixed), at);
+    call->gathered = check_array_type(c, t, (u64)(given - fixed), at, {});
 }
 
 // What a call's callee is (spec 5.10), filling in call->proc,
@@ -2861,8 +2861,8 @@ static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *r
             check_convert(c, b->right, left);
             return left;
         }
-        if (!check_base_conversion(c, right, left, b->right->start)) return nullptr;
-        if (!check_base_conversion(c, left, right, b->left->start)) return nullptr;
+        if (!check_base_conversion(c, right, left, b->right)) return nullptr;
+        if (!check_base_conversion(c, left, right, b->left)) return nullptr;
         if (type_converts(right, left)) return left;
         if (type_converts(left, right)) return right;
         hint = "; cast one of them";
@@ -3711,7 +3711,7 @@ static Type *check_proc_cast(Checker *c, Ast_Cast *cast, Type *from, Type *to) {
 static Type *check_pointer_cast(Checker *c, Ast_Cast *cast, Type *from, Type *to) {
     Ast *value = cast->value;
     if (type_is_pointer(from) && type_is_pointer(to)) {
-        if (!check_base_conversion(c, from, to, value->start)) return nullptr;
+        if (!check_base_conversion(c, from, to, value)) return nullptr;
         cast->is_constant = value->is_constant;
         cast->constant = value->constant;
         return to;
@@ -5146,7 +5146,7 @@ static Type *check_literal(Checker *c, Ast_Literal *literal) {
     Type *t = resolve_type(c, literal->type_expr);
     if (!t) return nullptr;
     if (literal->is_array) {
-        Type *array = check_array_type(c, t, (u64)literal->values.count, literal->start);
+        Type *array = check_array_type(c, t, (u64)literal->values.count, literal->start, literal->span_end);
         if (array) check_element_values(c, literal, t);
         return array;
     }

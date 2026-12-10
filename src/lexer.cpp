@@ -469,6 +469,41 @@ static void lex_one(Lexer *l, Position pos, s64 start, int c) {
     }
 }
 
+// Whether byte k of `text` is inside a string or a comment, as lex() reads
+// its line: from the line's start, past the strings and comments there. A
+// string ends at its line's end, so a line holds all of one; a block comment
+// begun on an earlier line isn't seen.
+static bool inside_string_or_comment(String text, s64 k) {
+    s64 j = k;
+    while (j > 0 && text.data[j - 1] != '\n') j--;
+    while (j < k) {
+        if (text.data[j] == '/' && text.data[j + 1] == '/') return true;  // to the line's end
+        if (text.data[j] == '/' && text.data[j + 1] == '*') {
+            s64 depth = 0;  // block comments nest, as in skip_space_and_comments
+            do {
+                if (j >= k) return true;
+                if (text.data[j] == '/' && text.data[j + 1] == '*') {
+                    j += 2;
+                    depth++;
+                } else if (text.data[j] == '*' && text.data[j + 1] == '/') {
+                    j += 2;
+                    depth--;
+                } else {
+                    j++;
+                }
+            } while (depth > 0);
+        } else if (text.data[j] == '"') {
+            j++;
+            while (j < k && text.data[j] != '"') j += text.data[j] == '\\' ? 2 : 1;  // past an escape
+            if (j >= k) return true;
+            j++;  // the closing quote
+        } else {
+            j++;
+        }
+    }
+    return false;
+}
+
 s32 lex_token_end(String text, Position at) {
     // The byte at `at`, found as the lexer counts positions: none on line 0,
     // nor past the line's end or the text's.
@@ -491,6 +526,12 @@ s32 lex_token_end(String text, Position at) {
         if (text.data[end - 1] == '\r') end--;
         return at.col + (s32)(end - i);
     }
+    // An unknown escape's message is at its '\', inside a string: it spans
+    // the escape, the '\' and the byte lex_string read after it. (A '\' at
+    // its line's end ends the string, and says nothing of an escape.)
+    bool line_ends_after = i + 1 >= text.count || text.data[i + 1] == '\n' ||
+                           (text.data[i + 1] == '\r' && i + 2 < text.count && text.data[i + 2] == '\n');
+    if (text.data[i] == '\\' && !line_ends_after && inside_string_or_comment(text, i)) return at.col + 2;
 
     // One token, read by lex()'s own functions on a lexer of this text's,
     // whose diagnostics and decoded strings are thrown away.
@@ -510,8 +551,9 @@ s32 lex_token_end(String text, Position at) {
     // dots before this byte, past any spaces and line breaks, are, by the
     // longest match, '..' tokens two by two, then a '.' when there's one
     // left over: an odd count ends in a '.' token, which is given to the
-    // lexer as the token before. (A comment between them isn't looked
-    // through.)
+    // lexer as the token before. Dots inside a string or a comment, as at
+    // the end of a line comment on the line before, are no tokens. (A
+    // comment between a '.' token and this byte isn't looked through.)
     s64 before = i;
     while (before > 0 && (text.data[before - 1] == ' ' || text.data[before - 1] == '\t' ||
                           text.data[before - 1] == '\r' || text.data[before - 1] == '\n')) {
@@ -519,7 +561,7 @@ s32 lex_token_end(String text, Position at) {
     }
     s64 dots = 0;
     while (before - dots > 0 && text.data[before - dots - 1] == '.') dots++;
-    if (dots % 2 == 1) {
+    if (dots % 2 == 1 && !inside_string_or_comment(text, before - 1)) {
         Token dot = {};
         dot.kind = TOKEN_DOT;
         array_add(&l->tokens, dot);

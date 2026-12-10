@@ -461,9 +461,10 @@ bool check_enum_values(Checker *c, Type *t);
 s32 enum_member_index(Checker *c, Ast_Enum *e, String name);
 
 // [count]element (type_array_of), or null after "'[N]T' is too big", at
-// `at`: larger than any type may be (TYPE_MAX_SIZE), its count read as
-// unsigned. For a written [N]T and for a literal's array.
-Type *check_array_type(Checker *c, Type *element, u64 count, Position at);
+// `at` and spanning to `end` (a literal's whole range; {} for the token at
+// `at`, diag_error_range): larger than any type may be (TYPE_MAX_SIZE), its
+// count read as unsigned. For a written [N]T and for a literal's array.
+Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Position end);
 
 // Operators (spec 7.13), checker.cpp's: what a declaration may be, and its
 // name and symbol.
@@ -643,13 +644,14 @@ bool type_converts(Type *from, Type *to);
 // (spec 3.21) ready for type_converts, which is pure: from's struct laid
 // out (check_layout), which a body a #run reaches during the layouts may
 // find still to do, when to's is a struct and from's declares a using
-// field; never otherwise. False after saying, at `at`, that from's struct
-// holds to's struct two ways at the shallowest depth that has one
+// field; never otherwise. False after saying, of all of `value` (the value
+// converting, or the target it's assigned to, ast_error), that from's
+// struct holds to's struct two ways at the shallowest depth that has one
 // ("'*Twice' converts to '*Entity' two ways, through 'a' and through 'b';
 // take the address of the one meant", each path written from the struct);
 // true otherwise, whether it converts or not, and for any other pair of
 // types.
-bool check_base_conversion(Checker *c, Type *from, Type *to, Position at);
+bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value);
 
 // An untyped constant that meets no type becomes an int (x := 5;), or a
 // float32 (x := 0.5;), which it must fit. A literal that meets none,

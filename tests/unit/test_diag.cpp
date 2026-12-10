@@ -243,10 +243,23 @@ TEST(a_token_ends_where_the_lexer_says) {
     String spaced = str("p. *=5;\np.\n*=5;\n");
     CHECK_EQ(lex_token_end(spaced, {0, 1, 4}), 5);
     CHECK_EQ(lex_token_end(spaced, {0, 3, 1}), 2);
+    // A '.' that ends a line comment, or an unterminated string, on the line
+    // before is no token: lex() reads the '*=' after it whole. But a '//'
+    // inside a string starts no comment, nor a '"' inside a block comment a
+    // string, so the '.' after them is a token.
+    CHECK_EQ(lex_token_end(str("x := a // p.\n*= 2;\n"), {0, 2, 1}), 3);
+    CHECK_EQ(lex_token_end(str("s := \"a.\n*= 2;\n"), {0, 2, 1}), 3);
+    CHECK_EQ(lex_token_end(str("s := \"//\" + p.\n*= 2;\n"), {0, 2, 1}), 2);
+    CHECK_EQ(lex_token_end(str("x := /* \" */ p.\n*= 2;\n"), {0, 2, 1}), 2);
     // A bad token ends where its TOKEN_ERROR does: an unterminated string
-    // at its line's end, a float with no exponent digits after its 'e'.
+    // at its line's end, a float with no exponent digits after its 'e'. An
+    // unknown escape's message, at its '\', spans the escape, the '\' and
+    // the byte after it; a '\' outside a string is a bad token alone.
     CHECK_EQ(lex_token_end(str("s := \"abc\n"), {0, 1, 6}), 10);
     CHECK_EQ(lex_token_end(str("x := 1e;\n"), {0, 1, 6}), 8);
+    CHECK_EQ(lex_token_end(str("s := \"a\\qb\";\n"), {0, 1, 8}), 10);
+    CHECK_EQ(lex_token_end(str("s := \"a\\\x1b\";\n"), {0, 1, 8}), 10);
+    CHECK_EQ(lex_token_end(str("x := \\q;\n"), {0, 1, 6}), 7);
     // A comment isn't a token: at one, the end is that of its opening '/*'
     // (the comment may run on to other lines), or a line comment's line.
     String comments = str("x := 1; // note\r\n/* never closed\n");

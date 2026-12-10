@@ -11,7 +11,7 @@ static Ast *find_qualified(Checker *c, Ast_Type *written);
 static Type *resolve_struct(Checker *c, Ast_Struct *s);
 static bool resolve_enum(Checker *c, Ast_Enum *e);
 
-Type *check_array_type(Checker *c, Type *element, u64 count, Position at) {
+Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Position end) {
     // An array's size is its element's times its count, so a struct's
     // layout is needed first: a literal's element type, from a view's
     // ([]S), may name a struct whose turn hasn't come (check_layout).
@@ -19,8 +19,8 @@ Type *check_array_type(Checker *c, Type *element, u64 count, Position at) {
     // Dividing, so the check can't overflow itself: count * size could.
     bool too_big = count > (u64)INT64_MAX || (element->size && (s64)count > TYPE_MAX_SIZE / element->size);
     if (too_big) {
-        diag_error(c->diag, at, "'[%llu]" STR_FMT "' is too big", (unsigned long long)count,
-                   STR_ARG(type_name(c->arena, element)));
+        diag_error_range(c->diag, at, end, "'[%llu]" STR_FMT "' is too big", (unsigned long long)count,
+                         STR_ARG(type_name(c->arena, element)));
         return nullptr;
     }
     return type_array_of(element, (s64)count);
@@ -342,7 +342,7 @@ static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer)
         bool counted = array_count(c, written, &count);
         Type *element = resolve_element(c, written->element, false);
         if (!counted || !element) return nullptr;
-        return check_array_type(c, element, count, written->pos);
+        return check_array_type(c, element, count, written->pos, {});
     }
     case AST_TYPE_PROC: return resolve_proc_type(c, written);
     case AST_TYPE_INSTANCE: {
@@ -2664,7 +2664,7 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
     Ast_Call *call = check_several_values(c, assign->value, assign->targets.count);
     for (s64 i = 0; call && i < targets.count; i++) {
         Type *from = call_result_type(call, i), *to = targets[i];
-        if (!check_base_conversion(c, from, to, assign->targets[i]->start)) continue;
+        if (!check_base_conversion(c, from, to, assign->targets[i])) continue;
         if (!type_converts(from, to)) {
             String from_name, to_name;
             check_type_names(c, from, to, &from_name, &to_name);
