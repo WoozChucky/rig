@@ -281,6 +281,39 @@ TEST(a_reference_names_the_generics_own_declaration) {
     arena_free(&a);
 }
 
+TEST(an_instance_argument_read_as_a_call_links_its_callee) {
+    // size(3), a call the parser read as Ring's argument, a written type
+    // (check_generic.cpp's instance_as_call): its name links to the
+    // procedure, though the call is no constant.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "Ring :: struct (T: Type, N: int) { items: [N]T; }\n"
+                "size :: (n: int) -> int { return n; }\n"
+                "main :: () {\n"
+                "    r: Ring(int, size(3));\n"
+                "}\n",
+            &x, "4:18: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
+    s64 r = reference_at(&x, 4, 18);
+    CHECK(r >= 0 && x.n.references[r].length == 4);
+    if (r >= 0) CHECK(x.n.declarations[x.n.references[r].declaration].decl == proc_named(&x, "size"));
+    indexed_free(&x);
+    // A using parameter's field there, a name or a call's, means the
+    // parameter v, not written there: it links nothing.
+    indexed(&a, "Ring :: struct (T: Type, N: int) { items: [N]T; }\n"
+                "V :: struct { n: int; f: (int) -> int; }\n"
+                "g :: (using v: V) {\n"
+                "    a: Ring(int, n);\n"
+                "    b: Ring(int, f(3));\n"
+                "}\n"
+                "main :: () {}\n",
+            &x,
+            "4:18: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n"
+            "5:18: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
+    CHECK(reference_at(&x, 4, 18) == -1 && reference_at(&x, 5, 18) == -1);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(names_after_a_byte_order_mark) {
     // Line 1 starts after a UTF-8 byte-order mark: its names are at their
     // columns from there, the declarations and the references.
@@ -895,6 +928,53 @@ TEST(the_top_level_a_file_sees) {
     CHECK(fs == 2 && f_files[0] >= 0 && f_files[1] >= 0 && f_files[0] != f_files[1]);
     CHECK(gs == 1 && ks == 1 && mains == 1 && mines == 1 && other_pubs == 1 && allocators == 1 && left_out == 0);
     array_free(&out);
+    check_kept_free(file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(a_modules_instance_argument_read_as_a_call_links_its_names) {
+    // J.size(2), a module's call the parser read as Ring's argument
+    // (check_generic.cpp's instance_as_call): its message spans the call,
+    // J links to the import and size to the module's procedure.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_modules_instance_argument_read_as_a_call");
+    write_named_module(&a, dir);
+    const char *text = "J :: #import \"m\";\n"
+                       "Ring :: struct (T: Type, N: int) { v: [N]T; }\n"
+                       "main :: () { b: Ring(int, J.size(2)); }\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Ast_File *file = load_program(&a, &d, path, str(text));
+    CHECK_STR(file->load_failure, "");
+    file->editor = true;
+    check(file, &a, &d);
+    diag_fill_ends(&d);
+    CHECK_STR(messages(&a, &d), "3:27: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
+    CHECK(d.messages.count == 1 && d.messages[0].end.line == 3 && d.messages[0].end.col == 36);
+    s32 main_file = -1;
+    for (s32 i = 0; i < (s32)d.files.count; i++) {
+        if (string_eq(d.files[i].path, path)) main_file = i;
+    }
+    Names n = {};
+    names_build(&n, file, &d);
+    String why = {};
+    CHECK(names_check(&n, file, &why));
+    CHECK_STR(why, "");
+    // Each reference on main.rig's line 3, in the index's order (a written
+    // type's name before its qualifier): "L:C LENGTH KIND\n".
+    String found = string_printf(&a, "");
+    for (s64 i = 0; i < n.references.count; i++) {
+        Name_Reference *r = &n.references[i];
+        if (r->at.file != main_file || r->at.line != 3) continue;
+        Ast *decl = n.declarations[r->declaration].decl;
+        found = string_printf(&a, STR_FMT "%d:%d %d %d\n", STR_ARG(found), r->at.line, r->at.col, r->length,
+                              (int)decl->kind);
+    }
+    CHECK_STR(found, string_cstr(&a, string_printf(&a, "3:17 4 %d\n3:29 4 %d\n3:27 1 %d\n", (int)AST_STRUCT,
+                                                   (int)AST_PROC, (int)AST_LOAD)));
+    names_free(&n);
     check_kept_free(file);
     diag_free(&d);
     arena_free(&a);

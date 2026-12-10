@@ -2695,21 +2695,29 @@ static Ast_Struct *instance_struct_named(Checker *c, Ast_Type *written) {
 // said ("unknown identifier 'Nope'", "'Mode' isn't a procedure, so it
 // can't be called"). A module's, J.size(2), has the member J.size as its
 // callee, as the parser reads one where a value goes, which the call's
-// check makes the module's name it is.
+// check makes the module's name it is. The call spans the written type,
+// and its callee the name as written, J.size, so a message about either
+// spans what it's about.
 static Ast_Call *instance_as_call(Checker *c, Ast_Type *written) {
     Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, written->pos);
     call->start = written->start;
+    call->span_end = written->span_end;
+    Position name_end = {written->pos.file, written->pos.line, written->pos.col + (s32)written->name.count};
     if (written->qualifier.count) {
         Ast_Name *qualifier = ast_new<Ast_Name>(c->arena, AST_NAME, written->qualifier_pos);
+        qualifier->span_end = {written->qualifier_pos.file, written->qualifier_pos.line,
+                               written->qualifier_pos.col + (s32)written->qualifier.count};
         qualifier->name = written->qualifier;
         Ast_Member *member = ast_new<Ast_Member>(c->arena, AST_MEMBER, written->pos);
         member->start = written->start;
+        member->span_end = name_end;
         member->operand = qualifier;
         member->name = written->name;
         member->index = -1;
         call->callee = member;
     } else {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+        name->span_end = name_end;
         name->name = written->name;
         call->callee = name;
     }
@@ -2787,12 +2795,14 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
                   (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
         return false;
     }
-    Ast_Type *written = nullptr;  // a bare name the parser read as a type, checked as the value `name`
-    Ast_Name *name = nullptr;
+    Ast_Type *written = nullptr;  // what the parser read as a type: a bare name, checked as the value `name`,
+    Ast_Name *name = nullptr;     // or a name with arguments that names no generic struct, as the call it is
+    Ast_Call *call = nullptr;
     if (is_written_type(arg)) {
         written = (Ast_Type *)arg;
         if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
-            arg = instance_as_call(c, written);  // checked below, as any call
+            call = instance_as_call(c, written);  // checked below, as any call
+            arg = call;
         } else if (written->kind != AST_TYPE_NAME) {
             diag_error(c->diag, written->pos, "'" STR_FMT "' is a type, not a value",
                        STR_ARG(written_type_text(c, written)));
@@ -2817,8 +2827,16 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
     s64 errors = c->diag->error_count;
     Type *t = check_value(c, arg);
     c->contextless = outer_contextless;
+    // For an editor, what a call's written name means (Ast_Type.decl): its
+    // callee's declaration, size in size(3) or J.size(3), which its check
+    // found though an argument may be mistaken, as any call's name's.
+    // A using parameter's field, n or f in f(3), means the parameter
+    // (Ast_Name.through), whose name isn't written there: it gives none.
+    if (call && call->callee->kind == AST_NAME && !((Ast_Name *)call->callee)->through) {
+        written->decl = ((Ast_Name *)call->callee)->decl;
+    }
     if (!t || c->diag->error_count != errors) return false;
-    if (name) written->decl = name->decl;  // for an editor, what the written name means (Ast_Type.decl)
+    if (name && !name->through) written->decl = name->decl;  // for an editor, what the written name means
     return bake_constant(c, arg, b, index, shown, struct_parameter_text(c, param));
 }
 

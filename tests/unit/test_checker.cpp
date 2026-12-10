@@ -20767,6 +20767,14 @@ TEST(whole_value_messages_span_the_value) {
                                   "    q, r := 1 + 2, 3;\n"
                                   "}\n"),
               "2:13-2:18: only a call can give several values, as in q, r := divmod(7, 2);\n");
+    // A call the parser read as an instance's argument, a written type,
+    // spans the call (check_generic.cpp's instance_as_call).
+    CHECK_STR(ranged_messages(&a, "Ring :: struct (T: Type, N: int) { items: [N]T; }\n"
+                                  "size :: (n: int) -> int { return n; }\n"
+                                  "main :: () {\n"
+                                  "    r: Ring(int, size(3));\n"
+                                  "}\n"),
+              "4:18-4:25: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
     // A pointer converting two ways is said at the whole value, or target,
     // wherever it converts: as a value, in a cast, on either side of a
     // comparison, as a result assigned.

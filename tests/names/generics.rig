@@ -64,7 +64,9 @@ reuse :: (a: $T, scale: Vec2) -> float {
 }
 
 // A generic struct's fields of a type, and of a count, of the top level's:
-// they link as anywhere else, not as its instance's.
+// the names in them link as anywhere else, not as its instance's; a
+// literal's field names in a count, which only a type gives, are left to
+// the instance, dependent.
 Holder :: struct (T: Type) {
     origin: Vec2;
     item: T;

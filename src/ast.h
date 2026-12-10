@@ -130,7 +130,8 @@ struct Ast {
                        // member_link's members (member_chain's) the member's range as written,
                        // parentheses included, or for a using parameter's field chain the written name's;
                        // place_named_values' group literal from its first name to its last value's
-                       // end. Copies ast_clone makes (an instance's tree) keep their original's range
+                       // end; check_generic.cpp's instance_as_call's call the written type's range, and
+                       // its callee, and the callee's qualifier, the name's as written. Copies ast_clone makes (an instance's tree) keep their original's range
                        // (node_like). Any other node it makes has {} (an instance's binding, an
                        // enum member's implicit value, an operator's call, a case's it, a #modify
                        // return's empty message, ...). Not the derived nodes' `end` fields, which each
@@ -212,7 +213,10 @@ struct Ast_Type : Ast {
                                 // constant's place, at the constant's name, or an instance's binding), or
                                 // whatever else the name names; and
                                 // AST_TYPE_INSTANCE: the generic Ast_Struct (check_generic.cpp's
-                                // written_generic). Null for a built-in type's name, and until resolved.
+                                // written_generic), or for one that names none, a constant parameter's
+                                // argument read as the call it is, size(3), its callee's declaration
+                                // (bind_struct_argument). Null for a built-in type's name, for a using
+                                // parameter's field's (Ast_Name.through), and until resolved.
                                 // In a generic struct's own field's type, which only its instances
                                 // resolve, set in editor mode by name, last (check_generic.cpp's
                                 // check_generic_shadows): its parameter's Ast_Param, or what the top level
