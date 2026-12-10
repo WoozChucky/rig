@@ -195,6 +195,8 @@ static int helper_mode(int argc, char **argv) {
         // does, then, by MODE:
         //   echo      the input back on stdout, a line on stderr (a #run's
         //             output), exit 0;
+        //   noisy     as echo, with 700 lines of 99 x's on stderr instead,
+        //             70,000 bytes, more than the server logs;
         //   sleep MS  MS milliseconds, then as echo;
         //   exit N    nothing written, exit N;
         //   crash     a write through a null pointer;
@@ -221,6 +223,15 @@ static int helper_mode(int argc, char **argv) {
         if (strcmp(mode, "echo") == 0) {
             fwrite(input.data, 1, (size_t)input.count, stdout);
             fprintf(stderr, "a #run printed this\n");
+            return 0;
+        }
+        if (strcmp(mode, "noisy") == 0) {
+            fwrite(input.data, 1, (size_t)input.count, stdout);
+            char line[101];
+            memset(line, 'x', 99);
+            line[99] = '\n';
+            line[100] = 0;
+            for (int i = 0; i < 700; i++) fputs(line, stderr);
             return 0;
         }
         if (strcmp(mode, "exit") == 0 && argc >= 4) return atoi(argv[3]);
@@ -645,3 +656,4 @@ int main(int argc, char **argv) {
 #include "test_lsp_text.cpp"
 #include "test_lsp.cpp"
 #include "test_lsp_programs.cpp"
+#include "test_lsp_checks.cpp"

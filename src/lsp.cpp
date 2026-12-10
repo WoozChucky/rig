@@ -33,6 +33,21 @@
 // have read it before the change. The programs are worked out again after
 // each of these, and after a document opens or closes, and logged when
 // they change.
+//
+// The checks (lsp.h's Checks): after each event the loop asks the
+// scheduler (lsp_checks.h) which checks to start and stop (lsp_run_checks)
+// and carries that out: a start makes a Check_Run and a worker thread
+// (lsp_check_thread) that runs the child, a stop stops the child. The
+// requests come from the handlers: every new program, once the scan is in;
+// the programs of a document that opens, changes or closes, after the
+// checkDelay pause; those of a file that changed on the disk; every
+// program when runCompileTimeCode turns true or the check setting turns
+// on. An edit's text is scanned again only once a check is due, not at
+// every keystroke (Lsp_Server.texts_changed): what it loads and imports
+// may change the programs, and so what's checked. When a worker posts its
+// run (LSP_EVENT_CHECKED), the check's end is logged and its answer kept
+// as its program's (Program_Answer). Between events the loop waits until
+// the next check is due, at most.
 
 #include "lsp.h"
 
@@ -246,6 +261,16 @@ struct Lsp_Server {
     // its result is in; in changed_arena.
     Array<String> changed;
     Arena changed_arena;
+
+    // The checks: the scheduler; the runs whose workers haven't posted them
+    // yet, which the server stops and waits for when it exits; each
+    // program's answer; and whether an open document was edited since the
+    // scan last read the open texts.
+    Checks checks;
+    Array<Check_Run *> runs;
+    Array<Program_Answer> answers;
+    bool texts_changed;
+    s64 now;  // when the event being handled came (lsp_milliseconds' clock)
 };
 
 // JSON-RPC's error codes, and LSP's own.
@@ -274,6 +299,7 @@ Lsp_Server *lsp_server_make(const Lsp_Setup *setup) {
     s->settings.check_timeout = 10000;
     s->settings.check_delay = 150;
     workspace_make(&s->workspace);
+    s->checks.limit = setup->max_children > 0 ? setup->max_children : 1;
     return s;
 }
 
@@ -292,12 +318,30 @@ static void lsp_document_free(Lsp_Document *d) {
     *d = {};
 }
 
-// Frees what an event holds: its body, its why, and a scan's result when
-// it wasn't taken.
+// Frees a check's run, its stop and its memory, its index's unless its
+// program's answer took it over.
+static void lsp_run_free(Check_Run *run) {
+    if (run->stop) lsp_stop_free(run->stop);
+    array_free(&run->argv);
+    arena_free(&run->own);
+    arena_free(&run->arena);
+    free(run);
+}
+
+// Frees a program's answer: its index and its why.
+static void lsp_answer_free(Program_Answer *answer) {
+    arena_free(&answer->arena);
+    free((void *)answer->why.data);
+    *answer = {};
+}
+
+// Frees what an event holds: its body, its why, and a scan's result or a
+// check's run when it wasn't handled.
 static void lsp_event_free(Lsp_Event *e) {
     free((void *)e->body.data);
     free((void *)e->why.data);
     if (e->kind == LSP_EVENT_SCANNED && e->data) lsp_scan_free((Lsp_Scan *)e->data);
+    if (e->kind == LSP_EVENT_CHECKED && e->data) lsp_run_free((Check_Run *)e->data);
     *e = {};
 }
 
@@ -319,6 +363,11 @@ void lsp_server_free(Lsp_Server *s) {
     workspace_free(&s->workspace);
     array_free(&s->changed);
     arena_free(&s->changed_arena);
+    // Every run left is an event's, freed above: lsp_loop waits for them.
+    array_free(&s->runs);
+    for (s64 i = 0; i < s->answers.count; i++) lsp_answer_free(&s->answers[i]);
+    array_free(&s->answers);
+    checks_free(&s->checks);
     arena_free(&s->scratch);
     free(s);
 }
@@ -560,6 +609,65 @@ static bool lsp_read_settings(Lsp_Server *s, const Json *settings) {
 }
 
 // ---------------------------------------------------------------------------
+// Asking for checks
+
+// Whether checks are asked for at all: the server has a child to run, and
+// the check setting isn't off.
+static bool lsp_checking(Lsp_Server *s) {
+    return s->setup.checker.count > 0 && s->settings.check != LSP_CHECK_OFF;
+}
+
+// The workspace's program whose id is `id`, or null.
+static const Lsp_Program *lsp_find_program(Lsp_Server *s, s64 id) {
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        if (s->workspace.programs[i].id == id) return &s->workspace.programs[i];
+    }
+    return nullptr;
+}
+
+// Asks for checks of the programs `ids` (one that's gone skipped, one
+// twice asked for twice, which changes nothing), which may start at `due`:
+// the first with `first_rank`, 0 for the one the editor answers from, the
+// others with 1.
+static void lsp_request_checks(Lsp_Server *s, Array<s64> ids, s64 due, s32 first_rank) {
+    if (!lsp_checking(s)) return;
+    bool first = true;
+    for (s64 i = 0; i < ids.count; i++) {
+        if (!lsp_find_program(s, ids[i])) continue;
+        checks_request(&s->checks, ids[i], due, first ? first_rank : 1);
+        first = false;
+    }
+}
+
+// Asks for a check of every program, now.
+static void lsp_request_all(Lsp_Server *s) {
+    if (!lsp_checking(s)) return;
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        checks_request(&s->checks, s->workspace.programs[i].id, s->now, 1);
+    }
+}
+
+// Asks for checks of the programs the document at `path` belongs to, after
+// an edit: the check setting's pause from now, the first of them first;
+// nothing unless the setting is onType. `before`, the programs it belonged
+// to before the edit, are asked for too.
+static void lsp_request_edited(Lsp_Server *s, String path, Array<s64> before) {
+    if (s->settings.check != LSP_CHECK_ON_TYPE || path.count == 0) return;
+    Array<s64> ids = {};
+    workspace_programs_of(&s->workspace, path, &ids);
+    for (s64 i = 0; i < before.count; i++) array_add(&ids, before[i]);
+    lsp_request_checks(s, ids, s->now + s->settings.check_delay, 0);
+    array_free(&ids);
+}
+
+Program_Answer *lsp_program_answer(Lsp_Server *s, s64 program) {
+    for (s64 i = 0; i < s->answers.count; i++) {
+        if (s->answers[i].program == program) return &s->answers[i];
+    }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------
 // The workspace
 
 // Logs the programs, a line each: MODE PATH.
@@ -574,7 +682,9 @@ static void lsp_log_programs(Lsp_Server *s) {
 
 // Works the programs out again, once the first scan is in, from the
 // workspace's files, the main setting and the open documents, and logs
-// them when they change.
+// them when they change. A program that came is checked now (every one,
+// after the first scan); one that went is forgotten, its check stopped if
+// it runs, and its answer dropped.
 static void lsp_update_programs(Lsp_Server *s) {
     if (!s->workspace_ready) return;
     Array<String> open = {};
@@ -583,6 +693,16 @@ static void lsp_update_programs(Lsp_Server *s) {
     }
     Array<s64> added = {}, removed = {};
     if (workspace_programs(&s->workspace, open, &added, &removed)) lsp_log_programs(s);
+    for (s64 i = 0; i < removed.count; i++) {
+        checks_forget(&s->checks, removed[i]);
+        Program_Answer *answer = lsp_program_answer(s, removed[i]);
+        if (answer) {
+            lsp_answer_free(answer);
+            *answer = s->answers[s->answers.count - 1];
+            s->answers.count--;
+        }
+    }
+    lsp_request_checks(s, added, s->now, 1);
     array_free(&open);
     array_free(&added);
     array_free(&removed);
@@ -710,6 +830,277 @@ static void lsp_scanned(Lsp_Server *s, Lsp_Scan *scan) {
         return;
     }
     lsp_take_scan(s, &scan->result, true);
+}
+
+// ---------------------------------------------------------------------------
+// Running checks
+
+String check_input(Lsp_Server *s, const Lsp_Program *p) {
+    Json_Writer w = {};
+    json_begin_object(&w);
+    json_write_key(&w, str("main"));
+    json_write_string(&w, p->main);
+    json_write_key(&w, str("mode"));
+    json_write_string(&w, str(program_mode_name(p->mode)));
+    json_write_key(&w, str("run_compile_time_code"));
+    json_write_bool(&w, s->settings.run_compile_time_code);
+    json_write_key(&w, str("overlays"));
+    json_begin_object(&w);
+    for (s64 i = 0; i < s->documents.count; i++) {
+        Lsp_Document *d = &s->documents[i];
+        if (d->path.count == 0) continue;  // untitled: no file to stand for
+        json_write_key(&w, d->path);
+        json_write_string(&w, String{d->text.data, d->text.count});
+    }
+    json_end_object(&w);
+    json_end_object(&w);
+    return json_take(&s->scratch, &w);
+}
+
+// Where the child of a check of the program whose main file is `main`
+// runs: the workspace folder holding it, else its own directory. In the
+// scratch arena.
+static String lsp_check_directory(Lsp_Server *s, String main) {
+    String key = os_fold_case(&s->scratch, main);
+    for (s64 i = 0; i < s->folders.count; i++) {
+        if (lsp_path_within(key, os_fold_case(&s->scratch, s->folders[i]))) return s->folders[i];
+    }
+    return path_directory(main, HOST_IS_WINDOWS);
+}
+
+// What a JSON value that isn't an object is, for the log.
+static const char *lsp_json_kind_name(Json_Kind kind) {
+    switch (kind) {
+    case JSON_NULL: return "null";
+    case JSON_FALSE: return "false";
+    case JSON_TRUE: return "true";
+    case JSON_NUMBER: return "a number";
+    case JSON_STRING: return "a string";
+    case JSON_ARRAY: return "an array";
+    case JSON_OBJECT: return "an object";
+    }
+    return "a value";
+}
+
+// A check's worker: the child run, its answer read, the run posted. It
+// touches nothing but its run, and the server's queue through lsp_post,
+// and nothing of the run once it's posted.
+static void lsp_check_thread(void *data) {
+    Check_Run *run = (Check_Run *)data;
+    s64 start = lsp_milliseconds();
+    Arena child = {};  // the child's output, dropped once read
+    Process_Result result = {};
+    String why = {};
+    run->end =
+        lsp_run_child(&child, run->argv, run->directory, run->input, run->milliseconds, run->stop, &result, &why);
+    run->took = lsp_milliseconds() - start;
+    run->result.exit_code = result.exit_code;
+    run->result.timed_out = result.timed_out;
+    switch (run->end) {
+    case CHILD_NOT_STARTED:
+        run->outcome = CHECK_NOT_STARTED;
+        run->why = string_copy(&run->own, why);
+        break;
+    case CHILD_TIMED_OUT:
+        run->outcome = CHECK_TIMED_OUT;
+        break;
+    case CHILD_STOPPED:
+        run->outcome = CHECK_STOPPED;
+        break;
+    case CHILD_EXITED:
+        run->outcome = CHECK_NO_ANSWER;
+        if (result.exit_code != 0) break;
+        // The index is read here, off the main thread: it can be
+        // megabytes.
+        if (!json_parse(&run->arena, result.out, &run->index, &why)) {
+            run->why = string_copy(&run->own, why);
+        } else if (run->index->kind != JSON_OBJECT) {
+            run->why = string_printf(&run->own, "it's %s", lsp_json_kind_name(run->index->kind));
+            run->index = nullptr;
+        } else {
+            run->outcome = CHECK_ANSWERED;
+        }
+        break;
+    }
+    if (!run->index) arena_free(&run->arena);
+    // What it wrote on stderr, but for a stopped check's, which nothing
+    // logs.
+    if (run->outcome != CHECK_STOPPED) {
+        s64 kept = result.err.count < LSP_CHILD_OUTPUT_MAX ? result.err.count : LSP_CHILD_OUTPUT_MAX;
+        run->result.err = string_copy(&run->own, string_slice(result.err, 0, kept));
+        run->err_dropped = result.err.count - kept;
+    }
+    arena_free(&child);
+    lsp_post(run->server, {LSP_EVENT_CHECKED, {}, {}, run});
+}
+
+// Seconds from milliseconds, as few digits as they need: 10, 0.3, 1.25.
+static String lsp_seconds(Arena *a, s64 milliseconds) {
+    String text = string_printf(a, "%lld.%03lld", (long long)(milliseconds / 1000), (long long)(milliseconds % 1000));
+    while (text.data[text.count - 1] == '0') text.count--;
+    if (text.data[text.count - 1] == '.') text.count--;
+    return text;
+}
+
+// A child's exit status, as the system writes it: on Windows one of
+// 0xC0000000 and above, an exception's (0xC0000005 for an access
+// violation), in hex.
+static String lsp_exit_status(Arena *a, s32 status) {
+    if (HOST_IS_WINDOWS && (u32)status >= 0xC0000000u) return string_printf(a, "0x%08X", (unsigned)status);
+    return string_printf(a, "%d", (int)status);
+}
+
+// Logs how a check ended, after what its child wrote on stderr, a line of
+// the log for each of its lines. A stopped check logs nothing.
+static void lsp_log_check(Lsp_Server *s, const Check_Run *run) {
+    if (run->outcome == CHECK_STOPPED) return;
+    String err = run->result.err;
+    for (s64 at = 0; at < err.count;) {
+        s64 end = at;
+        while (end < err.count && err.data[end] != '\n') end++;
+        String line = string_slice(err, at, end - at);
+        if (line.count && line.data[line.count - 1] == '\r') line.count--;
+        lsp_log(s, string_printf(&s->scratch, STR_FMT ": " STR_FMT, STR_ARG(run->main), STR_ARG(line)));
+        at = end + 1;
+    }
+    if (run->err_dropped) {
+        lsp_log(s, string_printf(&s->scratch, STR_FMT ": ... (%lld more bytes)", STR_ARG(run->main),
+                                 (long long)run->err_dropped));
+    }
+    switch (run->outcome) {
+    case CHECK_ANSWERED:
+        lsp_log(s, string_printf(&s->scratch, "checked " STR_FMT " (%s) in %lld ms", STR_ARG(run->main),
+                                 program_mode_name(run->mode), (long long)run->took));
+        break;
+    case CHECK_NO_ANSWER:
+        if (run->why.count) {
+            lsp_log(s, string_printf(&s->scratch,
+                                     "rig lsp-check's output for " STR_FMT " isn't a JSON object: " STR_FMT,
+                                     STR_ARG(run->main), STR_ARG(run->why)));
+        } else {
+            lsp_log(s, string_printf(&s->scratch,
+                                     "rig lsp-check stopped without an answer (exit status " STR_FMT
+                                     "), checking " STR_FMT,
+                                     STR_ARG(lsp_exit_status(&s->scratch, run->result.exit_code)), STR_ARG(run->main)));
+        }
+        break;
+    case CHECK_TIMED_OUT:
+        lsp_log(s, string_printf(&s->scratch, "checking " STR_FMT " took longer than " STR_FMT " s and was stopped",
+                                 STR_ARG(run->main), STR_ARG(lsp_seconds(&s->scratch, run->milliseconds))));
+        break;
+    case CHECK_NOT_STARTED:
+        lsp_log(s, string_printf(&s->scratch, "couldn't start rig lsp-check for " STR_FMT ": " STR_FMT,
+                                 STR_ARG(run->main), STR_ARG(run->why)));
+        break;
+    case CHECK_STOPPED:
+        break;
+    }
+}
+
+// Keeps how a check ended as its program's answer: the index, when it
+// answered, taken over from the run; the outcome, unless it was stopped,
+// which says nothing about the program.
+static void lsp_keep_answer(Lsp_Server *s, Check_Run *run) {
+    if (run->outcome == CHECK_STOPPED) return;
+    Program_Answer *answer = lsp_program_answer(s, run->program);
+    if (!answer) {
+        Program_Answer fresh = {};
+        fresh.program = run->program;
+        array_add(&s->answers, fresh);
+        answer = &s->answers[s->answers.count - 1];
+    }
+    if (run->outcome == CHECK_ANSWERED) {
+        arena_free(&answer->arena);
+        answer->arena = run->arena;
+        answer->index = run->index;
+        answer->generation = run->generation;
+        run->arena = {};
+    }
+    answer->last = run->outcome;
+    answer->exit_status = run->result.exit_code;
+    free((void *)answer->why.data);
+    answer->why = run->why.count ? lsp_heap_copy(run->why) : String{};
+}
+
+// A check ended (its worker posted it, or it couldn't start): its slot
+// freed, the program checked again when an edit came meanwhile, its end
+// logged and its answer kept, unless its program is gone; then the run is
+// freed.
+static void lsp_checked(Lsp_Server *s, Check_Run *run) {
+    for (s64 i = 0; i < s->runs.count; i++) {
+        if (s->runs[i] == run) {
+            s->runs[i] = s->runs[s->runs.count - 1];
+            s->runs.count--;
+            break;
+        }
+    }
+    bool kept = checks_finished(&s->checks, run->program, run->generation, s->now);
+    if (kept) lsp_log_check(s, run);
+    if (s->setup.checked) s->setup.checked(s->setup.checked_data, run);
+    if (kept) lsp_keep_answer(s, run);
+    lsp_run_free(run);
+}
+
+// Starts the check of `program`'s `generation`: a run made of what the
+// child needs, the open documents' texts as they are now, and a worker
+// thread that runs it. When the stop or the thread can't be made, the
+// check ends here, not started.
+static void lsp_start_check(Lsp_Server *s, s64 program, s64 generation) {
+    Check_Run *run = (Check_Run *)heap_realloc(nullptr, sizeof(Check_Run));
+    *run = {};
+    run->server = s;
+    run->program = program;
+    run->generation = generation;
+    const Lsp_Program *p = lsp_find_program(s, program);
+    // A program that goes is forgotten at once, so one that starts is
+    // there.
+    RIG_ASSERT(p != nullptr);
+    run->main = string_copy(&run->own, p->main);
+    run->mode = p->mode;
+    for (s64 i = 0; i < s->setup.checker.count; i++) array_add(&run->argv, string_copy(&run->own, s->setup.checker[i]));
+    run->directory = string_copy(&run->own, lsp_check_directory(s, p->main));
+    run->input = string_copy(&run->own, check_input(s, p));
+    run->milliseconds = s->settings.check_timeout;
+    run->stop = lsp_stop_make();
+    if (run->stop) {
+        array_add(&s->runs, run);
+        if (lsp_thread_start(lsp_check_thread, run)) return;
+    }
+    run->outcome = CHECK_NOT_STARTED;
+    run->end = CHILD_NOT_STARTED;
+    run->why = string_printf(&run->own, "can't start its %s: " STR_FMT, run->stop ? "thread" : "stop",
+                             STR_ARG(os_error_message(&s->scratch)));
+    lsp_checked(s, run);
+}
+
+// Starts and stops the checks the scheduler says to, at `now`. When a
+// check is due and an open document was edited since the scan read the
+// open texts, they're scanned again first, and the programs worked out
+// again: what an edit loads and imports decides what's checked.
+static void lsp_run_checks(Lsp_Server *s, s64 now) {
+    s->now = now;
+    s64 wake = checks_next_wake(&s->checks);
+    if (s->texts_changed && wake >= 0 && wake <= now) {
+        s->texts_changed = false;
+        lsp_rescan_open_documents(s);
+        lsp_update_programs(s);
+    }
+    checks_poll(&s->checks, now);
+    // A start that fails ends its check here, which adds no action.
+    for (s64 i = 0; i < s->checks.actions.count; i++) {
+        Check_Action action = s->checks.actions[i];
+        if (action.kind == CHECK_START) {
+            lsp_start_check(s, action.program, action.generation);
+            continue;
+        }
+        // A stop of a check whose run has ended already does nothing.
+        for (s64 k = 0; k < s->runs.count; k++) {
+            Check_Run *run = s->runs[k];
+            if (run->program == action.program && run->generation == action.generation) lsp_stop(run->stop);
+        }
+    }
+    s->checks.actions.count = 0;
+    arena_reset(&s->scratch);
 }
 
 // ---------------------------------------------------------------------------
@@ -910,7 +1301,7 @@ static void lsp_dropped(Lsp_Server *s, String method, const char *why) {
 // didClose. A document opened again, which the client shouldn't do, gets
 // the new text. A file's text is scanned in place of the file's, and the
 // programs worked out again: a document the scan doesn't hold is a program
-// of its own while it's open.
+// of its own while it's open. Its programs are checked with its text.
 static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     const Json *document = json_get(params, "textDocument");
     String uri = {}, text = {};
@@ -937,12 +1328,14 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     d->text.count = text.count;
     if (d->path.count) workspace_rescan_file(&s->workspace, d->path, text, true);
     lsp_update_programs(s);
+    lsp_request_edited(s, s->documents[index].path, {});
 }
 
 // textDocument/didChange: the document's edits, applied in order. One that
 // isn't right is said, and it and the ones after it are dropped: the
 // document's text may differ from the editor's then, until it's opened
-// again.
+// again. Its programs are checked after the pause; its text is scanned
+// again once a check is due (lsp_run_checks).
 static void lsp_did_change(Lsp_Server *s, String method, const Json *params) {
     const Json *document = json_get(params, "textDocument");
     const Json *changes = json_get(params, "contentChanges");
@@ -971,11 +1364,14 @@ static void lsp_did_change(Lsp_Server *s, String method, const Json *params) {
             break;
         }
     }
+    if (d->path.count) s->texts_changed = true;
+    lsp_request_edited(s, d->path, {});
 }
 
 // textDocument/didClose: the document forgotten, the others kept in the
 // order they were opened. Its file is scanned again from the disk, which
-// holds what the editor saved, and the programs worked out again.
+// holds what the editor saved, and the programs worked out again. The
+// programs it belonged to, and belongs to now, are checked with the file.
 static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     String uri = {};
     if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
@@ -989,6 +1385,8 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
         return;
     }
     String path = string_copy(&s->scratch, s->documents[index].path);
+    Array<s64> before = {};
+    if (path.count) workspace_programs_of(&s->workspace, path, &before);
     lsp_document_free(&s->documents[index]);
     s64 after = s->documents.count - index - 1;
     if (after > 0) {
@@ -997,35 +1395,70 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     s->documents.count--;
     if (path.count) lsp_rescan_from_disk(s, path);
     lsp_update_programs(s);
+    lsp_request_edited(s, path, before);
+    array_free(&before);
+}
+
+// textDocument/didSave: with the check setting onSave, the document's
+// programs are checked now; with onType its edits have asked already.
+static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
+    String uri = {}, path = {};
+    if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
+        lsp_dropped(s, method, "its params need a textDocument with a uri");
+        return;
+    }
+    if (s->settings.check != LSP_CHECK_ON_SAVE || !lsp_path_from_uri(&s->scratch, uri, &path)) return;
+    Array<s64> ids = {};
+    workspace_programs_of(&s->workspace, path, &ids);
+    lsp_request_checks(s, ids, s->now, 0);
+    array_free(&ids);
 }
 
 // workspace/didChangeConfiguration: the settings again, from the rig
 // section (VS Code sends the section its client names in
 // synchronize.configurationSection). A change with no rig section changes
 // nothing. A new exclude setting has the folders scanned again; any other
-// change works the programs out again (the main setting's).
+// change works the programs out again (the main setting's). When
+// runCompileTimeCode turns true (the editor trusts the workspace now), or
+// the check setting turns on, every program is checked now.
 static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
+    bool ran = s->settings.run_compile_time_code;
+    bool checked = s->settings.check != LSP_CHECK_OFF;
     if (lsp_read_settings(s, json_get(json_get(params, "settings"), "rig")) && s->initialized) {
         lsp_start_scan(s);
     } else {
         lsp_update_programs(s);
+    }
+    if ((!ran && s->settings.run_compile_time_code) || (!checked && s->settings.check != LSP_CHECK_OFF)) {
+        lsp_request_all(s);
     }
 }
 
 // workspace/didChangeWatchedFiles: files made, changed or deleted on the
 // disk, each read again from it (lsp_file_changed), which tells which of
 // them it is better than the change's type, as more may have come since.
-// While a scan runs, they're read again once its result is in.
+// While a scan runs, they're read again once its result is in. The
+// programs a .rig file belonged to and belongs to now are checked after
+// the pause, and for a rig.lock every program whose main file is below it,
+// its project's; with the check setting onSave too, since the disk changed.
 static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Json *params) {
     const Json *changes = json_get(params, "changes");
     if (!changes || changes->kind != JSON_ARRAY) {
         lsp_dropped(s, method, "its params need a list of changes");
         return;
     }
+    Array<String> files = {}, locks = {};
+    Array<s64> ids = {};
     for (s64 i = 0; i < changes->count; i++) {
         String uri = {}, path = {};
         if (!json_string(json_get(changes->items[i], "uri"), &uri) || !lsp_path_from_uri(&s->scratch, uri, &path)) {
             continue;
+        }
+        if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
+            array_add(&locks, os_fold_case(&s->scratch, path_directory(path, HOST_IS_WINDOWS)));
+        } else if (is_rig_file(path)) {
+            array_add(&files, path);
+            workspace_programs_of(&s->workspace, path, &ids);
         }
         if (s->scanning) {
             array_add(&s->changed, string_copy(&s->changed_arena, path));
@@ -1034,6 +1467,16 @@ static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Jso
         }
     }
     lsp_update_programs(s);
+    for (s64 i = 0; i < files.count; i++) workspace_programs_of(&s->workspace, files[i], &ids);
+    for (s64 i = 0; i < locks.count; i++) {
+        for (s64 k = 0; k < s->workspace.programs.count; k++) {
+            if (lsp_path_within(s->workspace.programs[k].key, locks[i])) array_add(&ids, s->workspace.programs[k].id);
+        }
+    }
+    lsp_request_checks(s, ids, s->now + s->settings.check_delay, 1);
+    array_free(&files);
+    array_free(&locks);
+    array_free(&ids);
 }
 
 // workspace/didChangeWorkspaceFolders: the folders removed, then the ones
@@ -1093,10 +1536,11 @@ static void lsp_notification(Lsp_Server *s, String method, const Json *params) {
         lsp_did_change_workspace_folders(s, method, params);
     } else if (string_eq(method, str("workspace/didChangeWatchedFiles"))) {
         lsp_did_change_watched_files(s, method, params);
+    } else if (string_eq(method, str("textDocument/didSave"))) {
+        lsp_did_save(s, method, params);
     }
-    // Taken and dropped: textDocument/didSave, since the text the server
-    // keeps is the editor's already; and $/cancelRequest, since every
-    // request is answered as it comes, so none is waiting to be cancelled.
+    // Taken and dropped: $/cancelRequest, since every request is answered
+    // as it comes, so none is waiting to be cancelled.
     // Any other notification, $/setTrace among them, is dropped too, as the
     // protocol has a server do with one it doesn't know.
 }
@@ -1116,7 +1560,8 @@ static void lsp_response(Lsp_Server *s, const Json *id, const Json *message) {
                              STR_ARG(id_text), STR_ARG(text)));
 }
 
-void lsp_handle(Lsp_Server *s, String body, [[maybe_unused]] s64 now) {
+void lsp_handle(Lsp_Server *s, String body, s64 now) {
+    s->now = now;
     Json *message = nullptr;
     String why = {};
     if (!json_parse(&s->scratch, body, &message, &why)) {
@@ -1153,16 +1598,18 @@ void lsp_handle(Lsp_Server *s, String body, [[maybe_unused]] s64 now) {
 // ---------------------------------------------------------------------------
 // The loop
 
-// Whether nothing runs beside the main thread or waits to: no scan.
+// Whether nothing runs beside the main thread or waits to: no scan, and no
+// check running or waiting.
 static bool lsp_idle(Lsp_Server *s) {
-    return !s->scanning;
+    return !s->scanning && s->runs.count == 0 && checks_idle(&s->checks);
 }
 
 // Handles one event, and frees what it holds.
 static void lsp_handle_event(Lsp_Server *s, Lsp_Event *e) {
+    s->now = lsp_milliseconds();
     switch (e->kind) {
     case LSP_EVENT_MESSAGE:
-        lsp_handle(s, e->body, lsp_milliseconds());
+        lsp_handle(s, e->body, s->now);
         break;
     case LSP_EVENT_INPUT_ENDED:
         // The editor is gone, with a shutdown or without.
@@ -1179,7 +1626,9 @@ static void lsp_handle_event(Lsp_Server *s, Lsp_Event *e) {
         lsp_scanned(s, (Lsp_Scan *)e->data);  // the scan freed with the event, its result taken or not
         break;
     case LSP_EVENT_CHECKED:
-        break;  // nothing posts it yet
+        lsp_checked(s, (Check_Run *)e->data);  // which frees the run
+        e->data = nullptr;
+        break;
     case LSP_EVENT_QUIT_WHEN_IDLE:
         s->quit_when_idle = true;
         break;
@@ -1196,41 +1645,60 @@ static bool lsp_holds_a_scan(Array<Lsp_Event> events, s64 from) {
     return false;
 }
 
-// Once the server has exited: waits for a running scan's event, which
-// nothing handles now (the server frees it with the events left), so the
-// scan thread, which can't be stopped, posts nothing to a server that's
-// then freed.
-static void lsp_wait_for_the_scan(Lsp_Server *s) {
-    if (!s->scanning) return;
-    if (!lsp_holds_a_scan(s->taken, s->taken_next)) {
-        lsp_lock(s->lock);
-        while (!lsp_holds_a_scan(s->queue, 0)) lsp_wait(s->lock, -1);
-        lsp_unlock(s->lock);
+// How many of `events`, from `from` on, are checks' ends.
+static s64 lsp_count_checked(Array<Lsp_Event> events, s64 from) {
+    s64 n = 0;
+    for (s64 i = from; i < events.count; i++) n += events[i].kind == LSP_EVENT_CHECKED;
+    return n;
+}
+
+// Once the server has exited: stops every check that runs, and waits for
+// their workers' events and a running scan's, which nothing handles now
+// (the server frees them with the events left), so no thread posts to a
+// server that's then freed. The scan can't be stopped: it's waited for.
+static void lsp_wait_for_the_threads(Lsp_Server *s) {
+    for (s64 i = 0; i < s->runs.count; i++) lsp_stop(s->runs[i]->stop);
+    // Those already taken are in: the others come to the queue.
+    bool scan_in = !s->scanning || lsp_holds_a_scan(s->taken, s->taken_next);
+    s64 runs_out = s->runs.count - lsp_count_checked(s->taken, s->taken_next);
+    lsp_lock(s->lock);
+    while ((!scan_in && !lsp_holds_a_scan(s->queue, 0)) || lsp_count_checked(s->queue, 0) < runs_out) {
+        lsp_wait(s->lock, -1);
     }
+    lsp_unlock(s->lock);
     s->scanning = false;
+    s->runs.count = 0;
 }
 
 int lsp_loop(Lsp_Server *s) {
     while (!s->exited) {
         if (s->taken_next == s->taken.count) {
-            // Every event taken is handled: wait for more, and take them
-            // all, the queue left empty with the room `taken` had.
+            // Every event taken is handled: wait for more, or until a check
+            // is due, and take them all, the queue left empty with the room
+            // `taken` had.
             s->taken.count = 0;
             s->taken_next = 0;
             lsp_lock(s->lock);
-            while (s->queue.count == 0) lsp_wait(s->lock, -1);
+            for (;;) {
+                if (s->queue.count) break;
+                s64 wake = checks_next_wake(&s->checks);
+                s64 now = lsp_milliseconds();
+                if (wake >= 0 && wake <= now) break;
+                lsp_wait(s->lock, wake >= 0 ? wake - now : -1);
+            }
             Array<Lsp_Event> events = s->queue;
             s->queue = s->taken;
             s->taken = events;
             lsp_unlock(s->lock);
         }
-        lsp_handle_event(s, &s->taken[s->taken_next++]);
+        if (s->taken_next < s->taken.count) lsp_handle_event(s, &s->taken[s->taken_next++]);
+        if (!s->exited) lsp_run_checks(s, lsp_milliseconds());
         if (s->quit_when_idle && !s->exited && lsp_idle(s)) {
             s->quit_when_idle = false;
             return 0;
         }
     }
-    lsp_wait_for_the_scan(s);
+    lsp_wait_for_the_threads(s);
     return s->status;
 }
 

@@ -75,4 +75,5 @@
 #endif
 #include "lsp_text.cpp"
 #include "lsp_programs.cpp"
+#include "lsp_checks.cpp"
 #include "lsp.cpp"
