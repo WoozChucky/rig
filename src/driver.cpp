@@ -205,6 +205,10 @@ struct Compilation {
     // build program gives its workspaces.
     const Project *given_project;
     Project project;
+    // The tree is made in editor mode (Load_Options.editor): only an
+    // editor's paths set it (bin/unit-tests --names); false for rig's own
+    // commands.
+    bool editor;
 };
 
 // Loads the program whose main file, named `path`, holds `text`, read by
@@ -296,6 +300,7 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     options.more_texts = more_texts;
     options.project = c->given_project;
     options.project_found = &c->project;
+    options.editor = c->editor;
     compilation_load_text(c, path, text, &options);
     array_free(&more_texts);
     // Loading ends here: what's below only decides whether to stop, and a

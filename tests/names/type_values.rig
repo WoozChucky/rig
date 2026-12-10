@@ -26,3 +26,11 @@ main :: () {
     describe(v);
     describe(3);
 }
+
+// A top-level #if's condition is checked as the program loads, before the
+// rest, in editor mode too: what it reaches links as anywhere else, W's
+// Vec2 that size_of(W) reaches, and the W and Vec2 the second compares.
+
+W :: Vec2;
+#if size_of(W) == 8 { EIGHT :: true; }
+#if W == Vec2 { SAME :: true; }

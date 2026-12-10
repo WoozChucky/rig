@@ -487,9 +487,10 @@ struct Checked_Counts {
 
 static Checked_Counts check_counted(Arena *a, String text, bool editor) {
     Diagnostics d = {};
-    Ast_File *file = load_program(a, &d, str("test.rig"), text);
+    Load_Options options = {};
+    options.editor = editor;
+    Ast_File *file = load_program(a, &d, str("test.rig"), text, &options);
     CHECK_STR(file->load_failure, "");
-    file->editor = editor;
     check(file, a, &d);
     diag_sort(&d);
     Checked_Counts counts = {messages(a, &d), file->instances.count, file->struct_instances.count, 0};
@@ -788,19 +789,20 @@ TEST(a_guess_a_declaration_replaces_leaves_its_scope) {
 
 TEST(an_enum_a_top_level_if_worked_out_keeps_its_scope) {
     // A top-level #if is decided as the program loads (load.cpp's
-    // decide_in_load_order), before the tree is in editor mode, and the
-    // members of an enum its condition uses are worked out there: the
-    // enum's scope is kept all the same, as any enum's.
+    // decide_in_load_order), before check(), and the members of an enum its
+    // condition uses are worked out there, never again: the tree is in
+    // editor mode from the start (Load_Options.editor), so the decider
+    // keeps the enum's scope, as check() keeps any enum's.
     Arena a = arena_make();
     Diagnostics d = {};
     Load_Options options = {};
     options.no_preload = true;
+    options.editor = true;
     Ast_File *file = load_program(&a, &d, str("test.rig"),
                                   str("Mode :: enum { A; B :: A + 2; }\n"
                                       "#if Mode.B == .B { f :: () {} }\n"
                                       "main :: () { m := Mode.A; }\n"),
                                   &options);
-    file->editor = true;
     check(file, &a, &d);
     CHECK_STR(messages(&a, &d), "");
     Names n = {};
@@ -905,9 +907,10 @@ TEST(the_top_level_a_file_sees) {
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(text)));
     Diagnostics d = {};
-    Ast_File *file = load_program(&a, &d, path, str(text));
+    Load_Options options = {};
+    options.editor = true;
+    Ast_File *file = load_program(&a, &d, path, str(text), &options);
     CHECK_STR(file->load_failure, "");
-    file->editor = true;
     check(file, &a, &d);
     CHECK_STR(messages(&a, &d), "");
     s32 main_file = -1;
@@ -963,9 +966,10 @@ TEST(a_modules_instance_argument_read_as_a_call_links_its_names) {
     String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(text)));
     Diagnostics d = {};
-    Ast_File *file = load_program(&a, &d, path, str(text));
+    Load_Options options = {};
+    options.editor = true;
+    Ast_File *file = load_program(&a, &d, path, str(text), &options);
     CHECK_STR(file->load_failure, "");
-    file->editor = true;
     check(file, &a, &d);
     diag_fill_ends(&d);
     CHECK_STR(messages(&a, &d), "3:27: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");

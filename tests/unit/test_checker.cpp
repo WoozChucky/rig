@@ -6795,6 +6795,28 @@ TEST(if_directive_chains_of_10000_arms) {
     arena_free(&a);
 }
 
+TEST(failed_if_directive_chains_of_200000_arms) {
+    // A chain whose first condition fails checks no branch, and the locals
+    // every arm's branch declares are declared nowhere (lose_branch_locals),
+    // found along the chain with no recursion per arm: so many arms would
+    // overflow the compiler's stack (RIG_STACK_SIZE) otherwise. Each arm
+    // declares an x, which the rest of the body then says nothing about.
+    const s64 ARMS = 200000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
+    char *at = text;
+    at += sprintf(at, "main :: () {\n");
+    for (s64 i = 0; i < ARMS; i++) {
+        at += sprintf(at, "    %s#if nope == %lld { x := %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
+    }
+    sprintf(at, "    else { x := -1; }\n    y := x;\n}\n");
+    Checked c = check_src(&a, text);
+    CHECK(!c.ok);
+    CHECK_STR(messages(&a, &c.list->diag), "2:9: unknown identifier 'nope'\n");
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 // A top-level #if (spec 4.9): the loader decides each with a checker that
 // knows only the declarations outside every #if (check_decider_new). These
 // tests decide them the same way, without the loader: a taken branch's

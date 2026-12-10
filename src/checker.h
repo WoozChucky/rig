@@ -2040,8 +2040,13 @@ struct Compile_Time;  // run.h: the compile-time world
 // then the bodies (a generic procedure's only walked for its names), then
 // the top-level #runs (checked, never run here), then the bodies of the
 // generic procedures' instances, in the order they were made, the list
-// growing as bodies make more (spec 7.11). True when the checker reported
-// no errors (the parser or the loader may have).
+// growing as bodies make more (spec 7.11). In editor mode
+// (Ast_File.editor), after the instances' bodies, each generic procedure's
+// own body is checked once more as its shadow (check_generic_shadows),
+// everything it says withdrawn, and the scopes and the top level are kept
+// on the file for an editor (kept_scopes, kept_declarations, kept), which
+// check_kept_free frees. True when the checker reported no errors (the
+// parser or the loader may have).
 // Expression #runs run while it checks, where it first needs their values
 // (spec 7.8): in `world`, which the caller keeps for the top-level runs;
 // without one, check() makes one of its own and frees it before returning.

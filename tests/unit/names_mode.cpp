@@ -58,17 +58,18 @@ static void names_mode(void *data) {
         return;
     }
 
-    // rig check's steps (command_check), with the tree in editor mode
-    // before it's checked: a FILE not named .rig refused first.
+    // rig check's steps (command_check), with the tree in editor mode from
+    // the start (Compilation.editor), so the top-level #ifs' decider checks
+    // in it too: a FILE not named .rig refused first.
     Compilation c = {};
     c.arena = &a;
+    c.editor = true;
     if (!source_named_rig(path) || !compilation_load(&c, path, false, {})) {
         compilation_free(&c);
         arena_free(&a);
         mode->status = 1;
         return;
     }
-    c.tree->editor = true;
     bool ok = compilation_check(&c);
     compilation_print(&c);
 

@@ -1442,8 +1442,10 @@ struct Ast_File {
     // it's done (kept_scopes, kept_declarations, kept, below). What the
     // program means, and every message about it, stay the same. Only an
     // editor's paths set it (bin/unit-tests --names, and the unit tests of
-    // the index); rig build, rig test and rig check never do. False by
-    // default.
+    // the index); rig build, rig test and rig check never do. Set as the
+    // tree is made (Load_Options.editor), so the loader's decider, which
+    // checks the top-level #ifs' conditions and what they reach before
+    // check() does, keeps what check() would. False by default.
     bool editor;
     // In editor mode, the shadow of each generic procedure that isn't
     // broken, in the order of procs (check_generic.cpp's
@@ -1457,9 +1459,8 @@ struct Ast_File {
     // opened, and each declaration it made in one, in the order made, but
     // none while an instance of a generic is checked, whose code its shadow
     // stands for, and no guess a later declaration took the place of
-    // (checker.cpp's push_scope, declare); an enum the loader's decider
-    // worked out kept as check() begins (keep_decided_enum). Empty outside
-    // editor mode, and once check_kept_free has freed them.
+    // (checker.cpp's push_scope, declare), the loader's decider's first.
+    // Empty outside editor mode, and once check_kept_free has freed them.
     Array<Kept_Scope> kept_scopes;
     Array<Kept_Declaration> kept_declarations;
     // In editor mode, the checker's top level, kept once check() ends

@@ -194,12 +194,12 @@
 // files are, named by their absolute paths; the longest of the four that
 // matches is the one put in place.
 //
-// Only the NAME.rig files directly in tests/run, tests/errors and
-// tests/debug (below) are programs: their subdirectories, load/, hold the
-// files the programs #load, and modules/ the modules of their project, the
-// directory itself, which they #import (spec 2.14), never named Basic,
-// Preload or Compiler, which would take the place of rig's own for every
-// program there; neither is built on its own.
+// Only the NAME.rig files directly in tests/run, tests/errors, tests/debug
+// (below) and tests/names (above) are programs: their subdirectories,
+// load/, hold the files the programs #load, and modules/ the modules of
+// their project, the directory itself, which they #import (spec 2.14),
+// never named Basic, Preload or Compiler, which would take the place of
+// rig's own for every program there; neither is built on its own.
 //
 // After tests/errors, tests/build: each subdirectory NAME holding a
 // build.rig is a build program's case (spec 7.9), with the files of the

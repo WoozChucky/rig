@@ -586,13 +586,17 @@ static void lose_a_local(Checker *c, String name) {
 // the scope the #if is in (lose_a_local): its variables, constants and
 // several variables, a nested #if's branches' (an arm's or its else
 // part's), and a broken statement's guesses, or any name after one that
-// might have declared any. A nested block's are its own.
+// might have declared any. A nested block's are its own. A chain's arms
+// are followed along a loop (ast_next_arm), as decide_if does, so a long
+// chain costs no depth; only a nested #if recurses.
 static void lose_branch_locals(Checker *c, Ast *branch) {
     if (!branch) return;
     if (branch->kind == AST_IF_DIRECTIVE) {
-        Ast_If_Directive *arm = (Ast_If_Directive *)branch;
-        lose_branch_locals(c, arm->then_block);
-        lose_branch_locals(c, arm->else_part);
+        for (Ast *arm = branch; arm; arm = ast_next_arm(arm)) {
+            Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+            lose_branch_locals(c, directive->then_block);
+            if (!ast_next_arm(arm)) lose_branch_locals(c, directive->else_part);  // the last else block
+        }
         return;
     }
     Array<Ast *> &statements = ((Ast_Block *)branch)->statements;
@@ -2088,23 +2092,6 @@ static bool resolve_enum(Checker *c, Ast_Enum *e) {
     }
     e->resolve = RESOLVE_DONE;
     return true;
-}
-
-// Keeps, in editor mode, the scope of enum e, whose members a decider
-// worked out as the program loaded (check_decide), before the tree was in
-// editor mode (bin/unit-tests --names sets it once the program is
-// loaded), so nothing was kept then: kept as check_enum_members keeps it,
-// with each member its scope took, the first of each name.
-static void keep_decided_enum(Checker *c, Ast_Enum *e) {
-    array_add(&c->file->kept_scopes, Kept_Scope{e, nullptr});
-    Table<bool> taken = {};
-    for (s64 i = 0; i < e->members.count; i++) {
-        Ast_Const *member = e->members[i];
-        if (table_get(&taken, member->name)) continue;
-        table_put(&taken, member->name, true);
-        array_add(&c->file->kept_declarations, Kept_Declaration{member, e});
-    }
-    table_free(&taken);
 }
 
 bool check_enum_values(Checker *c, Type *t) {
@@ -6447,19 +6434,6 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // First every name (declare_top_level), saying what's wrong with them.
     Array<Ast *> declarations = ast_declarations(file);
     bool lost_a_name = declare_top_level(&c, declarations, true);
-    // In editor mode, the scope of each enum the loader's decider worked out
-    // already, for a top-level #if's condition that uses it, kept
-    // (keep_decided_enum): its members are never worked out again. None
-    // when something is kept already: the tree was in editor mode as it
-    // loaded, and the decider kept its scopes itself.
-    if (file->editor && file->kept_scopes.count == 0) {
-        for (s64 i = 0; i < declarations.count; i++) {
-            Ast *decl = declarations[i];
-            if (decl->kind == AST_ENUM && ((Ast_Enum *)decl)->resolve == RESOLVE_DONE) {
-                keep_decided_enum(&c, (Ast_Enum *)decl);
-            }
-        }
-    }
     // Then the libraries (check_library), before anything can run: a #run
     // the pass below reaches may call a foreign procedure of one declared
     // after it, and needs its string checked and its written_base made.
