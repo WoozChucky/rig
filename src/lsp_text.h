@@ -33,7 +33,7 @@
 // - A UTF-8 byte-order mark (EF BB BF) at the text's start is no character
 //   of the first line: editors drop it, so a text a client sends never
 //   holds one, but a file read from the disk may, and Rig's columns are
-//   counted after it (spec 2.1). Offset 3 of a text that starts with one
+//   counted after it (spec 2.2). Offset 3 of a text that starts with one
 //   is (0,0), and so is any offset inside it.
 
 #pragma once
@@ -118,8 +118,12 @@ bool lsp_path_from_uri(Arena *a, String uri, String *path);
 
 // The file URI of `path`, an absolute path of this host's (path_absolute
 // gives one), in the arena: file:///C:/x/a%20b.rig on Windows (\ made /,
-// \\server\share\x.rig made file://server/share/x.rig), file:///home/u/
-// %C3%A9.rig on Linux. Every byte but the unreserved ones (A-Z a-z 0-9
-// - . _ ~), / and a drive's ':' is percent-encoded, in upper-case hex, so
-// lsp_path_from_uri gives the path back.
+// the drive's letter upper-cased, \\server\share\x.rig made
+// file://server/share/x.rig, and a \\?\ prefix before a drive or a share,
+// \\?\C: or \\?\UNC\server\share, dropped), file:///home/u/%C3%A9.rig on
+// Linux. Every byte but the unreserved ones (A-Z a-z 0-9 - . _ ~), / and a
+// drive's ':' is percent-encoded, in upper-case hex, so lsp_path_from_uri
+// gives the path back, its drive's letter upper-cased and with no
+// \\?\ prefix before a drive or a share. After any other \\?\ root
+// (\\?\Volume{...}) the prefix stays, its '?' the URI's host.
 String lsp_uri_from_path(Arena *a, String path);

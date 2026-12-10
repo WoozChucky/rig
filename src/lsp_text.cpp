@@ -299,19 +299,42 @@ static String lsp_uri_from_path_for(Arena *a, String path, bool windows) {
     Array<u8> out = {};
     for (const char *c = "file://"; *c; c++) array_add(&out, (u8)*c);
     String rest = path;
-    if (windows && path.count >= 2 && lsp_is_separator(path.data[0], true) && lsp_is_separator(path.data[1], true)) {
+    // Where a share's server starts in `rest`, when the path is a share's.
+    s64 server = -1;
+    if (windows && path.count >= 4 && memcmp(path.data, "\\\\?\\", 4) == 0) {
+        // The \\?\ prefix, which path_absolute keeps, names the same file as
+        // the path after it, and that path is the one an editor names:
+        // \\?\C:\x.rig is C:\x.rig, \\?\UNC\server\share\x.rig (UNC in any
+        // case) \\server\share\x.rig. After any other prefixed root the path
+        // stays as it is, its server "?".
+        String after = string_slice(path, 4, path.count - 4);
+        if (after.count >= 4 && lsp_same_letters(string_slice(after, 0, 3), "unc") && after.data[3] == '\\') {
+            rest = after;
+            server = 4;
+        } else if (after.count >= 2 && lsp_is_letter(after.data[0]) && after.data[1] == ':') {
+            rest = after;
+        } else {
+            server = 2;
+        }
+    } else if (windows && path.count >= 2 && lsp_is_separator(path.data[0], true) &&
+               lsp_is_separator(path.data[1], true)) {
+        server = 2;
+    }
+    if (server >= 0) {
         // \\server\share\x.rig: the server is the URI's host, the rest its
         // path.
-        s64 end = 2;
-        while (end < path.count && !lsp_is_separator(path.data[end], true)) end++;
-        lsp_percent_encode(&out, string_slice(path, 2, end - 2), true);
-        rest = string_slice(path, end, path.count - end);
-    } else if (windows && path.count >= 2 && lsp_is_letter(path.data[0]) && path.data[1] == ':') {
-        // C:\x.rig: /C: and then the rest, the drive's ':' as it is.
+        s64 end = server;
+        while (end < rest.count && !lsp_is_separator(rest.data[end], true)) end++;
+        lsp_percent_encode(&out, string_slice(rest, server, end - server), true);
+        rest = string_slice(rest, end, rest.count - end);
+    } else if (windows && rest.count >= 2 && lsp_is_letter(rest.data[0]) && rest.data[1] == ':') {
+        // C:\x.rig: /C: and then the rest, the drive's ':' as it is and its
+        // letter upper-cased, as lsp_path_from_uri gives it.
+        u8 letter = rest.data[0];
         array_add(&out, '/');
-        array_add(&out, path.data[0]);
+        array_add(&out, letter >= 'a' && letter <= 'z' ? (u8)(letter - ('a' - 'A')) : letter);
         array_add(&out, ':');
-        rest = string_slice(path, 2, path.count - 2);
+        rest = string_slice(rest, 2, rest.count - 2);
     }
     lsp_percent_encode(&out, rest, windows);
     String uri = string_copy(a, String{out.data, out.count});

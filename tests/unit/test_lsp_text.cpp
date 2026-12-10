@@ -125,10 +125,12 @@ TEST(rig_offsets) {
     CHECK_EQ(rig_offset(str(""), 1, 1), 0);
 }
 
-// A document holding `text`, with the given URI's path.
+// A document holding `text`, named file:///p/a.rig (its path is never read
+// here), at version 7, which no change touches.
 static Lsp_Document document_of(const char *text) {
     Lsp_Document d = {};
     d.uri = str("file:///p/a.rig");
+    d.version = 7;
     for (const char *c = text; *c; c++) array_add(&d.text, (u8)*c);
     return d;
 }
@@ -203,17 +205,46 @@ TEST(lsp_document_changes) {
                    "a range needs 'start' and 'end' positions");
     change_refused(&d, R"({"range":[],"text":"q"})", "a range needs 'start' and 'end' positions");
     CHECK_STR(document_text(&d), "whole");
+    CHECK_EQ(d.version, 7);  // the version comes with the didChange, not with each change
     // To the empty text and back.
     change(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":5}},"text":""})", LSP_UTF16);
     CHECK_EQ(d.text.count, 0);
     change(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"a"})", LSP_UTF16);
     CHECK_STR(document_text(&d), "a");
+    CHECK_EQ(d.version, 7);
     array_free(&d.text);
 
-    // UTF-8: é is two units, so the same insert is at character 8.
+    // UTF-8: é is two units, so character 7 is inside it, and the insert goes
+    // at its start (in UTF-16 it would go after é, at byte 8).
     d = document_of(LSP_SOURCE);
-    change(&d, R"({"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":8}},"text":"!"})", LSP_UTF8);
-    CHECK_STR(document_text(&d), "x := \"\xC3\xA9!\xF0\x9F\x98\x80\";\nmain :: () {}\n");
+    change(&d, R"({"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":7}},"text":"!"})", LSP_UTF8);
+    CHECK_STR(document_text(&d), "x := \"!\xC3\xA9\xF0\x9F\x98\x80\";\nmain :: () {}\n");
+    // 😀, bytes 9 to 12 now, replaced: characters 9 to 13. In UTF-16 the
+    // start would be the same byte, but the end would be past the line's end.
+    change(&d, R"({"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":13}},"text":"?"})", LSP_UTF8);
+    CHECK_STR(document_text(&d), "x := \"!\xC3\xA9?\";\nmain :: () {}\n");
+    array_free(&d.text);
+
+    // A text that outgrows its buffer: 100 bytes inserted between the a and
+    // the b of "ab", for which array_add reserved 8, so the buffer grows and
+    // the tail, b, moves into the bigger one.
+    d = document_of("ab");
+    change(&d,
+           R"({"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}},"text":")"
+           "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+           R"("})",
+           LSP_UTF16);
+    CHECK_STR(document_text(&d),
+              "a0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789b");
+    CHECK(d.text.count <= d.text.capacity);
+    array_free(&d.text);
+
+    // A text never allocated, as an empty didOpen's is, gets one.
+    d = {};
+    change(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"main"})",
+           LSP_UTF16);
+    CHECK_STR(document_text(&d), "main");
+    CHECK(d.text.count <= d.text.capacity);
     array_free(&d.text);
 }
 
@@ -238,14 +269,14 @@ static void check_path_of(bool windows, const char *uri, const char *expected) {
 }
 
 // Checks the URI lsp_uri_from_path_for makes of `path`, and that it gives
-// `path` back.
-static void check_uri_of(bool windows, const char *path, const char *expected) {
+// `path` back, or `path_back` when that's given.
+static void check_uri_of(bool windows, const char *path, const char *expected, const char *path_back = nullptr) {
     Arena a = {};
     String uri = lsp_uri_from_path_for(&a, str(path), windows);
     CHECK_STR(uri, expected);
     String back = {};
     CHECK(lsp_path_from_uri_for(&a, uri, &back, windows));
-    CHECK_STR(back, path);
+    CHECK_STR(back, path_back ? path_back : path);
     arena_free(&a);
 }
 
@@ -269,6 +300,14 @@ TEST(lsp_uris) {
     check_uri_of(true, "C:\\\xC3\xA9.rig", "file:///C:/%C3%A9.rig");
     check_uri_of(true, "C:\\a:b~_-.rig", "file:///C:/a%3Ab~_-.rig");
     check_uri_of(true, "\\\\server\\share\\x.rig", "file://server/share/x.rig");
+    // A drive's letter is upper-cased both ways, so it comes back so.
+    check_uri_of(true, "c:\\x.rig", "file:///C:/x.rig", "C:\\x.rig");
+    // The \\?\ prefix (path_absolute keeps it) names the same file as the
+    // path after it, which is the one an editor names.
+    check_uri_of(true, "\\\\?\\C:\\x.rig", "file:///C:/x.rig", "C:\\x.rig");
+    check_uri_of(true, "\\\\?\\UNC\\server\\share\\x.rig", "file://server/share/x.rig", "\\\\server\\share\\x.rig");
+    check_uri_of(true, "\\\\?\\unc\\server\\share\\x.rig", "file://server/share/x.rig", "\\\\server\\share\\x.rig");
+    check_uri_of(true, "\\\\?\\Volume{1}\\x.rig", "file://%3F/Volume%7B1%7D/x.rig");  // no other path names it
 
     // Linux: a path from the root, with no host but localhost.
     check_path_of(false, "file:///home/u/a%20b.rig", "/home/u/a b.rig");
@@ -280,6 +319,10 @@ TEST(lsp_uris) {
     check_uri_of(false, "/home/u/\xC3\xA9.rig", "file:///home/u/%C3%A9.rig");
     check_uri_of(false, "/home/u/a b:c%d.rig", "file:///home/u/a%20b%3Ac%25d.rig");
     check_uri_of(false, "/", "file:///");
+    // A \ is a byte of a Linux file's name, never a separator, so it's
+    // escaped, and comes back so.
+    check_uri_of(false, "/home/u/a\\b.rig", "file:///home/u/a%5Cb.rig");
+    check_path_of(false, "file:///home/u/a%5Cb.rig", "/home/u/a\\b.rig");
 
     // Both: no file URI, a malformed escape, a NUL, a query or a fragment.
     for (int i = 0; i < 2; i++) {
