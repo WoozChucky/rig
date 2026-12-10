@@ -122,7 +122,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - `lexer.cpp` 13;
      - `driver.cpp` 11;
      - and a few others.
-   - 66 of those give a node's `->start` (`grep -n "diag_error([^,]*, [a-z_>.()-]*->start,"`). Each is a message about a whole value, such as `'[3]int' has 3 elements, but this literal gives 2` at a literal (`check_expr.cpp:617`).
+   - 70 of those give a node's `->start` (`grep -n "diag_error([^,]*, [^,]*->start," src/*.cpp`: 31 in `check_expr.cpp`, 30 in `checker.cpp`, 8 in `check_generic.cpp`, 1 in `parser.cpp`; a narrower pattern without `[`, `]`, `*` and spaces misses the four that index, such as `call->args[i + 1]->start`). Each is a message about a whole value, such as `'[3]int' has 3 elements, but this literal gives 2` at a literal (`check_expr.cpp:617`).
    - `diag_render` prints `FILE:L:C: error: MSG`, the line and a caret. The VS Code extension reads the first line of each (`editors/vscode/diagnostics.js:48-74`).
 3. **Names after checking.**
    - **Plain names.** `Ast_Name.decl` is the declaration a name found (`ast.h:888-905`, set by `check_named`, `check_expr.cpp:1198`). `through` is the using chain, and `module` is the `J` of `J.x`:
@@ -132,7 +132,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Synthetic members.** `member_chain` (`check_expr.cpp:4652`) makes a member node for each anonymous member and `using` field between the operand and the field. All of them are at the written name's position, with names that aren't written there.
    - **Enum members and switches.** `.NAME` is an `Ast_Dot_Name` whose type is the enum (`convert_member`, `check_expr.cpp:825`). A `case`'s tagged member is `Ast_Case.member` (`ast.h:946-955`).
    - **Literals.** A literal's `name =` resolves to `Ast_Literal.fields` (`ast.h:773-804`). `place_named_values` (`check_expr.cpp:4956`) regroups them under anonymous members.
-   - **Aliases.** A type alias `V :: Vec2;` is found as its `Ast_Alias` (`alias_in_place`, `checker.cpp:623`, called by `find_name` at `:878`), at the constant's position (`ast.h:407-417`). That is why a link to an alias reaches the constant: the two share a position.
+   - **Aliases.** A type alias `V :: Vec2;` is found as its `Ast_Alias` (`alias_in_place`, `checker.cpp:623`, called by `find_name`, `:868`, at `:871` and `:881`), at the constant's position (`ast.h:407-417`). That is why a link to an alias reaches the constant: the two share a position.
    - **Written types.** An `Ast_Type` keeps nothing of what it resolved to (`ast.h:152-181`):
      - `resolve_declared_type` knows the declaration (`checker.cpp:436`);
      - `resolve_qualified_name` knows the module (`:387`);
@@ -147,6 +147,8 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - a struct instance's cloned name, `Table(string, int)`.
 
    In the probe, 71 links were dropped for `hello.rig` with Basic and 97 for a program importing Basic, raylib and Testing; each was one of the three.
+
+   An empty name never matches, though an empty slice of the text equals it: an anonymous member's (`union { ... };`, a synthetic member in `p.id`'s chain) and the entry `place_named_values` leaves in the outer literal for a group, with an empty name at the group's first name (`check_expr.cpp:5026-5034`). That entry is walked before the group itself, so it would take `32:29` in `members.names` from `id`.
 5. **`Ast.type` of a written type is read by lowering.**
    - `resolve_signature` stores each result's type in its `Ast_Type`'s `type` (`checker.cpp:4403-4407`).
    - `made_again` (`:2547`), calls (`check_expr.cpp:1403`, `:2422`), `#run` (`check_run.cpp:221`) and the bindings (`bindings_check.cpp:545`) read it.
@@ -180,7 +182,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - the file's and the scope's imports (`file_imports`, `Check_Scope.imports`);
      - Preload.
 
-     All of these are freed by `free_checker_fields` (`:5834-5856`) when `check()` ends.
+     All of these are freed by `free_checker_fields` (`:5834-5854`) when `check()` ends.
 8. **Comments.** The loader keeps each file's text (`Source_File.text`). Basic and the libraries write a declaration's comment as `//` lines directly above it (`json_parse` in rig-json's `src/parse.rig:3-8`).
 9. **How tests reach the compiler.**
    - `bin/unit-tests` includes all of `src/all.cpp` (`tests/unit/unit.cpp:18`) and has a `--interpret` mode (`unit.cpp:459-480`, `interpret_mode.cpp`). The runner runs that mode on every `tests/run` program (`interpreted_test`, `runner.cpp:1590`). `with_module_placeholders` maps the module paths of `unit-tests`'s loader as it does `rig`'s.
@@ -209,14 +211,14 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Statements and declarations include their `;`.** That covers a variable, a constant, a field, an assignment, a `return`, a `break`, a `defer`, an `Ast_Error`, and an enum member with its `;`.
    - **Expressions don't.** An expression statement (`f(x);`) is its expression's node, so its range has no `;`.
    - **Blocks and declarations with a body** include their `}`.
-   - **Parentheses:** `(a)`'s node is `a`, without them.
+   - **Parentheses:** `(a)` makes no node of its own: its node is `a`'s. But `a`'s `start` is already moved to the outermost `(` (`parser.cpp:587`, which `ast_in_parentheses` and the messages about a whole value read), so its `span_end` is moved past the matching `)` there too, and the range `(a)` stays balanced. An `Ast_Binary`'s `end` already counts a right operand's `)` this way.
    - `node_like` (`ast.cpp:846-850`) and `ast_clone` copy it.
    - `name_module_member` gives the `Ast_Name` the member's range: `J.x`, its `pos` at `x`.
    - `member_chain`'s synthetic members end where the written name ends. Their `start` stays as today (`check_member` passes the whole member's, `ast_in_parentheses` and the messages at `->start` read it), so nothing said changes.
 2. **Diagnostic ranges.**
    - `Diagnostic.end`, with `{}` meaning not given.
    - `diag_error_range(d, start, end, fmt, ...)` gives one. `diag_error` and it share one `va_list` core.
-   - **Whole nodes.** The 66 calls at a node's `->start` become `ast_error(d, node, fmt, ...)` (`ast.cpp`), which is `diag_error_range(d, node->start, node->span_end, ...)`.
+   - **Whole nodes.** The 70 calls at a node's `->start` become `ast_error(d, node, fmt, ...)` (`ast.cpp`), which is `diag_error_range(d, node->start, node->span_end, ...)`.
    - **Everything else** gets its end from `diag_fill_ends(d)`, called only by the editor's paths: the end of the token at its position, by the lexer's rules (`lex_token_end`, Task 2). At a line's end, or past the text, the end is one column on.
    - **Range examples:**
      - `unknown identifier 'putz'` covers `putz`;
@@ -282,7 +284,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **What it does.**
      1. It loads and checks the program as `rig check` does (`compilation_load`, then `tree->editor = true`, then `compilation_check`, then `compilation_print`).
      2. It builds the index and checks its invariants:
-        - every node has a range on a line, ending at or after its start;
+        - every node has a range on a line, ending at or after its start (but an enum member's implicit value, which the checker makes with no text: Task 1);
         - every reference's text is its name;
         - every reference's declaration is one of the index's.
 
@@ -294,7 +296,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - On `tests/names/NAME.rig`, with `--dump`, its stdout must be `NAME.names`.
    - **Cost.** One more check of about 520 programs, about 30 s more per run on Windows.
 
-9. **A type name written where a value goes links too** (settled by the maintainer's coordinator, as the issue asks: "a written type links to its declaration"). `V :: Vec2;`, `T == Vec2` and `make(Vec2)` for a `$T: Type` parameter go through `check_type_value` (`check_expr.cpp:3314-3341`, `written_type_of`), which builds a throwaway `Ast_Type`, so the written `Ast_Name` keeps `decl = null` today. In editor mode only, copy the throwaway `Ast_Type`'s declaration onto the written name (Ast_Name has no room for a new pointer, because of the `static_assert` against `Ast_Member`, so reuse its existing link field), so #315's rename finds these places. Outside editor mode nothing changes. Pinned by `14:6-14:10 Vec2` in `declarations.names`; add a `T == Vec2` and a `make(Vec2)` case to Task 3's tests with their exact lines.
+9. **A type name written where a value goes links too** (settled by the maintainer's coordinator, as the issue asks: "a written type links to its declaration"). `V :: Vec2;`, `T == Vec2` and `make(Vec2)` for a `$T: Type` parameter go through `check_type_value` (`check_expr.cpp:3314-3341`, `written_type_of`), which builds a throwaway `Ast_Type`, so the written `Ast_Name` keeps `decl = null` today. In editor mode only, copy the throwaway `Ast_Type`'s declaration onto the written name (Ast_Name has no room for a new pointer, because of the `static_assert` against `Ast_Member`, so reuse its existing link field), so #315's rename finds these places. Outside editor mode nothing changes. Pinned by `14:6-14:10 Vec2` in `declarations.names`; add a `T == Vec2` and a `make(Vec2)` case to Task 3's tests with their exact lines. They go in a test program of their own, `tests/names/type_values.rig` with its `.names`, so `declarations.names` keeps the lines above. A `T == Vec2` is written in a generic's body (as `tests/run/generic_procedures.rig`'s `#if T == Vec2`), which Task 3 walks only through its instances: there its `T` and `Vec2` carry ` dependent`. Task 4's shadow links them first, so Task 4 drops the flag from those lines of `type_values.names`, the one expectation of this branch a later task changes.
 
 ## Review Focus
 
@@ -323,9 +325,9 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
 - Test: `tests/unit/test_parser.cpp`.
 
 **Interfaces:**
-- `Position Ast.span_end`: just past the node's last token, `{}` for a node the checker makes with no text of its own (an instance's binding).
+- `Position Ast.span_end`: just past the node's last token, `{}` for a node the checker makes with no text of its own (an instance's binding; an enum member's implicit value, `integer_literal` at the member's name, `checker.cpp:1894`; the empty message a `#modify` block's one-value `return` gets, `checker.cpp:2811-2813`).
 - `static void finish(Parser *p, Ast *node)` (`parser.cpp`): sets `node->span_end` to the end of the last token read (`p->tokens[p->next - 1]`: `col + text.count`, plus 1 for a directive, Fact 1).
-- `void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data)` (`ast.cpp`): calls `visit` on each direct child of every kind. It covers every field `ast_clone` copies that holds a node: written types, values, statements, parameters, results, fields, members, cases, a literal's values, an `Ast_Error`'s `partial` and `declares`. It never recurses.
+- `void ast_each_child(Ast *node, void (*visit)(Ast *child, void *data), void *data)` (`ast.cpp`): calls `visit` on each direct child of every kind. It covers every field `ast_clone` copies that holds a node: written types, values, statements, parameters, results, fields, members, cases, a literal's values, an `Ast_Error`'s `partial` and `declares`. It covers too the written children of the top-level nodes `ast_clone` never copies: an `Ast_Enum`'s `type_expr` and `members`, and an `Ast_Run`'s `operand` or, for a top-level `#run { }`, its `proc` (`ast_clone` asserts it has none). It never recurses.
 
 - [ ] **Step 1: Write the failing test.** In `tests/unit/test_parser.cpp`, after the body-recovery tests, add a helper and a test:
   - `static String ranges_dump(Arena *a, const char *text)` parses `text` (`src`, `parse`). It visits every node reachable from `file->procs`, `file->globals`, `file->runs` and `file->loads` with `ast_each_child`, and gives one line per node, `L:C-L:C TEXT`. TEXT is the file's text from `start` to `span_end`, each line break written `\n`. The lines are sorted by start, the longer range first.
@@ -362,9 +364,9 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
     4:19-4:23 null
     ```
   - `TEST(a_broken_statement_has_its_range)`: `ranges_dump` of `"f :: () {\n    x := 1 +;\n}\n"` holds `2:5-2:14 x := 1 +;` twice, once for the `Ast_Var` and once for its `Ast_Error`, which starts at the statement's first token (`recover_statement`, `parser.cpp:2694`) and ends past its last skipped token, the `;`. It also holds `2:10-2:11 1`, the error's `partial`.
-- [ ] **Step 2: Run it and see it fail.** `bin/unit-tests` reports both tests failing, with empty ranges (`0:0`).
+- [ ] **Step 2: Run it and see it fail.** First the build fails: `span_end` and `ast_each_child` don't exist. With the field and `ast_each_child` added (Step 3's interface, no end set yet), `bin/unit-tests` reports both tests failing, with empty ranges (`0:0`).
 - [ ] **Step 3: Set the ends.**
-  - **`finish` at the end of each `parse_` function that returns a node,** through a wrapper that calls it only when `span_end` isn't set yet. An inner node keeps its own end, and `(a)` keeps `a`'s. The wrappers go around:
+  - **`finish` at the end of each `parse_` function that returns a node,** through a wrapper that calls it only when `span_end` isn't set yet. An inner node keeps its own end; `(a)` is the exception, whose `a` gets the `)`'s end where `parse_primary` moves its `start` to the `(` (`:587`, Decision 1). The wrappers go around:
     - `parse_primary`;
     - `parse_unary` and the cast;
     - `parse_whole_type` and `parse_type`;
@@ -378,9 +380,13 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
     - each literal's `}` or `]`;
     - each block's `}` (`parse_block_rest`, `:2225`, and the switch's, `:1626`, and the block `parse_if` wraps a switch in, `:1718`);
     - each `case`;
-    - each `Ast_Error`, past its last skipped token (`:1474`, `:2695`, `:2797`).
+    - each `Ast_Error`, past its last skipped token (`:1474`, `:2695`, `:2797`);
+    - each `else if` branch (`parse_if`'s loop, `:1726`) and each `#if` arm (`else #if`, `:1772`), which the statement's wrapper doesn't reach: it sets the first's;
+    - each generic struct's parameter (`parse_struct_params`'s loop, `:4054`), which `parse_param` doesn't read.
+  - **The written types the parser makes from tokens it has read already,** outside `parse_type`: a literal's type from its name (`T.{...}`, `:718`, the name's range) or from its call (`Pair(u8, u8).{}`, `:745`, the call's range), a tagged union's tag type (`:4107`) and an enum's integer type (`:4157`), each its name's range. And a top-level `#run { }`'s procedure (`:4361`), the run's range.
   - `node_like` copies it, and so `ast_clone` keeps it (every case of `ast_clone` makes its node with `node_like`, field by field; nothing copies the base whole).
-  - The variables the parser makes from one token: a `for`'s named iterator (`loop_variable`, `parse_for`) and a broken statement's guesses (`guessed_var`) get their name's range; the implicit `it` and `it_index`, which have no text of their own, get the `for` keyword's. So `names_check`'s range invariant holds for every node `ast_each_child` reaches.
+  - The variables the parser makes from one token: a `for`'s named iterator (`loop_variable`, `parse_for`), each name of a multiple declaration (`a, b := f();`, `:1300`) and a broken statement's guesses (`guessed_var`) get their name's range; the implicit `it` and `it_index`, which have no text of their own, get the `for` keyword's. One guess is the statement itself: the `Ast_Var` that `recover_statement` returns for `x := 1 +;` (`guessed_var` at `:2706`, its `value` the error) gets the statement's range, its error's, as the second test expects, set there explicitly since the statement's wrapper won't override the name's.
+  - So `names_check`'s range invariant holds for every node `ast_each_child` reaches, but the checker's nodes with no text (`span_end` `{}`, the Interfaces above): an enum member's implicit value is the one it reaches, and it skips it (an `Ast_Int` at its `Ast_Const` member's own `pos`).
   - `name_module_member` sets the `Ast_Name`'s `start` and `span_end` from the member's. `member_chain` (through `member_link`) gives each node it makes the written name's `span_end`, its `start` left as today (Decision 1). `place_named_values` gives each group literal it makes (at its first name) the range from that name to its last value's `span_end`.
 - [ ] **Step 4: Run the tests and see them pass.** Run every unit test and `bin/run-tests`: nothing else changes (no dump prints `span_end`).
 - [ ] **Step 5: Commit.** `Give every node the end of its range`, on both hosts.
@@ -391,7 +397,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
 - Modify: `src/diag.h`, `src/diag.cpp` (`Diagnostic.end`, `diag_error_range`, `diag_fill_ends`).
 - Modify: `src/lexer.cpp`, `src/lexer.h` (`lex_token_end`; `lex()`'s loop, `:455-492`, keeps calling the same per-kind functions).
 - Modify: `src/ast.h`, `src/ast.cpp` (`ast_error`).
-- Modify: the 66 calls at a node's `->start` (Fact 2) in `src/check_expr.cpp`, `src/checker.cpp`, `src/check_generic.cpp` and the others the `grep` lists.
+- Modify: the 70 calls at a node's `->start` (Fact 2) in `src/check_expr.cpp`, `src/checker.cpp`, `src/check_generic.cpp` and `src/parser.cpp`.
 - Test: `tests/unit/test_diag.cpp`, `tests/unit/test_checker.cpp`.
 
 **Interfaces:**
@@ -425,7 +431,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
     4:13-4:14: expected an expression, found ';'
     ```
 - [ ] **Step 2: Run them and see them fail** (the functions don't exist: the build fails).
-- [ ] **Step 3: Write it.** Convert the 66 calls: `diag_error(c->diag, X->start, ...)` becomes `ast_error(c->diag, X, ...)`. Each conversion keeps the message's words and position, and Fact 2's `grep` must then find none.
+- [ ] **Step 3: Write it.** Convert the 70 calls: `diag_error(c->diag, X->start, ...)` becomes `ast_error(c->diag, X, ...)`. Each conversion keeps the message's words and position, and Fact 2's `grep` must then find none.
 - [ ] **Step 4: Run every test.** `bin/run-tests` passes unchanged: `diag_render` never reads `end`.
 - [ ] **Step 5: Commit.** `Give each diagnostic a range`, on both hosts.
 
@@ -438,7 +444,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
 - Modify: `src/check_generic.cpp` (`written_generic` and `check_written_instance` store `decl`, the generic struct).
 - Create: `tests/unit/names_mode.cpp`. Modify: `tests/unit/unit.cpp` (dispatch `--names` as `--interpret` is, before `helper_mode`, `:459-480`; usage comment `:7-16`).
 - Create: `tests/unit/test_names.cpp` (included after `test_checker.cpp`).
-- Create: `tests/names/declarations.rig`, `members.rig`, `modules.rig`, `load/other.rig`, `modules/Shapes/module.rig`, and their `.names`.
+- Create: `tests/names/declarations.rig`, `members.rig`, `modules.rig`, `type_values.rig` (Decision 9), `load/other.rig`, `modules/Shapes/module.rig`, and their `.names`.
 - Modify: `tests/runner.cpp` (`names_run_test`, `names_error_test`, `names_dump_tests`; header comment), `CONTRIBUTING.md` (a bullet after "Interpreted", `:103`).
 
 **Interfaces** (`src/names.h`):
@@ -452,7 +458,7 @@ struct Name_Declaration {
     Position name;    // its name, as written (a $T's after the '$', an import's at its alias)
     s32 length;       // the name's bytes
     Name_Kind kind;
-    s32 scope;        // its Name_Scope, -1 at the top level (Task 5)
+    s32 scope;        // its Name_Scope, -1 at the top level: added by Task 5
 };
 struct Name_Reference { Position at; s32 length; s32 declaration; u8 flags; };
 struct Name_String { Position at; s32 length; s32 file; };  // a #load's or #import's string, quotes included
@@ -462,7 +468,7 @@ struct Names {
     Array<Name_Declaration> declarations;
     Array<Name_Reference> references;   // the declarations' own names are not among them
     Array<Name_String> strings;
-    Array<Name_Scope> scopes;           // Task 5
+    Array<Name_Scope> scopes;           // added by Task 5, which defines Name_Scope
     Table<s32> by_name;                 // a declaration's index, by its name's position
     Table<s32> by_reference;            // a reference's index, by its position
     Array<Array<s64>> line_starts;      // each file's, made when first needed
@@ -758,14 +764,15 @@ A path under the current directory is shown relative, with `/`; any other is sho
 - [ ] **Step 3: Write it.**
   - **The written types' fields** (Decision 3). In `resolve_written`, the inner body becomes `resolve_written_inner` and the wrapper stores `written->resolved`. Rejected alternative: storing in `written->type` (Fact 5).
   - **`names_build`'s walk** (Decision 4), one function a node kind, recursing with `ast_each_child`:
-    - `Ast_Name`: its `decl`; its `module`'s import at `module_pos`; each field of `through`'s chain whose name is written.
+    - `Ast_Name`: its `decl`; its `module`'s import at `module_pos`. A name with `through` (a using parameter's field) has the parameter as its `decl` (`ast.h:895-896`): that isn't linked, and each field of `through`'s chain whose name is written is instead (`20:5-20:13 position -> ... field` in `members.names`, not the parameter `p`).
     - `Ast_Member`:
       - `of_enum`: the enum member;
       - `of_tagged`: the tagged member;
       - otherwise: the field at `index` of the operand's type, through a pointer.
     - `Ast_Dot_Name`: the enum's member of that name, or the tagged member.
     - `Ast_Literal`: each name at `name_positions[i]`, its field `fields[i]` of the literal's type.
-    - `Ast_Case`: its `member`.
+    - `Ast_Case`: its `member`; and its `it` (`Ast_Case.it`, which the checker makes at the `case`, `checker.cpp:3257`, and no child field holds), a declaration with no "declares" line (Decision 4's implicit names).
+    - A declaration a reference reaches that no walk met (a broken switch's guessed `it`, `checker.cpp:3449`, which nothing holds) is recorded when first reached, at its position, so `names_check`'s third invariant holds.
     - `Ast_Type`:
       - `decl`;
       - `qualifier_decl` at `qualifier_pos`;
@@ -793,7 +800,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
   - the generic struct's own fields (`shadow_fields`).
 - Modify: `src/check_run.cpp` (`check_run`, `:657-712`: no run while shadowing), `src/checker.cpp` (`check_body`'s skip, `:3731-3739`; `check()` calls `check_generic_shadows` before `mark_test_only`, `:6294`, in editor mode).
 - Modify: `src/names.cpp` (walk the shadows, before the instances Task 3 walks with `NAME_DEPENDENT`).
-- Create: `tests/names/generics.rig`, `tests/names/generics.names`.
+- Create: `tests/names/generics.rig`, `tests/names/generics.names`. Modify: `tests/names/type_values.names` (Decision 9: its `T == Vec2` lines lose ` dependent`).
 - Test: `tests/unit/test_names.cpp`.
 
 **Interfaces:**
@@ -962,7 +969,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
   - `TEST(a_local_is_visible_after_its_statement)`: in `"main :: () {\n    x := 1;\n    {\n        x := x + 1;\n    }\n}\n"`:
     - `names_declaration_at` the `x` read at `4:14` is the `x` declared at `2:5`;
     - the inner scope's dump line is `3:5-5:6 in 1:12-6:2: x from 4:20`.
-  - `TEST(the_top_level_is_kept)`: of `"main :: () {}\nG :: 1;\n#scope_file\nh :: () {}\n"`, checked with `editor`:
+  - `TEST(the_top_level_is_kept)`: of `"main :: () {}\nG :: 1;\n#scope_file\nh :: () {}\n"`, checked with `editor` by `check_source`'s steps (one file, no Preload, whose names `check_visible_names` would list too):
     - `check_visible_names(file->kept, 0, &out)`, sorted by name, is `G`, `h`, `main`;
     - `check_top_level_name(file->kept, str("h"), {0, 1, 1}, true)` is `h`'s `Ast_Proc`;
     - `file->kept` is null when `editor` isn't set.
