@@ -89,3 +89,10 @@
 67:5-67:6 x declares local
 67:10-67:15 first -> tests/names/links.rig:63:1 procedure
 67:16-67:17 r -> tests/names/links.rig:66:5 local
+72:1-72:7 counts declares procedure
+    // A for loop's it and it_index, whose declarations no one writes: each
+    // links to the loop's 'for', implicit.
+73:16-73:17 a declares local
+73:21-73:23 it -> tests/names/links.rig:73:5 local implicit
+73:25-73:26 b declares local
+73:30-73:38 it_index -> tests/names/links.rig:73:5 local implicit

@@ -66,3 +66,9 @@ rings :: () {
     r: Ring(int, LIMIT);
     x := first(r);
 }
+
+// A for loop's it and it_index, whose declarations no one writes: each
+// links to the loop's 'for', implicit.
+counts :: () {
+    for 0..2 { a := it; b := it_index; }
+}

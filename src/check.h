@@ -55,6 +55,16 @@ struct Unsized_C_Part {
     bool result;      // returned, not taken
 };
 
+// A local a body's failed #if's branch declares, or a broken statement may
+// have, which is declared nowhere (Checker.lost_a_local, lost_names): in
+// each instance of a generic, it may hide a name its shadow found further
+// out (checker.cpp's shadow_unsure).
+struct Lost_Name {
+    String name;  // its name; empty for any name, after a statement that might have declared any
+                  // (Ast_Error.might_declare)
+    s64 scope;    // the scope (an index of Checker.scopes) it would be declared in
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
@@ -124,9 +134,10 @@ struct Checker {
                                  // unknown (checker.cpp's check_if_directive); or a body's #if
                                  // statement that failed to parse (Ast_Error.might_declare), the
                                  // same; set aside with the scopes (leave_scopes)
-    s64 lost_from;               // while lost_a_local, the outermost scope (an index of scopes) a lost
-                                 // local may be declared in: a name found in a scope outside it may
-                                 // be hidden by one (checker.cpp's shadow_unsure)
+    Array<Lost_Name> lost_names;  // the locals lost so, each kept until its scope closes, innermost
+                                  // last (checker.cpp's lose_a_local, pop_scope): a name found in a
+                                  // scope outside one's may be hidden by it (shadow_unsure); set aside
+                                  // with the scopes too
     Ast_Proc *default_of;       // the procedure whose default values are being checked (spec 7.2): its
                                  // parameters are refused there; null elsewhere. Set aside with the
                                  // scopes (checker.cpp's check_defaults, leave_scopes)
@@ -1032,19 +1043,20 @@ bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped);
 // waiting.
 bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact);
 
-// The walk over a generic procedure's body (spec 7.11), which is
-// type-checked only as each instance's: the names it uses that are declared
-// nowhere, said once, at the generic, as the checker says them ("unknown
-// identifier 'x'", "unknown type 'Foo'"), nothing else, and nothing written
-// into its nodes. What depends on T isn't looked at: a member's name, a
-// .NAME, a literal's field names. Every branch of an #if, along an else-#if
-// chain too, is walked. With a using parameter no unknown identifier is
-// said, a field of T's maybe; nor after a #load or a top-level #if's
-// condition failed (Checker.lost_a_file). Run once, in check()'s pass over
-// the bodies in the generic's turn, or earlier for the first of its
-// instances' bodies checked (Ast_Proc.body_resolve says it's done): a
-// mistake sets the generic's had_errors, so it makes no instance after, and
-// the bodies of those made before aren't checked.
+// The walk over a generic procedure's body (spec 7.11), which, outside
+// editor mode, is type-checked only as each instance's (in editor mode
+// once more as its shadow, check_generic_shadows): the names it uses that
+// are declared nowhere, said once, at the generic, as the checker says them
+// ("unknown identifier 'x'", "unknown type 'Foo'"), nothing else, and
+// nothing written into its nodes. What depends on T isn't looked at: a
+// member's name, a .NAME, a literal's field names. Every branch of an #if,
+// along an else-#if chain too, is walked. With a using parameter no unknown
+// identifier is said, a field of T's maybe; nor after a #load or a
+// top-level #if's condition failed (Checker.lost_a_file). Run once, in
+// check()'s pass over the bodies in the generic's turn, or earlier for the
+// first of its instances' bodies checked (Ast_Proc.body_resolve says it's
+// done): a mistake sets the generic's had_errors, so it makes no instance
+// after, and the bodies of those made before aren't checked.
 void check_generic_names(Checker *c, Ast_Proc *generic);
 
 // In editor mode (Ast_File.editor), in check() after every instance's

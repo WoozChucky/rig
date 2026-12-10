@@ -148,7 +148,7 @@
 86:5-86:6 n declares local
 87:11-87:12 T -> tests/names/generics.rig:85:16 parameter
 87:22-87:23 n declares local
-87:32-87:40 keep_int -> tests/names/generics.rig:90:1 procedure dependent
+87:32-87:40 keep_int -> tests/names/generics.rig:90:1 procedure
 87:41-87:42 n -> tests/names/generics.rig:87:22 local dependent
 90:1-90:9 keep_int declares procedure
 90:14-90:15 n declares parameter
@@ -240,3 +240,44 @@
 128:5-128:10 boxed -> tests/names/generics.rig:110:1 procedure
 129:5-129:15 bump_typed -> tests/names/generics.rig:114:1 procedure
 129:17-129:18 v -> tests/names/generics.rig:118:5 local
+135:1-135:7 closed declares procedure
+    // A local a branch of an #if on T declares can hide only its own name, and
+    // only until the block it's in closes: area, m, Vec2 and v link as
+    // anywhere else, in a generic nobody calls too.
+135:12-135:13 a declares parameter
+135:16-135:17 T declares parameter
+135:19-135:25 origin declares parameter
+135:27-135:31 Vec2 -> tests/names/generics.rig:6:1 struct
+136:11-136:12 T -> tests/names/generics.rig:135:16 parameter
+136:22-136:23 m declares local
+137:5-137:6 m declares local
+137:10-137:14 area -> tests/names/generics.rig:79:1 procedure
+137:15-137:21 origin -> tests/names/generics.rig:135:19 parameter
+138:9-138:10 T -> tests/names/generics.rig:135:16 parameter
+138:22-138:23 n declares local
+139:5-139:6 v declares local
+139:8-139:12 Vec2 -> tests/names/generics.rig:6:1 struct
+139:15-139:21 origin -> tests/names/generics.rig:135:19 parameter
+140:24-140:25 m -> tests/names/generics.rig:137:5 local
+140:28-140:29 v -> tests/names/generics.rig:139:5 local
+140:30-140:31 y -> tests/names/generics.rig:6:28 field
+146:1-146:7 nested declares procedure
+    // The inner block's #if on T may hide m in that block only; the outer
+    // block's may hide n in the rest of it: only the instances link those uses
+    // of them, dependent.
+146:12-146:13 v declares parameter
+146:16-146:17 T declares parameter
+147:5-147:6 n declares local
+148:5-148:6 m declares local
+150:13-150:14 T -> tests/names/generics.rig:146:16 parameter
+150:24-150:25 n declares local
+151:15-151:16 T -> tests/names/generics.rig:146:16 parameter
+151:28-151:29 m declares local
+151:38-151:46 keep_int -> tests/names/generics.rig:90:1 procedure
+151:47-151:48 m -> tests/names/generics.rig:148:5 local dependent
+152:9-152:17 keep_int -> tests/names/generics.rig:90:1 procedure
+152:18-152:19 n -> tests/names/generics.rig:150:24 local dependent
+152:22-152:23 m -> tests/names/generics.rig:148:5 local
+156:1-156:13 calls_nested declares procedure
+157:5-157:11 nested -> tests/names/generics.rig:146:1 procedure
+158:5-158:11 nested -> tests/names/generics.rig:146:1 procedure

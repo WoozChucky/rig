@@ -96,8 +96,8 @@ TEST(names_check_says_the_first_broken_invariant) {
     // Each invariant broken in turn, and mended: a node's range that ends
     // before it starts, or past its line's end, which would be on a later
     // line (the '\n' of its own is still its line's); a reference whose
-    // text isn't its declaration's name; one whose declaration isn't the
-    // index's.
+    // text isn't its declaration's name, a whole identifier; one whose
+    // declaration isn't the index's.
     Arena a = arena_make();
     Indexed x;
     indexed(&a, "main :: () {\n"
@@ -144,6 +144,23 @@ TEST(names_check_says_the_first_broken_invariant) {
     x.n.references[r].declaration = (s32)x.n.declarations.count;
     CHECK(!names_check(&x.n, x.file, &why));
     CHECK_STR(why, "test.rig:3:10: the reference names no declaration of the index");
+    x.n.references[r] = kept;
+    why = {};
+    CHECK(names_check(&x.n, x.file, &why));
+    indexed_free(&x);
+
+    // A reference's text must be its declaration's whole name: the x of xy
+    // is no x.
+    indexed(&a, "main :: () { x := 1; xy := 2; z := xy; }\n", &x);
+    r = reference_at(&x, 1, 36);
+    CHECK(r >= 0);
+    kept = x.n.references[r];
+    s32 declared_x = names_declaration_at(&x.n, {0, 1, 14});
+    CHECK(declared_x >= 0);
+    x.n.references[r].length = 1;
+    x.n.references[r].declaration = declared_x;
+    CHECK(!names_check(&x.n, x.file, &why));
+    CHECK_STR(why, "test.rig:1:36: the reference's text isn't its declaration's name, 'x'");
     x.n.references[r] = kept;
     why = {};
     CHECK(names_check(&x.n, x.file, &why));

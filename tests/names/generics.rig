@@ -128,3 +128,32 @@ calls :: () {
     boxed(1);
     bump_typed(*v);
 }
+
+// A local a branch of an #if on T declares can hide only its own name, and
+// only until the block it's in closes: area, m, Vec2 and v link as
+// anywhere else, in a generic nobody calls too.
+closed :: (a: $T, origin: Vec2) -> float {
+    { #if T == int { m := 1; } }
+    m := area(origin);
+    #if T == float { n := 2; }
+    v: Vec2 = origin;
+    return cast(float) m + v.y;
+}
+
+// The inner block's #if on T may hide m in that block only; the outer
+// block's may hide n in the rest of it: only the instances link those uses
+// of them, dependent.
+nested :: (v: $T) {
+    n := 1;
+    m := 2;
+    {
+        #if T == int { n := 3; }
+        { #if T == float { m := 4; } keep_int(m); }
+        keep_int(n + m);
+    }
+}
+
+calls_nested :: () {
+    nested(1);
+    nested(2.0);
+}
