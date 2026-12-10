@@ -91,6 +91,21 @@ TEST(json_reads_every_kind_and_writes_it_back) {
     // White space, all four kinds, around the value and between tokens.
     Json *spaced = json_parsed(&a, " \t\r\n{ \"a\" :\r\n[ 1 ,\t2 ] }\n ");
     if (spaced) CHECK_STR(json_written(&a, spaced), "{\"a\":[1,2]}");
+    // Empty containers with white space inside, as a client that
+    // pretty-prints its messages writes them.
+    Json *empty = json_parsed(&a, "{ \"a\" : [ ] , \"b\" : {\n} }");
+    if (empty) CHECK_STR(json_written(&a, empty), "{\"a\":[],\"b\":{}}");
+    // Containers with items, read after siblings of their own, as every
+    // message nests its "params": each keeps its own items, not those
+    // collected before it.
+    const char *nested_text = "[1,[2,3],{\"k\":[4,5]},{\"a\":{\"b\":1,\"c\":2},\"d\":3}]";
+    Json *nested = json_parsed(&a, nested_text);
+    if (nested) {
+        CHECK_STR(json_written(&a, nested), nested_text);
+        s64 c = 0;
+        CHECK(nested->count == 4 && json_s64(json_get(json_get(nested->items[3], "a"), "c"), &c));
+        CHECK_EQ(c, 2);
+    }
     arena_free(&a);
 }
 
@@ -164,6 +179,10 @@ TEST(json_refuses_with_a_place) {
     CHECK_STR(json_refusal(&a, "\"abc"), "byte 4: expected '\"', found the end of the text");
     CHECK_STR(json_refusal(&a, R"("a\qb")"), "byte 2: '\\' followed by 'q' isn't an escape");
     CHECK_STR(json_refusal(&a, R"("\u12G4")"), "byte 1: '\\u' needs four hex digits");
+    // The text ending inside an escape: after the '\', and among the hex
+    // digits, where nothing past the text may be read.
+    CHECK_STR(json_refusal(&a, R"("\)"), "byte 1: '\\' followed by the end of the text isn't an escape");
+    CHECK_STR(json_refusal(&a, R"("\u12)"), "byte 1: '\\u' needs four hex digits");
     CHECK_STR(json_refusal(&a, "\"a\tb\""), "byte 2: a control character (0x09) in a string");
     CHECK_STR(json_refusal(&a, "\"a\x1f" "b\""), "byte 2: a control character (0x1f) in a string");
     CHECK_STR(json_refusal(&a, "\"a\xff\""), "byte 2: invalid UTF-8 in a string");
@@ -179,6 +198,10 @@ TEST(json_refuses_with_a_place) {
     CHECK_STR(json_refusal(&a, "tru"), "byte 0: expected a value, found 't'");
     CHECK_STR(json_refusal(&a, ""), "byte 0: expected a value, found the end of the text");
     CHECK_STR(json_refusal(&a, "\xc3\xa9"), "byte 0: expected a value, found byte 0xc3");
+    // White space is a byte too, two hex digits always, where none is
+    // skipped.
+    CHECK_STR(json_refusal(&a, "- "), "byte 1: expected a digit, found byte 0x20");
+    CHECK_STR(json_refusal(&a, "-\t"), "byte 1: expected a digit, found byte 0x09");
 
     // JSON_MAX_DEPTH arrays inside each other are read; one more isn't.
     for (s64 depth = 512; depth <= 513; depth++) {
@@ -280,6 +303,17 @@ TEST(json_reads_numbers) {
     CHECK(!json_scaled(json_parsed(&a, "9223372036854775.808"), 3, &value));
     CHECK(json_scaled(json_parsed(&a, "9223372036854775.807"), 3, &value));
     CHECK_EQ(value, INT64_MAX);
+    // Exponents too long for an s64, unless they stop growing as they're
+    // read: 18446744073709551626 is 2^64 + 10, which wraps to 10, and
+    // with the fraction's digit 2^64 + 1 would wrap to a power of 0.
+    CHECK(!json_scaled(json_parsed(&a, "1e18446744073709551626"), 0, &value));
+    CHECK(!json_scaled(json_parsed(&a, "1e99999999999999999999"), 0, &value));
+    CHECK(!json_scaled(json_parsed(&a, "0.1e18446744073709551617"), 0, &value));
+    CHECK(!json_scaled(json_parsed(&a, "1e99999999999999999999999"), 3, &value));
+    CHECK(!json_scaled(json_parsed(&a, "1e-99999999999999999999999"), 3, &value));  // not an integer
+    value = 1;
+    CHECK(json_scaled(json_parsed(&a, "0e99999999999999999999"), 3, &value));
+    CHECK_EQ(value, 0);
     arena_free(&a);
 }
 
