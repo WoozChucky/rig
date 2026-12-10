@@ -1,0 +1,6 @@
+// The module modules.rig imports.
+
+Circle :: struct { radius: float; }
+
+// The area of c.
+area :: (c: Circle) -> float { return c.radius * c.radius * 3; }

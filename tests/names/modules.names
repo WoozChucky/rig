@@ -1,0 +1,18 @@
+5:9-5:17 "Shapes" -> tests/names/modules/Shapes/module.rig
+6:1-6:2 S declares module
+6:14-6:22 "Shapes" -> tests/names/modules/Shapes/module.rig
+7:7-7:23 "load/other.rig" -> tests/names/load/other.rig
+9:1-9:5 main declares procedure
+10:5-10:6 c declares local
+10:8-10:9 S -> tests/names/modules.rig:6:1 module
+10:10-10:16 Circle -> tests/names/modules/Shapes/module.rig:3:1 struct
+11:5-11:6 c -> tests/names/modules.rig:10:5 local
+11:7-11:13 radius -> tests/names/modules/Shapes/module.rig:3:20 field
+11:28-11:39 other_value -> tests/names/load/other.rig:4:1 procedure
+12:5-12:10 total declares local
+12:14-12:15 S -> tests/names/modules.rig:6:1 module
+12:16-12:20 area -> tests/names/modules/Shapes/module.rig:6:1 procedure
+12:21-12:22 c -> tests/names/modules.rig:10:5 local
+12:26-12:30 area -> tests/names/modules/Shapes/module.rig:6:1 procedure
+12:31-12:32 c -> tests/names/modules.rig:10:5 local
+12:48-12:59 OTHER_LIMIT -> tests/names/load/other.rig:6:1 constant

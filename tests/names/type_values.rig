@@ -1,0 +1,28 @@
+// A type's name written where a value goes links to the type's declaration
+// (issue #309): an alias's value, an argument for a $T: Type parameter, and
+// a comparison of types in a generic's body, which is linked through the
+// generic's instances.
+
+Vec2 :: struct { x: float; y: float; }
+
+V :: Vec2;
+
+make :: ($T: Type) -> T {
+    v: T;
+    return v;
+}
+
+describe :: (v: $T) -> int {
+    #if T == Vec2 {
+        return 2;
+    } else {
+        return 1;
+    }
+}
+
+main :: () {
+    v := make(Vec2);
+    p := make(*V);
+    describe(v);
+    describe(3);
+}

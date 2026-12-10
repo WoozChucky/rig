@@ -1,0 +1,6 @@
+// The file modules.rig loads.
+
+// The answer.
+other_value :: () -> int { return OTHER_LIMIT; }
+
+OTHER_LIMIT :: 42;

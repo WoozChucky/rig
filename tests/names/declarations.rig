@@ -1,0 +1,39 @@
+// What each name written in a program means (issue #309): locals,
+// parameters, globals, constants, procedures, structs, enums and aliases,
+// each linked to its declaration, with its comment.
+
+// A point on the plane.
+Vec2 :: struct {
+    // Across.
+    x: float;
+    y: float;
+}
+
+Mode :: enum { FREE; BUSY; }
+
+V :: Vec2;
+LIMIT :: 10;
+counter: int;
+kept: float;
+
+// The length of v, squared.
+length_squared :: (v: V) -> float {
+    return v.x * v.x + v.y * v.y;
+}
+
+main :: () {
+    p := Vec2.{x = 3, y = 4};
+    m: Mode = .BUSY;
+    if m == Mode.BUSY { keep(length_squared(p)); }
+    for i: 0..LIMIT {
+        counter += i;
+    }
+    {
+        counter := 1;
+        counter += 2;
+    }
+}
+
+keep :: (f: float) {
+    kept = f;
+}

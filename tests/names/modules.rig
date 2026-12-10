@@ -1,0 +1,13 @@
+// #import and #load strings link to the module's module.rig and the file,
+// a named import's name to its module, and S.x to the module's
+// declaration (issue #309).
+
+#import "Shapes";
+S :: #import "Shapes";
+#load "load/other.rig";
+
+main :: () {
+    c: S.Circle;
+    c.radius = cast(float) other_value();
+    total := S.area(c) + area(c) + cast(float) OTHER_LIMIT;
+}

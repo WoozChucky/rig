@@ -28,6 +28,8 @@
 #include "check_expr.cpp"
 #include "check_run.cpp"
 #include "check_generic.cpp"
+// What every written name means, for an editor: read from the checked tree.
+#include "names.cpp"
 #include "ir.cpp"
 #include "c_abi.cpp"
 #include "lower.cpp"

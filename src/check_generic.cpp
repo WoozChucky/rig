@@ -413,7 +413,8 @@ static String parameter_names(Checker *c, Ast_Struct *generic, bool dollar) {
 // (check_written_instance) and a generic's own check (at_generic_instance)
 // look it up so; instance_generic, which says nothing, looks only at the
 // top level, where a walk over a signature or a generic's body finds a
-// generic struct.
+// generic struct. The generic struct found is kept for an editor in
+// written's decl (Ast_Type.decl), as resolve_type_name keeps any other.
 static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     Ast *decl;
     if (written->qualifier.count) {
@@ -421,7 +422,10 @@ static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     } else {
         decl = type_from_name(written->name) ? nullptr : find_name(c, written->name, written->pos);
     }
-    if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) return (Ast_Struct *)decl;
+    if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
+        written->decl = decl;  // for an editor (Ast_Type.decl)
+        return (Ast_Struct *)decl;
+    }
     if (resolve_type_name(c, written, true)) {
         // A module's as written, "'J.Vec2' isn't generic, ...".
         diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",

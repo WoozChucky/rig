@@ -1,8 +1,8 @@
 // unit.cpp: the unit test program, bin/unit-tests. A unity build like rig:
-// the whole compiler (src/all.cpp), the harness, the --interpret mode
-// (interpret_mode.cpp), the archive writer the tests use
-// (tests/archive_writer.cpp), then every test file. A new test file is
-// added to the list at the end, unless it must come earlier.
+// the whole compiler (src/all.cpp), the harness, the --interpret and
+// --names modes (interpret_mode.cpp, names_mode.cpp), the archive writer
+// the tests use (tests/archive_writer.cpp), then every test file. A new
+// test file is added to the list at the end, unless it must come earlier.
 //
 //   bin/unit-tests              every test; one its host can't run is a SKIP,
 //                               counted in the summary (test_skip, test.h)
@@ -14,6 +14,12 @@
 //                               each --c-library is a library its libc procedures
 //                               are found in too; the words after -- are the
 //                               program's arguments
+//   bin/unit-tests --names FILE.rig [--dump]
+//                               checks a program as an editor does and builds
+//                               the index of what its names mean (names_mode.cpp),
+//                               as bin/run-tests does with every tests/run and
+//                               tests/errors program; --dump writes the main
+//                               file's names, as tests/names/NAME.names holds them
 
 #include "../../src/all.cpp"
 #include "test.h"
@@ -465,6 +471,15 @@ struct Interpret_Mode {
 };
 static void interpret_mode(void *data);
 
+// --names's command line, and its exit status: names_mode.cpp, after main,
+// runs on the thread os_run_on_stack starts.
+struct Names_Mode {
+    int argc;
+    char **argv;
+    int status;
+};
+static void names_mode(void *data);
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--self-test") == 0) return self_test();
     if (argc >= 2 && strcmp(argv[1], "--interpret") == 0) {
@@ -476,6 +491,25 @@ int main(int argc, char **argv) {
         if (!os_run_on_stack(RIG_STACK_SIZE, interpret_mode, &mode)) {
             Arena a = arena_make();
             fprintf(stderr, "unit-tests: can't start the interpreter's thread: " STR_FMT "\n",
+                    STR_ARG(os_error_message(&a)));
+            arena_free(&a);
+            return 1;
+        }
+        return mode.status;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--names") == 0) {
+#ifdef _WIN32
+        // Before helper_mode, which would take --names for a helper it
+        // doesn't know, so binary here as there: a dump's lines end with
+        // \n alone.
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+#endif
+        // On the compiler's stack, as rig check works: checking recurses.
+        Names_Mode mode = {argc, argv, 1};
+        if (!os_run_on_stack(RIG_STACK_SIZE, names_mode, &mode)) {
+            Arena a = arena_make();
+            fprintf(stderr, "unit-tests: can't start the checker's thread: " STR_FMT "\n",
                     STR_ARG(os_error_message(&a)));
             arena_free(&a);
             return 1;
@@ -504,6 +538,9 @@ int main(int argc, char **argv) {
 // The --interpret mode.
 #include "interpret_mode.cpp"
 
+// The --names mode.
+#include "names_mode.cpp"
+
 // The writer of the tests' archives.
 #include "../archive_writer.cpp"
 
@@ -523,6 +560,7 @@ int main(int argc, char **argv) {
 #include "test_parser.cpp"
 #include "test_load.cpp"
 #include "test_checker.cpp"
+#include "test_names.cpp"
 #include "test_ir.cpp"
 // After test_load.cpp, for its project helpers.
 #include "test_test_build.cpp"

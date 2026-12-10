@@ -312,7 +312,7 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // made later, lay_out.)
 static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointer);
 
-static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
+static Type *resolve_written_inner(Checker *c, Ast_Type *written, bool behind_pointer) {
     switch (written->kind) {
     case AST_TYPE_POINTER: {
         // *void is a pointer to anything, so void is fine here.
@@ -356,6 +356,16 @@ static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer)
     }
 }
 
+// resolve_written_inner, the type kept on the written type for an editor
+// (Ast_Type.resolved): not in its Ast.type, which a result's written type
+// holds for lowering (resolve_signature). A resolution that fails, its
+// mistake said, leaves what an earlier one found.
+static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
+    Type *t = resolve_written_inner(c, written, behind_pointer);
+    if (t) written->resolved = t;
+    return t;
+}
+
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer);
 
 // Written type `written`'s qualifier, J in J.Value, at its place, which
@@ -391,6 +401,7 @@ static Type *resolve_qualified_name(Checker *c, Ast_Type *written, bool behind_p
         return nullptr;
     }
     Ast_Load *module = (Ast_Load *)found;
+    written->qualifier_decl = module;  // for an editor (Ast_Type.qualifier_decl)
     Ast *decl = check_module_name(c, module, written->name, true);
     if (!decl) {
         report_not_public(c, module, written->name, written->pos);
@@ -434,6 +445,7 @@ static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointe
 // library's (report_library_named), anything else that is no type; or with
 // nothing more said, for one whose own mistake was said.
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer) {
+    written->decl = decl;  // for an editor, whatever it means (Ast_Type.decl)
     if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
         report_generic_struct(c, (Ast_Struct *)decl, written->pos, written->qualifier);
     } else if (decl->kind == AST_LOAD) {
@@ -961,7 +973,9 @@ static Ast_Load *find_named_import(Checker *c, String name, Position at) {
 // declaration of the name. Nothing said.
 static Ast *find_qualified(Checker *c, Ast_Type *written) {
     Ast_Load *module = find_named_import(c, written->qualifier, written->qualifier_pos);
-    return module ? check_module_name(c, module, written->name, true) : nullptr;
+    if (!module) return nullptr;
+    written->qualifier_decl = module;  // for an editor (Ast_Type.qualifier_decl)
+    return check_module_name(c, module, written->name, true);
 }
 
 void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {

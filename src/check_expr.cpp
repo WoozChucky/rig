@@ -790,9 +790,11 @@ s32 tagged_member_named(Checker *c, Type *t, Ast *e) {
         name_module_member(c, m->operand);  // J.Shape in J.Shape.empty
         if (m->operand->kind != AST_NAME || ast_in_parentheses(m->operand)) return -2;
         Ast_Name *operand = (Ast_Name *)m->operand;
-        Ast *decl = through_alias(lookup_name(c, operand, nullptr));
+        Ast *found = lookup_name(c, operand, nullptr);
+        Ast *decl = through_alias(found);
         if (!decl || decl->kind != AST_STRUCT || ((Ast_Struct *)decl)->declared != t) return -2;
         operand->decl = decl;
+        if (found != decl) m->operand_alias = (Ast_Alias *)found;  // for an editor (Ast_Member.operand_alias)
         m->of_tagged = (Ast_Struct *)decl;
         name = m->name;
         at = m->pos;
@@ -1818,10 +1820,11 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
 // (check_type_value) when it names a type, and as a value otherwise, which
 // check_instance refuses. Once the instance is known, the arguments of the
 // baked parameters, $T: Type and $N: int, are dropped from the call: the
-// instance has no parameter for them, and a type or a constant has no code.
-// Each such parameter is before any '..' one (check_generic_signature), so
-// argument i is parameter i's. The messages about the arguments left count
-// them as written (written_index).
+// instance has no parameter for them, and a type or a constant has no code
+// (in editor mode they're kept in Ast_Call.baked, for the names written in
+// them). Each such parameter is before any '..' one
+// (check_generic_signature), so argument i is parameter i's. The messages
+// about the arguments left count them as written (written_index).
 static bool check_generic_call(Checker *c, Ast_Call *call) {
     Ast_Proc *generic = call->proc;
     s64 n = generic->params.count, given = call->args.count;
@@ -1852,7 +1855,11 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
     s64 kept = 0;
     for (s64 i = 0; i < given; i++) {
         bool baked = i < n && (dots < 0 || i < dots) && generic->params[i]->is_baked;
-        if (!baked) call->args[kept++] = call->args[i];
+        if (!baked) {
+            call->args[kept++] = call->args[i];
+        } else if (c->file->editor) {
+            array_add(&call->baked, call->args[i]);  // their names, for an editor (Ast_Call.baked)
+        }
     }
     call->args.count = kept;
     return true;
@@ -3334,8 +3341,30 @@ static Ast_Type *written_type_of(Checker *c, Ast *e) {
     return named;
 }
 
+// In editor mode (Ast_File.editor), the declaration each name in type value
+// e found, once `written`, the type written_type_of made of e, is resolved:
+// kept on the name as the declaration it means (Ast_Name.decl), so an
+// editor reaches Vec2's declaration from V :: Vec2; or make(Vec2) as from
+// any written type (names.h). An Ast_Name has no room for a field of its
+// own (an Ast_Member becomes one in place, name_module_member), and the
+// throwaway Ast_Type isn't in the tree. A name that has a declaration
+// already keeps it; a type value's own written type (Ast_Type_Value) keeps
+// its own, as any written type does. Outside editor mode nothing is kept,
+// so what rig build does is the same.
+static void keep_type_value_decl(Checker *c, Ast *e, Ast_Type *written) {
+    if (!c->file->editor) return;
+    while (e->kind == AST_UNARY && written->kind == AST_TYPE_POINTER) {
+        e = ((Ast_Unary *)e)->operand;
+        written = written->pointee;
+    }
+    Ast *name = e->kind == AST_CALL ? ((Ast_Call *)e)->callee : e;
+    if (name->kind == AST_NAME && !((Ast_Name *)name)->decl) ((Ast_Name *)name)->decl = written->decl;
+}
+
 Type *check_type_value(Checker *c, Ast *e) {
-    Type *t = resolve_type_value(c, written_type_of(c, e));
+    Ast_Type *written = written_type_of(c, e);
+    Type *t = resolve_type_value(c, written);
+    keep_type_value_decl(c, e, written);
     e->type = t ? &type_type : nullptr;
     e->constant = (u64)(uintptr_t)t;
     return t;
@@ -4808,9 +4837,14 @@ static Type *check_member(Checker *c, Ast_Member *m) {
         // An enum's or a tagged union's name wasn't found among the using
         // parameters' fields, so has no paths to free.
         Using_Name through;
-        Ast *decl = through_alias(lookup_name(c, name, &through));
+        Ast *found = lookup_name(c, name, &through);
+        Ast *decl = through_alias(found);
+        // An alias the enum or union is reached through, for an editor
+        // (Ast_Member.operand_alias).
+        Ast_Alias *alias = found != decl ? (Ast_Alias *)found : nullptr;
         if (decl && decl->kind == AST_ENUM) {
             name->decl = decl;
+            m->operand_alias = alias;
             Ast_Enum *e = (Ast_Enum *)decl;
             m->of_enum = e;
             Ast_Const *member = find_enum_member(c, e->declared, m->name, m->pos, &m->index);
@@ -4821,6 +4855,7 @@ static Type *check_member(Checker *c, Ast_Member *m) {
         }
         if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_tagged) {
             name->decl = decl;
+            m->operand_alias = alias;
             Ast_Struct *s = (Ast_Struct *)decl;
             m->of_tagged = s;
             if (!s->declared) return nullptr;  // its layout failed, said: a circle, too big, or a tag too small

@@ -161,10 +161,17 @@ struct Ast {
 // to say.
 enum Visibility : u8 { VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE };
 
+struct Ast_Load;
+
 // A type as written. Its node is at its first token: the name (an
 // instance's too), the '*', an array's, a view's or a resizable array's
 // '[', or a procedure type's '('. A module's type, J.Value or J.Map(K, V),
 // is at its name, as a member is, and starts at its qualifier.
+//
+// Its last three fields are what the checker found it to mean, kept for an
+// editor (names.h's index; issue #309) and read by nothing in the compiler:
+// a result's type is in its Ast.type already, which lowering reads
+// (checker.cpp's resolve_signature), so `resolved` is a field of its own.
 struct Ast_Type : Ast {
     String name;        // AST_TYPE_NAME; AST_TYPE_INSTANCE: the generic struct's
     String qualifier;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: J in J.Value or J.Map(K, V), the name of
@@ -194,6 +201,18 @@ struct Ast_Type : Ast {
     Type *instance_type;        // AST_TYPE_INSTANCE: the instance, once worked out (check_generic.cpp's
                                 // check_written_instance); null when it has none, its mistake said
     bool instance_checked;      // ... its arguments checked, once, as count_checked
+    Ast *decl;                  // AST_TYPE_NAME: the declaration its name found, set by the checker wherever
+                                // it resolves the name (checker.cpp's resolve_declared_type), whether it
+                                // is a type or not: an Ast_Struct or Ast_Enum, an Ast_Alias (a type alias's,
+                                // which find_name gives in its constant's place, at the constant's name, or
+                                // an instance's binding), or whatever else the name names; and
+                                // AST_TYPE_INSTANCE: the generic Ast_Struct (check_generic.cpp's
+                                // written_generic). Null for a built-in type's name, and until resolved
+    Ast_Load *qualifier_decl;   // AST_TYPE_NAME and AST_TYPE_INSTANCE: the named import its qualifier, J in
+                                // J.Value, names, set where the checker looks the qualifier up
+                                // (resolve_qualified_name, find_qualified); null when it names none
+    Type *resolved;             // the type it resolved to, the last time the checker resolved it with no
+                                // mistake (checker.cpp's resolve_written); null until then
 };
 
 struct Ast_Param : Ast {
@@ -776,6 +795,10 @@ struct Ast_Member : Ast {
     Ast_Struct *of_tagged;   // e.x names member x of tagged union e (Shape.empty): no place, no field
     Ast_Literal *made;       // a void member written as a value (Shape.empty): the literal it means;
                              // null otherwise
+    Ast_Alias *operand_alias;  // of_enum or of_tagged reached through an alias (check_expr.cpp's through_alias):
+                               // the alias e's name found, T in T.A for reset(T = Mode), or M in M.A for
+                               // M :: Mode;, where e's decl is the enum or union itself. Kept for an editor
+                               // (names.h), which links e to what's written, the alias; null otherwise
 };
 
 // A literal of a struct (Jai's): `T.{a, b}` gives T's fields in order,
@@ -892,6 +915,10 @@ struct Ast_Call : Ast {
     bool reversed;      // a #symmetric operator's use with its operands swapped (spec 7.13), 2 * v
                         // calling operator*(Vec2, float32): args[1], the left operand, is worked out
                         // first, then args[0], then they're passed in order
+    Array<Ast *> baked; // in editor mode (Ast_File.editor) only: the arguments of a generic's baked
+                        // parameters, $T: Type and $N: int, which check_generic_call drops from args once
+                        // the instance is known, kept in order for the names index (names.h), which
+                        // links the names written in them. Empty otherwise; nothing else reads it
 };
 
 struct Ast_Load;
@@ -1353,6 +1380,17 @@ struct Ast_File {
     // that repeat X's own mistake and frees the list, at its end or as a
     // #run's exit() ends the process (checker.cpp's withdraw_at_exit).
     Array<Constant_Not_A_Type> constants_not_types;
+    // Editor mode (issue #309): the program is checked for an editor, which
+    // reads what every written name means once it's checked (names.h's
+    // index), so the checker keeps a little more for it, after everything
+    // it does for any program: a type's name written where a value goes
+    // keeps the declaration it found (check_expr.cpp's check_type_value),
+    // and a generic's call the arguments of its baked parameters
+    // (Ast_Call.baked). What the program means, and every message about it,
+    // stay the same. Only an editor's paths set it (bin/unit-tests --names,
+    // and the unit tests of the index); rig build, rig test and rig check
+    // never do. False by default.
+    bool editor;
 };
 
 // Whether node e was written in parentheses, (e): they leave no node, but
@@ -1488,7 +1526,7 @@ Ast *ast_clone(Arena *a, Ast *node);
 // one-value return its empty message, each with range {}); and a generic's
 // call loses its baked arguments (check_expr.cpp's check_generic_call
 // keeps only the others in args), so a walk after checking never reaches
-// them.
+// them as children: in editor mode it finds them in Ast_Call.baked.
 //
 // An if's or an #if's next arm (else if, else #if) is no child of it,
 // though its else part: a chain of generated arms may be long (parse_if),
