@@ -3076,19 +3076,22 @@ static bool check_if_condition(Checker *c, Ast *condition) {
 // is true, whose then_block is taken; none true, the last else (or none).
 // Conditions after the true one aren't checked: they belong to what isn't
 // taken. A condition that fails sets first->failed and takes none. Sets
-// first->decided and first->taken. Along the chain in a loop, as check_if
-// (parse_if says why). In a generic's shadow, where a condition on T fails
-// (T has no type there), the conditions after the one that failed are
-// checked all the same, deciding nothing, so an editor links their names
-// as it does the first's (names.h).
+// first->decided, first->taken and first->checked. Along the chain in a
+// loop, as check_if (parse_if says why). In a generic's shadow, where a
+// condition on T fails (T has no type there), the conditions after the one
+// that failed are checked all the same, deciding nothing, so an editor
+// links their names as it does the first's (names.h).
 static void decide_if(Checker *c, Ast_If_Directive *first) {
     first->decided = true;
+    first->checked = 0;
     Ast *part = first;
     while (part && part->kind == AST_IF_DIRECTIVE) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
+        first->checked++;
         if (!check_if_condition(c, arm->condition)) {
             first->failed = true;
             for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
+                first->checked++;
                 check_if_condition(c, ((Ast_If_Directive *)rest)->condition);
             }
             return;

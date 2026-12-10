@@ -85,7 +85,7 @@
 36:1-36:5 conv declares procedure
     // An #if on T decides nothing in the shadow: every condition and every
     // branch is checked there, so the T of each arm and LIMIT link as anywhere
-    // else. A branch no instance takes is never checked.
+    // else. A branch no instance takes is in no instance, so it's unchecked.
 36:10-36:11 a declares parameter
 36:14-36:15 T declares parameter
 37:9-37:10 T -> tests/names/shadows.rig:36:14 parameter
@@ -115,19 +115,68 @@
 58:49-58:53 Mode -> tests/names/shadows.rig:8:1 enum
 58:54-58:55 B -> tests/names/shadows.rig:8:19 enum member
 58:57-58:58 T -> tests/names/shadows.rig:58:20 parameter
-60:1-60:5 main declares procedure
-61:5-61:6 b declares local
-61:8-61:11 Box -> tests/names/shadows.rig:6:1 struct
-62:5-62:9 bump -> tests/names/shadows.rig:11:1 procedure
-62:11-62:12 b -> tests/names/shadows.rig:61:5 local
-63:5-63:6 c declares local
-63:10-63:14 conv -> tests/names/shadows.rig:36:1 procedure
-64:5-64:6 d declares local
-64:10-64:14 conv -> tests/names/shadows.rig:36:1 procedure
-65:5-65:6 v declares local
-65:8-65:11 Vec -> tests/names/shadows.rig:7:1 struct
-66:5-66:6 w declares local
-66:10-66:11 v -> tests/names/shadows.rig:65:5 local
-66:14-66:15 v -> tests/names/shadows.rig:65:5 local
-67:5-67:6 p declares local
-67:10-67:15 plain -> tests/names/shadows.rig:51:1 procedure
+63:1-63:5 Item declares struct
+    // A literal with its type written links its field names by that type, not
+    // by its variable's or its assignment's target's (an error in any
+    // instance: nothing calls it).
+63:18-63:23 count declares field
+63:30-63:35 other declares field
+64:1-64:9 mismatch declares procedure
+64:14-64:15 a declares parameter
+64:18-64:19 T declares parameter
+65:5-65:6 x declares local
+65:8-65:12 Item -> tests/names/shadows.rig:63:1 struct
+65:15-65:18 Box -> tests/names/shadows.rig:6:1 struct
+65:19-65:20 T -> tests/names/shadows.rig:64:18 parameter
+65:23-65:28 count -> tests/names/shadows.rig:6:36 field
+66:5-66:6 y declares local
+66:8-66:12 Item -> tests/names/shadows.rig:63:1 struct
+67:5-67:6 y -> tests/names/shadows.rig:66:5 local
+67:9-67:12 Box -> tests/names/shadows.rig:6:1 struct
+67:13-67:14 T -> tests/names/shadows.rig:64:18 parameter
+67:17-67:22 count -> tests/names/shadows.rig:6:36 field
+72:1-72:5 deep declares procedure
+    // A member reaches its struct through one pointer at most: pp.count and
+    // (*p).count are mistakes, and link nothing.
+72:10-72:12 pp declares parameter
+72:16-72:19 Box -> tests/names/shadows.rig:6:1 struct
+72:21-72:22 T declares parameter
+72:25-72:26 p declares parameter
+72:29-72:32 Box -> tests/names/shadows.rig:6:1 struct
+72:33-72:34 T -> tests/names/shadows.rig:72:21 parameter
+72:53-72:55 pp -> tests/names/shadows.rig:72:10 parameter
+72:66-72:67 p -> tests/names/shadows.rig:72:25 parameter
+76:1-76:5 fill declares procedure
+    // A literal whose type the shadow can't make has its values checked there:
+    // a, LIMIT and n link as anywhere else.
+76:10-76:11 a declares parameter
+76:14-76:15 T declares parameter
+76:17-76:18 n declares parameter
+77:5-77:6 b declares local
+77:10-77:13 Box -> tests/names/shadows.rig:6:1 struct
+77:14-77:15 T -> tests/names/shadows.rig:76:14 parameter
+77:18-77:22 item -> tests/names/shadows.rig:6:27 field
+77:25-77:26 a -> tests/names/shadows.rig:76:10 parameter
+77:28-77:33 count -> tests/names/shadows.rig:6:36 field
+77:36-77:41 LIMIT -> tests/names/shadows.rig:9:1 constant
+77:44-77:45 n -> tests/names/shadows.rig:76:17 parameter
+78:12-78:13 b -> tests/names/shadows.rig:77:5 local
+78:14-78:19 count -> tests/names/shadows.rig:6:36 field
+81:1-81:5 main declares procedure
+82:5-82:6 b declares local
+82:8-82:11 Box -> tests/names/shadows.rig:6:1 struct
+83:5-83:9 bump -> tests/names/shadows.rig:11:1 procedure
+83:11-83:12 b -> tests/names/shadows.rig:82:5 local
+84:5-84:6 c declares local
+84:10-84:14 conv -> tests/names/shadows.rig:36:1 procedure
+85:5-85:6 d declares local
+85:10-85:14 conv -> tests/names/shadows.rig:36:1 procedure
+86:5-86:6 v declares local
+86:8-86:11 Vec -> tests/names/shadows.rig:7:1 struct
+87:5-87:6 w declares local
+87:10-87:11 v -> tests/names/shadows.rig:86:5 local
+87:14-87:15 v -> tests/names/shadows.rig:86:5 local
+88:5-88:6 p declares local
+88:10-88:15 plain -> tests/names/shadows.rig:51:1 procedure
+89:5-89:6 f declares local
+89:10-89:14 fill -> tests/names/shadows.rig:76:1 procedure

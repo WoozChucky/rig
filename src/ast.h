@@ -1192,6 +1192,9 @@ struct Ast_If_Directive : Ast {
     bool decided;       // first arm: the chain was decided
     bool failed;        // first arm: a condition had an error (said); no branch taken
     Ast_Block *taken;   // first arm: the branch taken, an arm's then_block or the last else; null for none
+    s32 checked;        // first arm: how many of the chain's conditions were checked, from the first
+                        // (the checker's decide_if): up to the true one or the one that failed, or
+                        // all of them; the arms after those were never reached
 };
 
 // defer S, or defer { ... }: S runs when the block the defer is written in

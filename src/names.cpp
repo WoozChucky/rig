@@ -317,16 +317,20 @@ const s32 WRITTEN_DEPTH = 32;
 // literal's, the one result of a procedure called by its name, an
 // element's (a[i]: the array's, view's or resizable array's element; a
 // pointer's, C's p[i], what it points at) and what a pointer points at
-// (p.*). A value's address, *v, is taken to be v's: only the struct at the
-// end matters (written_struct, through any pointer). Null for anything
-// else, a using parameter's field (Ast_Name.through) among them.
+// (p.*). A value's address, *v, is taken to be v's, which a member reads
+// as it reads a pointer to it: a member reaches its struct through one
+// pointer at most (written_struct), so the address of a pointer is none of
+// these. Null for anything else, a using parameter's field
+// (Ast_Name.through) among them.
 static Ast_Type *written_type(Ast *e, s32 depth);
 
-// The struct written type t names, through any pointer: a struct's name, a
-// generic struct's instance (Ast_Type.decl, the generic), or an alias of
-// either (its Ast_Alias's type); null for any other.
-static Ast_Struct *written_struct(Ast_Type *t) {
-    while (t && t->kind == AST_TYPE_POINTER) t = t->pointee;
+// The struct written type t names, through `pointers` pointers at most (a
+// member's operand, p.x, through one, as the checker's struct_of; a
+// literal's type, through none): a struct's name, a generic struct's
+// instance (Ast_Type.decl, the generic), or an alias of either (its
+// Ast_Alias's type); null for any other.
+static Ast_Struct *written_struct(Ast_Type *t, s32 pointers) {
+    for (s32 i = 0; i < pointers && t && t->kind == AST_TYPE_POINTER; i++) t = t->pointee;
     if (!t || (t->kind != AST_TYPE_NAME && t->kind != AST_TYPE_INSTANCE) || !t->decl) return nullptr;
     if (t->decl->kind == AST_STRUCT) return (Ast_Struct *)t->decl;
     if (t->decl->kind == AST_ALIAS) return struct_of(((Ast_Alias *)t->decl)->aliased);
@@ -357,7 +361,7 @@ static Ast_Field *own_field_named(Ast_Struct *s, String name, s32 depth) {
 // member whose operand has no type (above); null for none.
 static Ast_Field *written_field(Ast_Member *m, s32 depth) {
     if (m->operand->type || depth > WRITTEN_DEPTH) return nullptr;
-    return own_field_named(written_struct(written_type(m->operand, depth + 1)), m->name, 0);
+    return own_field_named(written_struct(written_type(m->operand, depth + 1), 1), m->name, 0);
 }
 
 static Ast_Type *written_type(Ast *e, s32 depth) {
@@ -388,7 +392,8 @@ static Ast_Type *written_type(Ast *e, s32 depth) {
     }
     case AST_UNARY: {
         Ast_Unary *unary = (Ast_Unary *)e;
-        return unary->op == TOKEN_STAR ? written_type(unary->operand, depth + 1) : nullptr;
+        Ast_Type *t = unary->op == TOKEN_STAR ? written_type(unary->operand, depth + 1) : nullptr;
+        return t && t->kind != AST_TYPE_POINTER ? t : nullptr;
     }
     case AST_INDEX: {
         Ast_Type *t = written_type(((Ast_Index *)e)->operand, depth + 1);
@@ -429,6 +434,15 @@ static void refer_written_fields(Names_Walk *w, Ast_Literal *literal, Ast_Struct
     for (s64 i = 0; s && i < count; i++) {
         refer(w, literal->name_positions[i], literal->names[i], own_field_named(s, literal->names[i], 0));
     }
+}
+
+// Whether value is .{...}, a struct literal with no type written, that has
+// no struct for its type: its field names link by the type of what it's
+// given to, a variable or an assignment's target.
+static bool written_untyped_literal(Ast *value) {
+    if (!value || value->kind != AST_LITERAL) return false;
+    Ast_Literal *literal = (Ast_Literal *)value;
+    return !literal->type_expr && !literal->is_array && !struct_of(literal->type);
 }
 
 static void walk(Ast *node, void *data);
@@ -564,24 +578,25 @@ static void refer_node(Names_Walk *w, Ast *node) {
         // One with no struct for its type, its struct written
         // (Box(int).{count = 1}) or, for .{count = 1}, which stays untyped
         // (type_untyped_literal), its variable's (walked at the variable).
-        if (!s) refer_written_fields(w, literal, written_struct(literal->type_expr));
+        if (!s) refer_written_fields(w, literal, written_struct(literal->type_expr, 0));
         break;
     }
     case AST_VAR: {
         // local: Box(int) = .{count = 1}; with no struct for the literal's
-        // type: its names by the variable's written type (above).
+        // type: its names by the variable's written type (above). Only for
+        // .{...}: a literal with its type written links by that.
         Ast_Var *var = (Ast_Var *)node;
-        if (var->value && var->value->kind == AST_LITERAL && !struct_of(var->value->type)) {
-            refer_written_fields(w, (Ast_Literal *)var->value, written_struct(var->type_expr));
+        if (written_untyped_literal(var->value)) {
+            refer_written_fields(w, (Ast_Literal *)var->value, written_struct(var->type_expr, 0));
         }
         break;
     }
     case AST_ASSIGN: {
         // local = .{count = 1}; the same, by its target's written type.
         Ast_Assign *assign = (Ast_Assign *)node;
-        if (assign->targets.count == 1 && assign->value && assign->value->kind == AST_LITERAL &&
-            !struct_of(assign->value->type)) {
-            refer_written_fields(w, (Ast_Literal *)assign->value, written_struct(written_type(assign->targets[0], 0)));
+        if (assign->targets.count == 1 && written_untyped_literal(assign->value)) {
+            refer_written_fields(w, (Ast_Literal *)assign->value,
+                                 written_struct(written_type(assign->targets[0], 0), 0));
         }
         break;
     }
@@ -800,24 +815,43 @@ static void make_scopes(Names_Walk *w, Ast_File *file) {
 
 // What the walk for the #if branches never checked knows: the branches the
 // clones of a generic took, its shadow and its instances (a generic's own
-// tree is never checked, so its #ifs decide nothing), and those recorded
-// so far, each by its range (range_key): a clone's branch has its
-// generic's. A top-level #if's branch taken holds declarations the
-// program's lists hold too, and a top-level #if nested in it is in
-// Ast_File.ifs too, so a branch may be met twice: it's recorded once.
+// tree is never checked, so its #ifs decide nothing), the conditions they
+// checked, and the branches recorded so far, each by its range
+// (range_key): a clone's branch or condition has its generic's. A
+// top-level #if's branch taken holds declarations the program's lists hold
+// too, and a top-level #if nested in it is in Ast_File.ifs too, so a
+// branch may be met twice: it's recorded once.
 struct Branches {
     Names *n;
-    bool clones;            // walking the clones, noting the branches they took
+    bool clones;            // walking the clones, noting the branches they took and the conditions checked
     Table<bool> taken;
+    Table<bool> conditions;
     Table<bool> recorded;
 };
+
+// Notes node's range in table t, once.
+static void note_range(Branches *b, Table<bool> *t, Ast *node) {
+    if (!node || node->start.line < 1) return;
+    s32 bytes[5];
+    String key = range_key(node->start, node->span_end, bytes);
+    if (!table_get(t, key)) table_put(t, string_copy(&b->n->arena, key), true);
+}
+
+// Whether node's range is noted in table t.
+static bool noted_range(Table<bool> *t, Ast *node) {
+    s32 bytes[5];
+    return node && node->start.line >= 1 && table_get(t, range_key(node->start, node->span_end, bytes));
+}
 
 static void branch_walk(Ast *node, void *data);
 
 // Branch `block` of the #if chain `first` begins: walked on when it was
 // checked (the branch the #if took, or for a generic's own #if, one a
-// clone took); recorded otherwise, all it holds with it.
-static void branch(Branches *b, Ast_If_Directive *first, Ast *block) {
+// clone took); recorded otherwise, all it holds with it. An arm's branch
+// whose condition was never checked either (`condition`, an arm after the
+// true one or the one that failed, or any of an #if never reached) is
+// recorded from its condition, which links nothing; else from its '{'.
+static void branch(Branches *b, Ast_If_Directive *first, Ast *block, Ast *condition) {
     if (!block || block->start.line < 1) return;
     s32 bytes[5];
     String key = range_key(block->start, block->span_end, bytes);
@@ -826,13 +860,15 @@ static void branch(Branches *b, Ast_If_Directive *first, Ast *block) {
         branch_walk(block, b);
     } else if (!table_get(&b->recorded, key)) {
         table_put(&b->recorded, string_copy(&b->n->arena, key), true);
-        array_add(&b->n->unchecked, Name_Range{block->start, block->span_end});
+        Position start = condition && condition->start.line >= 1 ? condition->start : block->start;
+        array_add(&b->n->unchecked, Name_Range{start, block->span_end});
     }
 }
 
-// Walks node and all it holds: noting each #if's branch taken, for the
-// clones; else following each #if's branches (branch), an arm's then_block
-// and the last else block, along a loop (ast_next_arm).
+// Walks node and all it holds: noting each #if's branch taken and the
+// conditions checked, for the clones; else following each #if's branches
+// (branch), an arm's then_block and the last else block, along a loop
+// (ast_next_arm).
 static void branch_walk(Ast *node, void *data) {
     Branches *b = (Branches *)data;
     if (node->kind != AST_IF_DIRECTIVE) {
@@ -840,20 +876,19 @@ static void branch_walk(Ast *node, void *data) {
         return;
     }
     Ast_If_Directive *first = (Ast_If_Directive *)node;
-    if (b->clones && first->taken) {
-        s32 bytes[5];
-        String key = range_key(first->taken->start, first->taken->span_end, bytes);
-        if (!table_get(&b->taken, key)) table_put(&b->taken, string_copy(&b->n->arena, key), true);
-    }
-    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+    if (b->clones) note_range(b, &b->taken, first->taken);
+    s32 index = 0;
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm), index++) {
         Ast_If_Directive *directive = (Ast_If_Directive *)arm;
         Ast *last = ast_next_arm(arm) ? nullptr : directive->else_part;
         if (b->clones) {
+            if (first->decided && index < first->checked) note_range(b, &b->conditions, directive->condition);
             branch_walk(directive->then_block, b);
             if (last) branch_walk(last, b);
         } else {
-            branch(b, first, directive->then_block);
-            branch(b, first, last);
+            bool checked = first->decided ? index < first->checked : noted_range(&b->conditions, directive->condition);
+            branch(b, first, directive->then_block, checked ? nullptr : directive->condition);
+            branch(b, first, last, nullptr);
         }
     }
 }
@@ -863,7 +898,7 @@ static void branch_walk(Ast *node, void *data) {
 // it, the generics as written and their #modify blocks, the rest as
 // checked.
 static void find_unchecked(Names *n, Ast_File *file) {
-    Branches b = {n, true, {}, {}};
+    Branches b = {n, true, {}, {}, {}};
     for (s64 i = 0; i < file->shadows.count; i++) branch_walk(file->shadows[i]->proc, &b);
     for (s64 i = 0; i < file->instances.count; i++) branch_walk(file->instances[i]->proc, &b);
     b.clones = false;
@@ -880,6 +915,7 @@ static void find_unchecked(Names *n, Ast_File *file) {
     for (s64 i = 0; i < file->runs.count; i++) branch_walk(file->runs[i], &b);
     for (s64 i = 0; i < file->ifs.count; i++) branch_walk(file->ifs[i], &b);
     table_free(&b.taken);
+    table_free(&b.conditions);
     table_free(&b.recorded);
 }
 

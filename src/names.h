@@ -73,35 +73,45 @@
 // means in the first instance, which another may not share. An #if on T
 // decides nothing in the shadow: its conditions are all checked there, and
 // each of its branches, in a scope of its own that isn't kept, so what in
-// them doesn't depend on T links as anywhere else too. A member of a value
-// whose type the shadow can't make, an instance of a generic struct
-// (Box(T), or Box(int) when the program wrote it nowhere else), links by
-// what's written: the struct the value's written type names (a
+// them doesn't depend on T links as anywhere else too. (In an instance the
+// branch taken shares the scope around the #if, which only broken code
+// tells apart: a redeclaration there, which the instance says.) A member
+// of a value whose type the shadow can't make, an instance of a generic
+// struct (Box(T), or Box(int) when the program wrote it nowhere else),
+// links by what's written: the struct the value's written type names (a
 // parameter's, a variable's, a field's, a cast's, a literal's, a called
-// procedure's one result's, through an element or a pointer), and its own
-// field of the name, an anonymous member's included. That's the generic
-// struct's own field whatever its arguments, so it's not marked dependent;
-// a name none of its own fields has (one a using field may reach) is left
-// to the instances. So is a literal's field name there, by its written
-// type, or for .{...}, its variable's or its assignment's target's. A
-// generic struct's own fields' types are linked by name
-// (check_generic_shadows): its parameter's, or the top level's, and so,
-// by what's written, are the members E.X of an enum and a struct literal's
-// field names in them (a #run's count). A reference to a declaration with
-// no name of its own written (it) is marked implicit. The declarations' own
-// names are no references.
+// procedure's one result's, an element's, through one pointer at most, as
+// a member's), and its own field of the name, an anonymous member's
+// included. That's the generic struct's own field whatever its arguments,
+// so it's not marked dependent; a name none of its own fields has (one a
+// using field may reach) is left to the instances. A literal's field name
+// there links by what's written too, by its written type, or for .{...}
+// alone, its variable's or its assignment's target's; and its values,
+// checked in the shadow though their literal's type isn't made, link as
+// anywhere else. A generic
+// struct's own fields' types are linked by name (check_generic_shadows):
+// its parameter's, or the top level's, and so, by what's written, are the
+// members E.X of an enum and a struct literal's field names in them (a
+// #run's count). A reference to a declaration with no name of its own
+// written (it) is marked implicit. The declarations' own names are no
+// references.
 //
 // Strings. Each #load's or #import's string, its quotes included, and the
 // file it names: a #load's file, an #import's module's module.rig.
 //
-// Unchecked. The range of each #if branch no check reached, from its '{'
-// to just past its '}': one not taken, a top-level #if's or a body's, all
-// it holds with it; and a generic's that none of its clones took, its
-// shadow or its instances (the shadow's links in it notwithstanding: what
-// in it depends on T links nowhere). What a name written there means isn't
-// known, so an editor doesn't rename what it may name (the language
-// server's design, section 5). A branch of a condition that failed (its
-// mistake said) is one too.
+// Unchecked. The range of each #if branch no check reached, to just past
+// its '}': one not taken, a top-level #if's or a body's, all it holds with
+// it; and a generic's that none of its clones took, its shadow or its
+// instances (a branch the shadow checked, an #if on T's, is in no
+// instance, so it's one: what in it depends on T links nowhere, the
+// shadow's links in it notwithstanding). A branch of a condition that
+// failed (its mistake said) is one too. It runs from the branch's '{', or
+// for an arm whose condition was never checked either, from its condition,
+// which links nothing: an arm after the true one or after one that failed
+// (`else #if OTHER == 2 {`, from OTHER), or any arm of an #if never
+// reached (Ast_If_Directive.checked; a generic's own #if's, any clone's).
+// What a name written there means isn't known, so an editor doesn't rename
+// what it may name (the language server's design, section 5).
 //
 // Scopes. The checker's, as it kept them in editor mode (Ast_File's
 // kept_scopes and kept_declarations): each scope its range, the scope
@@ -128,8 +138,9 @@
 // #if's branch not taken (or, in a generic, one its shadow couldn't
 // decide), in a broken generic's code (it has no shadow), or a broken
 // statement's guess of a name its scope declared already or that a later
-// declaration took the place of. (A procedure type's parameters keep no
-// names: Ast_Type.params.)
+// declaration took the place of. No scope inside a branch the shadow
+// couldn't decide is kept either, not even a for's. (A procedure type's
+// parameters keep no names: Ast_Type.params.)
 //
 // The dump (names_dump), for a test to compare: the declarations,
 // references, strings and unchecked branches written in one file, sorted
@@ -141,7 +152,8 @@
 //                                        flagged, then ` implicit` when so flagged
 //   L:C-L:C "STRING" -> PATH             a #load's or #import's string
 //   L:C-L:C unchecked                    an #if branch never checked, the range
-//                                        across its lines
+//                                        across its lines, from its '{' or its
+//                                        condition
 // Each L:C-L:C runs from the first byte to just past the last. KIND is
 // names_kind's. A PATH under the current directory is shown relative to it,
 // with '/'; any other as the loader named it.

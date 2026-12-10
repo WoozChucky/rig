@@ -355,6 +355,51 @@ TEST(a_shadows_undecided_branches_keep_no_scopes) {
     arena_free(&a);
 }
 
+TEST(an_arm_after_a_failed_condition_is_unchecked_from_its_condition) {
+    // A condition that failed (its mistake said) takes no branch, and the
+    // arms after it were never reached: each is unchecked from its
+    // condition, which links nothing; the failed arm's branch, and a last
+    // else, from its '{'. A body's #if, and a top-level one, decided as the
+    // loader decides it (the program loaded, not only checked).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "an_arm_after_a_failed_condition");
+    const char *text = "OTHER :: 2;\n"
+                       "#if NOPE == 1 { A :: 1; } else #if OTHER == 2 { B :: 2; } else { C :: 3; }\n"
+                       "f :: () -> int {\n"
+                       "    #if NOPE == 1 { return 1; } else #if OTHER == 2 { return 2; } else { return 3; }\n"
+                       "    return 0;\n"
+                       "}\n"
+                       "main :: () { x := f(); }\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Load_Options options = {};
+    options.editor = true;
+    Ast_File *file = load_program(&a, &d, path, str(text), &options);
+    CHECK_STR(file->load_failure, "");
+    check(file, &a, &d);
+    CHECK_STR(messages(&a, &d), "2:5: unknown identifier 'NOPE'\n");
+    Names n = {};
+    names_build(&n, file, &d);
+    String why = {};
+    CHECK(names_check(&n, file, &why));
+    CHECK_STR(why, "");
+    // The unchecked ranges, in the index's order: the procedures' first,
+    // then the top-level #ifs'.
+    String found = string_printf(&a, "");
+    for (s64 i = 0; i < n.unchecked.count; i++) {
+        Name_Range r = n.unchecked[i];
+        if (!string_eq(d.files[r.start.file].path, path)) continue;
+        found = string_printf(&a, STR_FMT "%d:%d-%d:%d\n", STR_ARG(found), r.start.line, r.start.col, r.end.line,
+                              r.end.col);
+    }
+    CHECK_STR(found, "4:19-4:32\n4:42-4:66\n4:72-4:85\n2:15-2:26\n2:36-2:58\n2:64-2:75\n");
+    names_free(&n);
+    check_kept_free(file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(an_instance_argument_read_as_a_call_links_its_arguments) {
     // The names written in a call read as Ring's argument, LIMIT in
     // size(LIMIT), and a call nested in it, twice(LIMIT), whose generic

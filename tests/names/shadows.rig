@@ -32,7 +32,7 @@ operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
 
 // An #if on T decides nothing in the shadow: every condition and every
 // branch is checked there, so the T of each arm and LIMIT link as anywhere
-// else. A branch no instance takes is never checked.
+// else. A branch no instance takes is in no instance, so it's unchecked.
 conv :: (a: $T) -> int {
     #if T == float {
         return LIMIT;
@@ -57,6 +57,27 @@ plain :: () -> int {
 pick :: (m: Mode) -> int { return 1; }
 Flagged :: struct (T: Type) { picks: [#run pick(Mode.B)]T; }
 
+// A literal with its type written links its field names by that type, not
+// by its variable's or its assignment's target's (an error in any
+// instance: nothing calls it).
+Item :: struct { count: int; other: int; }
+mismatch :: (a: $T) {
+    x: Item = Box(T).{count = 1};
+    y: Item;
+    y = Box(T).{count = 2};
+}
+
+// A member reaches its struct through one pointer at most: pp.count and
+// (*p).count are mistakes, and link nothing.
+deep :: (pp: **Box($T), p: *Box(T)) -> int { return pp.count + (*p).count; }
+
+// A literal whose type the shadow can't make has its values checked there:
+// a, LIMIT and n link as anywhere else.
+fill :: (a: $T, n: int) -> int {
+    b := Box(T).{item = a, count = LIMIT + n};
+    return b.count;
+}
+
 main :: () {
     b: Box(float);
     bump(*b);
@@ -65,4 +86,5 @@ main :: () {
     v: Vec(2);
     w := v + v;
     p := plain();
+    f := fill(1, 2);
 }

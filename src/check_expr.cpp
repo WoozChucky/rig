@@ -5177,9 +5177,18 @@ static void check_element_values(Checker *c, Ast_Literal *literal, Type *element
 // meets a type, which checks its values then (check_convert), or meets none
 // (check_default_type). An array literal, T.[...], is a [N]T of its N
 // values, each converting to T; .[...] meets its type as .{...} does.
+//
+// A type that fails takes the values with it: they're never checked. But
+// in a generic's shadow, where Box(T) fails as T has no type there, each
+// value is checked for itself (check_stray_value), so an editor links what
+// in them doesn't depend on T (names.h); what's said is withdrawn with the
+// rest of the shadow's.
 static Type *check_literal(Checker *c, Ast_Literal *literal) {
     if (!literal->type_expr) return &type_untyped_literal;
     Type *t = resolve_type(c, literal->type_expr);
+    if (!t && in_shadow(c)) {
+        for (s64 i = 0; i < literal->values.count; i++) check_stray_value(c, literal->values[i]);
+    }
     if (!t) return nullptr;
     if (literal->is_array) {
         Type *array = check_array_type(c, t, (u64)literal->values.count, literal->start, literal->span_end);
