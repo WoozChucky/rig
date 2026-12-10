@@ -87,6 +87,7 @@ static void names_mode(void *data) {
         mode->status = ok ? 0 : 1;
     }
     names_free(&n);
+    check_kept_free(c.tree);
     compilation_free(&c);
     arena_free(&a);
 }

@@ -9,9 +9,11 @@
 // a written type's declaration and module (Ast_Type.decl, qualifier_decl),
 // a generic's call's baked arguments (Ast_Call.baked).
 // The names index is a walk over the checked tree that reads them, into
-// three lists an editor answers from: where a name is declared, every place
-// it's written, what a #load's or an #import's string names. Nothing in it
-// is the checker's: it reads the tree, and changes nothing in it.
+// four lists an editor answers from: where a name is declared, every place
+// it's written, what a #load's or an #import's string names, and which
+// names each scope holds (the scopes the checker kept, Ast_File.kept_scopes).
+// Nothing in it is the checker's: it reads the tree, and changes nothing in
+// it.
 //
 // Declarations. One for each name a program declares: procedures (an
 // operator's has no name written, and is in no scope; a top-level #run's
@@ -77,6 +79,25 @@
 // Strings. Each #load's or #import's string, its quotes included, and the
 // file it names: a #load's file, an #import's module's module.rig.
 //
+// Scopes. The checker's, as it kept them in editor mode (Ast_File's
+// kept_scopes and kept_declarations): each scope its range, the scope
+// around it, and the declarations it holds, each with the place it's
+// visible from. A scope's range is its owner's (Kept_Scope): a
+// procedure's body's for its parameters (its own, for one with no body), a
+// for's or a while's body's for its own, a defer's statement's, and an
+// enum's, a block's or a case's own; owners of one range are one scope (a
+// generic's shadow's and its own, a procedure's default values' and its
+// body's). A body's outermost scope is in the top level, and so is an
+// enum's, whose members' values see nothing else. A parameter, an
+// instance's or a shadow's binding, a #modify block's variable, a for's
+// iterator and it_index (and the names its broken header would have
+// declared), and a case's it are visible from their scope's start; a
+// statement's declarations (a variable, a constant, an enum's member, a
+// multiple declaration's names, a broken statement's guesses) from the
+// statement's end, as the checker declares them once their values are
+// checked: in x := x + 1;, the x read is an outer one. A declaration in no
+// scope is the top level's, or a field.
+//
 // The dump (names_dump), for a test to compare: the declarations,
 // references and strings written in one file, sorted by place, one a line:
 //   L:C-L:C NAME declares KIND           a declaration whose name is written
@@ -88,6 +109,13 @@
 // Each L:C-L:C runs from the first byte to just past the last. KIND is
 // names_kind's. A PATH under the current directory is shown relative to it,
 // with '/'; any other as the loader named it.
+//
+// The scopes' dump (names_scopes_dump): the scopes of one file, sorted by
+// their start (an outer one first when two start together), one a line:
+//   L:C-L:C in L:C-L:C: NAME from L:C, NAME from L:C, ...
+// the scope's range, the range of the scope around it (or `the top level`),
+// then each declaration it holds, in the order declared, and the place it's
+// visible from; `(none)` for a scope that holds none.
 //
 // Only an editor's paths build it (bin/unit-tests --names, the unit
 // tests); rig build, rig test and rig check never do.
@@ -118,6 +146,21 @@ struct Name_Declaration {
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;
+    s32 scope;      // its Name_Scope; -1 for one in none: the top level's, and a field
+};
+
+// A declaration a scope holds, and the place it's visible from (the
+// header's Scopes).
+struct Name_Visible {
+    s32 declaration;  // its index in Names.declarations
+    Position from;
+};
+
+// A scope (the header's Scopes).
+struct Name_Scope {
+    Position start, end;          // its range, from its first byte to just past its last
+    s32 parent;                   // the scope around it; -1 for none: a body's outermost scope, an enum's
+    Array<Name_Visible> names;    // the declarations it holds, in the order declared
 };
 
 // A place a name is written, and what it means.
@@ -142,7 +185,8 @@ struct Names {
     Array<Name_Declaration> declarations;
     Array<Name_Reference> references;     // the declarations' own names are not among them
     Array<Name_String> strings;
-    Table<s32> by_name;                   // a declaration's index, by its name's place and the name
+    Array<Name_Scope> scopes;
+    Table<s32> by_name;                 // a declaration's index, by its name's place and the name
     Table<s32> by_reference;              // a reference's index, by its place
     Array<Array<s64>> line_starts;        // each file's lines' starts, in bytes, made when first needed
 };
@@ -153,8 +197,10 @@ struct Names {
 // procedures, #modify blocks, globals, top-level #runs, loads and
 // top-level #ifs (their conditions, and their branches not taken); then
 // the generic procedures' shadows (Ast_File.shadows); then, marking what it
-// finds dependent, the instances of generic procedures and structs. A
-// program with errors is indexed as far as it was checked.
+// finds dependent, the instances of generic procedures and structs. Then
+// it makes the scopes the checker kept (Ast_File.kept_scopes,
+// kept_declarations). A program with errors is indexed as far as it was
+// checked.
 void names_build(Names *n, Ast_File *file, Diagnostics *d);
 
 // The declaration whose name, or a reference to it, starts at `at`; -1 for
@@ -176,6 +222,9 @@ const char *names_kind(Name_Kind kind);
 
 // The dump of what's written in file `file` (the header's), in arena a.
 String names_dump(Arena *a, Names *n, s32 file);
+
+// The dump of file `file`'s scopes (the header's), in arena a.
+String names_scopes_dump(Arena *a, Names *n, s32 file);
 
 // Checks the index's invariants on `file`, the tree it was built from:
 // every node of the program (its procedures, globals, top-level #runs,

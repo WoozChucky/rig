@@ -1276,6 +1276,28 @@ struct Constant_Not_A_Type {
     s64 message;
 };
 
+// A scope the checker opened in editor mode (Ast_File.kept_scopes): the
+// node whose scope it is, its owner, and the owner of the scope open around
+// it. An owner is an enum (its members), a block, a while, a for (its
+// iterator), a defer, a case, or a procedure (its parameters: its body's
+// scope, and its default values'). outer is null for a scope with none open
+// around it: a body's outermost, or an enum's, whose members' values see
+// the top level alone (checker.cpp's push_scope, leave_scopes).
+struct Kept_Scope {
+    Ast *owner;
+    Ast *outer;
+};
+
+// A declaration the checker made in a scope in editor mode
+// (Ast_File.kept_declarations, checker.cpp's declare): the declaration's
+// node, and the owner of the scope it's declared in (Kept_Scope).
+struct Kept_Declaration {
+    Ast *decl;
+    Ast *owner;
+};
+
+struct Checker;
+
 // A parsed file, or the files of a program parsed into one (parse_into):
 // their declarations, in source order, broken ones included; a file's
 // declarations come after those of the files loaded before it (load
@@ -1412,10 +1434,12 @@ struct Ast_File {
     // a generic's call the arguments of its baked parameters
     // (Ast_Call.baked), and each generic procedure's own body is checked
     // once more, after every instance's body, as its shadow (shadows,
-    // below). What the program
-    // means, and every message about it, stay the same. Only an editor's
-    // paths set it (bin/unit-tests --names, and the unit tests of the
-    // index); rig build, rig test and rig check never do. False by default.
+    // below); and what its scopes held, and its top level, are kept once
+    // it's done (kept_scopes, kept_declarations, kept, below). What the
+    // program means, and every message about it, stay the same. Only an
+    // editor's paths set it (bin/unit-tests --names, and the unit tests of
+    // the index); rig build, rig test and rig check never do. False by
+    // default.
     bool editor;
     // In editor mode, the shadow of each generic procedure that isn't
     // broken, in the order of procs (check_generic.cpp's
@@ -1424,6 +1448,21 @@ struct Ast_File {
     // as anywhere else, for an editor (names.h's index). No later stage
     // goes through them; empty outside editor mode.
     Array<Ast_Instance *> shadows;
+    // In editor mode, what the checker's scopes held, for an editor's
+    // scopes (names.h's Name_Scope): each scope it opened, in the order
+    // opened, and each declaration it made in one, in the order made, but
+    // none while an instance of a generic is checked, whose code its shadow
+    // stands for (checker.cpp's push_scope, declare). Empty outside editor
+    // mode, and once check_kept_free has freed them.
+    Array<Kept_Scope> kept_scopes;
+    Array<Kept_Declaration> kept_declarations;
+    // In editor mode, the checker's top level, kept once check() ends
+    // instead of freed: a Checker holding only its predeclared names and
+    // its top-level tables (check_scopes, file_names, file_imports), so an
+    // editor looks a name up (check_top_level_name, quietly) and lists what
+    // a file sees (check_visible_names) as the checker did. Null outside
+    // editor mode; check_kept_free frees it.
+    Checker *kept;
 };
 
 // Whether node e was written in parentheses, (e): they leave no node, but

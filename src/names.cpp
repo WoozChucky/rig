@@ -201,7 +201,7 @@ static s32 declare(Names *n, Ast *decl, Name_Kind kind) {
     s32 known = find_declaration(n, at, name);
     if (known >= 0) return known;
     s32 index = (s32)n->declarations.count;
-    array_add(&n->declarations, Name_Declaration{decl, at, (s32)name.count, kind});
+    array_add(&n->declarations, Name_Declaration{decl, at, (s32)name.count, kind, -1});
     Declaration_Key k;
     table_put(&n->by_name, string_copy(&n->arena, key_make(&k, at, name)), index);
     key_free(&k);
@@ -229,6 +229,13 @@ struct Names_Walk {
     Names *n;
     bool references;  // the second pass: the references; the first records the declarations
     u8 flags;         // the references' Name_Flags: NAME_DEPENDENT in the instances
+    // What the first pass learns of the variables a statement declares
+    // other than an Ast_Var of its own, by the variable's place (place_key):
+    // the place it's visible from (visible_from), the end of its multiple
+    // declaration or broken statement, or {} for a for's broken header's,
+    // visible from its scope's start. A clone's (a shadow's) variable is at
+    // its generic's place, so it finds its generic's.
+    Table<Position> statement_ends;
 };
 
 // Records a reference to `decl` where `name` is written at `at`, in the
@@ -289,11 +296,40 @@ static Ast *member_named(Type *t, String name) {
 
 static void walk(Ast *node, void *data);
 
+// Notes, in the first pass, the place variable `var` of a statement is
+// visible from (Names_Walk.statement_ends), unless a walk noted it already:
+// a for's broken header, met before the Ast_Error it holds, has its names'.
+static void note_statement_end(Names_Walk *w, Ast_Var *var, Position from) {
+    s32 bytes[3];
+    String key = place_key(var->pos, bytes);
+    if (!table_get(&w->statement_ends, key)) table_put(&w->statement_ends, string_copy(&w->n->arena, key), from);
+}
+
 // The declarations node itself makes, in the first pass. An enum's members
 // are enum members, recorded with it; a case's it, which no child holds, is
-// recorded with its case.
-static void declare_node(Names *n, Ast *node) {
+// recorded with its case. And the places the variables of a multiple
+// declaration, a broken statement and a for's broken header are visible
+// from, for the scopes (statement_ends).
+static void declare_node(Names_Walk *w, Ast *node) {
+    Names *n = w->n;
     switch (node->kind) {
+    case AST_MULTI_VAR: {
+        Ast_Multi_Var *multi = (Ast_Multi_Var *)node;
+        for (s64 i = 0; i < multi->vars.count; i++) note_statement_end(w, multi->vars[i], multi->span_end);
+        break;
+    }
+    case AST_FOR: {
+        Ast *header = ((Ast_For *)node)->sequence;
+        if (!header || header->kind != AST_ERROR) break;
+        Array<Ast_Var *> &guesses = ((Ast_Error *)header)->declares;
+        for (s64 i = 0; i < guesses.count; i++) note_statement_end(w, guesses[i], {});
+        break;
+    }
+    case AST_ERROR: {
+        Array<Ast_Var *> &guesses = ((Ast_Error *)node)->declares;
+        for (s64 i = 0; i < guesses.count; i++) note_statement_end(w, guesses[i], node->span_end);
+        break;
+    }
     case AST_PROC:
     case AST_PARAM:
     case AST_VAR:
@@ -433,7 +469,7 @@ static void walk(Ast *node, void *data) {
         if (w->references) {
             refer_node(w, arm);
         } else {
-            declare_node(w->n, arm);
+            declare_node(w, arm);
         }
         ast_each_child(arm, walk, w);
     }
@@ -491,13 +527,113 @@ static void walk_program(Names_Walk *w, Ast_File *file) {
     w->flags = 0;
 }
 
+// Scopes.
+
+// The range of the scope `owner` owns (names.h's Scopes): its body's for a
+// procedure with one, a for or a while, its statement's for a defer, its
+// own for any other. False for a node with no range.
+static bool scope_range(Ast *owner, Position *start, Position *end) {
+    Ast *range = owner;
+    switch (owner->kind) {
+    case AST_PROC:
+        if (((Ast_Proc *)owner)->body) range = ((Ast_Proc *)owner)->body;
+        break;
+    case AST_FOR: range = ((Ast_For *)owner)->body; break;
+    case AST_WHILE: range = ((Ast_While *)owner)->body; break;
+    case AST_DEFER: range = ((Ast_Defer *)owner)->statement; break;
+    default: break;
+    }
+    if (!range || range->start.line < 1 || range->span_end.line < 1) return false;
+    *start = range->start;
+    *end = range->span_end;
+    return true;
+}
+
+// What names_build knows of the scopes as it makes them: each one's index,
+// by its range's five numbers (file, then each end's line and column), so
+// owners of one range are one scope.
+struct Scopes_Made {
+    Names *n;
+    Table<s32> by_range;
+};
+
+static String range_key(Position start, Position end, s32 bytes[5]) {
+    bytes[0] = start.file;
+    bytes[1] = start.line;
+    bytes[2] = start.col;
+    bytes[3] = end.line;
+    bytes[4] = end.col;
+    return {(u8 *)bytes, 5 * (s64)sizeof(s32)};
+}
+
+// The index of the scope `owner` owns; -1 for none made, or one with no
+// range.
+static s32 scope_owned_by(Scopes_Made *made, Ast *owner) {
+    Position start, end;
+    if (!owner || !scope_range(owner, &start, &end)) return -1;
+    s32 bytes[5];
+    s32 *found = table_get(&made->by_range, range_key(start, end, bytes));
+    return found ? *found : -1;
+}
+
+// Makes the scope of kept scope `kept`, unless one of its range is made
+// already: its parent the scope of its outer owner, which is opened, and so
+// made, first.
+static void make_scope(Scopes_Made *made, Kept_Scope kept) {
+    Names *n = made->n;
+    Position start, end;
+    if (!scope_range(kept.owner, &start, &end)) return;
+    s32 bytes[5];
+    String key = range_key(start, end, bytes);
+    if (table_get(&made->by_range, key)) return;
+    s32 index = (s32)n->scopes.count;
+    array_add(&n->scopes, Name_Scope{start, end, scope_owned_by(made, kept.outer), {}});
+    table_put(&made->by_range, string_copy(&n->arena, key), index);
+}
+
+// The place declaration `decl`, in a scope starting at `start`, is visible
+// from (names.h's Scopes): a statement's declaration from its end, a
+// variable of a statement other than its own Ast_Var as the first pass
+// noted (statement_ends); anything else, a parameter, a binding, an
+// iterator, a case's it, a #modify block's variable (the checker's, with no
+// range), from the start.
+static Position visible_from(Names_Walk *w, Ast *decl, Position start) {
+    s32 bytes[3];
+    Position *noted = table_get(&w->statement_ends, place_key(decl->pos, bytes));
+    if (noted) return noted->line ? *noted : start;
+    if (decl->kind == AST_VAR && (((Ast_Var *)decl)->is_iterator || ((Ast_Var *)decl)->is_case_member)) return start;
+    if ((decl->kind == AST_VAR || decl->kind == AST_CONST) && decl->span_end.line) return decl->span_end;
+    return start;
+}
+
+// The scopes the checker kept (Ast_File.kept_scopes), in the order opened,
+// then what it declared in each (kept_declarations): each declaration of
+// the index once, in the first scope that holds it.
+static void make_scopes(Names_Walk *w, Ast_File *file) {
+    Names *n = w->n;
+    Scopes_Made made = {n, {}};
+    for (s64 i = 0; i < file->kept_scopes.count; i++) make_scope(&made, file->kept_scopes[i]);
+    for (s64 i = 0; i < file->kept_declarations.count; i++) {
+        Kept_Declaration kept = file->kept_declarations[i];
+        s32 scope = scope_owned_by(&made, kept.owner);
+        s32 declaration = scope >= 0 ? declaration_of(n, kept.decl) : -1;
+        if (declaration < 0 || n->declarations[declaration].scope >= 0) continue;
+        n->declarations[declaration].scope = scope;
+        Name_Scope *s = &n->scopes[scope];
+        array_add(&s->names, Name_Visible{declaration, visible_from(w, kept.decl, s->start)});
+    }
+    table_free(&made.by_range);
+}
+
 void names_build(Names *n, Ast_File *file, Diagnostics *d) {
     n->d = d;
-    Names_Walk w = {n, false, 0};
+    Names_Walk w = {n, false, 0, {}};
     walk_program(&w, file);
     for (s64 i = 0; i < file->loads.count; i++) load_string(n, file->loads[i], file);
     w.references = true;
     walk_program(&w, file);
+    make_scopes(&w, file);
+    table_free(&w.statement_ends);
 }
 
 s32 names_declaration_at(Names *n, Position at) {
@@ -668,6 +804,62 @@ String names_dump(Arena *a, Names *n, s32 file) {
     return dump;
 }
 
+// The scopes' dump: an index of Names.scopes, sorted by its scope's start,
+// an outer scope (ending later) first when two start together.
+struct Scope_Order {
+    Names *n;
+    s32 index;
+};
+
+static bool position_before(Position a, Position b) {
+    return a.line != b.line ? a.line < b.line : a.col < b.col;
+}
+
+static int compare_scopes(const void *x, const void *y) {
+    const Scope_Order *a = (const Scope_Order *)x, *b = (const Scope_Order *)y;
+    Name_Scope *p = &a->n->scopes[a->index], *q = &b->n->scopes[b->index];
+    if (position_before(p->start, q->start)) return -1;
+    if (position_before(q->start, p->start)) return 1;
+    if (position_before(q->end, p->end)) return -1;
+    if (position_before(p->end, q->end)) return 1;
+    return a->index < b->index ? -1 : a->index > b->index ? 1 : 0;
+}
+
+String names_scopes_dump(Arena *a, Names *n, s32 file) {
+    Array<Scope_Order> order = {};
+    for (s64 i = 0; i < n->scopes.count; i++) {
+        if (n->scopes[i].start.file == file) array_add(&order, Scope_Order{n, (s32)i});
+    }
+    if (order.count) qsort(order.data, (size_t)order.count, sizeof(Scope_Order), compare_scopes);
+    Array<u8> out = {};
+    for (s64 i = 0; i < order.count; i++) {
+        Name_Scope *s = &n->scopes[order[i].index];
+        String line = string_printf(a, "%d:%d-%d:%d in ", s->start.line, s->start.col, s->end.line, s->end.col);
+        if (s->parent < 0) {
+            line = string_printf(a, STR_FMT "the top level:", STR_ARG(line));
+        } else {
+            Name_Scope *p = &n->scopes[s->parent];
+            line = string_printf(a, STR_FMT "%d:%d-%d:%d:", STR_ARG(line), p->start.line, p->start.col, p->end.line,
+                                 p->end.col);
+        }
+        if (!s->names.count) line = string_printf(a, STR_FMT " (none)", STR_ARG(line));
+        for (s64 j = 0; j < s->names.count; j++) {
+            Name_Visible *v = &s->names[j];
+            Name_Declaration *d = &n->declarations[v->declaration];
+            Position at;
+            String name = declared_name(n, d->decl, &at);
+            line = string_printf(a, STR_FMT "%s " STR_FMT " from %d:%d", STR_ARG(line), j ? "," : "", STR_ARG(name),
+                                 v->from.line, v->from.col);
+        }
+        for (s64 j = 0; j < line.count; j++) array_add(&out, line.data[j]);
+        array_add(&out, (u8)'\n');
+    }
+    String dump = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    array_free(&order);
+    return dump;
+}
+
 // The invariants.
 
 // What names_check's walk over the tree knows: the first node found
@@ -778,6 +970,8 @@ void names_free(Names *n) {
     array_free(&n->declarations);
     array_free(&n->references);
     array_free(&n->strings);
+    for (s64 i = 0; i < n->scopes.count; i++) array_free(&n->scopes[i].names);
+    array_free(&n->scopes);
     table_free(&n->by_name);
     table_free(&n->by_reference);
     for (s64 i = 0; i < n->line_starts.count; i++) array_free(&n->line_starts[i]);

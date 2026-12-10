@@ -538,14 +538,35 @@ Type *resolve_type_value(Checker *c, Ast_Type *written) {
 // until that block ends. The top level's names, procedures, globals,
 // constants, structs and enums, come after every block, those that the
 // use's file sees (check_top_level_name, spec 2.14).
+//
+// Each scope has an owner, the node whose scope it is (Checker.scope_owners):
+// an enum (its members), a block, a while, a for (its iterator), a defer, a
+// case, or a procedure (its parameters, in its body and in its default
+// values). In editor mode (Ast_File.editor) each scope opened, and each
+// declaration made in one, is kept for an editor (Ast_File.kept_scopes,
+// kept_declarations), so it knows which names each scope holds; but not
+// while an instance of a generic is checked, whose code is its generic's,
+// which its shadow stands for (check_generic.cpp's check_generic_shadows).
 
-static void push_scope(Checker *c) {
+// Whether the scopes opened now, and what's declared in them, are kept for
+// an editor (above).
+static bool keeps_scopes(Checker *c) {
+    return c->file->editor && (!c->instance || c->instance->shadow);
+}
+
+static void push_scope(Checker *c, Ast *owner) {
+    if (keeps_scopes(c)) {
+        Ast *outer = c->scope_owners.count ? c->scope_owners[c->scope_owners.count - 1] : nullptr;
+        array_add(&c->file->kept_scopes, Kept_Scope{owner, outer});
+    }
     array_add(&c->scopes, Table<Ast *>{});
+    array_add(&c->scope_owners, owner);
 }
 
 static void pop_scope(Checker *c) {
     table_free(&c->scopes[c->scopes.count - 1]);
     c->scopes.count--;
+    c->scope_owners.count--;
 }
 
 // From here on, a local that a failed #if's branch or a broken statement
@@ -561,6 +582,7 @@ static void lose_a_local(Checker *c) {
 // What leave_scopes sets aside, and return_to_scopes returns to.
 struct Outer_Scopes {
     Array<Table<Ast *>> scopes;       // Checker.scopes
+    Array<Ast *> scope_owners;        // Checker.scope_owners
     Array<Ast_Param *> using_params;  // Checker.using_params
     bool lost_a_local;                // Checker.lost_a_local
     s64 lost_from;                    // Checker.lost_from
@@ -584,6 +606,9 @@ struct Outer_Scopes {
 // about those scopes: a failed #if in the body that needed it may hide a
 // local's name, never a top-level one, so the declaration's unknown names
 // are reported.
+// So are the scopes' owners (Checker.scope_owners), beside the scopes: the
+// outermost scope the declaration opens has none around it
+// (Kept_Scope.outer).
 // So are default_of, filled_depth and needs_context, which are about the
 // default value being checked (check_defaults): a declaration worked out
 // inside one is no default's, so a body's parameters aren't refused in it,
@@ -604,11 +629,12 @@ struct Outer_Scopes {
 // declaration worked out inside it, or a body it reaches, takes a written
 // type for no value.
 static Outer_Scopes leave_scopes(Checker *c) {
-    Outer_Scopes outer = {c->scopes,       c->using_params,  c->lost_a_local, c->lost_from,
-                          c->default_of,   c->filled_depth,  c->needs_context, c->in_code,
-                          c->contextless,  c->instance,      c->modify};
+    Outer_Scopes outer = {c->scopes,       c->scope_owners,  c->using_params, c->lost_a_local,
+                          c->lost_from,    c->default_of,    c->filled_depth, c->needs_context,
+                          c->in_code,      c->contextless,   c->instance,     c->modify};
     c->modify = nullptr;
     c->scopes = {};
+    c->scope_owners = {};
     c->using_params = {};
     c->lost_a_local = false;
     c->default_of = nullptr;
@@ -621,14 +647,16 @@ static Outer_Scopes leave_scopes(Checker *c) {
 }
 
 // Back to the scopes leave_scopes set aside, every scope opened since
-// closed, and to their using parameters, lost_a_local, lost_from,
+// closed, and to their owners, using parameters, lost_a_local, lost_from,
 // default_of, filled_depth, needs_context, in_code, contextless, instance
 // and modify.
 static void return_to_scopes(Checker *c, Outer_Scopes outer) {
-    RIG_ASSERT(c->scopes.count == 0);
+    RIG_ASSERT(c->scopes.count == 0 && c->scope_owners.count == 0);
     array_free(&c->scopes);
+    array_free(&c->scope_owners);
     array_free(&c->using_params);
     c->scopes = outer.scopes;
+    c->scope_owners = outer.scope_owners;
     c->using_params = outer.using_params;
     c->lost_a_local = outer.lost_a_local;
     c->lost_from = outer.lost_from;
@@ -1111,7 +1139,9 @@ static bool visible(Checker *c, String name, Position at) {
 // statement only guessed (is_guess) is never said to be declared twice:
 // one the block declared already is left to that declaration, and one
 // declared after it takes its place, so the statement says one message,
-// its syntax error, and nothing is wrong once it's fixed.
+// its syntax error, and nothing is wrong once it's fixed. In editor mode a
+// declaration the block takes is kept, with its scope's owner
+// (Ast_File.kept_declarations, push_scope).
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
@@ -1123,6 +1153,9 @@ static void declare(Checker *c, String name, Ast *decl) {
         return;
     }
     table_put(scope, name, decl);
+    if (keeps_scopes(c)) {
+        array_add(&c->file->kept_declarations, Kept_Declaration{decl, c->scope_owners[c->scope_owners.count - 1]});
+    }
 }
 
 // x : T = e;  x := e;  x : T;  x : T = ---;  a local or a global: works out
@@ -1916,7 +1949,7 @@ static void check_enum_members(Checker *c, Ast_Enum *e) {
     bool next_known = true;  // the next member without a value can be worked out
     u64 previous = 0;        // the last member's value (an enum's)
     u64 highest = 0;         // the highest value so far, as unsigned at the width (an enum_flags')
-    push_scope(c);
+    push_scope(c, e);
     for (s64 i = 0; i < e->members.count; i++) {
         Ast_Const *member = e->members[i];
         s64 errors = c->diag->error_count;
@@ -2912,7 +2945,7 @@ static void check_block(Checker *c, Ast_Block *block);
 // A block that is a statement, or a body of if, else or while: its own
 // scope, so what it declares ends with it.
 static void check_scoped_block(Checker *c, Ast_Block *block) {
-    push_scope(c);
+    push_scope(c, block);
     check_block(c, block);
     pop_scope(c);
 }
@@ -3017,7 +3050,7 @@ static void check_loop_body(Checker *c, Ast *loop, Ast_Block *body) {
 
 static void check_while(Checker *c, Ast_While *loop) {
     check_condition(c, loop->condition, "while");
-    push_scope(c);
+    push_scope(c, loop);
     check_loop_body(c, loop, loop->body);
     pop_scope(c);
 }
@@ -3086,7 +3119,7 @@ static void check_for(Checker *c, Ast_For *loop) {
     // Unknown after an error: the iterator's uses then say nothing more.
     loop->iterator->type = t;
     loop->index->type = &type_int;
-    push_scope(c);
+    push_scope(c, loop);
     // Every loop has an it_index, so an iterator can't take that name; said
     // at the name, which is the user's mistake (declaring both would point
     // the "already declared" message at the 'for' instead). The body's
@@ -3147,7 +3180,7 @@ static void check_defer(Checker *c, Ast_Defer *d) {
     s64 outer_loops = c->defer_loops;
     c->deferring = d;
     c->defer_loops = c->loops.count;
-    push_scope(c);
+    push_scope(c, d);
     check_statement(c, d->statement);
     pop_scope(c);
     c->deferring = outer;
@@ -3316,7 +3349,7 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
             check_late_field(c, t, member);
             held = t->fields[member].type;  // null after its own error
         }
-        push_scope(c);
+        push_scope(c, k);
         if (held != &type_void) {
             Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
             it->name = str("it");
@@ -3505,7 +3538,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             }
             cases_fine &= fine;
         }
-        push_scope(c);
+        push_scope(c, k);
         // A switched value that failed to parse (spec 9.2) might have been a
         // tagged union's, whose cases each have an `it`: declared here as a
         // guess, with no type, its uses say nothing more.
@@ -3832,7 +3865,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // scope as the parameters are, so a local can't take T's name there
     // either, though an inner block's may hide it.
     enter_instance(c, proc->instance);
-    push_scope(c);
+    push_scope(c, proc);
     for (s64 i = 0; i < proc->params.count; i++) declare(c, proc->params[i]->name, proc->params[i]);
     if (proc->instance) {
         Array<Ast *> &bindings = proc->instance->bindings;
@@ -4290,7 +4323,7 @@ static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
     // mistake in them it makes no instance, so here they say nothing.
     s64 first = check_default_places(c, proc, nullptr);
     if (first == params.count) return;
-    push_scope(c);
+    push_scope(c, proc);
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     for (s64 i = 0; i < params.count; i++) table_put(scope, params[i]->name, (Ast *)params[i]);
     add_using_params(c, proc);
@@ -5912,6 +5945,7 @@ static void free_checker_fields(Checker *c) {
     table_free(&c->ambiguous);
     array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
+    array_free(&c->scope_owners);
     array_free(&c->loops);
     array_free(&c->resolving);
     array_free(&c->too_deep);
@@ -5923,6 +5957,115 @@ static void free_checker_fields(Checker *c) {
 void check_decider_free(Checker *c) {
     free_checker_fields(c);
     free(c);
+}
+
+// The top level check() checked with, handed to a Checker of its own on the
+// heap, kept for an editor in editor mode (Ast_File.kept) instead of freed:
+// the predeclared names and the top-level tables, which c then no longer
+// holds. Their keys are the names in the tree, which outlives them. It
+// knows the tree and its arena, but no Diagnostics: it's looked in quietly
+// (check_top_level_name).
+static void keep_top_level(Checker *c) {
+    RIG_ASSERT(!c->file->kept);
+    Checker *kept = (Checker *)heap_realloc(nullptr, sizeof(Checker));
+    *kept = {};
+    kept->arena = c->arena;
+    kept->file = c->file;
+    kept->predeclared = c->predeclared;
+    kept->check_scopes = c->check_scopes;
+    kept->file_names = c->file_names;
+    kept->file_imports = c->file_imports;
+    kept->top_level_names = c->top_level_names;
+    c->predeclared = {};
+    c->check_scopes = {};
+    c->file_names = {};
+    c->file_imports = {};
+    c->file->kept = kept;
+}
+
+void check_kept_free(Ast_File *file) {
+    if (file->kept) {
+        free_checker_fields(file->kept);
+        free(file->kept);
+        file->kept = nullptr;
+    }
+    array_free(&file->kept_scopes);
+    array_free(&file->kept_declarations);
+}
+
+// What check_visible_names lists in one tier of the top level (it says
+// which): each name the tier's tables declare is listed in `here`, so the
+// tiers after it, farther, don't list it (`nearer`).
+struct Visible_Names {
+    Checker *kept;
+    Table<bool> nearer;  // the names the tiers before this one declare
+    Table<bool> here;    // the names this tier declares
+    Array<Ast *> *out;
+};
+
+// One table's declarations, `found`, into v's list: those of a name no
+// nearer tier declares, and, from a scope imported (`imported`, scope
+// `scope`), only the public ones (public_name).
+static void add_visible(Visible_Names *v, Table<Ast *> *found, s32 scope, bool imported) {
+    for (s64 i = 0; i < found->capacity; i++) {
+        Table_Slot<Ast *> *slot = &found->slots[i];
+        if (!slot->used || table_get(&v->nearer, slot->key)) continue;
+        if (imported && !public_name(v->kept, scope, slot->key)) continue;
+        array_add(v->out, slot->value);
+        table_put(&v->here, slot->key, true);
+    }
+}
+
+// The end of a tier: its names hide the farther tiers'.
+static void end_tier(Visible_Names *v) {
+    for (s64 i = 0; i < v->here.capacity; i++) {
+        if (v->here.slots[i].used) table_put(&v->nearer, v->here.slots[i].key, true);
+    }
+    table_free(&v->here);
+}
+
+void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out) {
+    // Tier by tier, as check_top_level_name looks: the file's #scope_file
+    // names, its scope's own, its and its scope's imports' (together), and
+    // Preload's.
+    Visible_Names v = {kept, {}, {}, out};
+    s32 scope = check_scope_of(kept, file);
+    if (file >= 0 && file < kept->file_names.count) add_visible(&v, &kept->file_names[file], scope, false);
+    end_tier(&v);
+    if (scope < kept->check_scopes.count) add_visible(&v, &kept->check_scopes[scope].names, scope, false);
+    end_tier(&v);
+    // The scopes imported, each once: a module the file and its scope both
+    // import, or imported twice, gives its names once.
+    Array<s32> imported = {};
+    for (s32 pass = 0; pass < 2; pass++) {
+        Array<s32> *imports = nullptr;
+        if (pass == 0 && file >= 0 && file < kept->file_imports.count) imports = &kept->file_imports[file];
+        if (pass == 1 && scope < kept->check_scopes.count) imports = &kept->check_scopes[scope].imports;
+        for (s64 i = 0; imports && i < imports->count; i++) {
+            s32 other = (*imports)[i];
+            bool seen = other == scope;
+            for (s64 j = 0; j < imported.count && !seen; j++) seen = imported[j] == other;
+            if (!seen) array_add(&imported, other);
+        }
+    }
+    for (s64 i = 0; i < imported.count; i++) {
+        s32 other = imported[i];
+        if (other >= 0 && other < kept->check_scopes.count) {
+            add_visible(&v, &kept->check_scopes[other].names, other, true);
+        }
+    }
+    end_tier(&v);
+    // Preload's, which every scope sees, unless it's the file's own scope
+    // or imported (above), its names listed already.
+    s32 preload = kept->file->preload_scope;
+    bool listed = preload == scope;
+    for (s64 i = 0; i < imported.count && !listed; i++) listed = imported[i] == preload;
+    if (preload >= 0 && preload < kept->check_scopes.count && !listed) {
+        add_visible(&v, &kept->check_scopes[preload].names, preload, true);
+    }
+    end_tier(&v);
+    table_free(&v.nearer);
+    array_free(&imported);
 }
 
 // Whether top-level declaration `decl` is one a use at `at` would see
@@ -6413,6 +6556,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;
+    if (file->editor) keep_top_level(&c);
     free_checker_fields(&c);
     if (!world) compile_time_free(c.world);
     return d->error_count + withdrawn_before == errors_before;

@@ -85,6 +85,9 @@ struct Checker {
                                  // innermost body's, a body checked on demand and a declaration
                                  // worked out where it's needed setting the outer ones aside
                                  // (checker.cpp's check_body, leave_scopes)
+    Array<Ast *> scope_owners;   // beside scopes, each scope's owner: the node whose scope it is
+                                 // (Kept_Scope), for an editor's scopes (checker.cpp's push_scope); set
+                                 // aside with them
     Ast_Proc *proc;              // the procedure whose body is being checked
     // The using parameters (spec 3.21) of the procedure whose body or
     // default values are being checked, in order, each of a type using
@@ -265,8 +268,27 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // load order), and the use means neither, with nothing more said
 // (check_said_ambiguous). Only looked up: nothing is worked out. Quiet,
 // nothing is said, and the first of the two is returned: whether the name
-// is declared at all (checker.cpp's visible).
+// is declared at all (checker.cpp's visible). The top level an editor's
+// check kept (Ast_File.kept) is looked in quietly: it has no Diagnostics to
+// say anything in.
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
+
+// Into *out, every top-level declaration a use in file `file` sees, each
+// once, as check_top_level_name looks (spec 2.14), from `kept`, the top
+// level an editor's check kept (Ast_File.kept): the file's #scope_file
+// names; its scope's own names, public and #scope_module, a named import's
+// name among them; the public names of the scopes the file's and its
+// scope's #imports import; and Preload's public names. A name a nearer of
+// those declares hides the farther ones' (a scope's own f, an import's f),
+// as it does for a lookup, but two imports' of one name are both there, a
+// lookup of it ambiguous. The predeclared names are left out: they have no
+// place in the program. In no order.
+void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out);
+
+// Frees what an editor's check kept in `file` (Ast_File.kept,
+// kept_scopes, kept_declarations); nothing outside editor mode, and
+// nothing a second time.
+void check_kept_free(Ast_File *file);
 
 // The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
 // program's, for a file past its end and in a tree no loader made.

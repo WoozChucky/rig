@@ -61,6 +61,7 @@ static void indexed(Arena *a, const char *text, Indexed *x, const char *said = "
 
 static void indexed_free(Indexed *x) {
     names_free(&x->n);
+    check_kept_free(x->file);
     token_list_free(x->list);
 }
 
@@ -451,6 +452,7 @@ static Checked_Counts check_counted(Arena *a, String text, bool editor) {
             counts.modify_runs += ((Ast_Struct *)decl)->modify->runs.count;
         }
     }
+    check_kept_free(file);
     diag_free(&d);
     return counts;
 }
@@ -530,5 +532,163 @@ TEST(a_shadow_links_past_its_generics_mistakes) {
                     "3:32-3:35 bad -> test.rig:2:1 procedure\n"
                     "3:36-3:37 v -> test.rig:3:14 local\n"
                     "3:39-3:40 v -> test.rig:3:14 local\n");
+    arena_free(&a);
+}
+
+TEST(scopes_are_kept) {
+    // In editor mode the checker keeps each scope it opens, a body's or a
+    // block's, one with no names too, and what each declares (Ast_File's
+    // kept_scopes, kept_declarations): the index's scopes, each in the one
+    // around it, a body's in the top level, with each name visible from its
+    // scope's start (a parameter) or from its statement's end (a local).
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "f :: (a: int) -> int {\n"
+                "    b := a;\n"
+                "    if b > 0 {\n"
+                "        c := b;\n"
+                "        return c;\n"
+                "    }\n"
+                "    return b;\n"
+                "}\n"
+                "main :: () {}\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:22-8:2 in the top level: a from 1:22, b from 2:12\n"
+                                              "3:14-6:6 in 1:22-8:2: c from 4:16\n"
+                                              "9:12-9:14 in the top level: (none)\n");
+    s32 c = names_declaration_at(&x.n, {0, 4, 9});
+    CHECK(c >= 0 && x.n.declarations[c].scope == 1);
+    CHECK(x.n.scopes[1].parent == 0 && x.n.scopes[0].parent == -1);
+    s32 f = names_declaration_at(&x.n, {0, 1, 1});
+    CHECK(f >= 0 && x.n.declarations[f].scope == -1);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(a_local_is_visible_after_its_statement) {
+    // A local is visible from its statement's end, as the checker declares
+    // it (spec 3.22, 4.7): in x := x + 1;, the x read is the outer one.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "main :: () {\n    x := 1;\n    {\n        x := x + 1;\n    }\n}\n", &x);
+    s32 read = names_declaration_at(&x.n, {0, 4, 14});
+    CHECK(read >= 0 && read == names_declaration_at(&x.n, {0, 2, 5}));
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:12-6:2 in the top level: x from 2:12\n"
+                                              "3:5-5:6 in 1:12-6:2: x from 4:20\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(each_owner_keeps_its_scope) {
+    // Each kind of scope the checker opens, kept: an enum's (its members,
+    // each visible from its end, in the top level, as their values see it),
+    // a for's (its iterator and it_index, from its body's start), a
+    // defer's, one scope with its block's (one range), a while's, a
+    // tagged case's (its it from the case's start, a local after its
+    // statement), and a generic's, by its shadow (its parameter and T from
+    // its body's start); a multiple declaration's names from its end.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "Mode :: enum { A; B :: A + 2; }\n"
+                "Shape :: union #tagged { circle: float; empty: void; }\n"
+                "two :: () -> int, int { return 1, 2; }\n"
+                "g :: (x: $T) -> T { y := x; return y; }\n"
+                "main :: () {\n"
+                "    q, r := two();\n"
+                "    for i: 0..q { defer { d := i; } }\n"
+                "    while r > 0 { r -= 1; }\n"
+                "    s: Shape;\n"
+                "    if s == {\n"
+                "        case .circle; k := it;\n"
+                "        case .empty;\n"
+                "    }\n"
+                "    m := Mode.B;\n"
+                "}\n",
+            &x);
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0),
+              "1:1-1:32 in the top level: A from 1:18, B from 1:30\n"
+              "3:23-3:39 in the top level: (none)\n"
+              "4:19-4:40 in the top level: x from 4:19, T from 4:19, y from 4:28\n"
+              "5:12-15:2 in the top level: q from 6:19, r from 6:19, s from 9:14, m from 14:17\n"
+              "7:17-7:38 in 5:12-15:2: i from 7:17, it_index from 7:17\n"
+              "7:25-7:36 in 7:17-7:38: d from 7:34\n"
+              "8:17-8:28 in 5:12-15:2: (none)\n"
+              "11:9-11:31 in 5:12-15:2: it from 11:9, k from 11:31\n"
+              "12:9-12:21 in 5:12-15:2: (none)\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(instances_keep_no_scopes) {
+    // An instance's body is its generic's, which its shadow stands for: the
+    // checker keeps no scope and no declaration of it, only the shadow's
+    // and main's.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "g :: (x: $T) -> T { y := x; return y; }\nmain :: () { a := g(1); b := g(2.0); }\n", &x);
+    CHECK(x.file->instances.count == 2 && x.file->shadows.count == 1);
+    CHECK(x.file->kept_scopes.count == 2 && x.file->kept_declarations.count == 5);
+    for (s64 i = 0; i < x.file->kept_scopes.count; i++) {
+        Ast *owner = x.file->kept_scopes[i].owner;
+        CHECK(owner != x.file->instances[0]->proc && owner != x.file->instances[1]->proc);
+    }
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:19-1:40 in the top level: x from 1:19, T from 1:19, y from 1:28\n"
+                                              "2:12-2:39 in the top level: a from 2:24, b from 2:37\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+// The name top-level declaration `decl` declares, for the_top_level_is_kept.
+static String top_level_name(Ast *decl) {
+    switch (decl->kind) {
+    case AST_PROC: return ((Ast_Proc *)decl)->name;
+    case AST_CONST: return ((Ast_Const *)decl)->name;
+    case AST_VAR: return ((Ast_Var *)decl)->name;
+    case AST_STRUCT: return ((Ast_Struct *)decl)->name;
+    case AST_ENUM: return ((Ast_Enum *)decl)->name;
+    default: return str("?");
+    }
+}
+
+TEST(the_top_level_is_kept) {
+    // In editor mode the checker keeps its top-level lookup tables
+    // (Ast_File.kept): what a file sees, its #scope_file names among them,
+    // is listed (check_visible_names) and looked up (check_top_level_name)
+    // once the program is checked. Without it, nothing is kept.
+    Arena a = arena_make();
+    const char *text = "main :: () {}\nG :: 1;\n#scope_file\nh :: () {}\n";
+    Indexed x;
+    indexed(&a, text, &x);
+    CHECK(x.file->kept != nullptr);
+    Array<Ast *> out = {};
+    check_visible_names(x.file->kept, 0, &out);
+    Array<String> names = {};
+    for (s64 i = 0; i < out.count; i++) {  // sorted by name (ast.cpp's name_before)
+        String name = top_level_name(out[i]);
+        s64 at = names.count;
+        array_add(&names, name);
+        while (at > 0 && name_before(name, names[at - 1])) {
+            names[at] = names[at - 1];
+            at--;
+        }
+        names[at] = name;
+    }
+    String joined = string_printf(&a, "");
+    for (s64 i = 0; i < names.count; i++) {
+        joined = string_printf(&a, STR_FMT "%s" STR_FMT, STR_ARG(joined), i ? ", " : "", STR_ARG(names[i]));
+    }
+    CHECK_STR(joined, "G, h, main");
+    Ast_Proc *h = proc_named(&x, "h");
+    CHECK(h && check_top_level_name(x.file->kept, str("h"), {0, 1, 1}, true) == h);
+    array_free(&names);
+    array_free(&out);
+    indexed_free(&x);
+
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    check(file, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), "");
+    CHECK(file->kept == nullptr && file->kept_scopes.count == 0 && file->kept_declarations.count == 0);
+    token_list_free(list);
     arena_free(&a);
 }
