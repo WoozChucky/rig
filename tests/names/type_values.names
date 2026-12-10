@@ -1,0 +1,33 @@
+6:1-6:5 Vec2 declares struct
+6:18-6:19 x declares field
+6:28-6:29 y declares field
+8:1-8:2 V declares constant
+8:6-8:10 Vec2 -> tests/names/type_values.rig:6:1 struct
+10:1-10:5 make declares procedure
+10:11-10:12 T declares parameter
+10:23-10:24 T -> tests/names/type_values.rig:10:11 parameter
+11:5-11:6 v declares local
+11:8-11:9 T -> tests/names/type_values.rig:10:11 parameter
+12:12-12:13 v -> tests/names/type_values.rig:11:5 local
+15:1-15:9 describe declares procedure
+15:14-15:15 v declares parameter
+15:18-15:19 T declares parameter
+16:9-16:10 T -> tests/names/type_values.rig:15:18 parameter
+16:14-16:18 Vec2 -> tests/names/type_values.rig:6:1 struct
+23:1-23:5 main declares procedure
+24:5-24:6 v declares local
+24:10-24:14 make -> tests/names/type_values.rig:10:1 procedure
+24:15-24:19 Vec2 -> tests/names/type_values.rig:6:1 struct
+25:5-25:6 p declares local
+25:10-25:14 make -> tests/names/type_values.rig:10:1 procedure
+25:16-25:17 V -> tests/names/type_values.rig:8:1 constant
+26:5-26:13 describe -> tests/names/type_values.rig:15:1 procedure
+26:14-26:15 v -> tests/names/type_values.rig:24:5 local
+27:5-27:13 describe -> tests/names/type_values.rig:15:1 procedure
+34:1-34:2 W declares constant
+34:6-34:10 Vec2 -> tests/names/type_values.rig:6:1 struct
+35:13-35:14 W -> tests/names/type_values.rig:34:1 constant
+35:23-35:28 EIGHT declares constant
+36:5-36:6 W -> tests/names/type_values.rig:34:1 constant
+36:10-36:14 Vec2 -> tests/names/type_values.rig:6:1 struct
+36:17-36:21 SAME declares constant

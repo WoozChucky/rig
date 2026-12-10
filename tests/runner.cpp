@@ -86,6 +86,23 @@
 // whole, and one at least (its NAME.exit is the compiled run's).
 // The interpreter is always bin/unit-tests's, whatever RIG is given.
 //
+// Then every program of tests/run and tests/errors checked by
+// `bin/unit-tests --names tests/DIR/NAME.rig` (tests/unit/names_mode.cpp),
+// which checks it as rig check does but in the editor's mode, then builds
+// the index of what every name written in it means (src/names.h) and checks
+// that index's invariants: its exit code and stderr must be exactly what
+// the rig check tests below hold rig check's to (a NAME.check.err
+// included), and its stdout empty (names_run_test, names_error_test),
+// reported as `names tests/DIR/NAME`. And each tests/names/NAME.rig, not
+// those in its subdirectories, which the programs load, with --dump: its
+// stdout, the names written in the program and what each means, must be
+// NAME.names, \n line endings and all, its stderr empty and its exit 0
+// (names_dump_tests), reported as `names tests/names/NAME`; modules.rig
+// once more with --dump before it, as `names tests/names/modules (--dump
+// first)`. And --names's command line, malformed or
+// naming a file it can't check (NAMES_LINE_CASES), reported as
+// `names: CASE`.
+//
 // Then C of the runner's own, built as a NAME.c is: rig build of a program
 // given three objects and two static libraries with --link, each linked,
 // in the order given, an object's name starting with '-', '@' or '/'
@@ -177,12 +194,12 @@
 // files are, named by their absolute paths; the longest of the four that
 // matches is the one put in place.
 //
-// Only the NAME.rig files directly in tests/run, tests/errors and
-// tests/debug (below) are programs: their subdirectories, load/, hold the
-// files the programs #load, and modules/ the modules of their project, the
-// directory itself, which they #import (spec 2.14), never named Basic,
-// Preload or Compiler, which would take the place of rig's own for every
-// program there; neither is built on its own.
+// Only the NAME.rig files directly in tests/run, tests/errors, tests/debug
+// (below) and tests/names (above) are programs: their subdirectories,
+// load/, hold the files the programs #load, and modules/ the modules of
+// their project, the directory itself, which they #import (spec 2.14),
+// never named Basic, Preload or Compiler, which would take the place of
+// rig's own for every program there; neither is built on its own.
 //
 // After tests/errors, tests/build: each subdirectory NAME holding a
 // build.rig is a build program's case (spec 7.9), with the files of the
@@ -1075,22 +1092,29 @@ static String with_stderr(Arena *a, String why, String err) {
     return string_printf(a, STR_FMT "; its stderr:\n" STR_FMT, STR_ARG(why), STR_ARG(err));
 }
 
-// Runs argv in `directory` ({} for this one), with its newlines normalised;
-// false with `why` set when it couldn't start or took longer than
-// `seconds`.
-static bool run_within(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
-                       String *why) {
+// Runs argv in `directory` ({} for this one), with its stderr's newlines
+// normalised and its stdout as written; false with `why` set when it
+// couldn't start or took longer than `seconds`.
+static bool run_as_written(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
+                           String *why) {
     if (!os_run_for(a, argv, directory, seconds, result)) {
         *why = string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(argv[0]), STR_ARG(os_error_message(a)));
         return false;
     }
-    result->out = normalise_newlines(a, result->out);
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
         *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
                            result->err);
         return false;
     }
+    return true;
+}
+
+// run_as_written, with its stdout's newlines normalised too.
+static bool run_within(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result,
+                       String *why) {
+    if (!run_as_written(a, argv, directory, seconds, result, why)) return false;
+    result->out = normalise_newlines(a, result->out);
     return true;
 }
 
@@ -6467,8 +6491,9 @@ static void report(const char *name, String why, s64 *passed, s64 *failed) {
 }
 
 // Runs the tests of one directory of programs, `place`'s, with `program`
-// (rig, or bin/unit-tests for the interpreted pass), each reported as `how`
-// (empty, "interpreted " or "rig check ") and DIR/NAME.
+// (rig, or bin/unit-tests for the interpreted and names passes), each
+// reported as `how` (empty, "interpreted ", "names " or "rig check ") and
+// DIR/NAME.
 static void run_directory(Arena *a, String program, const char *how, const Program_Dir *place,
                           String (*test)(Arena *, String, const Program_Dir *, String), s64 *passed,
                           s64 *failed) {
@@ -7029,6 +7054,159 @@ static String check_error_test(Arena *a, String rig, const Program_Dir *place, S
 // that fails when it runs still checks clean.
 static String check_run_test(Arena *a, String rig, const Program_Dir *place, String name) {
     return check_both_ways(a, rig, place, name, 0, {});
+}
+
+// The names tests (issue #309): bin/unit-tests --names
+// (tests/unit/names_mode.cpp), which checks a program as rig check does, in
+// the editor's mode, then builds its names index (src/names.h) and checks
+// the index's invariants.
+
+// `unit_tests` --names FILE, with --dump when `dump` (before FILE when
+// `dump_first`), from the repository's root; false with `why` when it
+// couldn't run. Its stdout is as written, a dump's line endings too
+// (run_as_written). A module's file in its stderr is named by its
+// placeholder (with_module_placeholders), as bin/unit-tests's loader found
+// it, against `place`'s project.
+static bool run_names(Arena *a, String unit_tests, String file, bool dump, const Program_Dir *place,
+                      Process_Result *result, String *why, bool dump_first = false) {
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--names"));
+    if (dump && dump_first) array_add(&argv, str("--dump"));
+    array_add(&argv, file);
+    if (dump && !dump_first) array_add(&argv, str("--dump"));
+    bool started = run_as_written(a, argv, {}, TIMEOUT, result, why);
+    array_free(&argv);
+    if (started) {
+        result->err = with_module_placeholders(a, result->err, unit_tests_modules, unit_tests_bin_modules,
+                                               place->project);
+    }
+    return started;
+}
+
+// A program of tests/errors checked by `unit_tests` --names: held to exactly
+// what check_error_test holds rig check to, its NAME.check.err when it has
+// one, else its .err, with exit 1 (0 for an empty .check.err) and nothing on
+// stdout. So the editor's check says what rig check says, and the index is
+// built, its invariants holding, for a program with errors too.
+static String names_error_test(Arena *a, String unit_tests, const Program_Dir *place, String name) {
+    String expected = {};
+    s32 exit_code = 1;
+    if (os_read_file(a, program_file(a, place, name, ".check.err"), &expected)) {
+        expected = replace_all(a, expected, "@NO_SUCH_FILE@", no_such_file_message(a));
+        exit_code = expected.count ? 1 : 0;
+    } else if (!read_expected_errors(a, place, name, &expected)) {
+        return str("no .err file");
+    }
+    Process_Result r = {};
+    String why = {};
+    if (!run_names(a, unit_tests, program_file(a, place, name, ".rig"), false, place, &r, &why)) return why;
+    return check_result(a, "unit-tests --names", &r, exit_code, expected);
+}
+
+// A program of tests/run checked by `unit_tests` --names, as check_run_test
+// checks it with rig check: nothing to say, exit 0, nothing on stdout.
+static String names_run_test(Arena *a, String unit_tests, const Program_Dir *place, String name) {
+    Process_Result r = {};
+    String why = {};
+    if (!run_names(a, unit_tests, program_file(a, place, name, ".rig"), false, place, &r, &why)) return why;
+    return check_result(a, "unit-tests --names", &r, 0, {});
+}
+
+// tests/names/NAME.rig checked by `unit_tests` --names --dump (before the
+// file when `dump_first`): its stdout, the names written in it, must be
+// NAME.names, with \n line endings on Windows too, its stderr empty, and its
+// exit 0.
+static String names_dump_test(Arena *a, String unit_tests, const Program_Dir *place, String name, bool dump_first) {
+    String expected = {};
+    Process_Result r = {};
+    String why = {};
+    if (!os_read_file(a, program_file(a, place, name, ".names"), &expected)) return str("no .names file");
+    if (!run_names(a, unit_tests, program_file(a, place, name, ".rig"), true, place, &r, &why, dump_first)) {
+        return why;
+    }
+    if (r.exit_code != 0) {
+        return with_stderr(a,
+                           string_printf(a, "unit-tests --names exited with " STR_FMT ", expected 0",
+                                         STR_ARG(exit_code_text(a, r.exit_code))),
+                           r.err);
+    }
+    if (r.err.count) return string_printf(a, "unit-tests --names wrote to stderr: \"" STR_FMT "\"", STR_ARG(r.err));
+    for (s64 i = 0; i < r.out.count; i++) {
+        if (r.out.data[i] == '\r') return str("the dump has \\r\\n line endings");
+    }
+    if (!string_eq(r.out, expected)) return first_difference(a, "the names", expected, r.out);
+    return {};
+}
+
+// Each program tests/names/NAME.rig (not those of its subdirectories, which
+// the programs load and import) checked by names_dump_test, reported as
+// names tests/names/NAME; and modules.rig with --dump before the file
+// (--names takes them in any order), reported as names tests/names/modules
+// (--dump first).
+static void names_dump_tests(Arena *a, String unit_tests, s64 *passed, s64 *failed) {
+    Program_Dir place = program_dir(a, str("tests/names"), str(".build/tests"), str("tests/names"));
+    Array<String> names = {};
+    if (!os_list_directory(a, place.dir, &names)) {
+        report("names tests/names", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".rig")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 4);
+        report(string_cstr(a, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name))),
+               names_dump_test(a, unit_tests, &place, name, false), passed, failed);
+    }
+    array_free(&names);
+    report("names tests/names/modules (--dump first)", names_dump_test(a, unit_tests, &place, str("modules"), true),
+           passed, failed);
+}
+
+// bin/unit-tests --names's command line, right and wrong: each case's
+// words after --names, and what it must do, its stderr whole, its stdout
+// empty, nothing indexed (the stderr's @NO_SUCH_FILE@ replaced,
+// no_such_file_message).
+struct Names_Line_Case {
+    const char *what;
+    const char *args[3];  // up to the first nullptr
+    s32 exit_code;
+    const char *err;
+};
+
+#define NAMES_USAGE "usage: unit-tests --names FILE.rig [--dump]\n"
+
+// A malformed line (exit 2, the usage), then a file it can't check: as rig
+// check says it (exit 1).
+static const Names_Line_Case NAMES_LINE_CASES[] = {
+    {"no file", {nullptr}, 2, NAMES_USAGE},
+    {"--dump with no file", {"--dump", nullptr}, 2, NAMES_USAGE},
+    {"two files", {"tests/names/links.rig", "tests/names/links.rig", nullptr}, 2, NAMES_USAGE},
+    {"--dump twice", {"tests/names/links.rig", "--dump", "--dump"}, 2, NAMES_USAGE},
+    {"an unknown option", {"tests/names/links.rig", "--verbose", nullptr}, 2, NAMES_USAGE},
+    {"a file that isn't there",
+     {"tests/names/no_such.rig", "--dump", nullptr},
+     1,
+     "rig: error: cannot read 'tests/names/no_such.rig': @NO_SUCH_FILE@\n"},
+    {"a file not named .rig",
+     {"tests/names/links.names", "--dump", nullptr},
+     1,
+     "rig: error: 'tests/names/links.names' isn't a .rig file\n"},
+};
+
+// One case of NAMES_LINE_CASES, reported as `names: CASE`.
+static String names_line_test(Arena *a, String unit_tests, const Names_Line_Case *c) {
+    Array<String> argv = {};
+    array_add(&argv, unit_tests);
+    array_add(&argv, str("--names"));
+    for (s64 i = 0; i < 3 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
+    Process_Result r = {};
+    String why = {};
+    bool started = run(a, argv, {}, &r, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String err = replace_all(a, str(c->err), "@NO_SUCH_FILE@", no_such_file_message(a));
+    return check_result(a, "unit-tests --names", &r, c->exit_code, err);
 }
 
 // rig check, run in CHECK_DIR, where check_tests removed any .build, leaves
@@ -14250,6 +14428,13 @@ int main(int argc, char **argv) {
     report("tests/archives, packed into .build/tests/archives", pack_test_archives(&a), &passed, &failed);
     run_directory(&a, rig, "", &RUN_PROGRAMS, run_test, &passed, &failed);
     run_directory(&a, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, &passed, &failed);
+    run_directory(&a, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, &passed, &failed);
+    run_directory(&a, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, &passed, &failed);
+    names_dump_tests(&a, unit_tests, &passed, &failed);
+    for (const Names_Line_Case &c : NAMES_LINE_CASES) {
+        report(string_cstr(&a, string_printf(&a, "names: %s", c.what)), names_line_test(&a, unit_tests, &c), &passed,
+               &failed);
+    }
     report("rig build links an object and two static libraries, in the order given", link_order_test(&a, rig, false),
            &passed, &failed);
     report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,

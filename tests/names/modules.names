@@ -1,0 +1,44 @@
+5:9-5:17 "Shapes" -> tests/names/modules/Shapes/module.rig
+6:1-6:2 S declares module
+6:14-6:22 "Shapes" -> tests/names/modules/Shapes/module.rig
+7:7-7:23 "load/other.rig" -> tests/names/load/other.rig
+9:1-9:5 main declares procedure
+10:5-10:6 c declares local
+10:8-10:9 S -> tests/names/modules.rig:6:1 module
+10:10-10:16 Circle -> tests/names/modules/Shapes/module.rig:3:1 struct
+11:5-11:6 c -> tests/names/modules.rig:10:5 local
+11:7-11:13 radius -> tests/names/modules/Shapes/module.rig:3:20 field
+11:28-11:39 other_value -> tests/names/load/other.rig:4:1 procedure
+12:5-12:10 total declares local
+12:14-12:15 S -> tests/names/modules.rig:6:1 module
+12:16-12:20 area -> tests/names/modules/Shapes/module.rig:6:1 procedure
+12:21-12:22 c -> tests/names/modules.rig:10:5 local
+12:26-12:30 area -> tests/names/modules/Shapes/module.rig:6:1 procedure
+12:31-12:32 c -> tests/names/modules.rig:10:5 local
+12:48-12:59 OTHER_LIMIT -> tests/names/load/other.rig:6:1 constant
+13:5-13:8 two declares local
+13:10-13:11 S -> tests/names/modules.rig:6:1 module
+13:12-13:16 Pair -> tests/names/modules/Shapes/module.rig:9:1 struct
+14:5-14:8 two -> tests/names/modules.rig:13:5 local
+14:9-14:14 first -> tests/names/modules/Shapes/module.rig:9:28 field
+17:9-17:15 "Grid" -> tests/names/modules/Grid/module.rig
+22:1-22:7 Holder declares struct
+    // A generic struct no one makes an instance of: its fields' types still
+    // link S.Circle, S.LIMIT and S.Pair through the module; LIMIT alone, which
+    // Shapes and Grid both declare, means neither, and links nothing.
+22:19-22:20 T declares parameter
+23:5-23:7 at declares field
+23:9-23:10 S -> tests/names/modules.rig:6:1 module
+23:11-23:17 Circle -> tests/names/modules/Shapes/module.rig:3:1 struct
+24:5-24:9 more declares field
+24:12-24:13 S -> tests/names/modules.rig:6:1 module
+24:14-24:19 LIMIT -> tests/names/modules/Shapes/module.rig:12:1 constant
+24:20-24:21 T -> tests/names/modules.rig:22:19 parameter
+25:5-25:9 both declares field
+25:18-25:19 T -> tests/names/modules.rig:22:19 parameter
+26:5-26:10 pairs declares field
+26:12-26:13 S -> tests/names/modules.rig:6:1 module
+26:14-26:18 Pair -> tests/names/modules/Shapes/module.rig:9:1 struct
+26:19-26:20 S -> tests/names/modules.rig:6:1 module
+26:21-26:25 Pair -> tests/names/modules/Shapes/module.rig:9:1 struct
+26:26-26:27 T -> tests/names/modules.rig:22:19 parameter

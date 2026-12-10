@@ -6795,6 +6795,28 @@ TEST(if_directive_chains_of_10000_arms) {
     arena_free(&a);
 }
 
+TEST(failed_if_directive_chains_of_200000_arms) {
+    // A chain whose first condition fails checks no branch, and the locals
+    // every arm's branch declares are declared nowhere (lose_branch_locals),
+    // found along the chain with no recursion per arm: so many arms would
+    // overflow the compiler's stack (RIG_STACK_SIZE) otherwise. Each arm
+    // declares an x, which the rest of the body then says nothing about.
+    const s64 ARMS = 200000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
+    char *at = text;
+    at += sprintf(at, "main :: () {\n");
+    for (s64 i = 0; i < ARMS; i++) {
+        at += sprintf(at, "    %s#if nope == %lld { x := %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
+    }
+    sprintf(at, "    else { x := -1; }\n    y := x;\n}\n");
+    Checked c = check_src(&a, text);
+    CHECK(!c.ok);
+    CHECK_STR(messages(&a, &c.list->diag), "2:9: unknown identifier 'nope'\n");
+    token_list_free(c.list);
+    arena_free(&a);
+}
+
 // A top-level #if (spec 4.9): the loader decides each with a checker that
 // knows only the declarations outside every #if (check_decider_new). These
 // tests decide them the same way, without the loader: a taken branch's
@@ -19566,9 +19588,59 @@ TEST(named_import_reaches_public_names) {
     }
     Ast *f = main_value(tree, "f");
     CHECK(f->kind == AST_NAME && ((Ast_Name *)f)->module && ((Ast_Name *)f)->decl == parse);
+    // The name made of J.parse spans it, as the member did.
+    CHECK_EQ(f->start.line, 8);
+    CHECK_EQ(f->start.col, 10);
+    CHECK_EQ(f->span_end.line, 8);
+    CHECK_EQ(f->span_end.col, 17);
     CHECK(find_local(main->body, "p")->type == type_pointer_to(value));
     CHECK_STR(value->scope_name, "m");
     CHECK_STR(value->qualified_name, "m.Value");
+    arena_free(&a);
+}
+
+TEST(nodes_the_checker_makes_have_their_ranges) {
+    // A literal's group of named values (place_named_values) spans its
+    // first name to its last value; the members on the way to a field
+    // reached through a using field (member_chain) span the member written,
+    // its parentheses included; a using parameter's field chain
+    // (Ast_Name.through) spans the name written, its parentheses left out
+    // (issue #309).
+    Arena a = arena_make();
+    const char *text = "S :: struct { k: int; union { a: int; b: float; }; }\n"
+                       "Entity :: struct { id: int; }\n"
+                       "P :: struct { using e: Entity; }\n"
+                       "main :: () { s := S.{k = 1, a = 2}; }\n"
+                       "get :: (p: P) -> int { return p.id; }\n"
+                       "own :: (using p: P) -> int { return (id); }\n"
+                       "T :: struct { k: int; struct { x: int; y: int; }; }\n"
+                       "make :: () { t := T.{x = 1, k = 2, y = 3}; }\n"
+                       "inner :: (p: P) -> int { return (p.id); }\n";
+    Checked c = check_src(&a, text);
+    CHECK_STR(messages(&a, &c.list->diag), "");
+    String dump = tree_ranges(&a, text, c.file);
+    CHECK_EQ(lines_equal(dump, "4:29-4:34 a = 2"), 1);
+    CHECK_EQ(lines_equal(dump, "5:31-5:35 p.id"), 2);
+    // A group of two values ends with its last, k's between them.
+    CHECK_EQ(lines_equal(dump, "8:22-8:41 x = 1, k = 2, y = 3"), 1);
+    // A member in parentheses spans them, and so does the chain's member
+    // made for it.
+    CHECK_EQ(lines_equal(dump, "9:33-9:39 (p.id)"), 2);
+    Ast_Proc *own = (Ast_Proc *)top_level_named(c.file, "own");
+    Ast_Name *id = (Ast_Name *)((Ast_Return *)own->body->statements[0])->values[0];
+    CHECK(id->kind == AST_NAME && id->through);
+    if (id->kind == AST_NAME && id->through) {
+        Ast_Member *e = (Ast_Member *)((Ast_Member *)id->through)->operand;
+        Ast *base = e->operand;
+        Ast *chain[] = {id->through, e, base};
+        for (Ast *node : chain) {
+            CHECK_EQ(node->start.line, 6);
+            CHECK_EQ(node->start.col, 38);
+            CHECK_EQ(node->span_end.line, 6);
+            CHECK_EQ(node->span_end.col, 40);
+        }
+    }
+    token_list_free(c.list);
     arena_free(&a);
 }
 
@@ -20651,5 +20723,111 @@ TEST(module_readmes_list_their_public_names) {
         if (!hidden[h]) wrong = string_printf(&a, STR_FMT "%s isn't #scope_module\n", STR_ARG(wrong), helpers[h]);
     }
     CHECK_STR(wrong, "");
+    arena_free(&a);
+}
+
+// Each diagnostic's range (Diagnostic.end, issue #309): a message about a
+// whole value spans the value's node (ast_error); any other spans the token
+// at its position (diag_fill_ends).
+
+// check_source's messages for `text`, each with its range, once
+// diag_fill_ends has given an end to every message without one:
+// "L:C-L:C: MESSAGE\n", in source order.
+static String ranged_messages(Arena *a, const char *text) {
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, a, &list->diag);
+    check(file, a, &list->diag);
+    diag_sort(&list->diag);
+    diag_fill_ends(&list->diag);
+    String all = string_printf(a, "");
+    for (s64 i = 0; i < list->diag.messages.count; i++) {
+        Diagnostic *m = &list->diag.messages[i];
+        all = string_printf(a, STR_FMT "%d:%d-%d:%d: " STR_FMT "\n", STR_ARG(all), m->pos.line, m->pos.col,
+                            m->end.line, m->end.col, STR_ARG(m->message));
+    }
+    token_list_free(list);
+    return all;
+}
+
+TEST(diagnostics_have_ranges) {
+    // The literal's message spans the literal, the unknown name's the name,
+    // the syntax error's the token it found.
+    Arena a = arena_make();
+    CHECK_STR(ranged_messages(&a, "main :: () {\n"
+                                  "    a: [3]int = .[1, 2];\n"
+                                  "    putz(\"hi\");\n"
+                                  "    b := 1 +;\n"
+                                  "}\n"),
+              "2:17-2:24: '[3]int' has 3 elements, but this literal gives 2\n"
+              "3:5-3:9: unknown identifier 'putz'\n"
+              "4:13-4:14: expected an expression, found ';'\n");
+    arena_free(&a);
+}
+
+TEST(whole_value_messages_span_the_value) {
+    // A message about a whole value spans all of it, not its first token
+    // alone: a condition, a generic's argument, a literal over two lines, a
+    // value given where only a call may give several (the parser's), one
+    // converting two ways through using fields, a literal too big. A
+    // message about a call's callee spans the callee, not the call.
+    Arena a = arena_make();
+    CHECK_STR(ranged_messages(&a, "f :: (a: int) { }\n"
+                                  "fill :: ($N: int) { }\n"
+                                  "main :: () {\n"
+                                  "    if 1 + 2 { }\n"
+                                  "    f(1, 2);\n"
+                                  "    n := 1;\n"
+                                  "    fill(n + 1);\n"
+                                  "    a: [3]int = .[1,\n"
+                                  "                  2];\n"
+                                  "}\n"),
+              "4:8-4:13: the condition of 'if' must be a bool, not 'int'\n"
+              "5:5-5:6: 'f' takes 1 argument, but 2 were given\n"
+              "7:10-7:15: argument 1 of 'fill' must be known while compiling, for '$N: int'\n"
+              "8:17-9:21: '[3]int' has 3 elements, but this literal gives 2\n");
+    CHECK_STR(ranged_messages(&a, "main :: () {\n"
+                                  "    q, r := 1 + 2, 3;\n"
+                                  "}\n"),
+              "2:13-2:18: only a call can give several values, as in q, r := divmod(7, 2);\n");
+    // A call the parser read as an instance's argument, a written type,
+    // spans the call (check_generic.cpp's instance_as_call).
+    CHECK_STR(ranged_messages(&a, "Ring :: struct (T: Type, N: int) { items: [N]T; }\n"
+                                  "size :: (n: int) -> int { return n; }\n"
+                                  "main :: () {\n"
+                                  "    r: Ring(int, size(3));\n"
+                                  "}\n"),
+              "4:18-4:25: argument 2 of 'Ring' must be known while compiling, for 'N: int'\n");
+    // A pointer converting two ways is said at the whole value, or target,
+    // wherever it converts: as a value, in a cast, on either side of a
+    // comparison, as a result assigned.
+    const char *two_ways = "' converts to '*Entity' two ways, through 'a' and through 'b'; take the address of the one "
+                           "meant\n";
+    CHECK_STR(ranged_messages(&a, "Entity :: struct { id: int; }\n"
+                                  "Twice :: struct { using a: Entity; using b: Entity; }\n"
+                                  "Holder :: struct { e: *Entity; }\n"
+                                  "both :: (t: *Twice) -> *Twice, int { return t, 1; }\n"
+                                  "Big :: struct { bytes: [549755813888]u8; }\n"
+                                  "main :: () {\n"
+                                  "    t: Twice;\n"
+                                  "    e: *Entity = (*t);\n"
+                                  "    f := cast(*Entity) (*t);\n"
+                                  "    x := e == (*t);\n"
+                                  "    y := (*t) != e;\n"
+                                  "    h: Holder;\n"
+                                  "    n: int;\n"
+                                  "    h.e, n = both(*t);\n"
+                                  "    b: *Big = null;\n"
+                                  "    big := Big.[b.*, b.*, b.*];\n"
+                                  "    v: []Big = .[b.*, b.*, b.*];\n"
+                                  "}\n"),
+              string_cstr(&a, string_printf(&a,
+                                            "8:18-8:22: '*Twice%s"
+                                            "9:24-9:28: '*Twice%s"
+                                            "10:15-10:19: '*Twice%s"
+                                            "11:10-11:14: '*Twice%s"
+                                            "14:5-14:8: '*Twice%s"
+                                            "16:12-16:31: '[3]Big' is too big\n"
+                                            "17:16-17:32: '[3]Big' is too big\n",
+                                            two_ways, two_ways, two_ways, two_ways, two_ways)));
     arena_free(&a);
 }

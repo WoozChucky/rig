@@ -212,3 +212,98 @@ TEST(context_follows_lines) {
     arena_free(&a);
     diag_free(&d);
 }
+
+TEST(a_token_ends_where_the_lexer_says) {
+    // Each token ends where lex() would end it (diag_fill_ends gives a
+    // message the end of the token at its position): a punctuation's
+    // longest match, a string's closing quote, a float's exponent, a
+    // directive's name with its '#'. At the line's end the end is one
+    // column on.
+    String text = str("x := foo.bar(\"a b\", 12.5e3) #run\n");
+    CHECK_EQ(lex_token_end(text, {0, 1, 1}), 2);
+    CHECK_EQ(lex_token_end(text, {0, 1, 3}), 5);
+    CHECK_EQ(lex_token_end(text, {0, 1, 6}), 9);
+    CHECK_EQ(lex_token_end(text, {0, 1, 14}), 19);
+    CHECK_EQ(lex_token_end(text, {0, 1, 21}), 27);
+    CHECK_EQ(lex_token_end(text, {0, 1, 29}), 33);
+    CHECK_EQ(lex_token_end(text, {0, 1, 33}), 34);
+    // Past the text, and past a line's end, the end is one column on too;
+    // a '*' right after a '.' token is a token alone, as lex() reads it
+    // (p.*=5 is . * = 5), but not after a '..' (q..*=r is .. *= r); on a
+    // later line the column counts from that line.
+    CHECK_EQ(lex_token_end(text, {0, 2, 1}), 2);
+    CHECK_EQ(lex_token_end(text, {0, 1, 40}), 41);
+    CHECK_EQ(lex_token_end(str("ab\ncdef\n"), {0, 1, 5}), 6);
+    String deref = str("y := 1;\np.*=5;\nq..*=r;\n");
+    CHECK_EQ(lex_token_end(deref, {0, 2, 3}), 4);
+    CHECK_EQ(lex_token_end(deref, {0, 2, 4}), 5);
+    CHECK_EQ(lex_token_end(deref, {0, 3, 4}), 6);
+    // Spaces and line breaks between the '.' and the '*' don't change that,
+    // as they don't for lex().
+    String spaced = str("p. *=5;\np.\n*=5;\n");
+    CHECK_EQ(lex_token_end(spaced, {0, 1, 4}), 5);
+    CHECK_EQ(lex_token_end(spaced, {0, 3, 1}), 2);
+    // A '.' that ends a line comment, or an unterminated string, on the line
+    // before is no token: lex() reads the '*=' after it whole. But a '//'
+    // inside a string starts no comment, nor a '"' inside a block comment a
+    // string, so the '.' after them is a token.
+    CHECK_EQ(lex_token_end(str("x := a // p.\n*= 2;\n"), {0, 2, 1}), 3);
+    CHECK_EQ(lex_token_end(str("s := \"a.\n*= 2;\n"), {0, 2, 1}), 3);
+    CHECK_EQ(lex_token_end(str("s := \"//\" + p.\n*= 2;\n"), {0, 2, 1}), 2);
+    CHECK_EQ(lex_token_end(str("x := /* \" */ p.\n*= 2;\n"), {0, 2, 1}), 2);
+    // A bad token ends where its TOKEN_ERROR does: an unterminated string
+    // at its line's end, a float with no exponent digits after its 'e'. An
+    // unknown escape's message, at its '\', spans the escape, the '\' and
+    // the byte after it; a '\' outside a string is a bad token alone.
+    CHECK_EQ(lex_token_end(str("s := \"abc\n"), {0, 1, 6}), 10);
+    CHECK_EQ(lex_token_end(str("x := 1e;\n"), {0, 1, 6}), 8);
+    CHECK_EQ(lex_token_end(str("s := \"a\\qb\";\n"), {0, 1, 8}), 10);
+    CHECK_EQ(lex_token_end(str("s := \"a\\\x1b\";\n"), {0, 1, 8}), 10);
+    CHECK_EQ(lex_token_end(str("x := \\q;\n"), {0, 1, 6}), 7);
+    // A comment isn't a token: at one, the end is that of its opening '/*'
+    // (the comment may run on to other lines), or a line comment's line.
+    String comments = str("x := 1; // note\r\n/* never closed\n");
+    CHECK_EQ(lex_token_end(comments, {0, 1, 9}), 16);
+    CHECK_EQ(lex_token_end(comments, {0, 2, 1}), 3);
+    // Line 1 counts from after a byte-order mark, as the lexer counts it,
+    // and a "\r\n" ends its line as a '\n' does.
+    String bom = str("\xEF\xBB\xBF"
+                     "ab := 1;\r\nc");
+    CHECK_EQ(lex_token_end(bom, {0, 1, 1}), 3);
+    CHECK_EQ(lex_token_end(bom, {0, 1, 9}), 10);
+    CHECK_EQ(lex_token_end(bom, {0, 2, 1}), 2);
+}
+
+TEST(a_message_keeps_or_gets_its_end) {
+    // diag_error_range keeps the end it's given, which may be on a later
+    // line; diag_fill_ends gives each message without one the end of the
+    // token at its position, in its own file's text, and leaves a message
+    // with no position, or with an end, as it is.
+    Diagnostics d = {};
+    diag_add_file(&d, str("a.rig"), str("x := 1;\n"));
+    s32 b = diag_add_file(&d, str("b.rig"), str("xyz := 1;\n"));
+    diag_error_range(&d, {0, 1, 3}, {0, 2, 5}, "m %d", 7);
+    diag_error(&d, {0, 1, 1}, "in a");
+    diag_error(&d, {b, 1, 1}, "in b");
+    diag_error(&d, {}, "nowhere");
+    CHECK_EQ(d.messages[1].end.line, 0);
+    diag_fill_ends(&d);
+    CHECK_EQ(d.messages.count, 4);
+    CHECK_STR(d.messages[0].message, "m 7");
+    Position want[][2] = {
+        {{0, 1, 3}, {0, 2, 5}},
+        {{0, 1, 1}, {0, 1, 2}},
+        {{b, 1, 1}, {b, 1, 4}},
+        {{}, {}},
+    };
+    for (s64 i = 0; i < d.messages.count; i++) {
+        Diagnostic *m = &d.messages[i];
+        CHECK_EQ(m->pos.file, want[i][0].file);
+        CHECK_EQ(m->pos.line, want[i][0].line);
+        CHECK_EQ(m->pos.col, want[i][0].col);
+        CHECK_EQ(m->end.file, want[i][1].file);
+        CHECK_EQ(m->end.line, want[i][1].line);
+        CHECK_EQ(m->end.col, want[i][1].col);
+    }
+    diag_free(&d);
+}

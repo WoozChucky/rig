@@ -1,0 +1,74 @@
+// Names linked through what the checker keeps on the nodes (issue #309): a
+// top-level #if's condition, a tagged union's case and member reached through
+// an alias, a #foreign library, a generic's baked argument, a generic struct's
+// instance as a type value and a constant as its argument, a #modify block's
+// T, type_info(T)'s too. A #run's and a #modify's procedures declare no name.
+
+FAST :: true;
+#if FAST {
+    speed :: 2;
+} else {
+    speed :: 1;
+}
+
+Shape :: union #tagged { circle: float; empty: void; }
+S :: Shape;
+
+kernel :: #system_library "kernel32";
+tick :: () -> u32 #foreign kernel "GetTickCount";
+
+LIMIT :: 3;
+
+Box :: struct (T: Type) { value: T; }
+
+make :: ($T: Type) -> T {
+    v: T;
+    return v;
+}
+
+repeat :: ($N: int) -> int { return N * 2; }
+
+twice :: ($T: Type, x: T) -> T #modify {
+    return T == int && type_info(T) != null, "ints only";
+} { return x + x; }
+
+area :: (s: Shape) -> float {
+    if s == {
+        case S.circle; return it * it * 3;
+        case S.empty; return 0;
+    }
+    return 0;
+}
+
+radius :: (s: Shape, k: $T) -> float {
+    if s == {
+        case .circle; return it;
+        case;
+    }
+    return 0;
+}
+
+#run { y := speed; }
+
+main :: () {
+    e := S.empty;
+    a := area(e) + radius(e, 1);
+    b := make(Box(int));
+    r := repeat(LIMIT);
+    t := twice(int, 2);
+}
+
+Ring :: struct (T: Type, N: int) { items: [N]T; }
+
+first :: (r: Ring(int, LIMIT)) -> int { return r.items[0]; }
+
+rings :: () {
+    r: Ring(int, LIMIT);
+    x := first(r);
+}
+
+// A for loop's it and it_index, whose declarations no one writes: each
+// links to the loop's 'for', implicit.
+counts :: () {
+    for 0..2 { a := it; b := it_index; }
+}

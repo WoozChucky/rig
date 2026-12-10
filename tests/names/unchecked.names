@@ -1,0 +1,46 @@
+6:1-6:6 LIMIT declares constant
+7:1-7:6 OTHER declares constant
+9:5-9:10 LIMIT -> tests/names/unchecked.rig:6:1 constant
+10:5-10:6 A declares constant
+11:12-13:2 unchecked
+12:5-12:6 B declares constant
+13:8-15:2 unchecked
+14:5-14:6 C declares constant
+17:5-17:10 LIMIT -> tests/names/unchecked.rig:6:1 constant
+17:16-19:2 unchecked
+18:5-18:6 D declares constant
+19:12-19:17 OTHER -> tests/names/unchecked.rig:7:1 constant
+20:5-20:6 E declares constant
+21:12-23:2 unchecked
+22:5-22:6 F declares constant
+25:1-25:6 plain declares procedure
+26:9-26:14 LIMIT -> tests/names/unchecked.rig:6:1 constant
+26:43-26:67 unchecked
+30:1-30:7 called declares procedure
+30:12-30:13 a declares parameter
+30:16-30:17 T declares parameter
+31:9-31:14 LIMIT -> tests/names/unchecked.rig:6:1 constant
+31:43-31:67 unchecked
+31:73-31:86 unchecked
+35:1-35:9 uncalled declares procedure
+35:14-35:15 a declares parameter
+35:18-35:19 T declares parameter
+36:9-36:14 LIMIT -> tests/names/unchecked.rig:6:1 constant
+36:20-36:33 unchecked
+36:43-36:48 OTHER -> tests/names/unchecked.rig:7:1 constant
+36:77-36:101 unchecked
+42:1-42:5 on_t declares procedure
+    // An #if on T: the shadow checks every condition, so a branch no instance
+    // takes is unchecked from its '{'.
+42:10-42:11 a declares parameter
+42:14-42:15 T declares parameter
+43:9-43:10 T -> tests/names/unchecked.rig:42:14 parameter
+43:18-43:31 unchecked
+43:41-43:46 OTHER -> tests/names/unchecked.rig:7:1 constant
+47:1-47:5 main declares procedure
+48:5-48:6 x declares local
+48:10-48:15 plain -> tests/names/unchecked.rig:25:1 procedure
+49:5-49:6 y declares local
+49:10-49:16 called -> tests/names/unchecked.rig:30:1 procedure
+50:5-50:6 z declares local
+50:10-50:14 on_t -> tests/names/unchecked.rig:42:1 procedure

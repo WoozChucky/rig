@@ -1,0 +1,99 @@
+7:1-7:5 FAST declares constant
+8:5-8:9 FAST -> tests/names/links.rig:7:1 constant
+9:5-9:10 speed declares constant
+10:8-12:2 unchecked
+11:5-11:10 speed declares constant
+14:1-14:6 Shape declares union
+14:26-14:32 circle declares field
+14:41-14:46 empty declares field
+15:1-15:2 S declares constant
+15:6-15:11 Shape -> tests/names/links.rig:14:1 union
+17:1-17:7 kernel declares library
+18:1-18:5 tick declares procedure
+18:28-18:34 kernel -> tests/names/links.rig:17:1 library
+20:1-20:6 LIMIT declares constant
+22:1-22:4 Box declares struct
+22:16-22:17 T declares parameter
+22:27-22:32 value declares field
+22:34-22:35 T -> tests/names/links.rig:22:16 parameter
+24:1-24:5 make declares procedure
+24:11-24:12 T declares parameter
+24:23-24:24 T -> tests/names/links.rig:24:11 parameter
+25:5-25:6 v declares local
+25:8-25:9 T -> tests/names/links.rig:24:11 parameter
+26:12-26:13 v -> tests/names/links.rig:25:5 local
+29:1-29:7 repeat declares procedure
+29:13-29:14 N declares parameter
+29:37-29:38 N -> tests/names/links.rig:29:13 parameter
+31:1-31:6 twice declares procedure
+31:12-31:13 T declares parameter
+31:21-31:22 x declares parameter
+31:24-31:25 T -> tests/names/links.rig:31:12 parameter
+31:30-31:31 T -> tests/names/links.rig:31:12 parameter
+32:12-32:13 T -> tests/names/links.rig:31:12 parameter
+32:34-32:35 T -> tests/names/links.rig:31:12 parameter
+33:12-33:13 x -> tests/names/links.rig:31:21 parameter
+33:16-33:17 x -> tests/names/links.rig:31:21 parameter
+35:1-35:5 area declares procedure
+35:10-35:11 s declares parameter
+35:13-35:18 Shape -> tests/names/links.rig:14:1 union
+36:8-36:9 s -> tests/names/links.rig:35:10 parameter
+37:14-37:15 S -> tests/names/links.rig:15:1 constant
+37:16-37:22 circle -> tests/names/links.rig:14:26 field
+37:31-37:33 it -> tests/names/links.rig:37:9 local implicit
+37:36-37:38 it -> tests/names/links.rig:37:9 local implicit
+38:14-38:15 S -> tests/names/links.rig:15:1 constant
+38:16-38:21 empty -> tests/names/links.rig:14:41 field
+43:1-43:7 radius declares procedure
+43:12-43:13 s declares parameter
+43:15-43:20 Shape -> tests/names/links.rig:14:1 union
+43:22-43:23 k declares parameter
+43:26-43:27 T declares parameter
+44:8-44:9 s -> tests/names/links.rig:43:12 parameter
+45:15-45:21 circle -> tests/names/links.rig:14:26 field
+45:30-45:32 it -> tests/names/links.rig:45:9 local implicit
+51:8-51:9 y declares local
+51:13-51:18 speed -> tests/names/links.rig:9:5 constant
+53:1-53:5 main declares procedure
+54:5-54:6 e declares local
+54:10-54:11 S -> tests/names/links.rig:15:1 constant
+54:12-54:17 empty -> tests/names/links.rig:14:41 field
+55:5-55:6 a declares local
+55:10-55:14 area -> tests/names/links.rig:35:1 procedure
+55:15-55:16 e -> tests/names/links.rig:54:5 local
+55:20-55:26 radius -> tests/names/links.rig:43:1 procedure
+55:27-55:28 e -> tests/names/links.rig:54:5 local
+56:5-56:6 b declares local
+56:10-56:14 make -> tests/names/links.rig:24:1 procedure
+56:15-56:18 Box -> tests/names/links.rig:22:1 struct
+57:5-57:6 r declares local
+57:10-57:16 repeat -> tests/names/links.rig:29:1 procedure
+57:17-57:22 LIMIT -> tests/names/links.rig:20:1 constant
+58:5-58:6 t declares local
+58:10-58:15 twice -> tests/names/links.rig:31:1 procedure
+61:1-61:5 Ring declares struct
+61:17-61:18 T declares parameter
+61:26-61:27 N declares parameter
+61:36-61:41 items declares field
+61:44-61:45 N -> tests/names/links.rig:61:26 parameter
+61:46-61:47 T -> tests/names/links.rig:61:17 parameter
+63:1-63:6 first declares procedure
+63:11-63:12 r declares parameter
+63:14-63:18 Ring -> tests/names/links.rig:61:1 struct
+63:24-63:29 LIMIT -> tests/names/links.rig:20:1 constant
+63:48-63:49 r -> tests/names/links.rig:63:11 parameter
+63:50-63:55 items -> tests/names/links.rig:61:36 field
+65:1-65:6 rings declares procedure
+66:5-66:6 r declares local
+66:8-66:12 Ring -> tests/names/links.rig:61:1 struct
+66:18-66:23 LIMIT -> tests/names/links.rig:20:1 constant
+67:5-67:6 x declares local
+67:10-67:15 first -> tests/names/links.rig:63:1 procedure
+67:16-67:17 r -> tests/names/links.rig:66:5 local
+72:1-72:7 counts declares procedure
+    // A for loop's it and it_index, whose declarations no one writes: each
+    // links to the loop's 'for', implicit.
+73:16-73:17 a declares local
+73:21-73:23 it -> tests/names/links.rig:73:5 local implicit
+73:25-73:26 b declares local
+73:30-73:38 it_index -> tests/names/links.rig:73:5 local implicit

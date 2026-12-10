@@ -413,7 +413,8 @@ static String parameter_names(Checker *c, Ast_Struct *generic, bool dollar) {
 // (check_written_instance) and a generic's own check (at_generic_instance)
 // look it up so; instance_generic, which says nothing, looks only at the
 // top level, where a walk over a signature or a generic's body finds a
-// generic struct.
+// generic struct. The generic struct found is kept for an editor in
+// written's decl (Ast_Type.decl), as resolve_type_name keeps any other.
 static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     Ast *decl;
     if (written->qualifier.count) {
@@ -421,7 +422,10 @@ static Ast_Struct *written_generic(Checker *c, Ast_Type *written) {
     } else {
         decl = type_from_name(written->name) ? nullptr : find_name(c, written->name, written->pos);
     }
-    if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) return (Ast_Struct *)decl;
+    if (decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
+        written->decl = decl;  // for an editor (Ast_Type.decl)
+        return (Ast_Struct *)decl;
+    }
     if (resolve_type_name(c, written, true)) {
         // A module's as written, "'J.Vec2' isn't generic, ...".
         diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
@@ -1382,9 +1386,9 @@ static bool bake_constant(Checker *c, Ast *arg, Generic_Binding *b, s64 index, S
     bool known = b->type->kind == TYPE_STRING ? constant_data(arg, &data) : arg->is_constant;
     if (!known && has_failed_run(arg)) return false;
     if (!known) {
-        diag_error(c->diag, arg->start,
-                   "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
-                   (long long)(index + 1), STR_ARG(who), STR_ARG(param_text));
+        ast_error(c->diag, arg,
+                  "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
+                  (long long)(index + 1), STR_ARG(who), STR_ARG(param_text));
         return false;
     }
     b->value = arg;
@@ -1405,16 +1409,16 @@ static bool bake_argument(Checker *c, String shown, Ast_Param *param, Ast *arg, 
     if (!arg->type) return false;
     if (b->is_type) {
         if (arg->type != &type_type) {
-            diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must be a type, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
+            ast_error(c->diag, arg, "argument %lld of '" STR_FMT "' must be a type, for '" STR_FMT "'",
+                      (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         // A #modify block's Type value that no written type gives (spec
         // 7.12), a variable's, holds its type only when the block runs.
         if (!type_value(arg)) {
-            diag_error(c->diag, arg->start,
-                       "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
+            ast_error(c->diag, arg,
+                      "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
+                      (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         b->type = type_value(arg);
@@ -1473,19 +1477,19 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
             t = t == &type_untyped_float ? &type_float32 : &type_int;
         }
         if (t == &type_type && names_unbound(pattern, bindings, nullptr)) {
-            diag_error(c->diag, args[i]->start,
-                       "a value of type 'Type' can't be an argument of '" STR_FMT
-                       "'; type_info(T) describes the type",
-                       STR_ARG(shown));
+            ast_error(c->diag, args[i],
+                      "a value of type 'Type' can't be an argument of '" STR_FMT
+                      "'; type_info(T) describes the type",
+                      STR_ARG(shown));
             return false;
         }
         bool lost = false;
         if (match_type(c, pattern, t, bindings, &lost)) continue;
         if (lost) return false;  // an instance's binding with no type now: its mistake was said
         String t_name = instance_reads_alike(c, pattern, t) ? type_name_qualified(c->arena, t) : type_name(c->arena, t);
-        diag_error(c->diag, args[i]->start,
-                   "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
-                   (long long)(i + 1), STR_ARG(shown), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
+        ast_error(c->diag, args[i],
+                  "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
+                  (long long)(i + 1), STR_ARG(shown), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
         return false;
     }
     for (s64 k = 0; k < bindings->count; k++) {
@@ -1518,8 +1522,8 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
         }
         if (failed) return false;
         if (!any) {
-            diag_error(c->diag, callee->start, "can't work out '" STR_FMT "' for '" STR_FMT "': no argument gives it",
-                       STR_ARG(b->name), STR_ARG(shown));
+            ast_error(c->diag, callee, "can't work out '" STR_FMT "' for '" STR_FMT "': no argument gives it",
+                      STR_ARG(b->name), STR_ARG(shown));
             return false;
         }
         if (no_sequence) {
@@ -1531,9 +1535,9 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
             return false;
         }
         if (no_type) {
-            diag_error(c->diag, no_type->start,
-                       "can't work out '" STR_FMT "' for '" STR_FMT "': argument %lld has no type of its own",
-                       STR_ARG(b->name), STR_ARG(shown), (long long)(no_type_index + 1));
+            ast_error(c->diag, no_type,
+                      "can't work out '" STR_FMT "' for '" STR_FMT "': argument %lld has no type of its own",
+                      STR_ARG(b->name), STR_ARG(shown), (long long)(no_type_index + 1));
             return false;
         }
         // Only an instance binds a constant parameter of an instance's
@@ -2090,6 +2094,16 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // other, named and chained by them.
     String shown = ast_written_as(c->file, c->arena, callee, generic, generic->name);
     bool inferred = infer_bindings(c, generic, shown, args, callee, &bindings);
+    // A shadow's call (check_generic_shadows) makes nothing and runs
+    // nothing: it gets the instance of its bindings made already, if any,
+    // and none for a generic with a #modify block, whose instances are of
+    // the bindings the block leaves. No user is recorded: the shadow is no
+    // code of the program's.
+    if (c->shadowing) {
+        Ast_Instance *inst = inferred && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        array_free(&bindings);
+        return inst && !inst->had_errors ? inst->proc : nullptr;
+    }
     if (inferred && generic->modify &&
         !modify_bindings(c, generic->modify, generic->name, shown, &bindings, called_at, called_at, false)) {
         generic->had_errors |= generic->modify->had_errors;
@@ -2661,7 +2675,20 @@ static String struct_parameter_text(Checker *c, Ast_Param *param) {
 // struct as a call (instance_as_call), and any other written type as a
 // type written where a value goes (Ast_Type_Value), which the call's
 // check says is no value, or takes as a generic procedure's type argument.
-static Ast *call_argument(Checker *c, Ast *arg);
+// A name made of a written one spans it, as the call made of one does.
+// Each name and call made of a written type is added to *made, when given
+// (Made_Argument), so the written type can take its link once checked.
+struct Made_Argument;
+static Ast *call_argument(Checker *c, Ast *arg, Array<Made_Argument> *made);
+
+// A written type in a constant parameter's argument read as a call, a bare
+// name or a name with arguments (call_argument), and the node made of it,
+// which is what's checked: the written type, which an editor reads
+// (Ast_Type.decl), takes its link from it (link_made_arguments).
+struct Made_Argument {
+    Ast_Type *written;
+    Ast *made;  // an Ast_Name, or an Ast_Call
+};
 
 // The generic struct the name of written instance `written` names where a
 // value goes, or null, nothing said: looked up as a value's name is
@@ -2681,38 +2708,50 @@ static Ast_Struct *instance_struct_named(Checker *c, Ast_Type *written) {
 // said ("unknown identifier 'Nope'", "'Mode' isn't a procedure, so it
 // can't be called"). A module's, J.size(2), has the member J.size as its
 // callee, as the parser reads one where a value goes, which the call's
-// check makes the module's name it is.
-static Ast_Call *instance_as_call(Checker *c, Ast_Type *written) {
+// check makes the module's name it is. The call spans the written type,
+// and its callee the name as written, J.size, so a message about either
+// spans what it's about. The call and what its arguments make are added to
+// *made, when given (call_argument).
+static Ast_Call *instance_as_call(Checker *c, Ast_Type *written, Array<Made_Argument> *made) {
     Ast_Call *call = ast_new<Ast_Call>(c->arena, AST_CALL, written->pos);
     call->start = written->start;
+    call->span_end = written->span_end;
+    Position name_end = {written->pos.file, written->pos.line, written->pos.col + (s32)written->name.count};
     if (written->qualifier.count) {
         Ast_Name *qualifier = ast_new<Ast_Name>(c->arena, AST_NAME, written->qualifier_pos);
+        qualifier->span_end = {written->qualifier_pos.file, written->qualifier_pos.line,
+                               written->qualifier_pos.col + (s32)written->qualifier.count};
         qualifier->name = written->qualifier;
         Ast_Member *member = ast_new<Ast_Member>(c->arena, AST_MEMBER, written->pos);
         member->start = written->start;
+        member->span_end = name_end;
         member->operand = qualifier;
         member->name = written->name;
         member->index = -1;
         call->callee = member;
     } else {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+        name->span_end = name_end;
         name->name = written->name;
         call->callee = name;
     }
-    for (s64 i = 0; i < written->args.count; i++) array_add(&call->args, call_argument(c, written->args[i]));
+    if (made) array_add(made, Made_Argument{written, call});
+    for (s64 i = 0; i < written->args.count; i++) array_add(&call->args, call_argument(c, written->args[i], made));
     return call;
 }
 
-static Ast *call_argument(Checker *c, Ast *arg) {
+static Ast *call_argument(Checker *c, Ast *arg, Array<Made_Argument> *made) {
     if (!is_written_type(arg)) return arg;
     Ast_Type *written = (Ast_Type *)arg;
     if (written->kind == AST_TYPE_NAME) {
         Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+        name->span_end = written->span_end;
         name->name = written->name;
+        if (made) array_add(made, Made_Argument{written, name});
         return name;
     }
     if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
-        return instance_as_call(c, written);
+        return instance_as_call(c, written, made);
     }
     Ast_Type_Value *value = ast_new<Ast_Type_Value>(c->arena, AST_TYPE_VALUE, written->pos);
     value->type_expr = written;
@@ -2751,6 +2790,23 @@ static Ast *call_argument(Checker *c, Ast *arg) {
 //   written, as an array's count is (a local there is in sight, and no
 //   constant), needing no context, as a count doesn't (checker.cpp's
 //   check_array_count).
+// For an editor, what each written type of a call read as an instance's
+// argument means (Ast_Type.decl), from the node checked in its place
+// (Made_Argument): a call's name, size in size(3) or J.size(3), its
+// callee's declaration, and a bare name's, LIMIT in size(LIMIT), the
+// name's, which the call's check found though an argument may be mistaken,
+// as any call's names'. A using parameter's field, n or f in f(3), means
+// the parameter (Ast_Name.through), whose name isn't written there: it
+// gives none. Matched by the nodes, not by their places in the call: a
+// generic callee's baked arguments leave its args (Ast_Call.baked).
+static void link_made_arguments(Array<Made_Argument> made) {
+    for (s64 i = 0; i < made.count; i++) {
+        Ast *name = made[i].made;
+        if (name->kind == AST_CALL) name = ((Ast_Call *)name)->callee;
+        if (name->kind == AST_NAME && !((Ast_Name *)name)->through) made[i].written->decl = ((Ast_Name *)name)->decl;
+    }
+}
+
 static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, Ast *arg, s64 index,
                                  Generic_Binding *b) {
     Ast_Param *param = generic->params[index];
@@ -2769,14 +2825,17 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
         // 7.12), a variable's, holds its type only when the block runs, as
         // for a $T: Type's argument (bake_argument).
         const char *wanted = t == &type_type ? "be known while compiling" : "be a type";
-        diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must %s, for '" STR_FMT "'",
-                   (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
+        ast_error(c->diag, arg, "argument %lld of '" STR_FMT "' must %s, for '" STR_FMT "'",
+                  (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
         return false;
     }
+    Ast_Type *written = nullptr;  // what the parser read as a type: a bare name, checked as the value `name`,
+    Ast_Name *name = nullptr;     // or a name with arguments that names no generic struct, as the call it is
+    Array<Made_Argument> made = {};  // the call's, and what it holds, made of written types
     if (is_written_type(arg)) {
-        Ast_Type *written = (Ast_Type *)arg;
+        written = (Ast_Type *)arg;
         if (written->kind == AST_TYPE_INSTANCE && !instance_struct_named(c, written)) {
-            arg = instance_as_call(c, written);  // checked below, as any call
+            arg = instance_as_call(c, written, &made);  // checked below, as any call
         } else if (written->kind != AST_TYPE_NAME) {
             diag_error(c->diag, written->pos, "'" STR_FMT "' is a type, not a value",
                        STR_ARG(written_type_text(c, written)));
@@ -2785,7 +2844,8 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
             report_generic_struct(c, named, written->pos, {});
             return false;
         } else {
-            Ast_Name *name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+            name = ast_new<Ast_Name>(c->arena, AST_NAME, written->pos);
+            name->span_end = written->span_end;
             name->name = written->name;
             if (expr_names_type(c, name)) {
                 report_type_as_value(c, name);
@@ -2801,7 +2861,10 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
     s64 errors = c->diag->error_count;
     Type *t = check_value(c, arg);
     c->contextless = outer_contextless;
+    link_made_arguments(made);
+    array_free(&made);
     if (!t || c->diag->error_count != errors) return false;
+    if (name && !name->through) written->decl = name->decl;  // for an editor, what the written name means
     return bake_constant(c, arg, b, index, shown, struct_parameter_text(c, param));
 }
 
@@ -2911,6 +2974,14 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     for (s64 i = 0; i < count; i++) {
         bound = bind_struct_argument(c, generic, shown, args[i], i, &bindings[i]) && bound;
     }
+    // A shadow's written type (check_generic_shadows) makes nothing and
+    // runs nothing, as its call doesn't (check_instance): the instance made
+    // already, if any, and none for a generic with a #modify block.
+    if (c->shadowing) {
+        Ast_Instance *inst = bound && !generic->modify ? find_instance(generic->instances, bindings) : nullptr;
+        array_free(&bindings);
+        return inst ? inst->structure->declared : nullptr;
+    }
     // Then its #modify block (spec 7.12) decides which bindings make the
     // instance, as a generic procedure's does (check_instance): a block
     // with a mistake, a refusal, said at the instance's name, or a failure,
@@ -2946,10 +3017,12 @@ Type *check_written_instance(Checker *c, Ast_Type *written) {
 }
 
 // The generic's own body (spec 7.11): what it means depends on T, so it's
-// type-checked only as each instance's; but a name it uses that's declared
-// nowhere is a mistake whatever T is, said once, here, even for a generic no
-// call instantiates. The walk writes nothing into the body's nodes, which
-// each instance copies unchecked.
+// type-checked only as each instance's (and, in editor mode, once more as
+// its shadow, its parameters bound to nothing, for the names index alone,
+// all it says withdrawn: check_generic_shadows); but a name it uses that's
+// declared nowhere is a mistake whatever T is, said once, here, even for a
+// generic no call instantiates. The walk writes nothing into the body's
+// nodes, which each instance copies unchecked.
 
 // What the walk over a generic's body knows (check_generic_names): the names
 // declared where it is, innermost last. A block's names are dropped at its
@@ -3027,7 +3100,7 @@ static bool at_body_name(void *data, Ast *name, Name_Place place) {
     Ast_Param *param = argument_parameter(w->c, place);
     bool value = name->kind == AST_NAME || (param && !struct_takes_a_type(param));
     if (value && name->kind == AST_TYPE_INSTANCE && !instance_generic(w->c, (Ast_Type *)name)) {
-        names_expression(w, instance_as_call(w->c, (Ast_Type *)name));
+        names_expression(w, instance_as_call(w->c, (Ast_Type *)name, nullptr));
         return false;
     }
     if (value && name->kind != AST_TYPE_INSTANCE) {
@@ -3236,4 +3309,155 @@ void check_generic_names(Checker *c, Ast_Proc *generic) {
     // whether written before the walk or after it.
     generic->had_errors |= c->diag->error_count - w.others != errors;
     c->diag->context = outer_context;
+}
+
+// Shadows (issue #309). In editor mode, a generic's own code is resolved
+// once, as far as it can be without its parameters (check_generic_shadows),
+// so an editor links the names in it that don't depend on them as anywhere
+// else: the generic itself is never type-checked (spec 7.11), and its
+// instances' meanings of a name may differ.
+
+// The shadow of generic procedure `generic`: its tree copied, as an
+// instance's is (make_instance), no longer generic, without its baked
+// parameters; each type parameter bound to an Ast_Alias at its '$' with no
+// type (aliased null), which resolves to no type and says nothing more,
+// as one whose own mistake was said does; each constant one to an
+// Ast_Const at its '$' with its name and type, worked out, but no value. Its
+// signature is checked, then its body, with the generic's had_errors
+// passed over (checker.cpp's check_body). It joins file->shadows alone.
+static void check_shadow(Checker *c, Ast_Proc *generic) {
+    Ast_Instance *inst = arena_new<Ast_Instance>(c->arena);
+    inst->generic = generic;
+    inst->shadow = true;
+    inst->proc = (Ast_Proc *)ast_clone(c->arena, generic);
+    inst->proc->is_generic = false;
+    inst->proc->instance = inst;
+    Array<Ast_Param *> &params = inst->proc->params;
+    s64 kept = 0;
+    for (s64 i = 0; i < params.count; i++) {
+        if (!params[i]->is_baked) params[kept++] = params[i];
+    }
+    params.count = kept;
+    Array<Generic_Binding> declared = generic_parameters(c, generic);
+    for (s64 i = 0; i < declared.count; i++) {
+        Generic_Binding *b = &declared[i];
+        if (b->is_type) {
+            Ast_Alias *alias = ast_new<Ast_Alias>(c->arena, AST_ALIAS, b->declared);
+            alias->name = b->name;
+            array_add(&inst->bindings, (Ast *)alias);
+            continue;
+        }
+        // Its type is needed: what finds a constant worked out
+        // (RESOLVE_DONE) may take it to have one, as an instance's binding
+        // always does (ring_sum's r: Ring($T, $N) crashed without it).
+        Ast_Const *constant = ast_new<Ast_Const>(c->arena, AST_CONST, b->declared);
+        constant->name = b->name;
+        constant->type = b->type;
+        constant->resolve = RESOLVE_DONE;
+        array_add(&inst->bindings, (Ast *)constant);
+    }
+    array_free(&declared);
+    // Its chain, never said: the generic's name, at the generic.
+    inst->name = generic->name;
+    inst->debug_name = generic->name;
+    inst->called_at = generic->pos;
+    inst->depth = 1;
+    array_add(&c->file->shadows, inst);
+    if (check_proc_signature(c, inst->proc)) check_reached_body(c, inst->proc, generic->pos);
+}
+
+// What the walk over a generic struct's own fields' types knows
+// (shadow_fields): the checker, and the generic.
+struct Field_Names {
+    Checker *c;
+    Ast_Struct *generic;
+};
+
+// The declaration the name `name`, written at `at` in one of the generic's
+// own fields' types, means by its name: its parameter of the name, or what
+// the top level gives it (check_top_level_name); null for a built-in type's
+// name, and where two imports have it, which an instance would say, and
+// the shadows' messages, this one with them, are withdrawn.
+static Ast *field_name_decl(Field_Names *w, String name, Position at) {
+    for (s64 i = 0; i < w->generic->params.count; i++) {
+        if (string_eq(w->generic->params[i]->name, name)) return w->generic->params[i];
+    }
+    if (type_from_name(name)) return nullptr;
+    return check_top_level_name(w->c, name, at);
+}
+
+// Links the names in node, part of a generic struct's field's type, and all
+// it holds: a written type's name and qualifier (Ast_Type.decl,
+// qualifier_decl), J.Value's through J's module's public names, and a
+// plain name's or a module's name's, J.X, in a count or an instance's
+// argument (Ast_Name.decl), a #run's too: a field's #run is an
+// expression's, which declares no locals. Nothing already linked is
+// changed. A member's name, E.X, and a struct literal's field names,
+// Vec2.{x = 1}, have no node to link here: the index links them by what's
+// written, from the names linked here (names.h).
+static void link_field_names(Ast *node, void *data) {
+    Field_Names *w = (Field_Names *)data;
+    if (node->kind == AST_TYPE_NAME || node->kind == AST_TYPE_INSTANCE) {
+        Ast_Type *written = (Ast_Type *)node;
+        if (!written->qualifier.count) {
+            if (!written->decl) written->decl = field_name_decl(w, written->name, written->pos);
+        } else if (!written->qualifier_decl) {
+            Ast *found = check_top_level_name(w->c, written->qualifier, written->qualifier_pos, true);
+            if (found && found->kind == AST_LOAD) {
+                written->qualifier_decl = (Ast_Load *)found;
+                if (!written->decl) written->decl = check_module_name(w->c, (Ast_Load *)found, written->name, true);
+            }
+        }
+    } else if (node->kind == AST_NAME) {
+        Ast_Name *name = (Ast_Name *)node;
+        if (!name->decl && !name->module) name->decl = field_name_decl(w, name->name, name->pos);
+    } else if (node->kind == AST_MEMBER) {
+        // J.X in a count or an argument, a module's name: made the name it
+        // is, in place, as the checker makes one (check_named_decl), and
+        // linked to J's module's public X. Any other member's operand is
+        // walked as any node.
+        Ast *decl = check_named_decl(w->c, node);
+        if (node->kind == AST_NAME) {
+            ((Ast_Name *)node)->decl = decl;
+            return;
+        }
+    }
+    ast_each_child(node, link_field_names, w);
+}
+
+// The names in generic struct `generic`'s own fields' types, which only its
+// instances check (spec 3.23), linked by name (link_field_names), its
+// anonymous members' fields' too: K in `keys: [..]K;` to its parameter K,
+// Vec2 in `at: Vec2;` to the struct. Nothing is worked out or said.
+static void shadow_fields(Checker *c, Ast_Struct *generic) {
+    Field_Names w = {c, generic};
+    for (s64 i = 0; i < generic->fields.count; i++) link_field_names(generic->fields[i], &w);
+}
+
+void check_generic_shadows(Checker *c) {
+    Ast_File *file = c->file;
+    Diagnostics *d = c->diag;
+    s64 said = d->messages.count;
+    s64 notes = file->constants_not_types.count;
+    s64 unsized = c->unsized_c_parts.count;
+    c->shadowing = true;
+    for (s64 i = 0; i < file->procs.count; i++) {
+        Ast_Proc *proc = file->procs[i];
+        if (proc->is_generic && !proc->is_broken) check_shadow(c, proc);
+    }
+    for (s64 i = 0; i < file->globals.count; i++) {
+        Ast *decl = file->globals[i];
+        if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) shadow_fields(c, (Ast_Struct *)decl);
+    }
+    c->shadowing = false;
+    // Nothing a shadow said is the program's: every message is withdrawn,
+    // its notes with it (withdraw_repeated_not_a_type reads them by their
+    // messages' places), and so are the C parts it named, which
+    // check_c_sizes would size and say again.
+    Array<bool> withdrawn = {};
+    for (s64 m = 0; m < d->messages.count; m++) array_add(&withdrawn, m >= said);
+    diag_withdraw(d, withdrawn.data);
+    array_free(&withdrawn);
+    file->constants_not_types.count = notes;
+    c->unsized_c_parts.count = unsized;
 }
