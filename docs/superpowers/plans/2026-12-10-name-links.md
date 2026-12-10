@@ -87,7 +87,7 @@
     ```
   - `RIG_RAYLIB_TESTS=required` needs raylib's libraries in the worktree: run the worktree's `scripts/get_raylib.*`. On Windows also run `scripts/get_mesa.bat` with `RIG_MESA_DIR=C:\dev\rig-wt\309\deps\mesa-windows`.
   - **Before the final review:** `build.bat release` and `./build.sh release`, each followed by the test commands.
-  - New `.names` files are written with LF line endings. Add `*.names text eol=lf` to `.gitattributes` beside `.err`'s line.
+  - New `.names` files are written with LF line endings. `.gitattributes`'s `* text=auto eol=lf` already keeps them so (it has no line of `.err`'s own): it doesn't change.
   - The machine is short of memory: run one build or one suite at a time.
 - **Work flow:**
   - Open a draft PR with the plan's commit. Its body gets `Fixes #309` and the `## Changed` line.
@@ -132,7 +132,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Synthetic members.** `member_chain` (`check_expr.cpp:4652`) makes a member node for each anonymous member and `using` field between the operand and the field. All of them are at the written name's position, with names that aren't written there.
    - **Enum members and switches.** `.NAME` is an `Ast_Dot_Name` whose type is the enum (`convert_member`, `check_expr.cpp:825`). A `case`'s tagged member is `Ast_Case.member` (`ast.h:946-955`).
    - **Literals.** A literal's `name =` resolves to `Ast_Literal.fields` (`ast.h:773-804`). `place_named_values` (`check_expr.cpp:4956`) regroups them under anonymous members.
-   - **Aliases.** A type alias `V :: Vec2;` is found as its `Ast_Alias` (`alias_in_place`, `checker.cpp:878`), at the constant's position (`ast.h:407-417`). That is why a link to an alias reaches the constant: the two share a position.
+   - **Aliases.** A type alias `V :: Vec2;` is found as its `Ast_Alias` (`alias_in_place`, `checker.cpp:623`, called by `find_name` at `:878`), at the constant's position (`ast.h:407-417`). That is why a link to an alias reaches the constant: the two share a position.
    - **Written types.** An `Ast_Type` keeps nothing of what it resolved to (`ast.h:152-181`):
      - `resolve_declared_type` knows the declaration (`checker.cpp:436`);
      - `resolve_qualified_name` knows the module (`:387`);
@@ -161,17 +161,17 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Clones share positions with the generic,** so a declaration's identity by position joins a generic and all its clones.
    - **Generic structs.** A generic struct's fields are checked only in its instances (`check_struct_instance`, `check_generic.cpp:2890-2935`).
 7. **Scopes today.**
-   - `Checker.scopes` is a stack of `Table<Ast *>`. `push_scope` and `pop_scope` (`checker.cpp:530-537`) know no node. There are 9 `push_scope` calls (`:1857, 2853, 2958, 3027, 3086, 3255, 3444, 3768, 4226`). `leave_scopes` and `Outer_Scopes` set the stack aside for a nested body (`:539-582`).
+   - `Checker.scopes` is a stack of `Table<Ast *>`. `push_scope` and `pop_scope` (`checker.cpp:530-537`) know no node. There are 9 `push_scope` calls: an enum's members (`check_enum_members`, `:1857`, at the top level, under `leave_scopes`), a statement's or a then/else block (`check_scoped_block`, `:2853`), a `while` (`:2958`, its body), a `for` (`:3027`), a `defer` (`:3086`), a tagged union's case (`:3255`), any other switch case (`:3444`), a procedure's body (`check_body`, `:3768`), and the default values' parameters (`check_defaults`, `:4226`, which `table_put`s them without `declare()`). `leave_scopes` and `Outer_Scopes` set the stack aside for a nested body (`:539-582`). A `using` makes no scope and declares nothing: a using parameter's fields are found through `Checker.using_params`.
    - **Locals.** `declare()` (`checker.cpp:1053-1064`) puts every local in the innermost table. It has 13 callers:
      - variables, `:1123`;
      - constants, `:1540`;
-     - `using` members, `:1905`;
+     - an enum's members, `:1905`;
      - multiple variables, `:2651`;
      - a loop's iterator and index, `:3035-3037`;
-     - a broken statement's names, `:3046`;
+     - a broken `for` header's names, `:3046`;
      - a case's `it`, `:3263`, `:3452`;
-     - a guessed name, `:3526`;
-     - parameters and bindings, `:3769-3781`.
+     - a broken statement's guessed names, `:3526`;
+     - parameters, an instance's bindings and a `#modify` block's variables, `:3769-3781`.
    - **Visibility.** A local is visible from its declaration on (spec 3.22, 4.7). It is declared after its value is checked, so `x := x + 1;` reads the outer `x`.
    - **The top level.** The top-level lookup is `check_top_level_name` (`checker.cpp:721`). It reads, in order:
      - `predeclared`;
@@ -212,7 +212,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Parentheses:** `(a)`'s node is `a`, without them.
    - `node_like` (`ast.cpp:846-850`) and `ast_clone` copy it.
    - `name_module_member` gives the `Ast_Name` the member's range: `J.x`, its `pos` at `x`.
-   - `member_chain`'s synthetic members get the written name's range.
+   - `member_chain`'s synthetic members end where the written name ends. Their `start` stays as today (`check_member` passes the whole member's, `ast_in_parentheses` and the messages at `->start` read it), so nothing said changes.
 2. **Diagnostic ranges.**
    - `Diagnostic.end`, with `{}` meaning not given.
    - `diag_error_range(d, start, end, fmt, ...)` gives one. `diag_error` and it share one `va_list` core.
@@ -224,7 +224,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - `expected ';', found identifier 'y'` covers `y`.
    - Diagnostics are sorted and printed as today: `end` is never printed, and it doesn't change sorting or deduplication.
 3. **Written types.** `Ast_Type` gains:
-   - `Ast *decl`: the declaration a name resolved to. That is an `Ast_Struct`, `Ast_Enum` or `Ast_Const` (a type alias), an instance's `Ast_Alias` binding, or the generic `Ast_Struct` of an instance. It is null for a built-in type.
+   - `Ast *decl`: the declaration a name resolved to. That is an `Ast_Struct` or `Ast_Enum`, an `Ast_Alias` (a type alias's, which `find_name` gives in its constant's place, at the constant's name, or an instance's binding), or the generic `Ast_Struct` of an instance. It is null for a built-in type.
    - `Ast_Load *qualifier_decl`: `J`'s import in `J.Value`.
    - `Type *resolved`: what it resolved to.
 
@@ -240,7 +240,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - The first reference at a position wins. So a name in a generic's body links as the shadow says, and only a name the shadow couldn't link takes the first instance's meaning, marked `dependent`.
    - **Canonical declarations.** A reference's declaration is the one recorded at the declaration's name position, the original's. So a clone's local, an instance's binding, an alias's `Ast_Alias` and a struct instance's field all reach the generic's or the constant's own node.
    - **Name positions.**
-     - A type parameter's binding sits at the `$`; its name is one column on.
+     - A generic procedure's binding, a `$T`'s `Ast_Alias` or a `$N`'s `Ast_Const`, sits at the `$` (`add_generic_parameter`'s `declared`); its name is one column on. A generic struct's instance's binding sits at the parameter's name (`struct_parameters`).
      - An import's name is at `alias_pos`.
    - **Kinds** are the design's: procedure, struct, union, enum, enum member, field, constant, global, local, parameter, module, library.
      - A tagged union is a union.
@@ -255,7 +255,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - Each type parameter is bound to an `Ast_Alias` with `aliased = null`, at the `$`. A type with no type is accepted silently everywhere, as after an error.
      - Each constant parameter is bound to an `Ast_Const` with its name and `type`, `resolve = RESOLVE_DONE`, and no value. The type is needed: without it `ring_sum` crashed (Fact 11).
    - **Checking it.** `check_proc_signature`, then `check_body`, with `Checker.shadowing` set. While it is set:
-     - no instance is made: `check_instance` returns an existing instance with the same bindings, without recording a user, or else null;
+     - no instance is made: `check_instance` returns an existing instance with the same bindings, without recording a user, or else null. A generic with a `#modify` gets null before `modify_bindings` (which runs the block and writes the generic's `had_errors`), so no `#modify` runs;
      - `check_struct_instance` makes none either and refuses a `#modify`;
      - no `#run` runs: `check_run` returns its type unrun;
      - `check_body`'s "its generic had errors" skip is bypassed.
@@ -264,11 +264,11 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
    - **Generic structs.** A generic struct's own field types link by name: a parameter's name to its `Ast_Param`, any other name to the top level (`check_top_level_name`, quiet; `find_qualified` for `J.X`).
    - **Result.** A name that doesn't depend on `T` (`scale.x` with `scale: Vec2`) links as anywhere else. One that does (`a.x` with `a: $T`) gets no link from the shadow, so the first instance's meaning wins, marked `dependent`. A generic nobody calls still links what doesn't depend on `T`.
 6. **Scopes** (Task 5).
-   - **Owners.** `push_scope(c, owner)` takes the node whose scope it is: a block, a procedure (its parameters), a `for` (its iterator), a `case`, a `using`'s statement. `Checker.scope_owners` runs parallel to `scopes`, and `Outer_Scopes` carries it too.
+   - **Owners.** `push_scope(c, owner)` takes the node whose scope it is, at its 9 calls (Fact 7): an enum (its members), a block, a `while`, a `for` (its iterator), a `defer`, a `case`, a procedure (its parameters, in `check_body` and in `check_defaults`). `Checker.scope_owners` runs parallel to `scopes`, and `Outer_Scopes` carries it too.
    - **Recording.** In editor mode, `push_scope` appends `{owner, outer owner}` to `Ast_File.kept_scopes`, and `declare()` appends `{decl, owner}` to `Ast_File.kept_declarations`. Neither records anything while an instance is checked: the shadow stands for the generic's body.
    - **What `names_build` makes of them:**
-     - **ranges:** a scope's range is its owner's: a procedure's body block for its parameters, a `for`'s block for its iterator. Owners of one range are one scope.
-     - **visibility:** parameters, bindings, iterators, `it` and `using` members are visible from the scope's start. A statement's declaration is visible from the statement's `span_end`.
+     - **ranges:** a scope's range is its owner's: a procedure's body block for its parameters, a `for`'s or a `while`'s block for its own. Owners of one range are one scope.
+     - **visibility:** parameters, bindings, a `#modify` block's variables, iterators and `it` are visible from the scope's start. A statement's declaration is visible from the statement's `span_end`.
    - **The top level.** `check()` in editor mode hands its top-level tables to a heap `Checker` kept on `Ast_File.kept` instead of freeing them:
      - the tables are `predeclared`, `check_scopes`, `file_names` and `file_imports`;
      - lookups read them through the existing functions: `check_top_level_name(kept, name, at, true)`;
@@ -316,7 +316,7 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
 **Files:**
 - Modify: `src/ast.h` (`Ast` gains `span_end`, `:113-132`; its comment says what a range covers, Decision 1).
 - Modify: `src/ast.cpp` (`node_like` copies it, `:846-850`; `ast_clone`'s copy keeps it). Add `ast_each_child`.
-- Modify: `src/parser.cpp` (`finish`, and the places below). Update `src/parser.h`'s paragraph on positions.
+- Modify: `src/parser.cpp` (`finish`, and the places below). Add a paragraph on positions to `src/parser.h`, which has none yet: `pos`, `start` and `span_end`, what a range covers.
 - Modify: `src/check_expr.cpp` (`name_module_member` keeps the member's range, `:65-82`; `member_chain`'s nodes, `:4652`; `place_named_values`'s nodes, `:4956`).
 - Test: `tests/unit/test_parser.cpp`.
 
@@ -367,18 +367,19 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
     - `parse_unary` and the cast;
     - `parse_whole_type` and `parse_type`;
     - `parse_param`;
-    - each statement in `parse_statements` (`:1837-1885`), after its `;`;
-    - each top-level declaration in `parse_top_level_declaration` (`:3800-3856`);
+    - each statement in `parse_statements` (`:2879`; the statement is read and added at `:2982-2992`), after its `;`;
+    - each top-level declaration in `parse_top_level_declaration` (`:4941`; read and added at `:4958-5004`);
     - each field, union member and enum member in their loops.
   - **Explicitly, inside loops:**
     - each postfix node as it is made (`.*` `:700`, `.x` `:707`, `[i]` `:762`, call `:777`);
     - each `Ast_Binary` (`:968-974`), which has the same value as its `end`;
     - each literal's `}` or `]`;
-    - each block's `}` (`parse_block`, `:2225`, and the switch's, `:1626`, `:1718`);
+    - each block's `}` (`parse_block_rest`, `:2225`, and the switch's, `:1626`, and the block `parse_if` wraps a switch in, `:1718`);
     - each `case`;
     - each `Ast_Error`, past its last skipped token (`:1474`, `:2695`, `:2797`).
-  - `node_like` copies it, and `ast_clone` keeps it (it copies the base).
-  - `name_module_member` sets the `Ast_Name`'s `start` and `span_end` from the member's. `member_chain` gives each node it makes the written name's `start` and `span_end`.
+  - `node_like` copies it, and so `ast_clone` keeps it (every case of `ast_clone` makes its node with `node_like`, field by field; nothing copies the base whole).
+  - The variables the parser makes from one token: a `for`'s named iterator (`loop_variable`, `parse_for`) and a broken statement's guesses (`guessed_var`) get their name's range; the implicit `it` and `it_index`, which have no text of their own, get the `for` keyword's. So `names_check`'s range invariant holds for every node `ast_each_child` reaches.
+  - `name_module_member` sets the `Ast_Name`'s `start` and `span_end` from the member's. `member_chain` (through `member_link`) gives each node it makes the written name's `span_end`, its `start` left as today (Decision 1). `place_named_values` gives each group literal it makes (at its first name) the range from that name to its last value's `span_end`.
 - [ ] **Step 4: Run the tests and see them pass.** Run every unit test and `bin/run-tests`: nothing else changes (no dump prints `span_end`).
 - [ ] **Step 5: Commit.** `Give every node the end of its range`, on both hosts.
 
@@ -433,10 +434,10 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
 - Modify: `src/ast.h` (`Ast_Type.decl`, `qualifier_decl`, `resolved`; `Ast_File.editor`).
 - Modify: `src/checker.cpp` (`resolve_written` stores `resolved`; `resolve_declared_type` stores `decl`; `resolve_qualified_name` stores `qualifier_decl`).
 - Modify: `src/check_generic.cpp` (`written_generic` and `check_written_instance` store `decl`, the generic struct).
-- Create: `tests/unit/names_mode.cpp`. Modify: `tests/unit/unit.cpp` (dispatch `--names` as `--interpret` is, `:459-480`; usage comment `:10-12`).
+- Create: `tests/unit/names_mode.cpp`. Modify: `tests/unit/unit.cpp` (dispatch `--names` as `--interpret` is, before `helper_mode`, `:459-480`; usage comment `:7-16`).
 - Create: `tests/unit/test_names.cpp` (included after `test_checker.cpp`).
 - Create: `tests/names/declarations.rig`, `members.rig`, `modules.rig`, `load/other.rig`, `modules/Shapes/module.rig`, and their `.names`.
-- Modify: `tests/runner.cpp` (`names_run_test`, `names_error_test`, `names_dump_tests`; header comment), `CONTRIBUTING.md` (a bullet after "Interpreted", `:103`), `.gitattributes`.
+- Modify: `tests/runner.cpp` (`names_run_test`, `names_error_test`, `names_dump_tests`; header comment), `CONTRIBUTING.md` (a bullet after "Interpreted", `:103`).
 
 **Interfaces** (`src/names.h`):
 ```cpp
@@ -750,7 +751,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
     - at `{0, 9, 1}`: `""` (the line above isn't a comment);
     - at `{0, 11, 5}`: `"  Indented."` (one space taken);
     - at `{0, 12, 23}`, `b`: `""` (it doesn't start its line).
-- [ ] **Step 2: Run them and see them fail** (the `--names` mode doesn't exist: the runner reports each `names` test failing with unit-tests' usage).
+- [ ] **Step 2: Run them and see them fail** (the `--names` mode doesn't exist: unit-tests takes `--names` as a test filter, runs no test and prints `0 passed, 0 failed`, so the runner reports each `names` test failing on that stdout).
 - [ ] **Step 3: Write it.**
   - **The written types' fields** (Decision 3). In `resolve_written`, the inner body becomes `resolve_written_inner` and the wrapper stores `written->resolved`. Rejected alternative: storing in `written->type` (Fact 5).
   - **`names_build`'s walk** (Decision 4), one function a node kind, recursing with `ast_each_child`:
@@ -770,10 +771,10 @@ A path under the current directory is shown relative, with `/`; any other is sho
       - `Ast_Proc`, `Ast_Param`, `Ast_Var`, `Ast_Const`, `Ast_Struct` (and its `Ast_Field`s), `Ast_Enum` (and its members, which mark their kind), `Ast_Library`;
       - `Ast_Load` (its alias, a module);
       - an `Ast_Error`'s `declares`.
-    - **Strings:** each `Ast_Load`'s string, from `path_pos` to its closing quote, naming `scopes[imports].module_file` for an import and `file` for a load. The order is Decision 4's.
+    - **Strings:** each `Ast_Load`'s string, from `path_pos` to its closing quote, naming `scopes[imports].module_file` for an import and `file` for a load. The order is Decision 4's: the instances and struct instances are walked here already, last, with `NAME_DEPENDENT`; Task 4 adds the shadows before them.
   - **`names_check`** walks every node, as Step 1 of Task 1's test does, for the range invariant.
   - **`names_mode.cpp`:**
-    - `int names_mode(int argc, char **argv)`, run on the compiler's stack as `interpret_mode` is.
+    - `static void names_mode(void *data)`, given a `Names_Mode {argc, argv, status}`, run on the compiler's stack by `os_run_on_stack` as `interpret_mode` is (`Interpret_Mode`, `unit.cpp`). It is dispatched before `helper_mode`, so it makes stdout and stderr binary itself (`_setmode`, as `helper_mode` does).
     - Usage on stderr, `usage: unit-tests --names FILE.rig [--dump]`, exit 2.
     - Then Decision 8's steps.
 - [ ] **Step 4: Run every test.** The new `names` tests pass on both hosts, and so do all the others, unchanged.
@@ -788,7 +789,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
   - in `check_instance` (`:2079`) and `check_struct_instance` (`:2890-2935`), the `shadowing` cases;
   - the generic struct's own fields (`shadow_fields`).
 - Modify: `src/check_run.cpp` (`check_run`, `:657-712`: no run while shadowing), `src/checker.cpp` (`check_body`'s skip, `:3731-3739`; `check()` calls `check_generic_shadows` before `mark_test_only`, `:6294`, in editor mode).
-- Modify: `src/names.cpp` (walk the shadows, then the instances with `NAME_DEPENDENT`).
+- Modify: `src/names.cpp` (walk the shadows, before the instances Task 3 walks with `NAME_DEPENDENT`).
 - Create: `tests/names/generics.rig`, `tests/names/generics.names`.
 - Test: `tests/unit/test_names.cpp`.
 
