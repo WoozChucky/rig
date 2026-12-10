@@ -1,0 +1,10 @@
+// After shutdown every request is refused (-32600), initialize included,
+// and every notification but exit dropped; exit then ends rig lsp with
+// status 0.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","id":11,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///p/a.rig","languageId":"rig","version":1,"text":"main :: () {}\n"}}}
+{"jsonrpc":"2.0","method":"exit"}

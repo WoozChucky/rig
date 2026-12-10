@@ -1,6 +1,7 @@
 // main.cpp: the rig command and its subcommands.
 
 #include "bindings.h"
+#include "lsp.h"
 #include "package.h"
 #include "version.h"
 
@@ -10,6 +11,7 @@ static void print_usage() {
             "[--dynamic NAME]...\n"
             "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
+            "       rig lsp [--stdio]\n"
             "       rig get [--gitea] URL@TAG [as NAME]\n"
             "       rig fetch [--verify]\n"
             "       rig remove NAME\n"
@@ -71,6 +73,10 @@ static void run_command(void *data) {
         // (driver.cpp).
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_check(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("lsp"))) {
+        // rig lsp: the language server, over stdin and stdout (lsp.cpp).
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_lsp(&a, words, print_usage);
     } else if (args.count >= 2 && string_eq(args[1], str("get"))) {
         // rig get: a library into the project's rig.lock, and its tree
         // into the cache (package.cpp).

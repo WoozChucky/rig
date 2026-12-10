@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":9,"result":null}
+{"jsonrpc":"2.0","id":10,"error":{"code":-32600,"message":"rig lsp is shut down"}}
+{"jsonrpc":"2.0","id":11,"error":{"code":-32600,"message":"rig lsp is shut down"}}

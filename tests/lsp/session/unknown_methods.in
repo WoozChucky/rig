@@ -1,0 +1,12 @@
+// A request rig lsp doesn't know is refused (-32601), $/ ones included; a
+// notification it doesn't know is dropped, and so is $/cancelRequest,
+// since every request is answered as it comes.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"$/rig","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didFrob","params":{}}
+{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}}
+{"jsonrpc":"2.0","method":"$/setTrace","params":{"value":"off"}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

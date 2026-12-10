@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"rig lsp isn't initialized yet"}}
+{"jsonrpc":"2.0","id":9,"error":{"code":-32002,"message":"rig lsp isn't initialized yet"}}

@@ -1,0 +1,16 @@
+// Messages that aren't JSON (-32700), or aren't JSON-RPC 2.0 requests,
+// notifications or responses (-32600, with the message's id when it has a
+// valid one), each answered and rig lsp going on; a response from the
+// client and a notification whose params are wrong are dropped.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":
+[1,2]
+{"jsonrpc":"1.0","id":3,"method":"shutdown"}
+{"jsonrpc":"2.0","id":4}
+{"jsonrpc":"2.0","id":5,"method":7}
+{"jsonrpc":"2.0","id":[6],"method":"shutdown"}
+{"jsonrpc":"2.0","id":"rig/watch","result":null}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":7}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

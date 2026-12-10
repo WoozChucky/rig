@@ -1,0 +1,2 @@
+// No message at all: the input ends with no shutdown, so status 1, and
+// nothing is written.

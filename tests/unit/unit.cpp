@@ -643,3 +643,4 @@ int main(int argc, char **argv) {
 #include "test_json.cpp"
 #include "test_lsp_os.cpp"
 #include "test_lsp_text.cpp"
+#include "test_lsp.cpp"
