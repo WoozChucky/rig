@@ -271,7 +271,10 @@ struct Lsp_Server {
     Array<Check_Run *> runs;
     Array<Program_Answer> answers;
     bool texts_changed;
-    s64 now;  // when the event being handled came (lsp_milliseconds' clock)
+    // The time the main thread is at, set when it starts to handle an event
+    // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
+    // clock).
+    s64 now;
 };
 
 // JSON-RPC's error codes, and LSP's own.
@@ -859,8 +862,8 @@ String check_input(Lsp_Server *s, const Lsp_Program *p) {
 }
 
 // Where the child of a check of the program whose main file is `main`
-// runs: the workspace folder holding it, else its own directory. In the
-// scratch arena.
+// runs: the workspace folder holding it, else its own directory. A view of
+// the folder's path or of `main`, which the caller copies.
 static String lsp_check_directory(Lsp_Server *s, String main) {
     String key = os_fold_case(&s->scratch, main);
     for (s64 i = 0; i < s->folders.count; i++) {
@@ -888,13 +891,14 @@ static const char *lsp_json_kind_name(Json_Kind kind) {
 // and nothing of the run once it's posted.
 static void lsp_check_thread(void *data) {
     Check_Run *run = (Check_Run *)data;
-    s64 start = lsp_milliseconds();
     Arena child = {};  // the child's output, dropped once read
     Process_Result result = {};
     String why = {};
-    run->end =
-        lsp_run_child(&child, run->argv, run->directory, run->input, run->milliseconds, run->stop, &result, &why);
-    run->took = lsp_milliseconds() - start;
+    s64 dropped = 0;
+    run->started = lsp_milliseconds();
+    run->end = lsp_run_child(&child, run->argv, run->directory, run->input, run->milliseconds, run->stop, &result,
+                             &why, LSP_CHILD_OUTPUT_MAX, &dropped);
+    run->took = lsp_milliseconds() - run->started;
     run->result.exit_code = result.exit_code;
     run->result.timed_out = result.timed_out;
     switch (run->end) {
@@ -924,12 +928,12 @@ static void lsp_check_thread(void *data) {
         break;
     }
     if (!run->index) arena_free(&run->arena);
-    // What it wrote on stderr, but for a stopped check's, which nothing
+    // What it wrote on stderr (lsp_run_child kept only the first
+    // LSP_CHILD_OUTPUT_MAX bytes), but for a stopped check's, which nothing
     // logs.
     if (run->outcome != CHECK_STOPPED) {
-        s64 kept = result.err.count < LSP_CHILD_OUTPUT_MAX ? result.err.count : LSP_CHILD_OUTPUT_MAX;
-        run->result.err = string_copy(&run->own, string_slice(result.err, 0, kept));
-        run->err_dropped = result.err.count - kept;
+        run->result.err = string_copy(&run->own, result.err);
+        run->err_dropped = dropped;
     }
     arena_free(&child);
     lsp_post(run->server, {LSP_EVENT_CHECKED, {}, {}, run});
@@ -1447,6 +1451,9 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
 // programs a .rig file belonged to and belongs to now are checked after
 // the pause, and for a rig.lock every program whose main file is below it,
 // its project's; with the check setting onSave too, since the disk changed.
+// An open .rig file asks for nothing: its text, not the disk's, is what its
+// checks read, so a check would give what the last one gave (and an editor
+// tells of its own saves, which would stop the check the save asked for).
 static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Json *params) {
     const Json *changes = json_get(params, "changes");
     if (!changes || changes->kind != JSON_ARRAY) {
@@ -1462,7 +1469,7 @@ static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Jso
         }
         if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
             array_add(&locks, os_fold_case(&s->scratch, path_directory(path, HOST_IS_WINDOWS)));
-        } else if (is_rig_file(path)) {
+        } else if (is_rig_file(path) && lsp_document_of_path(s, path) < 0) {
             array_add(&files, path);
             workspace_programs_of(&s->workspace, path, &ids);
         }

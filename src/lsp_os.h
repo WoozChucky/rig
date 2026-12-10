@@ -94,7 +94,12 @@ enum Child_End {
 // input, and its stdout and stderr read into result->out and err, all at
 // once, so a child that writes while it reads never waits on this one.
 // argv[0] is a path, used as it is (no search, no .exe added); a relative
-// one is from this process's directory, whatever the child's.
+// one is from this process's directory, whatever the child's. Of its
+// stderr only the first `err_max` bytes are kept (0: all of them): the rest
+// is read as it comes, so the child never waits on a full pipe, and
+// dropped, its count in *err_dropped (when not null). So a child that
+// writes without end (a #run printing in a loop) doesn't fill this
+// process's memory until its time limit.
 //
 // It waits for the child to end and for its output to end (something the
 // child started may still hold it), within `milliseconds` (0: no limit) and
@@ -117,7 +122,8 @@ enum Child_End {
 // code. A child that ends without reading its input is fine. Safe to call
 // from several threads at once, each with its own arena.
 Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
-                        Lsp_Stop *stop, Process_Result *result, String *why);
+                        Lsp_Stop *stop, Process_Result *result, String *why, s64 err_max = 0,
+                        s64 *err_dropped = nullptr);
 
 // The server's own stdin and stdout, which carry the protocol: bytes, never
 // text. lsp_stdio_binary makes the C library's stdin and stdout binary on

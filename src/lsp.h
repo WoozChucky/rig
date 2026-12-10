@@ -119,9 +119,11 @@ struct Lsp_Setup {
     void (*log)(void *data, String line);
     void *log_data;
     // When not null, called with each check as it ends (a stopped one, and
-    // one whose program is gone, included), after its end is logged and its
-    // answer kept (lsp_program_answer), when they are, and before the run is
-    // freed: for the unit tests. Called on the main thread only.
+    // one whose program is gone, included, but not those the server's exit
+    // stops, whose ends are left unhandled: lsp_loop), after its end is
+    // logged and its answer kept (lsp_program_answer), when they are, and
+    // before the run is freed: for the unit tests. Called on the main thread
+    // only.
     void (*checked)(void *data, const Check_Run *run);
     void *checked_data;
 };
@@ -168,7 +170,8 @@ int lsp_loop(Lsp_Server *server);
 // starts a worker thread with it, which runs the child (lsp_run_child),
 // reads its answer and posts the run back (LSP_EVENT_CHECKED). The worker
 // owns the run until it posts it, and never touches it again; the main
-// thread touches only its stop until then. The child's side:
+// thread, until then, only reads the fields it filled, which the worker
+// never writes, and calls lsp_stop on its stop. The child's side:
 // - Its command line is setup.checker, nothing added. Its directory is the
 //   workspace folder holding the program's main file, else that file's own
 //   directory, as the editor's live check runs rig.
@@ -180,8 +183,10 @@ int lsp_loop(Lsp_Server *server);
 //   which the child reads in place of the files.
 // - Its stdout is the index, one JSON object. The answer is an exit status
 //   of 0 and an output that is a JSON object; anything else is none.
-// - Its stderr is anything else (a #run's output): the log shows its first
-//   64 KiB (LSP_CHILD_OUTPUT_MAX), a line of the log for each of its lines.
+// - Its stderr is anything else (a #run's output): the server keeps only its
+//   first 64 KiB (LSP_CHILD_OUTPUT_MAX), the rest counted as it comes and
+//   dropped, and the log shows them, a line of the log for each of its
+//   lines.
 // It's killed, with everything it started, when a newer edit stops it, when
 // it runs past the checkTimeout setting, and when the server exits.
 
@@ -231,7 +236,8 @@ struct Check_Run {
     Arena arena;  // the index's, which the program's answer takes over
     Json *index;  // CHECK_ANSWERED: the index; else null
     Check_Outcome outcome;
-    s64 took;  // milliseconds from the child's start to its end
+    s64 started;  // when the worker started the child (lsp_milliseconds' clock); 0 if it never did
+    s64 took;     // milliseconds from the child's start to its end
 };
 
 // What a program's checks gave: its newest answer, the index of the latest

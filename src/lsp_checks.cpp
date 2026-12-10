@@ -46,8 +46,9 @@ void checks_request(Checks *c, s64 program, s64 due, s32 rank) {
         if (rank < p->rank) p->rank = rank;
         break;
     case CHECK_RUNNING:
-        // Its check reads texts that are now old: stopped, once, and the
-        // program marked to wait again once that check has ended.
+        // Its check reads texts that are now old: stopped, unless it's
+        // marked to wait again already, and the program marked to wait
+        // again once that check has ended.
         if (!p->again) {
             checks_act(c, CHECK_STOP, p);
             p->again = true;
@@ -68,8 +69,8 @@ void checks_forget(Checks *c, s64 program) {
         checks_drop(c, i);
         return;
     }
-    // Stopped, unless a request has stopped it already; dropped at its
-    // finish, which frees its slot.
+    // Stopped, unless it's marked to wait again (a request has stopped it
+    // already); dropped at its finish, which frees its slot.
     if (!p->again) checks_act(c, CHECK_STOP, p);
     p->again = false;
     p->forgotten = true;

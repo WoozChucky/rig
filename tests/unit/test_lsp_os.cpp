@@ -2,15 +2,16 @@
 // (src/lsp_os.h, issue #311). The children are this same program,
 // bin/unit-tests, with unit.cpp's --lsp-child, the stand-in for rig
 // lsp-check, and its other helpers (--fail-with, --close-and-sleep,
-// --close-then-read, --start-and-tell, --cwd): an answer, 8 MiB each way,
-// an exit status, a crash, the time limit, a stop from another thread, a
-// child that closes its output and runs on, a grandchild holding the pipes
-// or running on after the child (holding its input too), eight children at
-// once, a child that never reads its input, an empty input, the input
-// after the output has ended, a limit past 32 bits, SIGPIPE's default in
-// the child (Linux), a directory, a relative path, a program that isn't
-// there, and no handle or descriptor left open by any of them; then the
-// lock's waits and wakes. Time limits are generous, for a slow CI.
+// --close-then-read, --start-and-tell, --cwd, --spam): an answer, 8 MiB
+// each way, stderr cut to its first bytes, an exit status, a crash, the
+// time limit, a stop from another thread, a child that closes its output
+// and runs on, a grandchild holding the pipes or running on after the
+// child (holding its input too), eight children at once, a child that
+// never reads its input, an empty input, the input after the output has
+// ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), a
+// directory, a relative path, a program that isn't there, and no handle or
+// descriptor left open by any of them; then the lock's waits and wakes.
+// Time limits are generous, for a slow CI.
 
 #include "test.h"
 
@@ -155,6 +156,31 @@ TEST(lsp_child_eight_megabytes) {
     CHECK_EQ(result.out.count, size);
     CHECK(result.out.count == size && memcmp(result.out.data, bytes, (size_t)size) == 0);
     CHECK_EQ(result.exit_code, 0);
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(lsp_child_stderr_cut) {
+    // --spam writes 8,000,000 bytes on each stream: of its stderr only the
+    // first 1000 are kept, the rest counted; its stdout is kept whole, and
+    // the child, its pipes read to the end, ends by itself.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--spam"));
+    array_add(&argv, str("8000000"));
+    Process_Result result = {};
+    String why = {};
+    s64 dropped = -1;
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 30000, nullptr, &result, &why, 1000, &dropped), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_EQ(result.out.count, 8000000);
+    CHECK_EQ(result.err.count, 1000);
+    CHECK_EQ(dropped, 8000000 - 1000);
+    // No cut: all of it, nothing dropped.
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 30000, nullptr, &result, &why, 0, &dropped), CHILD_EXITED);
+    CHECK_EQ(result.err.count, 8000000);
+    CHECK_EQ(dropped, 0);
     array_free(&argv);
     arena_free(&a);
 }

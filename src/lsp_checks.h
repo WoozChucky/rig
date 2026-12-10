@@ -12,9 +12,9 @@
 // - Waiting, a request moves its due to the request's, the newest request
 //   deciding (an edit pushes the pause back), and keeps the lower rank.
 // - Running, a request stops the check that runs, since it reads a text
-//   that's no longer the editor's (a CHECK_STOP action, once for each
-//   check), and marks the program to wait again, from the request's due,
-//   once that check has ended.
+//   that's no longer the editor's (a CHECK_STOP action, not sent again
+//   while the program is marked to wait again), and marks the program to
+//   wait again, from the request's due, once that check has ended.
 // A poll (checks_poll) starts the waiting programs whose due has come, while
 // fewer than `limit` run, in this order: the lower rank; then the one
 // checked longest ago, a program never checked first (so a program whose

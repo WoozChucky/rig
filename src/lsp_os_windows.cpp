@@ -1,9 +1,9 @@
 // lsp_os_windows.cpp: lsp_os.h on Windows, through the Win32 API. It comes
 // after os_windows.cpp in the unity build and calls its static helpers:
 // append_quoted and to_wide for the child's command line, from_wide for
-// paths, read_pipe and write_pipe (with Pipe_Reader and Pipe_Writer) for
-// the child's pipes, Thread_Start for a thread's function, and os_fail for
-// the reasons os_error_message gives.
+// paths, write_pipe (with Pipe_Writer) for the child's input, Thread_Start
+// for a thread's function, and os_fail for the reasons os_error_message
+// gives.
 
 #include "lsp_os.h"
 
@@ -187,10 +187,35 @@ static void kill_job(HANDLE job, HANDLE process, HANDLE *threads, DWORD thread_c
     }
 }
 
+// A pipe read to its end on a thread of its own, as read_pipe reads it, but
+// keeping only its first `max` bytes (0: all of them): the rest is read as
+// it comes, so the child never waits on a full pipe, and dropped, counted
+// in `dropped`.
+struct Capped_Reader {
+    HANDLE pipe;
+    Array<u8> buffer;
+    s64 max;
+    s64 dropped;
+};
+
+static DWORD WINAPI read_capped(void *argument) {
+    Capped_Reader *reader = (Capped_Reader *)argument;
+    u8 chunk[65536];
+    DWORD n;
+    while (ReadFile(reader->pipe, chunk, sizeof chunk, &n, nullptr) && n > 0) {
+        s64 keep = n;
+        if (reader->max && reader->buffer.count + keep > reader->max) keep = reader->max - reader->buffer.count;
+        for (s64 i = 0; i < keep; i++) array_add(&reader->buffer, chunk[i]);
+        reader->dropped += n - keep;
+    }
+    return 0;
+}
+
 Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
-                        Lsp_Stop *stop, Process_Result *result, String *why) {
+                        Lsp_Stop *stop, Process_Result *result, String *why, s64 err_max, s64 *err_dropped) {
     RIG_ASSERT(argv.count > 0 && milliseconds >= 0);
     *result = {};
+    if (err_dropped) *err_dropped = 0;
     Array<u8> line = {};
     for (s64 i = 0; i < argv.count; i++) {
         if (i) array_add(&line, (u8)' ');
@@ -299,9 +324,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // it's all written. Without input, the pipe closes at once: the child
     // reads the end of its input. A thread that can't be made ends the run
     // before it began.
-    Pipe_Reader out = {out_read, {}}, err = {err_read, {}};
+    Capped_Reader out = {out_read, {}, 0, 0}, err = {err_read, {}, err_max, 0};
     Pipe_Writer in = {in_write, input};
-    LPTHREAD_START_ROUTINE routines[3] = {read_pipe, read_pipe, write_pipe};
+    LPTHREAD_START_ROUTINE routines[3] = {read_capped, read_capped, write_pipe};
     void *arguments[3] = {&out, &err, &in};
     HANDLE threads[3] = {};
     DWORD thread_count = 0;
@@ -341,6 +366,7 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     result->err = string_copy(a, {err.buffer.data, err.buffer.count});
     array_free(&out.buffer);
     array_free(&err.buffer);
+    if (err_dropped) *err_dropped = err.dropped;
     if (end == CHILD_NOT_STARTED) *why = child_error_reason(a, error);
     return end;
 }

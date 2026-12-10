@@ -1,8 +1,8 @@
 // lsp_os_linux.cpp: lsp_os.h on Linux, through POSIX calls. It comes after
-// os_linux.cpp in the unity build and calls its static helpers: read_some
-// for the child's output, milliseconds_now for the clock, Thread_Start for
-// a thread's function, os_compiler_c_locale for the reasons' words, and
-// os_fail and os_last_error for the reasons os_error_message gives.
+// os_linux.cpp in the unity build and calls its static helpers:
+// milliseconds_now for the clock, Thread_Start for a thread's function,
+// os_compiler_c_locale for the reasons' words, and os_fail and
+// os_last_error for the reasons os_error_message gives.
 
 #include "lsp_os.h"
 
@@ -190,10 +190,27 @@ static int poll_wait(s64 deadline, int most) {
     return left > (1 << 30) ? (1 << 30) : (int)left;
 }
 
+// Reads what has come on `fd`, as read_some does, but keeps `buffer` to its
+// first `max` bytes (0: no limit): the rest is read, so the child never
+// waits on a full pipe, and dropped, counted in *dropped. False at the end
+// of the output or on an error.
+static bool read_capped(int fd, Array<u8> *buffer, s64 max, s64 *dropped) {
+    u8 chunk[65536];
+    ssize_t n = read(fd, chunk, sizeof chunk);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) return true;
+    if (n <= 0) return false;
+    s64 keep = n;
+    if (max && buffer->count + keep > max) keep = max - buffer->count;
+    for (s64 i = 0; i < keep; i++) array_add(buffer, chunk[i]);
+    *dropped += n - keep;
+    return true;
+}
+
 Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
-                        Lsp_Stop *stop, Process_Result *result, String *why) {
+                        Lsp_Stop *stop, Process_Result *result, String *why, s64 err_max, s64 *err_dropped) {
     RIG_ASSERT(argv.count > 0 && milliseconds >= 0);
     *result = {};
+    if (err_dropped) *err_dropped = 0;
     char **cargv = arena_new_array<char *>(a, argv.count + 1);
     for (s64 i = 0; i < argv.count; i++) cargv[i] = (char *)string_cstr(a, argv[i]);
     cargv[argv.count] = nullptr;
@@ -284,6 +301,8 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // ends when everything holding its pipes has ended or closed them.
     Array<u8> out = {}, err = {};
     Array<u8> *buffers[2] = {&out, &err};
+    s64 maxes[2] = {0, err_max};
+    s64 dropped[2] = {0, 0};
     struct pollfd polled[4] = {{out_pipe[0], POLLIN, 0},
                                {err_pipe[0], POLLIN, 0},
                                {in_pipe[1], POLLOUT, 0},
@@ -310,7 +329,7 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
         }
         for (int i = 0; i < 2; i++) {
             if (polled[i].fd < 0 || !(polled[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-            if (!read_some(polled[i].fd, buffers[i])) {
+            if (!read_capped(polled[i].fd, buffers[i], maxes[i], &dropped[i])) {
                 close(polled[i].fd);
                 polled[i].fd = -1;  // poll ignores negative descriptors
             }
@@ -368,6 +387,7 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     result->err = string_copy(a, {err.data, err.count});
     array_free(&out);
     array_free(&err);
+    if (err_dropped) *err_dropped = dropped[1];
     return end;
 }
 
