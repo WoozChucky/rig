@@ -1365,6 +1365,13 @@ struct Ast_File {
 // is in them when it doesn't start where its callee does, (Pair(int, int)).
 bool ast_in_parentheses(Ast *e);
 
+// Records an error about the whole of `node`, a value, a type or a
+// statement, with a printf-style message: at its start, as rig prints it,
+// and spanning its range, to its span_end (diag.h's diag_error_range). A
+// node the checker made with no text (span_end {}) leaves the end to
+// diag_fill_ends.
+void ast_error(Diagnostics *d, Ast *node, const char *fmt, ...);
+
 // How a message names declaration decl of program `file`, whose own name
 // is `declared`, that `callee` reaches: declared alone for a name written
 // alone and any other callee, and with the qualifier written when callee

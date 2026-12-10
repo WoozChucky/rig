@@ -178,3 +178,10 @@ const char *token_kind_name(Token_Kind kind);
 //   float literal has no digits in its exponent  [the literal]
 //   float literal too large for 64 bits [the literal]
 Array<Token> lex(Diagnostics *d, s32 file, Arena *a);
+
+// The column just past the token that starts at `at` in `text` (a file's
+// whole text, as Source_File.text), by the rules above, reported nowhere:
+// a bad token ends where its TOKEN_ERROR does. At a line's end, past the
+// text, or on line 0, it is at.col + 1. A '*' right after a '.' token ends
+// alone, as lex() reads it. For a diagnostic's end (diag_fill_ends).
+s32 lex_token_end(String text, Position at);

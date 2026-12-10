@@ -53,6 +53,10 @@ struct Source_File {
 
 struct Diagnostic {
     Position pos;
+    Position end;  // just past what the message is about, on any line, for an editor to underline it:
+                   // the whole value's node for a message about one (ast_error), {} for any other
+                   // until diag_fill_ends gives it the end of the token at pos. Never printed, and
+                   // neither sorting nor rendering reads it
     String message;
     String lines;  // more lines, printed after the caret: a failed #run's frames ("    in NAME
                    // (PATH:L:C)\n" each, spec 7.8, and "    ... N more calls\n" between the
@@ -96,6 +100,23 @@ void diag_locate_file(Diagnostics *d, s32 file, String directory, bool windows);
 // Records an error at pos, with a printf-style message, and the context, if
 // one is set (Diagnostics.context), copied.
 void diag_error(Diagnostics *d, Position pos, const char *fmt, ...);
+
+// diag_error for a message about everything from start to just before end
+// (Diagnostic.end), as a message about a whole value is (ast.h's
+// ast_error). end {} leaves it to diag_fill_ends.
+void diag_error_range(Diagnostics *d, Position start, Position end, const char *fmt, ...);
+
+// diag_error_range with the arguments in a va_list, for a function that
+// takes its own printf-style arguments and passes them on (ast_error).
+void diag_error_v(Diagnostics *d, Position start, Position end, const char *fmt, va_list args);
+
+// Gives every message with no end yet (Diagnostic.end {}) the end of the
+// token at its position, on its line, by the lexer's rules (lexer.h's
+// lex_token_end): the token a message at a point is about, such as a name,
+// an operator or the token a syntax error found. A message with no
+// position (line 0) keeps none. Only an editor's paths call it: rig build,
+// rig test and rig check print no ends.
+void diag_fill_ends(Diagnostics *d);
 
 // Withdraws the errors said before they were known to repeat another:
 // withdrawn holds a flag for each of Diagnostics.messages, in its order,

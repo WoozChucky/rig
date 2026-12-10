@@ -1382,9 +1382,9 @@ static bool bake_constant(Checker *c, Ast *arg, Generic_Binding *b, s64 index, S
     bool known = b->type->kind == TYPE_STRING ? constant_data(arg, &data) : arg->is_constant;
     if (!known && has_failed_run(arg)) return false;
     if (!known) {
-        diag_error(c->diag, arg->start,
-                   "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
-                   (long long)(index + 1), STR_ARG(who), STR_ARG(param_text));
+        ast_error(c->diag, arg,
+                  "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
+                  (long long)(index + 1), STR_ARG(who), STR_ARG(param_text));
         return false;
     }
     b->value = arg;
@@ -1405,16 +1405,16 @@ static bool bake_argument(Checker *c, String shown, Ast_Param *param, Ast *arg, 
     if (!arg->type) return false;
     if (b->is_type) {
         if (arg->type != &type_type) {
-            diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must be a type, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
+            ast_error(c->diag, arg, "argument %lld of '" STR_FMT "' must be a type, for '" STR_FMT "'",
+                      (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         // A #modify block's Type value that no written type gives (spec
         // 7.12), a variable's, holds its type only when the block runs.
         if (!type_value(arg)) {
-            diag_error(c->diag, arg->start,
-                       "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
-                       (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
+            ast_error(c->diag, arg,
+                      "argument %lld of '" STR_FMT "' must be known while compiling, for '" STR_FMT "'",
+                      (long long)(index + 1), STR_ARG(shown), STR_ARG(baked_text(c, param)));
             return false;
         }
         b->type = type_value(arg);
@@ -1473,19 +1473,19 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
             t = t == &type_untyped_float ? &type_float32 : &type_int;
         }
         if (t == &type_type && names_unbound(pattern, bindings, nullptr)) {
-            diag_error(c->diag, args[i]->start,
-                       "a value of type 'Type' can't be an argument of '" STR_FMT
-                       "'; type_info(T) describes the type",
-                       STR_ARG(shown));
+            ast_error(c->diag, args[i],
+                      "a value of type 'Type' can't be an argument of '" STR_FMT
+                      "'; type_info(T) describes the type",
+                      STR_ARG(shown));
             return false;
         }
         bool lost = false;
         if (match_type(c, pattern, t, bindings, &lost)) continue;
         if (lost) return false;  // an instance's binding with no type now: its mistake was said
         String t_name = instance_reads_alike(c, pattern, t) ? type_name_qualified(c->arena, t) : type_name(c->arena, t);
-        diag_error(c->diag, args[i]->start,
-                   "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
-                   (long long)(i + 1), STR_ARG(shown), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
+        ast_error(c->diag, args[i],
+                  "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which doesn't fit '" STR_FMT "'",
+                  (long long)(i + 1), STR_ARG(shown), STR_ARG(t_name), STR_ARG(written_type_text(c, pattern)));
         return false;
     }
     for (s64 k = 0; k < bindings->count; k++) {
@@ -1518,8 +1518,8 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
         }
         if (failed) return false;
         if (!any) {
-            diag_error(c->diag, callee->start, "can't work out '" STR_FMT "' for '" STR_FMT "': no argument gives it",
-                       STR_ARG(b->name), STR_ARG(shown));
+            ast_error(c->diag, callee, "can't work out '" STR_FMT "' for '" STR_FMT "': no argument gives it",
+                      STR_ARG(b->name), STR_ARG(shown));
             return false;
         }
         if (no_sequence) {
@@ -1531,9 +1531,9 @@ static bool infer_bindings(Checker *c, Ast_Proc *generic, String shown, Array<As
             return false;
         }
         if (no_type) {
-            diag_error(c->diag, no_type->start,
-                       "can't work out '" STR_FMT "' for '" STR_FMT "': argument %lld has no type of its own",
-                       STR_ARG(b->name), STR_ARG(shown), (long long)(no_type_index + 1));
+            ast_error(c->diag, no_type,
+                      "can't work out '" STR_FMT "' for '" STR_FMT "': argument %lld has no type of its own",
+                      STR_ARG(b->name), STR_ARG(shown), (long long)(no_type_index + 1));
             return false;
         }
         // Only an instance binds a constant parameter of an instance's
@@ -2769,8 +2769,8 @@ static bool bind_struct_argument(Checker *c, Ast_Struct *generic, String shown, 
         // 7.12), a variable's, holds its type only when the block runs, as
         // for a $T: Type's argument (bake_argument).
         const char *wanted = t == &type_type ? "be known while compiling" : "be a type";
-        diag_error(c->diag, arg->start, "argument %lld of '" STR_FMT "' must %s, for '" STR_FMT "'",
-                   (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
+        ast_error(c->diag, arg, "argument %lld of '" STR_FMT "' must %s, for '" STR_FMT "'",
+                  (long long)(index + 1), STR_ARG(shown), wanted, STR_ARG(struct_parameter_text(c, param)));
         return false;
     }
     if (is_written_type(arg)) {

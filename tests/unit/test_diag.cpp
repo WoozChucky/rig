@@ -212,3 +212,29 @@ TEST(context_follows_lines) {
     arena_free(&a);
     diag_free(&d);
 }
+
+TEST(a_token_ends_where_the_lexer_says) {
+    // Each token ends where lex() would end it (diag_fill_ends gives a
+    // message the end of the token at its position): a punctuation's
+    // longest match, a string's closing quote, a float's exponent, a
+    // directive's name with its '#'. At the line's end the end is one
+    // column on.
+    String text = str("x := foo.bar(\"a b\", 12.5e3) #run\n");
+    CHECK_EQ(lex_token_end(text, {0, 1, 1}), 2);
+    CHECK_EQ(lex_token_end(text, {0, 1, 3}), 5);
+    CHECK_EQ(lex_token_end(text, {0, 1, 6}), 9);
+    CHECK_EQ(lex_token_end(text, {0, 1, 14}), 19);
+    CHECK_EQ(lex_token_end(text, {0, 1, 21}), 27);
+    CHECK_EQ(lex_token_end(text, {0, 1, 29}), 33);
+    CHECK_EQ(lex_token_end(text, {0, 1, 33}), 34);
+    // Past the text, and past a line's end, the end is one column on too;
+    // a '*' right after a '.' token is a token alone, as lex() reads it
+    // (p.*=5 is . * = 5), but not after a '..' (q..*=r is .. *= r); on a
+    // later line the column counts from that line.
+    CHECK_EQ(lex_token_end(text, {0, 2, 1}), 2);
+    CHECK_EQ(lex_token_end(text, {0, 1, 40}), 41);
+    String deref = str("y := 1;\np.*=5;\nq..*=r;\n");
+    CHECK_EQ(lex_token_end(deref, {0, 2, 3}), 4);
+    CHECK_EQ(lex_token_end(deref, {0, 2, 4}), 5);
+    CHECK_EQ(lex_token_end(deref, {0, 3, 4}), 6);
+}

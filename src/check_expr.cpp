@@ -299,9 +299,9 @@ static String conversion_hint(Checker *c, Ast *value, Type *from, Type *to) {
 void report_no_conversion(Checker *c, Ast *value, Type *to) {
     String from_name, to_name;
     check_type_names(c, value->type, to, &from_name, &to_name);
-    diag_error(c->diag, value->start,
-               "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly" STR_FMT,
-               STR_ARG(from_name), STR_ARG(to_name), STR_ARG(conversion_hint(c, value, value->type, to)));
+    ast_error(c->diag, value,
+              "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly" STR_FMT,
+              STR_ARG(from_name), STR_ARG(to_name), STR_ARG(conversion_hint(c, value, value->type, to)));
 }
 
 // Adds to *found, once each, the declared types type t names at any depth
@@ -608,16 +608,16 @@ static void convert_array_literal(Checker *c, Ast_Literal *literal, Type *to) {
         return;
     }
     if (to->kind != TYPE_ARRAY) {
-        diag_error(c->diag, literal->start, "a '.[' literal needs an array or a view type, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, to)));
+        ast_error(c->diag, literal, "a '.[' literal needs an array or a view type, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, to)));
         literal->type = nullptr;
         return;
     }
     literal->type = to;
     if (literal->values.count != to->count) {
-        diag_error(c->diag, literal->start, "'" STR_FMT "' has %lld element%s, but this literal gives %lld",
-                   STR_ARG(type_name(c->arena, to)), (long long)to->count, to->count == 1 ? "" : "s",
-                   (long long)literal->values.count);
+        ast_error(c->diag, literal, "'" STR_FMT "' has %lld element%s, but this literal gives %lld",
+                  STR_ARG(type_name(c->arena, to)), (long long)to->count, to->count == 1 ? "" : "s",
+                  (long long)literal->values.count);
         for (s64 i = 0; i < literal->values.count; i++) check_stray_value(c, literal->values[i]);
         return;
     }
@@ -643,7 +643,7 @@ static void convert_to_any(Checker *c, Ast *e) {
     check_default_type(c, e);
     if (!e->type) return;
     if (e->type == &type_type) {
-        diag_error(c->diag, e->start, "a value of type 'Type' can't be an 'Any'; type_info(T) describes the type");
+        ast_error(c->diag, e, "a value of type 'Type' can't be an 'Any'; type_info(T) describes the type");
         e->type = nullptr;
         return;
     }
@@ -900,8 +900,8 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
             return true;
         }
         if (to->kind != TYPE_STRUCT) {
-            diag_error(c->diag, e->start, "a '.{' literal needs a struct type, not '" STR_FMT "'",
-                       STR_ARG(type_name(c->arena, to)));
+            ast_error(c->diag, e, "a '.{' literal needs a struct type, not '" STR_FMT "'",
+                      STR_ARG(type_name(c->arena, to)));
             e->type = nullptr;
             return true;
         }
@@ -932,8 +932,8 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
             // untyped integer's is the integer, which fits any float type.
             if (from == &type_untyped_float && !float_fits(e, to)) {
                 f64 value = f64_from_bits(e->constant);
-                diag_error(c->diag, e->start, "%g doesn't fit in '" STR_FMT "'", value,
-                           STR_ARG(type_name(c->arena, to)));
+                ast_error(c->diag, e, "%g doesn't fit in '" STR_FMT "'", value,
+                          STR_ARG(type_name(c->arena, to)));
             }
             e->constant = float_bits(e, to);
             e->type = to;
@@ -949,8 +949,8 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
         }
         if (from == &type_untyped_float || to->kind != TYPE_INTEGER) return false;
         if (!fits((s64)e->constant, to)) {
-            diag_error(c->diag, e->start, "%lld doesn't fit in '" STR_FMT "'", (long long)e->constant,
-                       STR_ARG(type_name(c->arena, to)));
+            ast_error(c->diag, e, "%lld doesn't fit in '" STR_FMT "'", (long long)e->constant,
+                      STR_ARG(type_name(c->arena, to)));
         }
         e->type = to;
         return true;
@@ -1048,7 +1048,7 @@ bool type_converts(Type *from, Type *to) {
 }
 
 void report_null_without_a_type(Checker *c, Ast *e) {
-    diag_error(c->diag, e->start, "null needs a pointer type, as in p : *int = null;");
+    ast_error(c->diag, e, "null needs a pointer type, as in p : *int = null;");
 }
 
 void check_default_type(Checker *c, Ast *e) {
@@ -1060,7 +1060,7 @@ void check_default_type(Checker *c, Ast *e) {
         // There's no default struct, nor element type: the type must be
         // written.
         const char *example = ((Ast_Literal *)e)->is_array ? "int.[1, 2]" : "Vec2.{1, 2}";
-        diag_error(c->diag, e->start, "this literal's type isn't known; write it before the '.', as in %s", example);
+        ast_error(c->diag, e, "this literal's type isn't known; write it before the '.', as in %s", example);
         e->type = nullptr;
     } else if (e->type == &type_untyped_member) {
         // Nor a default enum: the member's must be written.
@@ -1078,8 +1078,8 @@ Type *check_value(Checker *c, Ast *e) {
     if (t == &type_void) {
         // Only a call has type void.
         Ast_Call *call = (Ast_Call *)e;
-        diag_error(c->diag, e->start, "'" STR_FMT "' returns nothing, so it has no value",
-                   STR_ARG(callee_name(c, call)));
+        ast_error(c->diag, e, "'" STR_FMT "' returns nothing, so it has no value",
+                  STR_ARG(callee_name(c, call)));
         e->type = nullptr;
         return nullptr;
     }
@@ -1368,11 +1368,11 @@ static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
     if (!t) return;  // its own mistake, reported already
     if (t == &type_untyped_literal) {
         bool is_array = ((Ast_Literal *)arg)->is_array;
-        diag_error(c->diag, arg->start,
-                   "argument %lld of '" STR_FMT "' is %s literal, which C's '...' can't take; pass %s a variable that "
-                   "holds it",
-                   (long long)(index + 1), STR_ARG(name), is_array ? "an array" : "a struct",
-                   is_array ? "the .data of" : "a pointer to");
+        ast_error(c->diag, arg,
+                  "argument %lld of '" STR_FMT "' is %s literal, which C's '...' can't take; pass %s a variable that "
+                  "holds it",
+                  (long long)(index + 1), STR_ARG(name), is_array ? "an array" : "a struct",
+                  is_array ? "the .data of" : "a pointer to");
         arg->type = nullptr;
         return;
     }
@@ -1382,9 +1382,9 @@ static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
         const char *hint = t->kind == TYPE_STRUCT   ? "pass a pointer to it"
                            : t->kind == TYPE_STRING ? "pass its .data, which may not end with a zero, or a literal"
                                                     : "pass its .data";
-        diag_error(c->diag, arg->start,
-                   "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which C's '...' can't take; %s",
-                   (long long)(index + 1), STR_ARG(name), STR_ARG(type_name(c->arena, t)), hint);
+        ast_error(c->diag, arg,
+                  "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which C's '...' can't take; %s",
+                  (long long)(index + 1), STR_ARG(name), STR_ARG(type_name(c->arena, t)), hint);
     }
 }
 
@@ -1463,11 +1463,11 @@ static void check_argument(Checker *c, Ast *arg, Type *to, s64 index, String nam
     if (check_convert(c, arg, to)) return;
     String from_name, to_name;
     check_type_names(c, from, to, &from_name, &to_name);
-    diag_error(c->diag, arg->start,
-               "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which can't be converted to '" STR_FMT
-               "'" STR_FMT,
-               (long long)(index + 1), STR_ARG(name), STR_ARG(from_name), STR_ARG(to_name),
-               STR_ARG(conversion_hint(c, arg, from, to)));
+    ast_error(c->diag, arg,
+              "argument %lld of '" STR_FMT "' has type '" STR_FMT "', which can't be converted to '" STR_FMT
+              "'" STR_FMT,
+              (long long)(index + 1), STR_ARG(name), STR_ARG(from_name), STR_ARG(to_name),
+              STR_ARG(conversion_hint(c, arg, from, to)));
 }
 
 // The '..' arguments of `call`, whose callee takes a '..T' parameter of
@@ -1583,8 +1583,8 @@ static bool check_callee(Checker *c, Ast_Call *call) {
     } else {
         t = check_operand(c, callee);
         if (t && t->kind != TYPE_PROC) {
-            diag_error(c->diag, callee->start, "a value of type '" STR_FMT "' isn't a procedure, so it can't be called",
-                       STR_ARG(type_name(c->arena, t)));
+            ast_error(c->diag, callee, "a value of type '" STR_FMT "' isn't a procedure, so it can't be called",
+                      STR_ARG(type_name(c->arena, t)));
             return false;
         }
     }
@@ -1693,14 +1693,14 @@ static void check_call_context(Checker *c, Ast_Call *call, String name, s64 left
     if (c->default_of) c->needs_context = true;
     if (!c->contextless) return;
     if (takes) {
-        diag_error(c->diag, call->callee->start,
-                   "'" STR_FMT "' needs a context; a #c_call procedure has none until it pushes one, %s",
-                   STR_ARG(name), PUSH_A_CONTEXT);
+        ast_error(c->diag, call->callee,
+                  "'" STR_FMT "' needs a context; a #c_call procedure has none until it pushes one, %s",
+                  STR_ARG(name), PUSH_A_CONTEXT);
     } else {
-        diag_error(c->diag, call->callee->start,
-                   "'" STR_FMT "' leaves out '" STR_FMT
-                   "', whose default value needs a context; a #c_call procedure has none until it pushes one, %s",
-                   STR_ARG(name), STR_ARG(left_out->name), PUSH_A_CONTEXT);
+        ast_error(c->diag, call->callee,
+                  "'" STR_FMT "' leaves out '" STR_FMT
+                  "', whose default value needs a context; a #c_call procedure has none until it pushes one, %s",
+                  STR_ARG(name), STR_ARG(left_out->name), PUSH_A_CONTEXT);
     }
 }
 
@@ -1730,8 +1730,8 @@ static Type *check_builtin_call(Checker *c, Ast_Call *call) {
     }
     s64 n = entry->param_count();
     if (given != n) {
-        diag_error(c->diag, call->callee->start, "'" STR_FMT "' takes %lld argument%s, but %lld %s given",
-                   STR_ARG(name), (long long)n, n == 1 ? "" : "s", (long long)given, given == 1 ? "was" : "were");
+        ast_error(c->diag, call->callee, "'" STR_FMT "' takes %lld argument%s, but %lld %s given",
+                  STR_ARG(name), (long long)n, n == 1 ? "" : "s", (long long)given, given == 1 ? "was" : "were");
         return nullptr;
     }
     Ast *array = call->args[0];
@@ -1739,9 +1739,9 @@ static Type *check_builtin_call(Checker *c, Ast_Call *call) {
     Type *t = array->type;
     if (!t) return nullptr;
     if (!type_is_pointer(t) || t->pointee->kind != TYPE_RESIZABLE) {
-        diag_error(c->diag, array->start,
-                   "argument 1 of '" STR_FMT "' must be a pointer to a resizable array (*[..]T), not '" STR_FMT "'",
-                   STR_ARG(name), STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, array,
+                  "argument 1 of '" STR_FMT "' must be a pointer to a resizable array (*[..]T), not '" STR_FMT "'",
+                  STR_ARG(name), STR_ARG(type_name(c->arena, t)));
         return nullptr;
     }
     Type *element = t->pointee->element;
@@ -1765,13 +1765,13 @@ static Type *check_builtin_call(Checker *c, Ast_Call *call) {
 static void report_argument_count(Checker *c, Ast_Call *call, String name, s64 required, s64 n, s64 fixed, bool more,
                                   s64 given, s64 before) {
     if (required < n) {
-        diag_error(c->diag, call->callee->start, "'" STR_FMT "' takes %lld %s %lld arguments, but %lld %s given",
-                   STR_ARG(name), (long long)required, n - required == 1 ? "or" : "to", (long long)n, (long long)given,
-                   given == 1 ? "was" : "were");
+        ast_error(c->diag, call->callee, "'" STR_FMT "' takes %lld %s %lld arguments, but %lld %s given",
+                  STR_ARG(name), (long long)required, n - required == 1 ? "or" : "to", (long long)n, (long long)given,
+                  given == 1 ? "was" : "were");
     } else {
-        diag_error(c->diag, call->callee->start, "'" STR_FMT "' takes %s%lld argument%s, but %lld %s given",
-                   STR_ARG(name), more ? "at least " : "", (long long)fixed, fixed == 1 ? "" : "s", (long long)before,
-                   before == 1 ? "was" : "were");
+        ast_error(c->diag, call->callee, "'" STR_FMT "' takes %s%lld argument%s, but %lld %s given",
+                  STR_ARG(name), more ? "at least " : "", (long long)fixed, fixed == 1 ? "" : "s", (long long)before,
+                  before == 1 ? "was" : "were");
     }
 }
 
@@ -1988,10 +1988,10 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     if (gathers && dots < n - 1) {
         for (s64 i = fixed; i < given - 1; i++) {
             if (call->args[i]->kind != AST_SPREAD) continue;
-            diag_error(c->diag, call->args[i + 1]->start,
-                       "'" STR_FMT "' takes no argument after a spread: '" STR_FMT
-                       "', after its '..' parameter, takes only its default value",
-                       STR_ARG(name), STR_ARG(proc->params[dots + 1]->name));
+            ast_error(c->diag, call->args[i + 1],
+                      "'" STR_FMT "' takes no argument after a spread: '" STR_FMT
+                      "', after its '..' parameter, takes only its default value",
+                      STR_ARG(name), STR_ARG(proc->params[dots + 1]->name));
             given = i + 1;
             break;
         }
@@ -3354,7 +3354,7 @@ Type *type_value(Ast *e) {
 static Type *refuse_type_value(Checker *c, Ast_Type_Value *value) {
     Type *t = resolve_type_value(c, value->type_expr);
     if (t) {
-        diag_error(c->diag, value->start, "'" STR_FMT "' is a type, not a value", STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, value, "'" STR_FMT "' is a type, not a value", STR_ARG(type_name(c->arena, t)));
     }
     return nullptr;
 }
@@ -4036,10 +4036,10 @@ bool is_place(Checker *c, Ast *e, bool for_writing) {
         Ast_Member *m = (Ast_Member *)e;
         if (m->of_enum) {
             // A constant, as a constant's name is (name_is_place).
-            diag_error(c->diag, m->start,
-                       for_writing ? "can't assign to '" STR_FMT "." STR_FMT "': it's an enum's member"
-                                   : "can't take the address of '" STR_FMT "." STR_FMT "': it's an enum's member",
-                       STR_ARG(m->of_enum->name), STR_ARG(m->name));
+            ast_error(c->diag, m,
+                      for_writing ? "can't assign to '" STR_FMT "." STR_FMT "': it's an enum's member"
+                                  : "can't take the address of '" STR_FMT "." STR_FMT "': it's an enum's member",
+                      STR_ARG(m->of_enum->name), STR_ARG(m->name));
             return false;
         }
         // Shape.empty is a value made on the spot, as 1 + 2 is (below).
@@ -4056,8 +4056,8 @@ bool is_place(Checker *c, Ast *e, bool for_writing) {
     }
     // A value computed on the spot (1 + 2, f(), *x, f().x) lives in no
     // variable, so it has no address to take or to store to.
-    diag_error(c->diag, e->start, for_writing ? "only a variable, a field or an element can be assigned to"
-                                              : "only a variable, a field or an element has an address");
+    ast_error(c->diag, e, for_writing ? "only a variable, a field or an element can be assigned to"
+                                      : "only a variable, a field or an element has an address");
     return false;
 }
 
@@ -4185,8 +4185,8 @@ static Type *check_index(Checker *c, Ast_Index *ix) {
     check_default_type(c, i);
     if (!i->type) return nullptr;  // an untyped float too large for a float32, reported
     if (i->type->kind != TYPE_INTEGER) {
-        diag_error(c->diag, i->start, "an index must be an integer, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, i->type)));
+        ast_error(c->diag, i, "an index must be an integer, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, i->type)));
         return nullptr;
     }
     // A string's bytes are known when it's constant data: those of the
@@ -4203,11 +4203,11 @@ static Type *check_index(Checker *c, Ast_Index *ix) {
             String number = is_signed ? string_printf(c->arena, "%lld", (long long)v)
                                       : string_printf(c->arena, "%llu", (unsigned long long)v);
             if (t->kind == TYPE_ARRAY) {
-                diag_error(c->diag, i->start, "index " STR_FMT " is out of bounds for '" STR_FMT "'",
-                           STR_ARG(number), STR_ARG(type_name(c->arena, t)));
+                ast_error(c->diag, i, "index " STR_FMT " is out of bounds for '" STR_FMT "'",
+                          STR_ARG(number), STR_ARG(type_name(c->arena, t)));
             } else {
-                diag_error(c->diag, i->start, "index " STR_FMT " is out of bounds for a string of %lld byte%s",
-                           STR_ARG(number), (long long)count, count == 1 ? "" : "s");
+                ast_error(c->diag, i, "index " STR_FMT " is out of bounds for a string of %lld byte%s",
+                          STR_ARG(number), (long long)count, count == 1 ? "" : "s");
             }
             return nullptr;
         }
@@ -5100,17 +5100,17 @@ static void check_literal_values(Checker *c, Ast_Literal *literal, Type *t) {
     if (!literal->names.count) {
         bool fits = true;
         if (t->is_tagged) {
-            diag_error(c->diag, literal->start,
-                       "a tagged union's literal names its one member, as in Shape.{circle = c}");
+            ast_error(c->diag, literal,
+                      "a tagged union's literal names its one member, as in Shape.{circle = c}");
             fits = false;
         } else if (t->is_union && literal->values.count) {
-            diag_error(c->diag, literal->start, "a union's literal names its one member, as in Value.{f = 1.5}");
+            ast_error(c->diag, literal, "a union's literal names its one member, as in Value.{f = 1.5}");
             fits = false;
         } else if (literal->values.count > t->fields.count) {
             s64 n = t->fields.count;
-            diag_error(c->diag, literal->start, "'" STR_FMT "' has %lld field%s, but this literal gives %lld",
-                       STR_ARG(type_name(c->arena, t)), (long long)n, n == 1 ? "" : "s",
-                       (long long)literal->values.count);
+            ast_error(c->diag, literal, "'" STR_FMT "' has %lld field%s, but this literal gives %lld",
+                      STR_ARG(type_name(c->arena, t)), (long long)n, n == 1 ? "" : "s",
+                      (long long)literal->values.count);
             fits = false;
         }
         for (s64 i = 0; i < literal->values.count; i++) array_add(&literal->fields, fits ? (s32)i : -1);
@@ -5151,8 +5151,8 @@ static Type *check_literal(Checker *c, Ast_Literal *literal) {
         return array;
     }
     if (t->kind != TYPE_STRUCT) {
-        diag_error(c->diag, literal->start, "a '.{' literal needs a struct type, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, literal, "a '.{' literal needs a struct type, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, t)));
         return nullptr;
     }
     check_literal_values(c, literal, t);

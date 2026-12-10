@@ -1344,7 +1344,7 @@ static bool multi_var_follows(Parser *p) {
 // comma. False after reporting it.
 static bool one_value_given(Parser *p, Ast *value) {
     if (peek(p)->kind != TOKEN_COMMA) return true;
-    diag_error(p->diag, value->start, "only a call can give several values, as in q, r := divmod(7, 2);");
+    ast_error(p->diag, value, "only a call can give several values, as in q, r := divmod(7, 2);");
     return false;
 }
 

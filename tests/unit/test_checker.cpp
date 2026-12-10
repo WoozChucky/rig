@@ -20703,3 +20703,41 @@ TEST(module_readmes_list_their_public_names) {
     CHECK_STR(wrong, "");
     arena_free(&a);
 }
+
+// Each diagnostic's range (Diagnostic.end, issue #309): a message about a
+// whole value spans the value's node (ast_error); any other spans the token
+// at its position (diag_fill_ends).
+
+// check_source's messages for `text`, each with its range, once
+// diag_fill_ends has given an end to every message without one:
+// "L:C-L:C: MESSAGE\n", in source order.
+static String ranged_messages(Arena *a, const char *text) {
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, a, &list->diag);
+    check(file, a, &list->diag);
+    diag_sort(&list->diag);
+    diag_fill_ends(&list->diag);
+    String all = string_printf(a, "");
+    for (s64 i = 0; i < list->diag.messages.count; i++) {
+        Diagnostic *m = &list->diag.messages[i];
+        all = string_printf(a, STR_FMT "%d:%d-%d:%d: " STR_FMT "\n", STR_ARG(all), m->pos.line, m->pos.col,
+                            m->end.line, m->end.col, STR_ARG(m->message));
+    }
+    token_list_free(list);
+    return all;
+}
+
+TEST(diagnostics_have_ranges) {
+    // The literal's message spans the literal, the unknown name's the name,
+    // the syntax error's the token it found.
+    Arena a = arena_make();
+    CHECK_STR(ranged_messages(&a, "main :: () {\n"
+                                  "    a: [3]int = .[1, 2];\n"
+                                  "    putz(\"hi\");\n"
+                                  "    b := 1 +;\n"
+                                  "}\n"),
+              "2:17-2:24: '[3]int' has 3 elements, but this literal gives 2\n"
+              "3:5-3:9: unknown identifier 'putz'\n"
+              "4:13-4:14: expected an expression, found ';'\n");
+    arena_free(&a);
+}

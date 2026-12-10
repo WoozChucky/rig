@@ -1597,6 +1597,13 @@ bool ast_in_parentheses(Ast *e) {
     return e->start.line != at.line || e->start.col != at.col;
 }
 
+void ast_error(Diagnostics *d, Ast *node, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    diag_error_v(d, node->start, node->span_end, fmt, args);
+    va_end(args);
+}
+
 String ast_written_as(Ast_File *file, Arena *a, Ast *callee, Ast *decl, String declared) {
     if (callee->kind != AST_NAME || !((Ast_Name *)callee)->module) return declared;
     Ast_Name *name = (Ast_Name *)callee;

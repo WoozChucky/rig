@@ -452,6 +452,71 @@ static void lex_other(Lexer *l, Position pos, s64 start) {
 
 // ---------------------------------------------------------------------------
 
+// Reads the token whose first byte, c, is at pos (byte `start`), by its
+// first byte: a letter starts an identifier or keyword, a digit a number,
+// '"' a string, '#' a directive, anything else punctuation.
+static void lex_one(Lexer *l, Position pos, s64 start, int c) {
+    if (is_letter(c)) {
+        lex_word(l, pos, start);
+    } else if (is_digit(c)) {
+        lex_number(l, pos, start);
+    } else if (c == '"') {
+        lex_string(l, pos, start);
+    } else if (c == '#') {
+        lex_directive(l, pos, start);
+    } else {
+        lex_other(l, pos, start);
+    }
+}
+
+s32 lex_token_end(String text, Position at) {
+    // The byte at `at`, found as the lexer counts positions: none on line 0,
+    // nor past the line's end or the text's.
+    s64 i = diag_line_start(text, at.line);
+    bool on_line = at.line > 0 && at.col > 0;
+    for (s32 col = 1; on_line && col < at.col; col++, i++) {
+        if (i >= text.count || text.data[i] == '\n') on_line = false;
+    }
+    if (!on_line || i >= text.count || text.data[i] == '\n' ||
+        (text.data[i] == '\r' && i + 1 < text.count && text.data[i + 1] == '\n')) {
+        return at.col + 1;
+    }
+
+    // One token, read by lex()'s own functions on a lexer of this text's,
+    // whose diagnostics and decoded strings are thrown away.
+    Diagnostics quiet = {};
+    Arena strings = arena_make();
+    Lexer lexer = {};
+    Lexer *l = &lexer;
+    l->diag = &quiet;
+    l->file = at.file;
+    l->arena = &strings;
+    l->text = text;
+    l->at = i;
+    l->line = at.line;
+    l->col = at.col;
+    // lex_other reads a '*' right after a '.' token as a token alone (p.*=5
+    // is . * = 5), and it knows the token before only from l->tokens. The
+    // dots before this byte are, by the longest match, '..' tokens two by
+    // two, then a '.' when there's one left over: an odd count ends in a
+    // '.' token, which is given to the lexer as the token before.
+    s64 dots = 0;
+    while (i - dots > 0 && text.data[i - dots - 1] == '.') dots++;
+    if (dots % 2 == 1) {
+        Token dot = {};
+        dot.kind = TOKEN_DOT;
+        array_add(&l->tokens, dot);
+    }
+    lex_one(l, here(l), i, text.data[i]);
+    // No token spans lines (a string ends at its line), so the token ends on
+    // the line it starts on, where the lexer stopped.
+    s32 end = l->col;
+    array_free(&l->tokens);
+    arena_free(&strings);
+    diag_free(&quiet);
+    return end;
+}
+
 Array<Token> lex(Diagnostics *d, s32 file, Arena *a) {
     Lexer lexer = {};
     Lexer *l = &lexer;
@@ -477,16 +542,6 @@ Array<Token> lex(Diagnostics *d, s32 file, Arena *a) {
             add_token(l, TOKEN_EOF, pos, start);
             return l->tokens;
         }
-        if (is_letter(c)) {
-            lex_word(l, pos, start);
-        } else if (is_digit(c)) {
-            lex_number(l, pos, start);
-        } else if (c == '"') {
-            lex_string(l, pos, start);
-        } else if (c == '#') {
-            lex_directive(l, pos, start);
-        } else {
-            lex_other(l, pos, start);
-        }
+        lex_one(l, pos, start, c);
     }
 }

@@ -49,16 +49,16 @@ static bool check_array_count(Checker *c, Ast *count, u64 *out) {
     Type *t = count->type;
     if (!t) return false;  // an untyped float too large for a float32, reported
     if (t->kind != TYPE_INTEGER) {
-        diag_error(c->diag, count->start, "an array's count must be an integer, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, count, "an array's count must be an integer, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, t)));
         return false;
     }
     if (!count->is_constant) {
-        if (!has_failed_run(count)) diag_error(c->diag, count->start, "an array's count must be known while compiling");
+        if (!has_failed_run(count)) ast_error(c->diag, count, "an array's count must be known while compiling");
         return false;
     }
     if (t->is_signed && (s64)count->constant < 0) {
-        diag_error(c->diag, count->start, "an array's count can't be negative (%lld)", (long long)count->constant);
+        ast_error(c->diag, count, "an array's count can't be negative (%lld)", (long long)count->constant);
         return false;
     }
     *out = count->constant;
@@ -1194,7 +1194,7 @@ static bool address_moves(Ast *value, Type *t) {
 static bool check_global_value(Checker *c, Ast *value, Type *t) {
     if (value->to_any != ANY_NONE) {
         if (!has_failed_run(value)) {
-            diag_error(c->diag, value->start, "a global's value must be known while compiling, for now");
+            ast_error(c->diag, value, "a global's value must be known while compiling, for now");
         }
         return false;
     }
@@ -1218,7 +1218,7 @@ static bool check_global_value(Checker *c, Ast *value, Type *t) {
     if (address && !address_moves(value, t)) return true;
     if (!address && constant_data(value, &data)) return true;
     if (has_failed_run(value)) return false;
-    diag_error(c->diag, value->start, "a global's value must be known while compiling, for now");
+    ast_error(c->diag, value, "a global's value must be known while compiling, for now");
     return false;
 }
 
@@ -1299,11 +1299,11 @@ static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value)
     Ast *part = unknown_part(value);
     if (!part) return;
     if (holds_converted_any(part)) {
-        diag_error(c->diag, part->start, "a constant's pointer can only be null or a string literal's address");
+        ast_error(c->diag, part, "a constant's pointer can only be null or a string literal's address");
         return;
     }
-    diag_error(c->diag, part->start, "the value of constant '" STR_FMT "' isn't known while compiling",
-               STR_ARG(constant->name));
+    ast_error(c->diag, part, "the value of constant '" STR_FMT "' isn't known while compiling",
+              STR_ARG(constant->name));
 }
 
 // `value`, for a slot of type t in constant `constant` (its own value, or a
@@ -1357,7 +1357,7 @@ static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value)
 static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Type *t) {
     if (holds_converted_any(value)) {
         if (!has_failed_run(value)) {
-            diag_error(c->diag, value->start, "a constant's pointer can only be null or a string literal's address");
+            ast_error(c->diag, value, "a constant's pointer can only be null or a string literal's address");
         }
         return false;
     }
@@ -1371,12 +1371,12 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
             ((Ast_Literal *)data)->is_baked) {
             return true;
         }
-        diag_error(c->diag, value->start, "a constant can't hold a view; only a string or an array can be one");
+        ast_error(c->diag, value, "a constant can't hold a view; only a string or an array can be one");
         return false;
     }
     if (t->kind == TYPE_RESIZABLE) {
         if (!type_converts(value->type, t)) return false;  // reported
-        diag_error(c->diag, value->start, "a constant can't hold a resizable array; no literal makes one");
+        ast_error(c->diag, value, "a constant can't hold a resizable array; no literal makes one");
         return false;
     }
     if (t == &type_string || t->kind == TYPE_STRUCT || t->kind == TYPE_ARRAY) {
@@ -1416,7 +1416,7 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
         bool literal = literal_address(value);
         if (literal && !address_moves(value, t)) return true;
         if (literal || value->kind == AST_CAST || procedure_address(value) || type_info_address(value)) {
-            diag_error(c->diag, value->start, "a constant's pointer can only be null or a string literal's address");
+            ast_error(c->diag, value, "a constant's pointer can only be null or a string literal's address");
         } else {
             report_unknown_constant(c, constant, value);
         }
@@ -1495,9 +1495,9 @@ static void check_const_value(Checker *c, Ast_Const *constant) {
     if (named && named->type != t) {
         String its_name, as_name;
         check_type_names(c, named->type, t, &its_name, &as_name);
-        diag_error(c->diag, value->start,
-                   "'" STR_FMT "' is a '" STR_FMT "', so a constant can't name it as a '" STR_FMT "'",
-                   STR_ARG(named->name), STR_ARG(its_name), STR_ARG(as_name));
+        ast_error(c->diag, value,
+                  "'" STR_FMT "' is a '" STR_FMT "', so a constant can't name it as a '" STR_FMT "'",
+                  STR_ARG(named->name), STR_ARG(its_name), STR_ARG(as_name));
         constant->type = nullptr;
         return;
     }
@@ -2627,14 +2627,14 @@ static Ast_Call *check_several_values(Checker *c, Ast *value, s64 count) {
     Type *t = check_value(c, value);
     if (!t) return nullptr;
     if (value->kind != AST_CALL) {
-        diag_error(c->diag, value->start, "only a call can give several values, as in q, r := divmod(7, 2);");
+        ast_error(c->diag, value, "only a call can give several values, as in q, r := divmod(7, 2);");
         return nullptr;
     }
     Ast_Call *call = (Ast_Call *)value;  // a known type means its callee is known
     s64 results = call_result_count(call);
     if (results != count) {
-        diag_error(c->diag, value->start, "'" STR_FMT "' returns " STR_FMT ", but %lld names receive them",
-                   STR_ARG(callee_name(c, call)), STR_ARG(count_of_values(c, results)), (long long)count);
+        ast_error(c->diag, value, "'" STR_FMT "' returns " STR_FMT ", but %lld names receive them",
+                  STR_ARG(callee_name(c, call)), STR_ARG(count_of_values(c, results)), (long long)count);
         return nullptr;
     }
     return call;
@@ -2668,9 +2668,9 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
         if (!type_converts(from, to)) {
             String from_name, to_name;
             check_type_names(c, from, to, &from_name, &to_name);
-            diag_error(c->diag, assign->targets[i]->start,
-                       "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly", STR_ARG(from_name),
-                       STR_ARG(to_name));
+            ast_error(c->diag, assign->targets[i],
+                      "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly", STR_ARG(from_name),
+                      STR_ARG(to_name));
         }
     }
     array_free(&targets);
@@ -2860,8 +2860,8 @@ static void check_scoped_block(Checker *c, Ast_Block *block) {
 static void check_condition(Checker *c, Ast *condition, const char *keyword) {
     Type *t = check_operand(c, condition);
     if (t && t != &type_bool) {
-        diag_error(c->diag, condition->start, "the condition of '%s' must be a bool, not '" STR_FMT "'", keyword,
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, condition, "the condition of '%s' must be a bool, not '" STR_FMT "'", keyword,
+                  STR_ARG(type_name(c->arena, t)));
     }
 }
 
@@ -2896,13 +2896,13 @@ static bool check_if_condition(Checker *c, Ast *condition) {
     c->contextless = outer_contextless;
     if (!t) return false;
     if (t != &type_bool) {
-        diag_error(c->diag, condition->start, "the condition of '#if' must be a bool, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, condition, "the condition of '#if' must be a bool, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, t)));
         return false;
     }
     if (!condition->is_constant) {
         if (!has_failed_run(condition)) {
-            diag_error(c->diag, condition->start, "the condition of '#if' must be known while compiling");
+            ast_error(c->diag, condition, "the condition of '#if' must be known while compiling");
         }
         return false;
     }
@@ -2967,7 +2967,7 @@ static void check_while(Checker *c, Ast_While *loop) {
 // string, not a range", at the first end.
 static Type *check_range(Checker *c, Ast_For *loop) {
     if (loop->by_pointer) {
-        diag_error(c->diag, loop->first->start, "'for *' needs an array, a view or a string, not a range");
+        ast_error(c->diag, loop->first, "'for *' needs an array, a view or a string, not a range");
     }
     Type *first = check_operand(c, loop->first);
     Type *last = check_operand(c, loop->last);
@@ -3000,8 +3000,8 @@ static Type *check_sequence(Checker *c, Ast_For *loop) {
     if (!t) return nullptr;
     if (t->kind != TYPE_ARRAY && !type_has_view_fields(t)) {
         check_default_type(c, sequence);  // `for 10` names the type 10 has: int
-        diag_error(c->diag, sequence->start, "'for' needs a range, an array, a view or a string, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, sequence->type)));
+        ast_error(c->diag, sequence, "'for' needs a range, an array, a view or a string, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, sequence->type)));
         return nullptr;
     }
     if (!loop->by_pointer) return t->element;
@@ -3107,8 +3107,8 @@ static void check_push_context(Checker *c, Ast_Push_Context *push) {
     if (!context) {
         diag_error(c->diag, push->pos, "push_context needs Preload's 'Context', which the program doesn't have");
     } else if (t && !check_convert(c, e, context)) {
-        diag_error(c->diag, e->start, "push_context needs a 'Context', not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, e->type)));
+        ast_error(c->diag, e, "push_context needs a 'Context', not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, e->type)));
     } else if (e->type) {
         push->is_place = expr_is_place(e);
         if (push->is_place) mark_address_taken(e);  // the place's own address is the context
@@ -3233,14 +3233,14 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
         // member, and says so nowhere: it's as after a mistake in it.
         s32 member = laid_out && k->value->kind != AST_ERROR ? tagged_member_named(c, t, k->value) : -1;
         if (member == -2) {
-            diag_error(c->diag, k->value->start, "a tagged union's case names one of its members, as in case .circle;");
+            ast_error(c->diag, k->value, "a tagged union's case names one of its members, as in case .circle;");
         }
         Type *held = nullptr;  // the type of it; null after an error, so its uses say nothing
         if (member >= 0 && named[member]) {
             Position at = named[member]->start;
-            diag_error(c->diag, k->value->start, "'" STR_FMT "." STR_FMT "' already has a case at " STR_FMT ":%d:%d",
-                       STR_ARG(type), STR_ARG(t->fields[member].name), STR_ARG(c->diag->files[at.file].path), at.line,
-                       at.col);
+            ast_error(c->diag, k->value, "'" STR_FMT "." STR_FMT "' already has a case at " STR_FMT ":%d:%d",
+                      STR_ARG(type), STR_ARG(t->fields[member].name), STR_ARG(c->diag->files[at.file].path), at.line,
+                      at.col);
             held = t->fields[member].type;  // the member's, known: it means it
             member = -1;
         }
@@ -3376,10 +3376,10 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         report_null_without_a_type(c, s->value);
         t = nullptr;
     } else if (t && !is_switchable(t)) {
-        diag_error(c->diag, s->value->start,
-                   "a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not '" STR_FMT
-                   "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, s->value,
+                  "a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not '" STR_FMT
+                  "'",
+                  STR_ARG(type_name(c->arena, t)));
         t = nullptr;
     }
     if (t && t->kind == TYPE_STRUCT) {
@@ -3417,14 +3417,14 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             if (checked && !check_convert(c, value, t)) report_no_conversion(c, value, t);
             bool fine = value->type && c->diag->error_count == errors;
             if (fine && type_is_pointer(t) && !value->is_constant) {
-                diag_error(c->diag, value->start, "a pointer's case can only be null, as in case null;");
+                ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
                 fine = false;
             }
             Ast *holder;
             bool known = t == &type_string ? constant_data(value, &holder) : value->is_constant;
             if (fine && !known) {
                 if (!has_failed_run(value)) {
-                    diag_error(c->diag, value->start, "a case's value must be known while compiling");
+                    ast_error(c->diag, value, "a case's value must be known while compiling");
                 }
                 fine = false;
             }
@@ -3432,8 +3432,8 @@ static void check_switch(Checker *c, Ast_Switch *s) {
                 String key = case_key(t, value);
                 if (Ast **first = table_get(&seen, key)) {
                     Position at = (*first)->start;
-                    diag_error(c->diag, value->start, "this value already has a case at " STR_FMT ":%d:%d",
-                               STR_ARG(c->diag->files[at.file].path), at.line, at.col);
+                    ast_error(c->diag, value, "this value already has a case at " STR_FMT ":%d:%d",
+                              STR_ARG(c->diag->files[at.file].path), at.line, at.col);
                     fine = false;
                 } else {
                     table_put(&seen, key, value);
@@ -3532,7 +3532,7 @@ static void check_statement(Checker *c, Ast *statement) {
         // An expression, whose value is ignored (spec 6.7): only a call does
         // anything, so anything else is reported, unless it was already.
         if (check_expression(c, statement) && statement->kind != AST_CALL) {
-            diag_error(c->diag, statement->start, "only a call can be a statement, for now");
+            ast_error(c->diag, statement, "only a call can be a statement, for now");
         }
         break;
     }
@@ -4246,10 +4246,10 @@ static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
         param->default_needs_context = c->needs_context;
         s32 own = param->default_levels + c->filled_depth;
         if (own > MAX_DEPTH) {
-            diag_error(c->diag, value->start,
-                       "this default value is nested too deeply with the default values its calls fill in (more "
-                       "than %d levels)",
-                       MAX_DEPTH);
+            ast_error(c->diag, value,
+                      "this default value is nested too deeply with the default values its calls fill in (more "
+                      "than %d levels)",
+                      MAX_DEPTH);
             too_deep = true;
         } else if (own > depth) {
             depth = own;
@@ -4904,7 +4904,7 @@ static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
             diag_error(c->diag, param->dots, "an operator's parameters are its operands, so none is '..'");
             refused = true;
         } else if (param->default_value) {
-            diag_error(c->diag, param->default_value->start, "an operator's parameters take no default value");
+            ast_error(c->diag, param->default_value, "an operator's parameters take no default value");
             refused = true;
         }
     }
