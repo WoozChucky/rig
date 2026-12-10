@@ -294,6 +294,8 @@ The probes used `C:\dev\rig\bin\rig.exe` and a prototype: a copy of the reposito
      - On `tests/names/NAME.rig`, with `--dump`, its stdout must be `NAME.names`.
    - **Cost.** One more check of about 520 programs, about 30 s more per run on Windows.
 
+9. **A type name written where a value goes links too** (settled by the maintainer's coordinator, as the issue asks: "a written type links to its declaration"). `V :: Vec2;`, `T == Vec2` and `make(Vec2)` for a `$T: Type` parameter go through `check_type_value` (`check_expr.cpp:3314-3341`, `written_type_of`), which builds a throwaway `Ast_Type`, so the written `Ast_Name` keeps `decl = null` today. In editor mode only, copy the throwaway `Ast_Type`'s declaration onto the written name (Ast_Name has no room for a new pointer, because of the `static_assert` against `Ast_Member`, so reuse its existing link field), so #315's rename finds these places. Outside editor mode nothing changes. Pinned by `14:6-14:10 Vec2` in `declarations.names`; add a `T == Vec2` and a `make(Vec2)` case to Task 3's tests with their exact lines.
+
 ## Review Focus
 
 1. **`rig build` byte for byte.** `editor` is set only in `tests/unit/names_mode.cpp` and the unit tests (`grep -rn "editor = true" src tests`). Check that no new field is read by lowering, the interpreter or `#run`, `Ast_Type.resolved` above all (Fact 5). Check that `Ast.type` of a written type is never written by the new code.
@@ -535,6 +537,7 @@ A path under the current directory is shown relative, with `/`; any other is sho
     12:16-12:20 FREE declares enum member
     12:22-12:26 BUSY declares enum member
     14:1-14:2 V declares constant
+    14:6-14:10 Vec2 -> tests/names/declarations.rig:6:1 struct
     15:1-15:6 LIMIT declares constant
     16:1-16:8 counter declares global
     17:1-17:5 kept declares global
