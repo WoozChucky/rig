@@ -73,3 +73,4 @@
 #else
 #include "lsp_os_linux.cpp"
 #endif
+#include "lsp_text.cpp"
