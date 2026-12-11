@@ -99,16 +99,18 @@ static bool json_hex4(String s, s64 at, u32 *out) {
 // arena; p->at moves past its closing '"'.
 //
 // Two passes. The first checks every byte up to the closing quote (no
-// control characters, valid escapes, valid UTF-8) and finds that quote. A
-// string without escapes, most of them, is then its bytes as they are,
-// copied; one with escapes is decoded by a second pass, which can't fail,
-// into room for as many bytes as the string's text has: no escape decodes
-// to more bytes than it is written in (\u00e9 is 6 bytes for 2, a
-// surrogate pair 12 for 4).
+// control characters, valid escapes) and finds that quote, counting the
+// bytes that aren't part of valid UTF-8. A string without escapes or such
+// bytes, most of them, is then its bytes as they are, copied; any other is
+// decoded by a second pass, which can't fail, into room for as many bytes
+// as the string's text has, and two more for each byte that isn't UTF-8,
+// which becomes U+FFFD's three: no escape decodes to more bytes than it is
+// written in (\u00e9 is 6 bytes for 2, a surrogate pair 12 for 4).
 static bool json_read_string(Json_Parser *p, String *out) {
     String t = p->text;
     s64 start = p->at + 1;
     bool escaped = false;
+    s64 invalid = 0;
     s64 i = start;
     for (;;) {
         if (i == t.count) return json_expected(p, i, "'\"'");
@@ -129,24 +131,40 @@ static bool json_read_string(Json_Parser *p, String *out) {
                                                      STR_ARG(json_found(p->a, t, i + 1))));
             }
         } else if (c >= 0x80) {
+            // A byte that isn't part of valid UTF-8 is U+FFFD, as the
+            // writer writes it: an editor's text with one is taken, not
+            // refused.
             int length = utf8_length(t, i);
-            if (length == 0) return json_fail(p, i, str("invalid UTF-8 in a string"));
-            i += length;
+            if (length == 0) invalid++;
+            i += length ? length : 1;
         } else {
             i++;
         }
     }
     p->at = i + 1;
     String raw = string_slice(t, start, i - start);
-    if (!escaped) {
+    if (!escaped && !invalid) {
         *out = string_copy(p->a, raw);
         return true;
     }
 
-    u8 *bytes = arena_new_array<u8>(p->a, raw.count);
+    u8 *bytes = arena_new_array<u8>(p->a, raw.count + 2 * invalid);
     s64 n = 0;
     for (s64 k = 0; k < raw.count;) {
         u8 c = raw.data[k];
+        if (c >= 0x80) {
+            int length = utf8_length(raw, k);
+            if (length == 0) {
+                memcpy(bytes + n, "\xEF\xBF\xBD", 3);
+                n += 3;
+                k++;
+            } else {
+                memcpy(bytes + n, raw.data + k, (size_t)length);
+                n += length;
+                k += length;
+            }
+            continue;
+        }
         if (c != '\\') {
             bytes[n++] = c;
             k++;
@@ -419,7 +437,10 @@ static u64 json_digit(const u8 *digits, s64 integer_count, s64 k) {
 // trailing zeros nor the fraction's digits, which the power adds and takes
 // away, can bring the power of a held exponent back to between 0 and 19,
 // where it could give an s64.
-bool json_scaled(const Json *j, s32 decimals, s64 *out) {
+// json_scaled, and with `round` json_rounded: the digits a negative power
+// would leave after the point are dropped, the first of them deciding the
+// rounding.
+static bool json_scale(const Json *j, s32 decimals, bool round, s64 *out) {
     if (!j || j->kind != JSON_NUMBER) return false;
     String t = j->text;
     s64 i = 0;
@@ -459,6 +480,17 @@ bool json_scaled(const Json *j, s32 decimals, s64 *out) {
     s64 last = count - 1;
     while (json_digit(digits, integer_count, last) == 0) last--;
     s64 power = exponent + decimals - fraction_count + (count - 1 - last);
+    // Rounded, the last digit kept is `last` less the digits dropped, and
+    // the one after it, when it's 5 or more, adds one: a half goes away
+    // from zero. Dropping them all, or more, leaves none.
+    bool up = false;
+    if (round && power < 0) {
+        s64 dropped = -power;
+        s64 kept_last = dropped > last - lead + 1 ? lead - 2 : last - dropped;
+        up = kept_last + 1 >= lead && kept_last + 1 <= last && json_digit(digits, integer_count, kept_last + 1) >= 5;
+        last = kept_last;
+        power = 0;
+    }
     if (power < 0 || power > 19) return false;
     u64 limit = negative ? (u64)1 << 63 : ((u64)1 << 63) - 1;
     u64 value = 0;
@@ -467,12 +499,24 @@ bool json_scaled(const Json *j, s32 decimals, s64 *out) {
         if (value > (limit - d) / 10) return false;
         value = value * 10 + d;
     }
+    if (up) {
+        if (value == limit) return false;
+        value++;
+    }
     for (s64 k = 0; k < power; k++) {
         if (value > limit / 10) return false;
         value *= 10;
     }
     *out = negative ? (s64)(0 - value) : (s64)value;
     return true;
+}
+
+bool json_scaled(const Json *j, s32 decimals, s64 *out) {
+    return json_scale(j, decimals, false, out);
+}
+
+bool json_rounded(const Json *j, s32 decimals, s64 *out) {
+    return json_scale(j, decimals, true, out);
 }
 
 // ---------------------------------------------------------------------------

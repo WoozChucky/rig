@@ -6,9 +6,13 @@
 // The reader takes all of RFC 8259 and nothing more: one value, with white
 // space (space, tab, LF, CR) around it; no comments, no trailing commas, no
 // leading zeros, no NaN. Where the RFC leaves a choice, it chooses so:
-// - Strings are UTF-8, and a byte that isn't part of valid UTF-8 refuses
-//   the text: the protocol's texts are UTF-8, and a string the reader gives
-//   is always valid UTF-8.
+// - Strings are UTF-8, and a byte in one that isn't part of valid UTF-8
+//   (a byte no character starts with, a character cut short, an overlong
+//   form, a surrogate, one past U+10FFFF) is read as U+FFFD, the
+//   replacement character, each such byte one, as the writer writes it: a
+//   message whose text holds one is taken, not refused, and a string the
+//   reader gives is always valid UTF-8. Outside a string such a byte is no
+//   JSON, and refuses the text.
 // - A \uD800-\uDBFF escape followed by a \uDC00-\uDFFF one is one
 //   character, the pair UTF-16 makes of it (\ud83d\ude00 is U+1F600); a
 //   surrogate without its other half is U+FFFD, the replacement character,
@@ -75,7 +79,6 @@ const s32 JSON_MAX_DEPTH = 512;
 //   a control character (0xNN) in a string
 //   '\' followed by X isn't an escape
 //   '\u' needs four hex digits
-//   invalid UTF-8 in a string
 //   nested deeper than 512
 //
 // X is 'c' for a byte from '!' to '~', "the end of the text", or "byte
@@ -100,6 +103,11 @@ bool json_s64(const Json *j, s64 *out);
 // with digits left after the point (0.0001 with 3) or too big included.
 // It works on the digits, never on a double, so it is exact.
 bool json_scaled(const Json *j, s32 decimals, s64 *out);
+
+// The same, but rounded to the nearest integer, a half away from zero, when
+// digits are left after the point: 0.0004 with 3 is 0, 1.2345 1235, -0.0005
+// -1. False for a value that isn't a number or, rounded, doesn't fit.
+bool json_rounded(const Json *j, s32 decimals, s64 *out);
 
 // Writes JSON into `out`, compact, a value at a time:
 //

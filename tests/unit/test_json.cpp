@@ -1,7 +1,8 @@
 // test_json.cpp: JSON (src/json.h), the language server's messages and
 // rig lsp-check's index (issue #311): every kind read and written back,
-// escapes and surrogates, each refusal at its byte, numbers read exactly,
-// and strings always written as valid JSON.
+// escapes and surrogates, a string's bytes that aren't UTF-8 read as
+// U+FFFD, each refusal at its byte, numbers read exactly and rounded, and
+// strings always written as valid JSON.
 
 #include "test.h"
 
@@ -161,6 +162,20 @@ TEST(json_reads_escapes) {
     static const u8 raw_escaped[] = {0xC3, 0xA9, '\n', ' ', 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80};
     CHECK(json_bytes_are(json_string_of(&a, "\"\xc3\xa9\\n \xe2\x82\xac\xf0\x9f\x98\x80\""), raw_escaped,
                          sizeof raw_escaped));
+    // A byte that isn't part of valid UTF-8 is read as U+FFFD, each one,
+    // as the writer writes it: a lone one, an overlong form, a surrogate, a
+    // character cut short, one past U+10FFFF; with escapes around them too.
+    CHECK_STR(json_string_of(&a, "\"a\xff\""), "a\xEF\xBF\xBD");
+    CHECK_STR(json_string_of(&a, "\"a\xc0\xaf\""), "a\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK_STR(json_string_of(&a, "\"\xed\xa0\x80\""), "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK_STR(json_string_of(&a, "\"\xe2\x82\""), "\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK_STR(json_string_of(&a, "\"\xf4\x90\x80\x80x\""),
+              "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD" "x");
+    CHECK_STR(json_string_of(&a, "\"\\n\xff\\t\xff\xff\""), "\n\xEF\xBF\xBD\t\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK_STR(json_string_of(&a, "\"\xc3\xa9\xff\""), "\xC3\xA9\xEF\xBF\xBD");
+    // In a key too.
+    Json *invalid = json_parsed(&a, "{\"k\xff\":1}");
+    CHECK(json_get(invalid, "k\xEF\xBF\xBD") != nullptr);
     // A key's escapes are decoded as a string's.
     Json *j = json_parsed(&a, R"({"\u0061b":1})");
     CHECK(json_get(j, "ab") != nullptr);
@@ -185,13 +200,6 @@ TEST(json_refuses_with_a_place) {
     CHECK_STR(json_refusal(&a, R"("\u12)"), "byte 1: '\\u' needs four hex digits");
     CHECK_STR(json_refusal(&a, "\"a\tb\""), "byte 2: a control character (0x09) in a string");
     CHECK_STR(json_refusal(&a, "\"a\x1f" "b\""), "byte 2: a control character (0x1f) in a string");
-    CHECK_STR(json_refusal(&a, "\"a\xff\""), "byte 2: invalid UTF-8 in a string");
-    // An overlong form, a surrogate, a character cut short, one past
-    // U+10FFFF.
-    CHECK_STR(json_refusal(&a, "\"a\xc0\xaf\""), "byte 2: invalid UTF-8 in a string");
-    CHECK_STR(json_refusal(&a, "\"\xed\xa0\x80\""), "byte 1: invalid UTF-8 in a string");
-    CHECK_STR(json_refusal(&a, "\"\xe2\x82\""), "byte 1: invalid UTF-8 in a string");
-    CHECK_STR(json_refusal(&a, "\"\xf4\x90\x80\x80\""), "byte 1: invalid UTF-8 in a string");
     CHECK_STR(json_refusal(&a, "-"), "byte 1: expected a digit, found the end of the text");
     CHECK_STR(json_refusal(&a, "1."), "byte 2: expected a digit, found the end of the text");
     CHECK_STR(json_refusal(&a, "1e+"), "byte 3: expected a digit, found the end of the text");
@@ -314,6 +322,27 @@ TEST(json_reads_numbers) {
     value = 1;
     CHECK(json_scaled(json_parsed(&a, "0e99999999999999999999"), 3, &value));
     CHECK_EQ(value, 0);
+
+    // Rounded: to the nearest, a half away from zero; what fits exactly is
+    // json_scaled's.
+    struct {
+        const char *text;
+        s64 value;
+    } rounded[] = {{"1.2344", 1234},   {"1.2345", 1235},    {"1.2346", 1235},  {"0.0004", 0},     {"0.0005", 1},
+                   {"-0.0005", -1},    {"-1.2344", -1234},  {"2.5e-4", 0},     {"5e-4", 1},       {"9.9999", 10000},
+                   {"0.5", 500},       {"1e-99999999999999999999999", 0},   {"123456e-7", 12},
+                   {"0.00049999", 0},  {"0.0004999e1", 5},  {"10", 10000}};
+    for (auto &r : rounded) {
+        value = 7;
+        CHECK(json_rounded(json_parsed(&a, r.text), 3, &value));
+        if (value != r.value) fprintf(stderr, "  %s: %lld\n", r.text, (long long)value);
+        CHECK_EQ(value, r.value);
+    }
+    CHECK(json_rounded(json_parsed(&a, "9223372036854775.8074"), 3, &value));
+    CHECK_EQ(value, INT64_MAX);
+    CHECK(!json_rounded(json_parsed(&a, "9223372036854775.8075"), 3, &value));  // too big, rounded
+    CHECK(!json_rounded(json_parsed(&a, "1e30"), 3, &value));
+    CHECK(!json_rounded(json_parsed(&a, "\"1\""), 3, &value));
     arena_free(&a);
 }
 
