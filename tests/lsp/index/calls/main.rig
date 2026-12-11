@@ -29,3 +29,8 @@ main :: () {
 // A call through a procedure value has a type but no call: it calls no
 // procedure the index knows.
 apply :: (f: (int) -> int, n: int) -> int { return f(n); }
+
+// A call's or a member's type that is a struct the index declares, its
+// pointers peeled off, links that struct; an int links nothing.
+origin :: (p: *Player) -> *Player { return p; }
+spot :: (p: *Player) -> int { e := origin(p).entity; return e.position; }

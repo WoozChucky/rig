@@ -2090,6 +2090,7 @@ int command_lsp(Arena *a, Array<String> words, void (*usage)()) {
     // SIGPIPE's default back (lsp_run_child).
     signal(SIGPIPE, SIG_IGN);
 #endif
+    lsp_export_server_pid();
     lsp_stdio_binary();
 
     // rig's own executable, which runs the checks; when the system can't

@@ -1200,10 +1200,10 @@ static bool visible(Checker *c, String name, Position at) {
 // (is_guess), a broken statement's or a switch's `it`, is never said to be
 // declared twice: one the block declared already is left to that
 // declaration, and one declared after it takes its place, so the statement
-// says one message, its own error, and nothing is wrong once it's fixed. In editor mode a
-// declaration the block takes is kept, with its scope's owner
-// (Ast_File.kept_declarations, push_scope), and a guess one takes the place
-// of is no longer kept: the block no longer holds it.
+// says one message, its own error, and nothing is wrong once it's fixed.
+// In editor mode a declaration the block takes is kept, with its scope's
+// owner (Ast_File.kept_declarations, push_scope), and a guess one takes the
+// place of is no longer kept: the block no longer holds it.
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
@@ -3538,9 +3538,10 @@ static String case_key(Type *t, Ast *value) {
 // Shape.circle, in a switch on a pointer to a tagged union is "'.circle'
 // needs an enum type, not '*Shape'; write if p.* == {"
 // (report_member_on_pointer). Any other value is "a case's value must be
-// known while compiling". Neither is said of a value that needs a #run
-// with no value (has_failed_run), which might have been known. Never
-// evaluated at run time.
+// known while compiling". Neither the pointer's message nor that one is
+// said of a value that needs a #run with no value (has_failed_run), which
+// might have been known; report_member_on_pointer's is, as its value's
+// type is known. Never evaluated at run time.
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so

@@ -20840,16 +20840,7 @@ TEST(whole_value_messages_span_the_value) {
 // check_with_preload's messages for `text`, checked with
 // no_compile_time_code set; its tree in *tree when given, in the arena.
 static String check_without_compile_time_code(Arena *a, const char *text, Ast_File **tree = nullptr) {
-    Diagnostics d = {};
-    Ast_File *file = load_program(a, &d, str("test.rig"), str(text));
-    CHECK_STR(file->load_failure, "");
-    file->no_compile_time_code = true;
-    check(file, a, &d);
-    diag_sort(&d);
-    String result = messages(a, &d);
-    diag_free(&d);
-    if (tree) *tree = file;
-    return result;
+    return check_with_preload(a, text, tree, true);
 }
 
 TEST(no_compile_time_code_run_unknown) {

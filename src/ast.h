@@ -1460,7 +1460,9 @@ struct Ast_File {
     // #modify block runs. Each is still checked, with what it reaches, so
     // its own mistakes are said, but is then as one that failed, said
     // already: the #run has no value and the block gives no instance, so
-    // what needs them says nothing more (check_run.cpp's has_failed_run).
+    // what needs them says nothing more (check_run.cpp's has_failed_run for
+    // a #run's, check_generic.cpp's modify_bindings, which gives no
+    // instance, for a block's).
     // So the walk of what a #run reaches stops at another expression #run
     // it reaches, as at one that failed: what lies past it isn't said.
     // Top-level #runs never run in a check anyway, and nothing else runs

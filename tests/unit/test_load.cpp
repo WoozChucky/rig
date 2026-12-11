@@ -1,9 +1,11 @@
 // test_load.cpp: the loader (issue #112): which files a program's #loads
 // read, in what order, each once, what's reported when one can't be, and a
 // file given with its text in place of what's on disk (rig check
-// --stdin-for); then #import's modules, build programs, and a workspace's
-// further files (issue #116); then top-level #if (issue #147): what the
-// loader decides, the files a taken branch reads, load order, and
+// --stdin-for), and any number of them (rig lsp-check's overlays, issue
+// #310), with the files the #loads of #if branches not taken name
+// (not_taken_loads); then #import's modules, build programs, and a
+// workspace's further files (issue #116); then top-level #if (issue #147):
+// what the loader decides, the files a taken branch reads, load order, and
 // --stdin-for of a file only a branch not taken loads; then Preload, which
 // every program imports (issue #151), and which the tests before leave out
 // (no_preload_options), but import_finds_basic_with_rigs_own_places, which
@@ -835,14 +837,16 @@ static Ast_File *load_main_with_stdin_for(Arena *a, Diagnostics *d, String dir, 
     return load_program(a, d, path, main_text, &options);
 }
 
-// What the --stdin-for tests below give for h.rig, and what's on disk when
-// it is there: a text with a procedure main.rig calls, and one without.
+// What the --stdin-for and overlay tests below give for h.rig, and what's
+// on disk when it is there: a text with a procedure main.rig calls, and
+// one without.
 static const char *const STDIN_H = "greet :: () {}\n";
 static const char *const DISK_H = "nothing :: () {}\n";
 
 // Checks that dir/main.rig's program, loading dir/h.rig, took h.rig's text
-// from stdin_text: reached, with no messages, h.rig named by its #load, and
-// main's and greet's procedures, h.rig's on disk not read.
+// from stdin_text, or from an overlay: reached (an overlay's caller passes
+// true, as it has no reach to say), with no messages, h.rig named by its
+// #load, and main's and greet's procedures, h.rig's on disk not read.
 static void check_h_from_stdin(Arena *a, Diagnostics *d, String dir, Ast_File *tree, bool reached) {
     CHECK(reached);
     CHECK_STR(messages(a, d), "");

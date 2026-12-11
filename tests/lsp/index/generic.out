@@ -75,20 +75,20 @@ type generic/main.rig:1:71-1:80 "int"
 type generic/main.rig:3:19-3:27 "int"
 type generic/main.rig:9:6-9:15 "int"
 type generic/main.rig:10:40-10:49 "int"
-type generic/main.rig:15:5-15:11 "Mode"
-type generic/main.rig:15:15-15:21 "Mode"
-type generic/main.rig:15:28-15:34 "Mode"
-type generic/main.rig:15:38-15:44 "Mode"
-type generic/main.rig:16:5-16:11 "Mode"
-type generic/main.rig:16:15-16:21 "Mode"
-type generic/main.rig:16:35-16:41 "Mode"
-type generic/main.rig:16:45-16:51 "Mode"
-type generic/main.rig:16:58-16:64 "Mode"
-type generic/main.rig:16:68-16:74 "Mode"
-type generic/main.rig:17:5-17:11 "Mode"
-type generic/main.rig:17:15-17:21 "Mode"
-type generic/main.rig:17:37-17:43 "Mode"
-type generic/main.rig:17:47-17:53 "Mode"
+type generic/main.rig:15:5-15:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:15-15:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:28-15:34 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:38-15:44 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:5-16:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:15-16:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:35-16:41 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:45-16:51 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:58-16:64 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:68-16:74 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:5-17:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:15-17:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:37-17:43 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:47-17:53 "Mode" -> generic/main.rig:14:1
 call generic/main.rig:1:44-1:47 -> generic/main.rig:8:1 args 1:45-1:46=0
 call generic/main.rig:1:77-1:80 -> generic/main.rig:8:1 args 1:78-1:79=0
 call generic/main.rig:3:24-3:27 -> generic/main.rig:1:1 args 3:25-3:26=0

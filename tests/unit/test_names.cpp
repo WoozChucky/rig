@@ -4,40 +4,8 @@
 
 #include "test.h"
 
-TEST(a_declarations_comment) {
-    // A declaration's comment is the run of // lines right above its line,
-    // each without its // and one space after it: none across a blank line,
-    // none under a line of code, and none for a declaration that doesn't
-    // start its line.
-    Arena a = arena_make();
-    String text = str("// One.\n"
-                      "// Two.\n"
-                      "f :: () {}\n"
-                      "\n"
-                      "// Apart.\n"
-                      "\n"
-                      "g :: () {}\n"
-                      "x := 1; // after code\n"
-                      "h :: () {}\n"
-                      "    //   Indented.\n"
-                      "    k :: 1;\n"
-                      "T :: struct { a: int; b: int; }\n");
-    CHECK_STR(names_comment(&a, text, {0, 3, 1}), "One.\nTwo.");
-    CHECK_STR(names_comment(&a, text, {0, 7, 1}), "");
-    CHECK_STR(names_comment(&a, text, {0, 9, 1}), "");
-    CHECK_STR(names_comment(&a, text, {0, 11, 5}), "  Indented.");
-    CHECK_STR(names_comment(&a, text, {0, 12, 23}), "");
-    // A \r\n's \r is no part of a comment, and line 1 starts after a
-    // UTF-8 byte-order mark, which a run of comments may start at.
-    CHECK_STR(names_comment(&a, str("// One.\r\n// Two.\r\nf :: () {}\r\n"), {0, 3, 1}), "One.\nTwo.");
-    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\r\n//\r\n// Two.\r\nf :: () {}\r\n"), {0, 4, 1}),
-              "One.\n\nTwo.");
-    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\nf :: () {}\n"), {0, 2, 1}), "One.");
-    arena_free(&a);
-}
-
-// A comment's text, and where it is in its file's text, from what follows
-// the //, of a declaration at `at`.
+// The comment of the declaration that starts at `at` in `text`: its text,
+// and its range in that text.
 struct Comment_Case {
     const char *text;
     Position at;
@@ -60,6 +28,11 @@ static const Comment_Case COMMENT_CASES[] = {
 };
 
 TEST(names_comment_range_matches_text) {
+    // A declaration's comment is the run of // lines right above its line,
+    // each without its // and one space after it: none across a blank line,
+    // none under a line of code, and none for a declaration that doesn't
+    // start its line; a \r\n's \r is no part of it, and line 1 starts after
+    // a UTF-8 byte-order mark, which a run of comments may start at.
     // names_comment_text of names_comment_range's range is names_comment,
     // which a language server's hover shows; the range runs from the first
     // line's // to the last line's end, before its line break.

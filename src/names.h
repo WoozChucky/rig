@@ -37,8 +37,9 @@
 // field all stand for the declaration written there, the generic's own
 // node or the constant's. The generics' own trees, never checked, are
 // walked first, so that's theirs, but for a declaration the checker makes
-// only in a body it checks (a tagged union's case's it, a broken switch's
-// guessed it), which a generic's own body has none of: that's the clone's
+// only in a body it checks (a tagged union's case's it, the guessed it of
+// a switch with no type to go by), which a generic's own body has none of:
+// that's the clone's
 // that first reaches it, its shadow's, or an instance's where the shadow
 // made none. A top-level #if's branches not taken, never checked either,
 // declare theirs too, as an #if's in a body do.
@@ -191,9 +192,9 @@ enum Name_Flags : u8 { NAME_DEPENDENT = 1, NAME_IMPLICIT = 2 };
 // A declaration of the index.
 struct Name_Declaration {
     Ast *decl;      // the declaration's own node (a generic's, not a clone's, but for a tagged case's
-                    // it in a generic, or a broken switch's guessed one: the clone's that first
-                    // reaches it, its shadow's or an instance's): its range is the node's, start to
-                    // span_end
+                    // it in a generic, or the guessed it of a switch with no type to go by: the
+                    // clone's that first reaches it, its shadow's or an instance's): its range is the
+                    // node's, start to span_end
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;
@@ -284,11 +285,12 @@ String names_comment(Arena *a, String text, Position start);
 // of the file (rig lsp-check's index holds the ranges alone: lsp_check.h).
 bool names_comment_range(Names *n, Position start, s64 *from, s64 *to);
 
-// The comment held in text's bytes from `from` to `to` (names_comment_range's
-// range): each line without the spaces and tabs before its //, the // and
-// one space after it, and a '\r' at its end, joined by '\n' (empty lines
-// before the first that isn't are left out), in arena a. A
-// language server's hover turns an index's comment into text with it.
+// The comment held in text's bytes from `from` to `to`
+// (names_comment_range's range): each line without the spaces and tabs
+// before its //, the // and one space after it, and a '\r' at its end,
+// joined by '\n' (empty lines before the first that isn't are left out), in
+// arena a. A language server's hover turns an index's comment into text
+// with it.
 String names_comment_text(Arena *a, String text, s64 from, s64 to);
 
 // The kind's word in the dump: "procedure", "struct", "union", "enum",

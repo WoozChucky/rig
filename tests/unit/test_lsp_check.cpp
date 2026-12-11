@@ -5,16 +5,17 @@
 // them (lsp_check.cpp's lsp_check_index), read back with json_parse: a
 // byte-order mark's offsets, a main file that is only an overlay, a
 // module's made program, and an error in it, which has no place; a program
-// that can't be loaded, and one refused once loaded, whose library's files
-// are still read-only, and a module refused so, whose made main file is
-// still made; a file's own imports; a message's related lines and their
-// places; a read-only file's lean names, which keep its own links to its
-// top level; each kind of declaration's display text, visibility, comment
-// and type, and a struct's, an enum's and a procedure's in a body; a main
-// at the main file's 1:1 under rig test, where its made main is; and rig
-// test's own rules: no main needed, and a Testing it can't make a main
-// with said. The
-// command itself, its stdout set aside and its index whole, is
+// that can't be loaded, and a module refused so, whose made main file is
+// still made; a file's own imports; a read-only file's lean names, which
+// keep its own links to its top level; each kind of declaration's display
+// text, visibility, comment and type, and a struct's, an enum's and a
+// procedure's in a body; a main at the main file's 1:1 under rig test,
+// where its made main is; and rig test's own rules: no main needed, and a
+// Testing it can't make a main with said. Two indexes are written instead
+// from a Compilation built here by hand, nothing loaded or checked, with
+// lsp_check_write_index: a program refused once loaded, whose library's
+// files are still read-only, and a message's related lines and their
+// places. The command itself, its stdout set aside and its index whole, is
 // bin/run-tests' (tests/lsp/index).
 
 #include "test.h"
@@ -152,7 +153,7 @@ TEST(lsp_check_main_path_cases) {
 // Indexes
 
 // .build/tests/lsp_check/NAME, emptied and made, absolute.
-static String lsp_check_directory(Arena *a, const char *name) {
+static String index_test_directory(Arena *a, const char *name) {
     String dir = string_printf(a, ".build/tests/lsp_check/%s", name);
     os_remove_tree(dir);
     CHECK(os_make_directories(dir));
@@ -161,7 +162,7 @@ static String lsp_check_directory(Arena *a, const char *name) {
 
 // Writes `text` to `name` in `dir`, making the directories on the way, and
 // gives its path.
-static String lsp_check_write_file(Arena *a, String dir, const char *name, String text) {
+static String index_test_file(Arena *a, String dir, const char *name, String text) {
     String path = path_absolute(a, dir, str(name), HOST_IS_WINDOWS);
     CHECK(os_make_directories(path_directory(path, HOST_IS_WINDOWS)));
     CHECK(os_write_file(path, text));
@@ -184,7 +185,7 @@ static Json *lsp_check_index_of(Arena *a, String main, Program_Mode mode, String
         array_add(&in.overlay_paths, overlay_path);
         array_add(&in.overlay_texts, overlay);
     }
-    String err = string_printf(a, ".build/tests/lsp_check/stderr.txt");
+    String err = str(".build/tests/lsp_check/stderr.txt");
     fflush(stderr);
 #ifdef _WIN32
     int saved = _dup(_fileno(stderr));
@@ -218,25 +219,27 @@ static Json *lsp_check_index_of(Arena *a, String main, Program_Mode mode, String
     return root;
 }
 
-// The integer at `j`, or -2 when it isn't one (-1 is the index's own
-// "none").
-static s64 json_int(const Json *j) {
+// The index's JSON, read: these four take anything, a null included, so an
+// entry that is missing fails the check that reads it, not the run. The
+// integer at `j`, or -2 when it isn't one (-1 is the index's own "none").
+static s64 index_int(const Json *j) {
     s64 value = -2;
     return json_s64(j, &value) ? value : -2;
 }
 
 // The string at `j`, or "(none)".
-static String json_text(const Json *j) {
+static String index_text(const Json *j) {
     String s = {};
     return json_string(j, &s) ? s : str("(none)");
 }
 
 // Item i of array `j`, or null.
-static Json *json_item(const Json *j, s64 i) {
+static Json *index_item(const Json *j, s64 i) {
     return j && j->kind == JSON_ARRAY && i >= 0 && i < j->count ? j->items[i] : nullptr;
 }
 
-static s64 json_count(const Json *j) {
+// The items of array `j`, or the members of object `j`; -1 for neither.
+static s64 index_count(const Json *j) {
     return j && (j->kind == JSON_ARRAY || j->kind == JSON_OBJECT) ? j->count : -1;
 }
 
@@ -249,9 +252,9 @@ static String hash_text(Arena *a, String text) {
 // there; -1 for none.
 static s64 lsp_check_declaration(Json *index, s64 file, const char *name) {
     Json *declarations = json_get(index, "declarations");
-    for (s64 i = 0; i < json_count(declarations); i++) {
-        Json *d = json_item(declarations, i);
-        if (json_int(json_get(d, "file")) == file && string_eq(json_text(json_get(d, "name")), str(name))) return i;
+    for (s64 i = 0; i < index_count(declarations); i++) {
+        Json *d = index_item(declarations, i);
+        if (index_int(json_get(d, "file")) == file && string_eq(index_text(json_get(d, "name")), str(name))) return i;
     }
     return -1;
 }
@@ -260,8 +263,8 @@ static s64 lsp_check_declaration(Json *index, s64 file, const char *name) {
 static s64 lsp_check_file_ending(Json *index, const char *end) {
     Json *files = json_get(index, "files");
     String tail = str(end);
-    for (s64 i = 0; i < json_count(files); i++) {
-        String path = json_text(json_get(json_item(files, i), "path"));
+    for (s64 i = 0; i < index_count(files); i++) {
+        String path = index_text(json_get(index_item(files, i), "path"));
         if (path.count >= tail.count && string_eq(string_slice(path, path.count - tail.count, tail.count), tail)) return i;
     }
     return -1;
@@ -271,59 +274,59 @@ TEST(lsp_check_bom_offsets) {
     // A byte-order mark starts line 1, and offsets count it: 'nosuch' at
     // Rig's 1:6 is at byte 8, after the mark's three.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "bom");
+    String dir = index_test_directory(&a, "bom");
     String text = str("\xEF\xBB\xBFx :: nosuch;\nmain :: () {}\n");
-    String main = lsp_check_write_file(&a, dir, "main.rig", text);
+    String main = index_test_file(&a, dir, "main.rig", text);
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
     bool loaded = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
-    Json *file = json_item(json_get(index, "files"), 0);
-    CHECK_STR(json_text(json_get(file, "path")), string_cstr(&a, main));
+    Json *file = index_item(json_get(index, "files"), 0);
+    CHECK_STR(index_text(json_get(file, "path")), string_cstr(&a, main));
     bool project = false;
     CHECK(json_bool(json_get(file, "project"), &project) && project);
     CHECK(!json_get(file, "made"));
-    CHECK_STR(json_text(json_get(file, "hash")), string_cstr(&a, hash_text(&a, text)));
-    CHECK_EQ(json_int(json_get(file, "module")), 0);
+    CHECK_STR(index_text(json_get(file, "hash")), string_cstr(&a, hash_text(&a, text)));
+    CHECK_EQ(index_int(json_get(file, "module")), 0);
     // Preload's file, read-only, in its module.
-    Json *preload = json_item(json_get(index, "files"), 1);
+    Json *preload = index_item(json_get(index, "files"), 1);
     CHECK(json_bool(json_get(preload, "project"), &project) && !project);
-    CHECK_EQ(json_int(json_get(index, "preload")), 1);
-    CHECK_EQ(json_int(json_get(preload, "module")), 1);
+    CHECK_EQ(index_int(json_get(index, "preload")), 1);
+    CHECK_EQ(index_int(json_get(preload, "module")), 1);
     Json *modules = json_get(index, "modules");
-    CHECK_STR(json_text(json_get(json_item(modules, 0), "name")), "");
-    CHECK_EQ(json_int(json_get(json_item(modules, 0), "file")), -1);
-    CHECK_STR(json_text(json_get(json_item(modules, 1), "name")), "Preload");
-    CHECK_EQ(json_int(json_get(json_item(modules, 1), "file")), 1);
+    CHECK_STR(index_text(json_get(index_item(modules, 0), "name")), "");
+    CHECK_EQ(index_int(json_get(index_item(modules, 0), "file")), -1);
+    CHECK_STR(index_text(json_get(index_item(modules, 1), "name")), "Preload");
+    CHECK_EQ(index_int(json_get(index_item(modules, 1), "file")), 1);
     Json *diagnostics = json_get(index, "diagnostics");
-    CHECK_EQ(json_count(diagnostics), 1);
-    Json *d = json_item(diagnostics, 0);
-    CHECK_EQ(json_int(json_get(d, "file")), 0);
-    CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 8);
-    CHECK_EQ(json_int(json_item(json_get(d, "range"), 1)), 14);
-    CHECK_STR(json_text(json_get(d, "message")), "unknown identifier 'nosuch'");
+    CHECK_EQ(index_count(diagnostics), 1);
+    Json *d = index_item(diagnostics, 0);
+    CHECK_EQ(index_int(json_get(d, "file")), 0);
+    CHECK_EQ(index_int(index_item(json_get(d, "range"), 0)), 8);
+    CHECK_EQ(index_int(index_item(json_get(d, "range"), 1)), 14);
+    CHECK_STR(index_text(json_get(d, "message")), "unknown identifier 'nosuch'");
     CHECK(!json_get(d, "related"));
 
     // A declaration's place and a reference's count the mark too: x at
     // byte 3, the x that y's value names at 29.
-    dir = lsp_check_directory(&a, "bom_names");
-    main = lsp_check_write_file(&a, dir, "main.rig", str("\xEF\xBB\xBFx :: 1;\nmain :: () { y := x; }\n"));
+    dir = index_test_directory(&a, "bom_names");
+    main = index_test_file(&a, dir, "main.rig", str("\xEF\xBB\xBFx :: 1;\nmain :: () { y := x; }\n"));
     index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
     s64 x = lsp_check_declaration(index, 0, "x");
     CHECK(x >= 0);
-    Json *declaration = json_item(json_get(index, "declarations"), x);
-    CHECK_EQ(json_int(json_get(declaration, "at")), 3);
-    CHECK_EQ(json_int(json_item(json_get(declaration, "range"), 0)), 3);
-    CHECK_EQ(json_int(json_item(json_get(declaration, "range"), 1)), 10);
+    Json *declaration = index_item(json_get(index, "declarations"), x);
+    CHECK_EQ(index_int(json_get(declaration, "at")), 3);
+    CHECK_EQ(index_int(index_item(json_get(declaration, "range"), 0)), 3);
+    CHECK_EQ(index_int(index_item(json_get(declaration, "range"), 1)), 10);
     Json *references = json_get(index, "references");
     s64 found = 0;
-    for (s64 i = 0; i < json_count(references); i++) {
-        Json *r = json_item(references, i);
-        if (json_int(json_item(r, 0)) != 0) continue;
+    for (s64 i = 0; i < index_count(references); i++) {
+        Json *r = index_item(references, i);
+        if (index_int(index_item(r, 0)) != 0) continue;
         found++;
-        CHECK_EQ(json_int(json_item(r, 1)), 29);
-        CHECK_EQ(json_int(json_item(r, 2)), 1);
-        CHECK_EQ(json_int(json_item(r, 3)), x);
-        CHECK_EQ(json_count(r), 4);  // no flags
+        CHECK_EQ(index_int(index_item(r, 1)), 29);
+        CHECK_EQ(index_int(index_item(r, 2)), 1);
+        CHECK_EQ(index_int(index_item(r, 3)), x);
+        CHECK_EQ(index_count(r), 4);  // no flags
     }
     CHECK_EQ(found, 1);
     arena_free(&a);
@@ -333,20 +336,20 @@ TEST(lsp_check_main_only_an_overlay) {
     // The main file isn't on the disk: its overlay is its text, and the
     // program checks.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "unsaved");
+    String dir = index_test_directory(&a, "unsaved");
     String main = path_absolute(&a, dir, str("main.rig"), HOST_IS_WINDOWS);
     String text = str("main :: () { b := nosuch; }\n");
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM, nullptr, main, text);
     bool loaded = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
-    Json *file = json_item(json_get(index, "files"), 0);
-    CHECK_STR(json_text(json_get(file, "path")), string_cstr(&a, main));
-    CHECK_STR(json_text(json_get(file, "hash")), string_cstr(&a, hash_text(&a, text)));
-    Json *d = json_item(json_get(index, "diagnostics"), 0);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 1);
-    CHECK_STR(json_text(json_get(d, "message")), "unknown identifier 'nosuch'");
-    CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 18);
-    CHECK_EQ(json_int(json_item(json_get(d, "range"), 1)), 24);
+    Json *file = index_item(json_get(index, "files"), 0);
+    CHECK_STR(index_text(json_get(file, "path")), string_cstr(&a, main));
+    CHECK_STR(index_text(json_get(file, "hash")), string_cstr(&a, hash_text(&a, text)));
+    Json *d = index_item(json_get(index, "diagnostics"), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 1);
+    CHECK_STR(index_text(json_get(d, "message")), "unknown identifier 'nosuch'");
+    CHECK_EQ(index_int(index_item(json_get(d, "range"), 0)), 18);
+    CHECK_EQ(index_int(index_item(json_get(d, "range"), 1)), 24);
     arena_free(&a);
 }
 
@@ -355,8 +358,8 @@ TEST(lsp_check_module_mode) {
     // the made rig-test-shapes.rig beside modules/, which isn't the
     // project's, and its tests are the module's.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "module");
-    String module = lsp_check_write_file(
+    String dir = index_test_directory(&a, "module");
+    String module = index_test_file(
         &a, dir, "modules/shapes/module.rig",
         str("#import \"Testing\";\n\narea :: (side: int) -> int { return side * side; }\n\n"
             "test_area :: (t: *Test_State) #test { expect(t, area(2) == 4); }\n"));
@@ -364,34 +367,35 @@ TEST(lsp_check_module_mode) {
     bool loaded = false, flag = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
     Json *files = json_get(index, "files");
-    Json *made = json_item(files, 0);
-    CHECK_STR(json_text(json_get(made, "path")),
+    Json *made = index_item(files, 0);
+    CHECK_STR(index_text(json_get(made, "path")),
               string_cstr(&a, path_absolute(&a, dir, str("rig-test-shapes.rig"), HOST_IS_WINDOWS)));
     CHECK(json_bool(json_get(made, "made"), &flag) && flag);
     CHECK(json_bool(json_get(made, "project"), &flag) && !flag);
-    CHECK_STR(json_text(json_get(made, "hash")), string_cstr(&a, hash_text(&a, str("#import \"shapes\";\n"))));
+    CHECK_STR(index_text(json_get(made, "hash")), string_cstr(&a, hash_text(&a, str("#import \"shapes\";\n"))));
     bool found = false;
-    for (s64 i = 1; i < json_count(files); i++) {
-        Json *file = json_item(files, i);
-        if (!string_eq(json_text(json_get(file, "path")), module)) continue;
+    for (s64 i = 1; i < index_count(files); i++) {
+        Json *file = index_item(files, i);
+        if (!string_eq(index_text(json_get(file, "path")), module)) continue;
         found = true;
         CHECK(json_bool(json_get(file, "project"), &flag) && flag);
         CHECK(!json_get(file, "made"));
     }
     CHECK(found);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 0);
     arena_free(&a);
 }
 
 TEST(lsp_check_not_loaded) {
     // A module's directory with no module.rig: said on stderr as rig test
-    // DIR says it, and an index that says so, with nothing read.
+    // DIR says it, naming the directory, and an index that says so, with
+    // nothing read.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "no_module");
+    String dir = index_test_directory(&a, "no_module");
     String module = path_absolute(&a, dir, str("module.rig"), HOST_IS_WINDOWS);
     String said = {};
     Json *index = lsp_check_index_of(&a, module, PROGRAM_MODE_MODULE, &said);
-    CHECK_STR(said, string_cstr(&a, string_printf(&a, "rig: error: '" STR_FMT "' has no module.rig\n", STR_ARG(module))));
+    CHECK_STR(said, string_cstr(&a, string_printf(&a, "rig: error: '" STR_FMT "' has no module.rig\n", STR_ARG(dir))));
     Json_Writer w = {};
     json_write_json(&w, index);
     CHECK_STR(json_take(&a, &w), "{\"loaded\":false,\"files\":[],\"diagnostics\":[]}");
@@ -450,10 +454,10 @@ TEST(lsp_check_module_refused) {
     // file still made and not the project's, and modules/shapes/module.rig
     // the project's.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "refused");
-    lsp_check_write_file(&a, dir, "rig.lock", str("rig.lock 1\n"));
-    String found = lsp_check_write_file(&a, dir, "modules/shapes/module.rig", str("area :: 1;\n"));
-    String module = lsp_check_write_file(&a, dir, "vendor/shapes/module.rig", str("area :: 2;\n"));
+    String dir = index_test_directory(&a, "refused");
+    index_test_file(&a, dir, "rig.lock", str("rig.lock 1\n"));
+    String found = index_test_file(&a, dir, "modules/shapes/module.rig", str("area :: 1;\n"));
+    String module = index_test_file(&a, dir, "vendor/shapes/module.rig", str("area :: 2;\n"));
     String said = {};
     Json *index = lsp_check_index_of(&a, module, PROGRAM_MODE_MODULE, &said);
     CHECK_STR(said, string_cstr(&a, string_printf(&a,
@@ -464,16 +468,16 @@ TEST(lsp_check_module_refused) {
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && !loaded);
     CHECK(!json_get(index, "modules"));
     Json *files = json_get(index, "files");
-    Json *made = json_item(files, 0);
-    CHECK_STR(json_text(json_get(made, "path")),
+    Json *made = index_item(files, 0);
+    CHECK_STR(index_text(json_get(made, "path")),
               string_cstr(&a, path_absolute(&a, dir, str("rig-test-shapes.rig"), HOST_IS_WINDOWS)));
     CHECK(json_bool(json_get(made, "made"), &flag) && flag);
     CHECK(json_bool(json_get(made, "project"), &flag) && !flag);
     CHECK(!json_get(made, "module"));
     bool seen = false;
-    for (s64 i = 1; i < json_count(files); i++) {
-        Json *file = json_item(files, i);
-        if (!string_eq(json_text(json_get(file, "path")), found)) continue;
+    for (s64 i = 1; i < index_count(files); i++) {
+        Json *file = index_item(files, i);
+        if (!string_eq(index_text(json_get(file, "path")), found)) continue;
         seen = true;
         CHECK(json_bool(json_get(file, "project"), &flag) && flag);
         CHECK(!json_get(file, "made"));
@@ -486,24 +490,24 @@ TEST(lsp_check_file_imports) {
     // A file's own imports, after its #scope_file: b.rig's alone, Basic's
     // module; main.rig, which #loads it, imports nothing.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "file_imports");
-    String main = lsp_check_write_file(&a, dir, "main.rig", str("#load \"b.rig\";\n\nmain :: () {}\n"));
-    String b = lsp_check_write_file(&a, dir, "b.rig", str("#scope_file\n#import \"Basic\";\n"));
+    String dir = index_test_directory(&a, "file_imports");
+    String main = index_test_file(&a, dir, "main.rig", str("#load \"b.rig\";\n\nmain :: () {}\n"));
+    String b = index_test_file(&a, dir, "b.rig", str("#scope_file\n#import \"Basic\";\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
     bool loaded = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
     Json *files = json_get(index, "files");
-    CHECK_STR(json_text(json_get(json_item(files, 0), "path")), string_cstr(&a, main));
-    CHECK(!json_get(json_item(files, 0), "imports"));
+    CHECK_STR(index_text(json_get(index_item(files, 0), "path")), string_cstr(&a, main));
+    CHECK(!json_get(index_item(files, 0), "imports"));
     bool seen = false;
-    for (s64 i = 1; i < json_count(files); i++) {
-        Json *file = json_item(files, i);
-        if (!string_eq(json_text(json_get(file, "path")), b)) continue;
+    for (s64 i = 1; i < index_count(files); i++) {
+        Json *file = index_item(files, i);
+        if (!string_eq(index_text(json_get(file, "path")), b)) continue;
         seen = true;
         Json *imports = json_get(file, "imports");
-        CHECK_EQ(json_count(imports), 1);
-        Json *basic = json_item(json_get(index, "modules"), json_int(json_item(imports, 0)));
-        CHECK_STR(json_text(json_get(basic, "name")), "Basic");
+        CHECK_EQ(index_count(imports), 1);
+        Json *basic = index_item(json_get(index, "modules"), index_int(index_item(imports, 0)));
+        CHECK_STR(index_text(json_get(basic, "name")), "Basic");
     }
     CHECK(seen);
     arena_free(&a);
@@ -514,14 +518,14 @@ TEST(lsp_check_made_file_error) {
     // in no modules/ directory and with no rig.lock around it): the error
     // is the made file's, which no editor has open, so it has no place.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "made_error");
-    String module = lsp_check_write_file(&a, dir, "lost/shapes/module.rig", str("area :: 1;\n"));
+    String dir = index_test_directory(&a, "made_error");
+    String module = index_test_file(&a, dir, "lost/shapes/module.rig", str("area :: 1;\n"));
     Json *index = lsp_check_index_of(&a, module, PROGRAM_MODE_MODULE);
     bool loaded = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 1);
-    Json *d = json_item(json_get(index, "diagnostics"), 0);
-    CHECK(starts_with(json_text(json_get(d, "message")), "there's no module 'shapes'"));
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 1);
+    Json *d = index_item(json_get(index, "diagnostics"), 0);
+    CHECK(starts_with(index_text(json_get(d, "message")), "there's no module 'shapes'"));
     CHECK(!json_get(d, "file"));
     CHECK(!json_get(d, "range"));
     arena_free(&a);
@@ -586,37 +590,37 @@ TEST(lsp_check_lean_read_only) {
     // are declarations, their locals and parameters aren't, and what's
     // written in them links to the declarations kept, Basic's own included.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "lean");
-    String main = lsp_check_write_file(&a, dir, "main.rig", str("#import \"Basic\";\n\nmain :: () { print(\"hi\\n\"); }\n"));
+    String dir = index_test_directory(&a, "lean");
+    String main = index_test_file(&a, dir, "main.rig", str("#import \"Basic\";\n\nmain :: () { print(\"hi\\n\"); }\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
     Json *files = json_get(index, "files");
     Json *declarations = json_get(index, "declarations");
     s64 print_rig = lsp_check_file_ending(index, "print.rig");
     CHECK(print_rig > 0);
     bool project = true;
-    CHECK(json_bool(json_get(json_item(files, print_rig), "project"), &project) && !project);
-    for (s64 i = 0; i < json_count(declarations); i++) {
-        Json *d = json_item(declarations, i);
-        if (json_int(json_get(d, "file")) == 0) continue;
-        String kind = json_text(json_get(d, "kind"));
+    CHECK(json_bool(json_get(index_item(files, print_rig), "project"), &project) && !project);
+    for (s64 i = 0; i < index_count(declarations); i++) {
+        Json *d = index_item(declarations, i);
+        if (index_int(json_get(d, "file")) == 0) continue;
+        String kind = index_text(json_get(d, "kind"));
         CHECK(!string_eq(kind, str("local")) && !string_eq(kind, str("parameter")));
         CHECK(!json_get(d, "scope"));
     }
     // print's declaration, with its parameters' texts for signature help.
     s64 print = lsp_check_declaration(index, print_rig, "print");
     CHECK(print >= 0);
-    Json *parameters = json_get(json_item(declarations, print), "parameters");
-    CHECK_EQ(json_count(parameters), 2);
-    CHECK_STR(json_text(json_item(parameters, 0)), "format: string");
-    CHECK_STR(json_text(json_item(parameters, 1)), "args: ..Any");
-    CHECK_STR(json_text(json_get(json_item(declarations, print), "visibility")), "export");
+    Json *parameters = json_get(index_item(declarations, print), "parameters");
+    CHECK_EQ(index_count(parameters), 2);
+    CHECK_STR(index_text(index_item(parameters, 0)), "format: string");
+    CHECK_STR(index_text(index_item(parameters, 1)), "args: ..Any");
+    CHECK_STR(index_text(json_get(index_item(declarations, print), "visibility")), "export");
     // Its comment, the // lines above it, a range of print.rig's own text.
     String print_text = {};
-    CHECK(os_read_file(&a, json_text(json_get(json_item(files, print_rig), "path")), &print_text));
-    Json *comment = json_get(json_item(declarations, print), "comment");
-    s64 at = json_int(json_get(json_item(declarations, print), "at")), line = 1;
+    CHECK(os_read_file(&a, index_text(json_get(index_item(files, print_rig), "path")), &print_text));
+    Json *comment = json_get(index_item(declarations, print), "comment");
+    s64 at = index_int(json_get(index_item(declarations, print), "at")), line = 1;
     for (s64 i = 0; i < at && i < print_text.count; i++) line += print_text.data[i] == '\n';
-    String said = names_comment_text(&a, print_text, json_int(json_item(comment, 0)), json_int(json_item(comment, 1)));
+    String said = names_comment_text(&a, print_text, index_int(index_item(comment, 0)), index_int(index_item(comment, 1)));
     CHECK(starts_with(said, "Writes format to standard output"));
     CHECK_STR(said, string_cstr(&a, names_comment(&a, print_text, {(s32)print_rig, (s32)line, 1})));
     // print's call in main, and Basic's own calls of print (memory_debugger.rig's)
@@ -625,9 +629,9 @@ TEST(lsp_check_lean_read_only) {
     CHECK(formatted >= 0);
     s64 from_main = 0, from_basic = 0, inside_print_rig = 0;
     Json *references = json_get(index, "references");
-    for (s64 i = 0; i < json_count(references); i++) {
-        Json *r = json_item(references, i);
-        s64 file = json_int(json_item(r, 0)), declaration = json_int(json_item(r, 3));
+    for (s64 i = 0; i < index_count(references); i++) {
+        Json *r = index_item(references, i);
+        s64 file = index_int(index_item(r, 0)), declaration = index_int(index_item(r, 3));
         if (declaration == print && file == 0) from_main++;
         if (declaration == print && file > 0) from_basic++;
         if (declaration == formatted && file == print_rig) inside_print_rig++;
@@ -637,30 +641,30 @@ TEST(lsp_check_lean_read_only) {
     CHECK(inside_print_rig >= 1);
     // No scopes but the project's.
     Json *scopes = json_get(index, "scopes");
-    CHECK_EQ(json_count(scopes), 1);
-    CHECK_EQ(json_int(json_get(json_item(scopes, 0), "file")), 0);
+    CHECK_EQ(index_count(scopes), 1);
+    CHECK_EQ(index_int(json_get(index_item(scopes, 0), "file")), 0);
     // Preload's structs' fields and enums' members, each its own file's.
-    s64 preload = json_int(json_get(json_item(json_get(index, "modules"), json_int(json_get(index, "preload"))), "file"));
-    Json *d = json_item(declarations, lsp_check_declaration(index, preload, "Type_Info"));
+    s64 preload = index_int(json_get(index_item(json_get(index, "modules"), index_int(json_get(index, "preload"))), "file"));
+    Json *d = index_item(declarations, lsp_check_declaration(index, preload, "Type_Info"));
     Json *members = json_get(d, "members");
-    CHECK_EQ(json_count(members), 3);
-    Json *member = json_item(declarations, json_int(json_item(members, 1)));
-    CHECK_STR(json_text(json_get(member, "kind")), "field");
-    CHECK_STR(json_text(json_get(member, "display")), "size: int");
-    CHECK_EQ(json_int(json_get(member, "file")), preload);
-    d = json_item(declarations, lsp_check_declaration(index, preload, "Array_Kind"));
+    CHECK_EQ(index_count(members), 3);
+    Json *member = index_item(declarations, index_int(index_item(members, 1)));
+    CHECK_STR(index_text(json_get(member, "kind")), "field");
+    CHECK_STR(index_text(json_get(member, "display")), "size: int");
+    CHECK_EQ(index_int(json_get(member, "file")), preload);
+    d = index_item(declarations, lsp_check_declaration(index, preload, "Array_Kind"));
     members = json_get(d, "members");
-    CHECK_EQ(json_count(members), 3);
-    member = json_item(declarations, json_int(json_item(members, 0)));
-    CHECK_STR(json_text(json_get(member, "kind")), "enum member");
-    CHECK_STR(json_text(json_get(member, "display")), "Array_Kind.FIXED");
-    CHECK_EQ(json_int(json_get(member, "file")), preload);
+    CHECK_EQ(index_count(members), 3);
+    member = index_item(declarations, index_int(index_item(members, 0)));
+    CHECK_STR(index_text(json_get(member, "kind")), "enum member");
+    CHECK_STR(index_text(json_get(member, "display")), "Array_Kind.FIXED");
+    CHECK_EQ(index_int(json_get(member, "file")), preload);
     // Basic's generic Table's fields, never checked, with their types as
     // written.
     s64 table_rig = lsp_check_file_ending(index, "table.rig");
-    d = json_item(declarations, lsp_check_declaration(index, table_rig, "Table"));
-    member = json_item(declarations, json_int(json_item(json_get(d, "members"), 0)));
-    CHECK_STR(json_text(json_get(member, "display")), "count: int");
+    d = index_item(declarations, lsp_check_declaration(index, table_rig, "Table"));
+    member = index_item(declarations, index_int(index_item(json_get(d, "members"), 0)));
+    CHECK_STR(index_text(json_get(member, "display")), "count: int");
     arena_free(&a);
 }
 
@@ -670,8 +674,8 @@ TEST(lsp_check_flags_and_parents) {
     // parent is the one around it by its id in "scopes", though Basic's and
     // Preload's scopes, left out, shift the names index's own.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "flags");
-    String main = lsp_check_write_file(&a, dir, "main.rig",
+    String dir = index_test_directory(&a, "flags");
+    String main = index_test_file(&a, dir, "main.rig",
                                        str("#import \"Basic\";\n"
                                            "\n"
                                            "P :: struct { x: int; }\n"
@@ -684,37 +688,37 @@ TEST(lsp_check_flags_and_parents) {
                                            "    if true { z := getx(p); }\n"
                                            "}\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 0);
     Json *declarations = json_get(index, "declarations");
     s64 x = lsp_check_declaration(index, 0, "x");
     CHECK(x >= 0);
     // a.x's x, at byte 77, dependent; p.x's, at 126, not.
     Json *references = json_get(index, "references");
     s64 dependent = 0, plain = 0;
-    for (s64 i = 0; i < json_count(references); i++) {
-        Json *r = json_item(references, i);
-        if (json_int(json_item(r, 0)) != 0 || json_int(json_item(r, 3)) != x) continue;
-        if (json_int(json_item(r, 1)) == 77) {
+    for (s64 i = 0; i < index_count(references); i++) {
+        Json *r = index_item(references, i);
+        if (index_int(index_item(r, 0)) != 0 || index_int(index_item(r, 3)) != x) continue;
+        if (index_int(index_item(r, 1)) == 77) {
             dependent++;
-            CHECK_EQ(json_count(r), 5);
-            CHECK_EQ(json_int(json_item(r, 4)), 1);
+            CHECK_EQ(index_count(r), 5);
+            CHECK_EQ(index_int(index_item(r, 4)), 1);
         } else {
             plain++;
-            CHECK_EQ(json_int(json_item(r, 1)), 126);
-            CHECK_EQ(json_count(r), 4);
+            CHECK_EQ(index_int(index_item(r, 1)), 126);
+            CHECK_EQ(index_count(r), 4);
         }
     }
     CHECK_EQ(dependent, 1);
     CHECK_EQ(plain, 1);
     // z's scope, the if's block, is in main's body's, which holds p.
     Json *scopes = json_get(index, "scopes");
-    s64 inner = json_int(json_get(json_item(declarations, lsp_check_declaration(index, 0, "z")), "scope"));
-    s64 outer = json_int(json_get(json_item(declarations, lsp_check_declaration(index, 0, "p")), "scope"));
+    s64 inner = index_int(json_get(index_item(declarations, lsp_check_declaration(index, 0, "z")), "scope"));
+    s64 outer = index_int(json_get(index_item(declarations, lsp_check_declaration(index, 0, "p")), "scope"));
     CHECK(inner >= 0 && outer >= 0 && inner != outer);
-    CHECK_EQ(json_int(json_get(json_item(scopes, inner), "parent")), outer);
-    CHECK_EQ(json_int(json_get(json_item(scopes, outer), "parent")), -1);
-    CHECK_EQ(json_int(json_item(json_get(json_item(scopes, inner), "range"), 0)), 142);
-    CHECK_EQ(json_int(json_item(json_get(json_item(scopes, outer), "range"), 0)), 94);
+    CHECK_EQ(index_int(json_get(index_item(scopes, inner), "parent")), outer);
+    CHECK_EQ(index_int(json_get(index_item(scopes, outer), "parent")), -1);
+    CHECK_EQ(index_int(index_item(json_get(index_item(scopes, inner), "range"), 0)), 142);
+    CHECK_EQ(index_int(index_item(json_get(index_item(scopes, outer), "range"), 0)), 94);
     arena_free(&a);
 }
 
@@ -723,7 +727,7 @@ TEST(lsp_check_display_texts) {
     // level, its comment's range, the struct or enum its type is of, and a
     // := variable's inferred type.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "display");
+    String dir = index_test_directory(&a, "display");
     // Big's members are 10 bytes each, after its 15 bytes to its '{': 38 of
     // them fit in 400 bytes, 395, the rest are cut. Big_Edge's 20 bytes and
     // 38 members make exactly 400, which still fit; its 39th is cut.
@@ -776,6 +780,12 @@ TEST(lsp_check_display_texts) {
                                 "join :: (a: int,  // first\n"
                                 "         b: /* nested /* */ */ int) -> int { return a; }\n"
                                 "\n"
+                                "spread :: (\n"
+                                "    // the width\n"
+                                "    wide: int,\n"
+                                "    pt: *Vec2\n"
+                                ") -> int { return wide; }\n"
+                                "\n"
                                 "//\n"
                                 "//\n"
                                 "BARE :: 1;\n"
@@ -805,184 +815,187 @@ TEST(lsp_check_display_texts) {
                                 "    ra: [..]Vec2;\n"
                                 "}\n",
                                 STR_ARG(fields), STR_ARG(edge_fields));
-    String main = lsp_check_write_file(&a, dir, "main.rig", text);
+    String main = index_test_file(&a, dir, "main.rig", text);
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 0);
     Json *declarations = json_get(index, "declarations");
     s64 vec2 = lsp_check_declaration(index, 0, "Vec2");
     s64 access = lsp_check_declaration(index, 0, "Access");
-    Json *d = json_item(declarations, vec2);
-    CHECK_STR(json_text(json_get(d, "display")), "Vec2 :: struct { x: float32; y: float32; }");
-    CHECK_STR(json_text(json_get(d, "visibility")), "export");
-    CHECK_EQ(json_count(json_get(d, "members")), 2);
+    Json *d = index_item(declarations, vec2);
+    CHECK_STR(index_text(json_get(d, "display")), "Vec2 :: struct { x: float32; y: float32; }");
+    CHECK_STR(index_text(json_get(d, "visibility")), "export");
+    CHECK_EQ(index_count(json_get(d, "members")), 2);
     Json *comment = json_get(d, "comment");
-    CHECK_STR(names_comment_text(&a, text, json_int(json_item(comment, 0)), json_int(json_item(comment, 1))),
+    CHECK_STR(names_comment_text(&a, text, index_int(index_item(comment, 0)), index_int(index_item(comment, 1))),
               "A point.\nTwo lines.");
-    CHECK_EQ(json_int(json_item(comment, 0)), 18);
+    CHECK_EQ(index_int(index_item(comment, 0)), 18);
 
-    d = json_item(declarations, access);
-    CHECK_STR(json_text(json_get(d, "display")), "Access :: enum { READ; WRITE :: 4; }");
-    CHECK_STR(json_text(json_get(d, "visibility")), "module");
+    d = index_item(declarations, access);
+    CHECK_STR(index_text(json_get(d, "display")), "Access :: enum { READ; WRITE :: 4; }");
+    CHECK_STR(index_text(json_get(d, "visibility")), "module");
     Json *members = json_get(d, "members");
-    CHECK_EQ(json_count(members), 2);
-    Json *read = json_item(declarations, json_int(json_item(members, 0)));
-    CHECK_STR(json_text(json_get(read, "name")), "READ");
-    CHECK_STR(json_text(json_get(read, "kind")), "enum member");
-    CHECK_STR(json_text(json_get(read, "display")), "Access.READ");
+    CHECK_EQ(index_count(members), 2);
+    Json *read = index_item(declarations, index_int(index_item(members, 0)));
+    CHECK_STR(index_text(json_get(read, "name")), "READ");
+    CHECK_STR(index_text(json_get(read, "kind")), "enum member");
+    CHECK_STR(index_text(json_get(read, "display")), "Access.READ");
     CHECK(!json_get(read, "visibility"));
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "LONG"));
-    CHECK_STR(json_text(json_get(d, "visibility")), "file");
-    CHECK_STR(json_text(json_get(d, "display")),
+    d = index_item(declarations, lsp_check_declaration(index, 0, "LONG"));
+    CHECK_STR(index_text(json_get(d, "visibility")), "file");
+    CHECK_STR(index_text(json_get(d, "display")),
               "LONG :: \"0123456789012345678901234567890123456789012345678901234567890123456789012345678...");
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "bigger"));
-    CHECK_STR(json_text(json_get(d, "display")), "bigger :: (a: $T, b: T) -> T");
-    CHECK_EQ(json_count(json_get(d, "parameters")), 2);
-    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "a: $T");
-    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 1)), "b: T");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "bigger"));
+    CHECK_STR(index_text(json_get(d, "display")), "bigger :: (a: $T, b: T) -> T");
+    CHECK_EQ(index_count(json_get(d, "parameters")), 2);
+    CHECK_STR(index_text(index_item(json_get(d, "parameters"), 0)), "a: $T");
+    CHECK_STR(index_text(index_item(json_get(d, "parameters"), 1)), "b: T");
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "total"));
-    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "values: ..int");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "total"));
+    CHECK_STR(index_text(index_item(json_get(d, "parameters"), 0)), "values: ..int");
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "Big"));
-    String big = json_text(json_get(d, "display"));
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Big"));
+    String big = index_text(json_get(d, "display"));
     CHECK_EQ(big.count, 401);
     CHECK_STR(big, string_cstr(&a, string_printf(&a, "Big :: struct {" STR_FMT " ... }", STR_ARG(shown))));
-    CHECK_EQ(json_count(json_get(d, "members")), 45);
-    d = json_item(declarations, lsp_check_declaration(index, 0, "Big_Edge"));
-    big = json_text(json_get(d, "display"));
+    CHECK_EQ(index_count(json_get(d, "members")), 45);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Big_Edge"));
+    big = index_text(json_get(d, "display"));
     CHECK_EQ(big.count, 406);
     CHECK_STR(big, string_cstr(&a, string_printf(&a, "Big_Edge :: struct {" STR_FMT " ... }", STR_ARG(shown))));
 
     // An anonymous member's fields are the struct's own members, in its
     // place.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "Outer"));
-    CHECK_STR(json_text(json_get(d, "display")), "Outer :: struct { a: int; struct { b: int; c: int; }; }");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Outer"));
+    CHECK_STR(index_text(json_get(d, "display")), "Outer :: struct { a: int; struct { b: int; c: int; }; }");
     members = json_get(d, "members");
-    CHECK_EQ(json_count(members), 3);
+    CHECK_EQ(index_count(members), 3);
     const char *outer_members[] = {"a", "b", "c"};
     for (s64 i = 0; i < 3; i++) {
-        Json *member = json_item(declarations, json_int(json_item(members, i)));
-        CHECK_STR(json_text(json_get(member, "name")), outer_members[i]);
-        CHECK_STR(json_text(json_get(member, "kind")), "field");
+        Json *member = index_item(declarations, index_int(index_item(members, i)));
+        CHECK_STR(index_text(json_get(member, "name")), outer_members[i]);
+        CHECK_STR(index_text(json_get(member, "kind")), "field");
     }
 
     // A generic struct and a generic procedure: their #modify blocks left
     // out, and what they declare, never checked, with its type as written.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "Box"));
-    CHECK_STR(json_text(json_get(d, "display")), "Box :: struct (E: Type) { item: E; n: int; }");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "E")), "display")), "E: Type");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "item")), "display")),
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Box"));
+    CHECK_STR(index_text(json_get(d, "display")), "Box :: struct (E: Type) { item: E; n: int; }");
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "E")), "display")), "E: Type");
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "item")), "display")),
               "item: E");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "n")), "display")), "n: int");
-    d = json_item(declarations, lsp_check_declaration(index, 0, "clamp"));
-    CHECK_STR(json_text(json_get(d, "display")), "clamp :: (val: $T) -> T");
-    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "val: $T");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "k")), "display")), "k: int");
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "n")), "display")), "n: int");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "clamp"));
+    CHECK_STR(index_text(json_get(d, "display")), "clamp :: (val: $T) -> T");
+    CHECK_STR(index_text(index_item(json_get(d, "parameters"), 0)), "val: $T");
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "k")), "display")), "k: int");
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "B"));
-    CHECK_STR(json_text(json_get(d, "kind")), "module");
-    CHECK_STR(json_text(json_get(d, "display")), "B :: #import \"Basic\"");
-    CHECK_STR(json_text(json_get(d, "visibility")), "file");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "B"));
+    CHECK_STR(index_text(json_get(d, "kind")), "module");
+    CHECK_STR(index_text(json_get(d, "display")), "B :: #import \"Basic\"");
+    CHECK_STR(index_text(json_get(d, "visibility")), "file");
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "ORIGIN"));
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "ORIGIN"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
     CHECK(!json_get(read, "type_declaration"));
 
     // A string's bytes as they are; a value of exactly 80 bytes whole; a
-    // signature's line breaks and comments, nested ones too, one space.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "GREETING"));
-    CHECK_STR(json_text(json_get(d, "display")), "GREETING :: \"a  b\"");
-    d = json_item(declarations, lsp_check_declaration(index, 0, "EDGE"));
-    CHECK_STR(json_text(json_get(d, "display")),
+    // signature's line breaks and comments, nested ones too, one space, but
+    // none just inside its parentheses.
+    d = index_item(declarations, lsp_check_declaration(index, 0, "GREETING"));
+    CHECK_STR(index_text(json_get(d, "display")), "GREETING :: \"a  b\"");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "EDGE"));
+    CHECK_STR(index_text(json_get(d, "display")),
               "EDGE :: \"012345678901234567890123456789012345678901234567890123456789012345678901234567\"");
-    d = json_item(declarations, lsp_check_declaration(index, 0, "join"));
-    CHECK_STR(json_text(json_get(d, "display")), "join :: (a: int, b: int) -> int");
-    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 1)), "b: int");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "join"));
+    CHECK_STR(index_text(json_get(d, "display")), "join :: (a: int, b: int) -> int");
+    CHECK_STR(index_text(index_item(json_get(d, "parameters"), 1)), "b: int");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "spread"));
+    CHECK_STR(index_text(json_get(d, "display")), "spread :: (wide: int, pt: *Vec2) -> int");
     // Bare // lines above a declaration say nothing: no comment.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "BARE"));
+    d = index_item(declarations, lsp_check_declaration(index, 0, "BARE"));
     CHECK(!json_get(d, "comment"));
 
     // A library and a global, at the top level.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "libm"));
-    CHECK_STR(json_text(json_get(d, "kind")), "library");
-    CHECK_STR(json_text(json_get(d, "display")), "libm :: #system_library \"m\"");
-    CHECK_STR(json_text(json_get(d, "visibility")), "file");
-    d = json_item(declarations, lsp_check_declaration(index, 0, "counter"));
-    CHECK_STR(json_text(json_get(d, "kind")), "global");
-    CHECK_STR(json_text(json_get(d, "display")), "counter: Vec2");
-    CHECK_STR(json_text(json_get(d, "visibility")), "file");
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "libm"));
+    CHECK_STR(index_text(json_get(d, "kind")), "library");
+    CHECK_STR(index_text(json_get(d, "display")), "libm :: #system_library \"m\"");
+    CHECK_STR(index_text(json_get(d, "visibility")), "file");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "counter"));
+    CHECK_STR(index_text(json_get(d, "kind")), "global");
+    CHECK_STR(index_text(json_get(d, "display")), "counter: Vec2");
+    CHECK_STR(index_text(json_get(d, "visibility")), "file");
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
 
     // A top-level #if's branches, taken or not, declare top-level names; a
     // generic procedure in either has its parameters' types as written.
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "WIN")), "visibility")),
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "WIN")), "visibility")),
               "file");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "LIN")), "visibility")),
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "LIN")), "visibility")),
               "file");
     s64 picks = 0, qs = 0;
-    for (s64 i = 0; i < json_count(declarations); i++) {
-        d = json_item(declarations, i);
-        String name = json_text(json_get(d, "name"));
+    for (s64 i = 0; i < index_count(declarations); i++) {
+        d = index_item(declarations, i);
+        String name = index_text(json_get(d, "name"));
         if (string_eq(name, str("pick"))) {
             picks++;
-            CHECK_STR(json_text(json_get(d, "visibility")), "file");
-            CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "q: $T");
+            CHECK_STR(index_text(json_get(d, "visibility")), "file");
+            CHECK_STR(index_text(index_item(json_get(d, "parameters"), 0)), "q: $T");
         }
         if (string_eq(name, str("q"))) {
             qs++;
-            CHECK_STR(json_text(json_get(d, "display")), "q: $T");
+            CHECK_STR(index_text(json_get(d, "display")), "q: $T");
         }
     }
     CHECK_EQ(picks, 2);
     CHECK_EQ(qs, 2);
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "m"));
-    CHECK_STR(json_text(json_get(d, "display")), "m: Access");
-    CHECK_STR(json_text(json_get(d, "inferred")), "Access");
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), access);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "m"));
+    CHECK_STR(index_text(json_get(d, "display")), "m: Access");
+    CHECK_STR(index_text(json_get(d, "inferred")), "Access");
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), access);
     CHECK(json_get(d, "scope") != nullptr);
     CHECK(!json_get(d, "visibility"));
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "p"));
-    CHECK_STR(json_text(json_get(d, "display")), "p: *Vec2");
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "p"));
+    CHECK_STR(index_text(json_get(d, "display")), "p: *Vec2");
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
     CHECK(!json_get(d, "inferred"));
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "w"));
-    CHECK_STR(json_text(json_get(d, "inferred")), "Vec2");
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "w"));
+    CHECK_STR(index_text(json_get(d, "inferred")), "Vec2");
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
 
-    d = json_item(declarations, lsp_check_declaration(index, 0, "s"));
-    CHECK_STR(json_text(json_get(d, "kind")), "constant");
-    CHECK_STR(json_text(json_get(d, "display")), "s :: 3");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "s"));
+    CHECK_STR(index_text(json_get(d, "kind")), "constant");
+    CHECK_STR(index_text(json_get(d, "display")), "s :: 3");
     CHECK(!json_get(d, "visibility"));
     CHECK(json_get(d, "scope") != nullptr);
 
     // An array's, a view's element type is peeled to its declaration; a
     // for's iterator's type isn't a := variable's inferred one.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "vw"));
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
-    d = json_item(declarations, lsp_check_declaration(index, 0, "arr"));
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), access);
-    d = json_item(declarations, lsp_check_declaration(index, 0, "e"));
-    CHECK_STR(json_text(json_get(d, "display")), "e: Access");
+    d = index_item(declarations, lsp_check_declaration(index, 0, "vw"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "arr"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), access);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "e"));
+    CHECK_STR(index_text(json_get(d, "display")), "e: Access");
     CHECK(!json_get(d, "inferred"));
     // A struct instance's type is its generic's; a resizable array's
     // element's peeled too.
-    d = json_item(declarations, lsp_check_declaration(index, 0, "bx"));
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), lsp_check_declaration(index, 0, "Box"));
-    d = json_item(declarations, lsp_check_declaration(index, 0, "ra"));
-    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "bx"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), lsp_check_declaration(index, 0, "Box"));
+    d = index_item(declarations, lsp_check_declaration(index, 0, "ra"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
 
     // The for's implicit it_index declares nothing written, so it's no
     // declaration, and no scope holds it.
     CHECK_EQ(lsp_check_declaration(index, 0, "it_index"), -1);
     Json *scopes = json_get(index, "scopes");
-    for (s64 i = 0; i < json_count(scopes); i++) {
-        Json *names = json_get(json_item(scopes, i), "names");
-        for (s64 v = 0; v < json_count(names); v++) CHECK(json_int(json_item(json_item(names, v), 0)) >= 0);
+    for (s64 i = 0; i < index_count(scopes); i++) {
+        Json *names = json_get(index_item(scopes, i), "names");
+        for (s64 v = 0; v < index_count(names); v++) CHECK(index_int(index_item(index_item(names, v), 0)) >= 0);
     }
     arena_free(&a);
 }
@@ -992,21 +1005,21 @@ TEST(lsp_check_nested_declarations) {
     // may declare: each a local constant whose value starts at its name, its
     // display text its value's, with no space before it.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "nested");
-    String main = lsp_check_write_file(&a, dir, "main.rig",
+    String dir = index_test_directory(&a, "nested");
+    String main = index_test_file(&a, dir, "main.rig",
                                        str("main :: () {\n"
                                            "    E :: enum { A; B; }\n"
                                            "    S :: struct { z: int; }\n"
                                            "    P :: () -> int { return 1; }\n"
                                            "}\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 3);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 3);
     Json *declarations = json_get(index, "declarations");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "E")), "display")),
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "E")), "display")),
               "E :: enum { A; B; }");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "S")), "display")),
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "S")), "display")),
               "S :: struct { z: int; }");
-    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "P")), "display")),
+    CHECK_STR(index_text(json_get(index_item(declarations, lsp_check_declaration(index, 0, "P")), "display")),
               "P :: () -> int { return 1; }");
     arena_free(&a);
 }
@@ -1016,23 +1029,23 @@ TEST(lsp_check_test_mode_user_main) {
     // a main the main file declares there is its own declaration all the
     // same, its range and display text its own.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "user_main");
+    String dir = index_test_directory(&a, "user_main");
     String text = str("main :: () { print(\"hi\\n\"); }\n"
                       "#import \"Basic\";\n"
                       "#import \"Testing\";\n"
                       "test_a :: (t: *Test_State) #test { main(); }\n");
-    String main = lsp_check_write_file(&a, dir, "main.rig", text);
+    String main = index_test_file(&a, dir, "main.rig", text);
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 0);
     Json *declarations = json_get(index, "declarations");
     s64 mains = 0;
-    for (s64 i = 0; i < json_count(declarations); i++) {
-        Json *d = json_item(declarations, i);
-        if (json_int(json_get(d, "file")) != 0 || !string_eq(json_text(json_get(d, "name")), str("main"))) continue;
+    for (s64 i = 0; i < index_count(declarations); i++) {
+        Json *d = index_item(declarations, i);
+        if (index_int(json_get(d, "file")) != 0 || !string_eq(index_text(json_get(d, "name")), str("main"))) continue;
         mains++;
-        CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 0);
-        CHECK_EQ(json_int(json_item(json_get(d, "range"), 1)), 29);
-        CHECK_STR(json_text(json_get(d, "display")), "main :: ()");
+        CHECK_EQ(index_int(index_item(json_get(d, "range"), 0)), 0);
+        CHECK_EQ(index_int(index_item(json_get(d, "range"), 1)), 29);
+        CHECK_STR(index_text(json_get(d, "display")), "main :: ()");
     }
     CHECK_EQ(mains, 1);
     arena_free(&a);
@@ -1043,13 +1056,13 @@ TEST(lsp_check_test_mode_no_main) {
     // (Ast_File.test_program), so nothing is said, where program mode says
     // that main is needed.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "test_no_main");
-    String main = lsp_check_write_file(&a, dir, "main.rig", str("#import \"Testing\";\n"));
+    String dir = index_test_directory(&a, "test_no_main");
+    String main = index_test_file(&a, dir, "main.rig", str("#import \"Testing\";\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 0);
     index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
-    CHECK_EQ(json_count(json_get(index, "diagnostics")), 1);
-    CHECK_STR(json_text(json_get(json_item(json_get(index, "diagnostics"), 0), "message")),
+    CHECK_EQ(index_count(json_get(index, "diagnostics")), 1);
+    CHECK_STR(index_text(json_get(index_item(json_get(index, "diagnostics"), 0), "message")),
               "a procedure called 'main' is needed");
     arena_free(&a);
 }
@@ -1058,21 +1071,21 @@ TEST(lsp_check_test_mode_missing_contract) {
     // The project's own Testing, with no test_main: rig test can't make its
     // main (test_add_main), and says so at the main file's 1:1, as here.
     Arena a = arena_make();
-    String dir = lsp_check_directory(&a, "missing_contract");
-    lsp_check_write_file(&a, dir, "modules/Testing/module.rig",
+    String dir = index_test_directory(&a, "missing_contract");
+    index_test_file(&a, dir, "modules/Testing/module.rig",
                          str("Test_State :: struct { failed: bool; }\n"
                              "Test :: struct { name: string; body: (*Test_State); }\n"));
-    String main = lsp_check_write_file(&a, dir, "main.rig",
+    String main = index_test_file(&a, dir, "main.rig",
                                        str("#import \"Testing\";\n"
                                            "test_a :: (t: *Test_State) #test {}\n"));
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
     Json *diagnostics = json_get(index, "diagnostics");
-    CHECK_EQ(json_count(diagnostics), 1);
-    Json *d = json_item(diagnostics, 0);
-    String message = json_text(json_get(d, "message"));
+    CHECK_EQ(index_count(diagnostics), 1);
+    Json *d = index_item(diagnostics, 0);
+    String message = index_text(json_get(d, "message"));
     CHECK(starts_with(message, "rig test needs Testing's test_main, Test and Test_State; "));
     CHECK(contains(message, " has no 'test_main'"));
-    CHECK_EQ(json_int(json_get(d, "file")), 0);
-    CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 0);
+    CHECK_EQ(index_int(json_get(d, "file")), 0);
+    CHECK_EQ(index_int(index_item(json_get(d, "range"), 0)), 0);
     arena_free(&a);
 }

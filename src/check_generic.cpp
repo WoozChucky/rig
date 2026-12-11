@@ -2096,9 +2096,11 @@ Ast_Proc *check_instance(Checker *c, Ast_Proc *generic, Array<Ast *> args, Ast *
     // Before any instance, the generic's #modify block (spec 7.12) decides
     // which bindings make it (modify_bindings): a block with a mistake makes
     // the generic's, which makes no instance, and the calls say nothing
-    // more; a refusal or a failure, said, makes none either. The instance
-    // is then the one of the bindings the block left, found or made as any
-    // other, named and chained by them.
+    // more; a refusal or a failure, said, makes none either, nor does a
+    // check that runs no compile-time code (Ast_File.no_compile_time_code),
+    // which runs no block and says nothing. The instance is then the one of
+    // the bindings the block left, found or made as any other, named and
+    // chained by them.
     String shown = ast_written_as(c->file, c->arena, callee, generic, generic->name);
     bool inferred = infer_bindings(c, generic, shown, args, callee, &bindings);
     // A shadow's call (check_generic_shadows) makes nothing and runs
@@ -2991,10 +2993,11 @@ Type *check_struct_instance(Checker *c, Ast_Struct *generic, String qualifier, A
     }
     // Then its #modify block (spec 7.12) decides which bindings make the
     // instance, as a generic procedure's does (check_instance): a block
-    // with a mistake, a refusal, said at the instance's name, or a failure,
-    // said once, makes none. The instance is then the one of the bindings
-    // the block left, found or made as any other, and named by them, so
-    // Box(u8) and Box(int) may be one type, Box(int), wherever written.
+    // with a mistake, a refusal, said at the instance's name, a failure,
+    // said once, or a check that runs no compile-time code, which says
+    // nothing, makes none. The instance is then the one of the bindings the
+    // block left, found or made as any other, and named by them, so Box(u8)
+    // and Box(int) may be one type, Box(int), wherever written.
     if (bound && generic->modify &&
         !modify_bindings(c, generic->modify, generic->name, shown, &bindings, at, used_at, true)) {
         generic->had_errors |= generic->modify->had_errors;

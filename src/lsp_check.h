@@ -26,8 +26,8 @@
 //     isn't on disk, PROJECT/rig-test-NAME.rig, `#import "NAME";` (the
 //     made main file), its tests the module's alone.
 // - run_compile_time_code: false for a workspace the editor doesn't trust:
-//   no expression #run and no #modify block runs (Ast_File.
-//   no_compile_time_code).
+//   no expression #run and no #modify block runs
+//   (Ast_File.no_compile_time_code).
 // - overlays: each open document that is a file, by its absolute path, and
 //   its text, which the loader reads in place of the disk's wherever the
 //   program loads or imports it (Load_Options.overlay_paths). One the
@@ -102,12 +102,12 @@
 // fields and enum members, its strings and every reference to a
 // declaration kept, its own included, so going to a definition works
 // inside a library too; but no locals or parameters, no scopes, types,
-// calls or unchecked ranges. (A
-// procedure's declaration holds its parameters' display texts, which is
-// what signature help needs of them.) Nothing of module mode's made main
-// file is in them, nor rig test's made main, which declares no name
-// (names.h), nor any declaration whose name isn't written at its place: a
-// for's implicit it and it_index, a tagged case's it.
+// calls or unchecked ranges. (A procedure's declaration holds its
+// parameters' display texts, which is what signature help needs of them.)
+// Nothing of module mode's made main file is in them, nor rig test's made
+// main, which declares no name (names.h), nor any declaration whose name
+// isn't written at its place: a for's implicit it and it_index, a tagged
+// case's it.
 //
 // - "declarations": each an object, its id its index here (valid in this
 //   index alone; across indexes a declaration is its file's path and its
@@ -132,7 +132,8 @@
 //     check_visible_names): the file's own "file" ones, its module's, the
 //     "export" ones of the modules imported, then Preload's;
 //   - "display": what it is, on one line, each run of spaces, line breaks
-//     and comments one space:
+//     and comments one space, but none after a '(' or a '[' or before a
+//     ')' or a ']':
 //     - a procedure, its text from its name to its body's '{' (or its
 //       #modify block, or its end, its ';' left out):
 //       "max :: (a: $T, b: T) -> T", "puts :: (s: *u8) -> s32 #foreign libc";
@@ -175,7 +176,12 @@
 //   declaration], then its flags when they aren't 0: 1, dependent (names.h's
 //   Name_Flags). Never 2, implicit: an implicit it's declaration is left
 //   out (above), and every reference to it with it. A declaration's own
-//   name is none.
+//   name is none. A dependent reference, a name in a generic's code that
+//   means what its type parameters make it mean, links the declaration it
+//   means in the first instance alone: getx :: (v: $T) -> int { return
+//   v.x; }, called with a V and then a W, gives v.x's x as V.x, and
+//   nothing for W.x. So a rename of W.x can't find that x by its id:
+//   dependent references must be matched by their name.
 // - "strings": each #load's or #import's string, its quotes included, an
 //   array: [file, at, length, target], target the file it names (an
 //   import's module's module.rig).
@@ -185,11 +191,14 @@
 //   offset it's visible from, [declaration, from].
 // - "types": the project's files' calls and members, each the type a hover
 //   on it shows, an array: [file, start, end, type], type its type's name
-//   (type_name), the range the call's or the member's whole expression.
-//   One whose type is void or unknown (an error, no compile-time code run)
-//   is left out, and so is a generic's own code's that depends on its
-//   parameters, whose types are each instance's: a generic's code is
-//   typed as its shadow (Ast_File.shadows) has it.
+//   (type_name), the range the call's or the member's whole expression;
+//   then, when that type, peeled as for "type_declaration", is a struct, a
+//   union or an enum the index declares, that declaration's id, so a hover
+//   can show its display and comment (left out for any other type). One
+//   whose type is void or unknown (an error, no compile-time code run) is
+//   left out, and so is a generic's own code's that depends on its
+//   parameters, whose types are each instance's: a generic's code is typed
+//   as its shadow (Ast_File.shadows) has it.
 // - "calls": the project's files' calls of a procedure the index declares
 //   (one through a procedure value, a built-in's, an operator's, which no
 //   call writes, and one of a generic that made no instance, its #modify
@@ -224,8 +233,9 @@
 // library of the process, lsp_os.h's lsp_check_stdio), goes to its
 // standard error, which the server logs. Its exit status is 0 when it
 // wrote the index, whatever the program's errors; 1 when its standard
-// output can't be set aside, its input can't be read or isn't right, or
-// the index couldn't be written; and a #run's exit()'s, when one
+// output can't be set aside (on Linux, the server that started it already
+// gone too: lsp_os.h's lsp_check_stdio), its input can't be read or isn't
+// right, or the index couldn't be written; and a #run's exit()'s, when one
 // calls it, which ends the check as it ends rig check's (spec 7.8): the
 // diagnostics found so far on stderr, and no index. Anything after
 // "lsp-check" on its command line is the usage's mistake, 2.
@@ -272,7 +282,9 @@ struct Compilation;  // driver.cpp's
 // Writes c's index (above) to w; c checked, n built from it. n null: the
 // program couldn't be loaded, so "loaded" false, then only "files" and
 // "diagnostics" (c->tree may be null). main_is_made: file 0 is module
-// mode's made main file ("made").
+// mode's made main file ("made"). unchecked_files, lsp_check.cpp's
+// lsp_check_unchecked_files' for a program loaded, is written as
+// "unchecked_files" only when n is given.
 void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_is_made,
                            Array<Lsp_Unchecked_File> unchecked_files);
 

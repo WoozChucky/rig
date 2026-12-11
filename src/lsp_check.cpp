@@ -1,11 +1,13 @@
 // lsp_check.cpp: rig lsp-check, the language server's checker (lsp_check.h).
-// It comes after driver.cpp and names.cpp in the unity build and calls
-// their static functions: rig check's and rig test's steps (Compilation,
-// compilation_load, compilation_check, test_target_of_module,
-// test_module_is_given) and the names index's offset_of, so the index's
-// offsets are the ones the names index finds its places at, and its
-// declared_name, find_declaration and written_at, so a declaration is
-// known as the names index knows it.
+// It comes after base.cpp, cache.cpp, driver.cpp and names.cpp in the unity
+// build and calls their static functions: base.cpp's is_separator, for
+// paths; cache.cpp's cache_path_is_absolute, RIG_CACHE's rule for an
+// absolute path; rig check's and rig test's steps (Compilation,
+// compilation_load, compilation_check, compilation_free,
+// test_target_of_module, test_module_is_given); and the names index's
+// offset_of, so the index's offsets are the ones the names index finds its
+// places at, and its declared_name, find_declaration and written_at, so a
+// declaration is known as the names index knows it.
 
 #include "lsp_check.h"
 
@@ -228,52 +230,64 @@ static bool node_range(Names *n, Ast *node, s64 *start, s64 *end) {
     return *start >= 0 && *end >= *start;
 }
 
+// Where the comment that starts at text's byte i ends, as the lexer reads
+// it, at most `to`: a line comment at its line's end, a block comment past
+// its */, block comments nesting; i itself when none starts there.
+static s64 past_comment(String text, s64 i, s64 to) {
+    if (text.data[i] != '/' || i + 1 >= to) return i;
+    if (text.data[i + 1] == '/') {
+        while (i < to && text.data[i] != '\n') i++;
+        return i;
+    }
+    if (text.data[i + 1] != '*') return i;
+    s64 depth = 0;
+    do {
+        if (text.data[i] == '/' && i + 1 < to && text.data[i + 1] == '*') {
+            i += 2;
+            depth++;
+        } else if (text.data[i] == '*' && i + 1 < to && text.data[i + 1] == '/') {
+            i += 2;
+            depth--;
+        } else {
+            i++;
+        }
+    } while (depth > 0 && i < to);
+    return i;
+}
+
+// Where the string whose opening quote is text's byte i ends, past its
+// escapes, at most `to`: just past its closing quote, or at its line's end
+// when it has none there.
+static s64 past_string(String text, s64 i, s64 to) {
+    s64 close = i + 1;
+    while (close < to && text.data[close] != '"' && text.data[close] != '\n') {
+        close += text.data[close] == '\\' ? 2 : 1;
+    }
+    if (close < to && text.data[close] == '"') close++;
+    return close > to ? to : close;
+}
+
 // text's bytes from `from` to `to` on one line, as a declaration's display
 // text has them: each run of spaces, tabs, line breaks and comments one
-// space, none at either end; a string's bytes as they are.
+// space, but none at either end, after a '(' or a '[' or before a ')' or a
+// ']', so a parameter list written over lines reads as one written on one;
+// a string's bytes as they are.
 static String one_line(Arena *a, String text, s64 from, s64 to) {
     Array<u8> out = {};
     bool space = false;
     for (s64 i = from; i < to;) {
         u8 c = text.data[i];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        s64 past = past_comment(text, i, to);
+        if (past > i || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             space = true;
-            i++;
+            i = past > i ? past : i + 1;
             continue;
         }
-        if (c == '/' && i + 1 < to && text.data[i + 1] == '/') {
-            while (i < to && text.data[i] != '\n') i++;
-            space = true;
-            continue;
-        }
-        if (c == '/' && i + 1 < to && text.data[i + 1] == '*') {
-            // Block comments nest, as the lexer reads them.
-            s64 depth = 0;
-            do {
-                if (text.data[i] == '/' && i + 1 < to && text.data[i + 1] == '*') {
-                    i += 2;
-                    depth++;
-                } else if (text.data[i] == '*' && i + 1 < to && text.data[i + 1] == '/') {
-                    i += 2;
-                    depth--;
-                } else {
-                    i++;
-                }
-            } while (depth > 0 && i < to);
-            space = true;
-            continue;
-        }
-        if (space && out.count) array_add(&out, (u8)' ');
+        u8 last = out.count ? out[out.count - 1] : 0;
+        if (space && out.count && last != '(' && last != '[' && c != ')' && c != ']') array_add(&out, (u8)' ');
         space = false;
         if (c == '"') {
-            // A string, to its closing quote, past its escapes.
-            s64 close = i + 1;
-            while (close < to && text.data[close] != '"' && text.data[close] != '\n') {
-                close += text.data[close] == '\\' ? 2 : 1;
-            }
-            if (close < to && text.data[close] == '"') close++;
-            if (close > to) close = to;
-            for (; i < close; i++) array_add(&out, text.data[i]);
+            for (s64 close = past_string(text, i, to); i < close; i++) array_add(&out, text.data[i]);
             continue;
         }
         array_add(&out, c);
@@ -327,25 +341,20 @@ struct Index_Names {
     Names *n;
     Arena *a;
     s32 made_file;
-    Array<bool> project;       // by file: the project's (lsp_check_project_file)
-    Table<bool> top_level;     // the program's top-level declarations, by their node's address
-    Table<s32> enum_of;       // an enum member's enum, its index in Names.declarations, by the member's address
-    Array<s32> declarations;   // by Names.declarations' index: its id in "declarations"; -1 left out
-    Array<s32> scopes;         // by Names.scopes' index: its id in "scopes"; -1 left out
+    Array<bool> project;      // by file: the project's (lsp_check_project_file)
+    Table<bool> top_level;    // the program's top-level declarations, by their node's address (pointer_key)
+    Table<s32> enum_of;       // by an enum member's address: its enum's index in Names.declarations
+    Array<s32> declarations;  // by Names.declarations' index: its id in "declarations"; -1 left out
+    Array<s32> scopes;        // by Names.scopes' index: its id in "scopes"; -1 left out
     s32 declaration_count, scope_count;
 };
 
-// A node's address as a key of the tables above.
-static String address_key(Ast *const *node) {
-    return {(const u8 *)node, (s64)sizeof(Ast *)};
-}
-
 static void note_address(Index_Names *x, Table<bool> *t, Ast *node) {
-    if (node) table_put(t, string_copy(x->a, address_key(&node)), true);
+    if (node) table_put(t, string_copy(x->a, pointer_key((const void *const *)&node)), true);
 }
 
 static bool noted_address(Table<bool> *t, Ast *node) {
-    return node && table_get(t, address_key(&node));
+    return node && table_get(t, pointer_key((const void *const *)&node));
 }
 
 // Notes what a top-level #if's branch `block` declares (an Ast_Block's
@@ -404,13 +413,12 @@ static void index_names_make(Index_Names *x, Names *n, Compilation *c, Ast_File 
         Ast_Enum *e = (Ast_Enum *)d->decl;
         for (s64 m = 0; m < e->members.count; m++) {
             Ast *member = e->members[m];
-            table_put(&x->enum_of, string_copy(x->a, address_key(&member)), (s32)i);
+            table_put(&x->enum_of, string_copy(x->a, pointer_key((const void *const *)&member)), (s32)i);
         }
     }
     for (s64 i = 0; i < n->scopes.count; i++) {
         Name_Scope *s = &n->scopes[i];
-        bool kept = x->project[s->start.file] && s->start.file != made_file && offset_of(n, s->start) >= 0 &&
-                    offset_of(n, s->end) >= 0;
+        bool kept = x->project[s->start.file] && offset_of(n, s->start) >= 0 && offset_of(n, s->end) >= 0;
         array_add(&x->scopes, kept ? x->scope_count++ : -1);
     }
 }
@@ -466,38 +474,19 @@ static String typed_display(Index_Names *x, String name, Ast *decl) {
 // to `to`: the one that opens a struct's or an enum's members; -1 for
 // none.
 static s64 opening_brace(String text, s64 from, s64 to) {
-    s64 brace = -1;
-    for (s64 i = from; i < to && brace < 0;) {
-        u8 c = text.data[i];
-        if (c == '/' && i + 1 < to && (text.data[i + 1] == '/' || text.data[i + 1] == '*')) {
-            // A comment: to its line's end, or past a block comment's */,
-            // block comments nesting as the lexer reads them.
-            if (text.data[i + 1] == '/') {
-                while (i < to && text.data[i] != '\n') i++;
-            } else {
-                s64 depth = 0;
-                do {
-                    if (text.data[i] == '/' && i + 1 < to && text.data[i + 1] == '*') {
-                        i += 2;
-                        depth++;
-                    } else if (text.data[i] == '*' && i + 1 < to && text.data[i + 1] == '/') {
-                        i += 2;
-                        depth--;
-                    } else {
-                        i++;
-                    }
-                } while (depth > 0 && i < to);
-            }
-        } else if (c == '"') {
-            i++;
-            while (i < to && text.data[i] != '"' && text.data[i] != '\n') i += text.data[i] == '\\' ? 2 : 1;
-            i++;
+    for (s64 i = from; i < to;) {
+        s64 past = past_comment(text, i, to);
+        if (past > i) {
+            i = past;
+        } else if (text.data[i] == '"') {
+            i = past_string(text, i, to);
+        } else if (text.data[i] == '{') {
+            return i;
         } else {
-            if (c == '{') brace = i;
             i++;
         }
     }
-    return brace;
+    return -1;
 }
 
 // The display text of a struct, a union or an enum, `decl`, its members
@@ -546,10 +535,10 @@ static String members_display(Index_Names *x, Ast *decl, Array<Ast *> members, A
     return display;
 }
 
-// A struct's fields, as written: its display text's members, an anonymous
-// member whole among them.
-static void struct_members(Ast_Struct *s, Array<Ast *> *members) {
-    for (s64 i = 0; i < s->fields.count; i++) array_add(members, (Ast *)s->fields[i]);
+// An enum's members, its constants, which are both its display text's
+// members and its "members".
+static void enum_members(Ast_Enum *e, Array<Ast *> *members) {
+    for (s64 i = 0; i < e->members.count; i++) array_add(members, (Ast *)e->members[i]);
 }
 
 // A struct's fields as declarations, its "members": an anonymous member's
@@ -586,23 +575,23 @@ static String display_of(Index_Names *x, Name_Declaration *d) {
         return without_semicolon(one_line(x->a, text, start, stop));
     }
     case AST_STRUCT: {
+        // Its fields as written, an anonymous member whole among them.
         Ast_Struct *s = (Ast_Struct *)decl;
         Array<Ast *> members = {};
-        struct_members(s, &members);
+        for (s64 i = 0; i < s->fields.count; i++) array_add(&members, (Ast *)s->fields[i]);
         String display = members_display(x, decl, members, s->modify);
         array_free(&members);
         return display.count ? display : name;
     }
     case AST_ENUM: {
-        Ast_Enum *e = (Ast_Enum *)decl;
         Array<Ast *> members = {};
-        for (s64 i = 0; i < e->members.count; i++) array_add(&members, (Ast *)e->members[i]);
+        enum_members((Ast_Enum *)decl, &members);
         String display = members_display(x, decl, members, nullptr);
         array_free(&members);
         return display.count ? display : name;
     }
     case AST_CONST: {
-        s32 *owner = table_get(&x->enum_of, address_key(&decl));
+        s32 *owner = table_get(&x->enum_of, pointer_key((const void *const *)&decl));
         if (owner) {
             Name_Declaration *e = &n->declarations[*owner];
             String enum_name = string_slice(n->d->files[e->name.file].text, offset_of(n, e->name), e->length);
@@ -716,7 +705,7 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
         write_range(w, from, to);
     }
     bool typed = decl->kind == AST_VAR || decl->kind == AST_PARAM || decl->kind == AST_FIELD ||
-                 (decl->kind == AST_CONST && !table_get(&x->enum_of, address_key(&decl)));
+                 (decl->kind == AST_CONST && !table_get(&x->enum_of, pointer_key((const void *const *)&decl)));
     s32 type = typed && known_type(decl->type) ? index_id(x, peeled_declaration(decl->type)) : -1;
     if (type >= 0) {
         json_write_key(w, str("type_declaration"));
@@ -728,10 +717,7 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
     }
     Array<Ast *> members = {};
     if (decl->kind == AST_STRUCT) struct_member_declarations((Ast_Struct *)decl, &members);
-    if (decl->kind == AST_ENUM) {
-        Ast_Enum *e = (Ast_Enum *)decl;
-        for (s64 i = 0; i < e->members.count; i++) array_add(&members, (Ast *)e->members[i]);
-    }
+    if (decl->kind == AST_ENUM) enum_members((Ast_Enum *)decl, &members);
     if (decl->kind == AST_STRUCT || decl->kind == AST_ENUM) {
         json_write_key(w, str("members"));
         json_begin_array(w);
@@ -755,7 +741,7 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
 }
 
 // The declarations, references, strings and scopes (the header's), from
-// n, the names index of the tree.
+// x's names index of the tree.
 static void write_names(Json_Writer *w, Index_Names *x) {
     Names *n = x->n;
     json_write_key(w, str("declarations"));
@@ -860,10 +846,11 @@ static bool code_range(Index_Code *k, Ast *node, s64 *start, s64 *end) {
     return true;
 }
 
-// The type a hover on a call or a member shows: [file, start, end, name].
-// Not a void one, nor one unknown (an error, or what depends on a
-// generic's parameters in its shadow), nor an anonymous member's, which
-// isn't written.
+// The type a hover on a call or a member shows: [file, start, end, name],
+// then its declaration's id, as a declaration's type_declaration, when the
+// index declares one. Not a void one, nor one unknown (an error, or what
+// depends on a generic's parameters in its shadow), nor an anonymous
+// member's, which isn't written.
 static void write_type(Index_Code *k, Ast *node) {
     if (node->kind != AST_CALL && node->kind != AST_MEMBER) return;
     if (node->kind == AST_MEMBER && !((Ast_Member *)node)->name.count) return;
@@ -875,6 +862,8 @@ static void write_type(Index_Code *k, Ast *node) {
     json_write_s64(k->w, start);
     json_write_s64(k->w, end);
     json_write_string(k->w, type_name(k->x->a, node->type));
+    s32 declaration = index_id(k->x, peeled_declaration(node->type));
+    if (declaration >= 0) json_write_s64(k->w, declaration);
     json_end_array(k->w);
 }
 
@@ -944,9 +933,10 @@ static void write_call(Index_Code *k, Ast *node) {
     array_free(&arguments);
 }
 
-// Writes what node holds, and what it holds, at any depth (ast_each_child,
-// following an if's or an #if's arms along a loop, as names.cpp's walk
-// does), and a generic's call's baked arguments, which no child holds.
+// Writes node itself, then everything under it, at any depth
+// (ast_each_child, following an if's or an #if's arms along a loop, as
+// names.cpp's walk does), a generic's call's baked arguments too, which no
+// child holds.
 static void code_walk(Ast *node, void *data) {
     Index_Code *k = (Index_Code *)data;
     for (Ast *arm = node; arm; arm = ast_next_arm(arm)) {
@@ -1060,6 +1050,28 @@ static void write_unchecked(Json_Writer *w, Index_Names *x, Ast_File *tree) {
     json_end_array(w);
 }
 
+// A text's hash (hash_string), as the index writes it: 16 lower-case hex
+// digits.
+static String hash_hex(Arena *a, u64 hash) {
+    return string_printf(a, "%016llx", (unsigned long long)hash);
+}
+
+// The project's files only #if branches not taken load (the header's
+// "unchecked_files").
+static void write_unchecked_files(Json_Writer *w, Arena *a, Array<Lsp_Unchecked_File> files) {
+    json_write_key(w, str("unchecked_files"));
+    json_begin_array(w);
+    for (s64 i = 0; i < files.count; i++) {
+        json_begin_object(w);
+        json_write_key(w, str("path"));
+        json_write_string(w, files[i].path);
+        json_write_key(w, str("hash"));
+        json_write_string(w, hash_hex(a, files[i].hash));
+        json_end_object(w);
+    }
+    json_end_array(w);
+}
+
 void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_is_made,
                            Array<Lsp_Unchecked_File> unchecked_files) {
     Diagnostics *d = &c->d;
@@ -1092,7 +1104,7 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
             json_write_bool(w, true);
         }
         json_write_key(w, str("hash"));
-        json_write_string(w, string_printf(c->arena, "%016llx", (unsigned long long)hash_string(file->text)));
+        json_write_string(w, hash_hex(c->arena, hash_string(file->text)));
         if (tree) {
             json_write_key(w, str("module"));
             json_write_s64(w, f < tree->file_scope.count ? tree->file_scope[f] : 0);
@@ -1162,17 +1174,7 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
         write_code(w, &x, tree, true);
         write_unchecked(w, &x, tree);
         index_names_free(&x);
-        json_write_key(w, str("unchecked_files"));
-        json_begin_array(w);
-        for (s64 i = 0; i < unchecked_files.count; i++) {
-            json_begin_object(w);
-            json_write_key(w, str("path"));
-            json_write_string(w, unchecked_files[i].path);
-            json_write_key(w, str("hash"));
-            json_write_string(w, string_printf(c->arena, "%016llx", (unsigned long long)unchecked_files[i].hash));
-            json_end_object(w);
-        }
-        json_end_array(w);
+        write_unchecked_files(w, c->arena, unchecked_files);
     }
     json_end_object(w);
     names_free(&places);
@@ -1188,16 +1190,16 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
 // the program reads, one outside the project's directory or in a
 // read-only module's (a library's copy there, or rig's own modules), and
 // one that can't be read. Each is read once, its overlay's text when it has
-// one (in), else the disk's, for its hash. On the heap; the paths are the
+// one (in), else the disk's, for its hash. `directory` is the child's, which
+// a relative project directory is from. On the heap; the paths are the
 // arena's.
 static Array<Lsp_Unchecked_File> lsp_check_unchecked_files(Arena *a, Compilation *c, Array<String> named,
-                                                           const Lsp_Check_Input *in) {
+                                                           const Lsp_Check_Input *in, String directory) {
     Array<Lsp_Unchecked_File> found = {};
     if (!named.count) return found;
     Diagnostics *d = &c->d;
     Ast_File *tree = c->tree;
-    String here = os_current_directory(a);
-    String project = path_absolute(a, here, c->project.directory, HOST_IS_WINDOWS);
+    String project = path_absolute(a, directory, c->project.directory, HOST_IS_WINDOWS);
     Array<String> read_only = {};  // the read-only modules' directories
     for (s64 i = 1; i < tree->scopes.count; i++) {
         s32 module_file = tree->scopes[i].module_file;
@@ -1259,7 +1261,10 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     Test_Target target = {};
     bool loaded = true;
     if (module) {
-        loaded = test_target_of_module(a, in->main, path_directory(in->main, HOST_IS_WINDOWS), &target);
+        // Named by its directory, as rig test DIR names it: "'DIR' has no
+        // module.rig".
+        String dir = path_directory(in->main, HOST_IS_WINDOWS);
+        loaded = test_target_of_module(a, dir, dir, &target);
         path = target.path;
         given_text = &target.text;
         c.given_project = &target.project;
@@ -1291,7 +1296,7 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     if (loaded) {
         Names n = {};
         names_build(&n, c.tree, &c.d);
-        Array<Lsp_Unchecked_File> unchecked = lsp_check_unchecked_files(a, &c, not_taken, in);
+        Array<Lsp_Unchecked_File> unchecked = lsp_check_unchecked_files(a, &c, not_taken, in, directory);
         lsp_check_write_index(&w, &c, &n, module, unchecked);
         array_free(&unchecked);
         names_free(&n);

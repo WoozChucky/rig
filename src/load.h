@@ -6,8 +6,8 @@
 // #load (Ast_Load); the loader takes the main file's text, as the driver
 // read it, reads every file the program loads, but those whose texts the
 // caller may give in place of the files' (rig check --stdin-for, rig
-// lsp-check's overlays, below), and parses them all into one tree (parse_into), for the checker to check
-// as it would one file.
+// lsp-check's overlays, below), and parses them all into one tree
+// (parse_into), for the checker to check as it would one file.
 //
 // The rules:
 // - A #load's path is relative to the directory of the file holding it, as
@@ -688,10 +688,11 @@ struct Load_Options {
 // (in_module), in place of rig's own (module_places): the tests' own
 // modules. more_files, with their texts in more_texts, are added right
 // after the main file and Preload, as if the main file #loaded each first
-// (a workspace's further files); the texts, as `text`, aren't copied. system, when not
-// SYSTEM_NONE, is the system the program is built for, what OS is
-// (Ast_File.system), so a test can load a program for either system on any
-// host. no_preload leaves Preload out, for a test whose places have none.
+// (a workspace's further files); the texts, as `text`, aren't copied.
+// system, when not SYSTEM_NONE, is the system the program is built for,
+// what OS is (Ast_File.system), so a test can load a program for either
+// system on any host. no_preload leaves Preload out, for a test whose
+// places have none.
 // project, when given, is the program's project, in place of the one its
 // main file's path finds (a workspace's, its build program's), and its lock
 // isn't read again, nor its cache looked for again: a workspace uses its

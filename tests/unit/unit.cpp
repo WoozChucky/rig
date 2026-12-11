@@ -128,9 +128,11 @@ static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
 #endif
 
 // Starts this program again with MODE SECONDS (--sleep or
-// --close-and-sleep), giving it this one's stdin, stdout and stderr, and
-// gives its pid; 0 when it can't be started.
-static long long start_helper(const char *mode, const char *seconds) {
+// --close-and-sleep), giving it this one's stdin, stdout and stderr, or,
+// with stderr_only, its stderr alone (Windows: no stdin or stdout, this
+// one's made not inheritable first; Linux: /dev/null for both), and gives
+// its pid; 0 when it can't be started.
+static long long start_helper(const char *mode, const char *seconds, bool stderr_only = false) {
 #ifdef _WIN32
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -142,6 +144,12 @@ static long long start_helper(const char *mode, const char *seconds) {
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (stderr_only) {
+        SetHandleInformation(startup.hStdInput, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(startup.hStdOutput, HANDLE_FLAG_INHERIT, 0);
+        startup.hStdInput = nullptr;
+        startup.hStdOutput = nullptr;
+    }
     PROCESS_INFORMATION process = {};
     if (!CreateProcessW(path, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 0;
     CloseHandle(process.hProcess);
@@ -150,15 +158,17 @@ static long long start_helper(const char *mode, const char *seconds) {
 #else
     char self[] = "/proc/self/exe";
     char *child[] = {self, (char *)mode, (char *)seconds, nullptr};
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    if (stderr_only) {
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    }
     pid_t spawned;
-    if (posix_spawn(&spawned, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 0;
-    return (long long)spawned;
+    int error = posix_spawn(&spawned, "/proc/self/exe", &actions, nullptr, child, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    return error ? 0 : (long long)spawned;
 #endif
-}
-
-// --lsp-child tell's grandchild: --sleep SECONDS (start_helper).
-static long long start_sleeper(const char *seconds) {
-    return start_helper("--sleep", seconds);
 }
 
 // Helper modes for the tests that run this program as a child process:
@@ -252,7 +262,9 @@ static int helper_mode(int argc, char **argv) {
         //             on the stdout kept, whether a program it starts (a
         //             #run's) would inherit that stdout, and so hold the
         //             index's pipe open: "inherited" or "not inherited",
-        //             a line, exit 0;
+        //             a line, and "RIG_LSP_SERVER_PID kept", another, when
+        //             setting it aside left that in its environment;
+        //             exit 0;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0.
         Arena a = arena_make();
@@ -269,7 +281,7 @@ static int helper_mode(int argc, char **argv) {
                 fprintf(stderr, "can't set stdout aside: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
                 return 1;
             }
-            long long grandchild = start_sleeper("30");
+            long long grandchild = start_helper("--sleep", "30");
             if (grandchild <= 0) return 1;
             String pids = string_printf(&a, "%llu\n%lld\n", (unsigned long long)os_process_id(), grandchild);
             if (!os_write_file(str(argv[3]), pids)) return 1;
@@ -288,7 +300,9 @@ static int helper_mode(int argc, char **argv) {
             int flags = fcntl(kept->fd, F_GETFD);
             bool inherited = flags < 0 || !(flags & FD_CLOEXEC);
 #endif
-            return lsp_check_write(kept, str(inherited ? "inherited\n" : "not inherited\n")) ? 0 : 1;
+            String said = str(inherited ? "inherited\n" : "not inherited\n");
+            if (getenv("RIG_LSP_SERVER_PID")) said = string_printf(&a, STR_FMT "RIG_LSP_SERVER_PID kept\n", STR_ARG(said));
+            return lsp_check_write(kept, said) ? 0 : 1;
         }
         if (strcmp(mode, "sleep") == 0 && argc >= 4) {
 #ifdef _WIN32
@@ -376,6 +390,38 @@ static int helper_mode(int argc, char **argv) {
         arena_free(&a);
         return end == CHILD_EXITED ? 0 : 1;
     }
+#ifndef _WIN32
+    if (strcmp(argv[1], "--run-kept-as-server") == 0 && argc >= 3) {
+        // --run-kept-as-server PID: runs --lsp-child kept through
+        // lsp_run_child, as rig lsp runs a check, with RIG_LSP_SERVER_PID
+        // set to PID ("self": this process's, as rig lsp sets it), in this
+        // process, which has no other thread to read its environment
+        // meanwhile; then the child's stdout and stderr on its own, and its
+        // status as its own. A PID that isn't this process's is a server
+        // that died before the child set its stdout aside.
+        Arena a = arena_make();
+        String self = {};
+        if (!lsp_executable_path(&a, &self)) return 100;
+        if (strcmp(argv[2], "self") == 0) {
+            lsp_export_server_pid();
+        } else {
+            setenv("RIG_LSP_SERVER_PID", argv[2], 1);
+        }
+        Array<String> child = {};
+        array_add(&child, self);
+        array_add(&child, str("--lsp-child"));
+        array_add(&child, str("kept"));
+        Process_Result result = {};
+        String why = {};
+        Child_End end = lsp_run_child(&a, child, {}, {}, 10000, nullptr, &result, &why);
+        fwrite(result.out.data, 1, (size_t)result.out.count, stdout);
+        fwrite(result.err.data, 1, (size_t)result.err.count, stderr);
+        int status = end == CHILD_EXITED ? result.exit_code : 100;
+        array_free(&child);
+        arena_free(&a);
+        return status;
+    }
+#endif
     if (strcmp(argv[1], "--sleep") == 0) {
         // A program that runs too long, for os_run_for's timeout.
 #ifdef _WIN32
@@ -413,6 +459,18 @@ static int helper_mode(int argc, char **argv) {
         if (pid <= 0) return 1;
         if (tell) printf("%lld\n", pid);
         return 0;
+    }
+    if (strcmp(argv[1], "--leave-stderr-held") == 0 && argc >= 3) {
+        // --leave-stderr-held N starts this program again with --sleep N,
+        // giving it this one's stderr alone, prints its pid on stdout and a
+        // line on stderr, and exits with 3: a child that ends while what it
+        // started holds its stderr, as a #run's `system("sleep 30 &")`
+        // leaves rig lsp-check's.
+        long long pid = start_helper("--sleep", argv[2], true);
+        if (pid <= 0) return 1;
+        printf("%lld\n", pid);
+        fprintf(stderr, "the child's own\n");
+        return 3;
     }
     if (strcmp(argv[1], "--close-then-read") == 0) {
         // Ends its stdout and stderr, then reads its stdin to the end: a

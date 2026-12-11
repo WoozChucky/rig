@@ -212,7 +212,8 @@ struct Compilation {
     // Files whose texts are given in place of the disk's, an editor's
     // unsaved ones (Load_Options.overlay_paths, overlay_texts): only rig
     // lsp-check sets them. Both arrays are the caller's; the texts, as the
-    // main file's, aren't copied, so they last as long as the tree and d.
+    // main file's, aren't copied, so the caller keeps them alive as long as
+    // the tree and d.
     Array<String> overlay_paths;
     Array<String> overlay_texts;
     // When given, the files the #loads of the #if branches not taken name

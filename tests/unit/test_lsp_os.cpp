@@ -1,22 +1,23 @@
 // test_lsp_os.cpp: the language server's threads, lock and children
-// (src/lsp_os.h, issue #311). The children are this same program,
-// bin/unit-tests, with unit.cpp's --lsp-child, the stand-in for rig
-// lsp-check, and its other helpers (--fail-with, --close-and-sleep,
-// --close-then-read, --start-and-tell, --cwd, --spam): an answer, 8 MiB
-// each way, stderr cut to its first bytes, an exit status, a crash, the
+// (src/lsp_os.h, issue #311), and how rig lsp-check sets its stdout aside
+// (lsp_check_stdio and lsp_check_write, issue #310). The children are this
+// same program, bin/unit-tests, with unit.cpp's --lsp-child, the stand-in
+// for rig lsp-check (its modes tell and kept setting their stdout aside as
+// rig lsp-check does), and its other helpers (--fail-with,
+// --close-and-sleep, --close-then-read, --start-and-tell,
+// --leave-stderr-held, --run-child-and-wait, --cwd, --spam): an answer, 8
+// MiB each way, stderr cut to its first bytes, an exit status, a crash, the
 // time limit, a stop from another thread, a child that closes its output
-// and runs on, a grandchild holding the pipes or running on after the
-// child (holding its input too), eight children at once, a child that
-// never reads its input, an empty input, the input after the output has
-// ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
-// child and its grandchild killed with the process that runs it (with
-// unit.cpp's --run-child-and-wait, the child setting its stdout aside as
-// rig lsp-check does), the stdout it sets aside not inherited, nor setting
-// it aside stopping a debugger (Windows), a
-// directory, a relative path, a program that isn't there, and no handle
-// or descriptor left open by any of them; then the lock's waits and
-// wakes.
-// Time limits are generous, for a slow CI.
+// and runs on, a grandchild holding the pipes, its stderr alone, or
+// running on after the child (holding its input too), eight children at
+// once, a child that never reads its input, an empty input, the input
+// after the output has ended, a limit past 32 bits, SIGPIPE's default in
+// the child (Linux), the child and its grandchild killed with the process
+// that runs it, the stdout it sets aside not inherited, nor setting it
+// aside stopping a debugger (Windows), the server's pid it's given
+// (Linux), a directory, a relative path, a program that isn't there, and no
+// handle or descriptor left open by any of them; then the lock's waits and
+// wakes. Time limits are generous, for a slow CI.
 
 #include "test.h"
 
@@ -410,6 +411,31 @@ TEST(lsp_child_input_held_by_a_grandchild) {
     arena_free(&a);
 }
 
+TEST(lsp_child_stderr_held_by_a_grandchild) {
+    // The child ends, with status 3, while the sleeper it started holds its
+    // stderr alone for 30 seconds, as a #run's `system("sleep 30 &")` leaves
+    // rig lsp-check's: the run ends as the child did, at once, with its
+    // stdout, its status and what its stderr held, rather than at the limit
+    // with nothing; and the sleeper is killed.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--leave-stderr-held"));
+    array_add(&argv, str("30"));
+    Process_Result result = {};
+    String why = {};
+    s64 start = lsp_milliseconds();
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK(lsp_milliseconds() - start < 5000);
+    CHECK(!result.timed_out);
+    CHECK_EQ(result.exit_code, 3);
+    CHECK(ends_in(result.out, "\n"));
+    CHECK_STR(result.err, "the child's own\n");
+    CHECK(process_gone(&a, result.out));
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // One of lsp_child_eight_at_once's children, run on a thread of its own:
 // what it ran, and how it ended. The checks are the test's, on its own
 // thread, since the harness's aren't made for other threads.
@@ -603,6 +629,46 @@ TEST(lsp_child_kept_stdout_not_inherited) {
     array_free(&argv);
     arena_free(&a);
 }
+
+#ifndef _WIN32
+TEST(lsp_check_server_from_its_variable) {
+    // RIG_LSP_SERVER_PID's value when it's a pid's digits; else the parent
+    // the check started with.
+    CHECK_EQ(lsp_check_server("4321", 7), (pid_t)4321);
+    CHECK_EQ(lsp_check_server("2147483647", 7), (pid_t)2147483647);
+    CHECK_EQ(lsp_check_server(nullptr, 7), (pid_t)7);
+    const char *wrong[] = {"", "0", "-5", "+5", " 5", "5 ", "12x", "2147483648", "99999999999999999999"};
+    for (const char *value : wrong) CHECK_EQ(lsp_check_server(value, 7), (pid_t)7);
+}
+
+TEST(lsp_child_server_gone_before_it_starts) {
+    // The check's server is unit-tests --run-kept-as-server PID, whose
+    // child, --lsp-child kept, sets its stdout aside as rig lsp-check does.
+    // With the server's own pid in RIG_LSP_SERVER_PID, as rig lsp gives it,
+    // the child answers, and the variable is gone from its environment, for
+    // nothing a #run starts to inherit. With another pid, the server's
+    // parent's here, as if the server had died before the child asked for
+    // its death signal, which a parent read only then wouldn't see, the
+    // child gives up at once, rather than check for no one.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--run-kept-as-server"));
+    array_add(&argv, str("self"));
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 20000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "not inherited\n");
+    argv[2] = string_printf(&a, "%lld", (long long)getpid());
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 20000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 1);
+    CHECK_EQ(result.out.count, 0);
+    CHECK_STR(result.err, "can't set stdout aside: No such process\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
 
 #ifdef _WIN32
 TEST(lsp_child_stdout_aside_under_a_debugger) {

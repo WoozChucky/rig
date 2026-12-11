@@ -338,20 +338,22 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     }
     if (thread_count < 3) CloseHandle(in_write);  // no writer took it
 
-    // First the child, then its output's end (something it started may
-    // still hold the pipes), each within the time left and until the stop:
-    // the two readers' threads, not the writer's. Its input is written
-    // until both have ended, as on Linux, and then the rest is dropped,
-    // even when something the child started holds its stdin: the job is
-    // killed however the run ended (late or stopped, the child and
-    // everything it started; ended, whatever it started that runs on), which
-    // ends the writer too.
+    // First the child, then its stdout's end (something it started may
+    // still hold the pipe), each within the time left and until the stop:
+    // the stdout reader's thread, not the stderr reader's nor the writer's.
+    // Its input is written until both have ended, as on Linux, and then the
+    // rest is dropped, even when something the child started holds its
+    // stdin: the job is killed however the run ended (late or stopped, the
+    // child and everything it started; ended, whatever it started that runs
+    // on), which ends the writer too. Its stderr's end isn't waited for:
+    // something the child started may hold it long after the child has gone
+    // (a #run's `system("start /b ping -n 30 127.0.0.1")`). Killing the job
+    // closes every copy of the pipe a process in it held, and its reader
+    // then reads what the pipe holds, to its end, as on Linux.
     ULONGLONG deadline = milliseconds ? GetTickCount64() + (ULONGLONG)milliseconds : 0;
     HANDLE stop_event = stop ? stop->event : nullptr;
     Child_End end = error ? CHILD_NOT_STARTED : wait_or_stop(process.hProcess, stop_event, deadline);
-    for (DWORD i = 0; i < thread_count && i < 2 && end == CHILD_EXITED; i++) {
-        end = wait_or_stop(threads[i], stop_event, deadline);
-    }
+    if (thread_count && end == CHILD_EXITED) end = wait_or_stop(threads[0], stop_event, deadline);
     kill_job(job, process.hProcess, threads, thread_count);
     result->timed_out = end == CHILD_TIMED_OUT;
     close_handles(threads, 3);
@@ -371,6 +373,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     if (end == CHILD_NOT_STARTED) *why = child_error_reason(a, error);
     return end;
 }
+
+// The job ends a check with the server, whenever the server dies.
+void lsp_export_server_pid() {}
 
 void lsp_stdio_binary() {
     _setmode(_fileno(stdin), _O_BINARY);
