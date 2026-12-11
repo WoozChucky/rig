@@ -215,12 +215,16 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // read whole, one at the very token the global stopped at too (`x := 1
     // f ::`). A global later on the line is read by itself, so a '::' after
     // its type is its own mistake, said once, and it keeps its name too,
-    // after a failed global or stray tokens alike. A #run's or an #if's
-    // expression that read the name is a
-    // stray directive in front of a declaration, as a stray '*' is: the
-    // declaration is read whole, from its name, its own errors too
-    // (`#run N :: ;`). A #run whose name is on the next line isn't resumed
-    // at, as the search keeps to the line: main is lost, but nothing crashes.
+    // after a failed global or stray tokens alike; but not a name followed
+    // by ':' that the failed global read itself (`x: W : 5;`), which is the
+    // global's as W '::' is. A #run's or an #if's expression that read the
+    // name is a stray directive in front of a declaration, as a stray '*'
+    // is: the declaration is read whole, from its name, its own errors too
+    // (`#run N :: ;`), a global too (`#run g: int = 5;`). A #run whose name
+    // is on the next line isn't resumed at, as the search keeps to the line:
+    // main is lost, but nothing crashes. A member's name after a '.' is no
+    // declaration's (`#run a.b ::`), nor is a for's named iterator, as a '}'
+    // too many leaves a body's for at the top level: one message each.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -242,10 +246,23 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
          "1:18: expected ';', found integer literal\n1:26: expected ';', found '::'\n", "(broken counter)\n(broken y)\n"},
         {"*greet: W :: 5;\n", "1:1: expected identifier, found '*'\n1:11: expected ';', found '::'\n",
          "(broken greet)\n"},
+        {"x: W :: 5; y := V :: 6;\n", "1:6: expected ';', found '::'\n1:19: expected ';', found '::'\n",
+         "(broken x)\n(broken y)\n"},
+        {"x: W : 5; y: int = 2;\n", "1:6: expected ';', found ':'\n", "(broken x)\n(var y int (int 2))\n"},
+        {"x := 1 + y: int = 2;\n", "1:11: expected ';', found ':'\n", "(broken x)\n"},
+        {"x: W : 5;\n", "1:6: expected ';', found ':'\n", "(broken x)\n"},
+        {"#run g: int = 5;\n", "1:7: expected ';', found ':'\n", "(var g int (int 5))\n"},
+        {"#if g: int = 5;\n", "1:6: expected '{', found ':'\n", "(var g int (int 5))\n"},
         {"#run main :: () {}\n", "1:11: expected ';', found '::'\n", "(proc main (params) (block))\n"},
         {"#if main :: () {}\n", "1:10: expected '{', found '::'\n", "(proc main (params) (block))\n"},
         {"#run N :: ;\n", "1:8: expected ';', found '::'\n1:11: expected an expression, found ';'\n", "(broken N)\n"},
         {"#run\nmain :: () {}\n", "2:6: expected ';', found '::'\n", "(broken)\n"},
+        {"#run a.b :: 1;\n", "1:10: expected ';', found '::'\n", "(broken)\n"},
+        {"* a.b :: 1;\n", "1:1: expected identifier, found '*'\n", "(broken)\n"},
+        {"#if OS == .WINDOWS :: 2; } else { k :: 3; }\n", "1:20: expected '{', found '::'\n", "(broken)\n"},
+        {"main :: () {}\n    for i: xs { }\n", "2:5: expected identifier, found 'for'\n",
+         "(proc main (params) (block))\n(broken)\n"},
+        {"x := 1 for i: xs { }\n", "1:8: expected ';', found 'for'\n", "(broken x)\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         Token_List *list = src(cases[i].text);

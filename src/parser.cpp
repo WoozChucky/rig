@@ -4866,9 +4866,13 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // declaration, `* operator + :: (a: Vec2, b: Vec2) ...` (operator_at), is
 // found as IDENT '::' is, at its keyword. So is a global's, IDENT ':' or
 // IDENT ':=' (`*greet: W :: 5;`, `x: W :: 5; y: V :: 6;`): outside every
-// parenthesis and brace nothing else puts a ':' after a name. The global
-// is read by itself, so its own failure passes over what it read, and it
-// keeps its name; the search would otherwise find its type's name, W or V.
+// parenthesis and brace only a for's named iterator, `for i: xs`, puts a
+// ':' after a name too, and a for is a statement, which no declaration
+// follows on its line, so a 'for' ends the search as a '(' does. The
+// global is read by itself, so its own failure passes over what it read,
+// and it keeps its name; the search would otherwise find its type's name,
+// W or V. A name after a '.' is a member's (`#run a.b :: 1;`, `#if OS ==
+// .WINDOWS ::`), never a declaration's, so the search passes over it.
 //
 // The failed attempt may have read such a name itself (p->next is where it
 // stopped). A global reads one as its type or value, `l: W ::` half typed
@@ -4889,8 +4893,10 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     // The token after i always exists: the loop stops at TOKEN_EOF, the last.
     for (s64 i = start; p->tokens[i].kind != TOKEN_EOF && p->tokens[i].pos.line == line; i++) {
         Token_Kind kind = p->tokens[i].kind;
-        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE) return -1;
+        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE || kind == TOKEN_FOR) return -1;
         if (kind == TOKEN_RBRACE && p->branches > 0) return -1;
+        // A member's name, as in `#run a.b ::`, is never a declaration's.
+        if (i > start && p->tokens[i - 1].kind == TOKEN_DOT) continue;
         if ((kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) || operator_at(p, i)) {
             if (i == start) return -1;
             if (i >= p->next || !named) return i;
