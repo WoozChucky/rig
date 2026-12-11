@@ -1260,10 +1260,10 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     const String *given_text = nullptr;
     Test_Target target = {};
     bool loaded = true;
+    // A module's named by its directory, as rig test DIR names it: "'DIR'
+    // has no module.rig", "'DIR' isn't the module 'N' this project finds".
+    String dir = module ? path_directory(in->main, HOST_IS_WINDOWS) : String{};
     if (module) {
-        // Named by its directory, as rig test DIR names it: "'DIR' has no
-        // module.rig".
-        String dir = path_directory(in->main, HOST_IS_WINDOWS);
         loaded = test_target_of_module(a, dir, dir, &target);
         path = target.path;
         given_text = &target.text;
@@ -1275,7 +1275,7 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     }
     s32 only_scope = -1;  // a module's: its tests alone
     if (loaded) loaded = compilation_load(&c, lsp_check_main_path(a, path, directory), false, {}, {}, given_text);
-    if (loaded && module) loaded = test_module_is_given(&c, &target, in->main, &only_scope);
+    if (loaded && module) loaded = test_module_is_given(&c, &target, dir, &only_scope);
 
     Json_Writer w = {};
     if (loaded) {

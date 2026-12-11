@@ -14,10 +14,11 @@
 // after the output has ended, a limit past 32 bits, SIGPIPE's default in
 // the child (Linux), the child and its grandchild killed with the process
 // that runs it, the stdout it sets aside not inherited, nor setting it
-// aside stopping a debugger (Windows), the server's pid it's given
-// (Linux), a directory, a relative path, a program that isn't there, and no
-// handle or descriptor left open by any of them; then the lock's waits and
-// wakes. Time limits are generous, for a slow CI.
+// aside stopping a debugger (Windows), the server's pid it's given, by
+// rig lsp's own code too (--lsp-server, Linux), a directory, a relative
+// path, a program that isn't there, and no handle or descriptor left open
+// by any of them; then the lock's waits and wakes. Time limits are
+// generous, for a slow CI.
 
 #include "test.h"
 
@@ -666,6 +667,109 @@ TEST(lsp_child_server_gone_before_it_starts) {
     CHECK_EQ(result.out.count, 0);
     CHECK_STR(result.err, "can't set stdout aside: No such process\n");
     array_free(&argv);
+    arena_free(&a);
+}
+
+// Writes `body` on `fd`, framed as an editor frames a message.
+static bool write_message(Arena *a, int fd, String body) {
+    String message = string_printf(a, "Content-Length: %lld\r\n\r\n" STR_FMT, (long long)body.count, STR_ARG(body));
+    for (s64 at = 0; at < message.count;) {
+        ssize_t n = write(fd, message.data + at, (size_t)(message.count - at));
+        if (n <= 0) return false;
+        at += n;
+    }
+    return true;
+}
+
+// Reads `fd` onto `log` until `done` says it has what it waits for, the
+// end is read, or `until` (lsp_milliseconds) has passed: whether `done`
+// said so, or, with no `done`, whether the end was read.
+static bool read_log(Arena *a, int fd, String *log, bool (*done)(String), s64 until) {
+    for (;;) {
+        if (done && done(*log)) return true;
+        s64 now = lsp_milliseconds();
+        if (now >= until) return false;
+        struct pollfd ready = {fd, POLLIN, 0};
+        if (poll(&ready, 1, (int)(until - now)) <= 0) continue;
+        char bytes[4096];
+        ssize_t n = read(fd, bytes, sizeof bytes);
+        if (n <= 0) return !done;
+        *log = string_printf(a, STR_FMT "%.*s", STR_ARG(*log), (int)n, bytes);
+    }
+}
+
+// Whether the log has the stand-in's whole line (unit.cpp's
+// lsp_check_stand_in).
+static bool log_has_pid_line(String log) {
+    s64 at = index_of(log, "RIG_LSP_SERVER_PID");
+    return at >= 0 && index_of(string_slice(log, at, log.count - at), "\n") >= 0;
+}
+
+TEST(lsp_server_gives_checks_its_pid) {
+    // rig lsp's own code, command_lsp, run by unit-tests --lsp-server, so
+    // that its checker is unit-tests lsp-check, unit.cpp's stand-in, which
+    // says on stderr, a line the server logs, whether RIG_LSP_SERVER_PID,
+    // in the environment it started with, was its parent's pid, the
+    // server's (lsp_export_server_pid). Nothing else would notice a server
+    // that didn't give it: a check's parent is the server unless the
+    // server died first. The server is given a document to check, its
+    // input kept open until the log has the line, then shut down.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String dir = path_absolute(&a, os_current_directory(&a), str(".build/lsp_server_gives_checks_its_pid"), false);
+    CHECK(os_remove_tree(dir));
+    CHECK(os_make_directory(dir));
+    String uri = lsp_uri_from_path(&a, path_absolute(&a, dir, str("main.rig"), false));
+    const char *program = string_cstr(&a, unit_tests_path(&a));
+    char *argv[] = {(char *)program, (char *)"--lsp-server", nullptr};
+    int in[2] = {-1, -1}, err[2] = {-1, -1};
+    CHECK(pipe2(in, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, err[1], 2);
+    pid_t server = 0;
+    int spawned = posix_spawn(&server, program, &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(in[0]);
+    close(err[1]);
+    CHECK_EQ(spawned, 0);
+    String log = {};
+    // A server gone early fails a write with EPIPE rather than end this
+    // process with SIGPIPE.
+    void (*pipe_action)(int) = signal(SIGPIPE, SIG_IGN);
+    if (spawned == 0) {
+        s64 until = lsp_milliseconds() + 30000;
+        String open = string_printf(&a,
+                                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                                    "{\"uri\":\"" STR_FMT "\",\"languageId\":\"rig\",\"version\":1,"
+                                    "\"text\":\"main :: () {}\\n\"}}}",
+                                    STR_ARG(uri));
+        CHECK(write_message(&a, in[1],
+                            str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                "{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}")));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")));
+        CHECK(write_message(&a, in[1], open));
+        CHECK(read_log(&a, err[0], &log, log_has_pid_line, until));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}")));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")));
+        close(in[1]);
+        in[1] = -1;
+        bool ended = read_log(&a, err[0], &log, nullptr, until);
+        CHECK(ended);
+        if (!ended) kill(server, SIGKILL);
+        int status = 1;
+        waitpid(server, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    if (in[1] >= 0) close(in[1]);
+    close(err[0]);
+    signal(SIGPIPE, pipe_action);
+    bool given = contains(log, ": RIG_LSP_SERVER_PID is the server's pid\n");
+    CHECK(given);
+    if (!given) fprintf(stderr, "the server's log:\n" STR_FMT, STR_ARG(log));
+    os_remove_tree(dir);
     arena_free(&a);
 }
 #endif

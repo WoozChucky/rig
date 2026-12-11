@@ -450,9 +450,9 @@ TEST(lsp_check_not_loaded_library_file) {
 TEST(lsp_check_module_refused) {
     // vendor/shapes, in a project whose `shapes` is modules/shapes: the
     // module is refused once the program is loaded, as rig test DIR refuses
-    // it, and the index says "loaded" false, with no modules, its made main
-    // file still made and not the project's, and modules/shapes/module.rig
-    // the project's.
+    // it, naming the directory as that does, and the index says "loaded"
+    // false, with no modules, its made main file still made and not the
+    // project's, and modules/shapes/module.rig the project's.
     Arena a = arena_make();
     String dir = index_test_directory(&a, "refused");
     index_test_file(&a, dir, "rig.lock", str("rig.lock 1\n"));
@@ -463,7 +463,8 @@ TEST(lsp_check_module_refused) {
     CHECK_STR(said, string_cstr(&a, string_printf(&a,
                                                   "rig: error: '" STR_FMT "' isn't the module 'shapes' this project "
                                                   "finds; that is '" STR_FMT "'\n",
-                                                  STR_ARG(module), STR_ARG(path_directory(found, HOST_IS_WINDOWS)))));
+                                                  STR_ARG(path_directory(module, HOST_IS_WINDOWS)),
+                                                  STR_ARG(path_directory(found, HOST_IS_WINDOWS)))));
     bool loaded = true, flag = false;
     CHECK(json_bool(json_get(index, "loaded"), &loaded) && !loaded);
     CHECK(!json_get(index, "modules"));

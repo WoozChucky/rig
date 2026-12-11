@@ -20,6 +20,8 @@
 //                               as bin/run-tests does with every tests/run and
 //                               tests/errors program; --dump writes the main
 //                               file's names, as tests/names/NAME.names holds them
+//   bin/unit-tests lsp-check    (Linux) not a filter: the stand-in for rig lsp-check
+//                               that --lsp-server, rig lsp itself, starts
 
 #include "../../src/all.cpp"
 #include "test.h"
@@ -170,6 +172,38 @@ static long long start_helper(const char *mode, const char *seconds, bool stderr
     return error ? 0 : (long long)spawned;
 #endif
 }
+
+#ifndef _WIN32
+// --lsp-server's usage, which it never says: it's given no words.
+static void lsp_server_usage() {
+    fprintf(stderr, "usage: unit-tests --lsp-server\n");
+}
+
+// unit-tests lsp-check, the stand-in for rig lsp-check that --lsp-server's
+// server starts (command_lsp's checker is its own executable's lsp-check),
+// for test_lsp_os.cpp: its input read whole, then a line on stderr, which
+// the server logs, saying whether RIG_LSP_SERVER_PID, in the environment
+// it started with, was its parent's pid, the server's; no answer, exit 1.
+static int lsp_check_stand_in() {
+    Arena a = arena_make();
+    String input = {};
+    if (!os_read_stdin(&a, &input)) {
+        fprintf(stderr, "can't read stdin: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+        arena_free(&a);
+        return 1;
+    }
+    const char *named = getenv("RIG_LSP_SERVER_PID");
+    char parent[32];
+    snprintf(parent, sizeof parent, "%lld", (long long)getppid());
+    if (named && strcmp(named, parent) == 0) {
+        fprintf(stderr, "RIG_LSP_SERVER_PID is the server's pid\n");
+    } else {
+        fprintf(stderr, "RIG_LSP_SERVER_PID is %s, the server's pid %s\n", named ? named : "not set", parent);
+    }
+    arena_free(&a);
+    return 1;
+}
+#endif
 
 // Helper modes for the tests that run this program as a child process:
 // test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp and test_interp.cpp.
@@ -418,6 +452,15 @@ static int helper_mode(int argc, char **argv) {
         fwrite(result.err.data, 1, (size_t)result.err.count, stderr);
         int status = end == CHILD_EXITED ? result.exit_code : 100;
         array_free(&child);
+        arena_free(&a);
+        return status;
+    }
+    if (strcmp(argv[1], "--lsp-server") == 0) {
+        // --lsp-server: rig lsp itself, command_lsp, on this process's
+        // stdin and stdout, its log on stderr; its checker is then this
+        // program's lsp-check, the stand-in main runs.
+        Arena a = arena_make();
+        int status = command_lsp(&a, {}, lsp_server_usage);
         arena_free(&a);
         return status;
     }
@@ -763,6 +806,10 @@ int main(int argc, char **argv) {
         }
         return mode.status;
     }
+#ifndef _WIN32
+    // Not a helper's --word: the word rig lsp gives the checker it starts.
+    if (argc == 2 && strcmp(argv[1], "lsp-check") == 0) return lsp_check_stand_in();
+#endif
     if (argc >= 2 && strncmp(argv[1], "--", 2) == 0) {
         int status = helper_mode(argc, argv);
         if (status >= 0) return status;

@@ -39,10 +39,9 @@
 // walked first, so that's theirs, but for a declaration the checker makes
 // only in a body it checks (a tagged union's case's it, the guessed it of
 // a switch with no type to go by), which a generic's own body has none of:
-// that's the clone's
-// that first reaches it, its shadow's, or an instance's where the shadow
-// made none. A top-level #if's branches not taken, never checked either,
-// declare theirs too, as an #if's in a body do.
+// that's the clone's that first reaches it, its shadow's, or an instance's
+// where the shadow made none. A top-level #if's branches not taken, never
+// checked either, declare theirs too, as an #if's in a body do.
 // A declaration the checker made with no name of its own written at its
 // place, the implicit it and it_index of a for (at its 'for') and a
 // tagged union's case's it (at its 'case'), is one too, so what names it
