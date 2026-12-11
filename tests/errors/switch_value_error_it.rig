@@ -1,0 +1,7 @@
+// A switch whose value has an error declares a guessed it, of no type,
+// in each case, as one whose value failed to parse does: its uses say
+// nothing more, as a tagged union's would (spec 6.11).
+
+main :: () {
+    if nosuch == { case .rect; w := it.w; case; }
+}

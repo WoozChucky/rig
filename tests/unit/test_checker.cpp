@@ -20831,3 +20831,95 @@ TEST(whole_value_messages_span_the_value) {
                                             two_ways, two_ways, two_ways, two_ways, two_ways)));
     arena_free(&a);
 }
+
+// A check that runs no compile-time code (Ast_File.no_compile_time_code,
+// issue #310), rig lsp-check's for a workspace the editor doesn't trust:
+// no expression #run and no #modify block runs, each as one that failed,
+// so what needs it says nothing more (has_failed_run).
+
+// check_with_preload's messages for `text`, checked with
+// no_compile_time_code set; its tree in *tree when given, in the arena.
+static String check_without_compile_time_code(Arena *a, const char *text, Ast_File **tree = nullptr) {
+    Diagnostics d = {};
+    Ast_File *file = load_program(a, &d, str("test.rig"), str(text));
+    CHECK_STR(file->load_failure, "");
+    file->no_compile_time_code = true;
+    check(file, a, &d);
+    diag_sort(&d);
+    String result = messages(a, &d);
+    diag_free(&d);
+    if (tree) *tree = file;
+    return result;
+}
+
+TEST(no_compile_time_code_run_unknown) {
+    // A constant whose value is a #run has none: what it sizes, a local it
+    // gives a value, and an #if inside a body whose condition needs it say
+    // nothing more, and neither branch is checked.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    const char *text = "count :: () -> int { return 3; }\n"
+                       "N :: #run count();\n"
+                       "arr: [N]int;\n"
+                       "main :: () { k := N; x: [N]int; #if N > 2 { a := 1; } else { b := 2; } }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text, &tree), "");
+    Ast_Const *n = (Ast_Const *)top_level_named(tree, "N");
+    CHECK_EQ(n->value->kind, AST_RUN);
+    Ast_Run *run = (Ast_Run *)n->value;
+    CHECK(run->checked);
+    CHECK(!run->value);
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_modify_unknown) {
+    // A generic struct's #modify block doesn't run: its use has no
+    // instance, and says nothing. Trusted, the block runs and refuses.
+    Arena a = arena_make();
+    const char *text = "Box :: struct (T: Type) #modify { return false, \"never\"; } { v: T; }\n"
+                       "t: Box(int);\n"
+                       "main :: () {}\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "2:4: 'Box' refused T = int: never\n");
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_opens_no_library) {
+    // A #run whose code calls a #library's procedure doesn't run, so the
+    // library is never opened. Trusted, it runs, and finds no library.
+    Arena a = arena_make();
+    const char *text = "lib :: #library \"no_such_library_310\";\n"
+                       "f :: () -> s32 #foreign lib;\n"
+                       "N :: #run f();\n"
+                       "main :: () {}\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK(starts_with(check_with_preload(&a, text),
+                      "3:6: #run failed: runtime error: #run can't call 'f': lib has no dynamic library here "
+                      "(looked for "));
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_c_string_argument) {
+    // A string #run with no value, given to C's '...', might have been a
+    // literal: it says nothing.
+    Arena a = arena_make();
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "name :: () -> string { return \"rig\"; }\n"
+                       "main :: () { printf(\"%s\\n\", #run name()); }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_tagged_switch) {
+    // A switch on a constant whose #run gave no value has no type: its
+    // cases each declare a guessed it, whose uses say nothing more.
+    Arena a = arena_make();
+    const char *text = "Rect :: struct { w: int; h: int; }\n"
+                       "Shape :: union #tagged { rect: Rect; none: void; }\n"
+                       "make :: () -> Shape { return .{rect = .{2, 3}}; }\n"
+                       "B :: #run make();\n"
+                       "main :: () { if B == { case .rect; w := it.w; case; } }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}

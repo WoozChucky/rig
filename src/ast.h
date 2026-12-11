@@ -1450,6 +1450,16 @@ struct Ast_File {
     // checks the top-level #ifs' conditions and what they reach before
     // check() does, keeps what check() would. False by default.
     bool editor;
+    // Set by rig lsp-check for a workspace the editor doesn't trust (issue
+    // #310), after loading, before check(): no expression #run and no
+    // #modify block runs. Each is still checked, with what it reaches, so
+    // its own mistakes are said, but is then as one that failed, said
+    // already: the #run has no value and the block gives no instance, so
+    // what needs them says nothing more (check_run.cpp's has_failed_run).
+    // Top-level #runs never run in a check anyway, and nothing else runs
+    // code while compiling, so no #library is opened either. rig build, rig
+    // test and rig check never set it. False by default.
+    bool no_compile_time_code;
     // In editor mode, the shadow of each generic procedure that isn't
     // broken, in the order of procs (check_generic.cpp's
     // check_generic_shadows): its body checked once more, its parameters

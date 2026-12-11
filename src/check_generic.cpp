@@ -2003,7 +2003,10 @@ void check_generic_modify(Checker *c, Ast *generic) {
 //    refuses a use while a top-level #if's condition is decided, when the
 //    block has a mistake (the generic's, Ast_Modify.had_errors, so the uses
 //    say nothing more), or when the use is the block's own, from inside it
-//    or from code it reaches: each said by check_modify.
+//    or from code it reaches: each said by check_modify. In a check that
+//    runs no compile-time code (Ast_File.no_compile_time_code), the block
+//    checked, false: it never runs, and its uses say nothing, as when it
+//    failed (3).
 // 2. The block's cache (Ast_Modify.runs), the generic's, program-wide: a
 //    run given the same bindings, compared as find_instance compares an
 //    instance's (same_bindings). With none, the bindings given are made
@@ -2037,6 +2040,10 @@ void check_generic_modify(Checker *c, Ast *generic) {
 static bool modify_bindings(Checker *c, Ast_Modify *modify, String name, String shown,
                             Array<Generic_Binding> *bindings, Position at, Position used_at, bool of_struct) {
     if (!check_modify(c, modify, name, at, *bindings)) return false;
+    // A check that runs no compile-time code (Ast_File.no_compile_time_code)
+    // runs no block: checked above, it gives no instance, as one that
+    // failed, said already.
+    if (c->file->no_compile_time_code) return false;
     Array<Generic_Binding> &given = *bindings;
     Modify_Run *run = nullptr;
     for (s64 i = 0; i < modify->runs.count && !run; i++) {

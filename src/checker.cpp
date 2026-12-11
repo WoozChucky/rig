@@ -3517,7 +3517,11 @@ static String case_key(Type *t, Ast *value) {
 // does (check_condition). When x isn't switchable, the cases' values are
 // checked against nothing but their own types (check_value, so a .FREE
 // among them says nothing more), and the switch is `failed`, as one whose
-// x had an error.
+// x had an error. Whenever the switch has no type to go by (x's error, or
+// x not switchable, said; a #run's with no value, has_failed_run; or x
+// failed to parse), it might have been meant on a tagged union, so each
+// case declares a guessed `it`, of no type, whose uses say nothing more
+// (spec 6.11).
 //
 // Each case's value converts to x's type as an assignment's value does
 // (check_convert: .FREE takes the enum, an untyped constant the integer
@@ -3642,10 +3646,13 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             cases_fine &= fine;
         }
         push_scope(c, k);
-        // A switched value that failed to parse (spec 9.2) might have been a
-        // tagged union's, whose cases each have an `it`: declared here as a
-        // guess, with no type, its uses say nothing more.
-        if (is_broken_value(s->value)) {
+        // A switch with no type to go by, after its value's error (said, or
+        // a #run's with no value: has_failed_run), or a value that failed to
+        // parse (spec 9.2), might have been a tagged union's, whose cases
+        // each have an `it`: declared here as a guess, with no type, its
+        // uses say nothing more, and a case's own `it` wins over it
+        // silently.
+        if (!t || is_broken_value(s->value)) {
             Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
             it->name = str("it");
             it->is_guess = true;
