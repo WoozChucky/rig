@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":"rig/watch","method":"client/registerCapability","params":{"registrations":[{"id":"rig/watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.rig"},{"globPattern":"**/rig.lock"},{"globPattern":"**/*","kind":5}]}}]}}
+{"jsonrpc":"2.0","id":9,"result":null}

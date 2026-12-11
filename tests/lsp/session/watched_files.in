@@ -1,0 +1,12 @@
+// A client that can register file watchers is asked, after initialized,
+// to watch the workspace's .rig files and rig.lock files, and every path's
+// creation and deletion, so a folder renamed or deleted is told of; its
+// answer is taken, and so are the changes it then reports: a file's, a
+// deleted folder's and a created one's (none of them in the workspace).
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"workspace":{"didChangeWatchedFiles":{"dynamicRegistration":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":"rig/watch","result":null}
+{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":"file:///p/a.rig","type":2}]}}
+{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":"file:///p/old","type":3},{"uri":"file:///p/new","type":1}]}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

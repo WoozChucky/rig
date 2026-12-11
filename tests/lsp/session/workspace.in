@@ -1,0 +1,7 @@
+// A workspace folder, tests/lsp/session/workspace: main.rig, which loads
+// world.rig. The session ends as written whatever rig lsp does with the
+// folder's files.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@WORKSPACE@","name":"workspace"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

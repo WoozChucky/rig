@@ -1,0 +1,3 @@
+#load "world.rig";
+
+main :: () { greet(); }

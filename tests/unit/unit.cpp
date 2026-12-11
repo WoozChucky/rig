@@ -127,7 +127,8 @@ static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
 }
 #endif
 
-// Helper modes for test_os.cpp, which runs this program as a child process.
+// Helper modes for the tests that run this program as a child process:
+// test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp and test_interp.cpp.
 static int helper_mode(int argc, char **argv) {
 #ifdef _WIN32
     // Bytes out exactly as written: no \n turned into \r\n.
@@ -194,6 +195,118 @@ static int helper_mode(int argc, char **argv) {
         }
         return 0;
     }
+    if (strcmp(argv[1], "--lsp-child") == 0 && argc >= 3) {
+        // The stand-in for rig lsp-check, for test_lsp_os.cpp and the
+        // server's tests: it reads its input whole first, as rig lsp-check
+        // does, then, by MODE:
+        //   echo      the input back on stdout, a line on stderr (a #run's
+        //             output), exit 0;
+        //   noisy     as echo, with 700 lines of 99 x's on stderr instead,
+        //             70,000 bytes, more than the server logs;
+        //   sleep MS  MS milliseconds, then as echo;
+        //   exit N    nothing written, exit N;
+        //   crash     a write through a null pointer;
+        //   garbage   a line that isn't JSON on stdout, exit 0;
+        //   print TEXT  TEXT on stdout, exit 0;
+        //   tell FILE  its pid in FILE, a line, then 30 seconds' sleep,
+        //             then as echo;
+        //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
+        //             on stdout, exit 0.
+        Arena a = arena_make();
+        String input = {};
+        if (!os_read_stdin(&a, &input)) {
+            fprintf(stderr, "can't read stdin: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+            return 1;
+        }
+        const char *mode = argv[2];
+        const char *sleep_for = argc >= 4 ? argv[3] : "0";
+        if (strcmp(mode, "tell") == 0 && argc >= 4) {
+            if (!os_write_file(str(argv[3]), string_printf(&a, "%llu\n", (unsigned long long)os_process_id()))) return 1;
+            sleep_for = "30000";
+            mode = "sleep";
+        }
+        if (strcmp(mode, "sleep") == 0 && argc >= 4) {
+#ifdef _WIN32
+            Sleep((DWORD)atoi(sleep_for));
+#else
+            long ms = atol(sleep_for);
+            struct timespec pause = {ms / 1000, ms % 1000 * 1000000};
+            nanosleep(&pause, nullptr);
+#endif
+            mode = "echo";
+        }
+        if (strcmp(mode, "echo") == 0) {
+            fwrite(input.data, 1, (size_t)input.count, stdout);
+            fprintf(stderr, "a #run printed this\n");
+            return 0;
+        }
+        if (strcmp(mode, "noisy") == 0) {
+            fwrite(input.data, 1, (size_t)input.count, stdout);
+            char line[101];
+            memset(line, 'x', 99);
+            line[99] = '\n';
+            line[100] = 0;
+            for (int i = 0; i < 700; i++) fputs(line, stderr);
+            return 0;
+        }
+        if (strcmp(mode, "exit") == 0 && argc >= 4) return atoi(argv[3]);
+        if (strcmp(mode, "crash") == 0) {
+#ifdef _WIN32
+            SetErrorMode(SEM_NOGPFAULTERRORBOX);  // no dialog box waiting for a click
+#else
+            struct rlimit no_core = {0, 0};  // no core file left where it runs
+            setrlimit(RLIMIT_CORE, &no_core);
+#endif
+            // The pointer is volatile, so the compiler can't know it's null
+            // and drop the write, or make it a trap of another kind.
+            int *volatile nothing = nullptr;
+            *nothing = 1;
+            return 0;
+        }
+        if (strcmp(mode, "garbage") == 0) {
+            printf("not json\n");
+            return 0;
+        }
+        if (strcmp(mode, "print") == 0 && argc >= 4) {
+            fputs(argv[3], stdout);
+            return 0;
+        }
+#ifndef _WIN32
+        if (strcmp(mode, "signals") == 0) {
+            // A null new mask and action only read the current ones.
+            sigset_t mask;
+            pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+            struct sigaction action;
+            sigaction(SIGPIPE, nullptr, &action);
+            printf("SIGPIPE %s, %s\n", sigismember(&mask, SIGPIPE) ? "blocked" : "not blocked",
+                   action.sa_handler == SIG_IGN ? "ignored" : action.sa_handler == SIG_DFL ? "default" : "handled");
+            return 0;
+        }
+#endif
+        fprintf(stderr, "unknown --lsp-child mode %s\n", mode);
+        return 2;
+    }
+    if (strcmp(argv[1], "--run-child-and-wait") == 0 && argc >= 3) {
+        // --run-child-and-wait FILE: runs --lsp-child tell FILE through
+        // lsp_run_child, with no time limit and no stop, as rig lsp runs a
+        // check, and waits for it: test_lsp_os.cpp kills this process
+        // meanwhile, as an editor may kill rig lsp, and on Windows the
+        // child must die with it.
+        Arena a = arena_make();
+        Array<String> child = {};
+        String self = {};
+        if (!lsp_executable_path(&a, &self)) return 1;
+        array_add(&child, self);
+        array_add(&child, str("--lsp-child"));
+        array_add(&child, str("tell"));
+        array_add(&child, str(argv[2]));
+        Process_Result result = {};
+        String why = {};
+        Child_End end = lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why);
+        array_free(&child);
+        arena_free(&a);
+        return end == CHILD_EXITED ? 0 : 1;
+    }
     if (strcmp(argv[1], "--sleep") == 0) {
         // A program that runs too long, for os_run_for's timeout.
 #ifdef _WIN32
@@ -217,14 +330,21 @@ static int helper_mode(int argc, char **argv) {
 #endif
         return 0;
     }
-    if (strcmp(argv[1], "--spawn-sleeper") == 0) {
-        // Starts this program again with --sleep N, giving it this one's
-        // stdout and stderr, and ends at once: the sleeper holds the pipes.
+    if (strcmp(argv[1], "--spawn-sleeper") == 0 || (strcmp(argv[1], "--start-and-tell") == 0 && argc >= 4)) {
+        // --spawn-sleeper N starts this program again with --sleep N,
+        // giving it this one's stdout and stderr, and ends at once: the
+        // sleeper holds the pipes. --start-and-tell MODE N starts it with
+        // MODE N instead (--sleep or --close-and-sleep), and prints the new
+        // process's pid on stdout before it ends, so test_lsp_os.cpp can
+        // see that it was killed.
+        bool tell = strcmp(argv[1], "--start-and-tell") == 0;
+        const char *mode = tell ? argv[2] : "--sleep";
+        const char *seconds = tell ? argv[3] : argv[2];
 #ifdef _WIN32
         wchar_t path[MAX_PATH];
         GetModuleFileNameW(nullptr, path, MAX_PATH);
         wchar_t command[MAX_PATH + 64];
-        swprintf(command, MAX_PATH + 64, L"\"%ls\" --sleep %hs", path, argv[2]);
+        swprintf(command, MAX_PATH + 64, L"\"%ls\" %hs %hs", path, mode, seconds);
         STARTUPINFOW startup = {};
         startup.cb = sizeof startup;
         startup.dwFlags = STARTF_USESTDHANDLES;
@@ -235,12 +355,32 @@ static int helper_mode(int argc, char **argv) {
         if (!CreateProcessW(path, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 1;
         CloseHandle(process.hProcess);
         CloseHandle(process.hThread);
+        long long pid = (long long)process.dwProcessId;
 #else
-        char *child[] = {argv[0], (char *)"--sleep", argv[2], nullptr};
-        pid_t pid;
-        if (posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 1;
+        char *child[] = {argv[0], (char *)mode, (char *)seconds, nullptr};
+        pid_t spawned;
+        if (posix_spawn(&spawned, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 1;
+        long long pid = (long long)spawned;
 #endif
+        if (tell) printf("%lld\n", pid);
         return 0;
+    }
+    if (strcmp(argv[1], "--close-then-read") == 0) {
+        // Ends its stdout and stderr, then reads its stdin to the end: a
+        // parent that stopped writing once the pipes ended would leave it
+        // waiting. Exits 0 when it read N bytes, 1 otherwise.
+#ifdef _WIN32
+        CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+        CloseHandle(GetStdHandle(STD_ERROR_HANDLE));
+#else
+        close(1);
+        close(2);
+#endif
+        Arena a = arena_make();
+        String input = {};
+        bool whole = os_read_stdin(&a, &input) && input.count == atoll(argv[2]);
+        arena_free(&a);
+        return whole ? 0 : 1;
     }
     if (strcmp(argv[1], "--touch-reserved") == 0) {
         // Reads a byte of what os_reserve_inaccessible reserved, which must
@@ -583,3 +723,9 @@ int main(int argc, char **argv) {
 #include "test_bindings.cpp"
 // After test_bindings.cpp: its bindings_test_directory, for the headers.
 #include "test_bindings_clang.cpp"
+#include "test_json.cpp"
+#include "test_lsp_os.cpp"
+#include "test_lsp_text.cpp"
+#include "test_lsp.cpp"
+#include "test_lsp_programs.cpp"
+#include "test_lsp_checks.cpp"

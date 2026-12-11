@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"the message isn't JSON: byte 33: expected a value, found the end of the text"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"the message isn't a JSON-RPC 2.0 request or notification"}}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":"the message isn't a JSON-RPC 2.0 request or notification"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32600,"message":"the message isn't a JSON-RPC 2.0 request or notification"}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32600,"message":"the message isn't a JSON-RPC 2.0 request or notification"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"the message isn't a JSON-RPC 2.0 request or notification"}}
+{"jsonrpc":"2.0","id":9,"result":null}

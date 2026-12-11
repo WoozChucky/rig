@@ -1,0 +1,143 @@
+// lsp_text.h: the language server's texts (issue #311): positions as the
+// editor gives them and as Rig gives them, made byte offsets and back; the
+// documents the editor has open, kept through its edits; and file URIs,
+// which name them, made paths and back.
+//
+// A document's text is bytes, UTF-8 as the client sends it (the JSON
+// reader makes any byte of a message's string that isn't part of valid
+// UTF-8 U+FFFD, json.h), and every position the server works with is a
+// byte offset into it. A file's text read from the disk may hold any
+// bytes. Positions come
+// in two other forms, with lines of their own:
+// - The editor's (LSP's Position): a 0-based line and a 0-based character.
+//   Its lines end at \n, \r\n or \r. Its characters are UTF-16 code units,
+//   unless both sides agreed on UTF-8 at initialize (positionEncoding,
+//   LSP 3.17), when they're bytes: é is one unit in UTF-16 and two in
+//   UTF-8, 😀 (U+1F600) two in UTF-16 (a surrogate pair) and four in UTF-8.
+// - Rig's (spec 2.2, as diagnostics give them): a 1-based line and a
+//   1-based column counting bytes. Its lines end at \n or \r\n; a lone \r
+//   is white space, a column like any other byte.
+// The two disagree on a lone \r, which ends a line for the editor and not
+// for Rig, so neither is made into the other directly: a Rig position
+// becomes a byte offset by Rig's lines (rig_offset), and that offset an
+// editor's position by the editor's lines (lsp_position). Each is right by
+// its own rules, and in "a\rb" Rig's 1:3 is the editor's (1,0): the b,
+// where the editor shows it.
+//
+// The rules where a position doesn't fall on a character:
+// - A character past the line's end is the line's end (before its \r\n,
+//   \n or \r); a line past the text's end is the text's end.
+// - A position inside a character (UTF-16: between a surrogate pair's two
+//   halves; UTF-8: inside a multi-byte sequence) is that character's start,
+//   and so is an offset inside one, an offset inside \r\n being the line's
+//   end. So an edit never splits a character.
+// - A byte that isn't part of valid UTF-8, which only a text read from the
+//   disk holds, is one unit in both encodings, as an editor that shows it
+//   as U+FFFD counts it (one UTF-16 unit).
+// - A UTF-8 byte-order mark (EF BB BF) at the start of a text read from the
+//   disk is no character of the first line: an editor drops it as it
+//   reads the file, and Rig's columns are counted after it (spec 2.2).
+//   Offset 3 of such a text is (0,0), and so is any offset inside the
+//   mark. A text the client sent holds no mark: EF BB BF at its start is
+//   U+FEFF, a character the editor shows, one UTF-16 unit and three bytes,
+//   so its offset 3 is (0,1) in UTF-16. Rig's lines skip it in either
+//   (rig_offset), as the compiler skips it in any text it reads, an open
+//   document's included.
+
+#pragma once
+
+#include "base.h"
+#include "json.h"
+
+// The units an editor's characters count, as initialize agreed.
+enum Lsp_Encoding {
+    LSP_UTF16,  // the protocol's default, what every client supports
+    LSP_UTF8,   // bytes, when the client offers it
+};
+
+// An editor's position: LSP's Position, both numbers 0-based.
+struct Lsp_Position {
+    s64 line, character;
+};
+
+// The byte offset in `text` of the editor's position `p`, counted in `e`'s
+// units, by the rules above: from 0 to text.count. `from_disk`: the text is
+// a file's, read from the disk, whose byte-order mark is no character;
+// else it's one the client sent, an open document's. A negative line or
+// character, which no client sends, is the first one.
+s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e, bool from_disk);
+
+// The editor's position of the byte offset `offset` in `text`, read from
+// the disk or not as for lsp_offset: the one lsp_offset makes `offset` of,
+// when it is a character's start. An offset inside a character is that
+// character's; one past the end, the end's; a negative one the start's.
+Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_disk);
+
+// The byte offset in `text` of Rig's line `line` and column `col`, both
+// 1-based, columns counting bytes and, on line 1, starting after a
+// byte-order mark (spec 2.2): from 0 to text.count. A column past the
+// line's end is its end (before its \n or \r\n), a line past the text's end
+// the text's end; a line or column before the first is the first.
+s64 rig_offset(String text, s32 line, s32 col);
+
+// A document the editor has open (didOpen to didClose), as the server keeps
+// it. The editor sends its whole text when it opens it, then each edit,
+// which lsp_document_change applies; the server reads this text in place of
+// the file's.
+struct Lsp_Document {
+    // The URI the client named it by, kept as given: everything sent about
+    // the document names it so, so two spellings of one URI (file:///c%3A/
+    // and file:///C:/) never meet.
+    String uri;
+    String path;     // its file, by lsp_path_from_uri; empty for a URI that isn't a local file (untitled:)
+    s64 version;     // the client's, from didOpen and each didChange
+    Array<u8> text;  // on the heap, freed with the document
+};
+
+// Applies one TextDocumentContentChangeEvent, `change`, to d's text: with
+// a `range` (an object with `start` and `end`, each a Position whose line
+// and character are integers), the bytes from its start to its end, each
+// made an offset with lsp_offset in `e`'s units, are replaced by `text`
+// (an end before its start is the start: the text is inserted there);
+// without one, or with a null one, `text` is the whole new text.
+// rangeLength, which LSP deprecates, is ignored. False, with *why and the
+// document unchanged, when the change is none of those:
+//
+//   a change needs a string 'text'
+//   a range needs 'start' and 'end' positions
+//
+// It doesn't touch d->version, which comes with the didChange around the
+// changes, not with each.
+bool lsp_document_change(Lsp_Document *d, const Json *change, Lsp_Encoding e, String *why);
+
+// The local path a file URI names, by this host's rules, in the arena:
+// false, with *path empty, for any other URI. Only file:// URIs are paths,
+// the scheme in any case, with no host or "localhost" for this machine, no
+// query (?) and no fragment (#). Percent-escapes are decoded (in either
+// case of hex); a malformed one (%zz, or % cut short), one that is a NUL,
+// and one that is a separator (%2F, and on Windows %5C) make no path: a
+// name can't hold it, and as a separator it would name another file than
+// the URI's path does. The path's . and .. names are gone, as path_absolute
+// takes them away (.. at the root staying there).
+// - Windows: file:///c%3A/x/y.rig and file:///C:/x/y.rig are C:\x\y.rig,
+//   the drive's letter upper-cased and every / a \; file://server/share/y.rig
+//   and file:////server/share/y.rig (RFC 8089, E.3.2) are
+//   \\server\share\y.rig, a network share's. A path with no drive and no
+//   share (file:///home/y.rig) isn't a Windows path, and neither is a drive
+//   with no / after it (file:///C:y.rig, relative to that drive's current
+//   directory).
+// - Linux: file:///home/u/y.rig is /home/u/y.rig; a URI with a host is
+//   another machine's file, no local path.
+bool lsp_path_from_uri(Arena *a, String uri, String *path);
+
+// The file URI of `path`, an absolute path of this host's (path_absolute
+// gives one), in the arena: file:///C:/x/a%20b.rig on Windows (\ made /,
+// the drive's letter upper-cased, \\server\share\x.rig made
+// file://server/share/x.rig, and a \\?\ prefix before a drive or a share,
+// \\?\C: or \\?\UNC\server\share, dropped), file:///home/u/%C3%A9.rig on
+// Linux. Every byte but the unreserved ones (A-Z a-z 0-9 - . _ ~), / and a
+// drive's ':' is percent-encoded, in upper-case hex, so lsp_path_from_uri
+// gives the path back, its drive's letter upper-cased and with no
+// \\?\ prefix before a drive or a share. After any other \\?\ root
+// (\\?\Volume{...}) the prefix stays, its '?' the URI's host.
+String lsp_uri_from_path(Arena *a, String path);

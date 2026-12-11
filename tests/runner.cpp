@@ -700,6 +700,17 @@
 // and rig version's output, by its shape (version_test: it names the commit
 // rig was built from).
 //
+// Then rig lsp, the language server, by sessions (lsp_session_tests): each
+// tests/lsp/session/NAME.in holds a client's messages, which rig lsp is
+// given on its stdin, each framed with its Content-Length header, and must
+// answer with the messages whose bodies are NAME.out's lines, then exit
+// with NAME.exit's status (0 without one), reported as `lsp session
+// tests/lsp/session/NAME`; then the framing's own cases, input no .in can
+// hold, a header that isn't right among them (LSP_FRAME_CASES), and a
+// message bigger than rig lsp reads at a time (lsp_big_message_test) and,
+// on Linux, an editor that closes rig lsp's stdout (lsp_editor_gone_test),
+// each reported as `lsp: CASE`.
+//
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
 // file's text from stdin within its program (--stdin-for: one the program
@@ -5528,6 +5539,7 @@ struct Command_Case {
     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"                \
     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
+    "       rig lsp [--stdio]\n"                                                                                       \
     "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
     "       rig fetch [--verify]\n"                                                                                    \
     "       rig remove NAME\n"                                                                                         \
@@ -5824,6 +5836,10 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "VERSION:1:1: error: expected identifier or '('\n"
      "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
+    // rig lsp takes nothing but --stdio, once (its sessions are
+    // lsp_session_tests').
+    {"rig lsp with a file", {"lsp", "main.rig", nullptr}, 2, WHOLE_USAGE},
+    {"rig lsp --stdio twice", {"lsp", "--stdio", "--stdio", nullptr}, 2, WHOLE_USAGE},
 };
 
 // One case of COMMAND_CASES or CHECK_CASES: runs rig with the case's
@@ -6050,6 +6066,386 @@ static String version_test(Arena *a, String rig, bool verbose) {
     if (exists) return string_printf(a, "stdout has more than %lld lines", (long long)index);
     return {};
 }
+
+// --- rig lsp's sessions ------------------------------------------------------
+//
+// rig lsp (spec 10.1) reads messages on its stdin and writes messages on its
+// stdout, each a Content-Length header and a JSON body, so it's tested by
+// sessions: tests/lsp/session/NAME.in, the client's messages, one a line
+// (empty lines and lines starting with // skipped), given to rig lsp at once
+// on its stdin, each framed (lsp_frames), the input then ending; NAME.out,
+// the bodies of the messages it must write, one a line, in order; NAME.exit,
+// its exit status, when it isn't 0. In a .out @VERSION@ stands for the
+// VERSION file's line, and in both @WORKSPACE@ for the file: URI of
+// tests/lsp/session/workspace, absolute, a folder of Rig files for a session
+// to name. Its stderr, the log, isn't compared. rig lsp is run through
+// os_run_with_input, not run_with_input, which makes \r\n \n: a header's
+// lines end in \r\n.
+
+static String version_file_line(Arena *a);
+static void report(const char *name, String why, s64 *passed, s64 *failed);
+
+// The file: URI of `path`, an absolute path of this host's, as an editor
+// gives it: file:///C:/x/a%20b on Windows, file:///home/x/a%20b on Linux,
+// every byte but the unreserved ones (A-Z a-z 0-9 - . _ ~), the separators
+// and a drive's ':' percent-encoded. Written here rather than taken from
+// rig's own (src/lsp_text.cpp), which the sessions test.
+static String lsp_file_uri(Arena *a, String path) {
+    static const char HEX[] = "0123456789ABCDEF";
+    Array<u8> out = {};
+    for (const char *c = HOST_IS_WINDOWS ? "file:///" : "file://"; *c; c++) array_add(&out, (u8)*c);
+    for (s64 i = 0; i < path.count; i++) {
+        u8 c = path.data[i];
+        bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+                          c == '.' || c == '_' || c == '~';
+        if (HOST_IS_WINDOWS && c == '\\') {
+            array_add(&out, '/');
+        } else if (unreserved || c == '/' || (HOST_IS_WINDOWS && c == ':')) {
+            array_add(&out, c);
+        } else {
+            array_add(&out, '%');
+            array_add(&out, (u8)HEX[c >> 4]);
+            array_add(&out, (u8)HEX[c & 15]);
+        }
+    }
+    String uri = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return uri;
+}
+
+// Appends `message` to `out` framed as an editor frames it:
+// "Content-Length: N\r\n\r\n", then its N bytes.
+static void lsp_frame(Arena *a, Array<u8> *out, String message) {
+    String header = string_printf(a, "Content-Length: %lld\r\n\r\n", (long long)message.count);
+    for (s64 i = 0; i < header.count; i++) array_add(out, header.data[i]);
+    for (s64 i = 0; i < message.count; i++) array_add(out, message.data[i]);
+}
+
+// A .in's messages, each line but the empty ones and the // comments framed
+// (lsp_frame), one after the other: rig lsp's input.
+static String lsp_frames(Arena *a, String in) {
+    Array<u8> out = {};
+    for (s64 start = 0; start < in.count;) {
+        s64 end = start;
+        while (end < in.count && in.data[end] != '\n') end++;
+        String line = string_slice(in, start, end - start);
+        if (line.count && line.data[line.count - 1] == '\r') line.count--;
+        if (line.count && !starts_with(line, "//")) lsp_frame(a, &out, line);
+        start = end + 1;
+    }
+    String input = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return input;
+}
+
+// The bodies of the messages rig lsp wrote, `out`, its stdout, a line each
+// in *bodies. Each message must be "Content-Length: N\r\n\r\n", that header
+// and no other, as rig lsp writes every one, then its N bytes. {} when they
+// all are, else where the first that isn't starts.
+static String lsp_bodies(Arena *a, String out, String *bodies) {
+    Array<u8> lines = {};
+    s64 at = 0;
+    while (at < out.count) {
+        s64 start = at;
+        String rest = string_slice(out, at, out.count - at);
+        bool framed = starts_with(rest, "Content-Length: ");
+        s64 n = 0;
+        if (framed) {
+            at += 16;
+            s64 digits = at;
+            // At most 12 digits, so n can't overflow; more than the output
+            // holds fails below anyway.
+            while (at < out.count && at - digits < 12 && out.data[at] >= '0' && out.data[at] <= '9') {
+                n = n * 10 + (out.data[at] - '0');
+                at++;
+            }
+            framed = at > digits && starts_with(string_slice(out, at, out.count - at), "\r\n\r\n") &&
+                     n <= out.count - (at + 4);
+        }
+        if (!framed) {
+            array_free(&lines);
+            return string_printf(a, "rig lsp wrote something that isn't a message at byte %lld", (long long)start);
+        }
+        at += 4;
+        for (s64 i = 0; i < n; i++) array_add(&lines, out.data[at + i]);
+        array_add(&lines, '\n');
+        at += n;
+    }
+    *bodies = string_copy(a, {lines.data, lines.count});
+    array_free(&lines);
+    return {};
+}
+
+// Runs rig lsp with `word` after "lsp" (none when null) and `input` on its
+// stdin, within TIMEOUT, and holds it to `expected`, the bodies of the
+// messages it must write, a line each, and `expected_exit`. {} when it
+// holds, else why not.
+static String lsp_run_test(Arena *a, String rig, const char *word, String input, String expected,
+                           s32 expected_exit) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("lsp"));
+    if (word) array_add(&argv, str(word));
+    Process_Result result = {};
+    bool ran = os_run_with_input(a, argv, {}, TIMEOUT, input, &result);
+    array_free(&argv);
+    if (!ran) return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    if (result.timed_out) {
+        return with_stderr(a, string_printf(a, "rig lsp took longer than %d seconds", TIMEOUT), result.err);
+    }
+    String bodies = {};
+    String why = lsp_bodies(a, result.out, &bodies);
+    if (why.count) return with_stderr(a, why, result.err);
+    if (!string_eq(bodies, expected)) {
+        return with_stderr(a, first_difference(a, "the messages", expected, bodies), result.err);
+    }
+    if (result.exit_code != expected_exit) {
+        return with_stderr(a,
+                           string_printf(a, "rig lsp exited with " STR_FMT ", expected %d",
+                                         STR_ARG(exit_code_text(a, result.exit_code)), expected_exit),
+                           result.err);
+    }
+    return {};
+}
+
+// The session tests/lsp/session/NAME (above). {} when it holds, else why
+// not.
+static String lsp_session_test(Arena *a, String rig, String name) {
+    String in = {}, expected = {};
+    String base = string_printf(a, "tests/lsp/session/" STR_FMT, STR_ARG(name));
+    if (!os_read_file(a, string_printf(a, STR_FMT ".in", STR_ARG(base)), &in)) return str("can't read its .in");
+    if (!os_read_file(a, string_printf(a, STR_FMT ".out", STR_ARG(base)), &expected)) return str("no .out file");
+    s32 expected_exit = 0;
+    String why = read_exit_file(a, string_printf(a, STR_FMT ".exit", STR_ARG(base)), &expected_exit);
+    if (why.count) return why;
+    String folder = path_absolute(a, os_current_directory(a), str("tests/lsp/session/workspace"), HOST_IS_WINDOWS);
+    String workspace = lsp_file_uri(a, folder);
+    in = replace_all(a, in, "@WORKSPACE@", workspace);
+    expected = without_carriage_returns(a, expected);
+    expected = replace_all(a, expected, "@VERSION@", version_file_line(a));
+    expected = replace_all(a, expected, "@WORKSPACE@", workspace);
+    return lsp_run_test(a, rig, nullptr, lsp_frames(a, in), expected, expected_exit);
+}
+
+// Every session of tests/lsp/session, each reported as "lsp session
+// tests/lsp/session/NAME".
+static void lsp_session_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/lsp/session"), &names)) {
+        report("tests/lsp/session", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".in")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 3);
+        report(string_cstr(a, string_printf(a, "lsp session tests/lsp/session/" STR_FMT, STR_ARG(name))),
+               lsp_session_test(a, rig, name), passed, failed);
+    }
+    array_free(&names);
+}
+
+// The messages the framing's cases send and get: initialize, with no
+// encoding offered, and its answer; shutdown and its answer; exit.
+#define LSP_INITIALIZE \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null," \
+    "\"capabilities\":{}}}"
+#define LSP_INITIALIZE_RESULT                                                                                       \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-16\","                  \
+    "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},\"workspace\":"        \
+    "{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":{\"name\":\"rig lsp\"," \
+    "\"version\":\"@VERSION@\"}}}"
+#define LSP_SHUTDOWN "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"
+#define LSP_SHUTDOWN_RESULT "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}"
+#define LSP_EXIT "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"
+
+// A case of rig lsp's framing: input a session's .in can't hold, since
+// lsp_frames frames each of its lines the one way.
+struct Lsp_Frame_Case {
+    const char *what;
+    const char *word;         // after "lsp", or null
+    const char *raw;          // the input's first bytes, as they are
+    const char *messages[3];  // then these, each framed (lsp_frame), up to the first nullptr
+    s32 exit_code;
+    const char *bodies;  // the bodies of the messages rig lsp must write, a line each; @VERSION@ as in a .out
+};
+
+static const Lsp_Frame_Case LSP_FRAME_CASES[] = {
+    // A header that isn't right ends rig lsp at once, with 1: it can't tell
+    // where the next message starts.
+    {"a header with no Content-Length", nullptr, "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}",
+     {nullptr}, 1, ""},
+    {"a Content-Length that isn't a number", nullptr, "Content-Length: 1x\r\n\r\n{}", {nullptr}, 1, ""},
+    {"the input ends inside a message", nullptr, "Content-Length: 10\r\n\r\n{}", {nullptr}, 1, ""},
+    {"a header line without ':'", nullptr, "Content-Length: 2\r\nnonsense\r\n\r\n{}", {nullptr}, 1, ""},
+    // At the broken header, not at the input's end: the exit after it, which
+    // would end rig lsp with 0 after the shutdown, is never read. 107 and
+    // 44: LSP_INITIALIZE's and LSP_SHUTDOWN's bytes.
+    {"a broken header after a shutdown",
+     nullptr,
+     "Content-Length: 107\r\n\r\n" LSP_INITIALIZE "Content-Length: 44\r\n\r\n" LSP_SHUTDOWN "Content-Length: 1x\r\n\r\n",
+     {LSP_EXIT, nullptr},
+     1,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+    // exit ends rig lsp: the request after it isn't answered.
+    {"a request after exit",
+     nullptr,
+     "",
+     {LSP_INITIALIZE, LSP_EXIT, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{}}"},
+     1,
+     LSP_INITIALIZE_RESULT "\n"},
+    // 107: LSP_INITIALIZE's bytes.
+    {"headers in any case, with Content-Type, then shutdown and exit",
+     nullptr,
+     "content-length: 107\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n" LSP_INITIALIZE,
+     {LSP_SHUTDOWN, LSP_EXIT, nullptr},
+     0,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+    {"rig lsp --stdio",
+     "--stdio",
+     "",
+     {LSP_INITIALIZE, LSP_SHUTDOWN, LSP_EXIT},
+     0,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+    // A byte that isn't UTF-8 in a string is read as U+FFFD: the didOpen is
+    // taken, and nothing is answered to it. A session's .in can't hold one,
+    // being text. 107: LSP_INITIALIZE's bytes.
+    {"a didOpen whose text has a byte that isn't UTF-8",
+     nullptr,
+     "Content-Length: 107\r\n\r\n" LSP_INITIALIZE,
+     {"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":"
+      "\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"a\xff" "b\"}}}",
+      LSP_SHUTDOWN, LSP_EXIT},
+     0,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+};
+
+// One of LSP_FRAME_CASES. {} when it holds, else why not.
+static String lsp_frame_test(Arena *a, String rig, const Lsp_Frame_Case *c) {
+    Array<u8> input = {};
+    for (const char *b = c->raw; *b; b++) array_add(&input, (u8)*b);
+    for (s64 i = 0; i < 3 && c->messages[i]; i++) lsp_frame(a, &input, str(c->messages[i]));
+    String in = string_copy(a, {input.data, input.count});
+    array_free(&input);
+    String expected = replace_all(a, str(c->bodies), "@VERSION@", version_file_line(a));
+    return lsp_run_test(a, rig, c->word, in, expected, c->exit_code);
+}
+
+// A message bigger than the 64 KiB rig lsp reads at a time: a didOpen of a
+// text of LSP_BIG_TEXT bytes, between initialize and shutdown, so the
+// reader's buffer grows and the message comes in several reads. The
+// answers are only initialize's and shutdown's: one that comes broken
+// would be answered with an error, or end rig lsp. {} when it holds, else
+// why not.
+const s64 LSP_BIG_TEXT = 200000;
+
+static String lsp_big_message_test(Arena *a, String rig) {
+    Array<u8> text = {};
+    for (s64 i = 0; i < LSP_BIG_TEXT; i++) array_add(&text, (u8)(i % 80 == 79 ? ' ' : 'x'));
+    String open = string_printf(a,
+                                "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                                "{\"uri\":\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"" STR_FMT
+                                "\"}}}",
+                                (int)text.count, (const char *)text.data);
+    array_free(&text);
+    Array<u8> input = {};
+    lsp_frame(a, &input, str(LSP_INITIALIZE));
+    lsp_frame(a, &input, open);
+    lsp_frame(a, &input, str(LSP_SHUTDOWN));
+    lsp_frame(a, &input, str(LSP_EXIT));
+    String in = string_copy(a, {input.data, input.count});
+    array_free(&input);
+    String expected =
+        replace_all(a, str(LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"), "@VERSION@", version_file_line(a));
+    return lsp_run_test(a, rig, nullptr, in, expected, 0);
+}
+
+#ifndef _WIN32
+// An editor that goes, closing rig lsp's stdout, ends it through the write
+// that fails (EPIPE), which it logs, with status 1: rig lsp ignores
+// SIGPIPE, which would end it at once (141), its rig lsp-check children
+// left running. rig lsp starts with SIGPIPE's default action, as from a
+// shell, and a stdout no one reads from; it's given an initialize, whose
+// answer it can't write. Linux only: Windows has no SIGPIPE. {} when it
+// holds, else why not.
+static String lsp_editor_gone_test(Arena *a, String rig) {
+    Array<u8> input = {};
+    lsp_frame(a, &input, str(LSP_INITIALIZE));
+    const char *path = string_cstr(a, rig);
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    bool piped = pipe(in) == 0 && pipe(out) == 0 && pipe(err) == 0;
+    if (out[0] >= 0) close(out[0]);  // before rig lsp starts, so no write of its can succeed
+    pid_t pid = piped ? fork() : -1;
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(in[0]);
+        close(in[1]);
+        close(out[1]);
+        close(err[0]);
+        close(err[1]);
+        signal(SIGPIPE, SIG_DFL);
+        execl(path, path, "lsp", (char *)nullptr);
+        _exit(127);
+    }
+    // The runner keeps its ends: in[1] and err[0].
+    if (in[0] >= 0) close(in[0]);
+    if (out[1] >= 0) close(out[1]);
+    if (err[1] >= 0) close(err[1]);
+    if (pid < 0) {
+        if (in[1] >= 0) close(in[1]);
+        if (err[0] >= 0) close(err[0]);
+        array_free(&input);
+        return str("couldn't start rig lsp: no pipes or no fork");
+    }
+    // Its input, then its end; rig lsp may be gone already, so the runner
+    // ignores SIGPIPE meanwhile.
+    struct sigaction ignore = {}, old = {};
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore, &old);
+    for (s64 at = 0; at < input.count;) {
+        ssize_t n = write(in[1], input.data + at, (size_t)(input.count - at));
+        if (n <= 0) break;
+        at += n;
+    }
+    sigaction(SIGPIPE, &old, nullptr);
+    close(in[1]);
+    array_free(&input);
+    // Its stderr, to its end or until TIMEOUT.
+    Array<u8> log = {};
+    s64 until = (s64)time(nullptr) + TIMEOUT;
+    bool late = false;
+    for (;;) {
+        s64 left = until - (s64)time(nullptr);
+        struct pollfd p = {err[0], POLLIN, 0};
+        if (left <= 0 || poll(&p, 1, (int)(left * 1000)) == 0) {
+            late = true;
+            kill(pid, SIGKILL);
+            break;
+        }
+        u8 chunk[4096];
+        ssize_t n = read(err[0], chunk, sizeof chunk);
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) array_add(&log, chunk[i]);
+    }
+    close(err[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    String err_text = string_copy(a, {log.data, log.count});
+    array_free(&log);
+    if (late) return with_stderr(a, string_printf(a, "rig lsp took longer than %d seconds", TIMEOUT), err_text);
+    s32 code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (code != 1) {
+        return with_stderr(a, string_printf(a, "rig lsp exited with %d, expected 1", (int)code), err_text);
+    }
+    String gone = str("rig lsp: can't write a message to stdout: the editor has gone, so rig lsp ends\n");
+    if (find_from(err_text, 0, gone) < 0) {
+        return with_stderr(a, str("rig lsp didn't log that the editor has gone"), err_text);
+    }
+    return {};
+}
+#endif
 
 // --- rig build's report ------------------------------------------------------
 //
@@ -14681,6 +15077,16 @@ int main(int argc, char **argv) {
     }
     report("rig version", version_test(&a, rig, false), &passed, &failed);
     report("rig version --verbose", version_test(&a, rig, true), &passed, &failed);
+    lsp_session_tests(&a, rig, &passed, &failed);
+    for (const Lsp_Frame_Case &c : LSP_FRAME_CASES) {
+        report(string_cstr(&a, string_printf(&a, "lsp: %s", c.what)), lsp_frame_test(&a, rig, &c), &passed, &failed);
+    }
+    report(string_cstr(&a, string_printf(&a, "lsp: a message of more than %lld bytes, in several reads",
+                                         (long long)LSP_BIG_TEXT)),
+           lsp_big_message_test(&a, rig), &passed, &failed);
+#ifndef _WIN32
+    report("lsp: the editor gone, its stdout closed", lsp_editor_gone_test(&a, rig), &passed, &failed);
+#endif
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
     debug_tests(&a, rig, &passed, &failed, &skipped);

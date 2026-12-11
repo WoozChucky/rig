@@ -1,0 +1,7 @@
+// The protocol's lifecycle: initialize, initialized, shutdown, then exit,
+// which ends rig lsp with status 0. A client that offers no position
+// encoding gets UTF-16, the protocol's default.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

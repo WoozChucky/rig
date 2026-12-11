@@ -1,0 +1,5 @@
+// The input ending after a shutdown, with no exit, ends rig lsp with
+// status 0, as exit would have.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}

@@ -1,0 +1,7 @@
+// Before initialize every request is refused (-32002) and every
+// notification dropped, shutdown and didOpen included; exit still ends
+// rig lsp, with status 1, since no shutdown came.
+{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///p/a.rig","languageId":"rig","version":1,"text":"main :: () {}\n"}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
