@@ -9,8 +9,9 @@
 // child (holding its input too), eight children at once, a child that
 // never reads its input, an empty input, the input after the output has
 // ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
-// child killed with the process that runs it (Windows, with unit.cpp's
-// --run-child-and-wait), a directory, a relative path, a program that
+// child and its grandchild killed with the process that runs it (with
+// unit.cpp's --run-child-and-wait, the child setting its stdout aside as
+// rig lsp-check does), a directory, a relative path, a program that
 // isn't there, and no handle or descriptor left open by any of them; then
 // the lock's waits and wakes.
 // Time limits are generous, for a slow CI.
@@ -518,18 +519,23 @@ TEST(lsp_child_gets_sigpipe_back) {
 }
 #endif
 
-#ifdef _WIN32
 TEST(lsp_child_dies_with_the_server) {
-    // The server killed while a check runs, as an editor may kill rig lsp:
-    // the job's one handle closes with the process, and Windows then kills
-    // the child (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The
-    // server here is unit-tests --run-child-and-wait, whose child,
-    // --lsp-child tell, writes its pid to a file once it runs, then sleeps
-    // for 30 seconds.
+    // The server killed while a check runs, as an editor may kill rig lsp,
+    // and with it the child and what the child started. The server here is
+    // unit-tests --run-child-and-wait, whose child, --lsp-child tell, sets
+    // its stdout aside as rig lsp-check does (lsp_check_stdio), starts a
+    // grandchild that sleeps for 30 seconds, writes both pids to a file,
+    // then sleeps for 30 seconds itself. On Windows the job's one handle
+    // closes with the server, and Windows then kills the job, both of them
+    // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
+    // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
+    // the child's process group, both of them.
     Arena a = arena_make();
     os_make_directory(str(".build"));
-    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"), true);
+    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"),
+                                HOST_IS_WINDOWS);
     CHECK(os_remove_tree(file));
+#ifdef _WIN32
     String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\"", STR_ARG(unit_tests_path(&a)),
                                 STR_ARG(file));
     STARTUPINFOW startup = {};
@@ -537,29 +543,49 @@ TEST(lsp_child_dies_with_the_server) {
     PROCESS_INFORMATION server = {};
     bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                                   nullptr, &startup, &server);
+    if (started) CloseHandle(server.hThread);
+#else
+    const char *program = string_cstr(&a, unit_tests_path(&a));
+    char *argv[] = {(char *)program, (char *)"--run-child-and-wait", (char *)string_cstr(&a, file), nullptr};
+    pid_t server = 0;
+    bool started = posix_spawn(&server, program, nullptr, nullptr, argv, environ) == 0;
+#endif
     CHECK(started);
     if (started) {
-        CloseHandle(server.hThread);
-        // The child's pid, once its line is whole: within 10 seconds.
-        String pid = {};
-        for (s32 i = 0; i < 1000 && pid.count == 0; i++) {
+        // Both pids, once their lines are whole: within 10 seconds.
+        String pids = {};
+        for (s32 i = 0; i < 1000 && pids.count == 0; i++) {
             String text = {};
-            if (os_read_file(&a, file, &text) && text.count && text.data[text.count - 1] == '\n') {
-                pid = text;
+            s64 lines = 0;
+            if (os_read_file(&a, file, &text)) {
+                for (s64 j = 0; j < text.count; j++) lines += text.data[j] == '\n';
+            }
+            if (lines == 2 && text.data[text.count - 1] == '\n') {
+                pids = text;
             } else {
                 pause_for(10);
             }
         }
-        CHECK(pid.count > 0);
+        CHECK(pids.count > 0);
+#ifdef _WIN32
         TerminateProcess(server.hProcess, 1);
         WaitForSingleObject(server.hProcess, INFINITE);
         CloseHandle(server.hProcess);
-        CHECK(pid.count > 0 && process_gone(&a, pid));
+#else
+        kill(server, SIGKILL);
+        int status = 0;
+        waitpid(server, &status, 0);
+#endif
+        s64 newline = 0;
+        while (newline < pids.count && pids.data[newline] != '\n') newline++;
+        String child = string_slice(pids, 0, newline);
+        String grandchild = newline < pids.count ? string_slice(pids, newline + 1, pids.count - newline - 1) : String{};
+        CHECK(pids.count > 0 && process_gone(&a, child));
+        CHECK(pids.count > 0 && process_gone(&a, grandchild));
     }
     os_remove_tree(file);
     arena_free(&a);
 }
-#endif
 
 TEST(lsp_child_in_a_directory) {
     // By an absolute path, then by one relative to this process's

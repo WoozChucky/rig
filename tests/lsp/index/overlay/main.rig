@@ -1,0 +1,13 @@
+#load "extra.rig";
+
+// The answer, almost.
+x :: 1;
+
+Vec2 :: struct { x: float32; y: float32; }
+
+main :: () {
+    a := y + x;
+    v: Vec2;
+    v.x = 2;
+    b := nosuch;
+}

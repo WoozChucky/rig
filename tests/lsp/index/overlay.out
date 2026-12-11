@@ -1,0 +1,3 @@
+file overlay/extra.rig project
+file overlay/main.rig project
+diagnostic overlay/main.rig:12:10-12:16 "unknown identifier 'nosuch'"

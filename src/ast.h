@@ -1446,11 +1446,12 @@ struct Ast_File {
     // below); and what its scopes held, and its top level, are kept once
     // it's done (kept_scopes, kept_declarations, kept, below). What the
     // program means, and every message about it, stay the same. Only an
-    // editor's paths set it (bin/unit-tests --names, and the unit tests of
-    // the index); rig build, rig test and rig check never do. Set as the
-    // tree is made (Load_Options.editor), so the loader's decider, which
-    // checks the top-level #ifs' conditions and what they reach before
-    // check() does, keeps what check() would. False by default.
+    // editor's paths set it (rig lsp-check, bin/unit-tests --names, and the
+    // unit tests of the index); rig build, rig test and rig check never do.
+    // Set as the tree is made (Load_Options.editor), so the loader's
+    // decider, which checks the top-level #ifs' conditions and what they
+    // reach before check() does, keeps what check() would. False by
+    // default.
     bool editor;
     // Set by rig lsp-check for a workspace the editor doesn't trust (issue
     // #310), after loading, before check(): no expression #run and no

@@ -155,3 +155,38 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
 void lsp_stdio_binary();
 s64 lsp_read_stdin(u8 *buffer, s64 size);
 bool lsp_write_stdout(String bytes);
+
+// rig lsp-check's stdout (lsp_check.h), which carries the index and nothing
+// else, kept aside from everything the program it checks may print.
+// lsp_check_stdio runs first thing, before anything can print: it points
+// the C library's standard output at standard error, every C library the
+// process has, and keeps the original in *out, for lsp_check_write alone.
+// - On Windows rig's own C runtime is linked in statically, and the C a
+//   #run calls is ucrtbase.dll's (os_find_c_function), a second C runtime
+//   with its own stdout, and a library may bring msvcrt.dll's, a third:
+//   each is flushed and has its descriptor 1 made a copy of its 2 (_dup2),
+//   and the process's standard output handle is made its standard
+//   error's, which a program a #run starts inherits. Each _dup2 closes the
+//   handle its descriptor 1 held, the original, which all of them share:
+//   so the original is first protected from closing, which makes every
+//   close of it fail harmlessly (the C runtimes ignore that failure), and
+//   the handle is never closed twice, nor its value given to another and
+//   that one closed. It's kept, not inherited by any program a #run
+//   starts, whose output would otherwise hold the index's pipe open.
+// - On Linux, first, the server's death, which nothing else would tell it
+//   (lsp_run_child's process group dies with no parent): the death signal
+//   (PR_SET_PDEATHSIG) is SIGTERM, whose handler kills the child's
+//   process group, everything a #run started with it, when the child leads
+//   one, as lsp_run_child starts it, else ends the child alone (status 1).
+//   It comes when the thread that started the child ends, which for the
+//   server is its worker, waiting on the child until it ends. A server
+//   gone already, before the signal was asked for, is a parent that is no
+//   longer the one the child started with: false, ESRCH. Then descriptor
+//   1 is copied, close-on-exec, kept, and made a copy of 2.
+// False with the reason for os_error_message.
+struct Lsp_Check_Out;
+bool lsp_check_stdio(Lsp_Check_Out **out);
+// Writes all of `bytes` on the original stdout, once every C library's
+// streams are flushed, so nothing they hold comes after. False with the
+// reason for os_error_message.
+bool lsp_check_write(Lsp_Check_Out *out, String bytes);

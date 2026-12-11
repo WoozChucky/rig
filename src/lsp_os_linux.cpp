@@ -6,6 +6,8 @@
 
 #include "lsp_os.h"
 
+#include <sys/prctl.h>  // prctl, for lsp_check_stdio's death signal
+
 struct Lsp_Lock {
     pthread_mutex_t mutex;
     pthread_cond_t wake;
@@ -403,15 +405,68 @@ s64 lsp_read_stdin(u8 *buffer, s64 size) {
     }
 }
 
-// An editor that has closed the pipe gives EPIPE here, since rig lsp
-// ignores SIGPIPE; a write that fails ends the write.
-bool lsp_write_stdout(String bytes) {
+// All of `bytes` on descriptor `fd`; false when a write fails, errno
+// saying why.
+static bool write_all(int fd, String bytes) {
     s64 done = 0;
     while (done < bytes.count) {
-        ssize_t n = write(1, bytes.data + done, (size_t)(bytes.count - done));
+        ssize_t n = write(fd, bytes.data + done, (size_t)(bytes.count - done));
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
+        if (n < 0) return false;
+        if (n == 0) {
+            errno = EIO;
+            return false;
+        }
         done += n;
     }
     return true;
+}
+
+// An editor that has closed the pipe gives EPIPE here, since rig lsp
+// ignores SIGPIPE; a write that fails ends the write.
+bool lsp_write_stdout(String bytes) {
+    return write_all(1, bytes);
+}
+
+// The original stdout, a copy of descriptor 1 made before it became 2's.
+struct Lsp_Check_Out {
+    int fd;
+};
+
+// The death signal's handler (lsp_os.h): only async-signal-safe calls. A
+// child that leads its group, as lsp_run_child starts it, kills the group,
+// itself with it; any other, run by hand or by a test, ends alone.
+static void lsp_check_parent_gone(int) {
+    if (getpgrp() == getpid()) kill(0, SIGKILL);
+    _exit(1);
+}
+
+bool lsp_check_stdio(Lsp_Check_Out **out) {
+    static Lsp_Check_Out kept = {-1};
+    pid_t parent = getppid();
+    struct sigaction gone = {};
+    gone.sa_handler = lsp_check_parent_gone;
+    sigemptyset(&gone.sa_mask);
+    if (sigaction(SIGTERM, &gone, nullptr) != 0 || prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) return os_fail();
+    // An orphan's new parent is init, or a subreaper, so not always 1.
+    if (getppid() != parent) {
+        errno = ESRCH;
+        return os_fail();
+    }
+    fflush(stdout);
+    int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) return os_fail();
+    if (dup2(2, 1) < 0) {
+        os_fail();
+        close(fd);
+        return false;
+    }
+    kept.fd = fd;
+    *out = &kept;
+    return true;
+}
+
+bool lsp_check_write(Lsp_Check_Out *out, String bytes) {
+    fflush(nullptr);
+    return write_all(out->fd, bytes) || os_fail();
 }

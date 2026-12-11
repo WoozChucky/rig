@@ -711,6 +711,22 @@
 // on Linux, an editor that closes rig lsp's stdout (lsp_editor_gone_test),
 // each reported as `lsp: CASE`.
 //
+// Then rig lsp-check, the server's checker, by its indexes
+// (lsp_index_tests): each tests/lsp/index/NAME.in is its input, a JSON
+// object whose main file and overlays' paths are relative to
+// tests/lsp/index, which the runner makes absolute, with the host's
+// separators, before giving it to rig lsp-check on its stdin, run in
+// tests/lsp/index as the server runs it in a workspace folder. Its exit
+// status must be NAME.exit's (0 without one) and its stderr NAME.err's, or
+// empty without one, compared line by line once both are sorted, since C
+// runtimes flush what a #run printed in either order. With 0, its stdout
+// must be one JSON object, the index, which the runner checks and dumps
+// (lsp_index_dump): each file's hash must be hash_string's of the text it
+// read, its overlay's or the disk's, and the dump, a line for each entry,
+// its places as PATH:L:C converted back from the index's offsets, must be
+// NAME.out; with any other, its stdout must be empty. Each is reported as
+// `lsp index tests/lsp/index/NAME`.
+//
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
 // file's text from stdin within its program (--stdin-for: one the program
@@ -867,6 +883,11 @@
 #endif
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
+// rig lsp-check's input and index (lsp_index_tests): JSON, and archive.cpp
+// before it for its utf8_put, which writes a \u escape's character; both
+// need base.h alone.
+#include "../src/archive.cpp"
+#include "../src/json.cpp"
 
 // The host's suffixes of an executable and an object file, and its
 // debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
@@ -6446,6 +6467,439 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
     return {};
 }
 #endif
+
+// --- rig lsp-check's indexes -------------------------------------------------
+//
+// rig lsp-check (src/lsp_check.h) reads one JSON object, its input, and
+// writes one, the index of the program it checked, whose places are byte
+// offsets into the files' texts. So a test is its input, NAME.in, and the
+// index dumped (lsp_index_dump), NAME.out: a line for each entry, places
+// as PATH:L:C, Rig's lines and columns, so a .out reads as a program's
+// messages do, and the conversion from offsets is tested on the way.
+
+// A file of an index, as its dump shows it.
+struct Lsp_Index_File {
+    String shown;  // its path from tests/lsp/index, '/' between names; <MODULE> for a read-only module's
+                   // module.rig, <MODULE>/NAME for its other files
+    String text;   // the text it was checked with, its overlay's or the disk's; none for a made file
+    bool project;
+    bool made;
+};
+
+// The groups of a dump's lines, in their order.
+enum Lsp_Index_Group {
+    LSP_INDEX_FILE,
+    LSP_INDEX_DIAGNOSTIC,
+    LSP_INDEX_STRING,
+    LSP_INDEX_DECLARATION,
+    LSP_INDEX_REFERENCE,
+    LSP_INDEX_SCOPE,
+    LSP_INDEX_TYPE,
+    LSP_INDEX_CALL,
+    LSP_INDEX_UNCHECKED,
+    LSP_INDEX_UNCHECKED_FILE,
+    LSP_INDEX_MODULE,
+};
+
+// One line of a dump, with what it's sorted by: its group, then its
+// place's file as shown, line and column, then its text.
+struct Lsp_Index_Line {
+    Lsp_Index_Group group;
+    String path;
+    s64 line, col;
+    String text;
+};
+
+// Each group's word, which starts its lines, by Lsp_Index_Group.
+static const char *const LSP_INDEX_GROUPS[] = {"file",      "diagnostic", "string", "declaration",
+                                               "reference", "scope",      "type",   "call",
+                                               "unchecked", "unchecked-file", "module"};
+
+// Whether x's line comes before y's.
+static bool lsp_index_before(const Lsp_Index_Line &x, const Lsp_Index_Line &y) {
+    if (x.group != y.group) return x.group < y.group;
+    s64 common = x.path.count < y.path.count ? x.path.count : y.path.count;
+    int order = common ? memcmp(x.path.data, y.path.data, (size_t)common) : 0;
+    if (order != 0) return order < 0;
+    if (x.path.count != y.path.count) return x.path.count < y.path.count;
+    if (x.line != y.line) return x.line < y.line;
+    if (x.col != y.col) return x.col < y.col;
+    common = x.text.count < y.text.count ? x.text.count : y.text.count;
+    order = common ? memcmp(x.text.data, y.text.data, (size_t)common) : 0;
+    return order != 0 ? order < 0 : x.text.count < y.text.count;
+}
+
+// Rig's line and column of byte `offset` in `text`, both from 1, columns
+// in bytes: line 1 starts after a UTF-8 byte-order mark, each later line
+// after a '\n' (as diag_line_start counts them, written again here, since
+// the runner has no compiler in it).
+static void lsp_index_line_col(String text, s64 offset, s64 *line, s64 *col) {
+    s64 start = text.count >= 3 && memcmp(text.data, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
+    *line = 1;
+    for (s64 i = start; i < offset && i < text.count; i++) {
+        if (text.data[i] == '\n') {
+            (*line)++;
+            start = i + 1;
+        }
+    }
+    *col = offset - start + 1;
+}
+
+// `path` as a dump shows it when it's under `directory`: from there, '/'
+// between names; else empty.
+static String lsp_index_relative(Arena *a, String path, String directory) {
+    String folded = os_fold_case(a, path), folded_directory = os_fold_case(a, directory);
+    s64 n = directory.count;
+    if (folded.count != path.count || folded_directory.count != n || path.count <= n + 1 ||
+        memcmp(folded.data, folded_directory.data, (size_t)n) != 0 ||
+        (path.data[n] != '/' && path.data[n] != '\\')) {
+        return {};
+    }
+    String relative = string_copy(a, string_slice(path, n + 1, path.count - n - 1));
+    for (s64 i = 0; i < relative.count; i++) {
+        if (relative.data[i] == '\\') ((u8 *)relative.data)[i] = '/';
+    }
+    return relative;
+}
+
+// Whether `j` is a JSON integer, in *value.
+static bool lsp_index_int(const Json *j, s64 *value) {
+    return json_s64(j, value);
+}
+
+// The place `at` of file `file` of `files`, as "PATH:L:C", in *shown; or
+// why it's no place of a file the index holds.
+static String lsp_index_place(Arena *a, Array<Lsp_Index_File> files, s64 file, s64 at, String *shown, s64 *line,
+                              s64 *col) {
+    if (file < 0 || file >= files.count) return string_printf(a, "a place in file %lld, which isn't one", (long long)file);
+    const Lsp_Index_File *f = &files[file];
+    if (f->made) return string_printf(a, "a place in " STR_FMT ", a made file", STR_ARG(f->shown));
+    if (at < 0 || at > f->text.count) {
+        return string_printf(a, "offset %lld, outside " STR_FMT "'s %lld bytes", (long long)at, STR_ARG(f->shown),
+                             (long long)f->text.count);
+    }
+    lsp_index_line_col(f->text, at, line, col);
+    *shown = string_printf(a, STR_FMT ":%lld:%lld", STR_ARG(f->shown), (long long)*line, (long long)*col);
+    return {};
+}
+
+// The dump of `index`, rig lsp-check's answer for a program checked from
+// `directory` (absolute) with `overlays`, the input's (absolute paths and
+// their texts), in *dump: a line for each entry, grouped in
+// LSP_INDEX_GROUPS' order, each group sorted by its places' files, lines
+// and columns, then its text:
+//
+//   file PATH project              each of the project's files
+//   file PATH made                 module mode's made main file
+//   diagnostic PATH:L:C-L:C "MESSAGE" [related [PATH:L:C ]"LINE"]...
+//   diagnostic "MESSAGE" ...       one at no place
+//
+// A read-only file's own entry isn't shown, so a change to Preload or Basic
+// changes no .out. Each file's hash must be its text's (hash_string), the
+// overlay's when it has one, else the disk's, but a made file's, which is on
+// no disk. {} when the index is right, else what isn't.
+static String lsp_index_dump(Arena *a, const Json *index, String directory, Array<String> overlay_paths,
+                             Array<String> overlay_texts, String *dump) {
+    if (!index || index->kind != JSON_OBJECT) return str("the index isn't a JSON object");
+    bool loaded = false;
+    if (!json_bool(json_get(index, "loaded"), &loaded)) return str("the index has no 'loaded'");
+    const Json *files_json = json_get(index, "files");
+    if (!files_json || files_json->kind != JSON_ARRAY) return str("the index has no 'files'");
+    const Json *modules = json_get(index, "modules");
+    if (loaded && (!modules || modules->kind != JSON_ARRAY)) return str("the index has no 'modules'");
+    if (!loaded && modules) return str("an index not loaded has 'modules'");
+
+    Array<Lsp_Index_File> files = {};
+    Array<Lsp_Index_Line> lines = {};
+    String why = {};
+    for (s64 i = 0; i < files_json->count && !why.count; i++) {
+        const Json *f = files_json->items[i];
+        Lsp_Index_File file = {};
+        String path = {}, hash = {};
+        s64 module = -1;
+        bool made = false;
+        if (!json_string(json_get(f, "path"), &path) || !json_bool(json_get(f, "project"), &file.project) ||
+            !json_string(json_get(f, "hash"), &hash)) {
+            why = string_printf(a, "files[%lld] lacks its path, project or hash", (long long)i);
+            break;
+        }
+        if (json_get(f, "made") && !(json_bool(json_get(f, "made"), &made) && made)) {
+            why = string_printf(a, "files[%lld]'s 'made' isn't true", (long long)i);
+            break;
+        }
+        file.made = made;
+        if (loaded && !lsp_index_int(json_get(f, "module"), &module)) {
+            why = string_printf(a, "files[%lld] has no module", (long long)i);
+            break;
+        }
+        // Its text: its overlay's, else the disk's, but a made file's.
+        bool has_text = false;
+        for (s64 o = 0; o < overlay_paths.count && !has_text; o++) {
+            if (string_eq(os_fold_case(a, overlay_paths[o]), os_fold_case(a, path))) {
+                file.text = overlay_texts[o];
+                has_text = true;
+            }
+        }
+        if (!has_text && !made && !os_read_file(a, path, &file.text)) {
+            why = string_printf(a, "files[%lld], " STR_FMT ", can't be read", (long long)i, STR_ARG(path));
+            break;
+        }
+        String own = string_printf(a, "%016llx", (unsigned long long)hash_string(file.text));
+        if (!made && !string_eq(hash, own)) {
+            why = string_printf(a, "files[%lld], " STR_FMT ", has the hash " STR_FMT ", but its text's is " STR_FMT,
+                                (long long)i, STR_ARG(path), STR_ARG(hash), STR_ARG(own));
+            break;
+        }
+        file.shown = lsp_index_relative(a, path, directory);
+        if (!file.project && !made) {
+            // A read-only file: by its module's name.
+            const Json *m = modules && module >= 0 && module < modules->count ? modules->items[module] : nullptr;
+            String name = {};
+            s64 module_file = -1;
+            if (m && json_string(json_get(m, "name"), &name) && name.count) {
+                lsp_index_int(json_get(m, "file"), &module_file);
+                String last = path;
+                for (s64 c = path.count; c > 0; c--) {
+                    if (path.data[c - 1] == '/' || path.data[c - 1] == '\\') {
+                        last = string_slice(path, c, path.count - c);
+                        break;
+                    }
+                }
+                file.shown = module_file == i ? string_printf(a, "<" STR_FMT ">", STR_ARG(name))
+                                              : string_printf(a, "<" STR_FMT ">/" STR_FMT, STR_ARG(name), STR_ARG(last));
+            }
+        }
+        if (!file.shown.count) file.shown = path;
+        array_add(&files, file);
+        if (file.project || file.made) {
+            String text = string_printf(a, "%s " STR_FMT " %s", LSP_INDEX_GROUPS[LSP_INDEX_FILE], STR_ARG(file.shown),
+                                        file.made ? "made" : "project");
+            array_add(&lines, Lsp_Index_Line{LSP_INDEX_FILE, file.shown, 0, 0, text});
+        }
+    }
+
+    const Json *diagnostics = json_get(index, "diagnostics");
+    if (!why.count && (!diagnostics || diagnostics->kind != JSON_ARRAY)) why = str("the index has no 'diagnostics'");
+    for (s64 i = 0; !why.count && i < diagnostics->count; i++) {
+        const Json *d = diagnostics->items[i];
+        String message = {};
+        if (!json_string(json_get(d, "message"), &message)) {
+            why = string_printf(a, "diagnostics[%lld] has no message", (long long)i);
+            break;
+        }
+        Lsp_Index_Line line = {LSP_INDEX_DIAGNOSTIC, {}, 0, 0, {}};
+        String text = string_printf(a, "%s ", LSP_INDEX_GROUPS[LSP_INDEX_DIAGNOSTIC]);
+        const Json *range = json_get(d, "range");
+        if (json_get(d, "file") || range) {
+            s64 file = -1, start = -1, end = -1, end_line = 0, end_col = 0;
+            String shown = {}, ignored = {};
+            if (!lsp_index_int(json_get(d, "file"), &file) || !range || range->kind != JSON_ARRAY ||
+                range->count != 2 || !lsp_index_int(range->items[0], &start) || !lsp_index_int(range->items[1], &end)) {
+                why = string_printf(a, "diagnostics[%lld]'s file or range isn't right", (long long)i);
+                break;
+            }
+            if (end < start) {
+                why = string_printf(a, "diagnostics[%lld]'s range ends before it starts", (long long)i);
+                break;
+            }
+            why = lsp_index_place(a, files, file, start, &shown, &line.line, &line.col);
+            if (!why.count) why = lsp_index_place(a, files, file, end, &ignored, &end_line, &end_col);
+            if (why.count) {
+                why = string_printf(a, "diagnostics[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+                break;
+            }
+            line.path = files[file].shown;
+            text = string_printf(a, "%s " STR_FMT "-%lld:%lld ", LSP_INDEX_GROUPS[LSP_INDEX_DIAGNOSTIC], STR_ARG(shown),
+                                 (long long)end_line, (long long)end_col);
+        }
+        text = string_printf(a, STR_FMT "\"" STR_FMT "\"", STR_ARG(text), STR_ARG(message));
+        const Json *related = json_get(d, "related");
+        for (s64 r = 0; related && related->kind == JSON_ARRAY && r < related->count && !why.count; r++) {
+            const Json *item = related->items[r];
+            String said = {}, shown = {};
+            if (!json_string(json_get(item, "message"), &said)) {
+                why = string_printf(a, "diagnostics[%lld].related[%lld] has no message", (long long)i, (long long)r);
+                break;
+            }
+            if (json_get(item, "file")) {
+                s64 file = -1, at = -1, l = 0, c = 0;
+                if (!lsp_index_int(json_get(item, "file"), &file) || !lsp_index_int(json_get(item, "at"), &at)) {
+                    why = string_printf(a, "diagnostics[%lld].related[%lld]'s place isn't right", (long long)i,
+                                        (long long)r);
+                    break;
+                }
+                why = lsp_index_place(a, files, file, at, &shown, &l, &c);
+                if (why.count) break;
+                shown = string_printf(a, STR_FMT " ", STR_ARG(shown));
+            }
+            text = string_printf(a, STR_FMT " related " STR_FMT "\"" STR_FMT "\"", STR_ARG(text), STR_ARG(shown),
+                                 STR_ARG(said));
+        }
+        line.text = text;
+        if (!why.count) array_add(&lines, line);
+    }
+
+    if (!why.count) {
+        // Into their order, by insertion: a dump has a few dozen lines.
+        for (s64 i = 1; i < lines.count; i++) {
+            Lsp_Index_Line x = lines[i];
+            s64 j = i;
+            while (j > 0 && lsp_index_before(x, lines[j - 1])) {
+                lines[j] = lines[j - 1];
+                j--;
+            }
+            lines[j] = x;
+        }
+        Array<u8> out = {};
+        for (s64 i = 0; i < lines.count; i++) {
+            for (s64 c = 0; c < lines[i].text.count; c++) array_add(&out, lines[i].text.data[c]);
+            array_add(&out, '\n');
+        }
+        *dump = string_copy(a, {out.data, out.count});
+        array_free(&out);
+    }
+    array_free(&files);
+    array_free(&lines);
+    return why;
+}
+
+// `text`'s lines, sorted, each ending in '\n' (a last one without its
+// line break gets one).
+static String sorted_lines(Arena *a, String text) {
+    Array<String> lines = {};
+    for (s64 start = 0; start < text.count;) {
+        s64 end = start;
+        while (end < text.count && text.data[end] != '\n') end++;
+        array_add(&lines, string_slice(text, start, end - start));
+        start = end + 1;
+    }
+    for (s64 i = 1; i < lines.count; i++) {
+        String x = lines[i];
+        s64 j = i;
+        while (j > 0) {
+            String y = lines[j - 1];
+            s64 common = x.count < y.count ? x.count : y.count;
+            int order = common ? memcmp(x.data, y.data, (size_t)common) : 0;
+            if (order > 0 || (order == 0 && x.count >= y.count)) break;
+            lines[j] = y;
+            j--;
+        }
+        lines[j] = x;
+    }
+    Array<u8> out = {};
+    for (s64 i = 0; i < lines.count; i++) {
+        for (s64 c = 0; c < lines[i].count; c++) array_add(&out, lines[i].data[c]);
+        array_add(&out, '\n');
+    }
+    String sorted = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    array_free(&lines);
+    return sorted;
+}
+
+// The test tests/lsp/index/NAME (the header's). {} when it holds, else
+// why not.
+static String lsp_index_test(Arena *a, String rig, String name) {
+    String base = string_printf(a, "tests/lsp/index/" STR_FMT, STR_ARG(name));
+    String in = {}, expected = {}, expected_err = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT ".in", STR_ARG(base)), &in)) return str("can't read its .in");
+    s32 expected_exit = 0;
+    String why = read_exit_file(a, string_printf(a, STR_FMT ".exit", STR_ARG(base)), &expected_exit);
+    if (why.count) return why;
+    bool have_out = os_read_file(a, string_printf(a, STR_FMT ".out", STR_ARG(base)), &expected);
+    if (expected_exit == 0 && !have_out) return str("no .out file");
+    if (expected_exit != 0 && have_out) return str("a .out file, but an exit status that isn't 0");
+    os_read_file(a, string_printf(a, STR_FMT ".err", STR_ARG(base)), &expected_err);
+
+    // The input, its paths made absolute: the main file's and the
+    // overlays', each from tests/lsp/index.
+    String directory = path_absolute(a, os_current_directory(a), str("tests/lsp/index"), HOST_IS_WINDOWS);
+    Json *input = nullptr;
+    if (!json_parse(a, in, &input, &why)) return string_printf(a, "its .in isn't JSON: " STR_FMT, STR_ARG(why));
+    if (input->kind != JSON_OBJECT) return str("its .in isn't a JSON object");
+    Array<String> overlay_paths = {}, overlay_texts = {};
+    Json_Writer w = {};
+    json_begin_object(&w);
+    for (s64 i = 0; i < input->count; i++) {
+        String key = input->members[i].key;
+        const Json *value = input->members[i].value;
+        json_write_key(&w, key);
+        if (string_eq(key, str("main")) && value->kind == JSON_STRING) {
+            json_write_string(&w, path_absolute(a, directory, value->text, HOST_IS_WINDOWS));
+        } else if (string_eq(key, str("overlays")) && value->kind == JSON_OBJECT) {
+            json_begin_object(&w);
+            for (s64 o = 0; o < value->count; o++) {
+                String path = path_absolute(a, directory, value->members[o].key, HOST_IS_WINDOWS);
+                json_write_key(&w, path);
+                json_write_json(&w, value->members[o].value);
+                array_add(&overlay_paths, path);
+                array_add(&overlay_texts, value->members[o].value->text);
+            }
+            json_end_object(&w);
+        } else {
+            json_write_json(&w, value);
+        }
+    }
+    json_end_object(&w);
+    String input_text = json_take(a, &w);
+
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("lsp-check"));
+    Process_Result result = {};
+    bool ran = os_run_with_input(a, argv, directory, TIMEOUT, input_text, &result);
+    array_free(&argv);
+    if (!ran) {
+        why = string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    } else if (result.timed_out) {
+        why = with_stderr(a, string_printf(a, "rig lsp-check took longer than %d seconds", TIMEOUT), result.err);
+    } else if (result.exit_code != expected_exit) {
+        why = with_stderr(a,
+                          string_printf(a, "rig lsp-check exited with " STR_FMT ", expected %d",
+                                        STR_ARG(exit_code_text(a, result.exit_code)), expected_exit),
+                          result.err);
+    } else {
+        String err = sorted_lines(a, normalise_newlines(a, result.err));
+        String wanted_err = sorted_lines(a, without_carriage_returns(a, expected_err));
+        if (!string_eq(err, wanted_err)) {
+            why = first_difference(a, "stderr, its lines sorted", wanted_err, err);
+        } else if (expected_exit != 0) {
+            if (result.out.count) why = with_stderr(a, str("stdout isn't empty"), result.out);
+        } else {
+            Json *index = nullptr;
+            String dump = {};
+            if (!json_parse(a, result.out, &index, &why)) {
+                why = string_printf(a, "stdout isn't JSON: " STR_FMT, STR_ARG(why));
+            } else {
+                why = lsp_index_dump(a, index, directory, overlay_paths, overlay_texts, &dump);
+                if (!why.count && !string_eq(dump, without_carriage_returns(a, expected))) {
+                    why = first_difference(a, "the index", without_carriage_returns(a, expected), dump);
+                }
+            }
+        }
+    }
+    array_free(&overlay_paths);
+    array_free(&overlay_texts);
+    return why;
+}
+
+// Every test of tests/lsp/index, each reported as "lsp index
+// tests/lsp/index/NAME".
+static void lsp_index_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/lsp/index"), &names)) {
+        report("tests/lsp/index", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
+               failed);
+        return;
+    }
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".in")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 3);
+        report(string_cstr(a, string_printf(a, "lsp index tests/lsp/index/" STR_FMT, STR_ARG(name))),
+               lsp_index_test(a, rig, name), passed, failed);
+    }
+    array_free(&names);
+}
 
 // --- rig build's report ------------------------------------------------------
 //
@@ -15087,6 +15541,7 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     report("lsp: the editor gone, its stdout closed", lsp_editor_gone_test(&a, rig), &passed, &failed);
 #endif
+    lsp_index_tests(&a, rig, &passed, &failed);
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
     debug_tests(&a, rig, &passed, &failed, &skipped);

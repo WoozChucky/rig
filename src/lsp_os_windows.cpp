@@ -8,7 +8,7 @@
 #include "lsp_os.h"
 
 #include <fcntl.h>  // _O_BINARY, for lsp_stdio_binary
-#include <io.h>     // _setmode, _fileno
+#include <io.h>     // _setmode, _fileno; _get_osfhandle and _dup2, for lsp_check_stdio
 
 struct Lsp_Lock {
     SRWLOCK lock;
@@ -391,15 +391,76 @@ s64 lsp_read_stdin(u8 *buffer, s64 size) {
     return (s64)n;
 }
 
-bool lsp_write_stdout(String bytes) {
-    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (output == nullptr || output == INVALID_HANDLE_VALUE) return false;
+// All of `bytes` on `output`; false when a write fails, GetLastError
+// saying why.
+static bool write_all(HANDLE output, String bytes) {
     s64 done = 0;
     while (done < bytes.count) {
         DWORD chunk = bytes.count - done > (1 << 30) ? (DWORD)(1 << 30) : (DWORD)(bytes.count - done);
         DWORD n = 0;
-        if (!WriteFile(output, bytes.data + done, chunk, &n, nullptr) || n == 0) return false;
+        if (!WriteFile(output, bytes.data + done, chunk, &n, nullptr)) return false;
+        if (n == 0) {
+            SetLastError(ERROR_WRITE_FAULT);
+            return false;
+        }
         done += n;
     }
     return true;
+}
+
+bool lsp_write_stdout(String bytes) {
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (output == nullptr || output == INVALID_HANDLE_VALUE) return false;
+    return write_all(output, bytes);
+}
+
+// The original stdout, and the fflush of each C runtime other than rig's
+// own that lsp_check_stdio pointed at stderr, null for one not found.
+struct Lsp_Check_Out {
+    HANDLE out;
+    int (*flush[2])(FILE *stream);
+};
+
+// rig's own C runtime first, then ucrtbase.dll's, loaded as
+// os_find_c_function loads it, and msvcrt.dll's when the process has it
+// already: one loaded later starts with the standard handles as they are
+// then, stderr for its stdout. A runtime whose fflush or _dup2 can't be
+// found is left alone: its stdout can't be told apart from rig's.
+bool lsp_check_stdio(Lsp_Check_Out **out) {
+    static Lsp_Check_Out kept = {};
+    fflush(stdout);
+    HANDLE original = (HANDLE)_get_osfhandle(_fileno(stdout));
+    if (original == INVALID_HANDLE_VALUE || original == nullptr || original == (HANDLE)-2) {
+        SetLastError(ERROR_INVALID_HANDLE);  // started with no stdout
+        return os_fail();
+    }
+    if (!SetHandleInformation(original, HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                              HANDLE_FLAG_PROTECT_FROM_CLOSE)) {
+        return os_fail();
+    }
+    if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) return os_fail();
+    HMODULE ucrtbase = GetModuleHandleW(L"ucrtbase.dll");
+    if (!ucrtbase) ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+    HMODULE runtimes[2] = {ucrtbase, GetModuleHandleW(L"msvcrt.dll")};
+    for (s32 i = 0; i < 2; i++) {
+        if (!runtimes[i]) continue;
+        int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(runtimes[i], "fflush");
+        int (*dup2)(int, int) = (int (*)(int, int))GetProcAddress(runtimes[i], "_dup2");
+        if (!flush || !dup2) continue;
+        flush(nullptr);
+        dup2(2, 1);
+        kept.flush[i] = flush;
+    }
+    SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
+    kept.out = original;
+    *out = &kept;
+    return true;
+}
+
+bool lsp_check_write(Lsp_Check_Out *out, String bytes) {
+    fflush(nullptr);
+    for (s32 i = 0; i < 2; i++) {
+        if (out->flush[i]) out->flush[i](nullptr);
+    }
+    return write_all(out->out, bytes) || os_fail();
 }

@@ -127,6 +127,40 @@ static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
 }
 #endif
 
+// Starts this program again with MODE SECONDS (--sleep or
+// --close-and-sleep), giving it this one's stdin, stdout and stderr, and
+// gives its pid; 0 when it can't be started.
+static long long start_helper(const char *mode, const char *seconds) {
+#ifdef _WIN32
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t command[MAX_PATH + 64];
+    swprintf(command, MAX_PATH + 64, L"\"%ls\" %hs %hs", path, mode, seconds);
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(path, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 0;
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return (long long)process.dwProcessId;
+#else
+    char self[] = "/proc/self/exe";
+    char *child[] = {self, (char *)mode, (char *)seconds, nullptr};
+    pid_t spawned;
+    if (posix_spawn(&spawned, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 0;
+    return (long long)spawned;
+#endif
+}
+
+// --lsp-child tell's grandchild: --sleep SECONDS (start_helper).
+static long long start_sleeper(const char *seconds) {
+    return start_helper("--sleep", seconds);
+}
+
 // Helper modes for the tests that run this program as a child process:
 // test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp and test_interp.cpp.
 static int helper_mode(int argc, char **argv) {
@@ -208,8 +242,12 @@ static int helper_mode(int argc, char **argv) {
         //   crash     a write through a null pointer;
         //   garbage   a line that isn't JSON on stdout, exit 0;
         //   print TEXT  TEXT on stdout, exit 0;
-        //   tell FILE  its pid in FILE, a line, then 30 seconds' sleep,
-        //             then as echo;
+        //   tell FILE  as rig lsp-check starts, its stdout set aside
+        //             (lsp_check_stdio: on Linux, the server's death taken
+        //             as its own and its group's), then a grandchild
+        //             started, --sleep 30, and both pids in FILE, a line
+        //             each, the child's first; then 30 seconds' sleep, then
+        //             as echo, the input written on the stdout kept;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0.
         Arena a = arena_make();
@@ -220,8 +258,16 @@ static int helper_mode(int argc, char **argv) {
         }
         const char *mode = argv[2];
         const char *sleep_for = argc >= 4 ? argv[3] : "0";
+        Lsp_Check_Out *kept = nullptr;
         if (strcmp(mode, "tell") == 0 && argc >= 4) {
-            if (!os_write_file(str(argv[3]), string_printf(&a, "%llu\n", (unsigned long long)os_process_id()))) return 1;
+            if (!lsp_check_stdio(&kept)) {
+                fprintf(stderr, "can't set stdout aside: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+                return 1;
+            }
+            long long grandchild = start_sleeper("30");
+            if (grandchild <= 0) return 1;
+            String pids = string_printf(&a, "%llu\n%lld\n", (unsigned long long)os_process_id(), grandchild);
+            if (!os_write_file(str(argv[3]), pids)) return 1;
             sleep_for = "30000";
             mode = "sleep";
         }
@@ -236,7 +282,11 @@ static int helper_mode(int argc, char **argv) {
             mode = "echo";
         }
         if (strcmp(mode, "echo") == 0) {
-            fwrite(input.data, 1, (size_t)input.count, stdout);
+            if (kept) {
+                if (!lsp_check_write(kept, input)) return 1;
+            } else {
+                fwrite(input.data, 1, (size_t)input.count, stdout);
+            }
             fprintf(stderr, "a #run printed this\n");
             return 0;
         }
@@ -290,8 +340,8 @@ static int helper_mode(int argc, char **argv) {
         // --run-child-and-wait FILE: runs --lsp-child tell FILE through
         // lsp_run_child, with no time limit and no stop, as rig lsp runs a
         // check, and waits for it: test_lsp_os.cpp kills this process
-        // meanwhile, as an editor may kill rig lsp, and on Windows the
-        // child must die with it.
+        // meanwhile, as an editor may kill rig lsp, and the child must die
+        // with it, and the grandchild it started.
         Arena a = arena_make();
         Array<String> child = {};
         String self = {};
@@ -340,28 +390,8 @@ static int helper_mode(int argc, char **argv) {
         bool tell = strcmp(argv[1], "--start-and-tell") == 0;
         const char *mode = tell ? argv[2] : "--sleep";
         const char *seconds = tell ? argv[3] : argv[2];
-#ifdef _WIN32
-        wchar_t path[MAX_PATH];
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        wchar_t command[MAX_PATH + 64];
-        swprintf(command, MAX_PATH + 64, L"\"%ls\" %hs %hs", path, mode, seconds);
-        STARTUPINFOW startup = {};
-        startup.cb = sizeof startup;
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        PROCESS_INFORMATION process = {};
-        if (!CreateProcessW(path, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 1;
-        CloseHandle(process.hProcess);
-        CloseHandle(process.hThread);
-        long long pid = (long long)process.dwProcessId;
-#else
-        char *child[] = {argv[0], (char *)mode, (char *)seconds, nullptr};
-        pid_t spawned;
-        if (posix_spawn(&spawned, "/proc/self/exe", nullptr, nullptr, child, environ) != 0) return 1;
-        long long pid = (long long)spawned;
-#endif
+        long long pid = start_helper(mode, seconds);
+        if (pid <= 0) return 1;
         if (tell) printf("%lld\n", pid);
         return 0;
     }
@@ -729,3 +759,4 @@ int main(int argc, char **argv) {
 #include "test_lsp.cpp"
 #include "test_lsp_programs.cpp"
 #include "test_lsp_checks.cpp"
+#include "test_lsp_check.cpp"

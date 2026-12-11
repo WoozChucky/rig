@@ -2,6 +2,7 @@
 
 #include "bindings.h"
 #include "lsp.h"
+#include "lsp_check.h"
 #include "package.h"
 #include "version.h"
 
@@ -77,6 +78,12 @@ static void run_command(void *data) {
         // rig lsp: the language server, over stdin and stdout (lsp.cpp).
         Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
         status = command_lsp(&a, words, print_usage);
+    } else if (args.count >= 2 && string_eq(args[1], str("lsp-check"))) {
+        // rig lsp-check: rig lsp's child, which checks a program for it
+        // and writes the program's index (lsp_check.cpp). Not in the
+        // usage: it's no command for people (spec 10.1).
+        Array<String> words = {args.data + 2, args.count - 2, args.count - 2};
+        status = command_lsp_check(&a, words, print_usage);
     } else if (args.count >= 2 && string_eq(args[1], str("get"))) {
         // rig get: a library into the project's rig.lock, and its tree
         // into the cache (package.cpp).

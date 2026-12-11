@@ -1,0 +1,5 @@
+#import "Basic";
+puts :: (s: *u8) -> s32 #foreign libc;
+hello :: () -> int { print("from print\n"); puts("from C"); return 1; }
+ONE :: #run hello();
+main :: () {}
