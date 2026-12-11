@@ -196,25 +196,32 @@ struct Lsp_Settings {
     Arena exclude_arena;
 };
 
-// A scan of the workspace's folders, on its thread: what it's given,
-// copied into its own arena, and what it finds. The main thread makes it,
-// the scan thread fills `result` and posts it, and the main thread frees
-// it once the event is handled, or with the server when it never is. The
-// main thread sets `stop` (an atomic store) to stop it: then its result,
-// what it found so far, is stale, and dropped.
+// A scan of the workspace's folders, or a walk of directories made in
+// them, on the scan thread: what it's given, copied into its own arena, and
+// what it finds. The main thread makes it, the scan thread fills `result`
+// and posts it, and the main thread frees it once the event is handled, or
+// with the server when it never is. The main thread sets `stop` (an atomic
+// store) to stop it: then its result, what it found so far, is stale, and
+// dropped.
 struct Lsp_Scan {
     Lsp_Server *server;
     s32 stop;
     Arena arena;
+    // A walk's directories (walk_directories), each in the folder of the
+    // same place in `folders`; a scan's none, its folders all of them.
+    bool walk;
+    Array<String> directories;
     Array<String> folders;
     Array<String> exclude;
     Module_Places places;
     String cache;
+    s64 room;  // the most files it takes
     Scan_Result result;
 };
 
 static void lsp_scan_free(Lsp_Scan *scan) {
     scan_result_free(&scan->result);
+    array_free(&scan->directories);
     array_free(&scan->folders);
     array_free(&scan->exclude);
     arena_free(&scan->arena);
@@ -260,10 +267,10 @@ struct Lsp_Server {
     // be the open documents' alone.
     bool workspace_ready;
     bool scanning;    // a scan thread runs, and will post LSP_EVENT_SCANNED
-    Lsp_Scan *scan;   // its scan, while it runs: the main thread may stop it
+    Lsp_Scan *scan;   // its scan or walk, while it runs: the main thread may stop it
     bool scan_again;  // the folders or exclude changed while it ran: its result is stale, and it's stopped
-    // The files the editor said changed while a scan ran, read again once
-    // its result is in; in changed_arena.
+    // The paths the editor said changed while a scan or a walk ran, read
+    // again once its result is in, as one batch; in changed_arena.
     Array<String> changed;
     Arena changed_arena;
 
@@ -750,6 +757,20 @@ static void lsp_rescan_open_documents(Lsp_Server *s) {
     }
 }
 
+// Adds to *ids each program a file of which is below `folded`, a folded
+// directory.
+static void lsp_programs_below(Lsp_Server *s, String folded, Array<s64> *ids) {
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        Lsp_Program *p = &s->workspace.programs[i];
+        for (s64 k = 0; k < p->files.count; k++) {
+            if (lsp_path_within(p->files[k], folded)) {
+                array_add(ids, p->id);
+                break;
+            }
+        }
+    }
+}
+
 // Scans the file at `path` again from the disk: gone when it isn't there,
 // an empty text when it is but can't be read (its check says why). One the
 // scan wouldn't take isn't read at all.
@@ -764,49 +785,106 @@ static void lsp_rescan_from_disk(Lsp_Server *s, String path) {
     workspace_rescan_file(&s->workspace, path, text, exists);
 }
 
-// The path at `path` changed on the disk: made, changed or deleted, which
-// the disk tells. A rig.lock changes its directory's projects and the files
-// below it (an open document's text put back); a .rig file is read again,
-// unless it's open, whose text stands for it. Any other path is a
+static void lsp_start_walk(Lsp_Server *s, Array<String> made);
+
+// Paths made, changed or deleted on the disk, as the editor says, read
+// again from it as one batch, which tells which of them each is better
+// than the change's type, as more may have come since. A rig.lock changes
+// its directory's projects and the files below it; a .rig file is read
+// again, unless it's open, whose text stands for it. Any other path is a
 // directory's, or a file the workspace doesn't read: a directory that's
-// there now is walked, as the scan would walk it, which brings in the files
-// of one renamed so (the editor tells of the directory, not of each file in
-// it), and one that's gone takes every file below it with it, an open
-// document's text then put back. False when nothing of the workspace's
-// could have changed.
-static bool lsp_file_changed(Lsp_Server *s, String path) {
-    if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
-        workspace_lock_changed(&s->workspace, path);
-        lsp_rescan_open_documents(s);
-        return true;
-    }
-    if (is_rig_file(path)) {
-        if (lsp_document_of_path(s, path) >= 0) return false;
-        lsp_rescan_from_disk(s, path);
-        return true;
-    }
-    File_Kind kind = os_file_kind(path);
-    if (kind == FILE_KIND_DIRECTORY) {
-        if (!workspace_scan_directory(&s->workspace, path)) {
-            lsp_log(s, string_printf(&s->scratch, "stopped looking for .rig files at %lld", (long long)SCAN_MAX_FILES));
+// there now is walked on the scan thread (lsp_start_walk), as the scan
+// would walk it, which brings in the files of one renamed so (the editor
+// tells of the directory, not of each file in it); one that's gone takes
+// every file below it with it. A path where the workspace holds nothing,
+// or one under a directory the scan leaves out (.git, an excluded folder),
+// costs nothing but the question, however many there are: the deleted ones
+// first, then the rest, so a rename near SCAN_MAX_FILES has room. Once the
+// batch is read, the open documents' texts are put back once, if a
+// directory went or a lock changed, and the programs worked out once, if
+// anything changed. The programs a .rig file belonged to and belongs to
+// now are checked after the pause, and for a rig.lock every program whose
+// main file is below it, its project's, and for a directory gone every
+// program a file of which was below it (one made, once it's walked): with
+// the check setting onSave too, since the disk changed. True when the
+// programs were worked out.
+static bool lsp_files_changed(Lsp_Server *s, Array<String> paths) {
+    Lsp_Workspace *w = &s->workspace;
+    Array<String> files = {}, locks = {}, gone = {}, made = {};
+    Array<s64> ids = {};
+    for (s64 i = 0; i < paths.count; i++) {
+        String path = paths[i];
+        if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
+            if (!workspace_leaves_out(w, path_directory(path, HOST_IS_WINDOWS))) array_add(&locks, path);
+        } else if (is_rig_file(path)) {
+            if (lsp_document_of_path(s, path) >= 0 || !workspace_takes(w, path)) continue;
+            array_add(&files, path);
+            workspace_programs_of(w, path, &ids);
+        } else {
+            File_Kind kind = os_file_kind(path);
+            if (kind == FILE_KIND_DIRECTORY) {
+                array_add(&made, path);
+            } else if (kind == FILE_KIND_NONE && workspace_held_below(w, path) > 0) {
+                array_add(&gone, path);
+                lsp_programs_below(s, os_fold_case(&s->scratch, path), &ids);
+            }
         }
-    } else if (kind == FILE_KIND_NONE) {
-        workspace_forget_below(&s->workspace, path);
-    } else {
-        return false;
     }
-    lsp_rescan_open_documents(s);
-    return true;
+    bool changed = false, put_back = false;
+    for (s64 i = 0; i < gone.count; i++) {
+        if (workspace_forget_below(w, gone[i])) changed = put_back = true;
+    }
+    for (s64 i = 0; i < locks.count; i++) {
+        workspace_lock_changed(w, locks[i]);
+        changed = put_back = true;
+    }
+    for (s64 i = 0; i < files.count; i++) {
+        lsp_rescan_from_disk(s, files[i]);
+        changed = true;
+    }
+    if (put_back) lsp_rescan_open_documents(s);
+    if (made.count) lsp_start_walk(s, made);
+    if (changed) lsp_update_programs(s);
+    for (s64 i = 0; i < files.count; i++) workspace_programs_of(w, files[i], &ids);
+    for (s64 i = 0; i < locks.count; i++) {
+        String folded = os_fold_case(&s->scratch, path_directory(locks[i], HOST_IS_WINDOWS));
+        for (s64 k = 0; k < w->programs.count; k++) {
+            if (lsp_path_within(w->programs[k].key, folded)) array_add(&ids, w->programs[k].id);
+        }
+    }
+    lsp_request_checks(s, ids, s->now + s->settings.check_delay, 1);
+    array_free(&files);
+    array_free(&locks);
+    array_free(&gone);
+    array_free(&made);
+    array_free(&ids);
+    return changed;
+}
+
+// The paths that changed while a scan or a walk ran, read again as one
+// batch (lsp_files_changed), now that its result is in. True when the
+// programs were worked out.
+static bool lsp_take_changed(Lsp_Server *s) {
+    if (s->changed.count == 0) return false;
+    Array<String> changed = s->changed;
+    Arena arena = s->changed_arena;
+    s->changed = {};
+    s->changed_arena = {};
+    bool updated = lsp_files_changed(s, changed);
+    array_free(&changed);
+    arena_free(&arena);
+    return updated;
 }
 
 // Takes a scan's files into the workspace, with each open document's text
-// in place of its file's and the files that changed while it ran read
+// in place of its file's and the paths that changed while it ran read
 // again, and works the programs out. `log`: the scan is said (not when
 // there are no folders, so nothing was scanned).
 static void lsp_take_scan(Lsp_Server *s, Scan_Result *r, bool log) {
     if (log) {
         if (r->capped) {
-            lsp_log(s, string_printf(&s->scratch, "stopped looking for .rig files at %lld", (long long)SCAN_MAX_FILES));
+            lsp_log(s, string_printf(&s->scratch, "stopped looking for .rig files at %lld",
+                                     (long long)s->workspace.max_files));
         }
         lsp_log(s, string_printf(&s->scratch, "scanned %lld .rig file%s in %lld director%s in %lld ms",
                                  (long long)r->files.count, r->files.count == 1 ? "" : "s", (long long)r->directories,
@@ -815,38 +893,107 @@ static void lsp_take_scan(Lsp_Server *s, Scan_Result *r, bool log) {
     workspace_take_scan(&s->workspace, r);
     s->workspace_ready = true;
     lsp_rescan_open_documents(s);
-    for (s64 i = 0; i < s->changed.count; i++) lsp_file_changed(s, s->changed[i]);
-    array_free(&s->changed);
-    arena_free(&s->changed_arena);
-    lsp_update_programs(s);
+    if (!lsp_take_changed(s)) lsp_update_programs(s);
 }
 
-// The scan thread: the folders scanned (scan_folders), then the result
-// posted. It touches nothing of the server's but lsp_post, and nothing of
-// the scan's once it's posted.
+// Takes a walk of directories made into the workspace (it says when it
+// stopped at the most files or directories), with each open document's
+// text in place of its file's, works the programs out, and has every
+// program a file of which is below those directories checked after the
+// pause; then reads again the paths that changed while it ran.
+static void lsp_take_walk(Lsp_Server *s, Lsp_Scan *walk) {
+    Scan_Result *r = &walk->result;
+    if (r->capped) {
+        lsp_log(s, string_printf(&s->scratch, "stopped looking for .rig files at %lld",
+                                 (long long)s->workspace.max_files));
+    }
+    if (r->directories_capped) {
+        lsp_log(s, string_printf(&s->scratch, "stopped looking in the directories made at %lld directories",
+                                 (long long)WALK_MAX_DIRECTORIES));
+    }
+    workspace_take_walk(&s->workspace, walk->directories, r);
+    lsp_rescan_open_documents(s);
+    lsp_update_programs(s);
+    Array<s64> ids = {};
+    for (s64 i = 0; i < walk->directories.count; i++) {
+        lsp_programs_below(s, os_fold_case(&s->scratch, walk->directories[i]), &ids);
+    }
+    lsp_request_checks(s, ids, s->now + s->settings.check_delay, 1);
+    array_free(&ids);
+    lsp_take_changed(s);
+}
+
+// Fills a scan's or a walk's result, scan_folders' or walk_directories'.
+static void lsp_scan_run(Lsp_Scan *scan, const s32 *stop) {
+    if (scan->walk) {
+        walk_directories(scan->directories, scan->folders, scan->exclude, &scan->places, scan->cache, scan->room,
+                         WALK_MAX_DIRECTORIES, stop, &scan->result);
+    } else {
+        scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, scan->room, stop, &scan->result);
+    }
+}
+
+// The scan thread: the folders scanned, or the directories walked, then the
+// result posted. It touches nothing of the server's but lsp_post, and
+// nothing of the scan's once it's posted.
 static void lsp_scan_thread(void *data) {
     Lsp_Scan *scan = (Lsp_Scan *)data;
-    scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, &scan->stop, &scan->result);
+    lsp_scan_run(scan, &scan->stop);
     lsp_post(scan->server, {LSP_EVENT_SCANNED, {}, {}, scan});
 }
 
-// Stops the scan that runs, if one does: it ends at the next directory it
-// would list, or file it would read, and posts what it found so far.
+// Stops the scan or walk that runs, if one does: it ends at the next
+// directory it would list, or file it would read, and posts what it found
+// so far.
 static void lsp_stop_scan(Lsp_Server *s) {
     if (s->scanning) __atomic_store_n(&s->scan->stop, 1, __ATOMIC_RELEASE);
 }
 
-// Says that a scan was stopped, with how far it got.
-static void lsp_log_stopped_scan(Lsp_Server *s, const Scan_Result *r) {
+// Says that a scan or a walk was stopped, with how far it got.
+static void lsp_log_stopped_scan(Lsp_Server *s, const Lsp_Scan *scan) {
+    const Scan_Result *r = &scan->result;
     if (!r->stopped) return;
-    lsp_log(s, string_printf(&s->scratch, "stopped the scan of the workspace after %lld .rig file%s in %lld director%s",
+    lsp_log(s, string_printf(&s->scratch, "stopped %s after %lld .rig file%s in %lld director%s",
+                             scan->walk ? "walking the directories made" : "the scan of the workspace",
                              (long long)r->files.count, r->files.count == 1 ? "" : "s", (long long)r->directories,
                              r->directories == 1 ? "y" : "ies"));
 }
 
-// Scans the workspace's folders again, on the scan thread; when one runs,
-// it's stopped, and the new one starts once it has ended. With no folders
-// there's nothing to scan: the workspace is emptied at once.
+// A scan or a walk, made: the workspace's exclude globs, places and cache
+// copied into its own arena; the rest is the caller's to fill.
+static Lsp_Scan *lsp_scan_make(Lsp_Server *s) {
+    Lsp_Scan *scan = (Lsp_Scan *)heap_realloc(nullptr, sizeof(Lsp_Scan));
+    *scan = {};
+    scan->server = s;
+    for (s64 i = 0; i < s->settings.exclude.count; i++) {
+        array_add(&scan->exclude, string_copy(&scan->arena, s->settings.exclude[i]));
+    }
+    for (s64 i = 0; i < 2; i++) scan->places.places[i] = string_copy(&scan->arena, s->workspace.places.places[i]);
+    scan->cache = string_copy(&scan->arena, s->workspace.cache);
+    return scan;
+}
+
+static void lsp_scanned(Lsp_Server *s, Lsp_Scan *scan);
+
+// Runs `scan` on the scan thread, which posts its result. When the thread
+// can't be started, it runs here, and its result is taken at once.
+static void lsp_scan_start(Lsp_Server *s, Lsp_Scan *scan) {
+    if (!lsp_thread_start(lsp_scan_thread, scan)) {
+        lsp_log(s, string_printf(&s->scratch, "can't start the thread that scans the workspace, so it's %s here: " STR_FMT,
+                                 scan->walk ? "walked" : "scanned", STR_ARG(os_error_message(&s->scratch))));
+        lsp_scan_run(scan, nullptr);
+        lsp_scanned(s, scan);
+        lsp_scan_free(scan);
+        return;
+    }
+    s->scanning = true;
+    s->scan = scan;
+}
+
+// Scans the workspace's folders again, on the scan thread; when a scan or
+// a walk runs, it's stopped, and the new scan starts once it has ended.
+// With no folders there's nothing to scan: the workspace is emptied at
+// once.
 static void lsp_start_scan(Lsp_Server *s) {
     if (s->scanning) {
         s->scan_again = true;
@@ -859,43 +1006,83 @@ static void lsp_start_scan(Lsp_Server *s) {
         lsp_take_scan(s, &r, false);
         return;
     }
-    // What the thread reads, its own copies.
-    Lsp_Scan *scan = (Lsp_Scan *)heap_realloc(nullptr, sizeof(Lsp_Scan));
-    *scan = {};
-    scan->server = s;
+    Lsp_Scan *scan = lsp_scan_make(s);
     for (s64 i = 0; i < s->folders.count; i++) array_add(&scan->folders, string_copy(&scan->arena, s->folders[i]));
-    for (s64 i = 0; i < s->settings.exclude.count; i++) {
-        array_add(&scan->exclude, string_copy(&scan->arena, s->settings.exclude[i]));
-    }
-    for (s64 i = 0; i < 2; i++) scan->places.places[i] = string_copy(&scan->arena, s->workspace.places.places[i]);
-    scan->cache = string_copy(&scan->arena, s->workspace.cache);
-    if (!lsp_thread_start(lsp_scan_thread, scan)) {
-        // Then on this thread, which waits for it.
-        lsp_log(s, string_printf(&s->scratch,
-                                 "can't start the thread that scans the workspace, so it's scanned here: " STR_FMT,
-                                 STR_ARG(os_error_message(&s->scratch))));
-        scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, nullptr, &scan->result);
-        lsp_take_scan(s, &scan->result, true);
-        lsp_scan_free(scan);
-        return;
-    }
-    s->scanning = true;
-    s->scan = scan;
+    scan->room = s->workspace.max_files;
+    lsp_scan_start(s, scan);
 }
 
-// A scan's result came: taken, unless the folders or the exclude setting
-// changed while it ran, when it's dropped (the event frees it) and the
-// scan runs again.
+// A path made, and its length, folded, for lsp_start_walk's order.
+struct Lsp_Made {
+    String path;
+    String folded;
+};
+
+static int lsp_compare_made(const void *x, const void *y) {
+    s64 a = ((const Lsp_Made *)x)->folded.count, b = ((const Lsp_Made *)y)->folded.count;
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Walks the directories `made` on the scan thread (walk_directories), as
+// the scan walks a folder, when no scan or walk runs (the paths that change
+// while one runs wait for it). Each is walked once, and none below another
+// one walked, the shortest looked at first, whatever their count: an
+// editor may tell of every directory made. One the scan leaves out isn't
+// walked. Its files may number what the workspace has room for, those it
+// holds below them counted once (workspace_walk_room).
+static void lsp_start_walk(Lsp_Server *s, Array<String> made) {
+    Array<Lsp_Made> order = {};
+    for (s64 i = 0; i < made.count; i++) array_add(&order, Lsp_Made{made[i], os_fold_case(&s->scratch, made[i])});
+    if (order.count) qsort(order.data, (size_t)order.count, sizeof(Lsp_Made), lsp_compare_made);
+    Table<bool> walked = {};
+    Array<String> directories = {}, folders = {};
+    for (s64 i = 0; i < order.count; i++) {
+        bool below = false;
+        for (String d = order[i].folded; d.count && !below;) {
+            below = table_get(&walked, d) != nullptr;
+            String up = path_directory(d, HOST_IS_WINDOWS);
+            if (string_eq(up, d)) break;
+            d = up;
+        }
+        String folder = {};
+        if (below || !workspace_walks(&s->workspace, order[i].path, &folder)) continue;
+        table_put(&walked, order[i].folded, true);
+        array_add(&directories, order[i].path);
+        array_add(&folders, folder);
+    }
+    if (directories.count) {
+        Lsp_Scan *walk = lsp_scan_make(s);
+        walk->walk = true;
+        for (s64 i = 0; i < directories.count; i++) {
+            array_add(&walk->directories, string_copy(&walk->arena, directories[i]));
+            array_add(&walk->folders, string_copy(&walk->arena, folders[i]));
+        }
+        walk->room = workspace_walk_room(&s->workspace, directories);
+        lsp_scan_start(s, walk);
+    }
+    table_free(&walked);
+    array_free(&order);
+    array_free(&directories);
+    array_free(&folders);
+}
+
+// A scan's or a walk's result came: taken, unless the folders or the
+// exclude setting changed while it ran, when it's dropped (the event frees
+// it) and the folders scanned again.
 static void lsp_scanned(Lsp_Server *s, Lsp_Scan *scan) {
     s->scanning = false;
     s->scan = nullptr;
     if (s->scan_again) {
         s->scan_again = false;
-        lsp_log_stopped_scan(s, &scan->result);
+        lsp_log_stopped_scan(s, scan);
         lsp_start_scan(s);
         return;
     }
-    lsp_take_scan(s, &scan->result, true);
+    if (scan->walk) {
+        lsp_take_walk(s, scan);
+    } else {
+        lsp_take_scan(s, &scan->result, true);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1538,77 +1725,35 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     }
 }
 
-// Adds to *ids each program a file of which is below `folded`, a folded
-// directory.
-static void lsp_programs_below(Lsp_Server *s, String folded, Array<s64> *ids) {
-    for (s64 i = 0; i < s->workspace.programs.count; i++) {
-        Lsp_Program *p = &s->workspace.programs[i];
-        for (s64 k = 0; k < p->files.count; k++) {
-            if (lsp_path_within(p->files[k], folded)) {
-                array_add(ids, p->id);
-                break;
-            }
-        }
-    }
-}
-
 // workspace/didChangeWatchedFiles: paths made, changed or deleted on the
-// disk, each read again from it (lsp_file_changed), which tells which of
-// them it is better than the change's type, as more may have come since.
-// While a scan runs, they're read again once its result is in. The
-// programs a .rig file belonged to and belongs to now are checked after
-// the pause, and for a rig.lock every program whose main file is below it,
-// its project's, and for a directory every program a file of which was
-// below it or is now; with the check setting onSave too, since the disk
-// changed. An open .rig file asks for nothing: its text, not the disk's, is
-// what its checks read, so a check would give what the last one gave (and
-// an editor tells of its own saves, which would stop the check the save
-// asked for). Neither does a path that changes nothing of the workspace's:
-// a file that isn't a .rig file or a rig.lock, made or changed.
+// disk, read again from it as one batch (lsp_files_changed). While a scan
+// or a walk runs, they're read again once its result is in. An open .rig
+// file asks for nothing: its text, not the disk's, is what its checks read,
+// so a check would give what the last one gave (and an editor tells of its
+// own saves, which would stop the check the save asked for). Neither does
+// a path that changes nothing of the workspace's: a file that isn't a .rig
+// file or a rig.lock, made or changed, or one where the workspace holds
+// nothing.
 static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Json *params) {
     const Json *changes = json_get(params, "changes");
     if (!changes || changes->kind != JSON_ARRAY) {
         lsp_dropped(s, method, "its params need a list of changes");
         return;
     }
-    Array<String> files = {}, locks = {}, directories = {};
-    Array<s64> ids = {};
-    bool changed = false;
+    Array<String> paths = {};
     for (s64 i = 0; i < changes->count; i++) {
         String uri = {}, path = {};
         if (!json_string(json_get(changes->items[i], "uri"), &uri) || !lsp_path_from_uri(&s->scratch, uri, &path)) {
             continue;
         }
-        if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
-            array_add(&locks, os_fold_case(&s->scratch, path_directory(path, HOST_IS_WINDOWS)));
-        } else if (is_rig_file(path)) {
-            if (lsp_document_of_path(s, path) >= 0) continue;
-            array_add(&files, path);
-            workspace_programs_of(&s->workspace, path, &ids);
-        } else {
-            String folded = os_fold_case(&s->scratch, path);
-            array_add(&directories, folded);
-            lsp_programs_below(s, folded, &ids);
-        }
         if (s->scanning) {
             array_add(&s->changed, string_copy(&s->changed_arena, path));
-        } else if (lsp_file_changed(s, path)) {
-            changed = true;
+        } else {
+            array_add(&paths, path);
         }
     }
-    if (changed) lsp_update_programs(s);
-    for (s64 i = 0; i < files.count; i++) workspace_programs_of(&s->workspace, files[i], &ids);
-    for (s64 i = 0; i < locks.count; i++) {
-        for (s64 k = 0; k < s->workspace.programs.count; k++) {
-            if (lsp_path_within(s->workspace.programs[k].key, locks[i])) array_add(&ids, s->workspace.programs[k].id);
-        }
-    }
-    for (s64 i = 0; i < directories.count; i++) lsp_programs_below(s, directories[i], &ids);
-    lsp_request_checks(s, ids, s->now + s->settings.check_delay, 1);
-    array_free(&files);
-    array_free(&locks);
-    array_free(&directories);
-    array_free(&ids);
+    if (paths.count) lsp_files_changed(s, paths);
+    array_free(&paths);
 }
 
 // workspace/didChangeWorkspaceFolders: the folders removed, then the ones
@@ -1806,7 +1951,7 @@ static void lsp_wait_for_the_threads(Lsp_Server *s) {
     Lsp_Scan *scan = s->scanning ? lsp_scan_in(s->queue, 0) : nullptr;
     if (s->scanning && !scan) scan = lsp_scan_in(s->taken, s->taken_next);
     lsp_unlock(s->lock);
-    if (scan) lsp_log_stopped_scan(s, &scan->result);
+    if (scan) lsp_log_stopped_scan(s, scan);
     s->scanning = false;
     s->scan = nullptr;
     s->runs.count = 0;

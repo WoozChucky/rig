@@ -10,9 +10,10 @@
 // - `#load "PATH"`: the file load_path makes of it, absolute, wherever it
 //   is in the file. In any #if branch too: a file some branch loads is no
 //   main file, whichever branch the condition takes.
-// - `#import "NAME"`: the name, when it's a module's (letters, digits and
-//   '_') and not Preload, which is always rig's: the program's files it
-//   reaches are worked out from it (below).
+// - `#import "NAME"`: the name, when it's a module's as the compiler has
+//   it (load.cpp's is_module_name: letters, digits and '_', a letter
+//   first, and not `program`) and not Preload, which is always rig's: the
+//   program's files it reaches are worked out from it (below).
 // - `#import "Compiler"`: the file may make a build program (spec 7.9).
 // - `main` then `::` at the top level: outside every brace but an #if's
 //   branch at the top level (the `{` after `#if COND`, after `else`, or
@@ -26,48 +27,55 @@
 // makes a module of a program in DIR (spec 10.1): it looks for them in
 // DIR/modules.
 //
-// An import reaches the project's files the compiler finds it in
-// (module_find), from the project of the program's main file, which it
-// looks for every import of the program in, whichever of its files it's
-// in: a file in a directory below the main file's, with no rig.lock above
-// it, imports from the main file's modules/ too, and so do a module's
-// other files. In that project, NAME is its own module, PROJECT/module.rig,
-// when NAME is its lock's `module` line and that's a scanned file; else
-// PROJECT/modules/NAME/module.rig, when it's a scanned file whose directory
-// is named NAME byte for byte, as the compiler finds a module (on Windows
-// too). So a module made later joins its importers' programs once it's
-// scanned. A library's module, or rig's own, is no file of the project.
-// Which files some other file reaches, and so which are main files, is
-// worked out the same way: the imports of the files a file that no other
-// #loads reaches by #load are looked for as that file's, and a file only
-// a cycle of #loads reaches looks for its own.
+// An import reaches the file the compiler finds for it (load.cpp's
+// module_find, asked of the disk), when that's a scanned file, in the
+// project of the program's main file, which the compiler looks for every
+// import of the program in, whichever of its files it's in: a file in a
+// directory below the main file's, with no rig.lock above it, imports from
+// the main file's modules/ too, and so do a module's other files, and a
+// module with a rig.lock of its own (its own project's when it's a main
+// file). So NAME is the project's own module, PROJECT/module.rig, when
+// it's the lock's `module` line and that file is there, the exclude
+// setting leaving it out or not; else PROJECT/modules/NAME/module.rig,
+// when its directory is named NAME byte for byte (on Windows too); and so
+// on, as module_find has it. Each file is on a side, as the compiler has
+// it: the program's, or a library's, a lock line whose copy in modules/ it
+// is (a direct line's, its vendor marker there or not); a library's file
+// looks for its imports on its side, which sees only its own lock's names
+// and rig's places, never the project's modules/. A module made later
+// joins its importers' programs once it's scanned. A library's module in
+// the cache, or rig's own, is no file of the project.
 //
 // The programs, from the scanned files (workspace_programs):
-// - Each scanned file that no other scanned file reaches is a main file
-//   (a scan root). Its program's files, its closure, are the files it
-//   reaches, at any depth, itself included. Its mode, the way the child
-//   checks it, is `program` when a file of its closure declares main; else
-//   `build` when one imports Compiler; else `test` when one has #test
-//   procedures; else `program`, which then says it has no main, as is true
-//   of a file nothing loads. A root named module.rig that is its project's
-//   own module, or PROJECT/modules/NAME/module.rig, is a `module`.
+// - Each scanned file that no program's main file reaches, nor another
+//   file of a cycle no other reaches, is a main file (a scan root). Its
+//   program's files, its closure, are the files it reaches, at any depth,
+//   itself included. Its mode, the way the child checks it, is `program`
+//   when a file of its closure declares main; else `build` when one
+//   imports Compiler; else `test` when one has #test procedures; else
+//   `program`, which then says it has no main, as is true of a file
+//   nothing loads. A root named module.rig that is its project's own
+//   module, or PROJECT/modules/NAME/module.rig, is a `module`. Which files
+//   a file reaches depends on the program it's in (its imports looked for
+//   from the main file's project, on its side), so the roots are found
+//   from the outside in (workspace_programs): what the project modules
+//   and the main setting's files reach first, then the files no other
+//   reaches, round by round. Each file of a cycle of #loads that no other
+//   file reaches is a root, and its program holds the cycle.
 // - Each project's own module (PROJECT/module.rig, its lock having a
 //   `module` line) is a `module` program, whether a file imports it or not.
 // - Each path of the main setting is a `program`, whatever the scan says.
-// - A scanned file in no program's closure, which only a cycle of #loads
-//   reaches, is a `program` of its own.
 // - An open .rig document the scan doesn't hold, a file under no workspace
 //   folder or one the exclude setting leaves out, is a `program` of its own
 //   while it's open, unless it's a library's (workspace_is_library), which
 //   is never checked alone.
-// They're listed in that order: the scan roots and the files only a cycle
-// reaches, by path; the project modules, by path; the main setting's, in
-// its order; the open documents', in the order they were opened. A path
-// listed already keeps its place (the main setting's making it a
-// `program`). "By path" is by folder, in the workspace's order, then by the
-// path relative to it, '/' between names, byte by byte, as the VS Code
-// extension orders files (program.js, pathOrder): the same order on every
-// system and in every locale.
+// They're listed in that order: the scan roots, by path; the project
+// modules, by path; the main setting's, in its order; the open documents',
+// in the order they were opened. A path listed already keeps its place
+// (the main setting's making it a `program`). "By path" is by folder, in
+// the workspace's order, then by the path relative to it, '/' between
+// names, byte by byte, as the VS Code extension orders files (program.js,
+// pathOrder): the same order on every system and in every locale.
 //
 // What the scan walks: each workspace folder, at any depth, but for a
 // directory whose name starts with '.' (.git, .build, .vscode), one holding
@@ -82,9 +90,12 @@
 // them. It reads the disk only, on a thread of its own (scan_folders),
 // which the server can stop at any time; the server then puts each open
 // document's text in place of its file's (workspace_rescan_file), on its
-// main thread, as it does for a single file that changes, and walks a
-// directory that's made (workspace_scan_directory) and forgets one that's
-// deleted (workspace_forget_below) as the editor tells of them.
+// main thread, as it does for a single file that changes. Directories the
+// editor says were made are walked the same way on that thread
+// (walk_directories), at most WALK_MAX_DIRECTORIES of them, and taken in
+// on the main thread (workspace_take_walk); one deleted is forgotten
+// (workspace_forget_below), costing nothing when the workspace holds no
+// file below it (workspace_held_below).
 
 #pragma once
 
@@ -103,8 +114,14 @@ enum Program_Mode {
 const char *program_mode_name(Program_Mode mode);
 
 // The most .rig files a scan takes: it stops there, and says so in the log
-// (rig lsp: stopped looking for .rig files at 10000).
+// (rig lsp: stopped looking for .rig files at 10000). The files directories
+// made bring in count too (workspace_walk_room).
 const s64 SCAN_MAX_FILES = 10000;
+
+// The most directories a walk of the directories made in one go lists
+// (walk_directories): it stops there, and says so in the log (rig lsp:
+// stopped looking in the directories made at 100000 directories).
+const s64 WALK_MAX_DIRECTORIES = 100000;
 
 // The projects found so far (project_find), each by the folded directory
 // (os_fold_case) of the files it was looked for from, with project_find's
@@ -132,11 +149,8 @@ struct Scanned_File {
     // order written; on the heap.
     Array<String> imports;
     // Where it looks for its imports as a main file: its project's
-    // directory (DIR for a lock-less DIR/modules/NAME/module.rig, above),
-    // and that project's own module, the lock's `module` line (empty for
-    // none).
+    // directory (DIR for a lock-less DIR/modules/NAME/module.rig, above).
     String project;
-    String own_module;
     bool project_module;  // it is its project's own module.rig
     bool modules_module;  // it is PROJECT/modules/NAME/module.rig
 };
@@ -160,22 +174,26 @@ void scanned_file_free(Scanned_File *f);
 // (a test of Windows' rules) the ASCII letters' alone.
 bool lsp_glob_match(String glob, String relative, bool windows);
 
-// What scan_folders found: the files, on the heap, each with its own arena;
-// how many directories it walked (listed), and in how many milliseconds;
-// whether it stopped at SCAN_MAX_FILES, or because it was told to; and the
-// projects it found them through, which workspace_take_scan takes over.
+// What scan_folders or walk_directories found: the files, on the heap,
+// each with its own arena; how many directories it walked (listed), and in
+// how many milliseconds; whether it stopped at its most files, at its most
+// directories, or because it was told to; and the projects it found them
+// through, which workspace_take_scan takes over (workspace_take_walk frees
+// them).
 struct Scan_Result {
     Array<Scanned_File *> files;
     s64 directories;
     s64 milliseconds;
     bool capped;
+    bool directories_capped;
     bool stopped;
     Lsp_Projects *projects;
 };
 
 // Scans `folders` (absolute) from the disk, as above, leaving out what
 // `exclude`'s globs match and the directories `places` and `cache` name
-// (rig's own modules and the cache, either may be empty). It reads only its
+// (rig's own modules and the cache, either may be empty), taking at most
+// `max_files` files (the workspace's max_files). It reads only its
 // arguments, which the caller copies for it, and makes its own projects, so
 // it can run on any thread. A file that can't be read is scanned as an
 // empty text: its program's check says why it can't be. When `stop` isn't
@@ -185,7 +203,15 @@ struct Scan_Result {
 // The memory it holds as it walks is what it has found and has left to
 // walk, never what it has walked past.
 void scan_folders(Array<String> folders, Array<String> exclude, const Module_Places *places, String cache,
-                  const s32 *stop, Scan_Result *out);
+                  s64 max_files, const s32 *stop, Scan_Result *out);
+
+// Walks `directories`, each in the workspace folder of the same place in
+// `folders` (or that folder itself), as scan_folders walks a folder, on any
+// thread: at most `room` files (workspace_walk_room) and `max_directories`
+// directories (0 for no limit) in all, `stop` as scan_folders'.
+void walk_directories(Array<String> directories, Array<String> folders, Array<String> exclude,
+                      const Module_Places *places, String cache, s64 room, s64 max_directories, const s32 *stop,
+                      Scan_Result *out);
 
 // Frees a Scan_Result the workspace didn't take (its files and projects).
 void scan_result_free(Scan_Result *r);
@@ -216,6 +242,13 @@ struct Lsp_Workspace {
     // scanned again.
     Table<Scanned_File *> files;
     Arena keys;
+    // How many of them there are, and how many each directory holds, at any
+    // depth, by its folded path (os_fold_case; a key in `keys`), up to the
+    // root: a directory deleted below which it holds none costs nothing.
+    s64 held;
+    Table<s64> below;
+    // The most files it holds: SCAN_MAX_FILES (the tests set fewer).
+    s64 max_files;
     Lsp_Projects *projects;
     // The programs (workspace_programs), in programs_arena, made anew each
     // time they're worked out.
@@ -245,21 +278,42 @@ void workspace_take_scan(Lsp_Workspace *w, Scan_Result *r);
 // exclude glob's.
 bool workspace_takes(Lsp_Workspace *w, String path);
 
-// The directory at `directory` was made, or renamed so (the editor tells
-// of a directory, not of each file in it): walked as the scan walks a
-// folder, when the scan would (workspace_takes' rules), its .rig files read
-// from the disk, the projects below it looked for again. False when it
-// held more than SCAN_MAX_FILES, all told, allow: the rest are left out.
-bool workspace_scan_directory(Lsp_Workspace *w, String directory);
+// Whether the directory at `directory`, which the editor says was made, or
+// renamed so (it tells of a directory, not of each file in it), is walked
+// (walk_directories): it's there, a directory, and the scan would walk it
+// (workspace_takes' rules), a workspace folder itself included. *folder is
+// then the folder holding it, a view of the workspace's.
+bool workspace_walks(Lsp_Workspace *w, String directory, String *folder);
+
+// Whether `directory` is below a workspace folder, in or at a directory the
+// scan leaves out (workspace_takes' rules): nothing it holds is scanned.
+bool workspace_leaves_out(Lsp_Workspace *w, String directory);
+
+// How many scanned files the workspace holds below `directory`, at any
+// depth. Asked of a table: nothing is walked.
+s64 workspace_held_below(Lsp_Workspace *w, String directory);
+
+// How many files a walk of `directories` (none below another) may take:
+// the workspace's max_files less the files it holds but those below them,
+// which the walk finds again.
+s64 workspace_walk_room(Lsp_Workspace *w, Array<String> directories);
+
+// Takes a walk of `directories` into the workspace: its files in place of
+// those it scanned before, the projects found from those directories or
+// below them looked for again (a rig.lock may have come with them), the
+// walk's own freed; *r is left empty.
+void workspace_take_walk(Lsp_Workspace *w, Array<String> directories, Scan_Result *r);
 
 // The directory at `directory` was deleted, or renamed: every scanned file
 // below it is taken away, and the projects below it forgotten. Nothing is
-// read from the disk.
-void workspace_forget_below(Lsp_Workspace *w, String directory);
+// read from the disk. False, having done nothing, when the workspace holds
+// no file below it.
+bool workspace_forget_below(Lsp_Workspace *w, String directory);
 
 // Scans the file at `path` again: from `text`, when it `exists`; else
 // takes it away. A path the scan wouldn't take (workspace_takes) is
-// ignored, as the scan ignores it.
+// ignored, as the scan ignores it. A file the workspace holds keeps the
+// path it holds it by: on Windows `path` may spell it in another case.
 void workspace_rescan_file(Lsp_Workspace *w, String path, String text, bool exists);
 
 // The rig.lock at `lock_path` changed: the projects of its directory and
