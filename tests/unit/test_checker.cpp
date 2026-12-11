@@ -20855,14 +20855,16 @@ static String check_without_compile_time_code(Arena *a, const char *text, Ast_Fi
 TEST(no_compile_time_code_run_unknown) {
     // A constant whose value is a #run has none: what it sizes, a local it
     // gives a value, and an #if inside a body whose condition needs it say
-    // nothing more, and neither branch is checked.
+    // nothing more, and neither branch is checked: their mistakes say
+    // nothing. Trusted, the branch taken says its own.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     const char *text = "count :: () -> int { return 3; }\n"
                        "N :: #run count();\n"
                        "arr: [N]int;\n"
-                       "main :: () { k := N; x: [N]int; #if N > 2 { a := 1; } else { b := 2; } }\n";
+                       "main :: () { k := N; x: [N]int; #if N > 2 { a := nosuch1; } else { b := nosuch2; } }\n";
     CHECK_STR(check_without_compile_time_code(&a, text, &tree), "");
+    CHECK_STR(check_with_preload(&a, text), "4:50: unknown identifier 'nosuch1'\n");
     Ast_Const *n = (Ast_Const *)top_level_named(tree, "N");
     CHECK_EQ(n->value->kind, AST_RUN);
     Ast_Run *run = (Ast_Run *)n->value;
@@ -20921,5 +20923,75 @@ TEST(no_compile_time_code_tagged_switch) {
                        "main :: () { if B == { case .rect; w := it.w; case; } }\n";
     CHECK_STR(check_without_compile_time_code(&a, text), "");
     CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_pointer_case) {
+    // A pointer switch's case that is a #run with no value might have been
+    // null, the one pointer a case can be: it says nothing.
+    Arena a = arena_make();
+    const char *text = "nul :: () -> *int { return null; }\n"
+                       "main :: () {\n"
+                       "    p: *int;\n"
+                       "    if p == { case #run nul(); case; }\n"
+                       "    if p == { case cast(*int) #run nul(); case; }\n"
+                       "}\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_c_argument_refused) {
+    // Only a string #run might have given a literal, which C's '...' takes:
+    // a struct #run is refused whatever it gives, and so is a call's
+    // string, whatever its arguments, as when trusted.
+    Arena a = arena_make();
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "S :: struct { a: int; }\n"
+                       "ms :: () -> S { return .{1}; }\n"
+                       "name :: () -> string { return \"rig\"; }\n"
+                       "same :: (s: string) -> string { return s; }\n"
+                       "main :: () {\n"
+                       "    printf(\"%d\\n\", #run ms());\n"
+                       "    printf(\"%s\\n\", same(#run name()));\n"
+                       "}\n";
+    const char *refused = "7:20: argument 2 of 'printf' has type 'S', which C's '...' can't take; pass a pointer to it\n"
+                          "8:20: argument 2 of 'printf' has type 'string', which C's '...' can't take; pass its .data, "
+                          "which may not end with a zero, or a literal\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), refused);
+    CHECK_STR(check_with_preload(&a, text), refused);
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_checks_what_runs_reach) {
+    // A #run that doesn't run is still checked, with what it reaches, so
+    // its own mistakes are said, as when trusted.
+    Arena a = arena_make();
+    const char *text = "f :: () -> int { main(); return 1; }\n"
+                       "N :: #run f();\n"
+                       "main :: () { k := N; }\n";
+    const char *said = "2:6: main is where the program starts; #run can't call it\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), said);
+    CHECK_STR(check_with_preload(&a, text), said);
+    // And so is a use of a generic whose #modify block doesn't run: one the
+    // block can't decide, in a top-level #if's condition, is refused.
+    text = "pick :: (a: $T) -> T #modify { return true; } { return a; }\n"
+           "#if pick(1) == 1 { X :: 1; }\n"
+           "main :: () {}\n";
+    said = "2:5: a top-level #if's condition can't run code while compiling, for now\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), said);
+    CHECK_STR(check_with_preload(&a, text), said);
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_modify_procedure_unknown) {
+    // A generic procedure's #modify block doesn't run: its call has no
+    // instance, and no type, and neither it nor what's inferred from it
+    // says anything. Trusted, the block runs and refuses.
+    Arena a = arena_make();
+    const char *text = "pick :: (a: $T) -> T #modify { return false, \"never\"; } { return a; }\n"
+                       "main :: () { x := pick(1); y := x + 1; }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "2:19: 'pick' refused T = int: never\n");
     arena_free(&a);
 }

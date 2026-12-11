@@ -355,6 +355,32 @@ TEST(a_shadows_undecided_branches_keep_no_scopes) {
     arena_free(&a);
 }
 
+TEST(a_shadows_switch_keeps_the_loops_it) {
+    // In a generic's shadow a value of type T has no type, but no error: a
+    // switch on it declares no guessed `it` in its cases (checker.cpp's
+    // check_switch), so the for's `it` there links to the for's, as in
+    // every instance.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "count :: (items: []$T, key: T) -> int {\n"
+                "    n := 0;\n"
+                "    for items {\n"
+                "        if key == { case 1; n += it; }\n"
+                "    }\n"
+                "    return n;\n"
+                "}\n"
+                "main :: () { xs := int.[1, 2]; c := count(xs, 1); }\n",
+            &x);
+    s64 r = reference_at(&x, 4, 34);
+    CHECK(r >= 0);
+    if (r >= 0) {
+        Position declared = x.n.declarations[x.n.references[r].declaration].name;
+        CHECK(declared.line == 3 && declared.col == 5);
+    }
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(an_arm_after_a_failed_condition_is_unchecked_from_its_condition) {
     // A condition that failed (its mistake said) takes no branch, and the
     // arms after it were never reached: each is unchecked from its

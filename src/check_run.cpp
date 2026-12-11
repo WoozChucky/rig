@@ -242,7 +242,8 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // starts: "main is where the program starts; #run can't call it", at the
 // #run ("... #modify can't call it", at the #modify, in a #modify block). A
 // #run is walked through its value: one with none failed, or reached
-// errors, said already.
+// errors, said already, or, in a check that runs no compile-time code
+// (Ast_File.no_compile_time_code), never ran.
 // type_info(T) needs T's description, and a value converted to Any its
 // type's (Ast.to_any): lowering the #run's code writes those descriptions
 // (lower.cpp's describe_type), from every type they reach, so what they

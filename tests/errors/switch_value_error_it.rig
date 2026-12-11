@@ -1,7 +1,17 @@
-// A switch whose value has an error declares a guessed it, of no type,
-// in each case, as one whose value failed to parse does: its uses say
-// nothing more, as a tagged union's would (spec 6.11).
+// A switch whose value has an error, or isn't one a switch takes, declares a
+// guessed it, of no type, in each case, as one whose value failed to parse
+// does (spec 9.2): its uses say nothing more, as a tagged union's would
+// (spec 3.20, 6.14).
 
 main :: () {
     if nosuch == { case .rect; w := it.w; case; }
+}
+
+not_switchable :: () {
+    x: [2]int;
+    if x == { case 1; y := it; case; }
+}
+
+on_null :: () {
+    if null == { case 1; y := it; case; }
 }

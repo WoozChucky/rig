@@ -1380,10 +1380,11 @@ static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
     }
     give_extra_argument_a_type(c, arg);
     t = arg->type;
-    // A #run with no value (has_failed_run), its failure said already or
-    // run by no check (Ast_File.no_compile_time_code), might have given a
-    // literal: it says nothing.
-    if (t && type_is_aggregate(t) && !is_literal_string(arg) && !has_failed_run(arg)) {
+    // A string #run with no value (has_failed_run), its failure said already
+    // or run by no check (Ast_File.no_compile_time_code), might have given a
+    // literal: it says nothing. Any other type is refused whatever it gives.
+    bool unknown_string = t == &type_string && arg->kind == AST_RUN && has_failed_run(arg);
+    if (t && type_is_aggregate(t) && !is_literal_string(arg) && !unknown_string) {
         const char *hint = t->kind == TYPE_STRUCT   ? "pass a pointer to it"
                            : t->kind == TYPE_STRING ? "pass its .data, which may not end with a zero, or a literal"
                                                     : "pass its .data";

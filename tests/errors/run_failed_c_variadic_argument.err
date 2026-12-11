@@ -1,0 +1,5 @@
+tests/errors/run_failed_c_variadic_argument.rig:14:20: error: #run failed: runtime error: index 5 is out of bounds (count 3)
+        printf("%s\n", #run name());
+                       ^
+    in name (tests/errors/run_failed_c_variadic_argument.rig:10:13)
+    in #run (tests/errors/run_failed_c_variadic_argument.rig:14:20)

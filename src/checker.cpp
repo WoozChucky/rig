@@ -1173,10 +1173,11 @@ static bool is_broken_value(Ast *value) {
     return value && value->kind == AST_ERROR;
 }
 
-// Whether `decl` is a name a statement that failed to parse declares (spec
-// 9.2), only guessed: a variable, a constant or several variables whose
-// value is the error (Ast_Error), or a name among those the error lists
-// (Ast_Error.declares).
+// Whether `decl` is a name only guessed: one a statement that failed to
+// parse declares (spec 9.2), a variable, a constant or several variables
+// whose value is the error (Ast_Error), or a name among those the error
+// lists (Ast_Error.declares); or the `it` each case of a switch with no
+// type to go by declares (check_switch).
 static bool is_guess(Ast *decl) {
     if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
     return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
@@ -1195,11 +1196,11 @@ static bool visible(Checker *c, String name, Position at) {
 
 // Declares `name` in the innermost block, from here to its end. The same
 // block may not declare a name twice; an inner block may declare one an
-// outer block (or the program) already did, hiding it. A name a broken
-// statement only guessed (is_guess) is never said to be declared twice:
-// one the block declared already is left to that declaration, and one
-// declared after it takes its place, so the statement says one message,
-// its syntax error, and nothing is wrong once it's fixed. In editor mode a
+// outer block (or the program) already did, hiding it. A name only guessed
+// (is_guess), a broken statement's or a switch's `it`, is never said to be
+// declared twice: one the block declared already is left to that
+// declaration, and one declared after it takes its place, so the statement
+// says one message, its own error, and nothing is wrong once it's fixed. In editor mode a
 // declaration the block takes is kept, with its scope's owner
 // (Ast_File.kept_declarations, push_scope), and a guess one takes the place
 // of is no longer kept: the block no longer holds it.
@@ -3519,9 +3520,12 @@ static String case_key(Type *t, Ast *value) {
 // among them says nothing more), and the switch is `failed`, as one whose
 // x had an error. Whenever the switch has no type to go by (x's error, or
 // x not switchable, said; a #run's with no value, has_failed_run; or x
-// failed to parse), it might have been meant on a tagged union, so each
-// case declares a guessed `it`, of no type, whose uses say nothing more
-// (spec 6.11).
+// failed to parse, spec 9.2), it might have been meant on a tagged union,
+// whose cases each have an `it` (spec 3.20, 6.14), so each case declares a
+// guessed `it`, of no type, whose uses say nothing more. Not in a generic's
+// shadow (in_shadow), where a value of type T has no type but no error
+// either, and an `it` around the switch, a for's, is the one its cases
+// mean, as in every instance.
 //
 // Each case's value converts to x's type as an assignment's value does
 // (check_convert: .FREE takes the enum, an untyped constant the integer
@@ -3534,8 +3538,9 @@ static String case_key(Type *t, Ast *value) {
 // Shape.circle, in a switch on a pointer to a tagged union is "'.circle'
 // needs an enum type, not '*Shape'; write if p.* == {"
 // (report_member_on_pointer). Any other value is "a case's value must be
-// known while compiling", unless it needs a #run that failed, said already
-// (has_failed_run). Never evaluated at run time.
+// known while compiling". Neither is said of a value that needs a #run
+// with no value (has_failed_run), which might have been known. Never
+// evaluated at run time.
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so
@@ -3621,7 +3626,9 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             if (checked && !check_convert(c, value, t)) report_no_conversion(c, value, t);
             bool fine = value->type && c->diag->error_count == errors;
             if (fine && type_is_pointer(t) && !value->is_constant) {
-                ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
+                if (!has_failed_run(value)) {
+                    ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
+                }
                 fine = false;
             }
             Ast *holder;
@@ -3651,8 +3658,9 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         // parse (spec 9.2), might have been a tagged union's, whose cases
         // each have an `it`: declared here as a guess, with no type, its
         // uses say nothing more, and a case's own `it` wins over it
-        // silently.
-        if (!t || is_broken_value(s->value)) {
+        // silently. A shadow's value of type T has no type and no error:
+        // its cases mean the `it` around them, if any.
+        if ((!t && !in_shadow(c)) || is_broken_value(s->value)) {
             Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
             it->name = str("it");
             it->is_guess = true;

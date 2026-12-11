@@ -542,9 +542,11 @@ struct Ast_Var : Ast {
     bool is_iterator;       // a for loop's it, it_index or named iterator: read-only
     bool is_case_member;    // a tagged union's switch's it (spec 3.20): the member in the union itself,
                             // read-only (is_iterator) when the switched expression is no place
-    bool is_guess;          // a name a statement that failed to parse declares (parser.cpp's
-                            // recover_statement), only guessed: a declaration of the name in its
-                            // block, before or after it, wins silently (checker.cpp's declare)
+    bool is_guess;          // a name only guessed: one a statement that failed to parse declares
+                            // (parser.cpp's recover_statement), or the it each case of a switch
+                            // with no type to go by declares (checker.cpp's check_switch): a
+                            // declaration of the name in its block, before or after it, wins
+                            // silently (checker.cpp's declare)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below
