@@ -9,9 +9,11 @@
 // are still read-only, and a module refused so, whose made main file is
 // still made; a file's own imports; a message's related lines and their
 // places; a read-only file's lean names, which keep its own links to its
-// top level; and each kind of declaration's display text, visibility,
-// comment and type. The command itself, its stdout set aside and its index
-// whole, is bin/run-tests' (tests/lsp/index).
+// top level; each kind of declaration's display text, visibility, comment
+// and type, and a struct's, an enum's and a procedure's in a body; and a
+// main at the main file's 1:1 under rig test, where its made main is. The
+// command itself, its stdout set aside and its index whole, is
+// bin/run-tests' (tests/lsp/index).
 
 #include "test.h"
 
@@ -606,6 +608,15 @@ TEST(lsp_check_lean_read_only) {
     CHECK_STR(json_text(json_item(parameters, 0)), "format: string");
     CHECK_STR(json_text(json_item(parameters, 1)), "args: ..Any");
     CHECK_STR(json_text(json_get(json_item(declarations, print), "visibility")), "export");
+    // Its comment, the // lines above it, a range of print.rig's own text.
+    String print_text = {};
+    CHECK(os_read_file(&a, json_text(json_get(json_item(files, print_rig), "path")), &print_text));
+    Json *comment = json_get(json_item(declarations, print), "comment");
+    s64 at = json_int(json_get(json_item(declarations, print), "at")), line = 1;
+    for (s64 i = 0; i < at && i < print_text.count; i++) line += print_text.data[i] == '\n';
+    String said = names_comment_text(&a, print_text, json_int(json_item(comment, 0)), json_int(json_item(comment, 1)));
+    CHECK(starts_with(said, "Writes format to standard output"));
+    CHECK_STR(said, string_cstr(&a, names_comment(&a, print_text, {(s32)print_rig, (s32)line, 1})));
     // print's call in main, and Basic's own calls of print (memory_debugger.rig's)
     // and of print_formatted, in print.rig, which print.rig declares.
     s64 formatted = lsp_check_declaration(index, print_rig, "print_formatted");
@@ -755,6 +766,22 @@ TEST(lsp_check_display_texts) {
                                 "\n"
                                 "ORIGIN :: Vec2.{};\n"
                                 "\n"
+                                "GREETING :: \"a  b\";\n"
+                                "\n"
+                                "EDGE :: \"0123456789012345678901234567890123456789012345678901234567890123456789"
+                                "01234567\";\n"
+                                "\n"
+                                "join :: (a: int,  // first\n"
+                                "         b: /* nested /* */ */ int) -> int { return a; }\n"
+                                "\n"
+                                "//\n"
+                                "//\n"
+                                "BARE :: 1;\n"
+                                "\n"
+                                "libm :: #system_library \"m\";\n"
+                                "\n"
+                                "counter: Vec2;\n"
+                                "\n"
                                 "#if OS == .WINDOWS {\n"
                                 "    WIN :: 1;\n"
                                 "    pick :: (q: $T) -> T { return q; }\n"
@@ -772,6 +799,8 @@ TEST(lsp_check_display_texts) {
                                 "    vw: []Vec2;\n"
                                 "    arr: [2]Access;\n"
                                 "    for e: arr {}\n"
+                                "    bx: Box(int);\n"
+                                "    ra: [..]Vec2;\n"
                                 "}\n",
                                 STR_ARG(fields), STR_ARG(edge_fields));
     String main = lsp_check_write_file(&a, dir, "main.rig", text);
@@ -853,10 +882,36 @@ TEST(lsp_check_display_texts) {
     d = json_item(declarations, lsp_check_declaration(index, 0, "B"));
     CHECK_STR(json_text(json_get(d, "kind")), "module");
     CHECK_STR(json_text(json_get(d, "display")), "B :: #import \"Basic\"");
+    CHECK_STR(json_text(json_get(d, "visibility")), "file");
 
     d = json_item(declarations, lsp_check_declaration(index, 0, "ORIGIN"));
     CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
     CHECK(!json_get(read, "type_declaration"));
+
+    // A string's bytes as they are; a value of exactly 80 bytes whole; a
+    // signature's line breaks and comments, nested ones too, one space.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "GREETING"));
+    CHECK_STR(json_text(json_get(d, "display")), "GREETING :: \"a  b\"");
+    d = json_item(declarations, lsp_check_declaration(index, 0, "EDGE"));
+    CHECK_STR(json_text(json_get(d, "display")),
+              "EDGE :: \"012345678901234567890123456789012345678901234567890123456789012345678901234567\"");
+    d = json_item(declarations, lsp_check_declaration(index, 0, "join"));
+    CHECK_STR(json_text(json_get(d, "display")), "join :: (a: int, b: int) -> int");
+    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 1)), "b: int");
+    // Bare // lines above a declaration say nothing: no comment.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "BARE"));
+    CHECK(!json_get(d, "comment"));
+
+    // A library and a global, at the top level.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "libm"));
+    CHECK_STR(json_text(json_get(d, "kind")), "library");
+    CHECK_STR(json_text(json_get(d, "display")), "libm :: #system_library \"m\"");
+    CHECK_STR(json_text(json_get(d, "visibility")), "file");
+    d = json_item(declarations, lsp_check_declaration(index, 0, "counter"));
+    CHECK_STR(json_text(json_get(d, "kind")), "global");
+    CHECK_STR(json_text(json_get(d, "display")), "counter: Vec2");
+    CHECK_STR(json_text(json_get(d, "visibility")), "file");
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
 
     // A top-level #if's branches, taken or not, declare top-level names; a
     // generic procedure in either has its parameters' types as written.
@@ -912,5 +967,71 @@ TEST(lsp_check_display_texts) {
     d = json_item(declarations, lsp_check_declaration(index, 0, "e"));
     CHECK_STR(json_text(json_get(d, "display")), "e: Access");
     CHECK(!json_get(d, "inferred"));
+    // A struct instance's type is its generic's; a resizable array's
+    // element's peeled too.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "bx"));
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), lsp_check_declaration(index, 0, "Box"));
+    d = json_item(declarations, lsp_check_declaration(index, 0, "ra"));
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+
+    // The for's implicit it_index declares nothing written, so it's no
+    // declaration, and no scope holds it.
+    CHECK_EQ(lsp_check_declaration(index, 0, "it_index"), -1);
+    Json *scopes = json_get(index, "scopes");
+    for (s64 i = 0; i < json_count(scopes); i++) {
+        Json *names = json_get(json_item(scopes, i), "names");
+        for (s64 v = 0; v < json_count(names); v++) CHECK(json_int(json_item(json_item(names, v), 0)) >= 0);
+    }
+    arena_free(&a);
+}
+
+TEST(lsp_check_nested_declarations) {
+    // A struct, an enum and a procedure in a body, which only the top level
+    // may declare: each a local constant whose value starts at its name, its
+    // display text its value's, with no space before it.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "nested");
+    String main = lsp_check_write_file(&a, dir, "main.rig",
+                                       str("main :: () {\n"
+                                           "    E :: enum { A; B; }\n"
+                                           "    S :: struct { z: int; }\n"
+                                           "    P :: () -> int { return 1; }\n"
+                                           "}\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 3);
+    Json *declarations = json_get(index, "declarations");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "E")), "display")),
+              "E :: enum { A; B; }");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "S")), "display")),
+              "S :: struct { z: int; }");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "P")), "display")),
+              "P :: () -> int { return 1; }");
+    arena_free(&a);
+}
+
+TEST(lsp_check_test_mode_user_main) {
+    // rig test's made main is at the main file's 1:1, with the name main:
+    // a main the main file declares there is its own declaration all the
+    // same, its range and display text its own.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "user_main");
+    String text = str("main :: () { print(\"hi\\n\"); }\n"
+                      "#import \"Basic\";\n"
+                      "#import \"Testing\";\n"
+                      "test_a :: (t: *Test_State) #test { main(); }\n");
+    String main = lsp_check_write_file(&a, dir, "main.rig", text);
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    Json *declarations = json_get(index, "declarations");
+    s64 mains = 0;
+    for (s64 i = 0; i < json_count(declarations); i++) {
+        Json *d = json_item(declarations, i);
+        if (json_int(json_get(d, "file")) != 0 || !string_eq(json_text(json_get(d, "name")), str("main"))) continue;
+        mains++;
+        CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 0);
+        CHECK_EQ(json_int(json_item(json_get(d, "range"), 1)), 29);
+        CHECK_STR(json_text(json_get(d, "display")), "main :: ()");
+    }
+    CHECK_EQ(mains, 1);
     arena_free(&a);
 }

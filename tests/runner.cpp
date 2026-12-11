@@ -6701,7 +6701,8 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
         array_add(&scopes, scope);
     }
 
-    // The declarations of the project's files.
+    // The declarations, each checked, its range, comment and ids, but shown
+    // only for the project's files.
     for (s64 i = 0; i < declarations->count && !why.count; i++) {
         const Json *d = declarations->items[i];
         const Lsp_Index_Declaration *declaration = &declared[i];
@@ -6716,7 +6717,6 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
             why = string_printf(a, "declarations[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
             break;
         }
-        if (!files[declaration->file].project) continue;
         String text = string_printf(a, "%s " STR_FMT " " STR_FMT " " STR_FMT " " STR_FMT,
                                     LSP_INDEX_GROUPS[LSP_INDEX_DECLARATION], STR_ARG(declaration->shown),
                                     STR_ARG(declaration->name), STR_ARG(kind), STR_ARG(range));
@@ -6774,7 +6774,8 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
                 text = string_printf(a, STR_FMT "%s\"" STR_FMT "\"", STR_ARG(text), p ? ", " : "", STR_ARG(parameter));
             }
         }
-        if (!why.count) {
+        // A read-only file's, checked all the same, isn't shown.
+        if (!why.count && files[declaration->file].project) {
             array_add(lines, Lsp_Index_Line{LSP_INDEX_DECLARATION, files[declaration->file].shown, declaration->line,
                                             declaration->col, text});
         }

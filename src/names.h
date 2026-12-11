@@ -45,7 +45,9 @@
 // A declaration the checker made with no name of its own written at its
 // place, the implicit it and it_index of a for (at its 'for') and a
 // tagged union's case's it (at its 'case'), is one too, so what names it
-// links somewhere, but it declares nothing written there.
+// links somewhere, but it declares nothing written there. rig test's made
+// main (Ast_File.made_main) declares nothing at all, as for the checker, so
+// a main written at the main file's 1:1, where it's made, is its own.
 //
 // References. One for each place a name is written that means a
 // declaration of the index: a name, a member's field, an enum's member, a

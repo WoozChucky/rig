@@ -611,6 +611,9 @@ static String display_of(Index_Names *x, Name_Declaration *d) {
         if (shown.count > DISPLAY_VALUE_MOST) {
             shown = string_printf(x->a, STR_FMT "...", STR_ARG(cut_to(shown, DISPLAY_VALUE_MOST)));
         }
+        // A value that starts at the name (a struct, an enum or a procedure
+        // in a body, which only the top level may declare) is all of it.
+        if (from == start) return shown;
         return string_printf(x->a, STR_FMT " " STR_FMT, STR_ARG(one_line(x->a, text, start, from)), STR_ARG(shown));
     }
     case AST_LIBRARY:
@@ -697,8 +700,10 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
     }
     json_write_key(w, str("display"));
     json_write_string(w, display_of(x, d));
+    // Bare // lines, with no text, are no comment.
     s64 from = 0, to = 0;
-    if (names_comment_range(n, decl->start, &from, &to)) {
+    if (names_comment_range(n, decl->start, &from, &to) &&
+        names_comment_text(x->a, n->d->files[decl->start.file].text, from, to).count) {
         json_write_key(w, str("comment"));
         write_range(w, from, to);
     }

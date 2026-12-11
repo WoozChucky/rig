@@ -1,2 +1,2 @@
 {"main": "overlay/main.rig", "mode": "program", "run_compile_time_code": true,
- "overlays": {"overlay/extra.rig": "y :: 2;\n"}}
+ "overlays": {"overlay/extra.rig": "y :: 2;\n\n#scope_file\n#import \"Basic\";\n"}}

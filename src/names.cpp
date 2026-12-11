@@ -674,6 +674,11 @@ static void walk_program(Names_Walk *w, Ast_File *file) {
         Ast_Proc *proc = file->procs[i];
         if (proc->is_generic) {
             walk_modify(w, proc->modify);
+        } else if (proc == file->made_main) {
+            // rig test's made main (Ast_File.made_main) declares no name, as
+            // the checker has it: at the main file's 1:1, it would be taken
+            // for a main written there. What it holds is walked.
+            ast_each_child(proc, walk, w);
         } else {
             walk(proc, w);
         }

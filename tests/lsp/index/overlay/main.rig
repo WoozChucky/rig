@@ -19,3 +19,21 @@ first_x :: () -> float32 {
     if w.x > 0 { z := 1; }
     return get_x(w);
 }
+
+// A for's it and it_index, and a tagged case's it, declare no name written
+// there: none is a declaration, and nothing refers to one.
+total_of :: (xs: []int) -> int {
+    t := 0;
+    for xs { t += it + it_index; }
+    return t;
+}
+
+Shape :: union #tagged { circle: float32; square: int; }
+
+measure :: (s: Shape) -> float32 {
+    if s == {
+        case .circle; return it;
+        case .square; return 1;
+    }
+    return 0;
+}

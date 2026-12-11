@@ -104,9 +104,9 @@
 // inside a library too; but no locals or parameters, no scopes. (A
 // procedure's declaration holds its parameters' display texts, which is
 // what signature help needs of them.) Nothing of module mode's made main
-// file is in them, nor any declaration whose name isn't written at its
-// place: rig test's made main, a for's implicit it and it_index, a tagged
-// case's it.
+// file is in them, nor rig test's made main, which declares no name
+// (names.h), nor any declaration whose name isn't written at its place: a
+// for's implicit it and it_index, a tagged case's it.
 //
 // - "declarations": each an object, its id its index here (valid in this
 //   index alone; across indexes a declaration is its file's path and its
@@ -141,7 +141,9 @@
 //       #modify block left out; past 400 bytes, the members that don't
 //       fit are left out, for " ... }";
 //     - a constant, its text with its ';' left out, "NAME :: VALUE", its
-//       value cut to 80 bytes and "..." when longer;
+//       value cut to 80 bytes and "..." when longer (a struct, an enum or a
+//       procedure in a body, which only the top level may declare, is a
+//       constant whose value is all its text, cut so too);
 //     - a global, a local, a parameter or a field, "NAME: TYPE", its
 //       checked type's name (type_name), a ..T parameter's "NAME: ..T";
 //       with its type unknown (an error, no compile-time code run, or a
@@ -154,7 +156,8 @@
 //       procedure's or a constant's the parser gave up on, its name;
 //   - "comment": the range of the // lines right above it (names.h's
 //     names_comment_range, from the first line's // to the end of the
-//     last), when it has one: names_comment_text gives their text;
+//     last), when it has one: names_comment_text gives their text, which
+//     is never empty (bare // lines are no comment);
 //   - "type_declaration": for a global, a local, a parameter, a field or
 //     a constant whose type, its pointers, arrays, views and resizable
 //     arrays peeled off, is a struct, a union or an enum the index
