@@ -209,6 +209,12 @@ struct Compilation {
     // editor's paths set it (bin/unit-tests --names); false for rig's own
     // commands.
     bool editor;
+    // Files whose texts are given in place of the disk's, an editor's
+    // unsaved ones (Load_Options.overlay_paths, overlay_texts): only rig
+    // lsp-check sets them. Both arrays are the caller's; the texts, as the
+    // main file's, aren't copied, so they last as long as the tree and d.
+    Array<String> overlay_paths;
+    Array<String> overlay_texts;
 };
 
 // Loads the program whose main file, named `path`, holds `text`, read by
@@ -246,6 +252,10 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 //
 // text, when given, is the main file's text, which isn't read: a main file
 // that isn't on disk (rig test of a module, command_test).
+//
+// c->overlay_paths, with their texts, are an editor's unsaved files (rig
+// lsp-check), whose texts the loader takes in place of the disk's wherever
+// the program loads them (load.h); one it never loads is no error.
 //
 // more_files, when given, are a workspace's further files (spec 7.9),
 // named as add_build_file resolved them: each is read as the main file is,
@@ -296,6 +306,8 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     options.stdin_for_reached = &reached;
     options.stdin_for_not_taken = &not_taken;
     options.stdin_for_undecided = &undecided;
+    options.overlay_paths = c->overlay_paths;
+    options.overlay_texts = c->overlay_texts;
     options.more_files = more_files;
     options.more_texts = more_texts;
     options.project = c->given_project;

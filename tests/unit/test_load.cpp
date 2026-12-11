@@ -1078,6 +1078,203 @@ TEST(load_stdin_for_the_main_file) {
     arena_free(&a);
 }
 
+// load_program on dir/main.rig, read from the file, with `options` (Preload
+// left out unless they say otherwise) and the texts of `count` files in
+// place of what's on disk (Load_Options.overlay_paths, rig lsp-check):
+// texts[i] is dir/names[i]'s.
+static Ast_File *load_main_with_overlays(Arena *a, Diagnostics *d, String dir, const char *const *names,
+                                         const char *const *texts, s64 count,
+                                         Load_Options options = no_preload_options()) {
+    String path = str(in_directory(a, dir, "main.rig"));
+    String main_text = {};
+    CHECK(os_read_file(a, path, &main_text));
+    for (s64 i = 0; i < count; i++) {
+        array_add(&options.overlay_paths, str(in_directory(a, dir, names[i])));
+        array_add(&options.overlay_texts, str(texts[i]));
+    }
+    Ast_File *tree = load_program(a, d, path, main_text, &options);
+    array_free(&options.overlay_paths);
+    array_free(&options.overlay_texts);
+    return tree;
+}
+
+TEST(load_overlay_two_files) {
+    // An editor's two unsaved files: h.rig, whose text on disk is another,
+    // and g.rig, which isn't on disk yet. Both texts are the ones given,
+    // with no "cannot read", no file lost, and each file named by its #load.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_two_files");
+    write_source(&a, dir, "main.rig", "#load \"h.rig\";\n#load \"g.rig\";\nmain :: () { greet(); wave(); }\n");
+    write_source(&a, dir, "h.rig", DISK_H);
+    CHECK(!os_file_exists(str(in_directory(&a, dir, "g.rig"))));
+    const char *names[] = {"h.rig", "g.rig"};
+    const char *texts[] = {STDIN_H, "wave :: () {}\n"};
+    Ast_File *tree = load_main_with_overlays(&a, &d, dir, names, texts, 2);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 3);
+    if (d.files.count == 3) {
+        CHECK_STR(d.files[1].path, in_directory(&a, dir, "h.rig"));
+        CHECK_STR(d.files[1].text, STDIN_H);
+        CHECK_STR(d.files[2].path, in_directory(&a, dir, "g.rig"));
+        CHECK_STR(d.files[2].text, "wave :: () {}\n");
+    }
+    CHECK(!tree->lost_a_file);
+    CHECK_EQ(tree->procs.count, 3);
+    if (tree->procs.count == 3) {
+        CHECK_STR(tree->procs[0]->name, "main");
+        CHECK_STR(tree->procs[1]->name, "greet");
+        CHECK_STR(tree->procs[2]->name, "wave");
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_overlay_unreached_is_ignored) {
+    // An editor gives every file it has open, other programs' too: one the
+    // program never reaches is read nowhere, and nothing says so.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_unreached_is_ignored");
+    write_source(&a, dir, "main.rig", "main :: () {}\n");
+    const char *names[] = {"other.rig"};
+    const char *texts[] = {"#load \"nope.rig\";\nother :: () {}\n"};
+    Ast_File *tree = load_main_with_overlays(&a, &d, dir, names, texts, 1);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 1);
+    CHECK_EQ(tree->procs.count, 1);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_overlay_another_spelling) {
+    // The file given is the #load's file however it's named, there or not,
+    // and it keeps the name its #load gives it, as the --stdin-for file
+    // does (load_stdin_for_another_spelling). sub is there in both
+    // directories, as check_another_spelling says why.
+    Arena a = arena_make();
+    const char *dirs[] = {"load_overlay_another_spelling", "load_overlay_another_spelling_missing"};
+    for (s64 i = 0; i < 2; i++) {
+        bool on_disk = i == 0;
+        String dir = load_test_directory(&a, dirs[i]);
+        CHECK(os_make_directory(str(in_directory(&a, dir, "sub"))));
+        write_source(&a, dir, "main.rig", "#load \"h.rig\";\nmain :: () { greet(); }\n");
+        if (on_disk) write_source(&a, dir, "h.rig", DISK_H);
+        CHECK(os_file_exists(str(in_directory(&a, dir, "h.rig"))) == on_disk);
+        Diagnostics d = {};
+        const char *names[] = {"sub/../h.rig"};
+        const char *texts[] = {STDIN_H};
+        Ast_File *tree = load_main_with_overlays(&a, &d, dir, names, texts, 1);
+        check_h_from_stdin(&a, &d, dir, tree, true);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(load_overlay_with_stdin_for) {
+    // --stdin-for's file and the files given beside it, each with its own
+    // text, and the --stdin-for file reached. Given both ways, h.rig has
+    // --stdin-for's text, which comes first.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_with_stdin_for");
+    write_source(&a, dir, "main.rig", "#load \"h.rig\";\n#load \"g.rig\";\nmain :: () { greet(); wave(); }\n");
+    write_source(&a, dir, "h.rig", DISK_H);
+    write_source(&a, dir, "g.rig", "still :: () {}\n");
+    bool reached = false;
+    Load_Options options = no_preload_options();
+    options.stdin_for = str(in_directory(&a, dir, "h.rig"));
+    options.stdin_text = str(STDIN_H);
+    options.stdin_for_reached = &reached;
+    const char *names[] = {"h.rig", "g.rig"};
+    const char *texts[] = {"overlaid :: () {}\n", "wave :: () {}\n"};
+    load_main_with_overlays(&a, &d, dir, names, texts, 2, options);
+    CHECK(reached);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 3);
+    if (d.files.count == 3) {
+        CHECK_STR(d.files[1].text, STDIN_H);
+        CHECK_STR(d.files[2].text, "wave :: () {}\n");
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_overlay_of_the_main_file) {
+    // The main file can be given too, however it's named: its text is the
+    // one given, in place of the text the caller read, and its #loads are
+    // followed, as for --stdin-for (load_stdin_for_the_main_file).
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_of_the_main_file");
+    write_source(&a, dir, "main.rig", "main :: () {}\n");
+    write_source(&a, dir, "b.rig", "helper :: () {}\n");
+    const char *names[] = {"./main.rig"};
+    const char *texts[] = {"#load \"b.rig\";\nmain :: () { helper(); }\n"};
+    load_main_with_overlays(&a, &d, dir, names, texts, 1);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) {
+        CHECK_STR(d.files[0].path, in_directory(&a, dir, "main.rig"));
+        CHECK_STR(d.files[0].text, texts[0]);
+    }
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_not_taken_loads_recorded) {
+    // In editor mode, as rig lsp-check loads, the files the #loads of the
+    // branches not taken name, in the order the walk meets them, at any
+    // depth, resolved as the loader would follow them and made absolute,
+    // for either system: never read (nope.rig isn't there, and only the
+    // taken branches' files are), never said, an #import's module not
+    // among them.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_not_taken_loads_recorded");
+    CHECK(os_make_directory(str(in_directory(&a, dir, "sub"))));
+    write_source(&a, dir, "w.rig", "W :: 1;\n");
+    write_source(&a, dir, "l.rig", "L :: 1;\n");
+    write_source(&a, dir, "n.rig", "N :: 1;\n");
+    write_source(&a, dir, "main.rig",
+                 "#if OS == .WINDOWS { #load \"w.rig\"; } else { #load \"l.rig\"; "
+                 "#if true { #load \"sub/../n.rig\"; } }\n"
+                 "#if false { #import \"Nope\"; #load \"nope.rig\"; }\nmain :: () {}\n");
+    CHECK(!os_file_exists(str(in_directory(&a, dir, "nope.rig"))));
+    System systems[] = {SYSTEM_WINDOWS, SYSTEM_LINUX};
+    for (s64 i = 0; i < 2; i++) {
+        Diagnostics d = {};
+        Array<String> not_taken = {};
+        Load_Options options = no_preload_options();
+        options.system = systems[i];
+        options.editor = true;
+        options.not_taken_loads = &not_taken;
+        String path = str(in_directory(&a, dir, "main.rig"));
+        String text = {};
+        CHECK(os_read_file(&a, path, &text));
+        load_program(&a, &d, path, text, &options);
+        String got = string_printf(&a, "");
+        for (s64 k = 0; k < not_taken.count; k++) {
+            got = string_printf(&a, STR_FMT STR_FMT "\n", STR_ARG(got), STR_ARG(not_taken[k]));
+        }
+        bool windows = systems[i] == SYSTEM_WINDOWS;
+        const char *on_windows[] = {"l.rig", "n.rig", "nope.rig"};
+        const char *on_linux[] = {"w.rig", "nope.rig"};
+        const char *const *names = windows ? on_windows : on_linux;
+        s64 named = windows ? 3 : 2;
+        String expected = string_printf(&a, "");
+        for (s64 k = 0; k < named; k++) {
+            expected = string_printf(&a, STR_FMT "%s\n", STR_ARG(expected),
+                                     in_current_directory(&a, str(in_directory(&a, dir, names[k]))));
+        }
+        CHECK_STR(got, string_cstr(&a, expected));
+        CHECK_STR(messages(&a, &d), "");
+        CHECK_EQ(d.files.count, windows ? 2 : 3);
+        array_free(&not_taken);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 // What load_on_small_stack loads, and what it finds.
 struct Small_Stack_Load {
     Arena *a;
@@ -2802,6 +2999,36 @@ TEST(preload_given_with_its_text) {
     CHECK_EQ(d.files.count, 2);
     if (d.files.count == 2) {
         CHECK_STR(d.files[1].text, "given :: () {}\n");
+        CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
+    }
+    CHECK(check(tree, &a, &d));
+    CHECK_STR(messages(&a, &d), "");
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_overlay_preload) {
+    // Preload's module.rig given among an editor's unsaved files, by a
+    // relative path, as preload_given_with_its_text gives it with
+    // --stdin-for: its text is the one given, with one more procedure,
+    // which main calls, and it's named by its absolute path.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_preload");
+    Module_Places places = preload_places(&a, dir, "preloaded :: 1;\n");
+    const char *given = "preloaded :: 1;\ngiven :: () {}\n";
+    Load_Options options = {};
+    options.modules = &places;
+    array_add(&options.overlay_paths, str(in_directory(&a, dir, "first/Preload/module.rig")));
+    array_add(&options.overlay_texts, str(given));
+    Ast_File *tree =
+        load_program(&a, &d, str(in_directory(&a, dir, "main.rig")), str("main :: () { given(); }\n"), &options);
+    array_free(&options.overlay_paths);
+    array_free(&options.overlay_texts);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) {
+        CHECK_STR(d.files[1].text, given);
         CHECK_STR(d.files[1].path, module_file(&a, places.places[0], "Preload", "module.rig"));
     }
     CHECK(check(tree, &a, &d));

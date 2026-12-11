@@ -4,9 +4,9 @@
 // of one names another, whose declarations join those of the file that
 // loads it, in its scope (spec 2.13, below). The parser only records each
 // #load (Ast_Load); the loader takes the main file's text, as the driver
-// read it, reads every file the program loads, but the one whose text the
-// caller may give in place of the file's (rig check --stdin-for, below),
-// and parses them all into one tree (parse_into), for the checker to check
+// read it, reads every file the program loads, but those whose texts the
+// caller may give in place of the files' (rig check --stdin-for, rig
+// lsp-check's overlays, below), and parses them all into one tree (parse_into), for the checker to check
 // as it would one file.
 //
 // The rules:
@@ -32,6 +32,13 @@
 //   and it keeps the name it would have on disk: for the main file the path
 //   the caller gives, for Preload its absolute path, for any other the one
 //   its first #load gives it.
+// - Any number of files can be given with their texts the same way, an
+//   editor's unsaved ones (rig lsp-check: Load_Options.overlay_paths): each
+//   is known by its identity as the --stdin-for file is, and its text is
+//   taken in the same places. The --stdin-for file comes first, then the
+//   given files in their order, so a file given twice has the first text.
+//   One the program never reaches is ignored, and nothing says so: an
+//   editor gives every file it has open, whichever program it's in.
 // - A workspace of a build program (spec 7.9) may have further files after
 //   its main file, which its program's loading is given with their texts,
 //   read by the driver. They come right after the main file and Preload, in
@@ -248,6 +255,13 @@
 // condition's) are what's to be said. A file that only a file loaded in a
 // branch not taken loads is neither: that file isn't read, so its loads
 // aren't known.
+//
+// The same walk tells an editor which files the program names but doesn't
+// check (rig lsp-check, Load_Options.not_taken_loads): the file each #load
+// of those branches names, not taken or undecided alike, resolved the same
+// way, then made absolute. An #import's module isn't among them: a module
+// is no file of the program's own. Nothing is read there either, so a
+// file may be named that isn't there, or twice.
 
 #pragma once
 
@@ -597,6 +611,19 @@ struct Load_Options {
                                    // taken (the rules above) names stdin_for
     bool *stdin_for_undecided;     // when given, set to whether one in a branch of a chain whose
                                    // condition failed, at any depth inside it, names stdin_for
+    // Files whose texts are given, an editor's unsaved ones (rig lsp-check):
+    // overlay_texts[i] is read in place of overlay_paths[i] wherever the
+    // program loads or imports it, as stdin_for's is (Preload's module.rig
+    // included), a file that isn't on disk too. Paths are known as #load
+    // knows a file. One the program never reaches is ignored. stdin_for,
+    // when given too, comes first.
+    Array<String> overlay_paths;
+    Array<String> overlay_texts;
+    // When given: each #load of an #if branch not taken, resolved, absolute,
+    // in the tree's arena (rig lsp-check's unchecked files); the array is
+    // the caller's, which frees it. The branches of a chain whose condition
+    // failed count too (the rules above).
+    Array<String> *not_taken_loads;
     const Module_Places *modules;  // rig's places: where #import looks after the project
                                    // (module_find), the only places Preload is looked for in, and
                                    // where rig's own modules' files are (in_module); null:
@@ -649,13 +676,17 @@ struct Load_Options {
 // both. *stdin_for_reached, when given, says whether the program reached
 // it; *stdin_for_not_taken and *stdin_for_undecided, when given, whether a
 // load in a branch not taken names it, and one in a branch of a failed
-// chain (above). modules, when given, are the places #import looks in after
-// the project (module_find), the only ones Preload is looked for in, and
-// the ones that say which files are rig's own modules' (in_module), in
-// place of rig's own (module_places): the tests' own modules. more_files,
-// with their texts in more_texts, are added right after the main file and
-// Preload, as if the main file #loaded each first (a workspace's further
-// files); the texts, as `text`, aren't copied. system, when not
+// chain (above). overlay_paths, with their texts in overlay_texts, one for
+// each, are files whose texts are given the same way, after stdin_for
+// (above); the texts, as stdin_text, aren't copied. *not_taken_loads, when
+// given, gets the files the #loads of the branches not taken and of the
+// failed chains name (above). modules, when given, are the places #import
+// looks in after the project (module_find), the only ones Preload is
+// looked for in, and the ones that say which files are rig's own modules'
+// (in_module), in place of rig's own (module_places): the tests' own
+// modules. more_files, with their texts in more_texts, are added right
+// after the main file and Preload, as if the main file #loaded each first
+// (a workspace's further files); the texts, as `text`, aren't copied. system, when not
 // SYSTEM_NONE, is the system the program is built for, what OS is
 // (Ast_File.system), so a test can load a program for either system on any
 // host. no_preload leaves Preload out, for a test whose places have none.
