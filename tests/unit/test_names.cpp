@@ -4,35 +4,56 @@
 
 #include "test.h"
 
-TEST(a_declarations_comment) {
+// The comment of the declaration that starts at `at` in `text`: its text,
+// and its range in that text.
+struct Comment_Case {
+    const char *text;
+    Position at;
+    const char *comment;  // names_comment's
+    s64 from, to;         // names_comment_range's; -1 for none
+};
+
+static const Comment_Case COMMENT_CASES[] = {
+    {"// One.\n// Two.\nf :: () {}\n", {0, 3, 1}, "One.\nTwo.", 0, 15},
+    {"// Apart.\n\ng :: () {}\n", {0, 3, 1}, "", -1, -1},
+    {"x := 1; // after code\nh :: () {}\n", {0, 2, 1}, "", -1, -1},
+    {"h :: () {}\n    //   Indented.\n    k :: 1;\n", {0, 3, 5}, "  Indented.", 15, 29},
+    {"// T.\nT :: struct { a: int; b: int; }\n", {0, 2, 23}, "", -1, -1},
+    {"// One.\r\n// Two.\r\nf :: () {}\r\n", {0, 3, 1}, "One.\nTwo.", 0, 16},
+    {"\xEF\xBB\xBF// One.\r\n//\r\n// Two.\r\nf :: () {}\r\n", {0, 4, 1}, "One.\n\nTwo.", 3, 23},
+    {"\xEF\xBB\xBF// One.\nf :: () {}\n", {0, 2, 1}, "One.", 3, 10},
+    {"//\n// Two.\nf :: () {}\n", {0, 3, 1}, "Two.", 0, 10},
+    {"f :: () {}\n", {0, 1, 1}, "", -1, -1},
+    {"f :: () {}\n", {0, 0, 0}, "", -1, -1},
+};
+
+TEST(names_comment_range_matches_text) {
     // A declaration's comment is the run of // lines right above its line,
     // each without its // and one space after it: none across a blank line,
     // none under a line of code, and none for a declaration that doesn't
-    // start its line.
+    // start its line; a \r\n's \r is no part of it, and line 1 starts after
+    // a UTF-8 byte-order mark, which a run of comments may start at.
+    // names_comment_text of names_comment_range's range is names_comment,
+    // which a language server's hover shows; the range runs from the first
+    // line's // to the last line's end, before its line break.
     Arena a = arena_make();
-    String text = str("// One.\n"
-                      "// Two.\n"
-                      "f :: () {}\n"
-                      "\n"
-                      "// Apart.\n"
-                      "\n"
-                      "g :: () {}\n"
-                      "x := 1; // after code\n"
-                      "h :: () {}\n"
-                      "    //   Indented.\n"
-                      "    k :: 1;\n"
-                      "T :: struct { a: int; b: int; }\n");
-    CHECK_STR(names_comment(&a, text, {0, 3, 1}), "One.\nTwo.");
-    CHECK_STR(names_comment(&a, text, {0, 7, 1}), "");
-    CHECK_STR(names_comment(&a, text, {0, 9, 1}), "");
-    CHECK_STR(names_comment(&a, text, {0, 11, 5}), "  Indented.");
-    CHECK_STR(names_comment(&a, text, {0, 12, 23}), "");
-    // A \r\n's \r is no part of a comment, and line 1 starts after a
-    // UTF-8 byte-order mark, which a run of comments may start at.
-    CHECK_STR(names_comment(&a, str("// One.\r\n// Two.\r\nf :: () {}\r\n"), {0, 3, 1}), "One.\nTwo.");
-    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\r\n//\r\n// Two.\r\nf :: () {}\r\n"), {0, 4, 1}),
-              "One.\n\nTwo.");
-    CHECK_STR(names_comment(&a, str("\xEF\xBB\xBF// One.\nf :: () {}\n"), {0, 2, 1}), "One.");
+    for (const Comment_Case &c : COMMENT_CASES) {
+        Diagnostics d = {};
+        diag_add_file(&d, str("test.rig"), str(c.text));
+        Names n = {};
+        n.d = &d;
+        s64 from = -1, to = -1;
+        bool found = names_comment_range(&n, c.at, &from, &to);
+        CHECK_EQ(found, c.from >= 0);
+        if (found) {
+            CHECK_EQ(from, c.from);
+            CHECK_EQ(to, c.to);
+            CHECK_STR(names_comment_text(&a, str(c.text), from, to), c.comment);
+        }
+        CHECK_STR(names_comment(&a, str(c.text), c.at), c.comment);
+        names_free(&n);
+        diag_free(&d);
+    }
     arena_free(&a);
 }
 
@@ -351,6 +372,32 @@ TEST(a_shadows_undecided_branches_keep_no_scopes) {
               "6:12-6:14 in the top level: (none)\n");
     s64 k = names_declaration_at(&x.n, {0, 2, 31});
     CHECK(k >= 0 && x.n.declarations[k].scope == -1);
+    indexed_free(&x);
+    arena_free(&a);
+}
+
+TEST(a_shadows_switch_keeps_the_loops_it) {
+    // In a generic's shadow a value of type T has no type, but no error: a
+    // switch on it declares no guessed `it` in its cases (checker.cpp's
+    // check_switch), so the for's `it` there links to the for's, as in
+    // every instance.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a, "count :: (items: []$T, key: T) -> int {\n"
+                "    n := 0;\n"
+                "    for items {\n"
+                "        if key == { case 1; n += it; }\n"
+                "    }\n"
+                "    return n;\n"
+                "}\n"
+                "main :: () { xs := int.[1, 2]; c := count(xs, 1); }\n",
+            &x);
+    s64 r = reference_at(&x, 4, 34);
+    CHECK(r >= 0);
+    if (r >= 0) {
+        Position declared = x.n.declarations[x.n.references[r].declaration].name;
+        CHECK(declared.line == 3 && declared.col == 5);
+    }
     indexed_free(&x);
     arena_free(&a);
 }

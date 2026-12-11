@@ -206,9 +206,20 @@ struct Compilation {
     const Project *given_project;
     Project project;
     // The tree is made in editor mode (Load_Options.editor): only an
-    // editor's paths set it (bin/unit-tests --names); false for rig's own
-    // commands.
+    // editor's paths set it (rig lsp-check, bin/unit-tests --names); false
+    // for rig build, rig test and rig check.
     bool editor;
+    // Files whose texts are given in place of the disk's, an editor's
+    // unsaved ones (Load_Options.overlay_paths, overlay_texts): only rig
+    // lsp-check sets them. Both arrays are the caller's; the texts, as the
+    // main file's, aren't copied, so the caller keeps them alive as long as
+    // the tree and d.
+    Array<String> overlay_paths;
+    Array<String> overlay_texts;
+    // When given, the files the #loads of the #if branches not taken name
+    // (Load_Options.not_taken_loads): only rig lsp-check sets it, for the
+    // files the program may not check. The array is the caller's.
+    Array<String> *not_taken_loads;
 };
 
 // Loads the program whose main file, named `path`, holds `text`, read by
@@ -246,6 +257,12 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 //
 // text, when given, is the main file's text, which isn't read: a main file
 // that isn't on disk (rig test of a module, command_test).
+//
+// c->overlay_paths, with their texts, are an editor's unsaved files (rig
+// lsp-check), whose texts the loader takes in place of the disk's wherever
+// the program loads them (load.h); one it never loads is no error.
+// c->not_taken_loads, when given, gets the files the #loads of the #if
+// branches not taken name (load.h).
 //
 // more_files, when given, are a workspace's further files (spec 7.9),
 // named as add_build_file resolved them: each is read as the main file is,
@@ -296,6 +313,9 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     options.stdin_for_reached = &reached;
     options.stdin_for_not_taken = &not_taken;
     options.stdin_for_undecided = &undecided;
+    options.overlay_paths = c->overlay_paths;
+    options.overlay_texts = c->overlay_texts;
+    options.not_taken_loads = c->not_taken_loads;
     options.more_files = more_files;
     options.more_texts = more_texts;
     options.project = c->given_project;
@@ -1864,6 +1884,7 @@ struct Test_Target {
 // project is the one around dir's module.rig (project_find), so its own
 // #imports find what they would. False when dir has no module.rig, or is a
 // project root whose lock names no module (said, "rig: error: ...").
+// rig lsp-check makes a module's program with it too (lsp_check.cpp).
 static bool test_target_of_module(Arena *a, String given, String dir, Test_Target *target) {
     String file = path_join(a, dir, str("module.rig"));
     if (!os_is_file(file)) {
@@ -1916,7 +1937,8 @@ static bool test_target_of_module(Arena *a, String given, String dir, Test_Targe
 // module.rig `target` was given, by the loader's rules (load_same_file): a
 // name finds one module (spec 2.14), so a directory that another place
 // shadows, or a vendored copy, isn't what the name tests. Said when it isn't
-// ("rig: error: ..."), with where the name's module is.
+// ("rig: error: ..."), with where the name's module is. rig lsp-check
+// asks it of a module's program too (lsp_check.cpp).
 static bool test_module_is_given(Compilation *c, const Test_Target *target, String given, s32 *scope) {
     Ast_File *tree = c->tree;
     for (s64 i = 1; i < tree->scopes.count; i++) {

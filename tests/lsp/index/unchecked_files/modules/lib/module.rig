@@ -1,0 +1,2 @@
+#if false { #load "unused.rig"; }
+lib_value :: 1;

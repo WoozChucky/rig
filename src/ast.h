@@ -542,9 +542,11 @@ struct Ast_Var : Ast {
     bool is_iterator;       // a for loop's it, it_index or named iterator: read-only
     bool is_case_member;    // a tagged union's switch's it (spec 3.20): the member in the union itself,
                             // read-only (is_iterator) when the switched expression is no place
-    bool is_guess;          // a name a statement that failed to parse declares (parser.cpp's
-                            // recover_statement), only guessed: a declaration of the name in its
-                            // block, before or after it, wins silently (checker.cpp's declare)
+    bool is_guess;          // a name only guessed: one a statement that failed to parse declares
+                            // (parser.cpp's recover_statement), or the it each case of a switch
+                            // with no type to go by declares (checker.cpp's check_switch): a
+                            // declaration of the name in its block, before or after it, wins
+                            // silently (checker.cpp's declare)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below
@@ -940,7 +942,9 @@ struct Ast_Call : Ast {
     Array<Ast *> baked; // in editor mode (Ast_File.editor) only: the arguments of a generic's baked
                         // parameters, $T: Type and $N: int, which check_generic_call drops from args once
                         // the instance is known, kept in order for the names index (names.h), which
-                        // links the names written in them. Empty otherwise; nothing else reads it
+                        // links the names written in them, and for rig lsp-check's types and calls
+                        // (lsp_check.cpp's code_walk and write_call, which gives each its parameter).
+                        // Empty otherwise; nothing else reads it
 };
 
 struct Ast_Load;
@@ -1444,12 +1448,27 @@ struct Ast_File {
     // below); and what its scopes held, and its top level, are kept once
     // it's done (kept_scopes, kept_declarations, kept, below). What the
     // program means, and every message about it, stay the same. Only an
-    // editor's paths set it (bin/unit-tests --names, and the unit tests of
-    // the index); rig build, rig test and rig check never do. Set as the
-    // tree is made (Load_Options.editor), so the loader's decider, which
-    // checks the top-level #ifs' conditions and what they reach before
-    // check() does, keeps what check() would. False by default.
+    // editor's paths set it (rig lsp-check, bin/unit-tests --names, and the
+    // unit tests of the index); rig build, rig test and rig check never do.
+    // Set as the tree is made (Load_Options.editor), so the loader's
+    // decider, which checks the top-level #ifs' conditions and what they
+    // reach before check() does, keeps what check() would. False by
+    // default.
     bool editor;
+    // Set by rig lsp-check for a workspace the editor doesn't trust (issue
+    // #310), after loading, before check(): no expression #run and no
+    // #modify block runs. Each is still checked, with what it reaches, so
+    // its own mistakes are said, but is then as one that failed, said
+    // already: the #run has no value and the block gives no instance, so
+    // what needs them says nothing more (check_run.cpp's has_failed_run for
+    // a #run's, check_generic.cpp's modify_bindings, which gives no
+    // instance, for a block's).
+    // So the walk of what a #run reaches stops at another expression #run
+    // it reaches, as at one that failed: what lies past it isn't said.
+    // Top-level #runs never run in a check anyway, and nothing else runs
+    // code while compiling, so no #library is opened either. rig build, rig
+    // test and rig check never set it. False by default.
+    bool no_compile_time_code;
     // In editor mode, the shadow of each generic procedure that isn't
     // broken, in the order of procs (check_generic.cpp's
     // check_generic_shadows): its body checked once more, its parameters

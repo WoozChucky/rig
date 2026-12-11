@@ -120,19 +120,22 @@ enum Child_End {
 // writes without end (a #run printing in a loop) doesn't fill this
 // process's memory until its time limit.
 //
-// It waits for the child to end and for its output to end (something the
+// It waits for the child to end and for its stdout to end (something the
 // child started may still hold it), within `milliseconds` (0: no limit) and
-// until `stop` (null: none) is stopped. The input is written until both
-// have ended; then the rest is dropped, even when something the child
-// started still holds its stdin. Late or stopped, the child and everything
-// it started are killed: on Windows it runs in a job of its own, which also
-// kills them when the job's handle closes, at the end of every run and when
-// this process dies, however it dies, so nothing it started outlives the
-// check; on Linux in a process group of its own, which is killed at the end
-// of every run too, so nothing it started outlives the check unless it left
-// the group (setsid or setpgid, as a daemon or a runner with a time limit
-// of its own does), which a process group, unlike a job, can't hold. What
-// it wrote until then is in result.
+// until `stop` (null: none) is stopped. Its stderr's end isn't waited for
+// once both have ended, since something the child started may hold it long
+// after (a #run's `system("sleep 30 &")`): what it holds then is read, and
+// the rest dropped. The input is written until both have ended; then the
+// rest is dropped, even when something the child started still holds its
+// stdin. Late or stopped, the child and everything it started are killed:
+// on Windows it runs in a job of its own, which also kills them when the
+// job's handle closes, at the end of every run and when this process dies,
+// however it dies, so nothing it started outlives the check; on Linux in a
+// process group of its own, which is killed at the end of every run too, so
+// nothing it started outlives the check unless it left the group (setsid or
+// setpgid, as a daemon or a runner with a time limit of its own does),
+// which a process group, unlike a job, can't hold. What it wrote until then
+// is in result.
 //
 // result->exit_code is the child's status, on Linux 128 + the signal that
 // ended it, as os_run_for gives it (a crash is an exit: 0xC0000005 on
@@ -155,3 +158,53 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
 void lsp_stdio_binary();
 s64 lsp_read_stdin(u8 *buffer, s64 size);
 bool lsp_write_stdout(String bytes);
+
+// rig lsp-check's stdout (lsp_check.h), which carries the index and nothing
+// else, kept aside from everything the program it checks may print.
+// lsp_check_stdio runs first thing, before anything can print: it points
+// the C library's standard output at standard error, every C library the
+// process has, and keeps the original in *out, for lsp_check_write alone.
+// - On Windows rig's own C runtime is linked in statically, and the C a
+//   #run calls is ucrtbase.dll's (os_find_c_function), a second C runtime
+//   with its own stdout, and a library may bring msvcrt.dll's, a third:
+//   each is flushed and has its descriptor 1 made a copy of its 2 (_dup2),
+//   and the process's standard output handle is made its standard
+//   error's, which a program a #run starts inherits. Each _dup2 closes the
+//   handle its descriptor 1 held, the original, which all of them share:
+//   so the original is first protected from closing, which makes every
+//   close of it fail harmlessly (the C runtimes ignore that failure), and
+//   the handle is never closed twice, nor its value given to another and
+//   that one closed. In a process being debugged, each refused close also
+//   raises STATUS_HANDLE_NOT_CLOSABLE, which is handled while the _dup2
+//   calls run, so a debugger sees no more than a first-chance exception,
+//   one for each C runtime whose 1 held the original. It's kept, not
+//   inherited by any program a #run starts, whose output would otherwise
+//   hold the index's pipe open.
+// - On Linux, first, the server's death, which nothing else would tell it
+//   (lsp_run_child's process group dies with no parent): the death signal
+//   (PR_SET_PDEATHSIG) is SIGTERM, whose handler kills the child's
+//   process group, everything a #run started with it, when the child leads
+//   one, as lsp_run_child starts it, else ends the child alone (status 1).
+//   It comes when the thread that started the child ends, which for the
+//   server is its worker, waiting on the child until it ends. A server
+//   that died before the signal was asked for is seen once it is: the
+//   parent must then be the server, whose pid rig lsp gives each child in
+//   its environment, RIG_LSP_SERVER_PID (lsp_export_server_pid), or,
+//   without it (a check run by hand or by a test), the parent it had when
+//   it started; any other parent, an orphan's (init or a subreaper), gives
+//   false, ESRCH, so a check never runs on for nobody. The variable is
+//   taken out of the environment, so nothing a #run starts inherits it.
+//   Then descriptor 1 is copied, close-on-exec, kept, and made a copy of 2.
+// False with the reason for os_error_message.
+struct Lsp_Check_Out;
+bool lsp_check_stdio(Lsp_Check_Out **out);
+// Puts this process's pid in its environment as RIG_LSP_SERVER_PID, which
+// every rig lsp-check it starts inherits, for lsp_check_stdio (Linux;
+// nothing on Windows, whose job ends a check with the server). rig lsp
+// calls it first, before any thread starts: setenv isn't safe while
+// another thread may read the environment.
+void lsp_export_server_pid();
+// Writes all of `bytes` on the original stdout, once every C library's
+// streams are flushed, so nothing they hold comes after. False with the
+// reason for os_error_message.
+bool lsp_check_write(Lsp_Check_Out *out, String bytes);

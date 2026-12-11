@@ -1,0 +1,4 @@
+#import "lib";
+#if OS == .WINDOWS { #load "common.rig"; #load "windows.rig"; } else { #load "common.rig"; #load "linux.rig"; }
+#if false { #load "../calls/main.rig"; #load "missing.rig"; #load "cycle_a.rig"; }
+main :: () { hello(); shared(); }

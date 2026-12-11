@@ -929,8 +929,9 @@ void check_top_level_run(Checker *c, Ast_Run *run);
 
 // Whether e is, or holds through its operands, a #run that was checked and
 // has no value: its failure (or its reached errors) was said already, or,
-// in a generic's shadow (Checker.shadowing), it wasn't run; so a value
-// needing it says nothing more.
+// in a generic's shadow (Checker.shadowing) or in a check that runs no
+// compile-time code (Ast_File.no_compile_time_code), it never ran; so a
+// value needing it says nothing more.
 bool has_failed_run(Ast *e);
 
 // What a #modify block reaches (spec 7.12), walked as a block #run's is

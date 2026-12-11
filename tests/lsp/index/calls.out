@@ -1,0 +1,81 @@
+file calls/main.rig project
+declaration calls/main.rig:5:1 sum procedure 5:1-5:58 export "sum :: (first: int, rest: ..int) -> int" parameters "first: int", "rest: ..int"
+declaration calls/main.rig:5:9 first parameter 5:9-5:19 scope 5:41 "first: int"
+declaration calls/main.rig:5:21 rest parameter 5:21-5:32 scope 5:41 "rest: ..int"
+declaration calls/main.rig:6:1 make procedure 6:1-6:48 export "make :: ($T: Type, n: int) -> int" parameters "T: Type", "n: int"
+declaration calls/main.rig:6:11 T parameter 6:10-6:18 scope 6:35 "T: Type"
+declaration calls/main.rig:6:20 n parameter 6:20-6:26 scope 6:35 "n: int"
+declaration calls/main.rig:7:1 printf procedure 7:1-7:50 export "printf :: (format: *u8, ..) -> s32 #foreign libc" parameters "format: *u8"
+declaration calls/main.rig:7:12 format parameter 7:12-7:23 "format: *u8"
+declaration calls/main.rig:10:1 Outer struct 10:1-10:57 export "Outer :: struct { union { key: int; other: float32; }; }" comment 9:1-9:71 members calls/main.rig:10:27,calls/main.rig:10:37
+declaration calls/main.rig:10:27 key field 10:27-10:36 "key: int"
+declaration calls/main.rig:10:37 other field 10:37-10:52 "other: float32"
+declaration calls/main.rig:14:1 Entity struct 14:1-14:36 export "Entity :: struct { position: int; }" comment 12:1-13:65 members calls/main.rig:14:20
+declaration calls/main.rig:14:20 position field 14:20-14:34 "position: int"
+declaration calls/main.rig:15:1 Player struct 15:1-15:43 export "Player :: struct { using entity: Entity; }" members calls/main.rig:15:26
+declaration calls/main.rig:15:26 entity field 15:20-15:41 "entity: Entity" type calls/main.rig:14:1
+declaration calls/main.rig:17:1 main procedure 17:1-27:2 export "main :: ()"
+declaration calls/main.rig:18:5 a local 18:5-18:23 scope 17:12 "a: int" inferred "int"
+declaration calls/main.rig:19:5 b local 19:5-19:23 scope 17:12 "b: int" inferred "int"
+declaration calls/main.rig:21:5 o local 21:5-21:14 scope 17:12 "o: Outer" type calls/main.rig:10:1
+declaration calls/main.rig:22:5 c local 22:5-22:16 scope 17:12 "c: int" inferred "int"
+declaration calls/main.rig:23:5 p local 23:5-23:15 scope 17:12 "p: Player" type calls/main.rig:15:1
+declaration calls/main.rig:24:5 d local 24:5-24:21 scope 17:12 "d: int" inferred "int"
+declaration calls/main.rig:25:5 xs local 25:5-25:16 scope 17:12 "xs: [2]int"
+declaration calls/main.rig:26:5 e local 26:5-26:23 scope 17:12 "e: int" inferred "int"
+declaration calls/main.rig:31:1 apply procedure 31:1-31:59 export "apply :: (f: (int) -> int, n: int) -> int" comment 29:1-30:30 parameters "f: (int) -> int", "n: int"
+declaration calls/main.rig:31:11 f parameter 31:11-31:26 scope 31:43 "f: (int) -> int"
+declaration calls/main.rig:31:28 n parameter 31:28-31:34 scope 31:43 "n: int"
+declaration calls/main.rig:35:1 origin procedure 35:1-35:48 export "origin :: (p: *Player) -> *Player" comment 33:1-34:65 parameters "p: *Player"
+declaration calls/main.rig:35:12 p parameter 35:12-35:22 scope 35:35 "p: *Player" type calls/main.rig:15:1
+declaration calls/main.rig:36:1 spot procedure 36:1-36:74 export "spot :: (p: *Player) -> int" parameters "p: *Player"
+declaration calls/main.rig:36:10 p parameter 36:10-36:20 scope 36:29 "p: *Player" type calls/main.rig:15:1
+declaration calls/main.rig:36:31 e local 36:31-36:53 scope 36:29 "e: Entity" type calls/main.rig:14:1 inferred "Entity"
+reference calls/main.rig:5:50 -> calls/main.rig:5:9
+reference calls/main.rig:6:44 -> calls/main.rig:6:20
+reference calls/main.rig:15:34 -> calls/main.rig:14:1
+reference calls/main.rig:18:10 -> calls/main.rig:5:1
+reference calls/main.rig:19:10 -> calls/main.rig:6:1
+reference calls/main.rig:20:5 -> calls/main.rig:7:1
+reference calls/main.rig:20:20 -> calls/main.rig:18:5
+reference calls/main.rig:21:8 -> calls/main.rig:10:1
+reference calls/main.rig:22:10 -> calls/main.rig:21:5
+reference calls/main.rig:22:12 -> calls/main.rig:10:27
+reference calls/main.rig:23:8 -> calls/main.rig:15:1
+reference calls/main.rig:24:10 -> calls/main.rig:23:5
+reference calls/main.rig:24:12 -> calls/main.rig:14:20
+reference calls/main.rig:26:10 -> calls/main.rig:5:1
+reference calls/main.rig:26:19 -> calls/main.rig:25:5
+reference calls/main.rig:31:52 -> calls/main.rig:31:11
+reference calls/main.rig:31:54 -> calls/main.rig:31:28
+reference calls/main.rig:35:16 -> calls/main.rig:15:1
+reference calls/main.rig:35:28 -> calls/main.rig:15:1
+reference calls/main.rig:35:44 -> calls/main.rig:35:12
+reference calls/main.rig:36:14 -> calls/main.rig:15:1
+reference calls/main.rig:36:36 -> calls/main.rig:35:1
+reference calls/main.rig:36:43 -> calls/main.rig:36:10
+reference calls/main.rig:36:46 -> calls/main.rig:15:26
+reference calls/main.rig:36:61 -> calls/main.rig:36:31
+reference calls/main.rig:36:63 -> calls/main.rig:14:20
+scope calls/main.rig:5:41-5:58 parent - first 5:9 from 5:41, rest 5:21 from 5:41
+scope calls/main.rig:6:35-6:48 parent - n 6:20 from 6:35, T 6:11 from 6:35
+scope calls/main.rig:17:12-27:2 parent - a 18:5 from 18:23, b 19:5 from 19:23, o 21:5 from 21:14, c 22:5 from 22:16, p 23:5 from 23:15, d 24:5 from 24:21, xs 25:5 from 25:16, e 26:5 from 26:23
+scope calls/main.rig:31:43-31:59 parent - f 31:11 from 31:43, n 31:28 from 31:43
+scope calls/main.rig:35:35-35:48 parent - p 35:12 from 35:35
+scope calls/main.rig:36:29-36:74 parent - p 36:10 from 36:29, e 36:31 from 36:53
+type calls/main.rig:18:10-18:22 "int"
+type calls/main.rig:19:10-19:22 "int"
+type calls/main.rig:20:5-20:22 "s32"
+type calls/main.rig:22:10-22:15 "int"
+type calls/main.rig:24:10-24:20 "int"
+type calls/main.rig:26:10-26:22 "int"
+type calls/main.rig:31:52-31:56 "int"
+type calls/main.rig:36:36-36:45 "*Player" -> calls/main.rig:15:1
+type calls/main.rig:36:36-36:52 "Entity" -> calls/main.rig:14:1
+type calls/main.rig:36:61-36:71 "int"
+call calls/main.rig:18:13-18:22 -> calls/main.rig:5:1 args 18:14-18:15=0, 18:17-18:18=-1, 18:20-18:21=-1
+call calls/main.rig:19:14-19:22 -> calls/main.rig:6:1 args 19:15-19:18=0, 19:20-19:21=1
+call calls/main.rig:20:11-20:22 -> calls/main.rig:7:1 args 20:12-20:18=0, 20:20-20:21=-1
+call calls/main.rig:26:13-26:22 -> calls/main.rig:5:1 args 26:14-26:15=0, 26:17-26:21=-1
+call calls/main.rig:36:42-36:45 -> calls/main.rig:35:1 args 36:43-36:44=0
+module program imports -

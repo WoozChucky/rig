@@ -1,0 +1,27 @@
+file unchecked_files/common.rig project
+file unchecked_files/main.rig project
+file unchecked_files/windows.rig project
+file unchecked_files/windows_extra.rig project
+string unchecked_files/main.rig:1:9-1:14 -> <lib>
+string unchecked_files/main.rig:2:28-2:40 -> unchecked_files/common.rig
+string unchecked_files/main.rig:2:48-2:61 -> unchecked_files/windows.rig
+string unchecked_files/windows.rig:2:7-2:26 -> unchecked_files/windows_extra.rig
+declaration unchecked_files/common.rig:1:1 shared procedure 1:1-1:16 export "shared :: ()"
+declaration unchecked_files/main.rig:4:1 main procedure 4:1-4:34 export "main :: ()"
+declaration unchecked_files/windows.rig:1:1 hello procedure 1:1-1:15 export "hello :: ()"
+declaration unchecked_files/windows_extra.rig:1:1 windows_extra constant 1:1-1:20 export "windows_extra :: 1"
+reference unchecked_files/main.rig:4:14 -> unchecked_files/windows.rig:1:1
+reference unchecked_files/main.rig:4:23 -> unchecked_files/common.rig:1:1
+scope unchecked_files/common.rig:1:14-1:16 parent -
+scope unchecked_files/main.rig:4:12-4:34 parent -
+scope unchecked_files/windows.rig:1:13-1:15 parent -
+call unchecked_files/main.rig:4:19-4:21 -> unchecked_files/windows.rig:1:1
+call unchecked_files/main.rig:4:29-4:31 -> unchecked_files/common.rig:1:1
+unchecked unchecked_files/main.rig:2:70-2:112 if
+unchecked unchecked_files/main.rig:3:11-3:83 if
+unchecked-file unchecked_files/cycle_a.rig
+unchecked-file unchecked_files/cycle_b.rig
+unchecked-file unchecked_files/deeper.rig
+unchecked-file unchecked_files/linux.rig
+unchecked-file unchecked_files/linux_extra.rig
+module program imports lib

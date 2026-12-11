@@ -1,0 +1,9 @@
+tests/errors/switch_value_error_it.rig:7:8: error: unknown identifier 'nosuch'
+        if nosuch == { case .rect; w := it.w; case; }
+           ^
+tests/errors/switch_value_error_it.rig:12:8: error: a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not '[2]int'
+        if x == { case 1; y := it; case; }
+           ^
+tests/errors/switch_value_error_it.rig:16:8: error: null needs a pointer type, as in p : *int = null;
+        if null == { case 1; y := it; case; }
+           ^

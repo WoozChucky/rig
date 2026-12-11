@@ -37,15 +37,17 @@
 // field all stand for the declaration written there, the generic's own
 // node or the constant's. The generics' own trees, never checked, are
 // walked first, so that's theirs, but for a declaration the checker makes
-// only in a body it checks (a tagged union's case's it, a broken switch's
-// guessed it), which a generic's own body has none of: that's the clone's
-// that first reaches it, its shadow's, or an instance's where the shadow
-// made none. A top-level #if's branches not taken, never checked either,
-// declare theirs too, as an #if's in a body do.
+// only in a body it checks (a tagged union's case's it, the guessed it of
+// a switch with no type to go by), which a generic's own body has none of:
+// that's the clone's that first reaches it, its shadow's, or an instance's
+// where the shadow made none. A top-level #if's branches not taken, never
+// checked either, declare theirs too, as an #if's in a body do.
 // A declaration the checker made with no name of its own written at its
 // place, the implicit it and it_index of a for (at its 'for') and a
 // tagged union's case's it (at its 'case'), is one too, so what names it
-// links somewhere, but it declares nothing written there.
+// links somewhere, but it declares nothing written there. rig test's made
+// main (Ast_File.made_main) declares nothing at all, as for the checker, so
+// a main written at the main file's 1:1, where it's made, is its own.
 //
 // References. One for each place a name is written that means a
 // declaration of the index: a name, a member's field, an enum's member, a
@@ -165,8 +167,9 @@
 // then each declaration it holds, in the order declared, and the place it's
 // visible from; `(none)` for a scope that holds none.
 //
-// Only an editor's paths build it (bin/unit-tests --names, the unit
-// tests); rig build, rig test and rig check never do.
+// Only an editor's paths build it (rig lsp-check, lsp_check.h;
+// bin/unit-tests --names; the unit tests); rig build, rig test and rig
+// check never do.
 
 #pragma once
 
@@ -188,9 +191,9 @@ enum Name_Flags : u8 { NAME_DEPENDENT = 1, NAME_IMPLICIT = 2 };
 // A declaration of the index.
 struct Name_Declaration {
     Ast *decl;      // the declaration's own node (a generic's, not a clone's, but for a tagged case's
-                    // it in a generic, or a broken switch's guessed one: the clone's that first
-                    // reaches it, its shadow's or an instance's): its range is the node's, start to
-                    // span_end
+                    // it in a generic, or the guessed it of a switch with no type to go by: the
+                    // clone's that first reaches it, its shadow's or an instance's): its range is the
+                    // node's, start to span_end
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;
@@ -267,8 +270,27 @@ s32 names_declaration_at(Names *n, Position at);
 // characters other than spaces and tabs are //, each without them and one
 // space after them, joined by '\n'. Empty when there's none, and when the
 // declaration doesn't start its line (a field after another on one line, a
-// parameter). In arena a.
+// parameter). In arena a. It is names_comment_text of the range
+// names_comment_range finds, with the line's start found by walking the
+// text from its first byte, so the dump's comments read as rig lsp-check's.
 String names_comment(Arena *a, String text, Position start);
+
+// Where the comment of the declaration that starts at `start`, in file
+// start.file of n's program, is (names_comment's lines): from the first
+// line's // to the end of the last line, before its '\r' or '\n', in
+// *from and *to, byte offsets into the file's text. False when it has
+// none. The line's start is the names index's (offset_of's), made once per
+// file, so finding every declaration's comment costs no more than a walk
+// of the file (rig lsp-check's index holds the ranges alone: lsp_check.h).
+bool names_comment_range(Names *n, Position start, s64 *from, s64 *to);
+
+// The comment held in text's bytes from `from` to `to`
+// (names_comment_range's range): each line without the spaces and tabs
+// before its //, the // and one space after it, and a '\r' at its end,
+// joined by '\n' (empty lines before the first that isn't are left out), in
+// arena a. A language server's hover turns an index's comment into text
+// with it.
+String names_comment_text(Arena *a, String text, s64 from, s64 to);
 
 // The kind's word in the dump: "procedure", "struct", "union", "enum",
 // "enum member", "field", "constant", "global", "local", "parameter",

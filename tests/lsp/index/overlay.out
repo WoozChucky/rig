@@ -1,0 +1,61 @@
+file overlay/extra.rig project imports Basic
+file overlay/main.rig project
+diagnostic overlay/main.rig:12:10-12:16 "unknown identifier 'nosuch'"
+string overlay/extra.rig:4:9-4:16 -> <Basic>
+string overlay/main.rig:1:7-1:18 -> overlay/extra.rig
+declaration overlay/extra.rig:1:1 y constant 1:1-1:8 export "y :: 2"
+declaration overlay/main.rig:4:1 x constant 4:1-4:8 export "x :: 1" comment 3:1-3:23
+declaration overlay/main.rig:6:1 Vec2 struct 6:1-6:43 export "Vec2 :: struct { x: float32; y: float32; }" members overlay/main.rig:6:18,overlay/main.rig:6:30
+declaration overlay/main.rig:6:18 x field 6:18-6:29 "x: float32"
+declaration overlay/main.rig:6:30 y field 6:30-6:41 "y: float32"
+declaration overlay/main.rig:8:1 main procedure 8:1-13:2 export "main :: ()"
+declaration overlay/main.rig:9:5 a local 9:5-9:16 scope 8:12 "a: int" inferred "int"
+declaration overlay/main.rig:10:5 v local 10:5-10:13 scope 8:12 "v: Vec2" type overlay/main.rig:6:1
+declaration overlay/main.rig:12:5 b local 12:5-12:17 scope 8:12 "b"
+declaration overlay/main.rig:15:1 get_x procedure 15:1-15:44 export "get_x :: (p: $T) -> float32" parameters "p: $T"
+declaration overlay/main.rig:15:11 p parameter 15:11-15:16 scope 15:29 "p: $T"
+declaration overlay/main.rig:15:15 T parameter 15:14-15:16 scope 15:29 "T"
+declaration overlay/main.rig:17:1 first_x procedure 17:1-21:2 export "first_x :: () -> float32"
+declaration overlay/main.rig:18:5 w local 18:5-18:13 scope 17:26 "w: Vec2" type overlay/main.rig:6:1
+declaration overlay/main.rig:19:18 z local 19:18-19:25 scope 19:16 "z: int" inferred "int"
+declaration overlay/main.rig:25:1 total_of procedure 25:1-29:2 export "total_of :: (xs: []int) -> int" comment 23:1-24:60 parameters "xs: []int"
+declaration overlay/main.rig:25:14 xs parameter 25:14-25:23 scope 25:32 "xs: []int"
+declaration overlay/main.rig:26:5 t local 26:5-26:12 scope 25:32 "t: int" inferred "int"
+declaration overlay/main.rig:31:1 Shape union 31:1-31:57 export "Shape :: union #tagged { circle: float32; square: int; }" members overlay/main.rig:31:26,overlay/main.rig:31:43
+declaration overlay/main.rig:31:26 circle field 31:26-31:42 "circle: float32"
+declaration overlay/main.rig:31:43 square field 31:43-31:55 "square: int"
+declaration overlay/main.rig:33:1 measure procedure 33:1-39:2 export "measure :: (s: Shape) -> float32" parameters "s: Shape"
+declaration overlay/main.rig:33:13 s parameter 33:13-33:21 scope 33:34 "s: Shape" type overlay/main.rig:31:1
+reference overlay/main.rig:9:10 -> overlay/extra.rig:1:1
+reference overlay/main.rig:9:14 -> overlay/main.rig:4:1
+reference overlay/main.rig:10:8 -> overlay/main.rig:6:1
+reference overlay/main.rig:11:5 -> overlay/main.rig:10:5
+reference overlay/main.rig:11:7 -> overlay/main.rig:6:18
+reference overlay/main.rig:15:38 -> overlay/main.rig:15:11
+reference overlay/main.rig:15:40 -> overlay/main.rig:6:18 dependent
+reference overlay/main.rig:18:8 -> overlay/main.rig:6:1
+reference overlay/main.rig:19:8 -> overlay/main.rig:18:5
+reference overlay/main.rig:19:10 -> overlay/main.rig:6:18
+reference overlay/main.rig:20:12 -> overlay/main.rig:15:1
+reference overlay/main.rig:20:18 -> overlay/main.rig:18:5
+reference overlay/main.rig:27:9 -> overlay/main.rig:25:14
+reference overlay/main.rig:27:14 -> overlay/main.rig:26:5
+reference overlay/main.rig:28:12 -> overlay/main.rig:26:5
+reference overlay/main.rig:33:16 -> overlay/main.rig:31:1
+reference overlay/main.rig:34:8 -> overlay/main.rig:33:13
+reference overlay/main.rig:35:15 -> overlay/main.rig:31:26
+reference overlay/main.rig:36:15 -> overlay/main.rig:31:43
+scope overlay/main.rig:8:12-13:2 parent - a 9:5 from 9:16, v 10:5 from 10:13, b 12:5 from 12:17
+scope overlay/main.rig:15:29-15:44 parent - p 15:11 from 15:29, T 15:15 from 15:29
+scope overlay/main.rig:17:26-21:2 parent - w 18:5 from 18:13
+scope overlay/main.rig:19:16-19:27 parent 17:26 z 19:18 from 19:25
+scope overlay/main.rig:25:32-29:2 parent - xs 25:14 from 25:32, t 26:5 from 26:12
+scope overlay/main.rig:27:12-27:35 parent 25:32
+scope overlay/main.rig:33:34-39:2 parent - s 33:13 from 33:34
+scope overlay/main.rig:35:9-35:33 parent 33:34
+scope overlay/main.rig:36:9-36:32 parent 33:34
+type overlay/main.rig:11:5-11:8 "float32"
+type overlay/main.rig:19:8-19:11 "float32"
+type overlay/main.rig:20:12-20:20 "float32"
+call overlay/main.rig:20:17-20:20 -> overlay/main.rig:15:1 args 20:18-20:19=0
+module program imports -

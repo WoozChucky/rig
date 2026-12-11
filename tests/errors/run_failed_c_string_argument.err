@@ -1,0 +1,10 @@
+tests/errors/run_failed_c_string_argument.rig:15:10: error: #run failed: runtime error: index 5 is out of bounds (count 3)
+        puts(#run name());
+             ^
+    in name (tests/errors/run_failed_c_string_argument.rig:11:13)
+    in #run (tests/errors/run_failed_c_string_argument.rig:15:10)
+tests/errors/run_failed_c_string_argument.rig:16:14: error: #run failed: runtime error: index 5 is out of bounds (count 3)
+        p: *u8 = #run name();
+                 ^
+    in name (tests/errors/run_failed_c_string_argument.rig:11:13)
+    in #run (tests/errors/run_failed_c_string_argument.rig:16:14)

@@ -1,0 +1,5 @@
+{"main": "unchecked_files/main.rig", "mode": "program", "run_compile_time_code": true,
+ "overlays": {"unchecked_files/windows.rig": "hello :: () {}\n#load \"windows_extra.rig\";\n",
+              "unchecked_files/windows_extra.rig": "windows_extra :: 1;\n",
+              "unchecked_files/linux.rig": "hello :: () {}\n#load \"deeper.rig\";\n#load \"linux_extra.rig\";\n",
+              "unchecked_files/linux_extra.rig": "linux_extra :: 1;\n"}}

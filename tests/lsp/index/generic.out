@@ -1,0 +1,100 @@
+file generic/main.rig project
+declaration generic/main.rig:1:1 twice procedure 1:1-1:97 export "twice :: (x: $T) -> T" parameters "x: $T"
+declaration generic/main.rig:1:11 x parameter 1:11-1:16 scope 1:64 "x: $T"
+declaration generic/main.rig:1:15 T parameter 1:14-1:16 scope 1:31 "T"
+declaration generic/main.rig:1:33 m local 1:33-1:48 scope 1:31 "m: int" inferred "int"
+declaration generic/main.rig:1:66 k local 1:66-1:81 scope 1:64 "k"
+declaration generic/main.rig:2:1 unused procedure 2:1-2:43 export "unused :: (x: $T) -> T" parameters "x: $T"
+declaration generic/main.rig:2:12 x parameter 2:12-2:17 scope 2:24 "x: $T"
+declaration generic/main.rig:2:16 T parameter 2:15-2:17 scope 2:24 "T"
+declaration generic/main.rig:3:1 main procedure 3:1-3:43 export "main :: ()"
+declaration generic/main.rig:3:14 a local 3:14-3:28 scope 3:12 "a: int" inferred "int"
+declaration generic/main.rig:3:29 b local 3:29-3:41 scope 3:12 "b: Box(int)" type generic/main.rig:10:1
+declaration generic/main.rig:8:1 helper procedure 8:1-8:40 export "helper :: (n: int) -> int" comment 5:1-7:44 parameters "n: int"
+declaration generic/main.rig:8:12 n parameter 8:12-8:18 scope 8:27 "n: int"
+declaration generic/main.rig:10:1 Box struct 10:1-10:79 export "Box :: struct (T: Type) { value: T; }" members generic/main.rig:10:68
+declaration generic/main.rig:10:16 T parameter 10:16-10:23 scope 10:33 "T: Type"
+declaration generic/main.rig:10:35 m local 10:35-10:50 scope 10:33 "m: int" inferred "int"
+declaration generic/main.rig:10:68 value field 10:68-10:77 "value: T"
+declaration generic/main.rig:14:1 Mode enum 14:1-14:23 export "Mode :: enum { A; B; }" comment 12:1-13:75 members generic/main.rig:14:16,generic/main.rig:14:19
+declaration generic/main.rig:14:16 A enum member 14:16-14:18 scope 14:1 "Mode.A"
+declaration generic/main.rig:14:19 B enum member 14:19-14:21 scope 14:1 "Mode.B"
+declaration generic/main.rig:15:47 inner constant 15:47-15:58 export "inner :: 1"
+declaration generic/main.rig:16:77 second constant 16:77-16:89 export "second :: 1"
+declaration generic/main.rig:17:56 otherwise constant 17:56-17:71 export "otherwise :: 1"
+reference generic/main.rig:1:21 -> generic/main.rig:1:15
+reference generic/main.rig:1:38 -> generic/main.rig:8:1
+reference generic/main.rig:1:71 -> generic/main.rig:8:1
+reference generic/main.rig:1:89 -> generic/main.rig:1:11
+reference generic/main.rig:1:93 -> generic/main.rig:1:11
+reference generic/main.rig:2:22 -> generic/main.rig:2:16
+reference generic/main.rig:2:33 -> generic/main.rig:2:12
+reference generic/main.rig:3:19 -> generic/main.rig:1:1
+reference generic/main.rig:3:32 -> generic/main.rig:10:1
+reference generic/main.rig:8:36 -> generic/main.rig:8:12
+reference generic/main.rig:9:6 -> generic/main.rig:8:1
+reference generic/main.rig:10:40 -> generic/main.rig:8:1
+reference generic/main.rig:10:75 -> generic/main.rig:10:16
+reference generic/main.rig:15:5 -> generic/main.rig:14:1
+reference generic/main.rig:15:10 -> generic/main.rig:14:19
+reference generic/main.rig:15:15 -> generic/main.rig:14:1
+reference generic/main.rig:15:20 -> generic/main.rig:14:16
+reference generic/main.rig:15:28 -> generic/main.rig:14:1
+reference generic/main.rig:15:33 -> generic/main.rig:14:16
+reference generic/main.rig:15:38 -> generic/main.rig:14:1
+reference generic/main.rig:15:43 -> generic/main.rig:14:19
+reference generic/main.rig:16:5 -> generic/main.rig:14:1
+reference generic/main.rig:16:10 -> generic/main.rig:14:16
+reference generic/main.rig:16:15 -> generic/main.rig:14:1
+reference generic/main.rig:16:20 -> generic/main.rig:14:19
+reference generic/main.rig:16:35 -> generic/main.rig:14:1
+reference generic/main.rig:16:40 -> generic/main.rig:14:19
+reference generic/main.rig:16:45 -> generic/main.rig:14:1
+reference generic/main.rig:16:50 -> generic/main.rig:14:16
+reference generic/main.rig:16:58 -> generic/main.rig:14:1
+reference generic/main.rig:16:63 -> generic/main.rig:14:16
+reference generic/main.rig:16:68 -> generic/main.rig:14:1
+reference generic/main.rig:16:73 -> generic/main.rig:14:19
+reference generic/main.rig:17:5 -> generic/main.rig:14:1
+reference generic/main.rig:17:10 -> generic/main.rig:14:16
+reference generic/main.rig:17:15 -> generic/main.rig:14:1
+reference generic/main.rig:17:20 -> generic/main.rig:14:19
+reference generic/main.rig:17:37 -> generic/main.rig:14:1
+reference generic/main.rig:17:42 -> generic/main.rig:14:19
+reference generic/main.rig:17:47 -> generic/main.rig:14:1
+reference generic/main.rig:17:52 -> generic/main.rig:14:19
+scope generic/main.rig:1:31-1:63 parent - T 1:15 from 1:31, m 1:33 from 1:48
+scope generic/main.rig:1:64-1:97 parent - x 1:11 from 1:64, T 1:15 from 1:64, k 1:66 from 1:81
+scope generic/main.rig:2:24-2:43 parent - x 2:12 from 2:24, T 2:16 from 2:24
+scope generic/main.rig:3:12-3:43 parent - a 3:14 from 3:28, b 3:29 from 3:41
+scope generic/main.rig:8:27-8:40 parent - n 8:12 from 8:27
+scope generic/main.rig:10:33-10:65 parent - T 10:16 from 10:33, m 10:35 from 10:50
+scope generic/main.rig:14:1-14:23 parent - A 14:16 from 14:18, B 14:19 from 14:21
+type generic/main.rig:1:38-1:47 "int"
+type generic/main.rig:1:71-1:80 "int"
+type generic/main.rig:3:19-3:27 "int"
+type generic/main.rig:9:6-9:15 "int"
+type generic/main.rig:10:40-10:49 "int"
+type generic/main.rig:15:5-15:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:15-15:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:28-15:34 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:15:38-15:44 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:5-16:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:15-16:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:35-16:41 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:45-16:51 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:58-16:64 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:16:68-16:74 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:5-17:11 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:15-17:21 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:37-17:43 "Mode" -> generic/main.rig:14:1
+type generic/main.rig:17:47-17:53 "Mode" -> generic/main.rig:14:1
+call generic/main.rig:1:44-1:47 -> generic/main.rig:8:1 args 1:45-1:46=0
+call generic/main.rig:1:77-1:80 -> generic/main.rig:8:1 args 1:78-1:79=0
+call generic/main.rig:3:24-3:27 -> generic/main.rig:1:1 args 3:25-3:26=0
+call generic/main.rig:9:12-9:15 -> generic/main.rig:8:1 args 9:13-9:14=0
+call generic/main.rig:10:46-10:49 -> generic/main.rig:8:1 args 10:47-10:48=0
+unchecked generic/main.rig:2:24-2:43 generic
+unchecked generic/main.rig:16:22-16:25 if
+unchecked generic/main.rig:17:22-17:25 if
+module program imports -

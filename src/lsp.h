@@ -166,7 +166,7 @@ int lsp_loop(Lsp_Server *server);
 // Checks
 //
 // Each program is checked in a child process of its own, rig lsp-check
-// (issue #310), when the scheduler (lsp_checks.h) says so. The main thread
+// (lsp_check.h), when the scheduler (lsp_checks.h) says so. The main thread
 // makes a Check_Run, with everything the child needs copied into it, and
 // starts a worker thread with it, which runs the child (lsp_run_child),
 // reads its answer and posts the run back (LSP_EVENT_CHECKED). The worker
@@ -184,14 +184,19 @@ int lsp_loop(Lsp_Server *server);
 //   separators, MODE program_mode_name's, and the overlays the text of
 //   every open document that is a file, in the order they were opened,
 //   which the child reads in place of the files.
-// - Its stdout is the index, one JSON object. The answer is an exit status
-//   of 0 and an output that is a JSON object; anything else is none.
-// - Its stderr is anything else (a #run's output): the server keeps only its
-//   first 64 KiB (LSP_CHILD_OUTPUT_MAX), the rest counted as it comes and
-//   dropped, and the log shows them, a line of the log for each of its
-//   lines.
+// - Its stdout is the program's index, one JSON object, which lsp_check.h
+//   describes, every field of it. The answer is an exit status of 0 and an
+//   output that is a JSON object; anything else is none, as when the child
+//   refused its input (1) or a #run called exit (its status).
+// - Its stderr is anything else (a #run's output, and why the program
+//   couldn't be loaded, for an index whose "loaded" is false): the server
+//   keeps only its first 64 KiB (LSP_CHILD_OUTPUT_MAX), the rest counted as
+//   it comes and dropped, and the log shows them, a line of the log for
+//   each of its lines.
 // It's killed, with everything it started, when a newer edit stops it, when
-// it runs past the checkTimeout setting, and when the server exits.
+// it runs past the checkTimeout setting, and when the server exits. When
+// the server dies, its job kills it on Windows (lsp_run_child), and on
+// Linux the child's own death signal does (lsp_check_stdio).
 
 // How a check ended.
 enum Check_Outcome {

@@ -1,0 +1,6 @@
+#import "Testing";
+#import "shapes";
+
+test_area :: (t: *Test_State) #test {
+    expect(t, area(2) == 4);
+}

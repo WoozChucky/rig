@@ -907,6 +907,14 @@ struct Loading {
     bool reached;
     bool not_taken;
     bool undecided;
+    // The files given with their texts beside it (rig lsp-check's
+    // overlays), each known by its key as any file is, in the loading
+    // arena; the texts are the caller's (Load_Options.overlay_texts).
+    Array<File_Key> overlay_keys;
+    Array<String> overlay_texts;
+    // The caller's list of the files that the #loads of the branches left
+    // as they are name (Load_Options.not_taken_loads), or null.
+    Array<String> *not_taken_loads;
     // The Compiler module's module.rig, when the places have one (load.h).
     bool has_compiler;
     File_Key compiler_key;
@@ -920,6 +928,24 @@ struct Loading {
     Array<File_Items> items;   // each file's, by its index, once it's parsed
     Checker *decider;          // the top-level #ifs' (check_decider_new), made at the first; null until then
 };
+
+// Whether the file known by `key` is one given with its text, which is then
+// *text: the --stdin-for file first, which the program has then reached,
+// then the overlays, in their order.
+static bool substitute_text(Loading *l, File_Key key, String *text) {
+    if (l->substitute && same_key(key, l->stdin_key)) {
+        *text = l->stdin_text;
+        l->reached = true;
+        return true;
+    }
+    for (s64 i = 0; i < l->overlay_keys.count; i++) {
+        if (same_key(key, l->overlay_keys[i])) {
+            *text = l->overlay_texts[i];
+            return true;
+        }
+    }
+    return false;
+}
 
 // Adds the file at `path`, known by `key`, with `text`: registered with d,
 // located from the directory rig runs in, marked when it's one of rig's own
@@ -1120,14 +1146,14 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why, s
     return loaded;
 }
 
-// The load's file (an #import's module, a #load's path, the errors, the
-// stdin-for text, the Compiler module): its index, read and added if new,
-// or -1. Sets load->file, and load->imports when it's an #import, or a
-// #load of a module's module.rig (module_loaded). `holder` is the file the
-// load is in, whose directory a #load's path is relative to, and whose
-// scope a plain #load's file is in. Each #load that fails leaves the
-// program without the file it names, which the tree records
-// (Ast_File.lost_a_file).
+// The load's file (an #import's module, a #load's path, the errors, a
+// text given in place of the file's (substitute_text), the Compiler
+// module): its index, read and added if new, or -1. Sets load->file, and
+// load->imports when it's an #import, or a #load of a module's module.rig
+// (module_loaded). `holder` is the file the load is in, whose directory a
+// #load's path is relative to, and whose scope a plain #load's file is in.
+// Each #load that fails leaves the program without the file it names,
+// which the tree records (Ast_File.lost_a_file).
 static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     Diagnostics *d = l->d;
     Ast_File *tree = l->tree;
@@ -1195,10 +1221,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
         return load->file;
     }
     String loaded_text = {};
-    if (l->substitute && same_key(key, l->stdin_key)) {
-        loaded_text = l->stdin_text;
-        l->reached = true;
-    } else if (!os_read_file(l->a, loaded, &loaded_text)) {
+    if (!substitute_text(l, key, &loaded_text) && !os_read_file(l->a, loaded, &loaded_text)) {
         diag_error(d, load->path_pos, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(loaded),
                    STR_ARG(os_error_message(&l->arena)));
         table_put(seen_table(&l->seen, key), key.bytes, -1);
@@ -1223,13 +1246,14 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 // follow_load adds a file: found in the places alone (module_find, which
 // leaves the project out for Preload), named by its absolute path, known by
 // its key, so nothing is added when it's the main file, seen already; its
-// text the stdin-for text when it's that file, else read. No load names it,
-// so it's added at no load (named_at null). *preload is its index, the main
-// file's when it's the main file. Its scope, Preload's, is the first
-// module's, the tree's preload_scope; or the program's when it's the main
-// file. False when the places have none or it can't be read: no #import's
-// string can say so, so l->tree->load_failure says why, in l->a, the tree's
-// arena, for the driver to say.
+// text the one given when it's a file given with its text (substitute_text:
+// --stdin-for's or an overlay), else read. No load names it, so it's added
+// at no load (named_at null). *preload is its index, the main file's when
+// it's the main file. Its scope, Preload's, is the first module's, the
+// tree's preload_scope; or the program's when it's the main file. False
+// when the places have none or it can't be read: no #import's string can
+// say so, so l->tree->load_failure says why, in l->a, the tree's arena, for
+// the driver to say.
 static bool add_preload(Loading *l, s32 *preload) {
     // Preload is never looked for in the lock (module_find), so there's no
     // locked module's *why to say.
@@ -1247,10 +1271,7 @@ static bool add_preload(Loading *l, s32 *preload) {
         return true;
     }
     String text = {};
-    if (l->substitute && same_key(key, l->stdin_key)) {
-        text = l->stdin_text;
-        l->reached = true;
-    } else if (!os_read_file(l->a, module, &text)) {
+    if (!substitute_text(l, key, &text) && !os_read_file(l->a, module, &text)) {
         l->tree->load_failure = string_printf(l->a, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(module),
                                               STR_ARG(os_error_message(&l->arena)));
         return false;
@@ -1326,9 +1347,11 @@ static void note_branches(Loading *l, Ast_If_Directive *first, Ast_Block *taken,
 // The loads of `branch`, a branch not taken (`undecided`: a branch of a
 // chain whose condition failed), and of every branch of the #ifs in it,
 // never decided, each resolved as follow_load would (load_target: unread,
-// saying nothing) and compared with the stdin-for file by identity; a
-// match sets the not-taken or the undecided flag (load.h). `holder` is the
-// file the branch is in.
+// saying nothing). With --stdin-for, each is compared with its file by
+// identity; a match sets the not-taken or the undecided flag (load.h).
+// With not_taken_loads, each #load's file is added there, made absolute in
+// the tree's arena: load_target's path is in the loading's, freed at its
+// end. `holder` is the file the branch is in.
 static void note_not_taken(Loading *l, Ast_Block *branch, s32 holder, bool undecided) {
     if (!branch) return;
     for (s64 i = 0; i < branch->statements.count; i++) {
@@ -1338,9 +1361,17 @@ static void note_not_taken(Loading *l, Ast_Block *branch, s32 holder, bool undec
             continue;
         }
         if (s->kind != AST_LOAD) continue;
+        Ast_Load *load = (Ast_Load *)s;
+        // An #import is resolved only for --stdin-for: finding its module
+        // looks in the places, and not_taken_loads has no module.
+        if (!l->substitute && load->is_import) continue;
         String why = {};
-        String target = load_target(l, (Ast_Load *)s, holder, &why);
-        if (!target.count || !same_key(file_key(&l->arena, l->directory, target), l->stdin_key)) continue;
+        String target = load_target(l, load, holder, &why);
+        if (!target.count) continue;
+        if (l->not_taken_loads && !load->is_import) {
+            array_add(l->not_taken_loads, path_absolute(l->a, l->directory, target, HOST_IS_WINDOWS));
+        }
+        if (!l->substitute || !same_key(file_key(&l->arena, l->directory, target), l->stdin_key)) continue;
         if (undecided) {
             l->undecided = true;
         } else {
@@ -1364,8 +1395,8 @@ static void decide_in_load_order(Loading *l, Walk *walk, Ast_If_Directive *first
     if (first->failed) tree->lost_a_file = true;
     // With rig check --stdin-for, whether the branches left as they are
     // name its file: every branch of a failed chain, else every one but
-    // the taken one.
-    if (l->substitute) note_branches(l, first, first->taken, holder, first->failed);
+    // the taken one. With not_taken_loads, the files they name.
+    if (l->substitute || l->not_taken_loads) note_branches(l, first, first->taken, holder, first->failed);
     if (!first->taken) return;
     Array<Ast *> statements = first->taken->statements;
     for (s64 i = 0; i < statements.count; i++) {
@@ -1512,11 +1543,17 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
         l.places = &own_places;
     }
 
-    // The file given with its text is keyed once, from the same directory
-    // as every file, before any file is read.
+    // The files given with their texts are keyed once, from the same
+    // directory as every file, before any file is read.
     l.substitute = options->stdin_for.count > 0;
     l.stdin_key = l.substitute ? file_key(&l.arena, l.directory, options->stdin_for) : File_Key{};
     l.stdin_text = options->stdin_text;
+    Array<String> overlay_paths = options->overlay_paths;
+    for (s64 i = 0; i < overlay_paths.count; i++) {
+        array_add(&l.overlay_keys, file_key(&l.arena, l.directory, overlay_paths[i]));
+    }
+    l.overlay_texts = options->overlay_texts;
+    l.not_taken_loads = options->not_taken_loads;
 
     // The Compiler module's module.rig, known by its key as any file is, so
     // that reaching it by #import, or by a #load of any spelling of its
@@ -1529,13 +1566,10 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
 
     // The main file first, known before its #loads are followed, so a file
     // that loads it back loads nothing: by its id, or, when it isn't there
-    // (rig check --stdin), by its path. When it's the file given with its
+    // (rig check --stdin), by its path. When it's a file given with its
     // text, that text is its text, as for any file the program loads.
     File_Key main_key = file_key(&l.arena, l.directory, path);
-    if (l.substitute && same_key(main_key, l.stdin_key)) {
-        text = l.stdin_text;
-        l.reached = true;
-    }
+    substitute_text(&l, main_key, &text);
     s32 main_file = add_file(&l, path, text, main_key, nullptr, 0);
 
     // The project, the one given (a workspace's, its build program's) or
@@ -1605,6 +1639,7 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     table_free(&l.seen.paths);
     array_free(&l.items);
     array_free(&l.scope_library);
+    array_free(&l.overlay_keys);
     arena_free(&l.arena);
     if (options->stdin_for_reached) *options->stdin_for_reached = l.reached;
     if (options->stdin_for_not_taken) *options->stdin_for_not_taken = l.not_taken;

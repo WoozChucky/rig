@@ -8,7 +8,7 @@
 #include "lsp_os.h"
 
 #include <fcntl.h>  // _O_BINARY, for lsp_stdio_binary
-#include <io.h>     // _setmode, _fileno
+#include <io.h>     // _setmode, _fileno; _get_osfhandle and _dup2, for lsp_check_stdio
 
 struct Lsp_Lock {
     SRWLOCK lock;
@@ -338,20 +338,22 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     }
     if (thread_count < 3) CloseHandle(in_write);  // no writer took it
 
-    // First the child, then its output's end (something it started may
-    // still hold the pipes), each within the time left and until the stop:
-    // the two readers' threads, not the writer's. Its input is written
-    // until both have ended, as on Linux, and then the rest is dropped,
-    // even when something the child started holds its stdin: the job is
-    // killed however the run ended (late or stopped, the child and
-    // everything it started; ended, whatever it started that runs on), which
-    // ends the writer too.
+    // First the child, then its stdout's end (something it started may
+    // still hold the pipe), each within the time left and until the stop:
+    // the stdout reader's thread, not the stderr reader's nor the writer's.
+    // Its input is written until both have ended, as on Linux, and then the
+    // rest is dropped, even when something the child started holds its
+    // stdin: the job is killed however the run ended (late or stopped, the
+    // child and everything it started; ended, whatever it started that runs
+    // on), which ends the writer too. Its stderr's end isn't waited for:
+    // something the child started may hold it long after the child has gone
+    // (a #run's `system("start /b ping -n 30 127.0.0.1")`). Killing the job
+    // closes every copy of the pipe a process in it held, and its reader
+    // then reads what the pipe holds, to its end, as on Linux.
     ULONGLONG deadline = milliseconds ? GetTickCount64() + (ULONGLONG)milliseconds : 0;
     HANDLE stop_event = stop ? stop->event : nullptr;
     Child_End end = error ? CHILD_NOT_STARTED : wait_or_stop(process.hProcess, stop_event, deadline);
-    for (DWORD i = 0; i < thread_count && i < 2 && end == CHILD_EXITED; i++) {
-        end = wait_or_stop(threads[i], stop_event, deadline);
-    }
+    if (thread_count && end == CHILD_EXITED) end = wait_or_stop(threads[0], stop_event, deadline);
     kill_job(job, process.hProcess, threads, thread_count);
     result->timed_out = end == CHILD_TIMED_OUT;
     close_handles(threads, 3);
@@ -372,6 +374,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     return end;
 }
 
+// The job ends a check with the server, whenever the server dies.
+void lsp_export_server_pid() {}
+
 void lsp_stdio_binary() {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
@@ -391,15 +396,99 @@ s64 lsp_read_stdin(u8 *buffer, s64 size) {
     return (s64)n;
 }
 
-bool lsp_write_stdout(String bytes) {
-    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (output == nullptr || output == INVALID_HANDLE_VALUE) return false;
+// All of `bytes` on `output`; false when a write fails, GetLastError
+// saying why.
+static bool write_all(HANDLE output, String bytes) {
     s64 done = 0;
     while (done < bytes.count) {
         DWORD chunk = bytes.count - done > (1 << 30) ? (DWORD)(1 << 30) : (DWORD)(bytes.count - done);
         DWORD n = 0;
-        if (!WriteFile(output, bytes.data + done, chunk, &n, nullptr) || n == 0) return false;
+        if (!WriteFile(output, bytes.data + done, chunk, &n, nullptr)) return false;
+        if (n == 0) {
+            SetLastError(ERROR_WRITE_FAULT);
+            return false;
+        }
         done += n;
     }
     return true;
+}
+
+bool lsp_write_stdout(String bytes) {
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (output == nullptr || output == INVALID_HANDLE_VALUE) return false;
+    return write_all(output, bytes);
+}
+
+// The original stdout, and the fflush of each C runtime other than rig's
+// own that lsp_check_stdio pointed at stderr, null for one not found.
+struct Lsp_Check_Out {
+    HANDLE out;
+    int (*flush[2])(FILE *stream);
+};
+
+// A close of the protected original raises STATUS_HANDLE_NOT_CLOSABLE
+// (ntstatus.h's, which windows.h doesn't define) in a process being
+// debugged, after the close was refused all the same. Handled here, it goes
+// on where it was raised, and the debugger sees it at most as a
+// first-chance exception, not as an unhandled one it stops at.
+static LONG WINAPI lsp_close_refused(EXCEPTION_POINTERS *e) {
+    const DWORD handle_not_closable = 0xC0000235;
+    return e->ExceptionRecord->ExceptionCode == handle_not_closable ? EXCEPTION_CONTINUE_EXECUTION
+                                                                     : EXCEPTION_CONTINUE_SEARCH;
+}
+
+// rig's own C runtime first, then the process's standard output handle,
+// then ucrtbase.dll's, loaded as os_find_c_function loads it, and
+// msvcrt.dll's when the process has it already. A runtime loaded here
+// starts with the standard handles as they are then, stderr's for both its
+// 1 and 2, so its _dup2 closes nothing (the UCRT doesn't close the handle
+// its 1 and 2 share); were it loaded before the handle was set, its
+// 1 would be the copy rig's own _dup2 made, which its _dup2 would close
+// under rig's stdout. A runtime whose fflush or _dup2 can't be found is
+// left alone: its stdout can't be told apart from rig's.
+bool lsp_check_stdio(Lsp_Check_Out **out) {
+    static Lsp_Check_Out kept = {};
+    fflush(stdout);
+    HANDLE original = (HANDLE)_get_osfhandle(_fileno(stdout));
+    if (original == INVALID_HANDLE_VALUE || original == nullptr || original == (HANDLE)-2) {
+        SetLastError(ERROR_INVALID_HANDLE);  // started with no stdout
+        return os_fail();
+    }
+    if (!SetHandleInformation(original, HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                              HANDLE_FLAG_PROTECT_FROM_CLOSE)) {
+        return os_fail();
+    }
+    void *refused = AddVectoredExceptionHandler(1, lsp_close_refused);
+    if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) {
+        int why = errno;
+        if (refused) RemoveVectoredExceptionHandler(refused);
+        // _dup2 says why in errno, not in the last error os_fail reads.
+        SetLastError(why == EMFILE ? ERROR_TOO_MANY_OPEN_FILES : ERROR_INVALID_HANDLE);
+        return os_fail();
+    }
+    SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
+    HMODULE ucrtbase = GetModuleHandleW(L"ucrtbase.dll");
+    if (!ucrtbase) ucrtbase = LoadLibraryW(L"ucrtbase.dll");
+    HMODULE runtimes[2] = {ucrtbase, GetModuleHandleW(L"msvcrt.dll")};
+    for (s32 i = 0; i < 2; i++) {
+        if (!runtimes[i]) continue;
+        int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(runtimes[i], "fflush");
+        int (*dup2)(int, int) = (int (*)(int, int))GetProcAddress(runtimes[i], "_dup2");
+        if (!flush || !dup2) continue;
+        flush(nullptr);
+        dup2(2, 1);
+        kept.flush[i] = flush;
+    }
+    if (refused) RemoveVectoredExceptionHandler(refused);
+    kept.out = original;
+    *out = &kept;
+    return true;
+}
+
+bool lsp_check_write(Lsp_Check_Out *out, String bytes) {
+    fflush(nullptr);
+    for (s32 i = 0; i < 2; i++) {
+        if (out->flush[i]) out->flush[i](nullptr);
+    }
+    return write_all(out->out, bytes) || os_fail();
 }

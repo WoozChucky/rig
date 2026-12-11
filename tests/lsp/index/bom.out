@@ -1,0 +1,7 @@
+file bom/main.rig project
+declaration bom/main.rig:1:1 x constant 1:1-1:8 export "x :: 1"
+declaration bom/main.rig:2:1 main procedure 2:1-2:23 export "main :: ()"
+declaration bom/main.rig:2:14 y local 2:14-2:21 scope 2:12 "y: int" inferred "int"
+reference bom/main.rig:2:19 -> bom/main.rig:1:1
+scope bom/main.rig:2:12-2:23 parent - y 2:14 from 2:21
+module program imports -

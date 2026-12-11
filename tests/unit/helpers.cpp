@@ -201,11 +201,15 @@ static Ir_Module *lower_source(Arena *a, const char *text, Target target = targe
 // options), and checked: its messages, as check_source gives them ("" when
 // it checks; Preload has none). Its tree in *tree when given, in the arena.
 // The tests of what Preload declares (type information and Any, issue #153)
-// use it: check_source parses one file, without Preload.
-static String check_with_preload(Arena *a, const char *text, Ast_File **tree = nullptr) {
+// use it: check_source parses one file, without Preload. With
+// no_compile_time_code, checked as rig lsp-check checks an untrusted
+// workspace (Ast_File.no_compile_time_code).
+static String check_with_preload(Arena *a, const char *text, Ast_File **tree = nullptr,
+                                 bool no_compile_time_code = false) {
     Diagnostics d = {};
     Ast_File *file = load_program(a, &d, str("test.rig"), str(text));
     CHECK_STR(file->load_failure, "");
+    file->no_compile_time_code = no_compile_time_code;
     check(file, a, &d);
     diag_sort(&d);
     String result = messages(a, &d);

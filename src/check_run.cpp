@@ -242,7 +242,8 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // starts: "main is where the program starts; #run can't call it", at the
 // #run ("... #modify can't call it", at the #modify, in a #modify block). A
 // #run is walked through its value: one with none failed, or reached
-// errors, said already.
+// errors, said already, or, in a check that runs no compile-time code
+// (Ast_File.no_compile_time_code), never ran.
 // type_info(T) needs T's description, and a value converted to Any its
 // type's (Ast.to_any): lowering the #run's code writes those descriptions
 // (lower.cpp's describe_type), from every type they reach, so what they
@@ -654,7 +655,12 @@ bool reach_descriptions(Checker *c, Position at, Array<Type *> types) {
 //    compile_time_run), which bakes its result into its value, unless a C
 //    part sized since it was met is of size 0 or holds one (check_c_sizes):
 //    refused, it leaves the #run without a value. One that fails, said
-//    there, has no value either.
+//    there, has no value either. In a check that runs no compile-time
+//    code (Ast_File.no_compile_time_code, rig lsp-check's for a workspace
+//    the editor doesn't trust) it never runs: walked and sized, it stops
+//    with no value, as one that failed. So the walk of a #run that reaches
+//    it stops there too (walk_expression), and what lies past it isn't
+//    said.
 Type *check_run(Checker *c, Ast_Run *run) {
     if (run->checked) return run->type;
     run->checked = true;
@@ -710,6 +716,11 @@ Type *check_run(Checker *c, Ast_Run *run) {
     // (check_c_sizes), would reach lowering if the run called it: it
     // doesn't run, and has no value.
     if (!check_c_sizes(c, false)) return t;
+    // A check that runs no compile-time code (Ast_File.no_compile_time_code,
+    // rig lsp-check's for a workspace the editor doesn't trust) stops here:
+    // what it reaches is checked, its mistakes said, but it doesn't run,
+    // and has no value.
+    if (c->file->no_compile_time_code) return t;
     // Its type first: lowering gives its procedure the result it has.
     run->type = t;
     compile_time_run(c->world, c, run);

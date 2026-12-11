@@ -1,0 +1,36 @@
+// Each argument and the parameter it fills: a '..T' parameter's and C's
+// '..' ones fill none of their own, and a generic's baked one keeps its
+// place.
+
+sum :: (first: int, rest: ..int) -> int { return first; }
+make :: ($T: Type, n: int) -> int { return n; }
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+// A field reached through an anonymous member: one type, the field's.
+Outer :: struct { union { key: int; other: float32; }; }
+
+// A field reached through a using field: one type, the field's, not the
+// using field's too, which the checker makes at the same range.
+Entity :: struct { position: int; }
+Player :: struct { using entity: Entity; }
+
+main :: () {
+    a := sum(1, 2, 3);
+    b := make(int, 4);
+    printf("%d\n", a);
+    o: Outer;
+    c := o.key;
+    p: Player;
+    d := p.position;
+    xs: [2]int;
+    e := sum(1, ..xs);
+}
+
+// A call through a procedure value has a type but no call: it calls no
+// procedure the index knows.
+apply :: (f: (int) -> int, n: int) -> int { return f(n); }
+
+// A call's or a member's type that is a struct the index declares, its
+// pointers peeled off, links that struct; an int links nothing.
+origin :: (p: *Player) -> *Player { return p; }
+spot :: (p: *Player) -> int { e := origin(p).entity; return e.position; }

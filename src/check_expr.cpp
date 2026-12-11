@@ -435,6 +435,38 @@ bool is_literal_string(Ast *e) {
     return e->type == &type_string && e->kind != AST_CAST && literal_address(e);
 }
 
+// As is_literal_string, no cast is: only a #run, or a struct's field or an
+// array's element (or a cast of one to its own type) on the way to it.
+bool might_be_literal_string(Ast *e) {
+    if (e->type != &type_string || e->kind == AST_CAST) return false;
+    for (;;) {
+        switch (e->kind) {
+        case AST_RUN: return has_failed_run(e);
+        case AST_MEMBER: {
+            Ast_Member *m = (Ast_Member *)e;
+            Type *s = m->operand->type;
+            if (!s || s->kind != TYPE_STRUCT || m->index < 0) return false;
+            e = m->operand;
+            break;
+        }
+        case AST_INDEX: {
+            Ast_Index *ix = (Ast_Index *)e;
+            Type *array = ix->operand->type;
+            if (!array || array->kind != TYPE_ARRAY || !ix->index->is_constant) return false;
+            e = ix->operand;
+            break;
+        }
+        case AST_CAST: {
+            Ast *from = ((Ast_Cast *)e)->value;
+            if (!e->type || from->type != e->type) return false;
+            e = from;
+            break;
+        }
+        default: return false;
+        }
+    }
+}
+
 // Whether a cast from `from` to `to` is between string and []u8, either
 // way: the same view, retyped (spec 3.14), the same bytes.
 static bool is_bytes_retyped(Type *from, Type *to) {
@@ -962,8 +994,10 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // address, though its type stays string (lowering looks at where it
     // goes), and so does constant data holding one (is_literal_string): a
     // constant, or a string field or element of one. Any other string's
-    // bytes may go on past its count, so it doesn't (type_converts).
-    if (is_literal_string(e) && is_c_string(to)) return true;
+    // bytes may go on past its count, so it doesn't (type_converts). One a
+    // #run with no value would have held (might_be_literal_string) might
+    // have been a literal: it says nothing.
+    if ((is_literal_string(e) || might_be_literal_string(e)) && is_c_string(to)) return true;
     // A *S whose struct S holds the struct `to` points at two ways through
     // using fields (spec 3.21) is said here, and the value's type cleared,
     // as a literal's mistake is, so nothing more is said of it.
@@ -1363,8 +1397,10 @@ static void give_extra_argument_a_type(Checker *c, Ast *arg) {
 // constant data holding one (is_literal_string): a constant, or a string
 // field or element of one. C passes structs by rules Rig doesn't follow, and
 // has no views or other Rig strings: each is refused, with what to pass
-// instead. So is a compound literal without its type: being told to write
-// its type would only lead to the same refusal.
+// instead, but one a #run with no value would have held
+// (might_be_literal_string), which might have been a literal. So is a
+// compound literal without its type: being told to write its type would
+// only lead to the same refusal.
 static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
     Type *t = arg->type;
     if (!t) return;  // its own mistake, reported already
@@ -1380,7 +1416,11 @@ static void check_extra_argument(Checker *c, String name, Ast *arg, s64 index) {
     }
     give_extra_argument_a_type(c, arg);
     t = arg->type;
-    if (t && type_is_aggregate(t) && !is_literal_string(arg)) {
+    // A string a #run with no value would have held, its failure said
+    // already, or never run (a generic's shadow,
+    // Ast_File.no_compile_time_code), might have been a literal: it says
+    // nothing. Any other type is refused whatever the #run gives.
+    if (t && type_is_aggregate(t) && !is_literal_string(arg) && !might_be_literal_string(arg)) {
         const char *hint = t->kind == TYPE_STRUCT   ? "pass a pointer to it"
                            : t->kind == TYPE_STRING ? "pass its .data, which may not end with a zero, or a literal"
                                                     : "pass its .data";

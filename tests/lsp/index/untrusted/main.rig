@@ -1,0 +1,15 @@
+#import "Basic";
+
+count :: () -> int {
+    print("counting\n");
+    return 3;
+}
+
+N :: #run count();
+
+main :: () {
+    k := N;
+    arr: [N]int;
+    #if N > 2 { big := 1; } else { small := 2; }
+    t: Table(string, int);
+}

@@ -6,6 +6,8 @@
 
 #include "lsp_os.h"
 
+#include <sys/prctl.h>  // prctl, for lsp_check_stdio's death signal
+
 struct Lsp_Lock {
     pthread_mutex_t mutex;
     pthread_cond_t wake;
@@ -208,6 +210,27 @@ static bool read_capped(int fd, Array<u8> *buffer, s64 max, s64 *dropped) {
     return true;
 }
 
+// Reads what `fd`, non-blocking, holds now, as read_capped does, without
+// waiting for more: at most 16 reads of 64 KiB, the most a pipe holds unless
+// the system is set otherwise (/proc/sys/fs/pipe-max-size), so a writer
+// that keeps it full can't hold the run.
+static void read_what_is_held(int fd, Array<u8> *buffer, s64 max, s64 *dropped) {
+    for (int i = 0; i < 16; i++) {
+        s64 before = buffer->count + *dropped;
+        if (!read_capped(fd, buffer, max, dropped) || buffer->count + *dropped == before) return;
+    }
+}
+
+// Whether child `pid` has ended, leaving it unreaped (waitid's WNOWAIT), so
+// its pid, and its process group's number, are still its own. A wait that
+// fails, other than by a signal, is taken as its end, so the run never
+// waits for a child it can't see.
+static bool child_ended(pid_t pid) {
+    siginfo_t ended = {};
+    int found = waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT);
+    return (found == 0 && ended.si_pid == pid) || (found < 0 && errno != EINTR);
+}
+
 Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String input, s64 milliseconds,
                         Lsp_Stop *stop, Process_Result *result, String *why, s64 err_max, s64 *err_dropped) {
     RIG_ASSERT(argv.count > 0 && milliseconds >= 0);
@@ -300,7 +323,14 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // would deadlock with a child that fills the other), write the input
     // whenever its pipe has room (POLLOUT), and watch the stop's pipe, all
     // in one poll, which waits no longer than the time left. The output
-    // ends when everything holding its pipes has ended or closed them.
+    // ends when everything holding its pipes has ended or closed them; but
+    // stderr needn't end for the run to: something the child started may
+    // hold it long after the child has gone (a #run's `system("sleep 30
+    // &")`). So once stdout has ended, the child's end is looked for every
+    // 10 ms, and once the child has ended too, what stderr holds is read,
+    // without waiting for more (its read end is non-blocking), and the run
+    // goes on to its end.
+    fcntl(err_pipe[0], F_SETFL, fcntl(err_pipe[0], F_GETFL) | O_NONBLOCK);
     Array<u8> out = {}, err = {};
     Array<u8> *buffers[2] = {&out, &err};
     s64 maxes[2] = {0, err_max};
@@ -316,7 +346,12 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     s64 deadline = milliseconds ? milliseconds_now() + milliseconds : 0;
     Child_End end = CHILD_EXITED;
     while (polled[0].fd >= 0 || polled[1].fd >= 0) {
-        int wait = poll_wait(deadline, -1);
+        if (polled[0].fd < 0 && child_ended(pid)) {
+            read_what_is_held(polled[1].fd, &err, err_max, &dropped[1]);
+            close_descriptors(&polled[1].fd, 1);
+            break;
+        }
+        int wait = poll_wait(deadline, polled[0].fd < 0 ? 10 : -1);
         if (deadline && wait == 0) {
             end = CHILD_TIMED_OUT;
             break;
@@ -344,13 +379,9 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // time left and until the stop, look every 10 ms whether it has ended,
     // waiting between looks on its stdin's pipe, which goes on being
     // written to its end, as on Windows, and on the stop's (polled[2] and
-    // [3]); waitid's WNOWAIT leaves it unreaped, so its pid, and its
-    // process group's number, are still its own below.
-    while (end == CHILD_EXITED) {
-        siginfo_t ended = {};
-        int found = waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT);
-        if (found == 0 && ended.si_pid == pid) break;
-        if (found < 0 && errno != EINTR) break;
+    // [3]); child_ended leaves it unreaped, so its pid, and its process
+    // group's number, are still its own below.
+    while (end == CHILD_EXITED && !child_ended(pid)) {
         int wait = poll_wait(deadline, 10);
         if (deadline && wait == 0) {
             end = CHILD_TIMED_OUT;
@@ -403,15 +434,93 @@ s64 lsp_read_stdin(u8 *buffer, s64 size) {
     }
 }
 
-// An editor that has closed the pipe gives EPIPE here, since rig lsp
-// ignores SIGPIPE; a write that fails ends the write.
-bool lsp_write_stdout(String bytes) {
+// All of `bytes` on descriptor `fd`; false when a write fails, errno
+// saying why.
+static bool write_all(int fd, String bytes) {
     s64 done = 0;
     while (done < bytes.count) {
-        ssize_t n = write(1, bytes.data + done, (size_t)(bytes.count - done));
+        ssize_t n = write(fd, bytes.data + done, (size_t)(bytes.count - done));
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
+        if (n < 0) return false;
+        if (n == 0) {
+            errno = EIO;
+            return false;
+        }
         done += n;
     }
     return true;
+}
+
+// An editor that has closed the pipe gives EPIPE here, since rig lsp
+// ignores SIGPIPE; a write that fails ends the write.
+bool lsp_write_stdout(String bytes) {
+    return write_all(1, bytes);
+}
+
+// The original stdout, a copy of descriptor 1 made before it became 2's.
+struct Lsp_Check_Out {
+    int fd;
+};
+
+// The death signal's handler (lsp_os.h): only async-signal-safe calls. A
+// child that leads its group, as lsp_run_child starts it, kills the group,
+// itself with it; any other, run by hand or by a test, ends alone.
+static void lsp_check_parent_gone(int) {
+    if (getpgrp() == getpid()) kill(0, SIGKILL);
+    _exit(1);
+}
+
+void lsp_export_server_pid() {
+    char pid[32];
+    snprintf(pid, sizeof pid, "%lld", (long long)getpid());
+    setenv("RIG_LSP_SERVER_PID", pid, 1);
+}
+
+// The pid rig lsp-check's parent must have, the server's: `named`,
+// RIG_LSP_SERVER_PID's value, when it's a pid's digits, as rig lsp gives
+// them; else `parent`, the parent it has when it starts (a check run by
+// hand or by a test, with no server).
+static pid_t lsp_check_server(const char *named, pid_t parent) {
+    if (!named || !*named) return parent;
+    long long pid = 0;
+    for (const char *c = named; *c; c++) {
+        if (*c < '0' || *c > '9') return parent;
+        pid = pid * 10 + (*c - '0');
+        if (pid > 0x7fffffff) return parent;
+    }
+    return pid > 0 ? (pid_t)pid : parent;
+}
+
+// The variable is taken out of the environment at once, so nothing a #run
+// starts inherits it: a rig lsp-check that a #run ran would take this
+// check's server for its own, which isn't its parent, and give up.
+bool lsp_check_stdio(Lsp_Check_Out **out) {
+    static Lsp_Check_Out kept = {-1};
+    pid_t server = lsp_check_server(getenv("RIG_LSP_SERVER_PID"), getppid());
+    unsetenv("RIG_LSP_SERVER_PID");
+    struct sigaction gone = {};
+    gone.sa_handler = lsp_check_parent_gone;
+    sigemptyset(&gone.sa_mask);
+    if (sigaction(SIGTERM, &gone, nullptr) != 0 || prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) return os_fail();
+    // An orphan's new parent is init, or a subreaper, so not always 1.
+    if (getppid() != server) {
+        errno = ESRCH;
+        return os_fail();
+    }
+    fflush(stdout);
+    int fd = fcntl(1, F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) return os_fail();
+    if (dup2(2, 1) < 0) {
+        os_fail();
+        close(fd);
+        return false;
+    }
+    kept.fd = fd;
+    *out = &kept;
+    return true;
+}
+
+bool lsp_check_write(Lsp_Check_Out *out, String bytes) {
+    fflush(nullptr);
+    return write_all(out->fd, bytes) || os_fail();
 }

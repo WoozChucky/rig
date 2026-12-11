@@ -1,19 +1,24 @@
 // test_lsp_os.cpp: the language server's threads, lock and children
-// (src/lsp_os.h, issue #311). The children are this same program,
-// bin/unit-tests, with unit.cpp's --lsp-child, the stand-in for rig
-// lsp-check, and its other helpers (--fail-with, --close-and-sleep,
-// --close-then-read, --start-and-tell, --cwd, --spam): an answer, 8 MiB
-// each way, stderr cut to its first bytes, an exit status, a crash, the
+// (src/lsp_os.h, issue #311), and how rig lsp-check sets its stdout aside
+// (lsp_check_stdio and lsp_check_write, issue #310). The children are this
+// same program, bin/unit-tests, with unit.cpp's --lsp-child, the stand-in
+// for rig lsp-check (its modes tell and kept setting their stdout aside as
+// rig lsp-check does), and its other helpers (--fail-with,
+// --close-and-sleep, --close-then-read, --start-and-tell,
+// --leave-stderr-held, --run-child-and-wait, --cwd, --spam): an answer, 8
+// MiB each way, stderr cut to its first bytes, an exit status, a crash, the
 // time limit, a stop from another thread, a child that closes its output
-// and runs on, a grandchild holding the pipes or running on after the
-// child (holding its input too), eight children at once, a child that
-// never reads its input, an empty input, the input after the output has
-// ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
-// child killed with the process that runs it (Windows, with unit.cpp's
-// --run-child-and-wait), a directory, a relative path, a program that
-// isn't there, and no handle or descriptor left open by any of them; then
-// the lock's waits and wakes.
-// Time limits are generous, for a slow CI.
+// and runs on, a grandchild holding the pipes, its stderr alone, or
+// running on after the child (holding its input too), eight children at
+// once, a child that never reads its input, an empty input, the input
+// after the output has ended, a limit past 32 bits, SIGPIPE's default in
+// the child (Linux), the child and its grandchild killed with the process
+// that runs it, the stdout it sets aside not inherited, nor setting it
+// aside stopping a debugger (Windows), the server's pid it's given, by
+// rig lsp's own code too (--lsp-server, Linux), a directory, a relative
+// path, a program that isn't there, and no handle or descriptor left open
+// by any of them; then the lock's waits and wakes. Time limits are
+// generous, for a slow CI.
 
 #include "test.h"
 
@@ -407,6 +412,31 @@ TEST(lsp_child_input_held_by_a_grandchild) {
     arena_free(&a);
 }
 
+TEST(lsp_child_stderr_held_by_a_grandchild) {
+    // The child ends, with status 3, while the sleeper it started holds its
+    // stderr alone for 30 seconds, as a #run's `system("sleep 30 &")` leaves
+    // rig lsp-check's: the run ends as the child did, at once, with its
+    // stdout, its status and what its stderr held, rather than at the limit
+    // with nothing; and the sleeper is killed.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--leave-stderr-held"));
+    array_add(&argv, str("30"));
+    Process_Result result = {};
+    String why = {};
+    s64 start = lsp_milliseconds();
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK(lsp_milliseconds() - start < 5000);
+    CHECK(!result.timed_out);
+    CHECK_EQ(result.exit_code, 3);
+    CHECK(ends_in(result.out, "\n"));
+    CHECK_STR(result.err, "the child's own\n");
+    CHECK(process_gone(&a, result.out));
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // One of lsp_child_eight_at_once's children, run on a thread of its own:
 // what it ran, and how it ended. The checks are the test's, on its own
 // thread, since the harness's aren't made for other threads.
@@ -518,18 +548,23 @@ TEST(lsp_child_gets_sigpipe_back) {
 }
 #endif
 
-#ifdef _WIN32
 TEST(lsp_child_dies_with_the_server) {
-    // The server killed while a check runs, as an editor may kill rig lsp:
-    // the job's one handle closes with the process, and Windows then kills
-    // the child (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The
-    // server here is unit-tests --run-child-and-wait, whose child,
-    // --lsp-child tell, writes its pid to a file once it runs, then sleeps
-    // for 30 seconds.
+    // The server killed while a check runs, as an editor may kill rig lsp,
+    // and with it the child and what the child started. The server here is
+    // unit-tests --run-child-and-wait, whose child, --lsp-child tell, sets
+    // its stdout aside as rig lsp-check does (lsp_check_stdio), starts a
+    // grandchild that sleeps for 30 seconds, writes both pids to a file,
+    // then sleeps for 30 seconds itself. On Windows the job's one handle
+    // closes with the server, and Windows then kills the job, both of them
+    // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
+    // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
+    // the child's process group, both of them.
     Arena a = arena_make();
     os_make_directory(str(".build"));
-    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"), true);
+    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"),
+                                HOST_IS_WINDOWS);
     CHECK(os_remove_tree(file));
+#ifdef _WIN32
     String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\"", STR_ARG(unit_tests_path(&a)),
                                 STR_ARG(file));
     STARTUPINFOW startup = {};
@@ -537,26 +572,273 @@ TEST(lsp_child_dies_with_the_server) {
     PROCESS_INFORMATION server = {};
     bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                                   nullptr, &startup, &server);
+    if (started) CloseHandle(server.hThread);
+#else
+    const char *program = string_cstr(&a, unit_tests_path(&a));
+    char *argv[] = {(char *)program, (char *)"--run-child-and-wait", (char *)string_cstr(&a, file), nullptr};
+    pid_t server = 0;
+    bool started = posix_spawn(&server, program, nullptr, nullptr, argv, environ) == 0;
+#endif
     CHECK(started);
     if (started) {
-        CloseHandle(server.hThread);
-        // The child's pid, once its line is whole: within 10 seconds.
-        String pid = {};
-        for (s32 i = 0; i < 1000 && pid.count == 0; i++) {
+        // Both pids, once their lines are whole: within 10 seconds.
+        String pids = {};
+        for (s32 i = 0; i < 1000 && pids.count == 0; i++) {
             String text = {};
-            if (os_read_file(&a, file, &text) && text.count && text.data[text.count - 1] == '\n') {
-                pid = text;
+            s64 lines = 0;
+            if (os_read_file(&a, file, &text)) {
+                for (s64 j = 0; j < text.count; j++) lines += text.data[j] == '\n';
+            }
+            if (lines == 2 && text.data[text.count - 1] == '\n') {
+                pids = text;
             } else {
                 pause_for(10);
             }
         }
-        CHECK(pid.count > 0);
+        CHECK(pids.count > 0);
+#ifdef _WIN32
         TerminateProcess(server.hProcess, 1);
         WaitForSingleObject(server.hProcess, INFINITE);
         CloseHandle(server.hProcess);
-        CHECK(pid.count > 0 && process_gone(&a, pid));
+#else
+        kill(server, SIGKILL);
+        int status = 0;
+        waitpid(server, &status, 0);
+#endif
+        s64 newline = 0;
+        while (newline < pids.count && pids.data[newline] != '\n') newline++;
+        String child = string_slice(pids, 0, newline);
+        String grandchild = newline < pids.count ? string_slice(pids, newline + 1, pids.count - newline - 1) : String{};
+        CHECK(pids.count > 0 && process_gone(&a, child));
+        CHECK(pids.count > 0 && process_gone(&a, grandchild));
     }
     os_remove_tree(file);
+    arena_free(&a);
+}
+
+TEST(lsp_child_kept_stdout_not_inherited) {
+    // The stdout rig lsp-check sets aside isn't one a program a #run starts
+    // inherits: one that ran on would hold the index's pipe open, and the
+    // run would last until its time limit.
+    Arena a = arena_make();
+    Array<String> argv = child_argv(&a, "kept");
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "not inherited\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+TEST(lsp_check_server_from_its_variable) {
+    // RIG_LSP_SERVER_PID's value when it's a pid's digits; else the parent
+    // the check started with.
+    CHECK_EQ(lsp_check_server("4321", 7), (pid_t)4321);
+    CHECK_EQ(lsp_check_server("2147483647", 7), (pid_t)2147483647);
+    CHECK_EQ(lsp_check_server(nullptr, 7), (pid_t)7);
+    const char *wrong[] = {"", "0", "-5", "+5", " 5", "5 ", "12x", "2147483648", "99999999999999999999"};
+    for (const char *value : wrong) CHECK_EQ(lsp_check_server(value, 7), (pid_t)7);
+}
+
+TEST(lsp_child_server_gone_before_it_starts) {
+    // The check's server is unit-tests --run-kept-as-server PID, whose
+    // child, --lsp-child kept, sets its stdout aside as rig lsp-check does.
+    // With the server's own pid in RIG_LSP_SERVER_PID, as rig lsp gives it,
+    // the child answers, and the variable is gone from its environment, for
+    // nothing a #run starts to inherit. With another pid, the server's
+    // parent's here, as if the server had died before the child asked for
+    // its death signal, which a parent read only then wouldn't see, the
+    // child gives up at once, rather than check for no one.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(&a));
+    array_add(&argv, str("--run-kept-as-server"));
+    array_add(&argv, str("self"));
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 20000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "not inherited\n");
+    argv[2] = string_printf(&a, "%lld", (long long)getpid());
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 20000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 1);
+    CHECK_EQ(result.out.count, 0);
+    CHECK_STR(result.err, "can't set stdout aside: No such process\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+
+// Writes `body` on `fd`, framed as an editor frames a message.
+static bool write_message(Arena *a, int fd, String body) {
+    String message = string_printf(a, "Content-Length: %lld\r\n\r\n" STR_FMT, (long long)body.count, STR_ARG(body));
+    for (s64 at = 0; at < message.count;) {
+        ssize_t n = write(fd, message.data + at, (size_t)(message.count - at));
+        if (n <= 0) return false;
+        at += n;
+    }
+    return true;
+}
+
+// Reads `fd` onto `log` until `done` says it has what it waits for, the
+// end is read, or `until` (lsp_milliseconds) has passed: whether `done`
+// said so, or, with no `done`, whether the end was read.
+static bool read_log(Arena *a, int fd, String *log, bool (*done)(String), s64 until) {
+    for (;;) {
+        if (done && done(*log)) return true;
+        s64 now = lsp_milliseconds();
+        if (now >= until) return false;
+        struct pollfd ready = {fd, POLLIN, 0};
+        if (poll(&ready, 1, (int)(until - now)) <= 0) continue;
+        char bytes[4096];
+        ssize_t n = read(fd, bytes, sizeof bytes);
+        if (n <= 0) return !done;
+        *log = string_printf(a, STR_FMT "%.*s", STR_ARG(*log), (int)n, bytes);
+    }
+}
+
+// Whether the log has the stand-in's whole line (unit.cpp's
+// lsp_check_stand_in).
+static bool log_has_pid_line(String log) {
+    s64 at = index_of(log, "RIG_LSP_SERVER_PID");
+    return at >= 0 && index_of(string_slice(log, at, log.count - at), "\n") >= 0;
+}
+
+TEST(lsp_server_gives_checks_its_pid) {
+    // rig lsp's own code, command_lsp, run by unit-tests --lsp-server, so
+    // that its checker is unit-tests lsp-check, unit.cpp's stand-in, which
+    // says on stderr, a line the server logs, whether RIG_LSP_SERVER_PID,
+    // in the environment it started with, was its parent's pid, the
+    // server's (lsp_export_server_pid). Nothing else would notice a server
+    // that didn't give it: a check's parent is the server unless the
+    // server died first. The server is given a document to check, its
+    // input kept open until the log has the line, then shut down.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String dir = path_absolute(&a, os_current_directory(&a), str(".build/lsp_server_gives_checks_its_pid"), false);
+    CHECK(os_remove_tree(dir));
+    CHECK(os_make_directory(dir));
+    String uri = lsp_uri_from_path(&a, path_absolute(&a, dir, str("main.rig"), false));
+    const char *program = string_cstr(&a, unit_tests_path(&a));
+    char *argv[] = {(char *)program, (char *)"--lsp-server", nullptr};
+    int in[2] = {-1, -1}, err[2] = {-1, -1};
+    CHECK(pipe2(in, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, err[1], 2);
+    pid_t server = 0;
+    int spawned = posix_spawn(&server, program, &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(in[0]);
+    close(err[1]);
+    CHECK_EQ(spawned, 0);
+    String log = {};
+    // A server gone early fails a write with EPIPE rather than end this
+    // process with SIGPIPE.
+    void (*pipe_action)(int) = signal(SIGPIPE, SIG_IGN);
+    if (spawned == 0) {
+        s64 until = lsp_milliseconds() + 30000;
+        String open = string_printf(&a,
+                                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                                    "{\"uri\":\"" STR_FMT "\",\"languageId\":\"rig\",\"version\":1,"
+                                    "\"text\":\"main :: () {}\\n\"}}}",
+                                    STR_ARG(uri));
+        CHECK(write_message(&a, in[1],
+                            str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                "{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}")));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")));
+        CHECK(write_message(&a, in[1], open));
+        CHECK(read_log(&a, err[0], &log, log_has_pid_line, until));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}")));
+        CHECK(write_message(&a, in[1], str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")));
+        close(in[1]);
+        in[1] = -1;
+        bool ended = read_log(&a, err[0], &log, nullptr, until);
+        CHECK(ended);
+        if (!ended) kill(server, SIGKILL);
+        int status = 1;
+        waitpid(server, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    if (in[1] >= 0) close(in[1]);
+    close(err[0]);
+    signal(SIGPIPE, pipe_action);
+    bool given = contains(log, ": RIG_LSP_SERVER_PID is the server's pid\n");
+    CHECK(given);
+    if (!given) fprintf(stderr, "the server's log:\n" STR_FMT, STR_ARG(log));
+    os_remove_tree(dir);
+    arena_free(&a);
+}
+#endif
+
+#ifdef _WIN32
+TEST(lsp_child_stdout_aside_under_a_debugger) {
+    // Setting stdout aside under a debugger, as one debugging rig lsp-check
+    // would: a C runtime's close of the protected original raises
+    // STATUS_HANDLE_NOT_CLOSABLE in a process being debugged, which
+    // lsp_check_stdio handles, so the debugger, this test, sees it at most
+    // as a first-chance exception, never as an unhandled one. The child is
+    // --lsp-child kept, its input, output and errors NUL, a handle each (a
+    // C runtime's _dup2 closes nothing when its 1 and 2 share one); this
+    // test is its debugger, passing every exception but the loader's
+    // breakpoint on to the child, as a debugger does when it's told to go
+    // on.
+    Arena a = arena_make();
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE nul[3] = {};
+    for (HANDLE &handle : nul) {
+        handle = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                             OPEN_EXISTING, 0, nullptr);
+        CHECK(handle != INVALID_HANDLE_VALUE);
+    }
+    String line = string_printf(&a, "\"" STR_FMT "\" --lsp-child kept", STR_ARG(unit_tests_path(&a)));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = nul[0];
+    startup.hStdOutput = nul[1];
+    startup.hStdError = nul[2];
+    PROCESS_INFORMATION child = {};
+    bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, TRUE,
+                                  DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child);
+    CHECK(started);
+    s32 unhandled = 0;
+    DWORD exit_code = 1;
+    while (started) {
+        DEBUG_EVENT event = {};
+        if (!WaitForDebugEvent(&event, 30000)) {
+            TerminateProcess(child.hProcess, 1);
+            CHECK(false);  // no event within 30 seconds
+            break;
+        }
+        DWORD go_on = DBG_CONTINUE;
+        if (event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && event.u.CreateProcessInfo.hFile) {
+            CloseHandle(event.u.CreateProcessInfo.hFile);
+        } else if (event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && event.u.LoadDll.hFile) {
+            CloseHandle(event.u.LoadDll.hFile);
+        } else if (event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT &&
+                   event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT) {
+            if (!event.u.Exception.dwFirstChance) unhandled++;
+            go_on = DBG_EXCEPTION_NOT_HANDLED;
+        } else if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+            exit_code = event.u.ExitProcess.dwExitCode;
+        }
+        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, go_on);
+        if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) break;
+    }
+    CHECK_EQ(unhandled, 0);
+    CHECK_EQ(exit_code, 0u);
+    if (started) {
+        WaitForSingleObject(child.hProcess, INFINITE);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+    for (HANDLE handle : nul) {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
     arena_free(&a);
 }
 #endif
