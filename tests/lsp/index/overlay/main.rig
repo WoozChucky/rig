@@ -11,3 +11,11 @@ main :: () {
     v.x = 2;
     b := nosuch;
 }
+
+get_x :: (p: $T) -> float32 { return p.x; }
+
+first_x :: () -> float32 {
+    w: Vec2;
+    if w.x > 0 { z := 1; }
+    return get_x(w);
+}

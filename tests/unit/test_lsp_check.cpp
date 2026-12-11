@@ -626,6 +626,82 @@ TEST(lsp_check_lean_read_only) {
     Json *scopes = json_get(index, "scopes");
     CHECK_EQ(json_count(scopes), 1);
     CHECK_EQ(json_int(json_get(json_item(scopes, 0), "file")), 0);
+    // Preload's structs' fields and enums' members, each its own file's.
+    s64 preload = json_int(json_get(json_item(json_get(index, "modules"), json_int(json_get(index, "preload"))), "file"));
+    Json *d = json_item(declarations, lsp_check_declaration(index, preload, "Type_Info"));
+    Json *members = json_get(d, "members");
+    CHECK_EQ(json_count(members), 3);
+    Json *member = json_item(declarations, json_int(json_item(members, 1)));
+    CHECK_STR(json_text(json_get(member, "kind")), "field");
+    CHECK_STR(json_text(json_get(member, "display")), "size: int");
+    CHECK_EQ(json_int(json_get(member, "file")), preload);
+    d = json_item(declarations, lsp_check_declaration(index, preload, "Array_Kind"));
+    members = json_get(d, "members");
+    CHECK_EQ(json_count(members), 3);
+    member = json_item(declarations, json_int(json_item(members, 0)));
+    CHECK_STR(json_text(json_get(member, "kind")), "enum member");
+    CHECK_STR(json_text(json_get(member, "display")), "Array_Kind.FIXED");
+    CHECK_EQ(json_int(json_get(member, "file")), preload);
+    // Basic's generic Table's fields, never checked, with their types as
+    // written.
+    s64 table_rig = lsp_check_file_ending(index, "table.rig");
+    d = json_item(declarations, lsp_check_declaration(index, table_rig, "Table"));
+    member = json_item(declarations, json_int(json_item(json_get(d, "members"), 0)));
+    CHECK_STR(json_text(json_get(member, "display")), "count: int");
+    arena_free(&a);
+}
+
+TEST(lsp_check_flags_and_parents) {
+    // A reference in a generic's body that depends on its T: flagged 1,
+    // dependent, linked through its instance. And a scope in a scope: its
+    // parent is the one around it by its id in "scopes", though Basic's and
+    // Preload's scopes, left out, shift the names index's own.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "flags");
+    String main = lsp_check_write_file(&a, dir, "main.rig",
+                                       str("#import \"Basic\";\n"
+                                           "\n"
+                                           "P :: struct { x: int; }\n"
+                                           "\n"
+                                           "getx :: (a: $T) -> int { return a.x; }\n"
+                                           "\n"
+                                           "main :: () {\n"
+                                           "    p: P;\n"
+                                           "    print(\"{}\\n\", p.x);\n"
+                                           "    if true { z := getx(p); }\n"
+                                           "}\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    Json *declarations = json_get(index, "declarations");
+    s64 x = lsp_check_declaration(index, 0, "x");
+    CHECK(x >= 0);
+    // a.x's x, at byte 77, dependent; p.x's, at 126, not.
+    Json *references = json_get(index, "references");
+    s64 dependent = 0, plain = 0;
+    for (s64 i = 0; i < json_count(references); i++) {
+        Json *r = json_item(references, i);
+        if (json_int(json_item(r, 0)) != 0 || json_int(json_item(r, 3)) != x) continue;
+        if (json_int(json_item(r, 1)) == 77) {
+            dependent++;
+            CHECK_EQ(json_count(r), 5);
+            CHECK_EQ(json_int(json_item(r, 4)), 1);
+        } else {
+            plain++;
+            CHECK_EQ(json_int(json_item(r, 1)), 126);
+            CHECK_EQ(json_count(r), 4);
+        }
+    }
+    CHECK_EQ(dependent, 1);
+    CHECK_EQ(plain, 1);
+    // z's scope, the if's block, is in main's body's, which holds p.
+    Json *scopes = json_get(index, "scopes");
+    s64 inner = json_int(json_get(json_item(declarations, lsp_check_declaration(index, 0, "z")), "scope"));
+    s64 outer = json_int(json_get(json_item(declarations, lsp_check_declaration(index, 0, "p")), "scope"));
+    CHECK(inner >= 0 && outer >= 0 && inner != outer);
+    CHECK_EQ(json_int(json_get(json_item(scopes, inner), "parent")), outer);
+    CHECK_EQ(json_int(json_get(json_item(scopes, outer), "parent")), -1);
+    CHECK_EQ(json_int(json_item(json_get(json_item(scopes, inner), "range"), 0)), 142);
+    CHECK_EQ(json_int(json_item(json_get(json_item(scopes, outer), "range"), 0)), 94);
     arena_free(&a);
 }
 
@@ -635,8 +711,13 @@ TEST(lsp_check_display_texts) {
     // := variable's inferred type.
     Arena a = arena_make();
     String dir = lsp_check_directory(&a, "display");
-    String fields = {};
+    // Big's members are 10 bytes each, after its 15 bytes to its '{': 38 of
+    // them fit in 400 bytes, 395, the rest are cut. Big_Edge's 20 bytes and
+    // 38 members make exactly 400, which still fit; its 39th is cut.
+    String fields = {}, shown = {};
     for (s32 i = 0; i < 45; i++) fields = string_printf(&a, STR_FMT " f%02d: int;", STR_ARG(fields), i);
+    for (s32 i = 0; i < 38; i++) shown = string_printf(&a, STR_FMT " f%02d: int;", STR_ARG(shown), i);
+    String edge_fields = string_slice(fields, 0, shown.count);
     String text = string_printf(&a,
                                 "#import \"Basic\";\n"
                                 "\n"
@@ -662,14 +743,37 @@ TEST(lsp_check_display_texts) {
                                 "\n"
                                 "Big :: struct {" STR_FMT " }\n"
                                 "\n"
+                                "Big_Edge :: struct {" STR_FMT " f38: int; }\n"
+                                "\n"
+                                "Outer :: struct { a: int; struct { b: int; c: int; }; }\n"
+                                "\n"
+                                "Box :: struct (E: Type) #modify { return true; } { item: E; n: int; }\n"
+                                "\n"
+                                "clamp :: (val: $T) -> T #modify { return true; } { k: int = 3; return val; }\n"
+                                "\n"
+                                "B :: #import \"Basic\";\n"
+                                "\n"
+                                "ORIGIN :: Vec2.{};\n"
+                                "\n"
+                                "#if OS == .WINDOWS {\n"
+                                "    WIN :: 1;\n"
+                                "    pick :: (q: $T) -> T { return q; }\n"
+                                "} else {\n"
+                                "    LIN :: 2;\n"
+                                "    pick :: (q: $T) -> T { return q; }\n"
+                                "}\n"
+                                "\n"
                                 "main :: () {\n"
                                 "    m := Access.READ;\n"
                                 "    p: *Vec2;\n"
                                 "    w := Vec2.{1, 2};\n"
                                 "    s :: 3;\n"
                                 "    print(\"{}\\n\", bigger(1, 2));\n"
+                                "    vw: []Vec2;\n"
+                                "    arr: [2]Access;\n"
+                                "    for e: arr {}\n"
                                 "}\n",
-                                STR_ARG(fields));
+                                STR_ARG(fields), STR_ARG(edge_fields));
     String main = lsp_check_write_file(&a, dir, "main.rig", text);
     Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
     CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
@@ -712,12 +816,70 @@ TEST(lsp_check_display_texts) {
 
     d = json_item(declarations, lsp_check_declaration(index, 0, "Big"));
     String big = json_text(json_get(d, "display"));
-    CHECK(big.count >= 24 && big.count <= 406);
-    if (big.count >= 24) {
-        CHECK(string_eq(string_slice(big, 0, 24), str("Big :: struct { f00: int")));
-        CHECK(string_eq(string_slice(big, big.count - 15, 15), str("f37: int; ... }")));  // 401 bytes
-    }
+    CHECK_EQ(big.count, 401);
+    CHECK_STR(big, string_cstr(&a, string_printf(&a, "Big :: struct {" STR_FMT " ... }", STR_ARG(shown))));
     CHECK_EQ(json_count(json_get(d, "members")), 45);
+    d = json_item(declarations, lsp_check_declaration(index, 0, "Big_Edge"));
+    big = json_text(json_get(d, "display"));
+    CHECK_EQ(big.count, 406);
+    CHECK_STR(big, string_cstr(&a, string_printf(&a, "Big_Edge :: struct {" STR_FMT " ... }", STR_ARG(shown))));
+
+    // An anonymous member's fields are the struct's own members, in its
+    // place.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "Outer"));
+    CHECK_STR(json_text(json_get(d, "display")), "Outer :: struct { a: int; struct { b: int; c: int; }; }");
+    members = json_get(d, "members");
+    CHECK_EQ(json_count(members), 3);
+    const char *outer_members[] = {"a", "b", "c"};
+    for (s64 i = 0; i < 3; i++) {
+        Json *member = json_item(declarations, json_int(json_item(members, i)));
+        CHECK_STR(json_text(json_get(member, "name")), outer_members[i]);
+        CHECK_STR(json_text(json_get(member, "kind")), "field");
+    }
+
+    // A generic struct and a generic procedure: their #modify blocks left
+    // out, and what they declare, never checked, with its type as written.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "Box"));
+    CHECK_STR(json_text(json_get(d, "display")), "Box :: struct (E: Type) { item: E; n: int; }");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "E")), "display")), "E: Type");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "item")), "display")),
+              "item: E");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "n")), "display")), "n: int");
+    d = json_item(declarations, lsp_check_declaration(index, 0, "clamp"));
+    CHECK_STR(json_text(json_get(d, "display")), "clamp :: (val: $T) -> T");
+    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "val: $T");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "k")), "display")), "k: int");
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "B"));
+    CHECK_STR(json_text(json_get(d, "kind")), "module");
+    CHECK_STR(json_text(json_get(d, "display")), "B :: #import \"Basic\"");
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "ORIGIN"));
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    CHECK(!json_get(read, "type_declaration"));
+
+    // A top-level #if's branches, taken or not, declare top-level names; a
+    // generic procedure in either has its parameters' types as written.
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "WIN")), "visibility")),
+              "file");
+    CHECK_STR(json_text(json_get(json_item(declarations, lsp_check_declaration(index, 0, "LIN")), "visibility")),
+              "file");
+    s64 picks = 0, qs = 0;
+    for (s64 i = 0; i < json_count(declarations); i++) {
+        d = json_item(declarations, i);
+        String name = json_text(json_get(d, "name"));
+        if (string_eq(name, str("pick"))) {
+            picks++;
+            CHECK_STR(json_text(json_get(d, "visibility")), "file");
+            CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "q: $T");
+        }
+        if (string_eq(name, str("q"))) {
+            qs++;
+            CHECK_STR(json_text(json_get(d, "display")), "q: $T");
+        }
+    }
+    CHECK_EQ(picks, 2);
+    CHECK_EQ(qs, 2);
 
     d = json_item(declarations, lsp_check_declaration(index, 0, "m"));
     CHECK_STR(json_text(json_get(d, "display")), "m: Access");
@@ -740,5 +902,15 @@ TEST(lsp_check_display_texts) {
     CHECK_STR(json_text(json_get(d, "display")), "s :: 3");
     CHECK(!json_get(d, "visibility"));
     CHECK(json_get(d, "scope") != nullptr);
+
+    // An array's, a view's element type is peeled to its declaration; a
+    // for's iterator's type isn't a := variable's inferred one.
+    d = json_item(declarations, lsp_check_declaration(index, 0, "vw"));
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    d = json_item(declarations, lsp_check_declaration(index, 0, "arr"));
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), access);
+    d = json_item(declarations, lsp_check_declaration(index, 0, "e"));
+    CHECK_STR(json_text(json_get(d, "display")), "e: Access");
+    CHECK(!json_get(d, "inferred"));
     arena_free(&a);
 }

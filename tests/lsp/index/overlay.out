@@ -11,10 +11,26 @@ declaration overlay/main.rig:8:1 main procedure 8:1-13:2 export "main :: ()"
 declaration overlay/main.rig:9:5 a local 9:5-9:16 scope 8:12 "a: int" inferred "int"
 declaration overlay/main.rig:10:5 v local 10:5-10:13 scope 8:12 "v: Vec2" type overlay/main.rig:6:1
 declaration overlay/main.rig:12:5 b local 12:5-12:17 scope 8:12 "b"
+declaration overlay/main.rig:15:1 get_x procedure 15:1-15:44 export "get_x :: (p: $T) -> float32" parameters "p: $T"
+declaration overlay/main.rig:15:11 p parameter 15:11-15:16 scope 15:29 "p: $T"
+declaration overlay/main.rig:15:15 T parameter 15:14-15:16 scope 15:29 "T"
+declaration overlay/main.rig:17:1 first_x procedure 17:1-21:2 export "first_x :: () -> float32"
+declaration overlay/main.rig:18:5 w local 18:5-18:13 scope 17:26 "w: Vec2" type overlay/main.rig:6:1
+declaration overlay/main.rig:19:18 z local 19:18-19:25 scope 19:16 "z: int" inferred "int"
 reference overlay/main.rig:9:10 -> overlay/extra.rig:1:1
 reference overlay/main.rig:9:14 -> overlay/main.rig:4:1
 reference overlay/main.rig:10:8 -> overlay/main.rig:6:1
 reference overlay/main.rig:11:5 -> overlay/main.rig:10:5
 reference overlay/main.rig:11:7 -> overlay/main.rig:6:18
+reference overlay/main.rig:15:38 -> overlay/main.rig:15:11
+reference overlay/main.rig:15:40 -> overlay/main.rig:6:18 dependent
+reference overlay/main.rig:18:8 -> overlay/main.rig:6:1
+reference overlay/main.rig:19:8 -> overlay/main.rig:18:5
+reference overlay/main.rig:19:10 -> overlay/main.rig:6:18
+reference overlay/main.rig:20:12 -> overlay/main.rig:15:1
+reference overlay/main.rig:20:18 -> overlay/main.rig:18:5
 scope overlay/main.rig:8:12-13:2 parent - a 9:5 from 9:16, v 10:5 from 10:13, b 12:5 from 12:17
+scope overlay/main.rig:15:29-15:44 parent - p 15:11 from 15:29, T 15:15 from 15:29
+scope overlay/main.rig:17:26-21:2 parent - w 18:5 from 18:13
+scope overlay/main.rig:19:16-19:27 parent 17:26 z 19:18 from 19:25
 module program imports -

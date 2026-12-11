@@ -105,7 +105,8 @@
 // procedure's declaration holds its parameters' display texts, which is
 // what signature help needs of them.) Nothing of module mode's made main
 // file is in them, nor any declaration whose name isn't written at its
-// place: rig test's made main, a for's implicit it.
+// place: rig test's made main, a for's implicit it and it_index, a tagged
+// case's it.
 //
 // - "declarations": each an object, its id its index here (valid in this
 //   index alone; across indexes a declaration is its file's path and its
@@ -116,7 +117,9 @@
 //   - "file"; "at", the offset of its name, which is name's bytes long
 //     (a $T's after its '$');
 //   - "range": the declaration's whole node, from its first byte (a
-//     using's or a $'s) to just past its ';' or its '}';
+//     using's or a $'s) to just past its last: its ';' or its '}' when it
+//     ends in one, a parameter's type, a $T's T; its name's own range when
+//     the node's doesn't hold its name;
 //   - "scope": the "scopes" entry that holds it, the first of them, when
 //     a scope holds it (names.h's Scopes: a local, a parameter, a local
 //     constant, an enum's member);
@@ -137,13 +140,15 @@
 //       "Vec2 :: struct { x: float32; y: float32; }", a generic struct's
 //       #modify block left out; past 400 bytes, the members that don't
 //       fit are left out, for " ... }";
-//     - a constant, its text with its ';' left out, "x :: 1" or
-//       "x : int : 1", its value cut to 80 bytes and "..." when longer;
+//     - a constant, its text with its ';' left out, "NAME :: VALUE", its
+//       value cut to 80 bytes and "..." when longer;
 //     - a global, a local, a parameter or a field, "NAME: TYPE", its
 //       checked type's name (type_name), a ..T parameter's "NAME: ..T";
-//       with its type unknown (an error, or no compile-time code run), its
-//       name alone; but a generic procedure's own parameter, which only its
-//       instances check, its type as written, "a: $T";
+//       with its type unknown (an error, no compile-time code run, or a
+//       generic's own declaration, which only its instances check: a
+//       generic procedure's parameters and locals, a generic struct's
+//       parameters and fields), its type as written, "a: $T", "v: T", or
+//       its name alone when none is written;
 //     - an enum's member, "ENUM.NAME";
 //     - a named import or a library, its text with its ';' left out; a
 //       procedure's or a constant's the parser gave up on, its name;
@@ -163,8 +168,10 @@
 //   A generic's declarations are its own, never an instance's (names.h).
 // - "references": each where a name is written that means a declaration
 //   of the index (names.h's References), an array: [file, at, length,
-//   declaration], then its flags (names.h's Name_Flags: 1 dependent, 2
-//   implicit) when they aren't 0. A declaration's own name is none.
+//   declaration], then its flags when they aren't 0: 1, dependent (names.h's
+//   Name_Flags). Never 2, implicit: an implicit it's declaration is left
+//   out (above), and every reference to it with it. A declaration's own
+//   name is none.
 // - "strings": each #load's or #import's string, its quotes included, an
 //   array: [file, at, length, target], target the file it names (an
 //   import's module's module.rig).

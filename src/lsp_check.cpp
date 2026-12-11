@@ -291,8 +291,8 @@ static String cut_to(String line, s64 most) {
     return string_slice(line, 0, end);
 }
 
-// The longest a struct's, a union's or an enum's display text is, and a
-// constant's value in its own.
+// The most bytes of a struct's, a union's or an enum's display text before
+// its closing " }" or " ... }", and of a constant's value in its own.
 const s64 DISPLAY_MEMBERS_MOST = 400;
 const s64 DISPLAY_VALUE_MOST = 80;
 
@@ -321,8 +321,7 @@ struct Index_Names {
     s32 made_file;
     Array<bool> project;       // by file: the project's (lsp_check_project_file)
     Table<bool> top_level;     // the program's top-level declarations, by their node's address
-    Table<bool> generic_params;  // the parameters of generic procedures, by their node's address
-    Table<s32> enum_of;        // an enum member's enum, its index in Names.declarations, by the member's address
+    Table<s32> enum_of;       // an enum member's enum, its index in Names.declarations, by the member's address
     Array<s32> declarations;   // by Names.declarations' index: its id in "declarations"; -1 left out
     Array<s32> scopes;         // by Names.scopes' index: its id in "scopes"; -1 left out
     s32 declaration_count, scope_count;
@@ -385,13 +384,7 @@ static void index_names_make(Index_Names *x, Names *n, Compilation *c, Ast_File 
     for (s32 f = 0; f < (s32)n->d->files.count; f++) {
         array_add(&x->project, lsp_check_project_file(n->d, tree, f, made_file));
     }
-    for (s64 i = 0; i < tree->procs.count; i++) {
-        Ast_Proc *proc = tree->procs[i];
-        note_address(x, &x->top_level, proc);
-        for (s64 p = 0; proc->is_generic && p < proc->params.count; p++) {
-            note_address(x, &x->generic_params, proc->params[p]);
-        }
-    }
+    for (s64 i = 0; i < tree->procs.count; i++) note_address(x, &x->top_level, tree->procs[i]);
     for (s64 i = 0; i < tree->globals.count; i++) note_address(x, &x->top_level, tree->globals[i]);
     for (s64 i = 0; i < tree->loads.count; i++) note_address(x, &x->top_level, tree->loads[i]);
     for (s64 i = 0; i < tree->ifs.count; i++) note_if(x, tree->ifs[i]);
@@ -417,7 +410,6 @@ static void index_names_make(Index_Names *x, Names *n, Compilation *c, Ast_File 
 static void index_names_free(Index_Names *x) {
     array_free(&x->project);
     table_free(&x->top_level);
-    table_free(&x->generic_params);
     table_free(&x->enum_of);
     array_free(&x->declarations);
     array_free(&x->scopes);
@@ -429,24 +421,35 @@ static s32 index_id(Index_Names *x, Ast *decl) {
     return index >= 0 ? x->declarations[index] : -1;
 }
 
+// The type written for variable, parameter or field `decl`; null for none
+// (a := variable's).
+static Ast *written_type(Ast *decl) {
+    switch (decl->kind) {
+    case AST_VAR: return ((Ast_Var *)decl)->type_expr;
+    case AST_PARAM: return ((Ast_Param *)decl)->type_expr;
+    case AST_FIELD: return ((Ast_Field *)decl)->type_expr;
+    default: return nullptr;
+    }
+}
+
 // A variable's, a parameter's or a field's display text: `NAME: TYPE`, its
 // checked type's name; a ..T parameter's `NAME: ..T`. With its type
-// unknown, its name alone; but a generic procedure's own parameter, never
-// checked (its instances are), has its type as written: `a: $T`.
+// unknown (an error, no compile-time code run, or a generic's own
+// declaration, never checked: its instances are), its type as written,
+// `a: $T`, or its name alone when none is written.
 static String typed_display(Index_Names *x, String name, Ast *decl) {
     Type *t = decl->type;
-    if (decl->kind == AST_PARAM && ((Ast_Param *)decl)->is_variadic && known_type(t) && t->kind == TYPE_VIEW) {
+    bool variadic = decl->kind == AST_PARAM && ((Ast_Param *)decl)->is_variadic;
+    if (variadic && known_type(t) && t->kind == TYPE_VIEW) {
         return string_printf(x->a, STR_FMT ": .." STR_FMT, STR_ARG(name), STR_ARG(type_name(x->a, t->element)));
     }
     if (known_type(t)) return string_printf(x->a, STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(type_name(x->a, t)));
+    Ast *written = written_type(decl);
     s64 start = 0, end = 0;
-    if (decl->kind == AST_PARAM && noted_address(&x->generic_params, decl)) {
-        Ast_Param *param = (Ast_Param *)decl;
-        if (param->type_expr && node_range(x->n, param->type_expr, &start, &end)) {
-            String text = x->n->d->files[param->type_expr->start.file].text;
-            return string_printf(x->a, STR_FMT ": %s" STR_FMT, STR_ARG(name), param->is_variadic ? ".." : "",
-                                 STR_ARG(one_line(x->a, text, start, end)));
-        }
+    if (written && node_range(x->n, written, &start, &end)) {
+        String text = x->n->d->files[written->start.file].text;
+        return string_printf(x->a, STR_FMT ": %s" STR_FMT, STR_ARG(name), variadic ? ".." : "",
+                             STR_ARG(one_line(x->a, text, start, end)));
     }
     return name;
 }
@@ -598,7 +601,7 @@ static String display_of(Index_Names *x, Name_Declaration *d) {
             return string_printf(x->a, STR_FMT "." STR_FMT, STR_ARG(enum_name), STR_ARG(name));
         }
         if (!ranged) return name;
-        // NAME :: VALUE, or NAME : TYPE : VALUE, its value cut short.
+        // NAME :: VALUE, its value cut short.
         Ast *value = ((Ast_Const *)decl)->value;
         s64 from = 0, to = 0;
         if (!value || !node_range(n, value, &from, &to) || from < start || to > end) {

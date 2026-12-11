@@ -165,8 +165,9 @@
 // then each declaration it holds, in the order declared, and the place it's
 // visible from; `(none)` for a scope that holds none.
 //
-// Only an editor's paths build it (bin/unit-tests --names, the unit
-// tests); rig build, rig test and rig check never do.
+// Only an editor's paths build it (rig lsp-check, lsp_check.h;
+// bin/unit-tests --names; the unit tests); rig build, rig test and rig
+// check never do.
 
 #pragma once
 

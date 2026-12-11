@@ -6788,8 +6788,8 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
         if (!r || r->kind != JSON_ARRAY || r->count < 4 || r->count > 5 || !lsp_index_int(r->items[0], &file) ||
             !lsp_index_int(r->items[1], &at) || !lsp_index_int(r->items[2], &length) ||
             !lsp_index_int(r->items[3], &declaration) || (r->count == 5 && !lsp_index_int(r->items[4], &flags)) ||
-            declaration < 0 || declaration >= declared.count || (r->count == 5 && (flags < 1 || flags > 3))) {
-            why = string_printf(a, "references[%lld] isn't [file, at, length, declaration, flags]", (long long)i);
+            declaration < 0 || declaration >= declared.count || (r->count == 5 && flags != 1)) {
+            why = string_printf(a, "references[%lld] isn't [file, at, length, declaration, 1]", (long long)i);
             break;
         }
         why = lsp_index_place(a, files, file, at, &shown, &line, &col);
@@ -6804,9 +6804,8 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
             break;
         }
         if (!files[file].project) continue;
-        String text = string_printf(a, "%s " STR_FMT " -> " STR_FMT "%s%s", LSP_INDEX_GROUPS[LSP_INDEX_REFERENCE],
-                                    STR_ARG(shown), STR_ARG(declared[declaration].shown),
-                                    flags & 1 ? " dependent" : "", flags & 2 ? " implicit" : "");
+        String text = string_printf(a, "%s " STR_FMT " -> " STR_FMT "%s", LSP_INDEX_GROUPS[LSP_INDEX_REFERENCE],
+                                    STR_ARG(shown), STR_ARG(declared[declaration].shown), flags ? " dependent" : "");
         array_add(lines, Lsp_Index_Line{LSP_INDEX_REFERENCE, files[file].shown, line, col, text});
     }
     for (s64 i = 0; i < strings->count && !why.count; i++) {
@@ -6894,7 +6893,7 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
 //                                  a declaration, at its name, its range, the
 //                                  start of its scope, and the rest as the
 //                                  index has them (lsp_check.h)
-//   reference PATH:L:C -> DECLARATION [dependent] [implicit]
+//   reference PATH:L:C -> DECLARATION [dependent]
 //   scope PATH:L:C-L:C parent L:C|- [NAME L:C from L:C, ...]
 //                                  a scope, the start of the one around it,
 //                                  and each name it holds, its place and
