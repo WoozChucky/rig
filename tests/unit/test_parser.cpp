@@ -226,7 +226,8 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // declaration's (`#run a.b ::`), nor is a for's named iterator, as a '}'
     // too many leaves a body's for at the top level: one message each. A
     // stray '.' in front of a declaration is skipped as a stray '*' is, one
-    // a #run read too (`#run .f ::`); so is the qualifying name of a
+    // a #run read too (`#run .f ::`), and one later on the line after no
+    // name (`x: W :: 5; .f ::`, `* * .f ::`); so is the qualifying name of a
     // declaration written as a method (`Vec2.add ::`), whose uses are known.
     Arena a = arena_make();
     struct Case {
@@ -268,6 +269,8 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
          "(proc main (params) (block (call f)))\n(proc f (params) (block))\n"},
         {"* .f :: () {}\n", "1:1: expected identifier, found '*'\n", "(proc f (params) (block))\n"},
         {"#run .f :: () {}\n", "1:9: expected ';', found '::'\n", "(proc f (params) (block))\n"},
+        {"x: W :: 5; .f :: () {}\n", "1:6: expected ';', found '::'\n", "(broken x)\n(proc f (params) (block))\n"},
+        {"* * .f :: () {}\n", "1:1: expected identifier, found '*'\n", "(proc f (params) (block))\n"},
         {"Vec2.N :: 5;\n", "1:5: expected '::', found '.'\n", "(const N (int 5))\n"},
         {"#if OS == .WINDOWS :: 2; } else { k :: 3; }\n", "1:20: expected '{', found '::'\n", "(broken)\n"},
         {"main :: () {}\n    for i: xs { }\n", "2:5: expected identifier, found 'for'\n",
@@ -1105,8 +1108,8 @@ TEST(a_broken_global_keeps_its_name) {
     token_list_free(list);
     // Stray tokens before a declaration still leave no entry, a stray name
     // too (`export main ::`, a C or Go habit), with or without a refused
-    // character after it (`foo @bar ::`): its unknown uses are still
-    // reported.
+    // character after it (`foo @bar ::`), or with several (`foo @@bar ::`):
+    // its unknown uses are still reported.
     dump = parse_src(&a, "*greet :: () { }\n", &errors);
     CHECK_STR(errors, "1:1: expected identifier, found '*'\n");
     CHECK_STR(dump, "(proc greet (params) (block))\n");
@@ -1117,6 +1120,13 @@ TEST(a_broken_global_keeps_its_name) {
               "1:8: expected '::', found identifier 'main'\n1:21: unknown identifier 'export'\n");
     list = toks("IDENT:foo + IDENT:bar :: ( ) { }");
     list->tokens[1].kind = TOKEN_ERROR;
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_STR(ast_dump(&a, file), "(proc bar (params) (block))\n");
+    token_list_free(list);
+    list = toks("IDENT:foo + + IDENT:bar :: ( ) { }");
+    list->tokens[1].kind = TOKEN_ERROR;
+    list->tokens[2].kind = TOKEN_ERROR;
     file = parse(list->tokens, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 0);
     CHECK_STR(ast_dump(&a, file), "(proc bar (params) (block))\n");
