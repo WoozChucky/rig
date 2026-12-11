@@ -11,10 +11,12 @@
 // that an edit would have to keep right.
 
 // Where the first line's characters start: after a UTF-8 byte-order mark,
-// for the editor's lines and for Rig's alike.
-static s64 lsp_first_line_start(String text) {
-    bool mark = text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF;
-    return mark ? 3 : 0;
+// for Rig's lines and for the editor's in a text read from the disk
+// (`mark`); 0 for the editor's in a text it sent, where EF BB BF is
+// U+FEFF, a character like any.
+static s64 lsp_first_line_start(String text, bool mark = true) {
+    bool there = mark && text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF;
+    return there ? 3 : 0;
 }
 
 // The end of the editor's line that starts at `start`: its first \r or \n,
@@ -49,8 +51,8 @@ static s64 lsp_character_bytes(String text, s64 at, Lsp_Encoding e, s64 *units) 
     return n;
 }
 
-s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e) {
-    s64 start = lsp_first_line_start(text);
+s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e, bool from_disk) {
+    s64 start = lsp_first_line_start(text, from_disk);
     for (s64 line = 0; line < p.line; line++) {
         s64 end = lsp_line_end(text, start);
         if (end == text.count) return text.count;  // no line p.line: the text's end
@@ -71,10 +73,10 @@ s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e) {
     return at;
 }
 
-Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e) {
+Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_disk) {
     if (offset > text.count) offset = text.count;
     Lsp_Position p = {0, 0};
-    s64 start = lsp_first_line_start(text);
+    s64 start = lsp_first_line_start(text, from_disk);
     for (;;) {
         s64 end = lsp_line_end(text, start);
         // The offset is on this line when it comes before the next line's
@@ -139,8 +141,9 @@ bool lsp_document_change(Lsp_Document *d, const Json *change, Lsp_Encoding e, St
             *why = str("a range needs 'start' and 'end' positions");
             return false;
         }
-        start = lsp_offset(old, from, e);
-        end = lsp_offset(old, to, e);
+        // The client's text: a U+FEFF at its start is a character of it.
+        start = lsp_offset(old, from, e, false);
+        end = lsp_offset(old, to, e, false);
         if (end < start) end = start;
     }
 
@@ -189,9 +192,11 @@ static int lsp_hex_value(u8 c) {
 }
 
 // `s` with its percent-escapes decoded, in the arena: false for an escape
-// that isn't % and two hex digits, and for a NUL, written or escaped, which
-// no path can hold.
-static bool lsp_percent_decode(Arena *a, String s, String *out) {
+// that isn't % and two hex digits, for a NUL, written or escaped, which no
+// path can hold, and for an escaped separator (%2F, and with `windows`
+// %5C): it's a byte of a name, which no name of the system can hold, and
+// taken as a separator it would make another path of the URI's.
+static bool lsp_percent_decode(Arena *a, String s, String *out, bool windows) {
     u8 *bytes = arena_new_array<u8>(a, s.count);
     s64 n = 0;
     for (s64 i = 0; i < s.count; i++) {
@@ -202,6 +207,7 @@ static bool lsp_percent_decode(Arena *a, String s, String *out) {
             int low = lsp_hex_value(s.data[i + 2]);
             if (high < 0 || low < 0) return false;
             c = (u8)(high * 16 + low);
+            if (c == '/' || (windows && c == '\\')) return false;
             i += 2;
         }
         if (c == 0) return false;
@@ -229,14 +235,26 @@ static bool lsp_path_from_uri_for(Arena *a, String uri, String *path, bool windo
     while (slash < uri.count && uri.data[slash] != '/') slash++;
     String host = {};
     String rest = {};
-    if (!lsp_percent_decode(a, string_slice(uri, scheme, slash - scheme), &host)) return false;
-    if (!lsp_percent_decode(a, string_slice(uri, slash, uri.count - slash), &rest)) return false;
+    if (!lsp_percent_decode(a, string_slice(uri, scheme, slash - scheme), &host, windows)) return false;
+    if (!lsp_percent_decode(a, string_slice(uri, slash, uri.count - slash), &rest, windows)) return false;
     if (lsp_same_letters(host, "localhost")) host = {};  // this machine, as no host is (RFC 8089)
 
     if (!windows) {
         if (host.count > 0 || rest.count == 0) return false;
-        *path = rest;  // from the root: it starts at the /
+        // From the root: it starts at the /. Its . and .. names gone, as
+        // from every path the server makes.
+        *path = path_absolute(a, rest, rest, false);
         return true;
+    }
+    // A share's with no host and the share's \\ written in the path,
+    // file:////server/share/x.rig (RFC 8089, E.3.2): the server is the
+    // name after the //.
+    if (host.count == 0 && rest.count >= 2 && rest.data[0] == '/' && rest.data[1] == '/') {
+        s64 end = 2;
+        while (end < rest.count && rest.data[end] != '/') end++;
+        host = string_slice(rest, 2, end - 2);
+        rest = string_slice(rest, end, rest.count - end);
+        if (host.count == 0) return false;
     }
     if (host.count > 0) {
         // A share's: \\server, then the share and the rest. Something must
@@ -248,7 +266,7 @@ static bool lsp_path_from_uri_for(Arena *a, String uri, String *path, bool windo
         bytes[1] = '\\';
         memcpy(bytes + 2, host.data, (size_t)host.count);
         lsp_copy_backslashed(bytes + 2 + host.count, rest);
-        *path = String{bytes, count};
+        *path = path_absolute(a, String{bytes, count}, String{bytes, count}, true);
         return true;
     }
     // A drive's: /C: then nothing or a /. A drive with no / after it
@@ -263,7 +281,7 @@ static bool lsp_path_from_uri_for(Arena *a, String uri, String *path, bool windo
     bytes[0] = letter >= 'a' && letter <= 'z' ? (u8)(letter - ('a' - 'A')) : letter;
     bytes[1] = ':';
     lsp_copy_backslashed(bytes + 2, after);
-    *path = String{bytes, count};
+    *path = path_absolute(a, String{bytes, count}, String{bytes, count}, true);
     return true;
 }
 

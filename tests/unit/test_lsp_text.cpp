@@ -1,11 +1,13 @@
 // test_lsp_text.cpp: positions, documents and URIs (src/lsp_text.h, issue
 // #311): LSP positions in UTF-16 and UTF-8 made byte offsets and back,
 // through surrogate pairs, a position inside a character, past a line's
-// end and past the text's, \r\n and a lone \r, and a byte-order mark;
+// end and past the text's, \r\n and a lone \r, and a byte-order mark in
+// a file's text and U+FEFF in an open document's;
 // Rig's line and column made a byte offset by Rig's own lines; a
 // document's incremental edits, in both units, and the changes refused;
-// file URIs made paths and paths URIs, by Windows' rules and Linux's on
-// either host.
+// file URIs made paths (. and .. taken away, an escaped separator
+// refused, a share's written with four slashes) and paths URIs, by
+// Windows' rules and Linux's on either host.
 
 #include "test.h"
 
@@ -17,13 +19,15 @@
 // empty one after the last \n.
 static const char LSP_T[] = "a\xC3\xA9\xF0\x9F\x98\x80z\r\nline2\rline3\n";
 
-static s64 offset_of(const char *text, s64 line, s64 character, Lsp_Encoding e) {
-    return lsp_offset(str(text), Lsp_Position{line, character}, e);
+// lsp_offset of a client's text, or with `from_disk` a file's.
+static s64 offset_of(const char *text, s64 line, s64 character, Lsp_Encoding e, bool from_disk = false) {
+    return lsp_offset(str(text), Lsp_Position{line, character}, e, from_disk);
 }
 
 // Checks lsp_position of `offset`, printing both positions when it's wrong.
-static void check_position(const char *text, s64 offset, Lsp_Encoding e, s64 line, s64 character) {
-    Lsp_Position p = lsp_position(str(text), offset, e);
+static void check_position(const char *text, s64 offset, Lsp_Encoding e, s64 line, s64 character,
+                           bool from_disk = false) {
+    Lsp_Position p = lsp_position(str(text), offset, e, from_disk);
     if (p.line != line || p.character != character) {
         fprintf(stderr, "  offset %lld: (%lld,%lld), expected (%lld,%lld)\n", (long long)offset, (long long)p.line,
                 (long long)p.character, (long long)line, (long long)character);
@@ -88,8 +92,8 @@ TEST(lsp_positions) {
     // position, in both units.
     static const s64 starts[] = {0, 1, 3, 7, 8, 10, 15, 16, 21, 22};
     for (s64 offset : starts) {
-        CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF16), LSP_UTF16), offset);
-        CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF8), LSP_UTF8), offset);
+        CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF16, false), LSP_UTF16, false), offset);
+        CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF8, false), LSP_UTF8, false), offset);
     }
 }
 
@@ -109,12 +113,24 @@ TEST(rig_offsets) {
     CHECK_EQ(rig_offset(t, 9, 1), 11);  // past the text: its end
     CHECK_EQ(rig_offset(t, 0, 0), 3);   // before line 1, column 1: its start
     // The same offsets to the editor, whose lines a lone \r ends: Rig's 2:4
-    // is the editor's line 2, and the mark is no character.
+    // is the editor's line 2, and in a file read from the disk the mark is
+    // no character.
+    check_position(text, 9, LSP_UTF16, 2, 0, true);
+    check_position(text, 3, LSP_UTF16, 0, 0, true);
+    check_position(text, 1, LSP_UTF16, 0, 0, true);  // inside the mark: line 0's start
+    CHECK_EQ(offset_of(text, 0, 0, LSP_UTF16, true), 3);
+    CHECK_EQ(offset_of(text, 0, 1, LSP_UTF16, true), 4);
+    // In a text the client sent, an open document's, EF BB BF is U+FEFF, a
+    // character: one UTF-16 unit, three bytes. Rig's columns still start
+    // after it, as the compiler skips it in any text, so Rig's 1:1, the a,
+    // is the editor's (0,1).
+    check_position(text, 3, LSP_UTF16, 0, 1);
+    check_position(text, 3, LSP_UTF8, 0, 3);
+    check_position(text, 1, LSP_UTF16, 0, 0);  // inside U+FEFF: its start
     check_position(text, 9, LSP_UTF16, 2, 0);
-    check_position(text, 3, LSP_UTF16, 0, 0);
-    check_position(text, 1, LSP_UTF16, 0, 0);  // inside the mark: line 0's start
-    CHECK_EQ(offset_of(text, 0, 0, LSP_UTF16), 3);
-    CHECK_EQ(offset_of(text, 0, 1, LSP_UTF16), 4);
+    CHECK_EQ(offset_of(text, 0, 0, LSP_UTF16), 0);
+    CHECK_EQ(offset_of(text, 0, 1, LSP_UTF16), 3);
+    CHECK_EQ(offset_of(text, 0, 2, LSP_UTF16), 4);
     // A line ending in \r\n ends before the \r: Rig's lines end at LF or
     // CRLF, so the \r is no column of the line to move past.
     String crlf = str("ab\r\ncd");
@@ -239,6 +255,17 @@ TEST(lsp_document_changes) {
     CHECK(d.text.count <= d.text.capacity);
     array_free(&d.text);
 
+    // A client's text that starts with U+FEFF holds it as a character, the
+    // first of its line: no byte-order mark, which only a file read from
+    // the disk has. So the a is (0,1)-(0,2) in UTF-16 and (0,3)-(0,4) in
+    // UTF-8, U+FEFF being one unit and three bytes.
+    d = document_of("\xEF\xBB\xBF" "ab\n");
+    change(&d, R"({"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"text":"X"})", LSP_UTF16);
+    CHECK_STR(document_text(&d), "\xEF\xBB\xBF" "Xb\n");
+    change(&d, R"({"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":4}},"text":"Y"})", LSP_UTF8);
+    CHECK_STR(document_text(&d), "\xEF\xBB\xBF" "Yb\n");
+    array_free(&d.text);
+
     // A text never allocated, as an empty didOpen's is, gets one.
     d = {};
     change(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"main"})",
@@ -296,6 +323,20 @@ TEST(lsp_uris) {
     check_path_of(true, "file:///1:/x.rig", nullptr);
     check_path_of(true, "file://server", nullptr);
     check_path_of(true, "file://server/", nullptr);
+    // A share's with no host and four slashes, as some clients write it
+    // (RFC 8089, E.3.2).
+    check_path_of(true, "file:////server/share/x.rig", "\\\\server\\share\\x.rig");
+    check_path_of(true, "file:////server", nullptr);
+    // . and .. names gone, as from every path the server makes; .. stays at
+    // the root.
+    check_path_of(true, "file:///C:/dev/./a/../x.rig", "C:\\dev\\x.rig");
+    check_path_of(true, "file:///C:/../x.rig", "C:\\x.rig");
+    check_path_of(true, "file://server/share/a/../x.rig", "\\\\server\\share\\x.rig");
+    // An escaped separator is no separator, and no byte of a Windows name.
+    check_path_of(true, "file:///C:/dev/a%2Fb.rig", nullptr);
+    check_path_of(true, "file:///C:/dev/a%5Cb.rig", nullptr);
+    check_path_of(true, "file:///C:%2Fdev/x.rig", nullptr);
+    check_path_of(true, "file://server%5Cshare/x.rig", nullptr);
     check_uri_of(true, "C:\\dev\\a b.rig", "file:///C:/dev/a%20b.rig");
     check_uri_of(true, "C:\\\xC3\xA9.rig", "file:///C:/%C3%A9.rig");
     check_uri_of(true, "C:\\a:b~_-.rig", "file:///C:/a%3Ab~_-.rig");
@@ -316,6 +357,9 @@ TEST(lsp_uris) {
     check_path_of(false, "FILE:///home/u/x.rig", "/home/u/x.rig");  // a scheme's case doesn't matter
     check_path_of(false, "file://host/x.rig", nullptr);
     check_path_of(false, "file:///C:/dev/x.rig", "/C:/dev/x.rig");
+    check_path_of(false, "file:///home/u/./a/../x.rig", "/home/u/x.rig");
+    check_path_of(false, "file:///../x.rig", "/x.rig");
+    check_path_of(false, "file:///home/u/a%2Fb.rig", nullptr);
     check_uri_of(false, "/home/u/\xC3\xA9.rig", "file:///home/u/%C3%A9.rig");
     check_uri_of(false, "/home/u/a b:c%d.rig", "file:///home/u/a%20b%3Ac%25d.rig");
     check_uri_of(false, "/", "file:///");

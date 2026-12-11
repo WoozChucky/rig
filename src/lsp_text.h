@@ -3,8 +3,11 @@
 // documents the editor has open, kept through its edits; and file URIs,
 // which name them, made paths and back.
 //
-// A document's text is bytes, UTF-8 as the client sends it, and every
-// position the server works with is a byte offset into it. Positions come
+// A document's text is bytes, UTF-8 as the client sends it (the JSON
+// reader makes any byte of a message's string that isn't part of valid
+// UTF-8 U+FFFD, json.h), and every position the server works with is a
+// byte offset into it. A file's text read from the disk may hold any
+// bytes. Positions come
 // in two other forms, with lines of their own:
 // - The editor's (LSP's Position): a 0-based line and a 0-based character.
 //   Its lines end at \n, \r\n or \r. Its characters are UTF-16 code units,
@@ -28,13 +31,18 @@
 //   halves; UTF-8: inside a multi-byte sequence) is that character's start,
 //   and so is an offset inside one, an offset inside \r\n being the line's
 //   end. So an edit never splits a character.
-// - A byte that isn't part of valid UTF-8 is one unit in both encodings,
-//   as an editor that shows it as U+FFFD counts it (one UTF-16 unit).
-// - A UTF-8 byte-order mark (EF BB BF) at the text's start is no character
-//   of the first line: editors drop it, so a text a client sends never
-//   holds one, but a file read from the disk may, and Rig's columns are
-//   counted after it (spec 2.2). Offset 3 of a text that starts with one
-//   is (0,0), and so is any offset inside it.
+// - A byte that isn't part of valid UTF-8, which only a text read from the
+//   disk holds, is one unit in both encodings, as an editor that shows it
+//   as U+FFFD counts it (one UTF-16 unit).
+// - A UTF-8 byte-order mark (EF BB BF) at the start of a text read from the
+//   disk is no character of the first line: an editor drops it as it
+//   reads the file, and Rig's columns are counted after it (spec 2.2).
+//   Offset 3 of such a text is (0,0), and so is any offset inside the
+//   mark. A text the client sent holds no mark: EF BB BF at its start is
+//   U+FEFF, a character the editor shows, one UTF-16 unit and three bytes,
+//   so its offset 3 is (0,1) in UTF-16. Rig's lines skip it in either
+//   (rig_offset), as the compiler skips it in any text it reads, an open
+//   document's included.
 
 #pragma once
 
@@ -53,15 +61,17 @@ struct Lsp_Position {
 };
 
 // The byte offset in `text` of the editor's position `p`, counted in `e`'s
-// units, by the rules above: from 0 to text.count. A negative line or
+// units, by the rules above: from 0 to text.count. `from_disk`: the text is
+// a file's, read from the disk, whose byte-order mark is no character;
+// else it's one the client sent, an open document's. A negative line or
 // character, which no client sends, is the first one.
-s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e);
+s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e, bool from_disk);
 
-// The editor's position of the byte offset `offset` in `text`: the one
-// lsp_offset makes `offset` of, when it is a character's start. An offset
-// inside a character is that character's; one past the end, the end's; a
-// negative one the start's.
-Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e);
+// The editor's position of the byte offset `offset` in `text`, read from
+// the disk or not as for lsp_offset: the one lsp_offset makes `offset` of,
+// when it is a character's start. An offset inside a character is that
+// character's; one past the end, the end's; a negative one the start's.
+Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_disk);
 
 // The byte offset in `text` of Rig's line `line` and column `col`, both
 // 1-based, columns counting bytes and, on line 1, starting after a
@@ -104,11 +114,15 @@ bool lsp_document_change(Lsp_Document *d, const Json *change, Lsp_Encoding e, St
 // false, with *path empty, for any other URI. Only file:// URIs are paths,
 // the scheme in any case, with no host or "localhost" for this machine, no
 // query (?) and no fragment (#). Percent-escapes are decoded (in either
-// case of hex); a malformed one (%zz, or % cut short) or one that is a NUL
-// makes no path.
+// case of hex); a malformed one (%zz, or % cut short), one that is a NUL,
+// and one that is a separator (%2F, and on Windows %5C) make no path: a
+// name can't hold it, and as a separator it would name another file than
+// the URI's path does. The path's . and .. names are gone, as path_absolute
+// takes them away (.. at the root staying there).
 // - Windows: file:///c%3A/x/y.rig and file:///C:/x/y.rig are C:\x\y.rig,
 //   the drive's letter upper-cased and every / a \; file://server/share/y.rig
-//   is \\server\share\y.rig, a network share's. A path with no drive and no
+//   and file:////server/share/y.rig (RFC 8089, E.3.2) are
+//   \\server\share\y.rig, a network share's. A path with no drive and no
 //   share (file:///home/y.rig) isn't a Windows path, and neither is a drive
 //   with no / after it (file:///C:y.rig, relative to that drive's current
 //   directory).
