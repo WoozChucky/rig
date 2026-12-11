@@ -1,0 +1,11 @@
+#import "Testing";
+
+area :: (side: int) -> int { return side * side; }
+
+#scope_module
+
+helper :: (x: int) -> int { return x; }
+
+test_helper :: (t: *Test_State) #test {
+    expect(t, helper(3) == 3);
+}

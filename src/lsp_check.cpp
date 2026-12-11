@@ -3,7 +3,9 @@
 // their static functions: rig check's and rig test's steps (Compilation,
 // compilation_load, compilation_check, test_target_of_module,
 // test_module_is_given) and the names index's offset_of, so the index's
-// offsets are the ones the names index finds its places at.
+// offsets are the ones the names index finds its places at, and its
+// declared_name, find_declaration and written_at, so a declaration is
+// known as the names index knows it.
 
 #include "lsp_check.h"
 
@@ -205,6 +207,608 @@ static void write_indexes(Json_Writer *w, Array<s32> indexes) {
     json_end_array(w);
 }
 
+// ---------------------------------------------------------------------------
+// The names: declarations, references, strings and scopes
+
+// A node's range as byte offsets into its file's text, in *start and *end:
+// false for a node with none on its file's lines (one the checker made), or
+// one that ends before it starts.
+static bool node_range(Names *n, Ast *node, s64 *start, s64 *end) {
+    if (node->start.file != node->span_end.file) return false;
+    *start = offset_of(n, node->start);
+    *end = offset_of(n, node->span_end);
+    return *start >= 0 && *end >= *start;
+}
+
+// text's bytes from `from` to `to` on one line, as a declaration's display
+// text has them: each run of spaces, tabs, line breaks and comments one
+// space, none at either end; a string's bytes as they are.
+static String one_line(Arena *a, String text, s64 from, s64 to) {
+    Array<u8> out = {};
+    bool space = false;
+    for (s64 i = from; i < to;) {
+        u8 c = text.data[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            space = true;
+            i++;
+            continue;
+        }
+        if (c == '/' && i + 1 < to && text.data[i + 1] == '/') {
+            while (i < to && text.data[i] != '\n') i++;
+            space = true;
+            continue;
+        }
+        if (c == '/' && i + 1 < to && text.data[i + 1] == '*') {
+            // Block comments nest, as the lexer reads them.
+            s64 depth = 0;
+            do {
+                if (text.data[i] == '/' && i + 1 < to && text.data[i + 1] == '*') {
+                    i += 2;
+                    depth++;
+                } else if (text.data[i] == '*' && i + 1 < to && text.data[i + 1] == '/') {
+                    i += 2;
+                    depth--;
+                } else {
+                    i++;
+                }
+            } while (depth > 0 && i < to);
+            space = true;
+            continue;
+        }
+        if (space && out.count) array_add(&out, (u8)' ');
+        space = false;
+        if (c == '"') {
+            // A string, to its closing quote, past its escapes.
+            s64 close = i + 1;
+            while (close < to && text.data[close] != '"' && text.data[close] != '\n') {
+                close += text.data[close] == '\\' ? 2 : 1;
+            }
+            if (close < to && text.data[close] == '"') close++;
+            if (close > to) close = to;
+            for (; i < close; i++) array_add(&out, text.data[i]);
+            continue;
+        }
+        array_add(&out, c);
+        i++;
+    }
+    String line = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return line;
+}
+
+// `line` without a ';' at its end, and the space before it.
+static String without_semicolon(String line) {
+    if (line.count && line.data[line.count - 1] == ';') line.count--;
+    while (line.count && line.data[line.count - 1] == ' ') line.count--;
+    return line;
+}
+
+// `line` cut to at most `most` bytes, at a UTF-8 character's start.
+static String cut_to(String line, s64 most) {
+    if (line.count <= most) return line;
+    s64 end = most;
+    while (end > 0 && (line.data[end] & 0xC0) == 0x80) end--;
+    return string_slice(line, 0, end);
+}
+
+// The longest a struct's, a union's or an enum's display text is, and a
+// constant's value in its own.
+const s64 DISPLAY_MEMBERS_MOST = 400;
+const s64 DISPLAY_VALUE_MOST = 80;
+
+// Whether t is a type a display text names: not unknown (null, after an
+// error, or with no compile-time code run), and not a literal's or a
+// member's still untyped.
+static bool known_type(Type *t) {
+    return t && t->kind != TYPE_UNTYPED_LITERAL && t->kind != TYPE_UNTYPED_MEMBER;
+}
+
+// The index of the declaration `decl` stands for, the names index's own
+// (names.cpp's declared_name and find_declaration: a clone's is its
+// generic's); -1 for none. Unlike declaration_of, it records nothing.
+static s32 declaration_index(Names *n, Ast *decl) {
+    if (!decl) return -1;
+    Position at;
+    String name = declared_name(n, decl, &at);
+    return name.count ? find_declaration(n, at, name) : -1;
+}
+
+// What the writer knows of the names index (the header's declarations and
+// scopes): which it writes, and the ids it writes them as.
+struct Index_Names {
+    Names *n;
+    Arena *a;
+    s32 made_file;
+    Array<bool> project;       // by file: the project's (lsp_check_project_file)
+    Table<bool> top_level;     // the program's top-level declarations, by their node's address
+    Table<bool> generic_params;  // the parameters of generic procedures, by their node's address
+    Table<s32> enum_of;        // an enum member's enum, its index in Names.declarations, by the member's address
+    Array<s32> declarations;   // by Names.declarations' index: its id in "declarations"; -1 left out
+    Array<s32> scopes;         // by Names.scopes' index: its id in "scopes"; -1 left out
+    s32 declaration_count, scope_count;
+};
+
+// A node's address as a key of the tables above.
+static String address_key(Ast *const *node) {
+    return {(const u8 *)node, (s64)sizeof(Ast *)};
+}
+
+static void note_address(Index_Names *x, Table<bool> *t, Ast *node) {
+    if (node) table_put(t, string_copy(x->a, address_key(&node)), true);
+}
+
+static bool noted_address(Table<bool> *t, Ast *node) {
+    return node && table_get(t, address_key(&node));
+}
+
+// Notes what a top-level #if's branch `block` declares (an Ast_Block's
+// statements), and what the #ifs in it declare, as top-level declarations:
+// the taken branch's are in the program's lists too, the others' only here.
+static void note_branch(Index_Names *x, Ast *block);
+
+static void note_if(Index_Names *x, Ast *first) {
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+        Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+        note_branch(x, directive->then_block);
+        if (!ast_next_arm(arm)) note_branch(x, directive->else_part);
+    }
+}
+
+static void note_branch(Index_Names *x, Ast *block) {
+    if (!block || block->kind != AST_BLOCK) return;
+    Array<Ast *> &statements = ((Ast_Block *)block)->statements;
+    for (s64 i = 0; i < statements.count; i++) {
+        if (statements[i]->kind == AST_IF_DIRECTIVE) {
+            note_if(x, statements[i]);
+        } else {
+            note_address(x, &x->top_level, statements[i]);
+        }
+    }
+}
+
+// Whether declaration `d` is written in the index (the header's
+// declarations): its name written at its place, not in a made file; and in
+// a read-only file only a top-level one, a field or an enum's member.
+static bool index_keeps(Index_Names *x, Name_Declaration *d) {
+    Position at;
+    String name = declared_name(x->n, d->decl, &at);
+    if (d->name.file == x->made_file || !written_at(x->n, d->name, name)) return false;
+    if (x->project[d->name.file]) return true;
+    return d->kind == NAME_FIELD || d->kind == NAME_ENUM_MEMBER || noted_address(&x->top_level, d->decl);
+}
+
+// Makes what x knows (Index_Names) of the program tree's names n.
+static void index_names_make(Index_Names *x, Names *n, Compilation *c, Ast_File *tree, s32 made_file) {
+    x->n = n;
+    x->a = c->arena;
+    x->made_file = made_file;
+    for (s32 f = 0; f < (s32)n->d->files.count; f++) {
+        array_add(&x->project, lsp_check_project_file(n->d, tree, f, made_file));
+    }
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        note_address(x, &x->top_level, proc);
+        for (s64 p = 0; proc->is_generic && p < proc->params.count; p++) {
+            note_address(x, &x->generic_params, proc->params[p]);
+        }
+    }
+    for (s64 i = 0; i < tree->globals.count; i++) note_address(x, &x->top_level, tree->globals[i]);
+    for (s64 i = 0; i < tree->loads.count; i++) note_address(x, &x->top_level, tree->loads[i]);
+    for (s64 i = 0; i < tree->ifs.count; i++) note_if(x, tree->ifs[i]);
+    for (s64 i = 0; i < n->declarations.count; i++) {
+        Name_Declaration *d = &n->declarations[i];
+        bool kept = index_keeps(x, d);
+        array_add(&x->declarations, kept ? x->declaration_count++ : -1);
+        if (d->kind != NAME_ENUM || d->decl->kind != AST_ENUM) continue;
+        Ast_Enum *e = (Ast_Enum *)d->decl;
+        for (s64 m = 0; m < e->members.count; m++) {
+            Ast *member = e->members[m];
+            table_put(&x->enum_of, string_copy(x->a, address_key(&member)), (s32)i);
+        }
+    }
+    for (s64 i = 0; i < n->scopes.count; i++) {
+        Name_Scope *s = &n->scopes[i];
+        bool kept = x->project[s->start.file] && s->start.file != made_file && offset_of(n, s->start) >= 0 &&
+                    offset_of(n, s->end) >= 0;
+        array_add(&x->scopes, kept ? x->scope_count++ : -1);
+    }
+}
+
+static void index_names_free(Index_Names *x) {
+    array_free(&x->project);
+    table_free(&x->top_level);
+    table_free(&x->generic_params);
+    table_free(&x->enum_of);
+    array_free(&x->declarations);
+    array_free(&x->scopes);
+}
+
+// The id the index writes declaration `decl` as; -1 when it's left out.
+static s32 index_id(Index_Names *x, Ast *decl) {
+    s32 index = declaration_index(x->n, decl);
+    return index >= 0 ? x->declarations[index] : -1;
+}
+
+// A variable's, a parameter's or a field's display text: `NAME: TYPE`, its
+// checked type's name; a ..T parameter's `NAME: ..T`. With its type
+// unknown, its name alone; but a generic procedure's own parameter, never
+// checked (its instances are), has its type as written: `a: $T`.
+static String typed_display(Index_Names *x, String name, Ast *decl) {
+    Type *t = decl->type;
+    if (decl->kind == AST_PARAM && ((Ast_Param *)decl)->is_variadic && known_type(t) && t->kind == TYPE_VIEW) {
+        return string_printf(x->a, STR_FMT ": .." STR_FMT, STR_ARG(name), STR_ARG(type_name(x->a, t->element)));
+    }
+    if (known_type(t)) return string_printf(x->a, STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(type_name(x->a, t)));
+    s64 start = 0, end = 0;
+    if (decl->kind == AST_PARAM && noted_address(&x->generic_params, decl)) {
+        Ast_Param *param = (Ast_Param *)decl;
+        if (param->type_expr && node_range(x->n, param->type_expr, &start, &end)) {
+            String text = x->n->d->files[param->type_expr->start.file].text;
+            return string_printf(x->a, STR_FMT ": %s" STR_FMT, STR_ARG(name), param->is_variadic ? ".." : "",
+                                 STR_ARG(one_line(x->a, text, start, end)));
+        }
+    }
+    return name;
+}
+
+// The first '{' outside comments and strings in text's bytes from `from`
+// to `to`: the one that opens a struct's or an enum's members; -1 for
+// none.
+static s64 opening_brace(String text, s64 from, s64 to) {
+    s64 brace = -1;
+    for (s64 i = from; i < to && brace < 0;) {
+        u8 c = text.data[i];
+        if (c == '/' && i + 1 < to && (text.data[i + 1] == '/' || text.data[i + 1] == '*')) {
+            // A comment: to its line's end, or past a block comment's */,
+            // block comments nesting as the lexer reads them.
+            if (text.data[i + 1] == '/') {
+                while (i < to && text.data[i] != '\n') i++;
+            } else {
+                s64 depth = 0;
+                do {
+                    if (text.data[i] == '/' && i + 1 < to && text.data[i + 1] == '*') {
+                        i += 2;
+                        depth++;
+                    } else if (text.data[i] == '*' && i + 1 < to && text.data[i + 1] == '/') {
+                        i += 2;
+                        depth--;
+                    } else {
+                        i++;
+                    }
+                } while (depth > 0 && i < to);
+            }
+        } else if (c == '"') {
+            i++;
+            while (i < to && text.data[i] != '"' && text.data[i] != '\n') i += text.data[i] == '\\' ? 2 : 1;
+            i++;
+        } else {
+            if (c == '{') brace = i;
+            i++;
+        }
+    }
+    return brace;
+}
+
+// The display text of a struct, a union or an enum, `decl`, its members
+// `members` (fields, or an enum's constants): its text to its members'
+// '{', then each member's own text, ending in ';', then '}', on one line.
+// Past DISPLAY_MEMBERS_MOST bytes, the members that don't fit are left
+// out, for " ... }". A generic struct's #modify block is left out too.
+static String members_display(Index_Names *x, Ast *decl, Array<Ast *> members, Ast_Modify *modify) {
+    Names *n = x->n;
+    String text = n->d->files[decl->start.file].text;
+    s64 start = 0, end = 0;
+    if (!node_range(n, decl, &start, &end)) return {};
+    s64 first = 0, ignored = 0;
+    if (!members.count || !node_range(n, members[0], &first, &ignored)) {
+        return without_semicolon(one_line(x->a, text, start, end));
+    }
+    // The members' '{' is the first after the #modify block's end.
+    s64 modify_at = modify ? offset_of(n, modify->pos) : -1;
+    s64 modify_end = modify && modify->proc ? offset_of(n, modify->proc->span_end) : -1;
+    s64 brace = opening_brace(text, modify_end > start ? modify_end : start, first);
+    if (brace < 0 || (modify && (modify_at < start || modify_end < modify_at))) {
+        return without_semicolon(one_line(x->a, text, start, end));
+    }
+    String head = modify ? string_printf(x->a, STR_FMT " {", STR_ARG(one_line(x->a, text, start, modify_at)))
+                         : one_line(x->a, text, start, brace + 1);
+    Array<u8> out = {};
+    for (s64 i = 0; i < head.count; i++) array_add(&out, head.data[i]);
+    bool cut = false;
+    for (s64 m = 0; m < members.count; m++) {
+        s64 from = 0, to = 0;
+        if (!node_range(n, members[m], &from, &to)) continue;
+        String member = one_line(x->a, text, from, to);
+        bool semicolon = member.count && member.data[member.count - 1] == ';';
+        if (out.count + 1 + member.count + (semicolon ? 0 : 1) > DISPLAY_MEMBERS_MOST) {
+            cut = true;
+            break;
+        }
+        array_add(&out, (u8)' ');
+        for (s64 i = 0; i < member.count; i++) array_add(&out, member.data[i]);
+        if (!semicolon) array_add(&out, (u8)';');
+    }
+    const char *close = cut ? " ... }" : " }";
+    for (const char *c = close; *c; c++) array_add(&out, (u8)*c);
+    String display = string_copy(x->a, {out.data, out.count});
+    array_free(&out);
+    return display;
+}
+
+// A struct's fields, as written: its display text's members, an anonymous
+// member whole among them.
+static void struct_members(Ast_Struct *s, Array<Ast *> *members) {
+    for (s64 i = 0; i < s->fields.count; i++) array_add(members, (Ast *)s->fields[i]);
+}
+
+// A struct's fields as declarations, its "members": an anonymous member's
+// fields in its place, at any depth, in order, since each is reached as the
+// struct's own (spec 3.19); the anonymous member itself declares no name.
+static void struct_member_declarations(Ast_Struct *s, Array<Ast *> *members) {
+    for (s64 i = 0; i < s->fields.count; i++) {
+        Ast_Field *field = s->fields[i];
+        if (field->anonymous) {
+            struct_member_declarations(field->anonymous, members);
+        } else {
+            array_add(members, (Ast *)field);
+        }
+    }
+}
+
+// Declaration d's display text (the header's).
+static String display_of(Index_Names *x, Name_Declaration *d) {
+    Names *n = x->n;
+    Ast *decl = d->decl;
+    String text = n->d->files[d->name.file].text;
+    String name = string_slice(text, offset_of(n, d->name), d->length);
+    s64 start = 0, end = 0;
+    bool ranged = node_range(n, decl, &start, &end);
+    switch (decl->kind) {
+    case AST_PROC: {
+        Ast_Proc *proc = (Ast_Proc *)decl;
+        if (proc->is_broken || !ranged) return name;
+        // To its body's '{', or its #modify block's, else its end.
+        s64 stop = end, at = 0, ignored = 0;
+        if (proc->body && node_range(n, proc->body, &at, &ignored) && at >= start && at < stop) stop = at;
+        at = proc->modify ? offset_of(n, proc->modify->pos) : -1;
+        if (at >= start && at < stop) stop = at;
+        return without_semicolon(one_line(x->a, text, start, stop));
+    }
+    case AST_STRUCT: {
+        Ast_Struct *s = (Ast_Struct *)decl;
+        Array<Ast *> members = {};
+        struct_members(s, &members);
+        String display = members_display(x, decl, members, s->modify);
+        array_free(&members);
+        return display.count ? display : name;
+    }
+    case AST_ENUM: {
+        Ast_Enum *e = (Ast_Enum *)decl;
+        Array<Ast *> members = {};
+        for (s64 i = 0; i < e->members.count; i++) array_add(&members, (Ast *)e->members[i]);
+        String display = members_display(x, decl, members, nullptr);
+        array_free(&members);
+        return display.count ? display : name;
+    }
+    case AST_CONST: {
+        s32 *owner = table_get(&x->enum_of, address_key(&decl));
+        if (owner) {
+            Name_Declaration *e = &n->declarations[*owner];
+            String enum_name = string_slice(n->d->files[e->name.file].text, offset_of(n, e->name), e->length);
+            return string_printf(x->a, STR_FMT "." STR_FMT, STR_ARG(enum_name), STR_ARG(name));
+        }
+        if (!ranged) return name;
+        // NAME :: VALUE, or NAME : TYPE : VALUE, its value cut short.
+        Ast *value = ((Ast_Const *)decl)->value;
+        s64 from = 0, to = 0;
+        if (!value || !node_range(n, value, &from, &to) || from < start || to > end) {
+            return without_semicolon(one_line(x->a, text, start, end));
+        }
+        String shown = one_line(x->a, text, from, to);
+        if (shown.count > DISPLAY_VALUE_MOST) {
+            shown = string_printf(x->a, STR_FMT "...", STR_ARG(cut_to(shown, DISPLAY_VALUE_MOST)));
+        }
+        return string_printf(x->a, STR_FMT " " STR_FMT, STR_ARG(one_line(x->a, text, start, from)), STR_ARG(shown));
+    }
+    case AST_LIBRARY:
+    case AST_LOAD: return ranged ? without_semicolon(one_line(x->a, text, start, end)) : name;
+    case AST_VAR:
+    case AST_PARAM:
+    case AST_FIELD: return typed_display(x, name, decl);
+    default: return name;
+    }
+}
+
+// The struct, union or enum declaration a value of type t is of, once its
+// pointers, arrays, views and resizable arrays are peeled off: a struct
+// instance's generic's; null for any other type, an anonymous member's.
+static Ast *peeled_declaration(Type *t) {
+    for (s32 depth = 0; t && depth < 64; depth++) {
+        if (t->kind == TYPE_POINTER) {
+            t = t->pointee;
+        } else if (t->kind == TYPE_ARRAY || t->kind == TYPE_VIEW || t->kind == TYPE_RESIZABLE) {
+            t = t->element;
+        } else {
+            break;
+        }
+    }
+    if (!t) return nullptr;
+    if (t->kind == TYPE_ENUM) return t->enum_decl;
+    if (t->kind != TYPE_STRUCT || !t->decl || !t->decl->name.count) return nullptr;
+    Ast_Struct *s = t->decl;
+    return s->instance && s->instance->generic_struct ? s->instance->generic_struct : s;
+}
+
+// Whether variable `decl` is a := declaration's, its type inferred from
+// its value: not a for's iterator, a case's it or a guess.
+static bool inferred_variable(Ast *decl) {
+    if (decl->kind != AST_VAR) return false;
+    Ast_Var *var = (Ast_Var *)decl;
+    return !var->type_expr && !var->is_iterator && !var->is_case_member && !var->is_guess;
+}
+
+// The visibility's word.
+static const char *visibility_word(Visibility v) {
+    switch (v) {
+    case VISIBILITY_EXPORT: return "export";
+    case VISIBILITY_MODULE: return "module";
+    case VISIBILITY_FILE: return "file";
+    }
+    return "export";
+}
+
+static void write_range(Json_Writer *w, s64 start, s64 end) {
+    json_begin_array(w);
+    json_write_s64(w, start);
+    json_write_s64(w, end);
+    json_end_array(w);
+}
+
+static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *d) {
+    Names *n = x->n;
+    Ast *decl = d->decl;
+    s64 at = offset_of(n, d->name), start = 0, end = 0;
+    if (!node_range(n, decl, &start, &end) || decl->start.file != d->name.file || start > at || end < at) {
+        start = at;
+        end = at + d->length;
+    }
+    json_begin_object(w);
+    json_write_key(w, str("name"));
+    json_write_string(w, string_slice(n->d->files[d->name.file].text, at, d->length));
+    json_write_key(w, str("kind"));
+    json_write_string(w, str(names_kind(d->kind)));
+    json_write_key(w, str("file"));
+    json_write_s64(w, d->name.file);
+    json_write_key(w, str("at"));
+    json_write_s64(w, at);
+    json_write_key(w, str("range"));
+    write_range(w, start, end);
+    s32 scope = d->scope >= 0 ? x->scopes[d->scope] : -1;
+    if (scope >= 0) {
+        json_write_key(w, str("scope"));
+        json_write_s64(w, scope);
+    }
+    if (noted_address(&x->top_level, decl)) {
+        json_write_key(w, str("visibility"));
+        json_write_string(w, str(visibility_word(ast_visibility(decl))));
+    }
+    json_write_key(w, str("display"));
+    json_write_string(w, display_of(x, d));
+    s64 from = 0, to = 0;
+    if (names_comment_range(n, decl->start, &from, &to)) {
+        json_write_key(w, str("comment"));
+        write_range(w, from, to);
+    }
+    bool typed = decl->kind == AST_VAR || decl->kind == AST_PARAM || decl->kind == AST_FIELD ||
+                 (decl->kind == AST_CONST && !table_get(&x->enum_of, address_key(&decl)));
+    s32 type = typed && known_type(decl->type) ? index_id(x, peeled_declaration(decl->type)) : -1;
+    if (type >= 0) {
+        json_write_key(w, str("type_declaration"));
+        json_write_s64(w, type);
+    }
+    if (inferred_variable(decl) && known_type(decl->type)) {
+        json_write_key(w, str("inferred"));
+        json_write_string(w, type_name(x->a, decl->type));
+    }
+    Array<Ast *> members = {};
+    if (decl->kind == AST_STRUCT) struct_member_declarations((Ast_Struct *)decl, &members);
+    if (decl->kind == AST_ENUM) {
+        Ast_Enum *e = (Ast_Enum *)decl;
+        for (s64 i = 0; i < e->members.count; i++) array_add(&members, (Ast *)e->members[i]);
+    }
+    if (decl->kind == AST_STRUCT || decl->kind == AST_ENUM) {
+        json_write_key(w, str("members"));
+        json_begin_array(w);
+        for (s64 i = 0; i < members.count; i++) {
+            s32 member = index_id(x, members[i]);
+            if (member >= 0) json_write_s64(w, member);
+        }
+        json_end_array(w);
+    }
+    array_free(&members);
+    if (decl->kind == AST_PROC && ((Ast_Proc *)decl)->params.count) {
+        Ast_Proc *proc = (Ast_Proc *)decl;
+        json_write_key(w, str("parameters"));
+        json_begin_array(w);
+        for (s64 i = 0; i < proc->params.count; i++) {
+            json_write_string(w, typed_display(x, proc->params[i]->name, proc->params[i]));
+        }
+        json_end_array(w);
+    }
+    json_end_object(w);
+}
+
+// The declarations, references, strings and scopes (the header's), from
+// n, the names index of the tree.
+static void write_names(Json_Writer *w, Index_Names *x) {
+    Names *n = x->n;
+    json_write_key(w, str("declarations"));
+    json_begin_array(w);
+    for (s64 i = 0; i < n->declarations.count; i++) {
+        if (x->declarations[i] >= 0) write_declaration(w, x, &n->declarations[i]);
+    }
+    json_end_array(w);
+
+    json_write_key(w, str("references"));
+    json_begin_array(w);
+    for (s64 i = 0; i < n->references.count; i++) {
+        Name_Reference *r = &n->references[i];
+        s32 declaration = x->declarations[r->declaration];
+        if (declaration < 0 || r->at.file == x->made_file) continue;
+        json_begin_array(w);
+        json_write_s64(w, r->at.file);
+        json_write_s64(w, offset_of(n, r->at));
+        json_write_s64(w, r->length);
+        json_write_s64(w, declaration);
+        if (r->flags) json_write_s64(w, r->flags);
+        json_end_array(w);
+    }
+    json_end_array(w);
+
+    json_write_key(w, str("strings"));
+    json_begin_array(w);
+    for (s64 i = 0; i < n->strings.count; i++) {
+        Name_String *s = &n->strings[i];
+        if (s->at.file == x->made_file) continue;
+        json_begin_array(w);
+        json_write_s64(w, s->at.file);
+        json_write_s64(w, offset_of(n, s->at));
+        json_write_s64(w, s->length);
+        json_write_s64(w, s->file);
+        json_end_array(w);
+    }
+    json_end_array(w);
+
+    json_write_key(w, str("scopes"));
+    json_begin_array(w);
+    for (s64 i = 0; i < n->scopes.count; i++) {
+        if (x->scopes[i] < 0) continue;
+        Name_Scope *s = &n->scopes[i];
+        s64 start = offset_of(n, s->start);
+        json_begin_object(w);
+        json_write_key(w, str("file"));
+        json_write_s64(w, s->start.file);
+        json_write_key(w, str("range"));
+        write_range(w, start, offset_of(n, s->end));
+        json_write_key(w, str("parent"));
+        json_write_s64(w, s->parent >= 0 ? x->scopes[s->parent] : -1);
+        json_write_key(w, str("names"));
+        json_begin_array(w);
+        for (s64 v = 0; v < s->names.count; v++) {
+            s32 declaration = x->declarations[s->names[v].declaration];
+            if (declaration < 0) continue;
+            s64 from = offset_of(n, s->names[v].from);
+            json_begin_array(w);
+            json_write_s64(w, declaration);
+            json_write_s64(w, from >= 0 ? from : start);
+            json_end_array(w);
+        }
+        json_end_array(w);
+        json_end_object(w);
+    }
+    json_end_array(w);
+}
+
 void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_is_made,
                            [[maybe_unused]] Array<Lsp_Unchecked_File> unchecked_files) {
     Diagnostics *d = &c->d;
@@ -298,6 +902,13 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
         json_end_object(w);
     }
     json_end_array(w);
+
+    if (n && tree) {
+        Index_Names x = {};
+        index_names_make(&x, n, c, tree, made_file);
+        write_names(w, &x);
+        index_names_free(&x);
+    }
     json_end_object(w);
     names_free(&places);
 }

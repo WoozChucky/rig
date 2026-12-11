@@ -36,6 +36,54 @@ TEST(a_declarations_comment) {
     arena_free(&a);
 }
 
+// A comment's text, and where it is in its file's text, from what follows
+// the //, of a declaration at `at`.
+struct Comment_Case {
+    const char *text;
+    Position at;
+    const char *comment;  // names_comment's
+    s64 from, to;         // names_comment_range's; -1 for none
+};
+
+static const Comment_Case COMMENT_CASES[] = {
+    {"// One.\n// Two.\nf :: () {}\n", {0, 3, 1}, "One.\nTwo.", 0, 15},
+    {"// Apart.\n\ng :: () {}\n", {0, 3, 1}, "", -1, -1},
+    {"x := 1; // after code\nh :: () {}\n", {0, 2, 1}, "", -1, -1},
+    {"h :: () {}\n    //   Indented.\n    k :: 1;\n", {0, 3, 5}, "  Indented.", 15, 29},
+    {"// T.\nT :: struct { a: int; b: int; }\n", {0, 2, 23}, "", -1, -1},
+    {"// One.\r\n// Two.\r\nf :: () {}\r\n", {0, 3, 1}, "One.\nTwo.", 0, 16},
+    {"\xEF\xBB\xBF// One.\r\n//\r\n// Two.\r\nf :: () {}\r\n", {0, 4, 1}, "One.\n\nTwo.", 3, 23},
+    {"\xEF\xBB\xBF// One.\nf :: () {}\n", {0, 2, 1}, "One.", 3, 10},
+    {"//\n// Two.\nf :: () {}\n", {0, 3, 1}, "Two.", 0, 10},
+    {"f :: () {}\n", {0, 1, 1}, "", -1, -1},
+    {"f :: () {}\n", {0, 0, 0}, "", -1, -1},
+};
+
+TEST(names_comment_range_matches_text) {
+    // names_comment_text of names_comment_range's range is names_comment,
+    // which a language server's hover shows; the range runs from the first
+    // line's // to the last line's end, before its line break.
+    Arena a = arena_make();
+    for (const Comment_Case &c : COMMENT_CASES) {
+        Diagnostics d = {};
+        diag_add_file(&d, str("test.rig"), str(c.text));
+        Names n = {};
+        n.d = &d;
+        s64 from = -1, to = -1;
+        bool found = names_comment_range(&n, c.at, &from, &to);
+        CHECK_EQ(found, c.from >= 0);
+        if (found) {
+            CHECK_EQ(from, c.from);
+            CHECK_EQ(to, c.to);
+            CHECK_STR(names_comment_text(&a, str(c.text), from, to), c.comment);
+        }
+        CHECK_STR(names_comment(&a, str(c.text), c.at), c.comment);
+        names_free(&n);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 // A program, its checked tree and its names index (indexed).
 struct Indexed {
     Token_List *list;

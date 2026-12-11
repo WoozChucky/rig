@@ -7,8 +7,10 @@
 // module's made program, and an error in it, which has no place; a program
 // that can't be loaded, and one refused once loaded, whose library's files
 // are still read-only, and a module refused so, whose made main file is
-// still made; a file's own imports; and a message's related lines and
-// their places. The command itself, its stdout set aside and its index
+// still made; a file's own imports; a message's related lines and their
+// places; a read-only file's lean names, which keep its own links to its
+// top level; and each kind of declaration's display text, visibility,
+// comment and type. The command itself, its stdout set aside and its index
 // whole, is bin/run-tests' (tests/lsp/index).
 
 #include "test.h"
@@ -239,6 +241,28 @@ static String hash_text(Arena *a, String text) {
     return string_printf(a, "%016llx", (unsigned long long)hash_string(text));
 }
 
+// The id of the declaration of `name` in file `file` of `index`, the first
+// there; -1 for none.
+static s64 lsp_check_declaration(Json *index, s64 file, const char *name) {
+    Json *declarations = json_get(index, "declarations");
+    for (s64 i = 0; i < json_count(declarations); i++) {
+        Json *d = json_item(declarations, i);
+        if (json_int(json_get(d, "file")) == file && string_eq(json_text(json_get(d, "name")), str(name))) return i;
+    }
+    return -1;
+}
+
+// The index of the file of `index` whose path ends in `end`; -1 for none.
+static s64 lsp_check_file_ending(Json *index, const char *end) {
+    Json *files = json_get(index, "files");
+    String tail = str(end);
+    for (s64 i = 0; i < json_count(files); i++) {
+        String path = json_text(json_get(json_item(files, i), "path"));
+        if (path.count >= tail.count && string_eq(string_slice(path, path.count - tail.count, tail.count), tail)) return i;
+    }
+    return -1;
+}
+
 TEST(lsp_check_bom_offsets) {
     // A byte-order mark starts line 1, and offsets count it: 'nosuch' at
     // Rig's 1:6 is at byte 8, after the mark's three.
@@ -274,6 +298,30 @@ TEST(lsp_check_bom_offsets) {
     CHECK_EQ(json_int(json_item(json_get(d, "range"), 1)), 14);
     CHECK_STR(json_text(json_get(d, "message")), "unknown identifier 'nosuch'");
     CHECK(!json_get(d, "related"));
+
+    // A declaration's place and a reference's count the mark too: x at
+    // byte 3, the x that y's value names at 29.
+    dir = lsp_check_directory(&a, "bom_names");
+    main = lsp_check_write_file(&a, dir, "main.rig", str("\xEF\xBB\xBFx :: 1;\nmain :: () { y := x; }\n"));
+    index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    s64 x = lsp_check_declaration(index, 0, "x");
+    CHECK(x >= 0);
+    Json *declaration = json_item(json_get(index, "declarations"), x);
+    CHECK_EQ(json_int(json_get(declaration, "at")), 3);
+    CHECK_EQ(json_int(json_item(json_get(declaration, "range"), 0)), 3);
+    CHECK_EQ(json_int(json_item(json_get(declaration, "range"), 1)), 10);
+    Json *references = json_get(index, "references");
+    s64 found = 0;
+    for (s64 i = 0; i < json_count(references); i++) {
+        Json *r = json_item(references, i);
+        if (json_int(json_item(r, 0)) != 0) continue;
+        found++;
+        CHECK_EQ(json_int(json_item(r, 1)), 29);
+        CHECK_EQ(json_int(json_item(r, 2)), 1);
+        CHECK_EQ(json_int(json_item(r, 3)), x);
+        CHECK_EQ(json_count(r), 4);  // no flags
+    }
+    CHECK_EQ(found, 1);
     arena_free(&a);
 }
 
@@ -526,5 +574,171 @@ TEST(lsp_check_related_places) {
         STR_ARG(files));
     CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
     compilation_free(&c);
+    arena_free(&a);
+}
+
+TEST(lsp_check_lean_read_only) {
+    // Basic's files are read-only: their top level, fields and enum members
+    // are declarations, their locals and parameters aren't, and what's
+    // written in them links to the declarations kept, Basic's own included.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "lean");
+    String main = lsp_check_write_file(&a, dir, "main.rig", str("#import \"Basic\";\n\nmain :: () { print(\"hi\\n\"); }\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    Json *files = json_get(index, "files");
+    Json *declarations = json_get(index, "declarations");
+    s64 print_rig = lsp_check_file_ending(index, "print.rig");
+    CHECK(print_rig > 0);
+    bool project = true;
+    CHECK(json_bool(json_get(json_item(files, print_rig), "project"), &project) && !project);
+    for (s64 i = 0; i < json_count(declarations); i++) {
+        Json *d = json_item(declarations, i);
+        if (json_int(json_get(d, "file")) == 0) continue;
+        String kind = json_text(json_get(d, "kind"));
+        CHECK(!string_eq(kind, str("local")) && !string_eq(kind, str("parameter")));
+        CHECK(!json_get(d, "scope"));
+    }
+    // print's declaration, with its parameters' texts for signature help.
+    s64 print = lsp_check_declaration(index, print_rig, "print");
+    CHECK(print >= 0);
+    Json *parameters = json_get(json_item(declarations, print), "parameters");
+    CHECK_EQ(json_count(parameters), 2);
+    CHECK_STR(json_text(json_item(parameters, 0)), "format: string");
+    CHECK_STR(json_text(json_item(parameters, 1)), "args: ..Any");
+    CHECK_STR(json_text(json_get(json_item(declarations, print), "visibility")), "export");
+    // print's call in main, and Basic's own calls of print (memory_debugger.rig's)
+    // and of print_formatted, in print.rig, which print.rig declares.
+    s64 formatted = lsp_check_declaration(index, print_rig, "print_formatted");
+    CHECK(formatted >= 0);
+    s64 from_main = 0, from_basic = 0, inside_print_rig = 0;
+    Json *references = json_get(index, "references");
+    for (s64 i = 0; i < json_count(references); i++) {
+        Json *r = json_item(references, i);
+        s64 file = json_int(json_item(r, 0)), declaration = json_int(json_item(r, 3));
+        if (declaration == print && file == 0) from_main++;
+        if (declaration == print && file > 0) from_basic++;
+        if (declaration == formatted && file == print_rig) inside_print_rig++;
+    }
+    CHECK_EQ(from_main, 1);
+    CHECK(from_basic >= 1);
+    CHECK(inside_print_rig >= 1);
+    // No scopes but the project's.
+    Json *scopes = json_get(index, "scopes");
+    CHECK_EQ(json_count(scopes), 1);
+    CHECK_EQ(json_int(json_get(json_item(scopes, 0), "file")), 0);
+    arena_free(&a);
+}
+
+TEST(lsp_check_display_texts) {
+    // Each kind of declaration's display text, its visibility at the top
+    // level, its comment's range, the struct or enum its type is of, and a
+    // := variable's inferred type.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "display");
+    String fields = {};
+    for (s32 i = 0; i < 45; i++) fields = string_printf(&a, STR_FMT " f%02d: int;", STR_ARG(fields), i);
+    String text = string_printf(&a,
+                                "#import \"Basic\";\n"
+                                "\n"
+                                "// A point.\n"
+                                "// Two lines.\n"
+                                "Vec2 :: struct {\n"
+                                "    x: float32;  // across\n"
+                                "    y: float32;\n"
+                                "}\n"
+                                "\n"
+                                "#scope_module\n"
+                                "\n"
+                                "Access :: enum { READ; WRITE :: 4; }\n"
+                                "\n"
+                                "#scope_file\n"
+                                "\n"
+                                "LONG :: \"0123456789012345678901234567890123456789012345678901234567890123456789"
+                                "012345678901234567890123456789\";\n"
+                                "\n"
+                                "bigger :: (a: $T, b: T) -> T { if a > b { return a; } return b; }\n"
+                                "\n"
+                                "total :: (values: ..int) -> int { return 0; }\n"
+                                "\n"
+                                "Big :: struct {" STR_FMT " }\n"
+                                "\n"
+                                "main :: () {\n"
+                                "    m := Access.READ;\n"
+                                "    p: *Vec2;\n"
+                                "    w := Vec2.{1, 2};\n"
+                                "    s :: 3;\n"
+                                "    print(\"{}\\n\", bigger(1, 2));\n"
+                                "}\n",
+                                STR_ARG(fields));
+    String main = lsp_check_write_file(&a, dir, "main.rig", text);
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    Json *declarations = json_get(index, "declarations");
+    s64 vec2 = lsp_check_declaration(index, 0, "Vec2");
+    s64 access = lsp_check_declaration(index, 0, "Access");
+    Json *d = json_item(declarations, vec2);
+    CHECK_STR(json_text(json_get(d, "display")), "Vec2 :: struct { x: float32; y: float32; }");
+    CHECK_STR(json_text(json_get(d, "visibility")), "export");
+    CHECK_EQ(json_count(json_get(d, "members")), 2);
+    Json *comment = json_get(d, "comment");
+    CHECK_STR(names_comment_text(&a, text, json_int(json_item(comment, 0)), json_int(json_item(comment, 1))),
+              "A point.\nTwo lines.");
+    CHECK_EQ(json_int(json_item(comment, 0)), 18);
+
+    d = json_item(declarations, access);
+    CHECK_STR(json_text(json_get(d, "display")), "Access :: enum { READ; WRITE :: 4; }");
+    CHECK_STR(json_text(json_get(d, "visibility")), "module");
+    Json *members = json_get(d, "members");
+    CHECK_EQ(json_count(members), 2);
+    Json *read = json_item(declarations, json_int(json_item(members, 0)));
+    CHECK_STR(json_text(json_get(read, "name")), "READ");
+    CHECK_STR(json_text(json_get(read, "kind")), "enum member");
+    CHECK_STR(json_text(json_get(read, "display")), "Access.READ");
+    CHECK(!json_get(read, "visibility"));
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "LONG"));
+    CHECK_STR(json_text(json_get(d, "visibility")), "file");
+    CHECK_STR(json_text(json_get(d, "display")),
+              "LONG :: \"0123456789012345678901234567890123456789012345678901234567890123456789012345678...");
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "bigger"));
+    CHECK_STR(json_text(json_get(d, "display")), "bigger :: (a: $T, b: T) -> T");
+    CHECK_EQ(json_count(json_get(d, "parameters")), 2);
+    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "a: $T");
+    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 1)), "b: T");
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "total"));
+    CHECK_STR(json_text(json_item(json_get(d, "parameters"), 0)), "values: ..int");
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "Big"));
+    String big = json_text(json_get(d, "display"));
+    CHECK(big.count >= 24 && big.count <= 406);
+    if (big.count >= 24) {
+        CHECK(string_eq(string_slice(big, 0, 24), str("Big :: struct { f00: int")));
+        CHECK(string_eq(string_slice(big, big.count - 15, 15), str("f37: int; ... }")));  // 401 bytes
+    }
+    CHECK_EQ(json_count(json_get(d, "members")), 45);
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "m"));
+    CHECK_STR(json_text(json_get(d, "display")), "m: Access");
+    CHECK_STR(json_text(json_get(d, "inferred")), "Access");
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), access);
+    CHECK(json_get(d, "scope") != nullptr);
+    CHECK(!json_get(d, "visibility"));
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "p"));
+    CHECK_STR(json_text(json_get(d, "display")), "p: *Vec2");
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+    CHECK(!json_get(d, "inferred"));
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "w"));
+    CHECK_STR(json_text(json_get(d, "inferred")), "Vec2");
+    CHECK_EQ(json_int(json_get(d, "type_declaration")), vec2);
+
+    d = json_item(declarations, lsp_check_declaration(index, 0, "s"));
+    CHECK_STR(json_text(json_get(d, "kind")), "constant");
+    CHECK_STR(json_text(json_get(d, "display")), "s :: 3");
+    CHECK(!json_get(d, "visibility"));
+    CHECK(json_get(d, "scope") != nullptr);
     arena_free(&a);
 }

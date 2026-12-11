@@ -6487,6 +6487,21 @@ struct Lsp_Index_File {
     String text;   // the text it was checked with, its overlay's or the disk's; none for a made file
     bool project;
     bool made;
+    String module;  // its module's name, empty for the program's
+};
+
+// A declaration of an index, as a dump shows it.
+struct Lsp_Index_Declaration {
+    s64 file, at;
+    s64 line, col;  // at's
+    String name;
+    String shown;  // a project file's PATH:L:C; a read-only one's <MODULE.NAME>
+};
+
+// A scope of an index, as a dump shows it: its file and its start, L:C.
+struct Lsp_Index_Scope {
+    s64 file;
+    String start;
 };
 
 // The groups of a dump's lines, in their order.
@@ -6586,19 +6601,314 @@ static String lsp_index_place(Arena *a, Array<Lsp_Index_File> files, s64 file, s
     return {};
 }
 
+// The names of the modules `imports` (indexes of `modules`) holds, in
+// *names: "A, B", or "-" for none. Or why they aren't modules.
+static String lsp_index_module_names(Arena *a, const Json *modules, const Json *imports, String *names) {
+    if (!imports || imports->kind != JSON_ARRAY) return str("not an array");
+    *names = imports->count ? String{} : str("-");
+    for (s64 i = 0; i < imports->count; i++) {
+        s64 module = -1;
+        String name = {};
+        if (!modules || !lsp_index_int(imports->items[i], &module) || module < 0 || module >= modules->count ||
+            !json_string(json_get(modules->items[module], "name"), &name)) {
+            return string_printf(a, "item %lld isn't one of 'modules'", (long long)i);
+        }
+        if (module == 0) name = str("program");
+        *names = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(*names), i ? ", " : "", STR_ARG(name));
+    }
+    return {};
+}
+
+// A range [start, end] of file `file` of an index, the JSON array `range`,
+// as "L:C-L:C" in *shown, its start's line and column in *line and *col.
+// Or why it isn't one.
+static String lsp_index_range(Arena *a, Array<Lsp_Index_File> files, s64 file, const Json *range, String *shown,
+                              s64 *line, s64 *col) {
+    s64 start = -1, end = -1, end_line = 0, end_col = 0;
+    String ignored = {};
+    if (!range || range->kind != JSON_ARRAY || range->count != 2 || !lsp_index_int(range->items[0], &start) ||
+        !lsp_index_int(range->items[1], &end)) {
+        return str("its range isn't [start, end]");
+    }
+    if (end < start) return str("its range ends before it starts");
+    String why = lsp_index_place(a, files, file, start, &ignored, line, col);
+    if (!why.count) why = lsp_index_place(a, files, file, end, &ignored, &end_line, &end_col);
+    if (!why.count) {
+        *shown = string_printf(a, "%lld:%lld-%lld:%lld", (long long)*line, (long long)*col, (long long)end_line,
+                               (long long)end_col);
+    }
+    return why;
+}
+
+// The declarations, references, strings and scopes of `index` (lsp_check.h's)
+// as a dump's lines, added to *lines: those of the project's files alone.
+// Or why they aren't right.
+static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File> files,
+                              Array<Lsp_Index_Line> *lines) {
+    const Json *declarations = json_get(index, "declarations");
+    const Json *references = json_get(index, "references");
+    const Json *strings = json_get(index, "strings");
+    const Json *scopes_json = json_get(index, "scopes");
+    const Json *lists[] = {declarations, references, strings, scopes_json};
+    for (const Json *list : lists) {
+        if (!list || list->kind != JSON_ARRAY) return str("the index lacks its declarations, references, strings or scopes");
+    }
+    String why = {};
+    Array<Lsp_Index_Declaration> declared = {};
+    Array<Lsp_Index_Scope> scopes = {};
+    // First what the lines name: each declaration's place, each scope's start.
+    for (s64 i = 0; i < declarations->count && !why.count; i++) {
+        const Json *d = declarations->items[i];
+        Lsp_Index_Declaration declaration = {};
+        if (!json_string(json_get(d, "name"), &declaration.name) || !lsp_index_int(json_get(d, "file"), &declaration.file) ||
+            !lsp_index_int(json_get(d, "at"), &declaration.at)) {
+            why = string_printf(a, "declarations[%lld] lacks its name, file or place", (long long)i);
+            break;
+        }
+        why = lsp_index_place(a, files, declaration.file, declaration.at, &declaration.shown, &declaration.line,
+                              &declaration.col);
+        if (why.count) {
+            why = string_printf(a, "declarations[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        const Lsp_Index_File *f = &files[declaration.file];
+        String written = string_slice(f->text, declaration.at,
+                                      declaration.at + declaration.name.count <= f->text.count ? declaration.name.count : 0);
+        if (!string_eq(written, declaration.name)) {
+            why = string_printf(a, "declarations[%lld], '" STR_FMT "', isn't written at " STR_FMT, (long long)i,
+                                STR_ARG(declaration.name), STR_ARG(declaration.shown));
+            break;
+        }
+        if (!f->project && f->module.count) {
+            declaration.shown = string_printf(a, "<" STR_FMT "." STR_FMT ">", STR_ARG(f->module), STR_ARG(declaration.name));
+        }
+        array_add(&declared, declaration);
+    }
+    for (s64 i = 0; i < scopes_json->count && !why.count; i++) {
+        const Json *s = scopes_json->items[i];
+        Lsp_Index_Scope scope = {};
+        String range = {};
+        s64 line = 0, col = 0;
+        if (!lsp_index_int(json_get(s, "file"), &scope.file)) {
+            why = string_printf(a, "scopes[%lld] has no file", (long long)i);
+        } else if (scope.file < 0 || scope.file >= files.count || !files[scope.file].project) {
+            why = string_printf(a, "scopes[%lld] isn't in one of the project's files", (long long)i);
+        } else {
+            why = lsp_index_range(a, files, scope.file, json_get(s, "range"), &range, &line, &col);
+            if (why.count) why = string_printf(a, "scopes[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+        }
+        scope.start = string_printf(a, "%lld:%lld", (long long)line, (long long)col);
+        array_add(&scopes, scope);
+    }
+
+    // The declarations of the project's files.
+    for (s64 i = 0; i < declarations->count && !why.count; i++) {
+        const Json *d = declarations->items[i];
+        const Lsp_Index_Declaration *declaration = &declared[i];
+        String kind = {}, display = {}, range = {};
+        s64 line = 0, col = 0;
+        if (!json_string(json_get(d, "kind"), &kind) || !json_string(json_get(d, "display"), &display)) {
+            why = string_printf(a, "declarations[%lld] lacks its kind or display", (long long)i);
+            break;
+        }
+        why = lsp_index_range(a, files, declaration->file, json_get(d, "range"), &range, &line, &col);
+        if (why.count) {
+            why = string_printf(a, "declarations[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        if (!files[declaration->file].project) continue;
+        String text = string_printf(a, "%s " STR_FMT " " STR_FMT " " STR_FMT " " STR_FMT,
+                                    LSP_INDEX_GROUPS[LSP_INDEX_DECLARATION], STR_ARG(declaration->shown),
+                                    STR_ARG(declaration->name), STR_ARG(kind), STR_ARG(range));
+        s64 scope = -1, type = -1;
+        String visibility = {}, inferred = {};
+        if (json_get(d, "scope")) {
+            if (!lsp_index_int(json_get(d, "scope"), &scope) || scope < 0 || scope >= scopes.count) {
+                why = string_printf(a, "declarations[%lld]'s scope isn't one", (long long)i);
+                break;
+            }
+            text = string_printf(a, STR_FMT " scope " STR_FMT, STR_ARG(text), STR_ARG(scopes[scope].start));
+        }
+        if (json_get(d, "visibility")) {
+            json_string(json_get(d, "visibility"), &visibility);
+            text = string_printf(a, STR_FMT " " STR_FMT, STR_ARG(text), STR_ARG(visibility));
+        }
+        text = string_printf(a, STR_FMT " \"" STR_FMT "\"", STR_ARG(text), STR_ARG(display));
+        if (json_get(d, "comment")) {
+            why = lsp_index_range(a, files, declaration->file, json_get(d, "comment"), &range, &line, &col);
+            if (why.count) {
+                why = string_printf(a, "declarations[%lld]'s comment: " STR_FMT, (long long)i, STR_ARG(why));
+                break;
+            }
+            text = string_printf(a, STR_FMT " comment " STR_FMT, STR_ARG(text), STR_ARG(range));
+        }
+        if (json_get(d, "type_declaration")) {
+            if (!lsp_index_int(json_get(d, "type_declaration"), &type) || type < 0 || type >= declared.count) {
+                why = string_printf(a, "declarations[%lld]'s type_declaration isn't one", (long long)i);
+                break;
+            }
+            text = string_printf(a, STR_FMT " type " STR_FMT, STR_ARG(text), STR_ARG(declared[type].shown));
+        }
+        if (json_get(d, "inferred")) {
+            json_string(json_get(d, "inferred"), &inferred);
+            text = string_printf(a, STR_FMT " inferred \"" STR_FMT "\"", STR_ARG(text), STR_ARG(inferred));
+        }
+        const Json *members = json_get(d, "members");
+        if (members && members->kind == JSON_ARRAY && members->count) {
+            text = string_printf(a, STR_FMT " members ", STR_ARG(text));
+            for (s64 m = 0; m < members->count && !why.count; m++) {
+                s64 member = -1;
+                if (!lsp_index_int(members->items[m], &member) || member < 0 || member >= declared.count) {
+                    why = string_printf(a, "declarations[%lld]'s members[%lld] isn't one", (long long)i, (long long)m);
+                    break;
+                }
+                text = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(text), m ? "," : "", STR_ARG(declared[member].shown));
+            }
+        }
+        const Json *parameters = json_get(d, "parameters");
+        if (parameters && parameters->kind == JSON_ARRAY && parameters->count) {
+            text = string_printf(a, STR_FMT " parameters ", STR_ARG(text));
+            for (s64 p = 0; p < parameters->count; p++) {
+                String parameter = {};
+                json_string(parameters->items[p], &parameter);
+                text = string_printf(a, STR_FMT "%s\"" STR_FMT "\"", STR_ARG(text), p ? ", " : "", STR_ARG(parameter));
+            }
+        }
+        if (!why.count) {
+            array_add(lines, Lsp_Index_Line{LSP_INDEX_DECLARATION, files[declaration->file].shown, declaration->line,
+                                            declaration->col, text});
+        }
+    }
+
+    // The references and strings written in the project's files.
+    for (s64 i = 0; i < references->count && !why.count; i++) {
+        const Json *r = references->items[i];
+        s64 file = -1, at = -1, length = -1, declaration = -1, flags = 0, line = 0, col = 0;
+        String shown = {};
+        if (!r || r->kind != JSON_ARRAY || r->count < 4 || r->count > 5 || !lsp_index_int(r->items[0], &file) ||
+            !lsp_index_int(r->items[1], &at) || !lsp_index_int(r->items[2], &length) ||
+            !lsp_index_int(r->items[3], &declaration) || (r->count == 5 && !lsp_index_int(r->items[4], &flags)) ||
+            declaration < 0 || declaration >= declared.count || (r->count == 5 && (flags < 1 || flags > 3))) {
+            why = string_printf(a, "references[%lld] isn't [file, at, length, declaration, flags]", (long long)i);
+            break;
+        }
+        why = lsp_index_place(a, files, file, at, &shown, &line, &col);
+        if (why.count) {
+            why = string_printf(a, "references[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        String written = at + length <= files[file].text.count ? string_slice(files[file].text, at, length) : String{};
+        if (!string_eq(written, declared[declaration].name)) {
+            why = string_printf(a, "references[%lld], at " STR_FMT ", isn't its declaration's name, '" STR_FMT "'",
+                                (long long)i, STR_ARG(shown), STR_ARG(declared[declaration].name));
+            break;
+        }
+        if (!files[file].project) continue;
+        String text = string_printf(a, "%s " STR_FMT " -> " STR_FMT "%s%s", LSP_INDEX_GROUPS[LSP_INDEX_REFERENCE],
+                                    STR_ARG(shown), STR_ARG(declared[declaration].shown),
+                                    flags & 1 ? " dependent" : "", flags & 2 ? " implicit" : "");
+        array_add(lines, Lsp_Index_Line{LSP_INDEX_REFERENCE, files[file].shown, line, col, text});
+    }
+    for (s64 i = 0; i < strings->count && !why.count; i++) {
+        const Json *s = strings->items[i];
+        s64 file = -1, at = -1, length = -1, target = -1, line = 0, col = 0, end_line = 0, end_col = 0;
+        String shown = {}, ignored = {};
+        if (!s || s->kind != JSON_ARRAY || s->count != 4 || !lsp_index_int(s->items[0], &file) ||
+            !lsp_index_int(s->items[1], &at) || !lsp_index_int(s->items[2], &length) ||
+            !lsp_index_int(s->items[3], &target) || length < 2 || target < 0 || target >= files.count) {
+            why = string_printf(a, "strings[%lld] isn't [file, at, length, target]", (long long)i);
+            break;
+        }
+        why = lsp_index_place(a, files, file, at, &shown, &line, &col);
+        if (!why.count) why = lsp_index_place(a, files, file, at + length, &ignored, &end_line, &end_col);
+        if (why.count) {
+            why = string_printf(a, "strings[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        if (!files[file].project) continue;
+        String text = string_printf(a, "%s " STR_FMT "-%lld:%lld -> " STR_FMT, LSP_INDEX_GROUPS[LSP_INDEX_STRING],
+                                    STR_ARG(shown), (long long)end_line, (long long)end_col,
+                                    STR_ARG(files[target].shown));
+        array_add(lines, Lsp_Index_Line{LSP_INDEX_STRING, files[file].shown, line, col, text});
+    }
+
+    // The scopes, each with the declarations it holds.
+    for (s64 i = 0; i < scopes_json->count && !why.count; i++) {
+        const Json *s = scopes_json->items[i];
+        String range = {};
+        s64 parent = -1, line = 0, col = 0;
+        why = lsp_index_range(a, files, scopes[i].file, json_get(s, "range"), &range, &line, &col);
+        if (!why.count && (!lsp_index_int(json_get(s, "parent"), &parent) || parent < -1 || parent >= i)) {
+            why = str("its parent isn't a scope before it, or -1");
+        }
+        const Json *names = json_get(s, "names");
+        if (!why.count && (!names || names->kind != JSON_ARRAY)) why = str("it has no names");
+        if (why.count) {
+            why = string_printf(a, "scopes[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        String text = string_printf(a, "%s " STR_FMT ":" STR_FMT " parent " STR_FMT, LSP_INDEX_GROUPS[LSP_INDEX_SCOPE],
+                                    STR_ARG(files[scopes[i].file].shown), STR_ARG(range),
+                                    STR_ARG(parent >= 0 ? scopes[parent].start : str("-")));
+        for (s64 v = 0; v < names->count && !why.count; v++) {
+            const Json *item = names->items[v];
+            s64 declaration = -1, from = -1, from_line = 0, from_col = 0, at_line = 0, at_col = 0;
+            String ignored = {};
+            if (!item || item->kind != JSON_ARRAY || item->count != 2 || !lsp_index_int(item->items[0], &declaration) ||
+                !lsp_index_int(item->items[1], &from) || declaration < 0 || declaration >= declared.count ||
+                declared[declaration].file != scopes[i].file) {
+                why = string_printf(a, "scopes[%lld].names[%lld] isn't [a declaration of its file, from]", (long long)i,
+                                    (long long)v);
+                break;
+            }
+            why = lsp_index_place(a, files, scopes[i].file, from, &ignored, &from_line, &from_col);
+            if (!why.count) {
+                why = lsp_index_place(a, files, scopes[i].file, declared[declaration].at, &ignored, &at_line, &at_col);
+            }
+            text = string_printf(a, STR_FMT "%s " STR_FMT " %lld:%lld from %lld:%lld", STR_ARG(text), v ? "," : "",
+                                 STR_ARG(declared[declaration].name), (long long)at_line, (long long)at_col,
+                                 (long long)from_line, (long long)from_col);
+        }
+        if (!why.count) array_add(lines, Lsp_Index_Line{LSP_INDEX_SCOPE, files[scopes[i].file].shown, line, col, text});
+    }
+    array_free(&declared);
+    array_free(&scopes);
+    return why;
+}
+
 // The dump of `index`, rig lsp-check's answer for a program checked from
 // `directory` (absolute) with `overlays`, the input's (absolute paths and
 // their texts), in *dump: a line for each entry, grouped in
 // LSP_INDEX_GROUPS' order, each group sorted by its places' files, lines
 // and columns, then its text:
 //
-//   file PATH project              each of the project's files
+//   file PATH project [imports MODULE, ...]   each of the project's files, the
+//                                  modules its own #imports import
 //   file PATH made                 module mode's made main file
 //   diagnostic PATH:L:C-L:C "MESSAGE" [related [PATH:L:C ]"LINE"]...
 //   diagnostic "MESSAGE" ...       one at no place
+//   string PATH:L:C-L:C -> FILE    a #load's or #import's string, the file it names
+//   declaration PATH:L:C NAME KIND L:C-L:C [scope L:C] [VISIBILITY] "DISPLAY"
+//       [comment L:C-L:C] [type DECLARATION] [inferred "TYPE"]
+//       [members DECLARATION,...] [parameters "TEXT", ...]
+//                                  a declaration, at its name, its range, the
+//                                  start of its scope, and the rest as the
+//                                  index has them (lsp_check.h)
+//   reference PATH:L:C -> DECLARATION [dependent] [implicit]
+//   scope PATH:L:C-L:C parent L:C|- [NAME L:C from L:C, ...]
+//                                  a scope, the start of the one around it,
+//                                  and each name it holds, its place and
+//                                  where it's visible from
+//   module NAME imports MODULE, ...|-
+//                                  the program's module ("program") and each
+//                                  whose module.rig is the project's
 //
-// A read-only file's own entry isn't shown, so a change to Preload or Basic
-// changes no .out. Each file's hash must be its text's (hash_string), the
+// A DECLARATION is its name's place, PATH:L:C, or a read-only file's
+// <MODULE.NAME>. A read-only file's own entries aren't shown, nor its
+// module's, so a change to Preload or Basic changes no .out; but each is
+// checked: its places in its file's text, a reference's text its
+// declaration's name, its ids those of the index's entries. Each file's
+// hash must be its text's (hash_string), the
 // overlay's when it has one, else the disk's, but a made file's, which is on
 // no disk. {} when the index is right, else what isn't.
 static String lsp_index_dump(Arena *a, const Json *index, String directory, Array<String> overlay_paths,
@@ -6654,12 +6964,16 @@ static String lsp_index_dump(Arena *a, const Json *index, String directory, Arra
             break;
         }
         file.shown = lsp_index_relative(a, path, directory);
+        const Json *m = modules && module >= 0 && module < modules->count ? modules->items[module] : nullptr;
+        if (loaded && !(m && json_string(json_get(m, "name"), &file.module))) {
+            why = string_printf(a, "files[%lld]'s module isn't one of 'modules'", (long long)i);
+            break;
+        }
         if (!file.project && !made) {
             // A read-only file: by its module's name.
-            const Json *m = modules && module >= 0 && module < modules->count ? modules->items[module] : nullptr;
-            String name = {};
+            String name = file.module;
             s64 module_file = -1;
-            if (m && json_string(json_get(m, "name"), &name) && name.count) {
+            if (name.count) {
                 lsp_index_int(json_get(m, "file"), &module_file);
                 String last = path;
                 for (s64 c = path.count; c > 0; c--) {
@@ -6677,6 +6991,17 @@ static String lsp_index_dump(Arena *a, const Json *index, String directory, Arra
         if (file.project || file.made) {
             String text = string_printf(a, "%s " STR_FMT " %s", LSP_INDEX_GROUPS[LSP_INDEX_FILE], STR_ARG(file.shown),
                                         file.made ? "made" : "project");
+            const Json *imports = json_get(f, "imports");
+            if (imports) {
+                String names = {};
+                why = lsp_index_module_names(a, modules, imports, &names);
+                if (why.count || !imports->count) {
+                    why = string_printf(a, "files[%lld]'s imports: " STR_FMT, (long long)i,
+                                        STR_ARG(why.count ? why : str("empty, but written")));
+                    break;
+                }
+                text = string_printf(a, STR_FMT " imports " STR_FMT, STR_ARG(text), STR_ARG(names));
+            }
             array_add(&lines, Lsp_Index_Line{LSP_INDEX_FILE, file.shown, 0, 0, text});
         }
     }
@@ -6740,6 +7065,34 @@ static String lsp_index_dump(Arena *a, const Json *index, String directory, Arra
         }
         line.text = text;
         if (!why.count) array_add(&lines, line);
+    }
+
+    if (!why.count && loaded) why = lsp_index_names(a, index, files, &lines);
+    // The modules: the program's, and those whose module.rig is the
+    // project's.
+    s64 preload = -2;
+    if (!why.count && loaded &&
+        (!lsp_index_int(json_get(index, "preload"), &preload) || preload < -1 || preload >= modules->count)) {
+        why = str("the index's preload isn't one of its modules, or -1");
+    }
+    for (s64 i = 0; !why.count && loaded && i < modules->count; i++) {
+        const Json *m = modules->items[i];
+        s64 file = -2;
+        String name = {}, imports = {};
+        if (!json_string(json_get(m, "name"), &name) || !lsp_index_int(json_get(m, "file"), &file) ||
+            file < -1 || file >= files.count) {
+            why = string_printf(a, "modules[%lld] lacks its name, or its file isn't right", (long long)i);
+            break;
+        }
+        why = lsp_index_module_names(a, modules, json_get(m, "imports"), &imports);
+        if (why.count) {
+            why = string_printf(a, "modules[%lld]'s imports: " STR_FMT, (long long)i, STR_ARG(why));
+            break;
+        }
+        if (i > 0 && (file < 0 || !files[file].project)) continue;
+        String text = string_printf(a, "%s " STR_FMT " imports " STR_FMT, LSP_INDEX_GROUPS[LSP_INDEX_MODULE],
+                                    STR_ARG(i == 0 ? str("program") : name), STR_ARG(imports));
+        array_add(&lines, Lsp_Index_Line{LSP_INDEX_MODULE, {}, 0, 0, text});
     }
 
     if (!why.count) {

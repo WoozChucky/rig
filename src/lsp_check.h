@@ -92,6 +92,87 @@
 //     ("... 12 more calls") has neither.
 //   There is no severity: every diagnostic of Rig is an error (spec 9).
 //
+// Then, for a program loaded, what every name in it means: the names
+// index's (names.h), each entry by its file, an index of "files", and its
+// places, byte offsets into that file's text.
+//
+// Each file is the project's or read-only ("project", above). A read-only
+// file's entries are lean, since the editor changes none of it and every
+// program that imports Basic has it: its top-level declarations, their
+// fields and enum members, its strings and every reference to a
+// declaration kept, its own included, so going to a definition works
+// inside a library too; but no locals or parameters, no scopes. (A
+// procedure's declaration holds its parameters' display texts, which is
+// what signature help needs of them.) Nothing of module mode's made main
+// file is in them, nor any declaration whose name isn't written at its
+// place: rig test's made main, a for's implicit it.
+//
+// - "declarations": each an object, its id its index here (valid in this
+//   index alone; across indexes a declaration is its file's path and its
+//   name's offset):
+//   - "name", as written; "kind", names_kind's word ("procedure",
+//     "struct", "union", "enum", "enum member", "field", "constant",
+//     "global", "local", "parameter", "module", "library");
+//   - "file"; "at", the offset of its name, which is name's bytes long
+//     (a $T's after its '$');
+//   - "range": the declaration's whole node, from its first byte (a
+//     using's or a $'s) to just past its ';' or its '}';
+//   - "scope": the "scopes" entry that holds it, the first of them, when
+//     a scope holds it (names.h's Scopes: a local, a parameter, a local
+//     constant, an enum's member);
+//   - "visibility": a top-level declaration's (a taken or untaken top-level
+//     #if's branch's included): "export", "module" or "file", the #scope_*
+//     before it in its file (spec 2.14). With a file's "module" and
+//     "imports", each module's "imports" and "preload", an editor lists
+//     the names a file's top level sees as the checker does (check.h's
+//     check_visible_names): the file's own "file" ones, its module's, the
+//     "export" ones of the modules imported, then Preload's;
+//   - "display": what it is, on one line, each run of spaces, line breaks
+//     and comments one space:
+//     - a procedure, its text from its name to its body's '{' (or its
+//       #modify block, or its end, its ';' left out):
+//       "max :: (a: $T, b: T) -> T", "puts :: (s: *u8) -> s32 #foreign libc";
+//     - a struct, a union or an enum, its text to its members' '{', then
+//       each member's own text, ending in ';', then '}':
+//       "Vec2 :: struct { x: float32; y: float32; }", a generic struct's
+//       #modify block left out; past 400 bytes, the members that don't
+//       fit are left out, for " ... }";
+//     - a constant, its text with its ';' left out, "x :: 1" or
+//       "x : int : 1", its value cut to 80 bytes and "..." when longer;
+//     - a global, a local, a parameter or a field, "NAME: TYPE", its
+//       checked type's name (type_name), a ..T parameter's "NAME: ..T";
+//       with its type unknown (an error, or no compile-time code run), its
+//       name alone; but a generic procedure's own parameter, which only its
+//       instances check, its type as written, "a: $T";
+//     - an enum's member, "ENUM.NAME";
+//     - a named import or a library, its text with its ';' left out; a
+//       procedure's or a constant's the parser gave up on, its name;
+//   - "comment": the range of the // lines right above it (names.h's
+//     names_comment_range, from the first line's // to the end of the
+//     last), when it has one: names_comment_text gives their text;
+//   - "type_declaration": for a global, a local, a parameter, a field or
+//     a constant whose type, its pointers, arrays, views and resizable
+//     arrays peeled off, is a struct, a union or an enum the index
+//     declares (a struct instance's generic), that declaration's id;
+//   - "inferred": a := variable's type's name, when it's known (an inlay
+//     hint);
+//   - "members": a struct's, a union's or an enum's fields or members, in
+//     order, ids (an anonymous member's fields in its place);
+//   - "parameters": a procedure's parameters' display texts, in order, when
+//     it has any.
+//   A generic's declarations are its own, never an instance's (names.h).
+// - "references": each where a name is written that means a declaration
+//   of the index (names.h's References), an array: [file, at, length,
+//   declaration], then its flags (names.h's Name_Flags: 1 dependent, 2
+//   implicit) when they aren't 0. A declaration's own name is none.
+// - "strings": each #load's or #import's string, its quotes included, an
+//   array: [file, at, length, target], target the file it names (an
+//   import's module's module.rig).
+// - "scopes": the project's files' scopes (names.h's Scopes), each an
+//   object: "file", "range", "parent" (the scope around it, an earlier
+//   entry, -1 for none) and "names", each declaration it holds and the
+//   offset it's visible from, [declaration, from].
+//
 // Its standard output is the index's alone: what the program's code prints
 // while it's checked, a #run's Rig print or the C it calls (every C
 // library of the process, lsp_os.h's lsp_check_stdio), goes to its

@@ -946,16 +946,17 @@ s32 names_declaration_at(Names *n, Position at) {
 
 // Comments.
 
-String names_comment(Arena *a, String text, Position start) {
-    if (start.line < 1 || start.col < 1) return {};  // a node the checker made, at no place
-    s64 line = diag_line_start(text, start.line);
-    for (s64 i = line; i < line + start.col - 1 && i < text.count; i++) {
-        if (!blank(text.data[i])) return {};  // the declaration doesn't start its line
+// The comment above the declaration at column `col` of the line that starts
+// at byte `line` of `text`, whose line 1 starts at `lowest` (after a
+// byte-order mark): its range, as names_comment_range gives it. False when
+// it has none, or the declaration doesn't start its line.
+static bool comment_range(String text, s64 lowest, s64 line, s32 col, s64 *from, s64 *to) {
+    for (s64 i = line; i < line + col - 1 && i < text.count; i++) {
+        if (!blank(text.data[i])) return false;  // the declaration doesn't start its line
     }
     // Up from the line above, while each line's first characters other
     // than blanks are //: `first` is where the run's first line starts.
     s64 first = line;
-    s64 lowest = diag_line_start(text, 1);  // line 1's start, after a byte-order mark
     while (first > lowest) {
         s64 above = first - 1;  // the '\n' that ends the line above
         while (above > lowest && text.data[above - 1] != '\n') above--;
@@ -964,23 +965,51 @@ String names_comment(Arena *a, String text, Position start) {
         if (i + 1 >= first || text.data[i] != '/' || text.data[i + 1] != '/') break;
         first = above;
     }
+    if (first == line) return false;
+    // From the first line's //, to the last line's end: before the '\n'
+    // that ends it, and a '\r' before that.
+    while (blank(text.data[first])) first++;
+    s64 end = line - 1;
+    if (end > first && text.data[end - 1] == '\r') end--;
+    *from = first;
+    *to = end;
+    return true;
+}
+
+bool names_comment_range(Names *n, Position start, s64 *from, s64 *to) {
+    // A node the checker made, at no place, or at none of the file's lines.
+    if (offset_of(n, start) < 0) return false;
+    Array<s64> *starts = line_starts_of(n, start.file);
+    return comment_range(n->d->files[start.file].text, (*starts)[0], (*starts)[start.line - 1], start.col, from, to);
+}
+
+String names_comment_text(Arena *a, String text, s64 from, s64 to) {
     // Each line, without its blanks, its // and one space after it.
     Array<u8> out = {};
-    for (s64 at = first; at < line;) {
+    for (s64 at = from; at < to;) {
         s64 end = at;
-        while (end < line && text.data[end] != '\n') end++;
+        while (end < to && text.data[end] != '\n') end++;
         s64 i = at;
         while (i < end && blank(text.data[i])) i++;
         i += 2;
         if (i < end && text.data[i] == ' ') i++;
         s64 stop = end > i && text.data[end - 1] == '\r' ? end - 1 : end;
-        if (out.count) array_add(&out, (u8)'\n');
+        if (out.count) array_add(&out, (u8)'\n');  // a run's first lines, if empty, are left out
         for (; i < stop; i++) array_add(&out, text.data[i]);
         at = end + 1;
     }
     String comment = string_copy(a, {out.data, out.count});
     array_free(&out);
     return comment;
+}
+
+String names_comment(Arena *a, String text, Position start) {
+    if (start.line < 1 || start.col < 1) return {};  // a node the checker made, at no place
+    s64 from = 0, to = 0;
+    if (!comment_range(text, diag_line_start(text, 1), diag_line_start(text, start.line), start.col, &from, &to)) {
+        return {};
+    }
+    return names_comment_text(a, text, from, to);
 }
 
 // The dump.

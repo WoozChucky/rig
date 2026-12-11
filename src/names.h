@@ -267,8 +267,26 @@ s32 names_declaration_at(Names *n, Position at);
 // characters other than spaces and tabs are //, each without them and one
 // space after them, joined by '\n'. Empty when there's none, and when the
 // declaration doesn't start its line (a field after another on one line, a
-// parameter). In arena a.
+// parameter). In arena a. It is names_comment_text of the range
+// names_comment_range finds, with the line's start found by walking the
+// text from its first byte, so the dump's comments read as rig lsp-check's.
 String names_comment(Arena *a, String text, Position start);
+
+// Where the comment of the declaration that starts at `start`, in file
+// start.file of n's program, is (names_comment's lines): from the first
+// line's // to the end of the last line, before its '\r' or '\n', in
+// *from and *to, byte offsets into the file's text. False when it has
+// none. The line's start is the names index's (offset_of's), made once per
+// file, so finding every declaration's comment costs no more than a walk
+// of the file (rig lsp-check's index holds the ranges alone: lsp_check.h).
+bool names_comment_range(Names *n, Position start, s64 *from, s64 *to);
+
+// The comment held in text's bytes from `from` to `to` (names_comment_range's
+// range): each line without the spaces and tabs before its //, the // and
+// one space after it, and a '\r' at its end, joined by '\n' (empty lines
+// before the first that isn't are left out), in arena a. A
+// language server's hover turns an index's comment into text with it.
+String names_comment_text(Arena *a, String text, s64 from, s64 to);
 
 // The kind's word in the dump: "procedure", "struct", "union", "enum",
 // "enum member", "field", "constant", "global", "local", "parameter",
