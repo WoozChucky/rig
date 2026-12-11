@@ -749,7 +749,8 @@
 // (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
 // answered trusted, its diagnostics must be among the trusted ones: a check
 // that runs no compile-time code says nothing the program doesn't have
-// (lsp_index_untrusted_test).
+// (lsp_index_untrusted_test). Trusted or not, like rig check, it writes
+// nothing.
 //
 // Then the specification's examples (spec_tests): every ```rig block of
 // docs/rig-spec.md but a file= one (below; its section 1.4 says so too),
@@ -8556,16 +8557,22 @@ static String lsp_index_check_in(Arena *a, String rig, const Program_Dir *place,
 // and its parse tree are big (hundreds of megabytes over the sweeps) and
 // dead once its heads are taken: only the heads, the stderr, why, and the
 // stdout of one that gave no index are kept, in `a`. One that answered has
-// no stdout in *result: its index is gone.
+// no stdout in *result: its index is gone. Like rig check, it must write
+// nothing (check_wrote): the server runs it on every pause in typing.
 static String lsp_index_check(Arena *a, String rig, const Program_Dir *place, String name, bool trusted,
                               Lsp_Index_Said *said, Process_Result *result) {
+    // rig build put an object here earlier; rig lsp-check mustn't make one.
+    remove(string_cstr(a, string_printf(a, ".build/" STR_FMT "%s", STR_ARG(name), OBJ)));
     Arena scratch = arena_make();
     String why = string_copy(a, lsp_index_check_in(&scratch, rig, place, name, trusted, said, result));
     said->heads = string_copy(a, said->heads);
     result->err = string_copy(a, result->err);
     result->out = said->answered ? String{} : string_copy(a, result->out);
     arena_free(&scratch);
-    return why;
+    if (why.count) return why;
+    String wrote = check_wrote(a, name);
+    if (wrote.count) return string_printf(a, "rig lsp-check wrote " STR_FMT, STR_ARG(wrote));
+    return {};
 }
 
 // rig lsp-check of a program of `place`, trusted, held to `expected`, what

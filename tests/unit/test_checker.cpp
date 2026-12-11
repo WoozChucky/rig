@@ -20873,6 +20873,24 @@ TEST(no_compile_time_code_run_unknown) {
     arena_free(&a);
 }
 
+TEST(no_compile_time_code_constant_run) {
+    // A #run whose operand is a constant already needs nothing run (spec
+    // 7.8): it keeps its value, so what it sizes and a local it gives a
+    // value to have their types, as trusted.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    const char *text = "N :: #run 3;\n"
+                       "arr: [N]int;\n"
+                       "main :: () { k := N; x: [N]int; }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text, &tree), "");
+    Ast_Const *n = (Ast_Const *)top_level_named(tree, "N");
+    CHECK_EQ(n->value->kind, AST_RUN);
+    Ast_Run *run = (Ast_Run *)n->value;
+    CHECK(run->is_constant);
+    CHECK(run->value != nullptr);
+    arena_free(&a);
+}
+
 TEST(no_compile_time_code_modify_unknown) {
     // A generic struct's #modify block doesn't run: its use has no
     // instance, and says nothing. Trusted, the block runs and refuses.

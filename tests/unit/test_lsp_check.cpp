@@ -10,8 +10,10 @@
 // still made; a file's own imports; a message's related lines and their
 // places; a read-only file's lean names, which keep its own links to its
 // top level; each kind of declaration's display text, visibility, comment
-// and type, and a struct's, an enum's and a procedure's in a body; and a
-// main at the main file's 1:1 under rig test, where its made main is. The
+// and type, and a struct's, an enum's and a procedure's in a body; a main
+// at the main file's 1:1 under rig test, where its made main is; and rig
+// test's own rules: no main needed, and a Testing it can't make a main
+// with said. The
 // command itself, its stdout set aside and its index whole, is
 // bin/run-tests' (tests/lsp/index).
 
@@ -1033,5 +1035,44 @@ TEST(lsp_check_test_mode_user_main) {
         CHECK_STR(json_text(json_get(d, "display")), "main :: ()");
     }
     CHECK_EQ(mains, 1);
+    arena_free(&a);
+}
+
+TEST(lsp_check_test_mode_no_main) {
+    // A test file with no tests yet and no main: rig test makes the main
+    // (Ast_File.test_program), so nothing is said, where program mode says
+    // that main is needed.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "test_no_main");
+    String main = lsp_check_write_file(&a, dir, "main.rig", str("#import \"Testing\";\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 0);
+    index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 1);
+    CHECK_STR(json_text(json_get(json_item(json_get(index, "diagnostics"), 0), "message")),
+              "a procedure called 'main' is needed");
+    arena_free(&a);
+}
+
+TEST(lsp_check_test_mode_missing_contract) {
+    // The project's own Testing, with no test_main: rig test can't make its
+    // main (test_add_main), and says so at the main file's 1:1, as here.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "missing_contract");
+    lsp_check_write_file(&a, dir, "modules/Testing/module.rig",
+                         str("Test_State :: struct { failed: bool; }\n"
+                             "Test :: struct { name: string; body: (*Test_State); }\n"));
+    String main = lsp_check_write_file(&a, dir, "main.rig",
+                                       str("#import \"Testing\";\n"
+                                           "test_a :: (t: *Test_State) #test {}\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_TEST);
+    Json *diagnostics = json_get(index, "diagnostics");
+    CHECK_EQ(json_count(diagnostics), 1);
+    Json *d = json_item(diagnostics, 0);
+    String message = json_text(json_get(d, "message"));
+    CHECK(starts_with(message, "rig test needs Testing's test_main, Test and Test_State; "));
+    CHECK(contains(message, " has no 'test_main'"));
+    CHECK_EQ(json_int(json_get(d, "file")), 0);
+    CHECK_EQ(json_int(json_item(json_get(d, "range"), 0)), 0);
     arena_free(&a);
 }
