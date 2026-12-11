@@ -1,0 +1,13 @@
+file unchecked_files/main.rig project
+file unchecked_files/windows.rig project
+string unchecked_files/main.rig:1:28-1:41 -> unchecked_files/windows.rig
+declaration unchecked_files/main.rig:2:1 main procedure 2:1-2:24 export "main :: ()"
+declaration unchecked_files/windows.rig:1:1 hello procedure 1:1-1:15 export "hello :: ()"
+reference unchecked_files/main.rig:2:14 -> unchecked_files/windows.rig:1:1
+scope unchecked_files/main.rig:2:12-2:24 parent -
+scope unchecked_files/windows.rig:1:13-1:15 parent -
+call unchecked_files/main.rig:2:19-2:21 -> unchecked_files/windows.rig:1:1
+unchecked unchecked_files/main.rig:1:50-1:72 if
+unchecked-file unchecked_files/deeper.rig
+unchecked-file unchecked_files/linux.rig
+module program imports -

@@ -1,0 +1,18 @@
+// Each argument and the parameter it fills: a '..T' parameter's and C's
+// '..' ones fill none of their own, and a generic's baked one keeps its
+// place.
+
+sum :: (first: int, rest: ..int) -> int { return first; }
+make :: ($T: Type, n: int) -> int { return n; }
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+// A field reached through an anonymous member: one type, the field's.
+Outer :: struct { union { key: int; other: float32; }; }
+
+main :: () {
+    a := sum(1, 2, 3);
+    b := make(int, 4);
+    printf("%d\n", a);
+    o: Outer;
+    c := o.key;
+}

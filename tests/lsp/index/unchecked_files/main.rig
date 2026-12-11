@@ -1,0 +1,2 @@
+#if OS == .WINDOWS { #load "windows.rig"; } else { #load "linux.rig"; }
+main :: () { hello(); }

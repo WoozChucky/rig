@@ -90,24 +90,32 @@ void lsp_check_input_free(Lsp_Check_Input *in) {
     array_free(&in->overlay_texts);
 }
 
-// The directory's own separators at its end are dropped first, so a root,
-// "/" or "C:\", is followed by the separator after it in `main`. A path
-// whose case folds to more or fewer bytes (a few letters outside ASCII
-// do) can't be cut where the folded one is, and stays as it is.
-String lsp_check_main_path(Arena *a, String main, String directory) {
+// Whether `path` is under `directory`, both absolute (on Windows by the
+// system's case folding, os_fold_case), *rest then what follows the
+// directory and the separator after it. The directory's own separators at
+// its end are dropped first, so a root, "/" or "C:\", is followed by the
+// separator after it in `path`. A path whose case folds to more or fewer
+// bytes (a few letters outside ASCII do) can't be cut where the folded one
+// is, and is under none.
+static bool lsp_check_under(Arena *a, String path, String directory, String *rest) {
     while (directory.count && is_separator(directory.data[directory.count - 1], HOST_IS_WINDOWS)) directory.count--;
-    String folded_main = os_fold_case(a, main), folded_directory = os_fold_case(a, directory);
-    if (folded_main.count != main.count || folded_directory.count != directory.count) return main;
+    String folded_path = os_fold_case(a, path), folded_directory = os_fold_case(a, directory);
+    if (folded_path.count != path.count || folded_directory.count != directory.count) return false;
     s64 n = directory.count;
-    if (main.count <= n + 1 || memcmp(folded_main.data, folded_directory.data, (size_t)n) != 0 ||
-        !is_separator(main.data[n], HOST_IS_WINDOWS)) {
-        return main;
+    if (path.count <= n + 1 || memcmp(folded_path.data, folded_directory.data, (size_t)n) != 0 ||
+        !is_separator(path.data[n], HOST_IS_WINDOWS)) {
+        return false;
     }
-    u8 *relative = (u8 *)arena_alloc(a, (u64)(main.count - n - 1), 1);
-    for (s64 i = n + 1; i < main.count; i++) {
-        relative[i - n - 1] = is_separator(main.data[i], HOST_IS_WINDOWS) ? '/' : main.data[i];
-    }
-    return {relative, main.count - n - 1};
+    *rest = string_slice(path, n + 1, path.count - n - 1);
+    return true;
+}
+
+String lsp_check_main_path(Arena *a, String main, String directory) {
+    String rest = {};
+    if (!lsp_check_under(a, main, directory, &rest)) return main;
+    u8 *relative = (u8 *)arena_alloc(a, (u64)rest.count, 1);
+    for (s64 i = 0; i < rest.count; i++) relative[i] = is_separator(rest.data[i], HOST_IS_WINDOWS) ? '/' : rest.data[i];
+    return {relative, rest.count};
 }
 
 // ---------------------------------------------------------------------------
@@ -817,8 +825,225 @@ static void write_names(Json_Writer *w, Index_Names *x) {
     json_end_array(w);
 }
 
+// ---------------------------------------------------------------------------
+// The code: types, calls and what was never checked
+
+// What a walk over the program's code for the types or the calls (the
+// header's) knows.
+struct Index_Code {
+    Index_Names *x;
+    Json_Writer *w;
+    bool calls;           // writing "calls"; else "types"
+    Table<bool> written;  // each range written, by its three numbers (file, start, end)
+};
+
+// Node's range, in one of the project's files, in *start and *end: false
+// for one in a read-only file or a made one, one with no range of its own
+// (the checker made it: an operator's call, rig test's made main's), and
+// one written already, whose range a node met before has (a member the
+// checker made on the way to a field reached through an anonymous member
+// has the field's range as written; and a body's local procedure is met
+// both in it and among the program's).
+static bool code_range(Index_Code *k, Ast *node, s64 *start, s64 *end) {
+    Index_Names *x = k->x;
+    s32 file = node->start.file;
+    if (file < 0 || file >= x->project.count || !x->project[file] || !node_range(x->n, node, start, end) ||
+        *end == *start) {
+        return false;
+    }
+    s64 numbers[3] = {file, *start, *end};
+    String key = {(const u8 *)numbers, (s64)sizeof numbers};
+    if (table_get(&k->written, key)) return false;
+    table_put(&k->written, string_copy(x->a, key), true);
+    return true;
+}
+
+// The type a hover on a call or a member shows: [file, start, end, name].
+// Not a void one, nor one unknown (an error, or what depends on a
+// generic's parameters in its shadow), nor an anonymous member's, which
+// isn't written.
+static void write_type(Index_Code *k, Ast *node) {
+    if (node->kind != AST_CALL && node->kind != AST_MEMBER) return;
+    if (node->kind == AST_MEMBER && !((Ast_Member *)node)->name.count) return;
+    if (!known_type(node->type) || node->type->kind == TYPE_VOID) return;
+    s64 start = 0, end = 0;
+    if (!code_range(k, node, &start, &end)) return;
+    json_begin_array(k->w);
+    json_write_s64(k->w, node->start.file);
+    json_write_s64(k->w, start);
+    json_write_s64(k->w, end);
+    json_write_string(k->w, type_name(k->x->a, node->type));
+    json_end_array(k->w);
+}
+
+// An argument written, by its range: where it is among the call's.
+struct Index_Argument {
+    s64 start, end;
+};
+
+// A call of a procedure the index declares: [file, open_paren, end,
+// procedure, arguments], each argument written [start, end, parameter],
+// the parameter of the declared procedure (a generic's own, its baked ones
+// among them) it fills; -1 for one past the fixed parameters, a '..T'
+// parameter's one by one or its spread, or one of C's '..'. A generic's
+// call keeps its baked arguments apart (Ast_Call.baked): they're put back
+// in their place among the others, by where they're written.
+static void write_call(Index_Code *k, Ast *node) {
+    if (node->kind != AST_CALL) return;
+    Ast_Call *call = (Ast_Call *)node;
+    Index_Names *x = k->x;
+    Names *n = x->n;
+    s32 index = call->proc ? declaration_index(n, call->proc) : -1;
+    s32 procedure = index >= 0 ? x->declarations[index] : -1;
+    if (procedure < 0) return;
+    // Its '(' within its range, which a call the parser read has.
+    s64 start = 0, end = 0, paren = offset_of(n, call->pos);
+    if (paren < 0 || !node_range(n, node, &start, &end) || paren < start || paren >= end) return;
+    if (!code_range(k, node, &start, &end)) return;
+    // The declared procedure's fixed parameters: those before its '..T'.
+    Ast *declared = n->declarations[index].decl;
+    s64 fixed = 0;
+    if (declared->kind == AST_PROC) {
+        Ast_Proc *proc = (Ast_Proc *)declared;
+        while (fixed < proc->params.count && !proc->params[fixed]->is_variadic) fixed++;
+    }
+    // The arguments written, in the order written.
+    Array<Index_Argument> arguments = {};
+    Array<Ast *> *lists[] = {&call->args, &call->baked};
+    for (Array<Ast *> *list : lists) {
+        for (s64 i = 0; i < list->count; i++) {
+            Index_Argument argument = {};
+            if (!node_range(n, (*list)[i], &argument.start, &argument.end)) continue;
+            s64 at = arguments.count;
+            array_add(&arguments, argument);
+            while (at > 0 && arguments[at - 1].start > argument.start) {
+                arguments[at] = arguments[at - 1];
+                at--;
+            }
+            arguments[at] = argument;
+        }
+    }
+    Json_Writer *w = k->w;
+    json_begin_array(w);
+    json_write_s64(w, node->start.file);
+    json_write_s64(w, paren);
+    json_write_s64(w, end);
+    json_write_s64(w, procedure);
+    json_begin_array(w);
+    for (s64 i = 0; i < arguments.count; i++) {
+        json_begin_array(w);
+        json_write_s64(w, arguments[i].start);
+        json_write_s64(w, arguments[i].end);
+        json_write_s64(w, i < fixed ? i : -1);
+        json_end_array(w);
+    }
+    json_end_array(w);
+    json_end_array(w);
+    array_free(&arguments);
+}
+
+// Writes what node holds, and what it holds, at any depth (ast_each_child,
+// following an if's or an #if's arms along a loop, as names.cpp's walk
+// does), and a generic's call's baked arguments, which no child holds.
+static void code_walk(Ast *node, void *data) {
+    Index_Code *k = (Index_Code *)data;
+    for (Ast *arm = node; arm; arm = ast_next_arm(arm)) {
+        if (k->calls) {
+            write_call(k, arm);
+        } else {
+            write_type(k, arm);
+        }
+        if (arm->kind == AST_CALL) {
+            Ast_Call *call = (Ast_Call *)arm;
+            for (s64 i = 0; i < call->baked.count; i++) code_walk(call->baked[i], k);
+        }
+        ast_each_child(arm, code_walk, k);
+    }
+}
+
+// The types, or the calls, of the program's code as it was checked: its
+// procedures and globals, a generic's #modify block, its top-level #runs
+// and its top-level #ifs' conditions (a taken branch's declarations are
+// among the procedures and globals; one not taken was never checked). A
+// generic's own tree is never checked: its shadow is (Ast_File.shadows),
+// what doesn't depend on its parameters typed as anywhere else; an
+// instance's types are its own, so none of them is written. Nor is rig
+// test's made main.
+static void write_code(Json_Writer *w, Index_Names *x, Ast_File *tree, bool calls) {
+    Index_Code k = {x, w, calls, {}};
+    json_write_key(w, str(calls ? "calls" : "types"));
+    json_begin_array(w);
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        if (proc->is_generic) {
+            if (proc->modify) code_walk(proc->modify->proc, &k);
+        } else if (proc != tree->made_main) {
+            code_walk(proc, &k);
+        }
+    }
+    for (s64 i = 0; i < tree->globals.count; i++) {
+        Ast *g = tree->globals[i];
+        if (g->kind == AST_STRUCT && ((Ast_Struct *)g)->is_generic) {
+            if (((Ast_Struct *)g)->modify) code_walk(((Ast_Struct *)g)->modify->proc, &k);
+        } else {
+            code_walk(g, &k);
+        }
+    }
+    for (s64 i = 0; i < tree->runs.count; i++) code_walk(tree->runs[i], &k);
+    for (s64 i = 0; i < tree->ifs.count; i++) {
+        for (Ast *arm = tree->ifs[i]; arm; arm = ast_next_arm(arm)) {
+            Ast *condition = ((Ast_If_Directive *)arm)->condition;
+            if (condition) code_walk(condition, &k);
+        }
+    }
+    for (s64 i = 0; i < tree->shadows.count; i++) code_walk(tree->shadows[i]->proc, &k);
+    json_end_array(w);
+    table_free(&k.written);
+}
+
+static void write_unchecked_range(Json_Writer *w, s32 file, s64 start, s64 end, const char *why) {
+    json_begin_object(w);
+    json_write_key(w, str("file"));
+    json_write_s64(w, file);
+    json_write_key(w, str("range"));
+    write_range(w, start, end);
+    json_write_key(w, str("why"));
+    json_write_string(w, str(why));
+    json_end_object(w);
+}
+
+// The code never checked, in the project's files (the header's
+// "unchecked"): the names index's #if branches, then the body of each
+// generic procedure with no instance.
+static void write_unchecked(Json_Writer *w, Index_Names *x, Ast_File *tree) {
+    Names *n = x->n;
+    json_write_key(w, str("unchecked"));
+    json_begin_array(w);
+    for (s64 i = 0; i < n->unchecked.count; i++) {
+        Name_Range *r = &n->unchecked[i];
+        s32 file = r->start.file;
+        s64 start = offset_of(n, r->start), end = offset_of(n, r->end);
+        if (file < 0 || file >= x->project.count || !x->project[file] || r->end.file != file || start < 0 ||
+            end < start) {
+            continue;
+        }
+        write_unchecked_range(w, file, start, end, "if");
+    }
+    for (s64 i = 0; i < tree->procs.count; i++) {
+        Ast_Proc *proc = tree->procs[i];
+        s64 start = 0, end = 0;
+        if (!proc->is_generic || proc->instances.count || !proc->body) continue;
+        s32 file = proc->body->start.file;
+        if (file < 0 || file >= x->project.count || !x->project[file] || !node_range(n, proc->body, &start, &end)) {
+            continue;
+        }
+        write_unchecked_range(w, file, start, end, "generic");
+    }
+    json_end_array(w);
+}
+
 void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_is_made,
-                           [[maybe_unused]] Array<Lsp_Unchecked_File> unchecked_files) {
+                           Array<Lsp_Unchecked_File> unchecked_files) {
     Diagnostics *d = &c->d;
     // Without an index, a names index of no names, for its offsets alone.
     Names places = {};
@@ -915,7 +1140,21 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
         Index_Names x = {};
         index_names_make(&x, n, c, tree, made_file);
         write_names(w, &x);
+        write_code(w, &x, tree, false);
+        write_code(w, &x, tree, true);
+        write_unchecked(w, &x, tree);
         index_names_free(&x);
+        json_write_key(w, str("unchecked_files"));
+        json_begin_array(w);
+        for (s64 i = 0; i < unchecked_files.count; i++) {
+            json_begin_object(w);
+            json_write_key(w, str("path"));
+            json_write_string(w, unchecked_files[i].path);
+            json_write_key(w, str("hash"));
+            json_write_string(w, string_printf(c->arena, "%016llx", (unsigned long long)unchecked_files[i].hash));
+            json_end_object(w);
+        }
+        json_end_array(w);
     }
     json_end_object(w);
     names_free(&places);
@@ -923,6 +1162,60 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
 
 // ---------------------------------------------------------------------------
 // The command
+
+// The project files only #if branches not taken reach (the header's
+// "unchecked_files"), in c, loaded: each file `named` names (the loader's
+// not_taken_loads) and, at any depth, each file the #loads of one of them
+// name, in any of its branches (lsp_programs.h's scan_text); but a file
+// the program reads, one outside the project's directory or in a
+// read-only module's (a library's copy there, or rig's own modules), and
+// one that can't be read. Each is read once, its overlay's text when it has
+// one (in), else the disk's, for its hash. On the heap; the paths are the
+// arena's.
+static Array<Lsp_Unchecked_File> lsp_check_unchecked_files(Arena *a, Compilation *c, Array<String> named,
+                                                           const Lsp_Check_Input *in) {
+    Array<Lsp_Unchecked_File> found = {};
+    if (!named.count) return found;
+    Diagnostics *d = &c->d;
+    Ast_File *tree = c->tree;
+    String here = os_current_directory(a);
+    String project = path_absolute(a, here, c->project.directory, HOST_IS_WINDOWS);
+    Array<String> read_only = {};  // the read-only modules' directories
+    for (s64 i = 1; i < tree->scopes.count; i++) {
+        s32 module_file = tree->scopes[i].module_file;
+        if (module_file >= 0 && !lsp_check_project_file(d, tree, module_file, -1)) {
+            array_add(&read_only, path_directory(d->files[module_file].absolute_path, HOST_IS_WINDOWS));
+        }
+    }
+    Array<String> queue = {};
+    for (s64 i = 0; i < named.count; i++) array_add(&queue, named[i]);
+    Lsp_Projects *projects = nullptr;  // scan_text's, made for the first file found
+    for (s64 i = 0; i < queue.count; i++) {
+        String path = queue[i], rest = {};
+        bool left_out = !lsp_check_under(a, path, project, &rest);
+        for (s64 m = 0; m < read_only.count && !left_out; m++) left_out = lsp_check_under(a, path, read_only[m], &rest);
+        for (s64 f = 0; f < d->files.count && !left_out; f++) left_out = load_same_file(path, d->files[f].absolute_path);
+        for (s64 f = 0; f < found.count && !left_out; f++) left_out = load_same_file(path, found[f].path);
+        if (left_out) continue;
+        String text = {};
+        bool given = false;
+        for (s64 o = 0; o < in->overlay_paths.count && !given; o++) {
+            given = load_same_file(path, in->overlay_paths.data[o]);
+            if (given) text = in->overlay_texts.data[o];
+        }
+        if (!given && !os_read_file(a, path, &text)) continue;
+        array_add(&found, Lsp_Unchecked_File{path, hash_string(text)});
+        if (!projects) projects = lsp_projects_make();
+        Scanned_File scanned = {};
+        scan_text(&scanned, path, text, projects);
+        for (s64 l = 0; l < scanned.loads.count; l++) array_add(&queue, string_copy(a, scanned.loads[l]));
+        scanned_file_free(&scanned);
+    }
+    if (projects) lsp_projects_free(projects);
+    array_free(&queue);
+    array_free(&read_only);
+    return found;
+}
 
 // Checks the program `in` names, in editor mode, from `directory` (the
 // child's), as the header's modes say, and gives its index, in the arena.
@@ -934,6 +1227,8 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     c.editor = true;
     c.overlay_paths = in->overlay_paths;
     c.overlay_texts = in->overlay_texts;
+    Array<String> not_taken = {};
+    c.not_taken_loads = &not_taken;
     bool module = in->mode == PROGRAM_MODE_MODULE;
     bool tests = module || in->mode == PROGRAM_MODE_TEST;
 
@@ -978,13 +1273,16 @@ static String lsp_check_index(Arena *a, const Lsp_Check_Input *in, String direct
     if (loaded) {
         Names n = {};
         names_build(&n, c.tree, &c.d);
-        lsp_check_write_index(&w, &c, &n, module, {});
+        Array<Lsp_Unchecked_File> unchecked = lsp_check_unchecked_files(a, &c, not_taken, in);
+        lsp_check_write_index(&w, &c, &n, module, unchecked);
+        array_free(&unchecked);
         names_free(&n);
     } else {
         lsp_check_write_index(&w, &c, nullptr, module && c.d.files.count, {});
     }
     if (c.tree) check_kept_free(c.tree);
     compilation_free(&c);
+    array_free(&not_taken);
     return json_take(a, &w);
 }
 

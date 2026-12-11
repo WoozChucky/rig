@@ -1,0 +1,37 @@
+file calls/main.rig project
+declaration calls/main.rig:5:1 sum procedure 5:1-5:58 export "sum :: (first: int, rest: ..int) -> int" parameters "first: int", "rest: ..int"
+declaration calls/main.rig:5:9 first parameter 5:9-5:19 scope 5:41 "first: int"
+declaration calls/main.rig:5:21 rest parameter 5:21-5:32 scope 5:41 "rest: ..int"
+declaration calls/main.rig:6:1 make procedure 6:1-6:48 export "make :: ($T: Type, n: int) -> int" parameters "T: Type", "n: int"
+declaration calls/main.rig:6:11 T parameter 6:10-6:18 scope 6:35 "T: Type"
+declaration calls/main.rig:6:20 n parameter 6:20-6:26 scope 6:35 "n: int"
+declaration calls/main.rig:7:1 printf procedure 7:1-7:50 export "printf :: (format: *u8, ..) -> s32 #foreign libc" parameters "format: *u8"
+declaration calls/main.rig:7:12 format parameter 7:12-7:23 "format: *u8"
+declaration calls/main.rig:10:1 Outer struct 10:1-10:57 export "Outer :: struct { union { key: int; other: float32; }; }" comment 9:1-9:71 members calls/main.rig:10:27,calls/main.rig:10:37
+declaration calls/main.rig:10:27 key field 10:27-10:36 "key: int"
+declaration calls/main.rig:10:37 other field 10:37-10:52 "other: float32"
+declaration calls/main.rig:12:1 main procedure 12:1-18:2 export "main :: ()"
+declaration calls/main.rig:13:5 a local 13:5-13:23 scope 12:12 "a: int" inferred "int"
+declaration calls/main.rig:14:5 b local 14:5-14:23 scope 12:12 "b: int" inferred "int"
+declaration calls/main.rig:16:5 o local 16:5-16:14 scope 12:12 "o: Outer" type calls/main.rig:10:1
+declaration calls/main.rig:17:5 c local 17:5-17:16 scope 12:12 "c: int" inferred "int"
+reference calls/main.rig:5:50 -> calls/main.rig:5:9
+reference calls/main.rig:6:44 -> calls/main.rig:6:20
+reference calls/main.rig:13:10 -> calls/main.rig:5:1
+reference calls/main.rig:14:10 -> calls/main.rig:6:1
+reference calls/main.rig:15:5 -> calls/main.rig:7:1
+reference calls/main.rig:15:20 -> calls/main.rig:13:5
+reference calls/main.rig:16:8 -> calls/main.rig:10:1
+reference calls/main.rig:17:10 -> calls/main.rig:16:5
+reference calls/main.rig:17:12 -> calls/main.rig:10:27
+scope calls/main.rig:5:41-5:58 parent - first 5:9 from 5:41, rest 5:21 from 5:41
+scope calls/main.rig:6:35-6:48 parent - n 6:20 from 6:35, T 6:11 from 6:35
+scope calls/main.rig:12:12-18:2 parent - a 13:5 from 13:23, b 14:5 from 14:23, o 16:5 from 16:14, c 17:5 from 17:16
+type calls/main.rig:13:10-13:22 "int"
+type calls/main.rig:14:10-14:22 "int"
+type calls/main.rig:15:5-15:22 "s32"
+type calls/main.rig:17:10-17:15 "int"
+call calls/main.rig:13:13-13:22 -> calls/main.rig:5:1 args 13:14-13:15=0, 13:17-13:18=-1, 13:20-13:21=-1
+call calls/main.rig:14:14-14:22 -> calls/main.rig:6:1 args 14:15-14:18=0, 14:20-14:21=1
+call calls/main.rig:15:11-15:22 -> calls/main.rig:7:1 args 15:12-15:18=0, 15:20-15:21=-1
+module program imports -

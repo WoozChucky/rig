@@ -1,0 +1,22 @@
+file generic/main.rig project
+declaration generic/main.rig:1:1 twice procedure 1:1-1:40 export "twice :: (x: $T) -> T" parameters "x: $T"
+declaration generic/main.rig:1:11 x parameter 1:11-1:16 scope 1:23 "x: $T"
+declaration generic/main.rig:1:15 T parameter 1:14-1:16 scope 1:23 "T"
+declaration generic/main.rig:2:1 unused procedure 2:1-2:43 export "unused :: (x: $T) -> T" parameters "x: $T"
+declaration generic/main.rig:2:12 x parameter 2:12-2:17 scope 2:24 "x: $T"
+declaration generic/main.rig:2:16 T parameter 2:15-2:17 scope 2:24 "T"
+declaration generic/main.rig:3:1 main procedure 3:1-3:30 export "main :: ()"
+declaration generic/main.rig:3:14 a local 3:14-3:28 scope 3:12 "a: int" inferred "int"
+reference generic/main.rig:1:21 -> generic/main.rig:1:15
+reference generic/main.rig:1:32 -> generic/main.rig:1:11
+reference generic/main.rig:1:36 -> generic/main.rig:1:11
+reference generic/main.rig:2:22 -> generic/main.rig:2:16
+reference generic/main.rig:2:33 -> generic/main.rig:2:12
+reference generic/main.rig:3:19 -> generic/main.rig:1:1
+scope generic/main.rig:1:23-1:40 parent - x 1:11 from 1:23, T 1:15 from 1:23
+scope generic/main.rig:2:24-2:43 parent - x 2:12 from 2:24, T 2:16 from 2:24
+scope generic/main.rig:3:12-3:30 parent - a 3:14 from 3:28
+type generic/main.rig:3:19-3:27 "int"
+call generic/main.rig:3:24-3:27 -> generic/main.rig:1:1 args 3:25-3:26=0
+unchecked generic/main.rig:2:24-2:43 generic
+module program imports -

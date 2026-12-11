@@ -101,7 +101,8 @@
 // program that imports Basic has it: its top-level declarations, their
 // fields and enum members, its strings and every reference to a
 // declaration kept, its own included, so going to a definition works
-// inside a library too; but no locals or parameters, no scopes. (A
+// inside a library too; but no locals or parameters, no scopes, types,
+// calls or unchecked ranges. (A
 // procedure's declaration holds its parameters' display texts, which is
 // what signature help needs of them.) Nothing of module mode's made main
 // file is in them, nor rig test's made main, which declares no name
@@ -182,6 +183,39 @@
 //   object: "file", "range", "parent" (the scope around it, an earlier
 //   entry, -1 for none) and "names", each declaration it holds and the
 //   offset it's visible from, [declaration, from].
+// - "types": the project's files' calls and members, each the type a hover
+//   on it shows, an array: [file, start, end, type], type its type's name
+//   (type_name), the range the call's or the member's whole expression.
+//   One whose type is void or unknown (an error, no compile-time code run)
+//   is left out, and so is a generic's own code's that depends on its
+//   parameters, whose types are each instance's: a generic's code is
+//   typed as its shadow (Ast_File.shadows) has it.
+// - "calls": the project's files' calls of a procedure the index declares
+//   (one through a procedure value, a built-in's, an operator's, which no
+//   call writes, are left out), each an array: [file, open_paren, end,
+//   procedure, arguments], open_paren the offset of its '(', end just past
+//   its ')', procedure the declaration called (a generic's own for an
+//   instance), and arguments one [start, end, parameter] for each argument
+//   written, in order, parameter the declared procedure's parameter it
+//   fills, from 0, a generic's baked ones ($T: Type) counted: -1 past its
+//   fixed parameters, for a '..T' parameter's arguments, one by one or
+//   spread, and C's '..' ones. Rig has no named arguments, so the n-th
+//   argument fills the n-th parameter.
+// - "unchecked": the project's files' code never checked, where what a
+//   name means isn't known, so an editor renames nothing there (the
+//   server's design, section 5), each an object: "file", "range", and
+//   "why":
+//   - "if": an #if's branch never checked (names.h's Unchecked: one not
+//     taken, its condition's too when that was never checked either);
+//   - "generic": the body of a generic procedure with no instance, where
+//     what depends on its type parameters links nothing (names.h).
+// - "unchecked_files": the project's files that only #if branches not
+//   taken load, at any depth (#loads only: a module is no file of the
+//   project's), which the program never reads, so none is in "files" and
+//   nothing in them has a diagnostic: each an object, "path", absolute, and
+//   "hash", its text's as a file's is, the overlay's or the disk's. One
+//   that can't be read is left out, and so is one outside the project's
+//   directory or in a read-only module's directory.
 //
 // Its standard output is the index's alone: what the program's code prints
 // while it's checked, a #run's Rig print or the C it calls (every C

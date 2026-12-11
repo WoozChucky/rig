@@ -54,4 +54,8 @@ scope overlay/main.rig:27:12-27:35 parent 25:32
 scope overlay/main.rig:33:34-39:2 parent - s 33:13 from 33:34
 scope overlay/main.rig:35:9-35:33 parent 33:34
 scope overlay/main.rig:36:9-36:32 parent 33:34
+type overlay/main.rig:11:5-11:8 "float32"
+type overlay/main.rig:19:8-19:11 "float32"
+type overlay/main.rig:20:12-20:20 "float32"
+call overlay/main.rig:20:17-20:20 -> overlay/main.rig:15:1 args 20:18-20:19=0
 module program imports -

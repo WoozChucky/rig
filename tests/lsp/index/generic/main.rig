@@ -1,0 +1,3 @@
+twice :: (x: $T) -> T { return x + x; }
+unused :: (x: $T) -> T { return x.field; }
+main :: () { a := twice(2); }

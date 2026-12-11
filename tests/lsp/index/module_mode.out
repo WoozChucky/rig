@@ -17,5 +17,9 @@ reference modes/modules/shapes/module.rig:10:15 -> modes/modules/shapes/module.r
 scope modes/modules/shapes/module.rig:3:28-3:51 parent - side 3:10 from 3:28
 scope modes/modules/shapes/module.rig:7:27-7:40 parent - x 7:12 from 7:27
 scope modes/modules/shapes/module.rig:9:39-11:2 parent - t 9:17 from 9:39
+type modes/modules/shapes/module.rig:10:5-10:30 "bool"
+type modes/modules/shapes/module.rig:10:15-10:24 "int"
+call modes/modules/shapes/module.rig:10:11-10:30 -> <Testing.expect> args 10:12-10:13=0, 10:15-10:29=1
+call modes/modules/shapes/module.rig:10:21-10:24 -> modes/modules/shapes/module.rig:7:1 args 10:22-10:23=0
 module program imports shapes
 module shapes imports Testing

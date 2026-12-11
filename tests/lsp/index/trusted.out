@@ -1,0 +1,23 @@
+file untrusted/main.rig project
+string untrusted/main.rig:1:9-1:16 -> <Basic>
+declaration untrusted/main.rig:3:1 count procedure 3:1-6:2 export "count :: () -> int"
+declaration untrusted/main.rig:8:1 N constant 8:1-8:19 export "N :: #run count()"
+declaration untrusted/main.rig:10:1 main procedure 10:1-15:2 export "main :: ()"
+declaration untrusted/main.rig:11:5 k local 11:5-11:12 scope 10:12 "k: int" inferred "int"
+declaration untrusted/main.rig:12:5 arr local 12:5-12:17 scope 10:12 "arr: [3]int"
+declaration untrusted/main.rig:13:17 big local 13:17-13:26 scope 10:12 "big: int" inferred "int"
+declaration untrusted/main.rig:13:36 small local 13:36-13:47 "small"
+declaration untrusted/main.rig:14:5 t local 14:5-14:27 scope 10:12 "t: Table(string, int)" type <Basic.Table>
+reference untrusted/main.rig:4:5 -> <Basic.print>
+reference untrusted/main.rig:8:11 -> untrusted/main.rig:3:1
+reference untrusted/main.rig:11:10 -> untrusted/main.rig:8:1
+reference untrusted/main.rig:12:11 -> untrusted/main.rig:8:1
+reference untrusted/main.rig:13:9 -> untrusted/main.rig:8:1
+reference untrusted/main.rig:14:8 -> <Basic.Table>
+scope untrusted/main.rig:3:20-6:2 parent -
+scope untrusted/main.rig:10:12-15:2 parent - k 11:5 from 11:12, arr 12:5 from 12:17, big 13:17 from 13:26, t 14:5 from 14:27
+type untrusted/main.rig:8:11-8:18 "int"
+call untrusted/main.rig:4:10-4:24 -> <Basic.print> args 4:11-4:23=0
+call untrusted/main.rig:8:16-8:18 -> untrusted/main.rig:3:1
+unchecked untrusted/main.rig:13:34-13:49 if
+module program imports Basic

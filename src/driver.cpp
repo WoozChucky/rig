@@ -215,6 +215,10 @@ struct Compilation {
     // main file's, aren't copied, so they last as long as the tree and d.
     Array<String> overlay_paths;
     Array<String> overlay_texts;
+    // When given, the files the #loads of the #if branches not taken name
+    // (Load_Options.not_taken_loads): only rig lsp-check sets it, for the
+    // files the program may not check. The array is the caller's.
+    Array<String> *not_taken_loads;
 };
 
 // Loads the program whose main file, named `path`, holds `text`, read by
@@ -256,6 +260,8 @@ static void compilation_load_text(Compilation *c, String path, String text, cons
 // c->overlay_paths, with their texts, are an editor's unsaved files (rig
 // lsp-check), whose texts the loader takes in place of the disk's wherever
 // the program loads them (load.h); one it never loads is no error.
+// c->not_taken_loads, when given, gets the files the #loads of the #if
+// branches not taken name (load.h).
 //
 // more_files, when given, are a workspace's further files (spec 7.9),
 // named as add_build_file resolved them: each is read as the main file is,
@@ -308,6 +314,7 @@ static bool compilation_load(Compilation *c, String path, bool from_stdin, Strin
     options.stdin_for_undecided = &undecided;
     options.overlay_paths = c->overlay_paths;
     options.overlay_texts = c->overlay_texts;
+    options.not_taken_loads = c->not_taken_loads;
     options.more_files = more_files;
     options.more_texts = more_texts;
     options.project = c->given_project;

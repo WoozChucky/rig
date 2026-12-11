@@ -1,0 +1,15 @@
+file unchecked_files/deeper.rig project
+file unchecked_files/linux.rig project
+file unchecked_files/main.rig project
+string unchecked_files/linux.rig:2:7-2:19 -> unchecked_files/deeper.rig
+string unchecked_files/main.rig:1:58-1:69 -> unchecked_files/linux.rig
+declaration unchecked_files/deeper.rig:1:1 more constant 1:1-1:11 export "more :: 1"
+declaration unchecked_files/linux.rig:1:1 hello procedure 1:1-1:15 export "hello :: ()"
+declaration unchecked_files/main.rig:2:1 main procedure 2:1-2:24 export "main :: ()"
+reference unchecked_files/main.rig:2:14 -> unchecked_files/linux.rig:1:1
+scope unchecked_files/linux.rig:1:13-1:15 parent -
+scope unchecked_files/main.rig:2:12-2:24 parent -
+call unchecked_files/main.rig:2:19-2:21 -> unchecked_files/linux.rig:1:1
+unchecked unchecked_files/main.rig:1:20-1:44 if
+unchecked-file unchecked_files/windows.rig
+module program imports -
