@@ -224,7 +224,8 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // is on the next line isn't resumed at, as the search keeps to the line:
     // main is lost, but nothing crashes. A member's name after a '.' is no
     // declaration's (`#run a.b ::`), nor is a for's named iterator, as a '}'
-    // too many leaves a body's for at the top level: one message each.
+    // too many leaves a body's for at the top level: one message each. A
+    // stray '.' in front of a declaration is skipped as a stray '*' is.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -240,6 +241,7 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         {"x: [W :: 5]int;\n", "1:7: expected ']', found '::'\n", "(broken x)\n"},
         {"y: W :: 5; f :: () {}\n", "1:6: expected ';', found '::'\n", "(broken y)\n(proc f (params) (block))\n"},
         {"x := 1 f :: () {}\n", "1:8: expected ';', found identifier 'f'\n", "(broken x)\n(proc f (params) (block))\n"},
+        {"x := 1 y: int = 2;\n", "1:8: expected ';', found identifier 'y'\n", "(broken x)\n(var y int (int 2))\n"},
         {"x: W :: 5; y: V :: 6;\n", "1:6: expected ';', found '::'\n1:17: expected ';', found '::'\n",
          "(broken x)\n(broken y)\n"},
         {"counter: int = 1 2; y: V :: 6;\n",
@@ -259,6 +261,10 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         {"#run\nmain :: () {}\n", "2:6: expected ';', found '::'\n", "(broken)\n"},
         {"#run a.b :: 1;\n", "1:10: expected ';', found '::'\n", "(broken)\n"},
         {"* a.b :: 1;\n", "1:1: expected identifier, found '*'\n", "(broken)\n"},
+        {".f :: () {}\n", "1:1: expected identifier, found '.'\n", "(proc f (params) (block))\n"},
+        {"main :: () { f(); }\n.f :: () {}\n", "2:1: expected identifier, found '.'\n",
+         "(proc main (params) (block (call f)))\n(proc f (params) (block))\n"},
+        {"* .f :: () {}\n", "1:1: expected identifier, found '*'\n", "(proc f (params) (block))\n"},
         {"#if OS == .WINDOWS :: 2; } else { k :: 3; }\n", "1:20: expected '{', found '::'\n", "(broken)\n"},
         {"main :: () {}\n    for i: xs { }\n", "2:5: expected identifier, found 'for'\n",
          "(proc main (params) (block))\n(broken)\n"},
@@ -1055,9 +1061,15 @@ TEST(a_broken_global_keeps_its_name) {
     // its uses aren't unknown (issue #52): written C's way, a name and
     // then a type, two names in a row, which never begin an expression;
     // and with another declaration after it on the same line, which is
-    // still parsed whole.
+    // still parsed whole, written C's way or with '=' too.
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "counter int = 0;\nmain :: () { counter = 1; }\n"),
+              "1:9: expected '::', found identifier 'int'\n");
+    CHECK_STR(check_source(&a, "counter int = 0; y: int = 3;\nmain :: () { counter = y; }\n"),
+              "1:9: expected '::', found identifier 'int'\n");
+    CHECK_STR(check_source(&a, "counter = 0; y: int = 3;\nmain :: () { counter = y; }\n"),
+              "1:9: expected '::', found '='\n");
+    CHECK_STR(check_source(&a, "counter int = 0; f :: () {}\nmain :: () { counter = 1; f(); }\n"),
               "1:9: expected '::', found identifier 'int'\n");
     CHECK_STR(check_source(&a,
                            "counter : int = 1 2; f :: () { counter = 3; }\n"
@@ -1067,6 +1079,9 @@ TEST(a_broken_global_keeps_its_name) {
     String dump = parse_src(&a, "start := 1 2; f :: () { }\n", &errors);
     CHECK_STR(errors, "1:12: expected ';', found integer literal\n");
     CHECK_STR(dump, "(broken start)\n(proc f (params) (block))\n");
+    dump = parse_src(&a, "counter int = 0; y: int = 3;\n", &errors);
+    CHECK_STR(errors, "1:9: expected '::', found identifier 'int'\n");
+    CHECK_STR(dump, "(broken counter)\n(var y int (int 3))\n");
     // Stray tokens before a declaration still leave no entry.
     dump = parse_src(&a, "*greet :: () { }\n", &errors);
     CHECK_STR(errors, "1:1: expected identifier, found '*'\n");
@@ -2777,7 +2792,8 @@ TEST(parse_load_before_a_declaration_on_its_line) {
     // isn't, but the file it names isn't loaded either, so the program lacks
     // it: after a stray '*', after a global's value, and after a load
     // missing its ';' (which is kept). With no #load passed over, nothing is
-    // lost.
+    // lost, and a declaration or a global after a load missing its ';' is
+    // read whole.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -2795,6 +2811,8 @@ TEST(parse_load_before_a_declaration_on_its_line) {
         {"* main :: () {}\n", "1:1: expected identifier, found '*'\n", "(proc main (params) (block))\n", false},
         {"#load \"a.rig\" ) main :: () {}\n", "1:15: expected ';', found ')'\n",
          "(load \"a.rig\")\n(proc main (params) (block))\n", false},
+        {"#load \"a.rig\" y: int = 5;\n", "1:15: expected ';', found identifier 'y'\n",
+         "(load \"a.rig\")\n(var y int (int 5))\n", false},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         Token_List *list = src(cases[i].text);

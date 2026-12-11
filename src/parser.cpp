@@ -4871,8 +4871,11 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // follows on its line, so a 'for' ends the search as a '(' does. The
 // global is read by itself, so its own failure passes over what it read,
 // and it keeps its name; the search would otherwise find its type's name,
-// W or V. A name after a '.' is a member's (`#run a.b :: 1;`, `#if OS ==
-// .WINDOWS ::`), never a declaration's, so the search passes over it.
+// W or V. A name after a '.' that follows a name, or that the failed
+// attempt read, is a member's (`#run a.b :: 1;`, `* a.b :: 1;`, `#if OS ==
+// .WINDOWS ::`), never a declaration's, so the search passes over it. A
+// '.' the attempt never read, after no name, is a stray token in front of
+// a declaration, as a '*' is (`.f :: () {}`, `* .f :: () {}`).
 //
 // The failed attempt may have read such a name itself (p->next is where it
 // stopped). A global reads one as its type or value, `l: W ::` half typed
@@ -4895,8 +4898,12 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
         Token_Kind kind = p->tokens[i].kind;
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE || kind == TOKEN_FOR) return -1;
         if (kind == TOKEN_RBRACE && p->branches > 0) return -1;
-        // A member's name, as in `#run a.b ::`, is never a declaration's.
-        if (i > start && p->tokens[i - 1].kind == TOKEN_DOT) continue;
+        // A member's name, as in `#run a.b ::`, is never a declaration's; a
+        // '.' the failed attempt never read, after no name, is stray.
+        if (i > start + 1 && p->tokens[i - 1].kind == TOKEN_DOT &&
+            (i - 1 < p->next || p->tokens[i - 2].kind == TOKEN_IDENT)) {
+            continue;
+        }
         if ((kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) || operator_at(p, i)) {
             if (i == start) return -1;
             if (i >= p->next || !named) return i;
@@ -5132,8 +5139,11 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // The tokens before it were stray, not a declaration, so
             // they leave no entry; unless they began a global's
             // declaration, which failed before the next one on the line
-            // (`counter : int = 1 2; f :: () {}`): that keeps its name,
-            // as any failed global does. A failed global stopped before
+            // (`counter : int = 1 2; f :: () {}`, `counter int = 0; y:
+            // int = 3;`, `counter = 0; f :: ...`): that keeps its name, as
+            // any failed global does (looks_declared). A name followed by
+            // stray tokens and then the '::' resumed at (`foo + f :: () {}`)
+            // keeps none: that '::' is f's. A failed global stopped before
             // resume, as the search passes over a name it read; a #run's
             // or an #if's expression may have read the name resumed at
             // (`#run main :: () {}`), and the recovery goes back to it.
@@ -5141,7 +5151,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
             resume_after_stray_tokens(p, start, resume);
-            if (p->tokens[start].kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
+            if (p->tokens[start].kind == TOKEN_IDENT &&
+                (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
+                 after == TOKEN_IDENT || after == TOKEN_ERROR)) {
                 // With what was skipped of it, up to the declaration
                 // resumed at.
                 Ast *broken = ended(p, broken_entry(p, start));
