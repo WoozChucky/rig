@@ -1,3 +1,15 @@
-twice :: (x: $T) -> T { return x + x; }
+twice :: (x: $T) -> T #modify { m := helper(4); return true; } { k := helper(1); return x + x; }
 unused :: (x: $T) -> T { return x.field; }
-main :: () { a := twice(2); }
+main :: () { a := twice(2); b: Box(int); }
+
+// What doesn't depend on a generic's parameters is typed, in its body
+// (its shadow's) and in its #modify block, once: never again for an
+// instance. So is a top-level #run's code.
+helper :: (n: int) -> int { return n; }
+#run helper(2);
+Box :: struct (T: Type) #modify { m := helper(3); return true; } { value: T; }
+
+// A top-level #if's condition is typed, and so is one nested in its taken
+// branch.
+Mode :: enum { A; B; }
+#if Mode.B != Mode.A { #if Mode.A != Mode.B { inner :: 1; } }

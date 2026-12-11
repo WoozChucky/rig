@@ -210,12 +210,13 @@
 //   - "generic": the body of a generic procedure with no instance, where
 //     what depends on its type parameters links nothing (names.h).
 // - "unchecked_files": the project's files that only #if branches not
-//   taken load, at any depth (#loads only: a module is no file of the
-//   project's), which the program never reads, so none is in "files" and
-//   nothing in them has a diagnostic: each an object, "path", absolute, and
-//   "hash", its text's as a file's is, the overlay's or the disk's. One
-//   that can't be read is left out, and so is one outside the project's
-//   directory or in a read-only module's directory.
+//   taken load, at any depth (#loads only: an #import in a branch not
+//   taken isn't resolved, so a project's module only such an #import names
+//   is in neither list), which the program never reads, so none is in
+//   "files" and nothing in them has a diagnostic: each an object, "path",
+//   absolute, and "hash", its text's as a file's is, the overlay's or the
+//   disk's. One that can't be read is left out, and so is one outside the
+//   project's directory or in a read-only module's directory.
 //
 // Its standard output is the index's alone: what the program's code prints
 // while it's checked, a #run's Rig print or the C it calls (every C

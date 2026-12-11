@@ -840,10 +840,12 @@ struct Index_Code {
 // Node's range, in one of the project's files, in *start and *end: false
 // for one in a read-only file or a made one, one with no range of its own
 // (the checker made it: an operator's call, rig test's made main's), and
-// one written already, whose range a node met before has (a member the
-// checker made on the way to a field reached through an anonymous member
-// has the field's range as written; and a body's local procedure is met
-// both in it and among the program's).
+// one written already, whose range a node met before has: a member the
+// checker made on the way to a field reached through a using field
+// (member_chain: p.position is p.entity.position) has the range of the
+// member written, p.position's. The member made on the way through an
+// anonymous member has no name, and write_type leaves it out before it
+// gets here.
 static bool code_range(Index_Code *k, Ast *node, s64 *start, s64 *end) {
     Index_Names *x = k->x;
     s32 file = node->start.file;
@@ -961,14 +963,35 @@ static void code_walk(Ast *node, void *data) {
     }
 }
 
+// Writes the conditions of the #if chain `first`, and of each chain in its
+// branches, at any depth, as names.cpp's walk reaches them: the loader
+// keeps only a file's outermost chains (Ast_File.ifs), deciding a taken
+// branch's own where it meets them. A condition never checked, in a
+// branch not taken or past the one that decided, has no types and calls
+// no procedure, so it writes nothing.
+static void code_conditions(Ast_If_Directive *first, Index_Code *k) {
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+        Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+        if (directive->condition) code_walk(directive->condition, k);
+        Ast *branches[] = {directive->then_block, ast_next_arm(arm) ? nullptr : directive->else_part};
+        for (Ast *branch : branches) {
+            if (!branch || branch->kind != AST_BLOCK) continue;
+            Array<Ast *> statements = ((Ast_Block *)branch)->statements;
+            for (s64 i = 0; i < statements.count; i++) {
+                if (statements[i]->kind == AST_IF_DIRECTIVE) code_conditions((Ast_If_Directive *)statements[i], k);
+            }
+        }
+    }
+}
+
 // The types, or the calls, of the program's code as it was checked: its
 // procedures and globals, a generic's #modify block, its top-level #runs
-// and its top-level #ifs' conditions (a taken branch's declarations are
-// among the procedures and globals; one not taken was never checked). A
-// generic's own tree is never checked: its shadow is (Ast_File.shadows),
-// what doesn't depend on its parameters typed as anywhere else; an
-// instance's types are its own, so none of them is written. Nor is rig
-// test's made main.
+// and its top-level #ifs' conditions, nested ones too (code_conditions; a
+// taken branch's declarations are among the procedures and globals; one
+// not taken was never checked). A generic's own tree is never checked:
+// its shadow is (Ast_File.shadows), what doesn't depend on its parameters
+// typed as anywhere else; an instance's types are its own, so none of them
+// is written. Nor is rig test's made main.
 static void write_code(Json_Writer *w, Index_Names *x, Ast_File *tree, bool calls) {
     Index_Code k = {x, w, calls, {}};
     json_write_key(w, str(calls ? "calls" : "types"));
@@ -990,12 +1013,7 @@ static void write_code(Json_Writer *w, Index_Names *x, Ast_File *tree, bool call
         }
     }
     for (s64 i = 0; i < tree->runs.count; i++) code_walk(tree->runs[i], &k);
-    for (s64 i = 0; i < tree->ifs.count; i++) {
-        for (Ast *arm = tree->ifs[i]; arm; arm = ast_next_arm(arm)) {
-            Ast *condition = ((Ast_If_Directive *)arm)->condition;
-            if (condition) code_walk(condition, &k);
-        }
-    }
+    for (s64 i = 0; i < tree->ifs.count; i++) code_conditions(tree->ifs[i], &k);
     for (s64 i = 0; i < tree->shadows.count; i++) code_walk(tree->shadows[i]->proc, &k);
     json_end_array(w);
     table_free(&k.written);
