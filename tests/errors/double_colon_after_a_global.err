@@ -1,0 +1,27 @@
+tests/errors/double_colon_after_a_global.rig:10:6: error: expected ';', found '::'
+    l: W ::
+         ^
+tests/errors/double_colon_after_a_global.rig:11:8: error: expected ';', found '::'
+    v: int :: ;
+           ^
+tests/errors/double_colon_after_a_global.rig:12:8: error: expected ';', found '::'
+    x := W :: 5;
+           ^
+tests/errors/double_colon_after_a_global.rig:13:13: error: expected ']', found '::'
+    counter: [W :: 5]int;
+                ^
+tests/errors/double_colon_after_a_global.rig:14:6: error: expected ';', found '::'
+    y: W :: 5; f :: () -> int { return 1; }
+         ^
+tests/errors/double_colon_after_a_global.rig:15:27: error: expected ';', found '::'
+    #if OS == .WINDOWS { k: W :: } else { k: W :: }
+                              ^
+tests/errors/double_colon_after_a_global.rig:15:44: error: expected ';', found '::'
+    #if OS == .WINDOWS { k: W :: } else { k: W :: }
+                                               ^
+tests/errors/double_colon_after_a_global.rig:20:8: error: expected ';', found '::'
+    #run g :: () -> int { return 2; }
+           ^
+tests/errors/double_colon_after_a_global.rig:21:7: error: expected '{', found '::'
+    #if h :: () -> int { return 3; }
+          ^

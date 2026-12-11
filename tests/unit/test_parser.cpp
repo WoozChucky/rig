@@ -206,6 +206,46 @@ TEST(a_declaration_inside_a_broken_one_is_not_a_fresh_start) {
     arena_free(&a);
 }
 
+TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
+    // A name followed by '::' that a failed global read as its type or value
+    // (`l: W ::`, typed half way, issue #322) is the global's, not a
+    // declaration stray tokens hid: the recovery doesn't resume there. One
+    // message, at the '::', and the global's entry keeps its name; a
+    // declaration later on the line, after what the global read, is still
+    // read whole. A #run's or an #if's expression that read the name is a
+    // stray directive in front of a declaration, as a stray '*' is: the
+    // declaration is read whole, from its name, its own errors too
+    // (`#run N :: ;`). A #run whose name is on the next line isn't resumed
+    // at, as the search keeps to the line: main is lost, but nothing crashes.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+    };
+    Case cases[] = {
+        {"l:W::\n", "1:4: expected ';', found '::'\n", "(broken l)\n"},
+        {"main :: () {}\nx: W ::\n", "2:6: expected ';', found '::'\n", "(proc main (params) (block))\n(broken x)\n"},
+        {"x: int :: ;\n", "1:8: expected ';', found '::'\n", "(broken x)\n"},
+        {"x := W :: 5;\n", "1:8: expected ';', found '::'\n", "(broken x)\n"},
+        {"x: Basic.T :: 5;\n", "1:12: expected ';', found '::'\n", "(broken x)\n"},
+        {"x: [W :: 5]int;\n", "1:7: expected ']', found '::'\n", "(broken x)\n"},
+        {"y: W :: 5; f :: () {}\n", "1:6: expected ';', found '::'\n", "(broken y)\n(proc f (params) (block))\n"},
+        {"#run main :: () {}\n", "1:11: expected ';', found '::'\n", "(proc main (params) (block))\n"},
+        {"#if main :: () {}\n", "1:10: expected '{', found '::'\n", "(proc main (params) (block))\n"},
+        {"#run N :: ;\n", "1:8: expected ';', found '::'\n1:11: expected an expression, found ';'\n", "(broken N)\n"},
+        {"#run\nmain :: () {}\n", "2:6: expected ';', found '::'\n", "(broken)\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Token_List *list = src(cases[i].text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_STR(messages(&a, &list->diag), cases[i].errors);
+        CHECK_STR(ast_dump(&a, file), cases[i].dump);
+        token_list_free(list);
+    }
+    arena_free(&a);
+}
+
 TEST(a_directive_where_the_name_goes_keeps_the_name) {
     // '#greet ::' is greet's declaration with a stray '#', which the lexer
     // made a directive of: the entry is named greet.
