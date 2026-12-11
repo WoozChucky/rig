@@ -8,7 +8,7 @@
 
 **Tech Stack:** C++ (unity build), unit tests (`tests/unit/test_parser.cpp`), error tests (`tests/errors`), which the runner also checks with `rig check`, `unit-tests --names` and `rig lsp-check` (trusted and untrusted).
 
-**Spec:** Issue #322 (`gh issue view 322 </dev/null`) and `docs/rig-spec.md` 9.2 (`:5432`): "the compiler gives up on the declaration it was in and goes on at the next one ... The declaration given up on keeps its name when the text still looks like a declaration of it, and nothing more is reported about it or its uses, so one mistake gives one message." Also 7.13 (`:4910`): "later on a line after stray tokens it is still read". The spec's words don't change: it never promised a crash, and the fix makes the parser do what 9.2 says.
+**Spec:** Issue #322 (`gh issue view 322 </dev/null`) and `docs/rig-spec.md` 9.2 (`:5440`): "the compiler gives up on the declaration it was in and goes on at the next one ... The declaration given up on keeps its name when the text still looks like a declaration of it, and nothing more is reported about it or its uses, so one mistake gives one message." Also 7.13 (`:4910`): "later on a line after stray tokens it is still read". The spec's words don't change: it never promised a crash, and the fix makes the parser do what 9.2 says.
 
 ## Global Constraints
 
@@ -28,7 +28,7 @@
 
 ## Facts
 
-1. **Where it crashes.** `parse_top_level_declaration` (`src/parser.cpp:5062`). After `parse_declaration` fails with no `p->resume` (`:5095-5116`), it asks `declaration_after_stray_tokens(p, start)` (`:5097`) for a declaration later on the line. If there is one, it asserts `RIG_ASSERT(p->next <= resume)` (`:5105`): "The failed attempt stopped before resume". Then `resume_after_stray_tokens(p, start, resume)` (`:5107`) sets `p->next = resume` (`:4886-4891`). If the failed declaration began `IDENT ':'` or `IDENT ':='`, the caller also adds a broken entry named by it (`:5108-5113`). The assertion came with a23fcb37 (top-level `#if`). The search came with ac5aff3d (stray tokens before a name). 79d02c5d made it pass over `#load`s. The crash is in 0.6.0 too.
+1. **Where it crashes.** `parse_top_level_declaration` (`src/parser.cpp:5062`). After `parse_declaration` fails with no `p->resume` (`:5096-5116`), it asks `declaration_after_stray_tokens(p, start)` (`:5097`) for a declaration later on the line. If there is one, it asserts `RIG_ASSERT(p->next <= resume)` (`:5105`): "The failed attempt stopped before resume". Then `resume_after_stray_tokens(p, start, resume)` (`:5107`) sets `p->next = resume` (`:4886-4891`). If the failed declaration began `IDENT ':'` or `IDENT ':='`, the caller also adds a broken entry named by it (`:5108-5113`). The assertion came with a23fcb37 (top-level `#if`). The search came with ac5aff3d (stray tokens before a name). 79d02c5d made it pass over `#load`s. The crash is in 0.6.0 too.
 2. **The search.** `declaration_after_stray_tokens` (`:4855-4879`) scans the line of token `start` from `start`. It returns -1 at a '(' or '{', and at a '}' inside a top-level `#if`'s branch. It returns the first `IDENT '::'` (or `operator_at`) if that comes after `start`, and -1 if it is at `start` (`:4875-4876`). It never looks at `p->next`, so it can return a name the failed attempt already read.
 3. **Why `NAME : TYPE ::` reads past resume.** `l:W::` is the tokens `l : W :: EOF`. `l :` starts a global, `W` is read as its type, and the global fails at the '::' (`expected ';', found '::'`), so `p->next` is 3. The search finds `W ::` at 2 and returns 2. So `p->next` (3) > resume (2), and the assertion fires. The same holds whenever the failed attempt's last token read is a name and its error is at a '::' right after it:
    - a global's type: `x: W ::`, `x: int :: 5;`, `x: W.T :: 5;`, `x: [W :: 5]int;`, in which the array's count reads `W` and the error is `expected ']'`;
@@ -49,8 +49,8 @@
    - The search stops at any '(' or '{', so the attempt never opened a block, a branch (`p->branches`), a parameter list or a body that set `p->resume`.
    - Its diagnostic, at the '::', stays. `p->lost_a_file`, if it set it, stays set, which is conservative.
 7. **Tests that see this.**
-   - `tests/runner.cpp:731-760`: every `tests/errors/NAME.rig` is run through `rig build`, then `rig check` (from the file and from stdin), then `bin/unit-tests --names`, then `rig lsp-check` trusted and untrusted. lsp-check's diagnostics must be the head lines of rig check's.
-   - Unit tests of the same recovery: `stray_tokens_before_a_name_are_skipped` (`tests/unit/test_parser.cpp:174`), `a_declaration_inside_a_broken_one_is_not_a_fresh_start` (`:197`) and `parse_load_before_a_declaration_on_its_line` (`:2705`). They use `src()` + `parse()` + `messages()` + `ast_dump()`.
+   - `tests/runner.cpp` (its header comment): every `tests/errors/NAME.rig` is run through `bin/unit-tests --names` (`:89-104`), `rig build` (`:165`), then `rig check` (from the file and from stdin) and `rig lsp-check` trusted and untrusted (`:731-753`). lsp-check's diagnostics must be the head lines of rig check's.
+   - Unit tests of the same recovery: `stray_tokens_before_a_name_are_skipped` (`tests/unit/test_parser.cpp:174`), `a_declaration_inside_a_broken_one_is_not_a_fresh_start` (`:197`) and `parse_load_before_a_declaration_on_its_line` (`:2705`). The first two use `parse_dump()` on token descriptions; the third uses `src()` + `parse()` + `messages()` + `ast_dump()` (`tests/unit/helpers.cpp`) over a local `struct Case` table, the pattern the new test follows.
 
 ## Decisions
 
@@ -92,6 +92,12 @@
 ```cpp
 TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // (comment: Decisions 1 and 2, in the file's style)
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+    };
     Case cases[] = {
         {"l:W::\n", "1:4: expected ';', found '::'\n", "(broken l)\n"},
         {"main :: () {}\nx: W ::\n", "2:6: expected ';', found '::'\n", "(proc main (params) (block))\n(broken x)\n"},
@@ -105,7 +111,8 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         {"#run N :: ;\n", "1:8: expected ';', found '::'\n1:11: expected an expression, found ';'\n", "(broken N)\n"},
         {"#run\nmain :: () {}\n", "2:6: expected ';', found '::'\n", "(broken)\n"},
     };
-    // each: CHECK_STR(messages(...), errors); CHECK_STR(ast_dump(...), dump);
+    // each: src(), parse(), CHECK_STR(messages(...), errors);
+    // CHECK_STR(ast_dump(...), dump); token_list_free(); then arena_free(&a)
 }
 ```
 
@@ -178,7 +185,7 @@ tests/errors/double_colon_after_a_global.rig:21:7: error: expected '{', found ':
           ^
 ```
 
-Each branch reports its own error: 9.2 says "A branch not taken is parsed as any other". There is no `unknown identifier`, no `a procedure called 'main' is needed` and no `already declared`. That shows each global kept its name and `f`, `g` and `h` were read whole.
+Each branch reports its own error: 4.9 says "A branch not taken is parsed and nothing more. Its syntax errors are reported (section 9.2)" (`docs/rig-spec.md:2271`). There is no `unknown identifier`, no `a procedure called 'main' is needed` and no `already declared`. That shows each global kept its name and `f`, `g` and `h` were read whole.
 
 - [ ] **Step 3: Run both to verify they fail**
 
@@ -225,7 +232,7 @@ Expected: all pass. The new error test appears as built, checked, `names` and `l
 
 ```bash
 git add src/parser.cpp tests/unit/test_parser.cpp tests/errors/double_colon_after_a_global.rig tests/errors/double_colon_after_a_global.err
-git commit -m "Recover after a '::' a failed global or a stray #run read, without crashing (#322)"
+git commit -m "Recover after a '::' a failed global or a stray #run read (#322)"
 ```
 
 ---
