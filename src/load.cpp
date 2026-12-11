@@ -1146,14 +1146,14 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why, s
     return loaded;
 }
 
-// The load's file (an #import's module, a #load's path, the errors, the
-// stdin-for text, the Compiler module): its index, read and added if new,
-// or -1. Sets load->file, and load->imports when it's an #import, or a
-// #load of a module's module.rig (module_loaded). `holder` is the file the
-// load is in, whose directory a #load's path is relative to, and whose
-// scope a plain #load's file is in. Each #load that fails leaves the
-// program without the file it names, which the tree records
-// (Ast_File.lost_a_file).
+// The load's file (an #import's module, a #load's path, the errors, a
+// text given in place of the file's (substitute_text), the Compiler
+// module): its index, read and added if new, or -1. Sets load->file, and
+// load->imports when it's an #import, or a #load of a module's module.rig
+// (module_loaded). `holder` is the file the load is in, whose directory a
+// #load's path is relative to, and whose scope a plain #load's file is in.
+// Each #load that fails leaves the program without the file it names,
+// which the tree records (Ast_File.lost_a_file).
 static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     Diagnostics *d = l->d;
     Ast_File *tree = l->tree;
@@ -1246,13 +1246,14 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
 // follow_load adds a file: found in the places alone (module_find, which
 // leaves the project out for Preload), named by its absolute path, known by
 // its key, so nothing is added when it's the main file, seen already; its
-// text the stdin-for text when it's that file, else read. No load names it,
-// so it's added at no load (named_at null). *preload is its index, the main
-// file's when it's the main file. Its scope, Preload's, is the first
-// module's, the tree's preload_scope; or the program's when it's the main
-// file. False when the places have none or it can't be read: no #import's
-// string can say so, so l->tree->load_failure says why, in l->a, the tree's
-// arena, for the driver to say.
+// text the one given when it's a file given with its text (substitute_text:
+// --stdin-for's or an overlay), else read. No load names it, so it's added
+// at no load (named_at null). *preload is its index, the main file's when
+// it's the main file. Its scope, Preload's, is the first module's, the
+// tree's preload_scope; or the program's when it's the main file. False
+// when the places have none or it can't be read: no #import's string can
+// say so, so l->tree->load_failure says why, in l->a, the tree's arena, for
+// the driver to say.
 static bool add_preload(Loading *l, s32 *preload) {
     // Preload is never looked for in the lock (module_find), so there's no
     // locked module's *why to say.

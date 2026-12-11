@@ -1222,13 +1222,85 @@ TEST(load_overlay_of_the_main_file) {
     arena_free(&a);
 }
 
+TEST(load_overlay_given_twice) {
+    // An editor with two spellings of one file open gives it twice: the
+    // first text is the file's, the second ignored.
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_given_twice");
+    CHECK(os_make_directory(str(in_directory(&a, dir, "sub"))));
+    write_source(&a, dir, "main.rig", "#load \"h.rig\";\nmain :: () { greet(); }\n");
+    write_source(&a, dir, "h.rig", DISK_H);
+    const char *names[] = {"sub/../h.rig", "h.rig"};
+    const char *texts[] = {STDIN_H, "overlaid :: () {}\n"};
+    Ast_File *tree = load_main_with_overlays(&a, &d, dir, names, texts, 2);
+    check_h_from_stdin(&a, &d, dir, tree, true);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_overlay_leaves_stdin_for_unreached) {
+    // A file given beside --stdin-for's, reached, says nothing of whether
+    // the program reached the --stdin-for file: it didn't, and rig check
+    // says so (stdin_for_reached).
+    Arena a = arena_make();
+    Diagnostics d = {};
+    String dir = load_test_directory(&a, "load_overlay_leaves_stdin_for_unreached");
+    write_source(&a, dir, "main.rig", "#load \"h.rig\";\nmain :: () { greet(); }\n");
+    write_source(&a, dir, "h.rig", DISK_H);
+    bool reached = true;
+    Load_Options options = no_preload_options();
+    options.stdin_for = str(in_directory(&a, dir, "x.rig"));
+    options.stdin_text = str("X :: 1;\n");
+    options.stdin_for_reached = &reached;
+    const char *names[] = {"h.rig"};
+    const char *texts[] = {STDIN_H};
+    load_main_with_overlays(&a, &d, dir, names, texts, 1, options);
+    CHECK(!reached);
+    CHECK_STR(messages(&a, &d), "");
+    CHECK_EQ(d.files.count, 2);
+    if (d.files.count == 2) CHECK_STR(d.files[1].text, STDIN_H);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+// load_program on dir/main.rig, read from the file, in editor mode as rig
+// lsp-check loads, with `options`: the files it gives not_taken_loads, one
+// to a line.
+static String not_taken_loads_of(Arena *a, Diagnostics *d, String dir, Load_Options options) {
+    Array<String> not_taken = {};
+    options.editor = true;
+    options.not_taken_loads = &not_taken;
+    String path = str(in_directory(a, dir, "main.rig"));
+    String text = {};
+    CHECK(os_read_file(a, path, &text));
+    load_program(a, d, path, text, &options);
+    String got = string_printf(a, "");
+    for (s64 k = 0; k < not_taken.count; k++) {
+        got = string_printf(a, STR_FMT STR_FMT "\n", STR_ARG(got), STR_ARG(not_taken[k]));
+    }
+    array_free(&not_taken);
+    return got;
+}
+
+// The absolute paths of dir's `count` files `names`, one to a line, as
+// not_taken_loads_of gives them.
+static const char *absolute_lines(Arena *a, String dir, const char *const *names, s64 count) {
+    String lines = string_printf(a, "");
+    for (s64 k = 0; k < count; k++) {
+        lines = string_printf(a, STR_FMT "%s\n", STR_ARG(lines),
+                              in_current_directory(a, str(in_directory(a, dir, names[k]))));
+    }
+    return string_cstr(a, lines);
+}
+
 TEST(load_not_taken_loads_recorded) {
     // In editor mode, as rig lsp-check loads, the files the #loads of the
     // branches not taken name, in the order the walk meets them, at any
     // depth, resolved as the loader would follow them and made absolute,
     // for either system: never read (nope.rig isn't there, and only the
     // taken branches' files are), never said, an #import's module not
-    // among them.
+    // among them, though Basic is found in rig's own places.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "load_not_taken_loads_recorded");
     CHECK(os_make_directory(str(in_directory(&a, dir, "sub"))));
@@ -1238,40 +1310,62 @@ TEST(load_not_taken_loads_recorded) {
     write_source(&a, dir, "main.rig",
                  "#if OS == .WINDOWS { #load \"w.rig\"; } else { #load \"l.rig\"; "
                  "#if true { #load \"sub/../n.rig\"; } }\n"
-                 "#if false { #import \"Nope\"; #load \"nope.rig\"; }\nmain :: () {}\n");
+                 "#if false { #import \"Basic\"; #load \"nope.rig\"; }\nmain :: () {}\n");
     CHECK(!os_file_exists(str(in_directory(&a, dir, "nope.rig"))));
     System systems[] = {SYSTEM_WINDOWS, SYSTEM_LINUX};
     for (s64 i = 0; i < 2; i++) {
         Diagnostics d = {};
-        Array<String> not_taken = {};
         Load_Options options = no_preload_options();
         options.system = systems[i];
-        options.editor = true;
-        options.not_taken_loads = &not_taken;
-        String path = str(in_directory(&a, dir, "main.rig"));
-        String text = {};
-        CHECK(os_read_file(&a, path, &text));
-        load_program(&a, &d, path, text, &options);
-        String got = string_printf(&a, "");
-        for (s64 k = 0; k < not_taken.count; k++) {
-            got = string_printf(&a, STR_FMT STR_FMT "\n", STR_ARG(got), STR_ARG(not_taken[k]));
-        }
+        String got = not_taken_loads_of(&a, &d, dir, options);
         bool windows = systems[i] == SYSTEM_WINDOWS;
         const char *on_windows[] = {"l.rig", "n.rig", "nope.rig"};
         const char *on_linux[] = {"w.rig", "nope.rig"};
-        const char *const *names = windows ? on_windows : on_linux;
-        s64 named = windows ? 3 : 2;
-        String expected = string_printf(&a, "");
-        for (s64 k = 0; k < named; k++) {
-            expected = string_printf(&a, STR_FMT "%s\n", STR_ARG(expected),
-                                     in_current_directory(&a, str(in_directory(&a, dir, names[k]))));
-        }
-        CHECK_STR(got, string_cstr(&a, expected));
+        CHECK_STR(got, windows ? absolute_lines(&a, dir, on_windows, 3) : absolute_lines(&a, dir, on_linux, 2));
         CHECK_STR(messages(&a, &d), "");
         CHECK_EQ(d.files.count, windows ? 2 : 3);
-        array_free(&not_taken);
         diag_free(&d);
     }
+    arena_free(&a);
+}
+
+TEST(load_not_taken_loads_of_a_failed_chain) {
+    // A chain whose condition has an error takes no branch: the files the
+    // #loads of every one of its branches name are recorded, none read, and
+    // the condition's error is the only thing said.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_not_taken_loads_of_a_failed_chain");
+    write_source(&a, dir, "main.rig",
+                 "#if nosuch { #load \"u.rig\"; } else { #load \"v.rig\"; }\nmain :: () {}\n");
+    Diagnostics d = {};
+    String got = not_taken_loads_of(&a, &d, dir, no_preload_options());
+    const char *names[] = {"u.rig", "v.rig"};
+    CHECK_STR(got, absolute_lines(&a, dir, names, 2));
+    CHECK_STR(messages(&a, &d), "1:5: unknown identifier 'nosuch'\n");
+    CHECK_EQ(d.files.count, 1);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(load_not_taken_loads_with_stdin_for) {
+    // With --stdin-for too, an #import in a branch not taken is resolved,
+    // to compare its module.rig with the --stdin-for file, but a module is
+    // still no file of the program's own: only x.rig is recorded.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_not_taken_loads_with_stdin_for");
+    write_source(&a, dir, "main.rig", "#if false { #import \"Basic\"; #load \"x.rig\"; }\nmain :: () {}\n");
+    Diagnostics d = {};
+    bool not_taken = false;
+    Load_Options options = no_preload_options();
+    options.stdin_for = str(in_directory(&a, dir, "x.rig"));
+    options.stdin_text = str("X :: 1;\n");
+    options.stdin_for_not_taken = &not_taken;
+    String got = not_taken_loads_of(&a, &d, dir, options);
+    const char *names[] = {"x.rig"};
+    CHECK_STR(got, absolute_lines(&a, dir, names, 1));
+    CHECK(not_taken);
+    CHECK_STR(messages(&a, &d), "");
+    diag_free(&d);
     arena_free(&a);
 }
 

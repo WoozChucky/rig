@@ -256,12 +256,13 @@
 // branch not taken loads is neither: that file isn't read, so its loads
 // aren't known.
 //
-// The same walk tells an editor which files the program names but doesn't
-// check (rig lsp-check, Load_Options.not_taken_loads): the file each #load
-// of those branches names, not taken or undecided alike, resolved the same
-// way, then made absolute. An #import's module isn't among them: a module
-// is no file of the program's own. Nothing is read there either, so a
-// file may be named that isn't there, or twice.
+// The same walk tells an editor which files those branches name, the ones
+// the program may not check (rig lsp-check, Load_Options.not_taken_loads):
+// the file each #load of those branches names, not taken or undecided
+// alike, resolved the same way, then made absolute. An #import's module
+// isn't among them: a module is no file of the program's own. Nothing is
+// read there either, so a file may be named that isn't there, or twice, or
+// one the program reads all the same (loaded outside those branches too).
 
 #pragma once
 
@@ -620,7 +621,8 @@ struct Load_Options {
     Array<String> overlay_paths;
     Array<String> overlay_texts;
     // When given: each #load of an #if branch not taken, resolved, absolute,
-    // in the tree's arena (rig lsp-check's unchecked files); the array is
+    // in the tree's arena, whether or not the program reads it elsewhere
+    // (rig lsp-check's unchecked files are those it doesn't); the array is
     // the caller's, which frees it. The branches of a chain whose condition
     // failed count too (the rules above).
     Array<String> *not_taken_loads;
