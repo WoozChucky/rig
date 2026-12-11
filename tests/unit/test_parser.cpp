@@ -225,7 +225,9 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // main is lost, but nothing crashes. A member's name after a '.' is no
     // declaration's (`#run a.b ::`), nor is a for's named iterator, as a '}'
     // too many leaves a body's for at the top level: one message each. A
-    // stray '.' in front of a declaration is skipped as a stray '*' is.
+    // stray '.' in front of a declaration is skipped as a stray '*' is, one
+    // a #run read too (`#run .f ::`); so is the qualifying name of a
+    // declaration written as a method (`Vec2.add ::`), whose uses are known.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -265,6 +267,8 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         {"main :: () { f(); }\n.f :: () {}\n", "2:1: expected identifier, found '.'\n",
          "(proc main (params) (block (call f)))\n(proc f (params) (block))\n"},
         {"* .f :: () {}\n", "1:1: expected identifier, found '*'\n", "(proc f (params) (block))\n"},
+        {"#run .f :: () {}\n", "1:9: expected ';', found '::'\n", "(proc f (params) (block))\n"},
+        {"Vec2.N :: 5;\n", "1:5: expected '::', found '.'\n", "(const N (int 5))\n"},
         {"#if OS == .WINDOWS :: 2; } else { k :: 3; }\n", "1:20: expected '{', found '::'\n", "(broken)\n"},
         {"main :: () {}\n    for i: xs { }\n", "2:5: expected identifier, found 'for'\n",
          "(proc main (params) (block))\n(broken)\n"},
@@ -277,6 +281,11 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         CHECK_STR(ast_dump(&a, file), cases[i].dump);
         token_list_free(list);
     }
+    CHECK_STR(check_source(&a,
+                           "Vec2 :: struct { x: int; }\n"
+                           "Vec2.add :: (a: int) -> int { return a; }\n"
+                           "main :: () { n := add(1); v: Vec2; }\n"),
+              "2:5: expected '::', found '.'\n");
     arena_free(&a);
 }
 
@@ -1082,10 +1091,36 @@ TEST(a_broken_global_keeps_its_name) {
     dump = parse_src(&a, "counter int = 0; y: int = 3;\n", &errors);
     CHECK_STR(errors, "1:9: expected '::', found identifier 'int'\n");
     CHECK_STR(dump, "(broken counter)\n(var y int (int 3))\n");
-    // Stray tokens before a declaration still leave no entry.
+    // A character the lexer refused after the name (`counter @ 0; f ::
+    // ...`) is a C-style global's mistake too, when the declaration resumed
+    // at comes later; the lexer reported it, so the parser says nothing.
+    Token_List *list = toks("IDENT:counter + INT:0 ; IDENT:f :: ( ) { } | "
+                            "IDENT:main :: ( ) { IDENT:counter = INT:1 ; }");
+    list->tokens[1].kind = TOKEN_ERROR;
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_STR(ast_dump(&a, file), "(broken counter)\n(proc f (params) (block))\n"
+                                  "(proc main (params) (block (assign = (name counter) (int 1))))\n");
+    check(file, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    token_list_free(list);
+    // Stray tokens before a declaration still leave no entry, a stray name
+    // too (`export main ::`, a C or Go habit), with or without a refused
+    // character after it (`foo @bar ::`): its unknown uses are still
+    // reported.
     dump = parse_src(&a, "*greet :: () { }\n", &errors);
     CHECK_STR(errors, "1:1: expected identifier, found '*'\n");
     CHECK_STR(dump, "(proc greet (params) (block))\n");
+    dump = parse_src(&a, "export main :: () {}\n", &errors);
+    CHECK_STR(errors, "1:8: expected '::', found identifier 'main'\n");
+    CHECK_STR(dump, "(proc main (params) (block))\n");
+    CHECK_STR(check_source(&a, "export main :: () { export(); }\n"),
+              "1:8: expected '::', found identifier 'main'\n1:21: unknown identifier 'export'\n");
+    list = toks("IDENT:foo + IDENT:bar :: ( ) { }");
+    list->tokens[1].kind = TOKEN_ERROR;
+    file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_STR(ast_dump(&a, file), "(proc bar (params) (block))\n");
+    token_list_free(list);
     arena_free(&a);
 }
 

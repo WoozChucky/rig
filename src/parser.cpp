@@ -4875,7 +4875,11 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // attempt read, is a member's (`#run a.b :: 1;`, `* a.b :: 1;`, `#if OS ==
 // .WINDOWS ::`), never a declaration's, so the search passes over it. A
 // '.' the attempt never read, after no name, is a stray token in front of
-// a declaration, as a '*' is (`.f :: () {}`, `* .f :: () {}`).
+// a declaration, as a '*' is (`.f :: () {}`, `* .f :: () {}`); so is one
+// right after the token the attempt began at, even one a #run or an #if
+// read as an enum literal (`#run .f :: () {}`), or one after the name it
+// began with: `Vec2.add :: (a: int) ...` is add's declaration written as a
+// method, as other languages do, and the recovery goes back to add.
 //
 // The failed attempt may have read such a name itself (p->next is where it
 // stopped). A global reads one as its type or value, `l: W ::` half typed
@@ -4899,8 +4903,9 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE || kind == TOKEN_FOR) return -1;
         if (kind == TOKEN_RBRACE && p->branches > 0) return -1;
         // A member's name, as in `#run a.b ::`, is never a declaration's; a
-        // '.' the failed attempt never read, after no name, is stray.
-        if (i > start + 1 && p->tokens[i - 1].kind == TOKEN_DOT &&
+        // '.' the failed attempt never read, after no name, is stray, as is
+        // one right after start (`Vec2.add ::`, `#run .f ::`).
+        if (i > start + 2 && p->tokens[i - 1].kind == TOKEN_DOT &&
             (i - 1 < p->next || p->tokens[i - 2].kind == TOKEN_IDENT)) {
             continue;
         }
@@ -5150,10 +5155,17 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // Either way resume > start, so the caller moves on.
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
+            // A name right in front of the declaration resumed at, or with
+            // only characters the lexer refused between them, is stray
+            // (`export main :: ...`, `foo @bar :: ...`, a C or Go habit),
+            // not a C-style global: it keeps no entry, so its uses are
+            // still unknown.
+            s64 next_name = start + 1;
+            while (p->tokens[next_name].kind == TOKEN_ERROR) next_name++;
             resume_after_stray_tokens(p, start, resume);
             if (p->tokens[start].kind == TOKEN_IDENT &&
                 (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
-                 after == TOKEN_IDENT || after == TOKEN_ERROR)) {
+                 ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
                 // With what was skipped of it, up to the declaration
                 // resumed at.
                 Ast *broken = ended(p, broken_entry(p, start));
