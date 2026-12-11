@@ -102,7 +102,9 @@ String lsp_check_main_path(Arena *a, String main, String directory) {
         return main;
     }
     u8 *relative = (u8 *)arena_alloc(a, (u64)(main.count - n - 1), 1);
-    for (s64 i = n + 1; i < main.count; i++) relative[i - n - 1] = main.data[i] == '\\' ? '/' : main.data[i];
+    for (s64 i = n + 1; i < main.count; i++) {
+        relative[i - n - 1] = is_separator(main.data[i], HOST_IS_WINDOWS) ? '/' : main.data[i];
+    }
     return {relative, main.count - n - 1};
 }
 

@@ -32,7 +32,9 @@
 //   its text, which the loader reads in place of the disk's wherever the
 //   program loads or imports it (Load_Options.overlay_paths). One the
 //   program never reaches is ignored. A main file with an overlay is never
-//   read from the disk, so one not saved yet checks too.
+//   read from the disk, so one not saved yet checks too; but not in module
+//   mode, whose module.rig must be on the disk for its project to be found
+//   (test_target_of_module), though its overlay's text is the one checked.
 // Each key must be there; any other is ignored. An input that isn't so is
 // said on stderr ("rig: error: lsp-check's input: WHY") with exit 1.
 //
@@ -125,9 +127,9 @@ bool lsp_check_read_input(Arena *a, String text, Lsp_Check_Input *in, String *wh
 // Frees the input's arrays; their strings are the arena's.
 void lsp_check_input_free(Lsp_Check_Input *in);
 
-// The path the loader is given for `main`: relative to `directory` with
-// '/' when it's under it (on Windows by the system's case folding,
-// os_fold_case), else as it is.
+// The path the loader is given for `main`: relative to `directory`, its
+// host's separators made '/', when it's under it (on Windows by the
+// system's case folding, os_fold_case), else as it is.
 String lsp_check_main_path(Arena *a, String main, String directory);
 
 // A project file only not-taken #loads reach (the index's unchecked

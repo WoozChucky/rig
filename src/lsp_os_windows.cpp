@@ -421,6 +421,17 @@ struct Lsp_Check_Out {
     int (*flush[2])(FILE *stream);
 };
 
+// A close of the protected original raises STATUS_HANDLE_NOT_CLOSABLE
+// (ntstatus.h's, which windows.h doesn't define) in a process being
+// debugged, after the close was refused all the same. Handled here, it goes
+// on where it was raised, and the debugger sees it at most as a
+// first-chance exception, not as an unhandled one it stops at.
+static LONG WINAPI lsp_close_refused(EXCEPTION_POINTERS *e) {
+    const DWORD handle_not_closable = 0xC0000235;
+    return e->ExceptionRecord->ExceptionCode == handle_not_closable ? EXCEPTION_CONTINUE_EXECUTION
+                                                                     : EXCEPTION_CONTINUE_SEARCH;
+}
+
 // rig's own C runtime first, then the process's standard output handle,
 // then ucrtbase.dll's, loaded as os_find_c_function loads it, and
 // msvcrt.dll's when the process has it already. A runtime loaded here
@@ -442,9 +453,12 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
                               HANDLE_FLAG_PROTECT_FROM_CLOSE)) {
         return os_fail();
     }
+    void *refused = AddVectoredExceptionHandler(1, lsp_close_refused);
     if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) {
+        int why = errno;
+        if (refused) RemoveVectoredExceptionHandler(refused);
         // _dup2 says why in errno, not in the last error os_fail reads.
-        SetLastError(errno == EMFILE ? ERROR_TOO_MANY_OPEN_FILES : ERROR_INVALID_HANDLE);
+        SetLastError(why == EMFILE ? ERROR_TOO_MANY_OPEN_FILES : ERROR_INVALID_HANDLE);
         return os_fail();
     }
     SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
@@ -460,6 +474,7 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
         dup2(2, 1);
         kept.flush[i] = flush;
     }
+    if (refused) RemoveVectoredExceptionHandler(refused);
     kept.out = original;
     *out = &kept;
     return true;

@@ -6,8 +6,10 @@
 // byte-order mark's offsets, a main file that is only an overlay, a
 // module's made program, and an error in it, which has no place; a program
 // that can't be loaded, and one refused once loaded, whose library's files
-// are still read-only; and a message's related lines and their places. The command itself, its stdout set aside
-// and its index whole, is bin/run-tests' (tests/lsp/index).
+// are still read-only, and a module refused so, whose made main file is
+// still made; a file's own imports; and a message's related lines and
+// their places. The command itself, its stdout set aside and its index
+// whole, is bin/run-tests' (tests/lsp/index).
 
 #include "test.h"
 
@@ -127,6 +129,7 @@ static const Main_Path_Case MAIN_PATH_CASES[] = {
     {"/a.rig", "/", "a.rig"},
     {"/W/a.rig", "/w", "/W/a.rig"},  // Linux's names have a case
     {"/wx/a.rig", "/w", "/wx/a.rig"},
+    {"/w/a\\b.rig", "/w", "a\\b.rig"},  // a backslash is a name's on Linux
 #endif
     {"/x/a.rig", "/w", "/x/a.rig"},
 };
@@ -385,6 +388,72 @@ TEST(lsp_check_not_loaded_library_file) {
     array_free(&tree.scopes);
     array_free(&tree.file_scope);
     compilation_free(&c);
+    arena_free(&a);
+}
+
+TEST(lsp_check_module_refused) {
+    // vendor/shapes, in a project whose `shapes` is modules/shapes: the
+    // module is refused once the program is loaded, as rig test DIR refuses
+    // it, and the index says "loaded" false, with no modules, its made main
+    // file still made and not the project's, and modules/shapes/module.rig
+    // the project's.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "refused");
+    lsp_check_write_file(&a, dir, "rig.lock", str("rig.lock 1\n"));
+    String found = lsp_check_write_file(&a, dir, "modules/shapes/module.rig", str("area :: 1;\n"));
+    String module = lsp_check_write_file(&a, dir, "vendor/shapes/module.rig", str("area :: 2;\n"));
+    String said = {};
+    Json *index = lsp_check_index_of(&a, module, PROGRAM_MODE_MODULE, &said);
+    CHECK_STR(said, string_cstr(&a, string_printf(&a,
+                                                  "rig: error: '" STR_FMT "' isn't the module 'shapes' this project "
+                                                  "finds; that is '" STR_FMT "'\n",
+                                                  STR_ARG(module), STR_ARG(path_directory(found, HOST_IS_WINDOWS)))));
+    bool loaded = true, flag = false;
+    CHECK(json_bool(json_get(index, "loaded"), &loaded) && !loaded);
+    CHECK(!json_get(index, "modules"));
+    Json *files = json_get(index, "files");
+    Json *made = json_item(files, 0);
+    CHECK_STR(json_text(json_get(made, "path")),
+              string_cstr(&a, path_absolute(&a, dir, str("rig-test-shapes.rig"), HOST_IS_WINDOWS)));
+    CHECK(json_bool(json_get(made, "made"), &flag) && flag);
+    CHECK(json_bool(json_get(made, "project"), &flag) && !flag);
+    CHECK(!json_get(made, "module"));
+    bool seen = false;
+    for (s64 i = 1; i < json_count(files); i++) {
+        Json *file = json_item(files, i);
+        if (!string_eq(json_text(json_get(file, "path")), found)) continue;
+        seen = true;
+        CHECK(json_bool(json_get(file, "project"), &flag) && flag);
+        CHECK(!json_get(file, "made"));
+    }
+    CHECK(seen);
+    arena_free(&a);
+}
+
+TEST(lsp_check_file_imports) {
+    // A file's own imports, after its #scope_file: b.rig's alone, Basic's
+    // module; main.rig, which #loads it, imports nothing.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "file_imports");
+    String main = lsp_check_write_file(&a, dir, "main.rig", str("#load \"b.rig\";\n\nmain :: () {}\n"));
+    String b = lsp_check_write_file(&a, dir, "b.rig", str("#scope_file\n#import \"Basic\";\n"));
+    Json *index = lsp_check_index_of(&a, main, PROGRAM_MODE_PROGRAM);
+    bool loaded = false;
+    CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
+    Json *files = json_get(index, "files");
+    CHECK_STR(json_text(json_get(json_item(files, 0), "path")), string_cstr(&a, main));
+    CHECK(!json_get(json_item(files, 0), "imports"));
+    bool seen = false;
+    for (s64 i = 1; i < json_count(files); i++) {
+        Json *file = json_item(files, i);
+        if (!string_eq(json_text(json_get(file, "path")), b)) continue;
+        seen = true;
+        Json *imports = json_get(file, "imports");
+        CHECK_EQ(json_count(imports), 1);
+        Json *basic = json_item(json_get(index, "modules"), json_int(json_item(imports, 0)));
+        CHECK_STR(json_text(json_get(basic, "name")), "Basic");
+    }
+    CHECK(seen);
     arena_free(&a);
 }
 

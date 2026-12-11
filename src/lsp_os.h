@@ -171,8 +171,12 @@ bool lsp_write_stdout(String bytes);
 //   so the original is first protected from closing, which makes every
 //   close of it fail harmlessly (the C runtimes ignore that failure), and
 //   the handle is never closed twice, nor its value given to another and
-//   that one closed. It's kept, not inherited by any program a #run
-//   starts, whose output would otherwise hold the index's pipe open.
+//   that one closed. In a process being debugged, each refused close also
+//   raises STATUS_HANDLE_NOT_CLOSABLE, which is handled while the _dup2
+//   calls run, so a debugger sees no more than a first-chance exception,
+//   one for each C runtime whose 1 held the original. It's kept, not
+//   inherited by any program a #run starts, whose output would otherwise
+//   hold the index's pipe open.
 // - On Linux, first, the server's death, which nothing else would tell it
 //   (lsp_run_child's process group dies with no parent): the death signal
 //   (PR_SET_PDEATHSIG) is SIGTERM, whose handler kills the child's

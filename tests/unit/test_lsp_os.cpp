@@ -11,7 +11,8 @@
 // ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
 // child and its grandchild killed with the process that runs it (with
 // unit.cpp's --run-child-and-wait, the child setting its stdout aside as
-// rig lsp-check does), the stdout it sets aside not inherited, a
+// rig lsp-check does), the stdout it sets aside not inherited, nor setting
+// it aside stopping a debugger (Windows), a
 // directory, a relative path, a program that isn't there, and no handle
 // or descriptor left open by any of them; then the lock's waits and
 // wakes.
@@ -602,6 +603,75 @@ TEST(lsp_child_kept_stdout_not_inherited) {
     array_free(&argv);
     arena_free(&a);
 }
+
+#ifdef _WIN32
+TEST(lsp_child_stdout_aside_under_a_debugger) {
+    // Setting stdout aside under a debugger, as one debugging rig lsp-check
+    // would: a C runtime's close of the protected original raises
+    // STATUS_HANDLE_NOT_CLOSABLE in a process being debugged, which
+    // lsp_check_stdio handles, so the debugger, this test, sees it at most
+    // as a first-chance exception, never as an unhandled one. The child is
+    // --lsp-child kept, its input, output and errors NUL, a handle each (a
+    // C runtime's _dup2 closes nothing when its 1 and 2 share one); this
+    // test is its debugger, passing every exception but the loader's
+    // breakpoint on to the child, as a debugger does when it's told to go
+    // on.
+    Arena a = arena_make();
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
+    HANDLE nul[3] = {};
+    for (HANDLE &handle : nul) {
+        handle = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                             OPEN_EXISTING, 0, nullptr);
+        CHECK(handle != INVALID_HANDLE_VALUE);
+    }
+    String line = string_printf(&a, "\"" STR_FMT "\" --lsp-child kept", STR_ARG(unit_tests_path(&a)));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = nul[0];
+    startup.hStdOutput = nul[1];
+    startup.hStdError = nul[2];
+    PROCESS_INFORMATION child = {};
+    bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, TRUE,
+                                  DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child);
+    CHECK(started);
+    s32 unhandled = 0;
+    DWORD exit_code = 1;
+    while (started) {
+        DEBUG_EVENT event = {};
+        if (!WaitForDebugEvent(&event, 30000)) {
+            TerminateProcess(child.hProcess, 1);
+            CHECK(false);  // no event within 30 seconds
+            break;
+        }
+        DWORD go_on = DBG_CONTINUE;
+        if (event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && event.u.CreateProcessInfo.hFile) {
+            CloseHandle(event.u.CreateProcessInfo.hFile);
+        } else if (event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT && event.u.LoadDll.hFile) {
+            CloseHandle(event.u.LoadDll.hFile);
+        } else if (event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT &&
+                   event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT) {
+            if (!event.u.Exception.dwFirstChance) unhandled++;
+            go_on = DBG_EXCEPTION_NOT_HANDLED;
+        } else if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+            exit_code = event.u.ExitProcess.dwExitCode;
+        }
+        ContinueDebugEvent(event.dwProcessId, event.dwThreadId, go_on);
+        if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) break;
+    }
+    CHECK_EQ(unhandled, 0);
+    CHECK_EQ(exit_code, 0u);
+    if (started) {
+        WaitForSingleObject(child.hProcess, INFINITE);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+    for (HANDLE handle : nul) {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
+    arena_free(&a);
+}
+#endif
 
 TEST(lsp_child_in_a_directory) {
     // By an absolute path, then by one relative to this process's
