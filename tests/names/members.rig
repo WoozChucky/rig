@@ -1,0 +1,39 @@
+// Fields reached through using and anonymous members, a using parameter's
+// fields, a tagged union's members and a literal's names, each linked to
+// the field as written (issue #309).
+
+Vec2 :: struct { x: float; y: float; }
+
+Entity :: struct {
+    position: Vec2;
+    union { id: int; key: s64; };
+}
+
+Player :: struct {
+    using entity: Entity;
+    name: string;
+}
+
+Shape :: union #tagged { circle: float; empty: void; }
+
+move :: (using p: *Player, by: float) {
+    position.x += by;
+}
+
+area :: (s: Shape) -> float {
+    if s == {
+        case .circle; return it * it * 3;
+        case .empty; return 0;
+    }
+    return 0;
+}
+
+main :: () {
+    p := Player.{entity = .{id = 7}, name = "a"};
+    move(*p, 1);
+    p.position.y = p.position.x;
+    p.id = 8;
+    k := p.key;
+    s := Shape.empty;
+    area(s);
+}

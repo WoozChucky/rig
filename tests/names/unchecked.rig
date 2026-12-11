@@ -1,0 +1,51 @@
+// The #if branches no check reached (issue #309): an arm after the true
+// one was never reached, its condition with it, so its unchecked range
+// starts at its condition, which links nothing; a last else's, at its '{'.
+// At the top level, in a body and in a generic's, called or not.
+
+LIMIT :: 1;
+OTHER :: 2;
+
+#if LIMIT == 1 {
+    A :: 1;
+} else #if OTHER == 2 {
+    B :: 2;
+} else {
+    C :: 3;
+}
+
+#if LIMIT == 2 {
+    D :: 4;
+} else #if OTHER == 2 {
+    E :: 5;
+} else #if OTHER == LIMIT {
+    F :: 6;
+}
+
+plain :: () -> int {
+    #if LIMIT == 1 { return 1; } else #if OTHER == 2 { return 2; }
+    return 0;
+}
+
+called :: (a: $T) -> int {
+    #if LIMIT == 1 { return 1; } else #if OTHER == 2 { return 2; } else { return 3; }
+    return 0;
+}
+
+uncalled :: (a: $T) -> int {
+    #if LIMIT == 2 { return 1; } else #if OTHER == 2 { return 2; } else #if LIMIT == 3 { return 3; }
+    return 0;
+}
+
+// An #if on T: the shadow checks every condition, so a branch no instance
+// takes is unchecked from its '{'.
+on_t :: (a: $T) -> int {
+    #if T == int { return 1; } else #if OTHER == 2 { return 2; }
+    return 0;
+}
+
+main :: () {
+    x := plain();
+    y := called(1);
+    z := on_t(1.0);
+}

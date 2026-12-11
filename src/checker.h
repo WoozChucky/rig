@@ -1371,10 +1371,11 @@
 //   or a type parameter of a name another has is "'T' is already declared
 //   at PATH:L:C", at the later one; a $T, or a baked parameter ($int: int,
 //   $int: Type), of a built-in type's name is "'int' is a built-in type".
-// - Its body is type-checked only as each instance's, never on its own:
-//   on its own its names are walked (check_generic.cpp's
-//   check_generic_names), once, in its turn in check()'s pass over the
-//   bodies or for the first of its instances' bodies checked before that.
+// - Outside editor mode, its body is type-checked only as each
+//   instance's, never on its own: on its own its names are walked
+//   (check_generic.cpp's check_generic_names), once, in its turn in
+//   check()'s pass over the bodies or for the first of its instances'
+//   bodies checked before that.
 //   A name declared nowhere is "unknown identifier 'x'" ("unknown type
 //   'Foo'" where a type is written), said at the generic with no instance
 //   chain; what depends on T (a member's name, a .NAME, a literal's field
@@ -1383,7 +1384,11 @@
 //   identifier is said, a field of T's maybe (an unknown type still is).
 //   A walk that said something counts as the generic's errors
 //   (had_errors): it makes no instance after, and the bodies of the
-//   instances made before aren't checked.
+//   instances made before aren't checked. In editor mode (Ast_File.editor)
+//   the body is also checked once more on its own, after every
+//   instance's body, as its shadow (check_generic.cpp's
+//   check_generic_shadows), its parameters bound to nothing, for the names
+//   index alone: everything that check says is withdrawn.
 // - A call of one (check_expr.cpp's check_generic_call) checks its
 //   arguments as any call's, counts them as any call does (the same
 //   messages), and infers the type parameters from them
@@ -2035,8 +2040,13 @@ struct Compile_Time;  // run.h: the compile-time world
 // then the bodies (a generic procedure's only walked for its names), then
 // the top-level #runs (checked, never run here), then the bodies of the
 // generic procedures' instances, in the order they were made, the list
-// growing as bodies make more (spec 7.11). True when the checker reported
-// no errors (the parser or the loader may have).
+// growing as bodies make more (spec 7.11). In editor mode
+// (Ast_File.editor), after the instances' bodies, each generic procedure's
+// own body is checked once more as its shadow (check_generic_shadows),
+// everything it says withdrawn, and the scopes and the top level are kept
+// on the file for an editor (kept_scopes, kept_declarations, kept), which
+// check_kept_free frees. True when the checker reported no errors (the
+// parser or the loader may have).
 // Expression #runs run while it checks, where it first needs their values
 // (spec 7.8): in `world`, which the caller keeps for the top-level runs;
 // without one, check() makes one of its own and frees it before returning.

@@ -1,0 +1,159 @@
+// A generic's own body is linked once, at its declaration (issue #309): a
+// name that doesn't depend on T as anywhere else, one that does as in the
+// first instance, marked dependent. One no call instantiates still links
+// what doesn't depend on T.
+
+Vec2 :: struct { x: float; y: float; }
+Vec3 :: struct { x: float; y: float; z: float; }
+
+Pair_List :: struct (K: Type, V: Type) {
+    keys: [..]K;
+    values: [..]V;
+}
+
+sum_x :: (a: $T, b: T, scale: Vec2) -> float {
+    total := a.x + b.x;
+    return total * scale.x;
+}
+
+never_called :: (a: $T, origin: Vec2) -> float {
+    return origin.y + a.size;
+}
+
+repeat :: ($N: int, v: Vec2) -> float {
+    return v.x * cast(float) N;
+}
+
+main :: () {
+    v := Vec2.{1, 2};
+    w := Vec3.{1, 2, 3};
+    sum_x(v, v, v);
+    sum_x(w, w, v);
+    repeat(3, v);
+    list: Pair_List(string, int);
+    list.keys.count = 0;
+    bump(*v);
+    pick(v);
+    reuse(w, v);
+    holder: Holder(int);
+}
+
+// The globals bump's x and pick's y aren't.
+x: float;
+y: float;
+
+// A name the shadow can't be sure of, which its blocks don't declare: a
+// using parameter's field, its type T's, may be what x means; and after an
+// #if on T, which the shadow decides nothing of, a local a branch declares
+// may be what y means. Only an instance links them, dependent, never to the
+// globals of their names. The shadow checks each branch (a links there).
+bump :: (using p: *$T) { x += 1; }
+
+pick :: (a: $T) -> float {
+    #if T == Vec2 { y := a.x; } else { y := 2.0; }
+    return y;
+}
+
+// A call and a struct instance whose bindings don't depend on T: the
+// shadow reads the result of the instance made already.
+same :: (v: $T) -> T { return v; }
+
+reuse :: (a: $T, scale: Vec2) -> float {
+    list: Pair_List(string, int);
+    return same(scale).y + cast(float) list.values.count;
+}
+
+// A generic struct's fields of a type, and of a count, of the top level's:
+// the names in them link as anywhere else, not as its instance's; so do a
+// literal's field names in a count, by its written type, which no check of
+// the generic gives it.
+Holder :: struct (T: Type) {
+    origin: Vec2;
+    item: T;
+    slots: [SLOTS]T;
+    counted: [#run area(Vec2.{x = 1, y = 2})]T;
+}
+
+SLOTS :: 2;
+
+area :: (v: Vec2) -> int { return cast(int) (v.x * v.y); }
+
+// After an #if on T in an inner block, which the shadow takes neither
+// branch of, a name an outer block declares may be hidden there, in an
+// instance, by a local or a constant the branch declares: only the
+// instances link it, dependent.
+hidden :: (v: $T) {
+    n := 1;
+    { #if T == int { n := 2; } keep_int(n); }
+}
+
+keep_int :: (n: int) {}
+
+hidden_type :: (v: $T) -> float {
+    V :: Vec2;
+    { #if T == int { V :: Vec3; } w: V; return w.x; }
+}
+
+// A field a using parameter of type T reaches may hide one another using
+// parameter reaches: only the instance links id, dependent.
+Inner :: struct { id: int; }
+Base :: struct { using inner: Inner; }
+Point :: struct { id: int; }
+nearest :: (using a: *$T, using b: *Base) -> int { return id; }
+
+// A generic with a #modify block, whose instances' bindings the block
+// decides: a shadow takes none, so the members of what a call gives are left
+// to the instances; Box(int)'s link by what's written, to Box's own field.
+kept :: (v: $T) -> T #modify { return true; } { return v; }
+reuse_kept :: (a: $T, scale: Vec2) -> float { return kept(scale).y; }
+Box :: struct (T: Type) #modify { return true; } { item: T; }
+boxed :: (a: $T) -> int { b: Box(int); return b.item; }
+
+// Past a using parameter of type T, a type's name links as anywhere else, a
+// field being no type; but a default value's x may be p's field.
+bump_typed :: (using p: *$T) { v: Vec2; x += 1; }
+defaulted :: (using p: *$T, n: float = x) {}
+
+calls :: () {
+    v := Vec2.{1, 2};
+    hidden(3);
+    hidden(2.0);
+    hidden_type(3);
+    p: Point;
+    q: Base;
+    nearest(*p, *q);
+    kept(v);
+    reuse_kept(1, v);
+    c: Box(int);
+    boxed(1);
+    bump_typed(*v);
+}
+
+// A local a branch of an #if on T declares can hide only its own name, and
+// only until the block it's in closes: area, m, Vec2 and v link as
+// anywhere else, in a generic nobody calls too.
+closed :: (a: $T, origin: Vec2) -> float {
+    { #if T == int { m := 1; } }
+    m := area(origin);
+    #if T == float { n := 2; }
+    v: Vec2 = origin;
+    return cast(float) m + v.y;
+}
+
+// The inner block's #if on T may hide m in that block only; the outer
+// block's may hide n in the rest of it: only the instances link those uses
+// of them, dependent.
+nested :: (v: $T) {
+    n := 1;
+    m := 2;
+    {
+        #if T == int { n := 3; }
+        { #if T == float { m := 4; } keep_int(m); }
+        keep_int(n + m);
+    }
+}
+
+calls_nested :: () {
+    nested(1);
+    nested(2.0);
+}

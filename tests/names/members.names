@@ -1,0 +1,54 @@
+5:1-5:5 Vec2 declares struct
+5:18-5:19 x declares field
+5:28-5:29 y declares field
+7:1-7:7 Entity declares struct
+8:5-8:13 position declares field
+8:15-8:19 Vec2 -> tests/names/members.rig:5:1 struct
+9:13-9:15 id declares field
+9:22-9:25 key declares field
+12:1-12:7 Player declares struct
+13:11-13:17 entity declares field
+13:19-13:25 Entity -> tests/names/members.rig:7:1 struct
+14:5-14:9 name declares field
+17:1-17:6 Shape declares union
+17:26-17:32 circle declares field
+17:41-17:46 empty declares field
+19:1-19:5 move declares procedure
+19:16-19:17 p declares parameter
+19:20-19:26 Player -> tests/names/members.rig:12:1 struct
+19:28-19:30 by declares parameter
+20:5-20:13 position -> tests/names/members.rig:8:5 field
+20:14-20:15 x -> tests/names/members.rig:5:18 field
+20:19-20:21 by -> tests/names/members.rig:19:28 parameter
+23:1-23:5 area declares procedure
+23:10-23:11 s declares parameter
+23:13-23:18 Shape -> tests/names/members.rig:17:1 union
+24:8-24:9 s -> tests/names/members.rig:23:10 parameter
+25:15-25:21 circle -> tests/names/members.rig:17:26 field
+25:30-25:32 it -> tests/names/members.rig:25:9 local implicit
+25:35-25:37 it -> tests/names/members.rig:25:9 local implicit
+26:15-26:20 empty -> tests/names/members.rig:17:41 field
+31:1-31:5 main declares procedure
+32:5-32:6 p declares local
+32:10-32:16 Player -> tests/names/members.rig:12:1 struct
+32:18-32:24 entity -> tests/names/members.rig:13:11 field
+32:29-32:31 id -> tests/names/members.rig:9:13 field
+32:38-32:42 name -> tests/names/members.rig:14:5 field
+33:5-33:9 move -> tests/names/members.rig:19:1 procedure
+33:11-33:12 p -> tests/names/members.rig:32:5 local
+34:5-34:6 p -> tests/names/members.rig:32:5 local
+34:7-34:15 position -> tests/names/members.rig:8:5 field
+34:16-34:17 y -> tests/names/members.rig:5:28 field
+34:20-34:21 p -> tests/names/members.rig:32:5 local
+34:22-34:30 position -> tests/names/members.rig:8:5 field
+34:31-34:32 x -> tests/names/members.rig:5:18 field
+35:5-35:6 p -> tests/names/members.rig:32:5 local
+35:7-35:9 id -> tests/names/members.rig:9:13 field
+36:5-36:6 k declares local
+36:10-36:11 p -> tests/names/members.rig:32:5 local
+36:12-36:15 key -> tests/names/members.rig:9:22 field
+37:5-37:6 s declares local
+37:10-37:15 Shape -> tests/names/members.rig:17:1 union
+37:16-37:21 empty -> tests/names/members.rig:17:41 field
+38:5-38:9 area -> tests/names/members.rig:23:1 procedure
+38:10-38:11 s -> tests/names/members.rig:37:5 local

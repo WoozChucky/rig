@@ -1,0 +1,49 @@
+6:1-6:5 Vec2 declares struct
+    // A point on the plane.
+8:5-8:6 x declares field
+    // Across.
+9:5-9:6 y declares field
+12:1-12:5 Mode declares enum
+12:16-12:20 FREE declares enum member
+12:22-12:26 BUSY declares enum member
+14:1-14:2 V declares constant
+14:6-14:10 Vec2 -> tests/names/declarations.rig:6:1 struct
+15:1-15:6 LIMIT declares constant
+16:1-16:8 counter declares global
+17:1-17:5 kept declares global
+20:1-20:15 length_squared declares procedure
+    // The length of v, squared.
+20:20-20:21 v declares parameter
+20:23-20:24 V -> tests/names/declarations.rig:14:1 constant
+21:12-21:13 v -> tests/names/declarations.rig:20:20 parameter
+21:14-21:15 x -> tests/names/declarations.rig:8:5 field
+21:18-21:19 v -> tests/names/declarations.rig:20:20 parameter
+21:20-21:21 x -> tests/names/declarations.rig:8:5 field
+21:24-21:25 v -> tests/names/declarations.rig:20:20 parameter
+21:26-21:27 y -> tests/names/declarations.rig:9:5 field
+21:30-21:31 v -> tests/names/declarations.rig:20:20 parameter
+21:32-21:33 y -> tests/names/declarations.rig:9:5 field
+24:1-24:5 main declares procedure
+25:5-25:6 p declares local
+25:10-25:14 Vec2 -> tests/names/declarations.rig:6:1 struct
+25:16-25:17 x -> tests/names/declarations.rig:8:5 field
+25:23-25:24 y -> tests/names/declarations.rig:9:5 field
+26:5-26:6 m declares local
+26:8-26:12 Mode -> tests/names/declarations.rig:12:1 enum
+26:16-26:20 BUSY -> tests/names/declarations.rig:12:22 enum member
+27:8-27:9 m -> tests/names/declarations.rig:26:5 local
+27:13-27:17 Mode -> tests/names/declarations.rig:12:1 enum
+27:18-27:22 BUSY -> tests/names/declarations.rig:12:22 enum member
+27:25-27:29 keep -> tests/names/declarations.rig:37:1 procedure
+27:30-27:44 length_squared -> tests/names/declarations.rig:20:1 procedure
+27:45-27:46 p -> tests/names/declarations.rig:25:5 local
+28:9-28:10 i declares local
+28:15-28:20 LIMIT -> tests/names/declarations.rig:15:1 constant
+29:9-29:16 counter -> tests/names/declarations.rig:16:1 global
+29:20-29:21 i -> tests/names/declarations.rig:28:9 local
+32:9-32:16 counter declares local
+33:9-33:16 counter -> tests/names/declarations.rig:32:9 local
+37:1-37:5 keep declares procedure
+37:10-37:11 f declares parameter
+38:5-38:9 kept -> tests/names/declarations.rig:17:1 global
+38:12-38:13 f -> tests/names/declarations.rig:37:10 parameter

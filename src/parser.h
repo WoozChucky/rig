@@ -559,6 +559,30 @@
 // declaration does), the skipping resumes at it inside braces too, as at a
 // procedure's declaration in column 1, and it ends a struct's fields.
 //
+// Positions. Every node has three (Ast): pos, where messages about it
+// point, its name, its operator or its keyword (a call's '(', a member's
+// name); start, its first token, which is left of pos for an operator, a
+// call, a member, an element, a literal of a written type, a module's type
+// (J.Value), an assignment (its first target's), a named import (its
+// name's, J :: #import "json";) and a using or $ parameter and a using
+// field (at the 'using' or the '$'), and moves to the outermost '(' of a
+// value in parentheses; and span_end, just past its last token. Its range,
+// start to span_end, is what an editor shows of it. A declaration's and a statement's range holds its ';' (a
+// variable's, a constant's, a field's, an enum member's, an assignment's,
+// a return's, a break's, a defer's, a load's), and a block's, a body's, a
+// struct's, an enum's and a switch's their '}'; an expression's never
+// holds a ';', so an expression statement, f(x);, is its expression's node
+// and range. A value in parentheses has no node of its own, and its range
+// is the parentheses', as its start is. An if's arm holds its else part,
+// the arms after it with it. A variable the parser makes from one token
+// spans that token: each name of a multiple declaration (a, b := f();), a
+// for's named iterator, a broken statement's guessed names; the implicit
+// it and it_index span the 'for', having no text of their own. A statement
+// the parser gave up on (Ast_Error), and the declaration standing for it,
+// span the tokens skipped; a block never closed, or whose '}' was
+// forgotten, ends with its last statement, and a load or a library whose
+// ';' is missing ends at its string.
+//
 // Errors read "expected ';', found '}'". After one outside a body (a body's
 // is below), the parser keeps what it can of the declaration, its name, as a
 // broken entry (Ast_Proc.is_broken; the name only where the tokens still look

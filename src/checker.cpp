@@ -11,7 +11,7 @@ static Ast *find_qualified(Checker *c, Ast_Type *written);
 static Type *resolve_struct(Checker *c, Ast_Struct *s);
 static bool resolve_enum(Checker *c, Ast_Enum *e);
 
-Type *check_array_type(Checker *c, Type *element, u64 count, Position at) {
+Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Position end) {
     // An array's size is its element's times its count, so a struct's
     // layout is needed first: a literal's element type, from a view's
     // ([]S), may name a struct whose turn hasn't come (check_layout).
@@ -19,8 +19,8 @@ Type *check_array_type(Checker *c, Type *element, u64 count, Position at) {
     // Dividing, so the check can't overflow itself: count * size could.
     bool too_big = count > (u64)INT64_MAX || (element->size && (s64)count > TYPE_MAX_SIZE / element->size);
     if (too_big) {
-        diag_error(c->diag, at, "'[%llu]" STR_FMT "' is too big", (unsigned long long)count,
-                   STR_ARG(type_name(c->arena, element)));
+        diag_error_range(c->diag, at, end, "'[%llu]" STR_FMT "' is too big", (unsigned long long)count,
+                         STR_ARG(type_name(c->arena, element)));
         return nullptr;
     }
     return type_array_of(element, (s64)count);
@@ -49,16 +49,16 @@ static bool check_array_count(Checker *c, Ast *count, u64 *out) {
     Type *t = count->type;
     if (!t) return false;  // an untyped float too large for a float32, reported
     if (t->kind != TYPE_INTEGER) {
-        diag_error(c->diag, count->start, "an array's count must be an integer, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, count, "an array's count must be an integer, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, t)));
         return false;
     }
     if (!count->is_constant) {
-        if (!has_failed_run(count)) diag_error(c->diag, count->start, "an array's count must be known while compiling");
+        if (!has_failed_run(count)) ast_error(c->diag, count, "an array's count must be known while compiling");
         return false;
     }
     if (t->is_signed && (s64)count->constant < 0) {
-        diag_error(c->diag, count->start, "an array's count can't be negative (%lld)", (long long)count->constant);
+        ast_error(c->diag, count, "an array's count can't be negative (%lld)", (long long)count->constant);
         return false;
     }
     *out = count->constant;
@@ -312,7 +312,7 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // made later, lay_out.)
 static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointer);
 
-static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
+static Type *resolve_written_inner(Checker *c, Ast_Type *written, bool behind_pointer) {
     switch (written->kind) {
     case AST_TYPE_POINTER: {
         // *void is a pointer to anything, so void is fine here.
@@ -342,7 +342,7 @@ static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer)
         bool counted = array_count(c, written, &count);
         Type *element = resolve_element(c, written->element, false);
         if (!counted || !element) return nullptr;
-        return check_array_type(c, element, count, written->pos);
+        return check_array_type(c, element, count, written->pos, {});
     }
     case AST_TYPE_PROC: return resolve_proc_type(c, written);
     case AST_TYPE_INSTANCE: {
@@ -354,6 +354,16 @@ static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer)
     }
     default: return resolve_type_name(c, written, behind_pointer);
     }
+}
+
+// resolve_written_inner, the type kept on the written type for an editor
+// (Ast_Type.resolved): not in its Ast.type, which a result's written type
+// holds for lowering (resolve_signature). A resolution that fails, its
+// mistake said, leaves what an earlier one found.
+static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
+    Type *t = resolve_written_inner(c, written, behind_pointer);
+    if (t) written->resolved = t;
+    return t;
 }
 
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer);
@@ -391,6 +401,7 @@ static Type *resolve_qualified_name(Checker *c, Ast_Type *written, bool behind_p
         return nullptr;
     }
     Ast_Load *module = (Ast_Load *)found;
+    written->qualifier_decl = module;  // for an editor (Ast_Type.qualifier_decl)
     Ast *decl = check_module_name(c, module, written->name, true);
     if (!decl) {
         report_not_public(c, module, written->name, written->pos);
@@ -434,6 +445,7 @@ static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointe
 // library's (report_library_named), anything else that is no type; or with
 // nothing more said, for one whose own mistake was said.
 static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, bool behind_pointer) {
+    written->decl = decl;  // for an editor, whatever it means (Ast_Type.decl)
     if (decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic) {
         report_generic_struct(c, (Ast_Struct *)decl, written->pos, written->qualifier);
     } else if (decl->kind == AST_LOAD) {
@@ -526,21 +538,108 @@ Type *resolve_type_value(Checker *c, Ast_Type *written) {
 // until that block ends. The top level's names, procedures, globals,
 // constants, structs and enums, come after every block, those that the
 // use's file sees (check_top_level_name, spec 2.14).
+//
+// Each scope has an owner, the node whose scope it is (Checker.scope_owners):
+// an enum (its members), a block, a while, a for (its iterator), a defer, a
+// case, or a procedure (its parameters, in its body and in its default
+// values). In editor mode (Ast_File.editor) each scope opened, and each
+// declaration made in one, is kept for an editor (Ast_File.kept_scopes,
+// kept_declarations), so it knows which names each scope holds; but not
+// while an instance of a generic is checked, whose code is its generic's,
+// which its shadow stands for (check_generic.cpp's check_generic_shadows);
+// nor while the shadow checks the branches of an #if it couldn't decide
+// (check_undecided_branches), which make no scope of their own in any
+// instance.
 
-static void push_scope(Checker *c) {
-    array_add(&c->scopes, Table<Ast *>{});
+// Whether the scopes opened now, and what's declared in them, are kept for
+// an editor (above).
+static bool keeps_scopes(Checker *c) {
+    return c->file->editor && (!c->instance || c->instance->shadow) && !c->undecided;
 }
 
+// Whether the code being checked is a generic's shadow's
+// (check_generic.cpp's check_generic_shadows): its body, or its default
+// values.
+static bool in_shadow(Checker *c) {
+    Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
+    return c->shadowing && proc && proc->instance && proc->instance->shadow;
+}
+
+static void push_scope(Checker *c, Ast *owner) {
+    if (keeps_scopes(c)) {
+        Ast *outer = c->scope_owners.count ? c->scope_owners[c->scope_owners.count - 1] : nullptr;
+        array_add(&c->file->kept_scopes, Kept_Scope{owner, outer});
+    }
+    array_add(&c->scopes, Table<Ast *>{});
+    array_add(&c->scope_owners, owner);
+}
+
+// The locals lost in the scope closed end with it (Checker.lost_names), as
+// its own do; lost_a_local stays.
 static void pop_scope(Checker *c) {
-    table_free(&c->scopes[c->scopes.count - 1]);
+    s64 innermost = c->scopes.count - 1;
+    Array<Lost_Name> &lost = c->lost_names;
+    while (lost.count && lost[lost.count - 1].scope >= innermost) lost.count--;
+    table_free(&c->scopes[innermost]);
     c->scopes.count--;
+    c->scope_owners.count--;
+}
+
+// From here on, a local named `name` (any name when it's empty) that a
+// failed #if's branch or a broken statement may have declared in the
+// innermost scope is declared nowhere (Checker.lost_a_local, lost_names).
+static void lose_a_local(Checker *c, String name) {
+    c->lost_a_local = true;
+    array_add(&c->lost_names, Lost_Name{name, c->scopes.count - 1});
+}
+
+// The locals the statements of a failed #if's branch `branch` declare in
+// the scope the #if is in (lose_a_local): its variables, constants and
+// several variables, a nested #if's branches' (an arm's or its else
+// part's), and a broken statement's guesses, or any name after one that
+// might have declared any. A nested block's are its own. A chain's arms
+// are followed along a loop (ast_next_arm), as decide_if does, so a long
+// chain costs no depth; only a nested #if recurses.
+static void lose_branch_locals(Checker *c, Ast *branch) {
+    if (!branch) return;
+    if (branch->kind == AST_IF_DIRECTIVE) {
+        for (Ast *arm = branch; arm; arm = ast_next_arm(arm)) {
+            Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+            lose_branch_locals(c, directive->then_block);
+            if (!ast_next_arm(arm)) lose_branch_locals(c, directive->else_part);  // the last else block
+        }
+        return;
+    }
+    Array<Ast *> &statements = ((Ast_Block *)branch)->statements;
+    for (s64 i = 0; i < statements.count; i++) {
+        Ast *statement = statements[i];
+        switch (statement->kind) {
+        case AST_VAR: lose_a_local(c, ((Ast_Var *)statement)->name); break;
+        case AST_CONST: lose_a_local(c, ((Ast_Const *)statement)->name); break;
+        case AST_MULTI_VAR: {
+            Array<Ast_Var *> &vars = ((Ast_Multi_Var *)statement)->vars;
+            for (s64 v = 0; v < vars.count; v++) lose_a_local(c, vars[v]->name);
+            break;
+        }
+        case AST_IF_DIRECTIVE: lose_branch_locals(c, statement); break;
+        case AST_ERROR: {
+            Ast_Error *error = (Ast_Error *)statement;
+            for (s64 g = 0; g < error->declares.count; g++) lose_a_local(c, error->declares[g]->name);
+            if (error->might_declare) lose_a_local(c, {});
+            break;
+        }
+        default: break;
+        }
+    }
 }
 
 // What leave_scopes sets aside, and return_to_scopes returns to.
 struct Outer_Scopes {
     Array<Table<Ast *>> scopes;       // Checker.scopes
+    Array<Ast *> scope_owners;        // Checker.scope_owners
     Array<Ast_Param *> using_params;  // Checker.using_params
     bool lost_a_local;                // Checker.lost_a_local
+    Array<Lost_Name> lost_names;      // Checker.lost_names
     Ast_Proc *default_of;             // Checker.default_of
     s32 filled_depth;                 // Checker.filled_depth
     bool needs_context;               // Checker.needs_context
@@ -557,9 +656,13 @@ struct Outer_Scopes {
 // scopes open where it's needed are set aside, returned here, and the
 // checker goes on with none; and so are the using parameters whose fields
 // the body names (spec 3.21), which are the body's as its parameters are,
-// never the declaration's. So is lost_a_local, which is about those
-// scopes: a failed #if in the body that needed it may hide a local's name,
-// never a top-level one, so the declaration's unknown names are reported.
+// never the declaration's. So are lost_a_local and lost_names, which are
+// about those scopes: a failed #if in the body that needed it may hide a
+// local's name, never a top-level one, so the declaration's unknown names
+// are reported.
+// So are the scopes' owners (Checker.scope_owners), beside the scopes: the
+// outermost scope the declaration opens has none around it
+// (Kept_Scope.outer).
 // So are default_of, filled_depth and needs_context, which are about the
 // default value being checked (check_defaults): a declaration worked out
 // inside one is no default's, so a body's parameters aren't refused in it,
@@ -580,13 +683,15 @@ struct Outer_Scopes {
 // declaration worked out inside it, or a body it reaches, takes a written
 // type for no value.
 static Outer_Scopes leave_scopes(Checker *c) {
-    Outer_Scopes outer = {c->scopes,        c->using_params, c->lost_a_local, c->default_of,
-                          c->filled_depth,  c->needs_context, c->in_code,     c->contextless,
-                          c->instance,      c->modify};
+    Outer_Scopes outer = {c->scopes,       c->scope_owners,  c->using_params, c->lost_a_local,
+                          c->lost_names,   c->default_of,    c->filled_depth, c->needs_context,
+                          c->in_code,      c->contextless,   c->instance,     c->modify};
     c->modify = nullptr;
     c->scopes = {};
+    c->scope_owners = {};
     c->using_params = {};
     c->lost_a_local = false;
+    c->lost_names = {};
     c->default_of = nullptr;
     c->filled_depth = 0;
     c->needs_context = false;
@@ -597,15 +702,20 @@ static Outer_Scopes leave_scopes(Checker *c) {
 }
 
 // Back to the scopes leave_scopes set aside, every scope opened since
-// closed, and to their using parameters, lost_a_local, default_of,
-// filled_depth, needs_context, in_code, contextless, instance and modify.
+// closed, and to their owners, using parameters, lost_a_local, lost_names,
+// default_of, filled_depth, needs_context, in_code, contextless, instance
+// and modify.
 static void return_to_scopes(Checker *c, Outer_Scopes outer) {
-    RIG_ASSERT(c->scopes.count == 0);
+    RIG_ASSERT(c->scopes.count == 0 && c->scope_owners.count == 0);
     array_free(&c->scopes);
+    array_free(&c->scope_owners);
     array_free(&c->using_params);
+    array_free(&c->lost_names);
     c->scopes = outer.scopes;
+    c->scope_owners = outer.scope_owners;
     c->using_params = outer.using_params;
     c->lost_a_local = outer.lost_a_local;
+    c->lost_names = outer.lost_names;
     c->default_of = outer.default_of;
     c->filled_depth = outer.filled_depth;
     c->needs_context = outer.needs_context;
@@ -851,6 +961,39 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
     return true;
 }
 
+// In a generic's shadow (check_generic.cpp's check_generic_shadows), whether
+// `name`, which the shadow found in its scope `found_in` (an index of
+// Checker.scopes), or past its scopes (-1), may still mean, in each
+// instance, something nearer, which the shadow can't see: after an #if it
+// took neither branch of, a local of that name a branch declares in a scope
+// inside found_in that still holds the use (Checker.lost_names), or any
+// after a statement that might have declared any; and for a value's name
+// (`value`) past the scopes, a field of a using parameter whose type
+// depends on T, which has none in the shadow, so using takes it nowhere
+// there: its copy's is_using is cleared (check_signature_params), the
+// generic's kept. That field hides the top level's of its name, and a field
+// the other using parameters reach no nearer. Such a name is then left
+// unknown there, said to no one: the shadow links nothing at it, and its
+// instances link it, dependent (names.h).
+static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
+    if (!in_shadow(c)) return false;
+    Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
+    for (s64 i = c->lost_names.count - 1; i >= 0 && c->lost_names[i].scope > found_in; i--) {
+        String lost = c->lost_names[i].name;
+        if (!lost.count || string_eq(lost, name)) return true;
+    }
+    if (!value || found_in >= 0) return false;
+    // The shadow's parameters are the generic's but its baked ones, in order.
+    Array<Ast_Param *> &declared = proc->instance->generic->params;
+    s64 own = 0;
+    for (s64 i = 0; i < declared.count && own < proc->params.count; i++) {
+        if (declared[i]->is_baked) continue;
+        if (declared[i]->is_using && !proc->params[own]->is_using) return true;
+        own++;
+    }
+    return false;
+}
+
 // The declaration `name` means where the checker is, for a use at `at`, the
 // innermost block's first, else the binding of the instance being checked
 // (spec 7.11), else the top level's that at's file sees
@@ -864,16 +1007,18 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // struct { a: C; } C :: D; D :: size_of(S);` are "'C' is not a type", no
 // circle. When C's own declaration fails, leaving it no type, `C ::
 // size_of(S) + "a";`, only its mistake is said: the note is withdrawn at
-// the end (withdraw_repeated_not_a_type).
+// the end (withdraw_repeated_not_a_type). In a generic's shadow, null too
+// where it can't be sure (shadow_unsure).
 static Ast *find_name(Checker *c, String name, Position at) {
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
-        if (found) return alias_in_place(*found);
+        if (found) return shadow_unsure(c, name, false, i) ? nullptr : alias_in_place(*found);
     }
     if (c->instance) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
+    if (shadow_unsure(c, name, false, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_CONST && may_be_alias(c, (Ast_Const *)found)) resolve_global(c, found);
@@ -903,10 +1048,12 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
     *walk = {};
     for (s64 i = c->scopes.count - 1; i >= 0; i--) {
         Ast **found = table_get(&c->scopes[i], name);
-        if (found) return alias_in_place(*found);
+        if (found) return shadow_unsure(c, name, true, i) ? nullptr : alias_in_place(*found);
     }
     if (c->using_params.count) {
         walk->found = check_find_using(c, name, &walk->path, &walk->root, &walk->other, &walk->other_root);
+        // A field a shadow can't be sure of is left unknown (shadow_unsure).
+        if (walk->found && shadow_unsure(c, name, true, -1)) walk->found = 0;
         // Only a caller that passes through reads the paths, and only when
         // the name is there.
         if (!through || !walk->found) {
@@ -919,6 +1066,7 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through) {
         Ast *binding = instance_binding(c->instance, name);
         if (binding) return binding;
     }
+    if (shadow_unsure(c, name, true, -1)) return nullptr;
     Ast *found = check_top_level_name(c, name, at);
     if (!found) return nullptr;
     if (found->kind == AST_VAR || found->kind == AST_CONST) resolve_global(c, found);
@@ -961,7 +1109,9 @@ static Ast_Load *find_named_import(Checker *c, String name, Position at) {
 // declaration of the name. Nothing said.
 static Ast *find_qualified(Checker *c, Ast_Type *written) {
     Ast_Load *module = find_named_import(c, written->qualifier, written->qualifier_pos);
-    return module ? check_module_name(c, module, written->name, true) : nullptr;
+    if (!module) return nullptr;
+    written->qualifier_decl = module;  // for an editor (Ast_Type.qualifier_decl)
+    return check_module_name(c, module, written->name, true);
 }
 
 void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {
@@ -1049,7 +1199,10 @@ static bool visible(Checker *c, String name, Position at) {
 // statement only guessed (is_guess) is never said to be declared twice:
 // one the block declared already is left to that declaration, and one
 // declared after it takes its place, so the statement says one message,
-// its syntax error, and nothing is wrong once it's fixed.
+// its syntax error, and nothing is wrong once it's fixed. In editor mode a
+// declaration the block takes is kept, with its scope's owner
+// (Ast_File.kept_declarations, push_scope), and a guess one takes the place
+// of is no longer kept: the block no longer holds it.
 static void declare(Checker *c, String name, Ast *decl) {
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     Ast **earlier = table_get(scope, name);
@@ -1059,6 +1212,16 @@ static void declare(Checker *c, String name, Ast *decl) {
         diag_error(c->diag, decl->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d", STR_ARG(name),
                    STR_ARG(c->diag->files[at.file].path), at.line, at.col);
         return;
+    }
+    if (keeps_scopes(c)) {
+        Array<Kept_Declaration> &kept = c->file->kept_declarations;
+        s64 guess = kept.count - 1;
+        while (earlier && guess >= 0 && kept[guess].decl != *earlier) guess--;
+        if (earlier && guess >= 0) {
+            for (s64 i = guess; i + 1 < kept.count; i++) kept[i] = kept[i + 1];
+            kept.count--;
+        }
+        array_add(&kept, Kept_Declaration{decl, c->scope_owners[c->scope_owners.count - 1]});
     }
     table_put(scope, name, decl);
 }
@@ -1194,7 +1357,7 @@ static bool address_moves(Ast *value, Type *t) {
 static bool check_global_value(Checker *c, Ast *value, Type *t) {
     if (value->to_any != ANY_NONE) {
         if (!has_failed_run(value)) {
-            diag_error(c->diag, value->start, "a global's value must be known while compiling, for now");
+            ast_error(c->diag, value, "a global's value must be known while compiling, for now");
         }
         return false;
     }
@@ -1218,7 +1381,7 @@ static bool check_global_value(Checker *c, Ast *value, Type *t) {
     if (address && !address_moves(value, t)) return true;
     if (!address && constant_data(value, &data)) return true;
     if (has_failed_run(value)) return false;
-    diag_error(c->diag, value->start, "a global's value must be known while compiling, for now");
+    ast_error(c->diag, value, "a global's value must be known while compiling, for now");
     return false;
 }
 
@@ -1299,11 +1462,11 @@ static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value)
     Ast *part = unknown_part(value);
     if (!part) return;
     if (holds_converted_any(part)) {
-        diag_error(c->diag, part->start, "a constant's pointer can only be null or a string literal's address");
+        ast_error(c->diag, part, "a constant's pointer can only be null or a string literal's address");
         return;
     }
-    diag_error(c->diag, part->start, "the value of constant '" STR_FMT "' isn't known while compiling",
-               STR_ARG(constant->name));
+    ast_error(c->diag, part, "the value of constant '" STR_FMT "' isn't known while compiling",
+              STR_ARG(constant->name));
 }
 
 // `value`, for a slot of type t in constant `constant` (its own value, or a
@@ -1357,7 +1520,7 @@ static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value)
 static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Type *t) {
     if (holds_converted_any(value)) {
         if (!has_failed_run(value)) {
-            diag_error(c->diag, value->start, "a constant's pointer can only be null or a string literal's address");
+            ast_error(c->diag, value, "a constant's pointer can only be null or a string literal's address");
         }
         return false;
     }
@@ -1371,12 +1534,12 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
             ((Ast_Literal *)data)->is_baked) {
             return true;
         }
-        diag_error(c->diag, value->start, "a constant can't hold a view; only a string or an array can be one");
+        ast_error(c->diag, value, "a constant can't hold a view; only a string or an array can be one");
         return false;
     }
     if (t->kind == TYPE_RESIZABLE) {
         if (!type_converts(value->type, t)) return false;  // reported
-        diag_error(c->diag, value->start, "a constant can't hold a resizable array; no literal makes one");
+        ast_error(c->diag, value, "a constant can't hold a resizable array; no literal makes one");
         return false;
     }
     if (t == &type_string || t->kind == TYPE_STRUCT || t->kind == TYPE_ARRAY) {
@@ -1416,7 +1579,7 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
         bool literal = literal_address(value);
         if (literal && !address_moves(value, t)) return true;
         if (literal || value->kind == AST_CAST || procedure_address(value) || type_info_address(value)) {
-            diag_error(c->diag, value->start, "a constant's pointer can only be null or a string literal's address");
+            ast_error(c->diag, value, "a constant's pointer can only be null or a string literal's address");
         } else {
             report_unknown_constant(c, constant, value);
         }
@@ -1495,9 +1658,9 @@ static void check_const_value(Checker *c, Ast_Const *constant) {
     if (named && named->type != t) {
         String its_name, as_name;
         check_type_names(c, named->type, t, &its_name, &as_name);
-        diag_error(c->diag, value->start,
-                   "'" STR_FMT "' is a '" STR_FMT "', so a constant can't name it as a '" STR_FMT "'",
-                   STR_ARG(named->name), STR_ARG(its_name), STR_ARG(as_name));
+        ast_error(c->diag, value,
+                  "'" STR_FMT "' is a '" STR_FMT "', so a constant can't name it as a '" STR_FMT "'",
+                  STR_ARG(named->name), STR_ARG(its_name), STR_ARG(as_name));
         constant->type = nullptr;
         return;
     }
@@ -1854,7 +2017,7 @@ static void check_enum_members(Checker *c, Ast_Enum *e) {
     bool next_known = true;  // the next member without a value can be worked out
     u64 previous = 0;        // the last member's value (an enum's)
     u64 highest = 0;         // the highest value so far, as unsigned at the width (an enum_flags')
-    push_scope(c);
+    push_scope(c, e);
     for (s64 i = 0; i < e->members.count; i++) {
         Ast_Const *member = e->members[i];
         s64 errors = c->diag->error_count;
@@ -2627,14 +2790,14 @@ static Ast_Call *check_several_values(Checker *c, Ast *value, s64 count) {
     Type *t = check_value(c, value);
     if (!t) return nullptr;
     if (value->kind != AST_CALL) {
-        diag_error(c->diag, value->start, "only a call can give several values, as in q, r := divmod(7, 2);");
+        ast_error(c->diag, value, "only a call can give several values, as in q, r := divmod(7, 2);");
         return nullptr;
     }
     Ast_Call *call = (Ast_Call *)value;  // a known type means its callee is known
     s64 results = call_result_count(call);
     if (results != count) {
-        diag_error(c->diag, value->start, "'" STR_FMT "' returns " STR_FMT ", but %lld names receive them",
-                   STR_ARG(callee_name(c, call)), STR_ARG(count_of_values(c, results)), (long long)count);
+        ast_error(c->diag, value, "'" STR_FMT "' returns " STR_FMT ", but %lld names receive them",
+                  STR_ARG(callee_name(c, call)), STR_ARG(count_of_values(c, results)), (long long)count);
         return nullptr;
     }
     return call;
@@ -2664,13 +2827,13 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
     Ast_Call *call = check_several_values(c, assign->value, assign->targets.count);
     for (s64 i = 0; call && i < targets.count; i++) {
         Type *from = call_result_type(call, i), *to = targets[i];
-        if (!check_base_conversion(c, from, to, assign->targets[i]->start)) continue;
+        if (!check_base_conversion(c, from, to, assign->targets[i])) continue;
         if (!type_converts(from, to)) {
             String from_name, to_name;
             check_type_names(c, from, to, &from_name, &to_name);
-            diag_error(c->diag, assign->targets[i]->start,
-                       "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly", STR_ARG(from_name),
-                       STR_ARG(to_name));
+            ast_error(c->diag, assign->targets[i],
+                      "a value of type '" STR_FMT "' doesn't convert to '" STR_FMT "' implicitly", STR_ARG(from_name),
+                      STR_ARG(to_name));
         }
     }
     array_free(&targets);
@@ -2850,7 +3013,7 @@ static void check_block(Checker *c, Ast_Block *block);
 // A block that is a statement, or a body of if, else or while: its own
 // scope, so what it declares ends with it.
 static void check_scoped_block(Checker *c, Ast_Block *block) {
-    push_scope(c);
+    push_scope(c, block);
     check_block(c, block);
     pop_scope(c);
 }
@@ -2860,8 +3023,8 @@ static void check_scoped_block(Checker *c, Ast_Block *block) {
 static void check_condition(Checker *c, Ast *condition, const char *keyword) {
     Type *t = check_operand(c, condition);
     if (t && t != &type_bool) {
-        diag_error(c->diag, condition->start, "the condition of '%s' must be a bool, not '" STR_FMT "'", keyword,
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, condition, "the condition of '%s' must be a bool, not '" STR_FMT "'", keyword,
+                  STR_ARG(type_name(c->arena, t)));
     }
 }
 
@@ -2896,13 +3059,13 @@ static bool check_if_condition(Checker *c, Ast *condition) {
     c->contextless = outer_contextless;
     if (!t) return false;
     if (t != &type_bool) {
-        diag_error(c->diag, condition->start, "the condition of '#if' must be a bool, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, condition, "the condition of '#if' must be a bool, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, t)));
         return false;
     }
     if (!condition->is_constant) {
         if (!has_failed_run(condition)) {
-            diag_error(c->diag, condition->start, "the condition of '#if' must be known while compiling");
+            ast_error(c->diag, condition, "the condition of '#if' must be known while compiling");
         }
         return false;
     }
@@ -2913,15 +3076,24 @@ static bool check_if_condition(Checker *c, Ast *condition) {
 // is true, whose then_block is taken; none true, the last else (or none).
 // Conditions after the true one aren't checked: they belong to what isn't
 // taken. A condition that fails sets first->failed and takes none. Sets
-// first->decided and first->taken. Along the chain in a loop, as check_if
-// (parse_if says why).
+// first->decided, first->taken and first->checked. Along the chain in a
+// loop, as check_if (parse_if says why). In a generic's shadow, where a
+// condition on T fails (T has no type there), the conditions after the one
+// that failed are checked all the same, deciding nothing, so an editor
+// links their names as it does the first's (names.h).
 static void decide_if(Checker *c, Ast_If_Directive *first) {
     first->decided = true;
+    first->checked = 0;
     Ast *part = first;
     while (part && part->kind == AST_IF_DIRECTIVE) {
         Ast_If_Directive *arm = (Ast_If_Directive *)part;
+        first->checked++;
         if (!check_if_condition(c, arm->condition)) {
             first->failed = true;
+            for (Ast *rest = ast_next_arm(arm); rest && in_shadow(c); rest = ast_next_arm(rest)) {
+                first->checked++;
+                check_if_condition(c, ((Ast_If_Directive *)rest)->condition);
+            }
             return;
         }
         if (arm->condition->constant) {
@@ -2933,16 +3105,44 @@ static void decide_if(Checker *c, Ast_If_Directive *first) {
     first->taken = (Ast_Block *)part;
 }
 
+// In a generic's shadow, the branches of the #if chain `first` begins,
+// which the shadow couldn't decide (an #if on T): each checked as an
+// instance taking it would check it, but in a scope of its own, so what one
+// declares is seen neither by the others nor after the #if, where the
+// shadow has lost it (lose_branch_locals). That scope, and every one opened
+// inside it, isn't kept (keeps_scopes): in an instance the branch is no
+// scope, and in the shadow the code is no instance's. A name the branch
+// reads that an earlier undecided branch may have declared stays unknown
+// (shadow_unsure). What's said is withdrawn with the rest of the shadow's.
+static void check_undecided_branches(Checker *c, Ast_If_Directive *first) {
+    c->undecided++;
+    for (Ast *arm = first; arm; arm = ast_next_arm(arm)) {
+        Ast_If_Directive *directive = (Ast_If_Directive *)arm;
+        Ast *last = ast_next_arm(arm) ? nullptr : directive->else_part;
+        check_scoped_block(c, directive->then_block);
+        if (last) check_scoped_block(c, (Ast_Block *)last);
+    }
+    c->undecided--;
+}
+
 // A body's #if: decide_if, then the taken branch's statements checked in the
 // current scope (check_block, no push_scope): #if makes no scope, so what
 // the branch declares is the enclosing block's. The branches not taken are
 // never checked. A condition that failed checks no branch, so the locals a
 // branch declares are declared nowhere: the rest of the body says nothing
 // about them (Checker.lost_a_local), the condition's message being the only
-// one.
+// one; which they are is kept (lose_branch_locals).
+//
+// In a generic's shadow a condition on T fails, and every branch is
+// checked (check_undecided_branches) before its locals are lost, so an
+// editor links what in them doesn't depend on T (names.h).
 static void check_if_directive(Checker *c, Ast_If_Directive *first) {
     decide_if(c, first);
-    if (first->failed) c->lost_a_local = true;
+    if (first->failed) {
+        if (in_shadow(c)) check_undecided_branches(c, first);
+        c->lost_a_local = true;
+        lose_branch_locals(c, first);
+    }
     if (first->taken) check_block(c, first->taken);
 }
 
@@ -2955,7 +3155,7 @@ static void check_loop_body(Checker *c, Ast *loop, Ast_Block *body) {
 
 static void check_while(Checker *c, Ast_While *loop) {
     check_condition(c, loop->condition, "while");
-    push_scope(c);
+    push_scope(c, loop);
     check_loop_body(c, loop, loop->body);
     pop_scope(c);
 }
@@ -2967,7 +3167,7 @@ static void check_while(Checker *c, Ast_While *loop) {
 // string, not a range", at the first end.
 static Type *check_range(Checker *c, Ast_For *loop) {
     if (loop->by_pointer) {
-        diag_error(c->diag, loop->first->start, "'for *' needs an array, a view or a string, not a range");
+        ast_error(c->diag, loop->first, "'for *' needs an array, a view or a string, not a range");
     }
     Type *first = check_operand(c, loop->first);
     Type *last = check_operand(c, loop->last);
@@ -3000,8 +3200,8 @@ static Type *check_sequence(Checker *c, Ast_For *loop) {
     if (!t) return nullptr;
     if (t->kind != TYPE_ARRAY && !type_has_view_fields(t)) {
         check_default_type(c, sequence);  // `for 10` names the type 10 has: int
-        diag_error(c->diag, sequence->start, "'for' needs a range, an array, a view or a string, not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, sequence->type)));
+        ast_error(c->diag, sequence, "'for' needs a range, an array, a view or a string, not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, sequence->type)));
         return nullptr;
     }
     if (!loop->by_pointer) return t->element;
@@ -3024,7 +3224,7 @@ static void check_for(Checker *c, Ast_For *loop) {
     // Unknown after an error: the iterator's uses then say nothing more.
     loop->iterator->type = t;
     loop->index->type = &type_int;
-    push_scope(c);
+    push_scope(c, loop);
     // Every loop has an it_index, so an iterator can't take that name; said
     // at the name, which is the user's mistake (declaring both would point
     // the "already declared" message at the 'for' instead). The body's
@@ -3044,7 +3244,7 @@ static void check_for(Checker *c, Ast_For *loop) {
     if (is_broken_value(loop->sequence)) {
         Ast_Error *error = (Ast_Error *)loop->sequence;
         for (s64 i = 0; i < error->declares.count; i++) declare(c, error->declares[i]->name, error->declares[i]);
-        if (error->might_declare) c->lost_a_local = true;
+        if (error->might_declare) lose_a_local(c, {});
     }
     check_loop_body(c, loop, loop->body);
     c->lost_a_local = outer_lost;
@@ -3083,7 +3283,7 @@ static void check_defer(Checker *c, Ast_Defer *d) {
     s64 outer_loops = c->defer_loops;
     c->deferring = d;
     c->defer_loops = c->loops.count;
-    push_scope(c);
+    push_scope(c, d);
     check_statement(c, d->statement);
     pop_scope(c);
     c->deferring = outer;
@@ -3107,8 +3307,8 @@ static void check_push_context(Checker *c, Ast_Push_Context *push) {
     if (!context) {
         diag_error(c->diag, push->pos, "push_context needs Preload's 'Context', which the program doesn't have");
     } else if (t && !check_convert(c, e, context)) {
-        diag_error(c->diag, e->start, "push_context needs a 'Context', not '" STR_FMT "'",
-                   STR_ARG(type_name(c->arena, e->type)));
+        ast_error(c->diag, e, "push_context needs a 'Context', not '" STR_FMT "'",
+                  STR_ARG(type_name(c->arena, e->type)));
     } else if (e->type) {
         push->is_place = expr_is_place(e);
         if (push->is_place) mark_address_taken(e);  // the place's own address is the context
@@ -3233,14 +3433,14 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
         // member, and says so nowhere: it's as after a mistake in it.
         s32 member = laid_out && k->value->kind != AST_ERROR ? tagged_member_named(c, t, k->value) : -1;
         if (member == -2) {
-            diag_error(c->diag, k->value->start, "a tagged union's case names one of its members, as in case .circle;");
+            ast_error(c->diag, k->value, "a tagged union's case names one of its members, as in case .circle;");
         }
         Type *held = nullptr;  // the type of it; null after an error, so its uses say nothing
         if (member >= 0 && named[member]) {
             Position at = named[member]->start;
-            diag_error(c->diag, k->value->start, "'" STR_FMT "." STR_FMT "' already has a case at " STR_FMT ":%d:%d",
-                       STR_ARG(type), STR_ARG(t->fields[member].name), STR_ARG(c->diag->files[at.file].path), at.line,
-                       at.col);
+            ast_error(c->diag, k->value, "'" STR_FMT "." STR_FMT "' already has a case at " STR_FMT ":%d:%d",
+                      STR_ARG(type), STR_ARG(t->fields[member].name), STR_ARG(c->diag->files[at.file].path), at.line,
+                      at.col);
             held = t->fields[member].type;  // the member's, known: it means it
             member = -1;
         }
@@ -3252,7 +3452,7 @@ static void check_tagged_switch(Checker *c, Ast_Switch *s, Type *t) {
             check_late_field(c, t, member);
             held = t->fields[member].type;  // null after its own error
         }
-        push_scope(c);
+        push_scope(c, k);
         if (held != &type_void) {
             Ast_Var *it = ast_new<Ast_Var>(c->arena, AST_VAR, k->pos);
             it->name = str("it");
@@ -3376,10 +3576,10 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         report_null_without_a_type(c, s->value);
         t = nullptr;
     } else if (t && !is_switchable(t)) {
-        diag_error(c->diag, s->value->start,
-                   "a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not '" STR_FMT
-                   "'",
-                   STR_ARG(type_name(c->arena, t)));
+        ast_error(c->diag, s->value,
+                  "a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not '" STR_FMT
+                  "'",
+                  STR_ARG(type_name(c->arena, t)));
         t = nullptr;
     }
     if (t && t->kind == TYPE_STRUCT) {
@@ -3417,14 +3617,14 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             if (checked && !check_convert(c, value, t)) report_no_conversion(c, value, t);
             bool fine = value->type && c->diag->error_count == errors;
             if (fine && type_is_pointer(t) && !value->is_constant) {
-                diag_error(c->diag, value->start, "a pointer's case can only be null, as in case null;");
+                ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
                 fine = false;
             }
             Ast *holder;
             bool known = t == &type_string ? constant_data(value, &holder) : value->is_constant;
             if (fine && !known) {
                 if (!has_failed_run(value)) {
-                    diag_error(c->diag, value->start, "a case's value must be known while compiling");
+                    ast_error(c->diag, value, "a case's value must be known while compiling");
                 }
                 fine = false;
             }
@@ -3432,8 +3632,8 @@ static void check_switch(Checker *c, Ast_Switch *s) {
                 String key = case_key(t, value);
                 if (Ast **first = table_get(&seen, key)) {
                     Position at = (*first)->start;
-                    diag_error(c->diag, value->start, "this value already has a case at " STR_FMT ":%d:%d",
-                               STR_ARG(c->diag->files[at.file].path), at.line, at.col);
+                    ast_error(c->diag, value, "this value already has a case at " STR_FMT ":%d:%d",
+                              STR_ARG(c->diag->files[at.file].path), at.line, at.col);
                     fine = false;
                 } else {
                     table_put(&seen, key, value);
@@ -3441,7 +3641,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             }
             cases_fine &= fine;
         }
-        push_scope(c);
+        push_scope(c, k);
         // A switched value that failed to parse (spec 9.2) might have been a
         // tagged union's, whose cases each have an `it`: declared here as a
         // guess, with no type, its uses say nothing more.
@@ -3525,14 +3725,14 @@ static void check_statement(Checker *c, Ast *statement) {
             Ast_Var *guess = error->declares[i];
             if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
         }
-        if (error->might_declare) c->lost_a_local = true;
+        if (error->might_declare) lose_a_local(c, {});
         break;
     }
     default:
         // An expression, whose value is ignored (spec 6.7): only a call does
         // anything, so anything else is reported, unless it was already.
         if (check_expression(c, statement) && statement->kind != AST_CALL) {
-            diag_error(c->diag, statement->start, "only a call can be a statement, for now");
+            ast_error(c->diag, statement, "only a call can be a statement, for now");
         }
         break;
     }
@@ -3727,8 +3927,11 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // walked first, once (check_generic_names), so their mistakes are the
     // generic's, said with no instance chain. After one, the body isn't
     // checked: its errors would only say the walk's again. It has errors,
-    // so a #run that reaches it doesn't run.
-    if (proc->instance) {
+    // so a #run that reaches it doesn't run. A generic's shadow
+    // (check_generic.cpp's check_generic_shadows), checked after every
+    // instance's body, is checked whatever its generic's errors: it's
+    // checked for an editor's links alone, and says nothing.
+    if (proc->instance && !proc->instance->shadow) {
         Ast_Proc *generic = proc->instance->generic;
         if (generic->body_resolve == RESOLVE_NOT_YET) check_generic_names(c, generic);
         if (generic->had_errors) {
@@ -3765,7 +3968,7 @@ static void check_body(Checker *c, Ast_Proc *proc) {
     // scope as the parameters are, so a local can't take T's name there
     // either, though an inner block's may hide it.
     enter_instance(c, proc->instance);
-    push_scope(c);
+    push_scope(c, proc);
     for (s64 i = 0; i < proc->params.count; i++) declare(c, proc->params[i]->name, proc->params[i]);
     if (proc->instance) {
         Array<Ast *> &bindings = proc->instance->bindings;
@@ -4223,9 +4426,20 @@ static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
     // mistake in them it makes no instance, so here they say nothing.
     s64 first = check_default_places(c, proc, nullptr);
     if (first == params.count) return;
-    push_scope(c);
+    push_scope(c, proc);
     Table<Ast *> *scope = &c->scopes[c->scopes.count - 1];
     for (s64 i = 0; i < params.count; i++) table_put(scope, params[i]->name, (Ast *)params[i]);
+    // In editor mode the parameters the scope holds (a name given twice,
+    // its last) are kept as declare() keeps a declaration: a procedure with
+    // no body has no other scope that holds them. They're put in above, not
+    // declared, which would say a name given twice: no message here.
+    if (keeps_scopes(c)) {
+        for (s64 i = 0; i < params.count; i++) {
+            if (*table_get(scope, params[i]->name) == params[i]) {
+                array_add(&c->file->kept_declarations, Kept_Declaration{params[i], proc});
+            }
+        }
+    }
     add_using_params(c, proc);
     c->default_of = proc;
     s32 depth = 0;
@@ -4246,10 +4460,10 @@ static void check_defaults(Checker *c, Ast_Proc *proc, s32 base) {
         param->default_needs_context = c->needs_context;
         s32 own = param->default_levels + c->filled_depth;
         if (own > MAX_DEPTH) {
-            diag_error(c->diag, value->start,
-                       "this default value is nested too deeply with the default values its calls fill in (more "
-                       "than %d levels)",
-                       MAX_DEPTH);
+            ast_error(c->diag, value,
+                      "this default value is nested too deeply with the default values its calls fill in (more "
+                      "than %d levels)",
+                      MAX_DEPTH);
             too_deep = true;
         } else if (own > depth) {
             depth = own;
@@ -4904,7 +5118,7 @@ static bool check_operator_rules(Checker *c, Ast_Proc *proc) {
             diag_error(c->diag, param->dots, "an operator's parameters are its operands, so none is '..'");
             refused = true;
         } else if (param->default_value) {
-            diag_error(c->diag, param->default_value->start, "an operator's parameters take no default value");
+            ast_error(c->diag, param->default_value, "an operator's parameters take no default value");
             refused = true;
         }
     }
@@ -5845,6 +6059,8 @@ static void free_checker_fields(Checker *c) {
     table_free(&c->ambiguous);
     array_free(&c->unsized_c_parts);
     array_free(&c->scopes);
+    array_free(&c->scope_owners);
+    array_free(&c->lost_names);
     array_free(&c->loops);
     array_free(&c->resolving);
     array_free(&c->too_deep);
@@ -5856,6 +6072,115 @@ static void free_checker_fields(Checker *c) {
 void check_decider_free(Checker *c) {
     free_checker_fields(c);
     free(c);
+}
+
+// The top level check() checked with, handed to a Checker of its own on the
+// heap, kept for an editor in editor mode (Ast_File.kept) instead of freed:
+// the predeclared names and the top-level tables, which c then no longer
+// holds. Their keys are the names in the tree, which outlives them. It
+// knows the tree and its arena, but no Diagnostics: it's looked in quietly
+// (check_top_level_name).
+static void keep_top_level(Checker *c) {
+    RIG_ASSERT(!c->file->kept);
+    Checker *kept = (Checker *)heap_realloc(nullptr, sizeof(Checker));
+    *kept = {};
+    kept->arena = c->arena;
+    kept->file = c->file;
+    kept->predeclared = c->predeclared;
+    kept->check_scopes = c->check_scopes;
+    kept->file_names = c->file_names;
+    kept->file_imports = c->file_imports;
+    kept->top_level_names = c->top_level_names;
+    c->predeclared = {};
+    c->check_scopes = {};
+    c->file_names = {};
+    c->file_imports = {};
+    c->file->kept = kept;
+}
+
+void check_kept_free(Ast_File *file) {
+    if (file->kept) {
+        free_checker_fields(file->kept);
+        free(file->kept);
+        file->kept = nullptr;
+    }
+    array_free(&file->kept_scopes);
+    array_free(&file->kept_declarations);
+}
+
+// What check_visible_names lists in one tier of the top level (it says
+// which): each name the tier's tables declare is listed in `here`, so the
+// tiers after it, farther, don't list it (`nearer`).
+struct Visible_Names {
+    Checker *kept;
+    Table<bool> nearer;  // the names the tiers before this one declare
+    Table<bool> here;    // the names this tier declares
+    Array<Ast *> *out;
+};
+
+// One table's declarations, `found`, into v's list: those of a name no
+// nearer tier declares, and, from a scope imported (`imported`, scope
+// `scope`), only the public ones (public_name).
+static void add_visible(Visible_Names *v, Table<Ast *> *found, s32 scope, bool imported) {
+    for (s64 i = 0; i < found->capacity; i++) {
+        Table_Slot<Ast *> *slot = &found->slots[i];
+        if (!slot->used || table_get(&v->nearer, slot->key)) continue;
+        if (imported && !public_name(v->kept, scope, slot->key)) continue;
+        array_add(v->out, slot->value);
+        table_put(&v->here, slot->key, true);
+    }
+}
+
+// The end of a tier: its names hide the farther tiers'.
+static void end_tier(Visible_Names *v) {
+    for (s64 i = 0; i < v->here.capacity; i++) {
+        if (v->here.slots[i].used) table_put(&v->nearer, v->here.slots[i].key, true);
+    }
+    table_free(&v->here);
+}
+
+void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out) {
+    // Tier by tier, as check_top_level_name looks: the file's #scope_file
+    // names, its scope's own, its and its scope's imports' (together), and
+    // Preload's.
+    Visible_Names v = {kept, {}, {}, out};
+    s32 scope = check_scope_of(kept, file);
+    if (file >= 0 && file < kept->file_names.count) add_visible(&v, &kept->file_names[file], scope, false);
+    end_tier(&v);
+    if (scope < kept->check_scopes.count) add_visible(&v, &kept->check_scopes[scope].names, scope, false);
+    end_tier(&v);
+    // The scopes imported, each once: a module the file and its scope both
+    // import, or imported twice, gives its names once.
+    Array<s32> imported = {};
+    for (s32 pass = 0; pass < 2; pass++) {
+        Array<s32> *imports = nullptr;
+        if (pass == 0 && file >= 0 && file < kept->file_imports.count) imports = &kept->file_imports[file];
+        if (pass == 1 && scope < kept->check_scopes.count) imports = &kept->check_scopes[scope].imports;
+        for (s64 i = 0; imports && i < imports->count; i++) {
+            s32 other = (*imports)[i];
+            bool seen = other == scope;
+            for (s64 j = 0; j < imported.count && !seen; j++) seen = imported[j] == other;
+            if (!seen) array_add(&imported, other);
+        }
+    }
+    for (s64 i = 0; i < imported.count; i++) {
+        s32 other = imported[i];
+        if (other >= 0 && other < kept->check_scopes.count) {
+            add_visible(&v, &kept->check_scopes[other].names, other, true);
+        }
+    }
+    end_tier(&v);
+    // Preload's, which every scope sees, unless it's the file's own scope
+    // or imported (above), its names listed already.
+    s32 preload = kept->file->preload_scope;
+    bool listed = preload == scope;
+    for (s64 i = 0; i < imported.count && !listed; i++) listed = imported[i] == preload;
+    if (preload >= 0 && preload < kept->check_scopes.count && !listed) {
+        add_visible(&v, &kept->check_scopes[preload].names, preload, true);
+    }
+    end_tier(&v);
+    table_free(&v.nearer);
+    array_free(&imported);
 }
 
 // Whether top-level declaration `decl` is one a use at `at` would see
@@ -6291,6 +6616,11 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
             if (proc->body && proc->body_resolve == RESOLVE_NOT_YET) check_body(&c, proc);
         }
     }
+    // In editor mode, after every instance's body, each generic's own code,
+    // resolved as far as it can be without its parameters, for an editor's
+    // links: it makes nothing, runs nothing, and what it says is withdrawn,
+    // the C parts it named too, before they're sized below.
+    if (file->editor) check_generic_shadows(&c);
     mark_test_only(file);
     // The C parts named before their layouts were known, every struct now
     // laid out: one of size 0, or holding one, is refused, as it would have
@@ -6341,6 +6671,7 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     s64 withdrawn_before = withdraw_repeated_not_a_type(&c, said_before);
     d->at_exit = nullptr;
     d->at_exit_data = nullptr;
+    if (file->editor) keep_top_level(&c);
     free_checker_fields(&c);
     if (!world) compile_time_free(c.world);
     return d->error_count + withdrawn_before == errors_before;

@@ -1,6 +1,7 @@
 // diag.cpp: collecting and printing errors (see diag.h for the format).
 
 #include "diag.h"
+#include "lexer.h"  // lex_token_end, for diag_fill_ends
 
 s32 diag_add_file(Diagnostics *d, String path, String text) {
     s32 index = (s32)d->files.count;
@@ -14,23 +15,44 @@ void diag_locate_file(Diagnostics *d, s32 file, String directory, bool windows) 
     f->absolute_path = path_absolute(&d->arena, directory, f->path, windows);
 }
 
-void diag_error(Diagnostics *d, Position pos, const char *fmt, ...) {
-    // vsnprintf twice: once to measure, once to write.
-    va_list args;
-    va_start(args, fmt);
-    int n = vsnprintf(nullptr, 0, fmt, args);
-    va_end(args);
+void diag_error_v(Diagnostics *d, Position start, Position end, const char *fmt, va_list args) {
+    // vsnprintf twice: once to measure, once to write. Each reads the
+    // arguments from the start, so the first reads a copy.
+    va_list measure;
+    va_copy(measure, args);
+    int n = vsnprintf(nullptr, 0, fmt, measure);
+    va_end(measure);
     char *text = (char *)arena_alloc(&d->arena, (u64)n + 1, 1);
-    va_start(args, fmt);
     vsnprintf(text, (size_t)n + 1, fmt, args);
-    va_end(args);
 
     // An error inside an instance of a generic procedure takes the chain
     // the checker set (spec 7.11), copied: the checker's text may not
     // outlive it.
     String context = d->context.count ? string_copy(&d->arena, d->context) : String{};
-    array_add(&d->messages, {pos, {(const u8 *)text, n}, {}, context});
+    array_add(&d->messages, {start, end, {(const u8 *)text, n}, {}, context});
     d->error_count++;
+}
+
+void diag_error(Diagnostics *d, Position pos, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    diag_error_v(d, pos, {}, fmt, args);
+    va_end(args);
+}
+
+void diag_error_range(Diagnostics *d, Position start, Position end, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    diag_error_v(d, start, end, fmt, args);
+    va_end(args);
+}
+
+void diag_fill_ends(Diagnostics *d) {
+    for (s64 i = 0; i < d->messages.count; i++) {
+        Diagnostic *m = &d->messages[i];
+        if (m->end.line != 0 || m->pos.line == 0) continue;
+        m->end = {m->pos.file, m->pos.line, lex_token_end(d->files[m->pos.file].text, m->pos)};
+    }
 }
 
 void diag_withdraw(Diagnostics *d, const bool *withdrawn) {

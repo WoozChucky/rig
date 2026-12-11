@@ -616,6 +616,8 @@ struct Load_Options {
     String cache;            // the cache directory (cache.h) of a project whose lock has
                              // dependencies, absolute: for tests, which never use the
                              // user's own; empty: cache_directory()'s
+    bool editor;  // the tree is in editor mode (Ast_File.editor) from the start, the decider's
+                  // checking with it; only an editor's paths set it
 };
 
 // Lexes and parses `text`, the main file, named `path` (which need not
@@ -665,7 +667,9 @@ struct Load_Options {
 // options->cache when not empty, else cache_directory()'s, or why there's
 // none (Project.cache, cache_failure), which only an #import of a locked
 // module says. *project_found, when given, is set to the one used, its
-// cache with it, for the driver to give the workspaces.
+// cache with it, for the driver to give the workspaces. editor makes the
+// tree in editor mode (Ast_File.editor), so the decider keeps for an editor
+// what it checks, as check() does.
 Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const Load_Options *options = nullptr);
 
 // Whether paths a and b, each from the directory rig runs in, name one file

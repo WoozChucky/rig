@@ -55,6 +55,16 @@ struct Unsized_C_Part {
     bool result;      // returned, not taken
 };
 
+// A local a body's failed #if's branch declares, or a broken statement may
+// have, which is declared nowhere (Checker.lost_a_local, lost_names): in
+// each instance of a generic, it may hide a name its shadow found further
+// out (checker.cpp's shadow_unsure).
+struct Lost_Name {
+    String name;  // its name; empty for any name, after a statement that might have declared any
+                  // (Ast_Error.might_declare)
+    s64 scope;    // the scope (an index of Checker.scopes) it would be declared in
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
@@ -85,6 +95,9 @@ struct Checker {
                                  // innermost body's, a body checked on demand and a declaration
                                  // worked out where it's needed setting the outer ones aside
                                  // (checker.cpp's check_body, leave_scopes)
+    Array<Ast *> scope_owners;   // beside scopes, each scope's owner: the node whose scope it is
+                                 // (Kept_Scope), for an editor's scopes (checker.cpp's push_scope); set
+                                 // aside with them
     Ast_Proc *proc;              // the procedure whose body is being checked
     // The using parameters (spec 3.21) of the procedure whose body or
     // default values are being checked, in order, each of a type using
@@ -121,7 +134,11 @@ struct Checker {
                                  // unknown (checker.cpp's check_if_directive); or a body's #if
                                  // statement that failed to parse (Ast_Error.might_declare), the
                                  // same; set aside with the scopes (leave_scopes)
-    Ast_Proc *default_of;        // the procedure whose default values are being checked (spec 7.2): its
+    Array<Lost_Name> lost_names;  // the locals lost so, each kept until its scope closes, innermost
+                                  // last (checker.cpp's lose_a_local, pop_scope): a name found in a
+                                  // scope outside one's may be hidden by it (shadow_unsure); set aside
+                                  // with the scopes too
+    Ast_Proc *default_of;       // the procedure whose default values are being checked (spec 7.2): its
                                  // parameters are refused there; null elsewhere. Set aside with the
                                  // scopes (checker.cpp's check_defaults, leave_scopes)
     s32 filled_depth;            // the deepest defaults_depth of the procedures whose default values the
@@ -180,6 +197,15 @@ struct Checker {
                                                 // on was for (Ast_Proc.op, checker.cpp's declare_top_level):
                                                 // a use of one that nothing matches says nothing more
     Array<Unsized_C_Part> unsized_c_parts;  // the C parts not sized yet (check_c_part, check_c_sizes)
+    bool shadowing;              // in editor mode, the generics' shadows are being checked
+                                 // (check_generic.cpp's check_generic_shadows): no instance or struct
+                                 // instance is made, no #modify block or #run runs (check_instance,
+                                 // check_struct_instance, check_run.cpp's check_run), and what's said is
+                                 // withdrawn after
+    s32 undecided;               // in a generic's shadow, how many branches of #ifs it couldn't decide
+                                 // (an #if on T) are being checked, one inside another: their scopes
+                                 // and what's declared in them aren't kept (checker.cpp's
+                                 // check_undecided_branches)
 };
 
 // A type or constant parameter of a generic procedure (spec 7.11), $T or
@@ -234,9 +260,11 @@ struct Using_Name {
 // binding of the instance being checked; else the top level's that at's
 // file sees (check_top_level_name: a procedure, a global, a constant, a
 // struct, an enum or a named import's Ast_Load); null when there's none, or
-// when two imports have it (said there, once per use). For all but a using
-// parameter's field, a block's, the top level's or none, *through's found
-// is 0 and it holds nothing to free. A global or constant found at the top
+// when two imports have it (said there, once per use), or, in a generic's
+// shadow, when something nearer the shadow can't see may have it
+// (checker.cpp's shadow_unsure). For all but a using parameter's field, a
+// block's, the top level's or none, *through's found is 0 and it holds
+// nothing to free. A global or constant found at the top
 // level is checked first if it hasn't been yet (resolve_global), so its
 // type and value are known, whatever the order of the declarations. through
 // may be null, for a caller that only asks whether the name is a type's, an
@@ -255,8 +283,27 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // load order), and the use means neither, with nothing more said
 // (check_said_ambiguous). Only looked up: nothing is worked out. Quiet,
 // nothing is said, and the first of the two is returned: whether the name
-// is declared at all (checker.cpp's visible).
+// is declared at all (checker.cpp's visible). The top level an editor's
+// check kept (Ast_File.kept) is looked in quietly: it has no Diagnostics to
+// say anything in.
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = false);
+
+// Into *out, every top-level declaration a use in file `file` sees, each
+// once, as check_top_level_name looks (spec 2.14), from `kept`, the top
+// level an editor's check kept (Ast_File.kept): the file's #scope_file
+// names; its scope's own names, public and #scope_module, a named import's
+// name among them; the public names of the scopes the file's and its
+// scope's #imports import; and Preload's public names. A name a nearer of
+// those declares hides the farther ones' (a scope's own f, an import's f),
+// as it does for a lookup, but two imports' of one name are both there, a
+// lookup of it ambiguous. The predeclared names are left out: they have no
+// place in the program. In no order.
+void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out);
+
+// Frees what an editor's check kept in `file` (Ast_File.kept,
+// kept_scopes, kept_declarations); nothing outside editor mode, and
+// nothing a second time.
+void check_kept_free(Ast_File *file);
 
 // The scope of file `file` (Ast_File.file_scope, ast_scope_of): 0, the
 // program's, for a file past its end and in a tree no loader made.
@@ -461,9 +508,10 @@ bool check_enum_values(Checker *c, Type *t);
 s32 enum_member_index(Checker *c, Ast_Enum *e, String name);
 
 // [count]element (type_array_of), or null after "'[N]T' is too big", at
-// `at`: larger than any type may be (TYPE_MAX_SIZE), its count read as
-// unsigned. For a written [N]T and for a literal's array.
-Type *check_array_type(Checker *c, Type *element, u64 count, Position at);
+// `at` and spanning to `end` (a literal's whole range; {} for the token at
+// `at`, diag_error_range): larger than any type may be (TYPE_MAX_SIZE), its
+// count read as unsigned. For a written [N]T and for a literal's array.
+Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Position end);
 
 // Operators (spec 7.13), checker.cpp's: what a declaration may be, and its
 // name and symbol.
@@ -643,13 +691,14 @@ bool type_converts(Type *from, Type *to);
 // (spec 3.21) ready for type_converts, which is pure: from's struct laid
 // out (check_layout), which a body a #run reaches during the layouts may
 // find still to do, when to's is a struct and from's declares a using
-// field; never otherwise. False after saying, at `at`, that from's struct
-// holds to's struct two ways at the shallowest depth that has one
+// field; never otherwise. False after saying, of all of `value` (the value
+// converting, or the target it's assigned to, ast_error), that from's
+// struct holds to's struct two ways at the shallowest depth that has one
 // ("'*Twice' converts to '*Entity' two ways, through 'a' and through 'b';
 // take the address of the one meant", each path written from the struct);
 // true otherwise, whether it converts or not, and for any other pair of
 // types.
-bool check_base_conversion(Checker *c, Type *from, Type *to, Position at);
+bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value);
 
 // An untyped constant that meets no type becomes an int (x := 5;), or a
 // float32 (x := 0.5;), which it must fit. A literal that meets none,
@@ -879,8 +928,9 @@ Type *check_run(Checker *c, Ast_Run *run);
 void check_top_level_run(Checker *c, Ast_Run *run);
 
 // Whether e is, or holds through its operands, a #run that was checked and
-// has no value: its failure (or its reached errors) was said already, so a
-// value needing it says nothing more.
+// has no value: its failure (or its reached errors) was said already, or,
+// in a generic's shadow (Checker.shadowing), it wasn't run; so a value
+// needing it says nothing more.
 bool has_failed_run(Ast *e);
 
 // What a #modify block reaches (spec 7.12), walked as a block #run's is
@@ -997,20 +1047,42 @@ bool generic_operands_alike(Checker *c, Ast_Proc *a, Ast_Proc *b, bool swapped);
 // waiting.
 bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 count, bool *exact);
 
-// The walk over a generic procedure's body (spec 7.11), which is
-// type-checked only as each instance's: the names it uses that are declared
-// nowhere, said once, at the generic, as the checker says them ("unknown
-// identifier 'x'", "unknown type 'Foo'"), nothing else, and nothing written
-// into its nodes. What depends on T isn't looked at: a member's name, a
-// .NAME, a literal's field names. Every branch of an #if, along an else-#if
-// chain too, is walked. With a using parameter no unknown identifier is
-// said, a field of T's maybe; nor after a #load or a top-level #if's
-// condition failed (Checker.lost_a_file). Run once, in check()'s pass over
-// the bodies in the generic's turn, or earlier for the first of its
-// instances' bodies checked (Ast_Proc.body_resolve says it's done): a
-// mistake sets the generic's had_errors, so it makes no instance after, and
-// the bodies of those made before aren't checked.
+// The walk over a generic procedure's body (spec 7.11), which, outside
+// editor mode, is type-checked only as each instance's (in editor mode
+// once more as its shadow, check_generic_shadows): the names it uses that
+// are declared nowhere, said once, at the generic, as the checker says them
+// ("unknown identifier 'x'", "unknown type 'Foo'"), nothing else, and
+// nothing written into its nodes. What depends on T isn't looked at: a
+// member's name, a .NAME, a literal's field names. Every branch of an #if,
+// along an else-#if chain too, is walked. With a using parameter no unknown
+// identifier is said, a field of T's maybe; nor after a #load or a
+// top-level #if's condition failed (Checker.lost_a_file). Run once, in
+// check()'s pass over the bodies in the generic's turn, or earlier for the
+// first of its instances' bodies checked (Ast_Proc.body_resolve says it's
+// done): a mistake sets the generic's had_errors, so it makes no instance
+// after, and the bodies of those made before aren't checked.
 void check_generic_names(Checker *c, Ast_Proc *generic);
+
+// In editor mode (Ast_File.editor), in check() after every instance's
+// body, before the C parts are sized and main is checked: each generic's
+// own code resolved once, as far as it can be without its parameters, for
+// an editor (names.h's index), saying nothing. Each
+// generic procedure in file->procs that isn't broken gets a shadow
+// (Ast_Instance.shadow, in Ast_File.shadows, in that order): a copy, as an
+// instance is, without its baked parameters, each type parameter bound to
+// an Ast_Alias of no type, a type no message is said of, as after an
+// error, and each constant one to an Ast_Const of its type and no value;
+// then its signature and its body are checked (Checker.shadowing), every
+// branch of an #if it can't decide, one on T, among them, each in a scope
+// of its own that isn't kept (checker.cpp's check_undecided_branches). And the
+// names in each generic struct's own fields' types are linked by name: a
+// parameter's to its Ast_Param, any other to what the top level gives it
+// (Ast_Type.decl, qualifier_decl; Ast_Name.decl of a count's name). What
+// the shadows say is withdrawn, and the "'X' is not a type" notes they
+// recorded are dropped, and so are the C parts they named
+// (Checker.unsized_c_parts), so check_c_sizes says nothing of them: the
+// program's messages stay the same.
+void check_generic_shadows(Checker *c);
 
 // The lines an error inside instance inst is followed by (spec 7.11,
 // Diagnostic.context): "    in 'max' with T = Vec2, called at

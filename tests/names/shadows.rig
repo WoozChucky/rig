@@ -1,0 +1,90 @@
+// What a generic's shadow links (issue #309) where it can't type a value:
+// a member of an instance of a generic struct it can't make, Box(T), or
+// Box(int) that nothing else writes, links by what's written to the
+// generic struct's own field, which every instance has, so not dependent.
+
+Box :: struct (T: Type) { item: T; count: int; }
+Vec :: struct (N: int) { e: [N]float; }
+Mode :: enum { A; B; }
+LIMIT :: 4;
+
+bump :: (b: *Box($T)) {
+    b.count += LIMIT;
+    b.*.item = b.item;
+}
+
+make :: ($T: Type) -> Box(T) { b: Box(T); return b; }
+
+grow :: (b: Box($T), boxes: [..]Box(T)) -> int {
+    local: Box(int);
+    local.count = 2;
+    made := Box(int).{count = 3};
+    zeroed: Box(int) = .{count = 4};
+    zeroed = .{count = 5};
+    return b.count + made.count + boxes[0].count + make(int).count + (cast(Box(int)) local).count;
+}
+
+operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N) {
+    r: Vec(N);
+    for 0..N-1 { r.e[it] = a.e[it] + b.e[it]; }
+    return r;
+}
+
+// An #if on T decides nothing in the shadow: every condition and every
+// branch is checked there, so the T of each arm and LIMIT link as anywhere
+// else. A branch no instance takes is in no instance, so it's unchecked.
+conv :: (a: $T) -> int {
+    #if T == float {
+        return LIMIT;
+    } else #if T == int {
+        return LIMIT + 1;
+    } else {
+        return LIMIT + 2;
+    }
+}
+
+never :: (a: $T) -> int {
+    #if T == int { return LIMIT; }
+    return 0;
+}
+
+plain :: () -> int {
+    #if LIMIT == 4 { return 1; } else { return 2; }
+}
+
+// A generic struct's own field's count: an enum's member links by what's
+// written, as its name does.
+pick :: (m: Mode) -> int { return 1; }
+Flagged :: struct (T: Type) { picks: [#run pick(Mode.B)]T; }
+
+// A literal with its type written links its field names by that type, not
+// by its variable's or its assignment's target's (an error in any
+// instance: nothing calls it).
+Item :: struct { count: int; other: int; }
+mismatch :: (a: $T) {
+    x: Item = Box(T).{count = 1};
+    y: Item;
+    y = Box(T).{count = 2};
+}
+
+// A member reaches its struct through one pointer at most: pp.count and
+// (*p).count are mistakes, and link nothing.
+deep :: (pp: **Box($T), p: *Box(T)) -> int { return pp.count + (*p).count; }
+
+// A literal whose type the shadow can't make has its values checked there:
+// a, LIMIT and n link as anywhere else.
+fill :: (a: $T, n: int) -> int {
+    b := Box(T).{item = a, count = LIMIT + n};
+    return b.count;
+}
+
+main :: () {
+    b: Box(float);
+    bump(*b);
+    c := conv(1.0);
+    d := conv(2);
+    v: Vec(2);
+    w := v + v;
+    p := plain();
+    f := fill(1, 2);
+}

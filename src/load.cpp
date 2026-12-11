@@ -1499,6 +1499,7 @@ Ast_File *load_program(Arena *a, Diagnostics *d, String path, String text, const
     l.d = d;
     l.tree = arena_new<Ast_File>(a);
     l.tree->system = options->system;
+    l.tree->editor = options->editor;
     l.tree->preload_scope = -1;
     // Scope 0, the program's, which the main file and the further files are in.
     new_scope(&l, str("program"), IMPORTER_PROGRAM);

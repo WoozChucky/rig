@@ -1,0 +1,3 @@
+// A module modules.rig imports, beside Shapes, with a LIMIT of its own.
+
+LIMIT :: 8;

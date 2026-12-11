@@ -1,0 +1,27 @@
+// #import and #load strings link to the module's module.rig and the file,
+// a named import's name to its module, and S.x to the module's
+// declaration (issue #309).
+
+#import "Shapes";
+S :: #import "Shapes";
+#load "load/other.rig";
+
+main :: () {
+    c: S.Circle;
+    c.radius = cast(float) other_value();
+    total := S.area(c) + area(c) + cast(float) OTHER_LIMIT;
+    two: S.Pair(int);
+    two.first = 1;
+}
+
+#import "Grid";
+
+// A generic struct no one makes an instance of: its fields' types still
+// link S.Circle, S.LIMIT and S.Pair through the module; LIMIT alone, which
+// Shapes and Grid both declare, means neither, and links nothing.
+Holder :: struct (T: Type) {
+    at: S.Circle;
+    more: [S.LIMIT]T;
+    both: [LIMIT]T;
+    pairs: S.Pair(S.Pair(T));
+}

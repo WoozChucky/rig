@@ -452,6 +452,130 @@ static void lex_other(Lexer *l, Position pos, s64 start) {
 
 // ---------------------------------------------------------------------------
 
+// Reads the token whose first byte, c, is at pos (byte `start`), by its
+// first byte: a letter starts an identifier or keyword, a digit a number,
+// '"' a string, '#' a directive, anything else punctuation.
+static void lex_one(Lexer *l, Position pos, s64 start, int c) {
+    if (is_letter(c)) {
+        lex_word(l, pos, start);
+    } else if (is_digit(c)) {
+        lex_number(l, pos, start);
+    } else if (c == '"') {
+        lex_string(l, pos, start);
+    } else if (c == '#') {
+        lex_directive(l, pos, start);
+    } else {
+        lex_other(l, pos, start);
+    }
+}
+
+// Whether byte k of `text` is inside a string or a comment, as lex() reads
+// its line: from the line's start, past the strings and comments there. A
+// string ends at its line's end, so a line holds all of one; a block comment
+// begun on an earlier line isn't seen.
+static bool inside_string_or_comment(String text, s64 k) {
+    s64 j = k;
+    while (j > 0 && text.data[j - 1] != '\n') j--;
+    while (j < k) {
+        if (text.data[j] == '/' && text.data[j + 1] == '/') return true;  // to the line's end
+        if (text.data[j] == '/' && text.data[j + 1] == '*') {
+            s64 depth = 0;  // block comments nest, as in skip_space_and_comments
+            do {
+                if (j >= k) return true;
+                if (text.data[j] == '/' && text.data[j + 1] == '*') {
+                    j += 2;
+                    depth++;
+                } else if (text.data[j] == '*' && text.data[j + 1] == '/') {
+                    j += 2;
+                    depth--;
+                } else {
+                    j++;
+                }
+            } while (depth > 0);
+        } else if (text.data[j] == '"') {
+            j++;
+            while (j < k && text.data[j] != '"') j += text.data[j] == '\\' ? 2 : 1;  // past an escape
+            if (j >= k) return true;
+            j++;  // the closing quote
+        } else {
+            j++;
+        }
+    }
+    return false;
+}
+
+s32 lex_token_end(String text, Position at) {
+    // The byte at `at`, found as the lexer counts positions: none on line 0,
+    // nor past the line's end or the text's.
+    s64 i = diag_line_start(text, at.line);
+    bool on_line = at.line > 0 && at.col > 0;
+    for (s32 col = 1; on_line && col < at.col; col++, i++) {
+        if (i >= text.count || text.data[i] == '\n') on_line = false;
+    }
+    if (!on_line || i >= text.count || text.data[i] == '\n' ||
+        (text.data[i] == '\r' && i + 1 < text.count && text.data[i + 1] == '\n')) {
+        return at.col + 1;
+    }
+    // A comment isn't a token (lex() skips it, skip_space_and_comments): a
+    // block comment's message is at its '/*', which ends there, since the
+    // comment may run on to other lines; a line comment ends with its line.
+    if (text.data[i] == '/' && i + 1 < text.count && text.data[i + 1] == '*') return at.col + 2;
+    if (text.data[i] == '/' && i + 1 < text.count && text.data[i + 1] == '/') {
+        s64 end = i;
+        while (end < text.count && text.data[end] != '\n') end++;
+        if (text.data[end - 1] == '\r') end--;
+        return at.col + (s32)(end - i);
+    }
+    // An unknown escape's message is at its '\', inside a string: it spans
+    // the escape, the '\' and the byte lex_string read after it. (A '\' at
+    // its line's end ends the string, and says nothing of an escape.)
+    bool line_ends_after = i + 1 >= text.count || text.data[i + 1] == '\n' ||
+                           (text.data[i + 1] == '\r' && i + 2 < text.count && text.data[i + 2] == '\n');
+    if (text.data[i] == '\\' && !line_ends_after && inside_string_or_comment(text, i)) return at.col + 2;
+
+    // One token, read by lex()'s own functions on a lexer of this text's,
+    // whose diagnostics and decoded strings are thrown away.
+    Diagnostics quiet = {};
+    Arena strings = arena_make();
+    Lexer lexer = {};
+    Lexer *l = &lexer;
+    l->diag = &quiet;
+    l->file = at.file;
+    l->arena = &strings;
+    l->text = text;
+    l->at = i;
+    l->line = at.line;
+    l->col = at.col;
+    // lex_other reads a '*' right after a '.' token as a token alone (p.*=5
+    // is . * = 5), and it knows the token before only from l->tokens. The
+    // dots before this byte, past any spaces and line breaks, are, by the
+    // longest match, '..' tokens two by two, then a '.' when there's one
+    // left over: an odd count ends in a '.' token, which is given to the
+    // lexer as the token before. Dots inside a string or a comment, as at
+    // the end of a line comment on the line before, are no tokens. (A
+    // comment between a '.' token and this byte isn't looked through.)
+    s64 before = i;
+    while (before > 0 && (text.data[before - 1] == ' ' || text.data[before - 1] == '\t' ||
+                          text.data[before - 1] == '\r' || text.data[before - 1] == '\n')) {
+        before--;
+    }
+    s64 dots = 0;
+    while (before - dots > 0 && text.data[before - dots - 1] == '.') dots++;
+    if (dots % 2 == 1 && !inside_string_or_comment(text, before - 1)) {
+        Token dot = {};
+        dot.kind = TOKEN_DOT;
+        array_add(&l->tokens, dot);
+    }
+    lex_one(l, here(l), i, text.data[i]);
+    // No token spans lines (a string ends at its line), so the token ends on
+    // the line it starts on, where the lexer stopped.
+    s32 end = l->col;
+    array_free(&l->tokens);
+    arena_free(&strings);
+    diag_free(&quiet);
+    return end;
+}
+
 Array<Token> lex(Diagnostics *d, s32 file, Arena *a) {
     Lexer lexer = {};
     Lexer *l = &lexer;
@@ -477,16 +601,6 @@ Array<Token> lex(Diagnostics *d, s32 file, Arena *a) {
             add_token(l, TOKEN_EOF, pos, start);
             return l->tokens;
         }
-        if (is_letter(c)) {
-            lex_word(l, pos, start);
-        } else if (is_digit(c)) {
-            lex_number(l, pos, start);
-        } else if (c == '"') {
-            lex_string(l, pos, start);
-        } else if (c == '#') {
-            lex_directive(l, pos, start);
-        } else {
-            lex_other(l, pos, start);
-        }
+        lex_one(l, pos, start, c);
     }
 }

@@ -1,0 +1,12 @@
+// The module modules.rig imports.
+
+Circle :: struct { radius: float; }
+
+// The area of c.
+area :: (c: Circle) -> float { return c.radius * c.radius * 3; }
+
+// Two of a kind.
+Pair :: struct (T: Type) { first: T; second: T; }
+
+// How many a holder holds, Grid's LIMIT too.
+LIMIT :: 4;
