@@ -658,7 +658,9 @@ bool reach_descriptions(Checker *c, Position at, Array<Type *> types) {
 //    there, has no value either. In a check that runs no compile-time
 //    code (Ast_File.no_compile_time_code, rig lsp-check's for a workspace
 //    the editor doesn't trust) it never runs: walked and sized, it stops
-//    with no value, as one that failed.
+//    with no value, as one that failed. So the walk of a #run that reaches
+//    it stops there too (walk_expression), and what lies past it isn't
+//    said.
 Type *check_run(Checker *c, Ast_Run *run) {
     if (run->checked) return run->type;
     run->checked = true;

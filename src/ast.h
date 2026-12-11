@@ -1458,6 +1458,8 @@ struct Ast_File {
     // its own mistakes are said, but is then as one that failed, said
     // already: the #run has no value and the block gives no instance, so
     // what needs them says nothing more (check_run.cpp's has_failed_run).
+    // So the walk of what a #run reaches stops at another expression #run
+    // it reaches, as at one that failed: what lies past it isn't said.
     // Top-level #runs never run in a check anyway, and nothing else runs
     // code while compiling, so no #library is opened either. rig build, rig
     // test and rig check never set it. False by default.

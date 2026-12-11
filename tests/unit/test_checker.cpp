@@ -20912,6 +20912,41 @@ TEST(no_compile_time_code_c_string_argument) {
     arena_free(&a);
 }
 
+TEST(no_compile_time_code_c_string_parameter) {
+    // So does one given to a *u8, the C string a literal converts to: an
+    // argument, a variable's or a global's value, a parameter's default.
+    Arena a = arena_make();
+    const char *text = "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                       "name :: () -> string { return \"rig\"; }\n"
+                       "g: *u8 = #run name();\n"
+                       "f :: (s: *u8 = #run name()) {}\n"
+                       "main :: () { puts(#run name()); p: *u8 = #run name(); f(); }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_c_string_member) {
+    // And so does a string field or element of a #run with no value, which
+    // might have been constant data holding a literal (is_literal_string),
+    // given to C's '...' or to a *u8.
+    Arena a = arena_make();
+    const char *text = "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                       "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                       "P :: struct { w: int; s: string; }\n"
+                       "mk :: () -> P { return .{3, \"x\"}; }\n"
+                       "names :: () -> [2]string { return .[\"a\", \"b\"]; }\n"
+                       "main :: () {\n"
+                       "    printf(\"%s\\n\", (#run mk()).s);\n"
+                       "    printf(\"%s\\n\", (#run names())[1]);\n"
+                       "    puts((#run mk()).s);\n"
+                       "    p: *u8 = (#run names())[0];\n"
+                       "}\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    arena_free(&a);
+}
+
 TEST(no_compile_time_code_tagged_switch) {
     // A switch on a constant whose #run gave no value has no type: its
     // cases each declare a guessed it, whose uses say nothing more.

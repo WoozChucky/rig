@@ -2126,6 +2126,14 @@ Ast_String *literal_address(Ast *e);
 // (extra_argument_type).
 bool is_literal_string(Ast *e);
 
+// Whether string e, checked, would be constant data holding a string had a
+// #run in it a value (has_failed_run): the #run itself, or a string field
+// or element of it, at a constant index, as constant_data follows them.
+// Its failure was said, or it never ran (a generic's shadow, a check that
+// runs no compile-time code); it might have given a literal, so where a
+// string meets a *u8 or C's '...' it says nothing more.
+bool might_be_literal_string(Ast *e);
+
 // Whether e, checked, is constant data (spec 5.9), and in *value the node
 // holding its value, following names, fields, elements and casts:
 // - a string literal;
