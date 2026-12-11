@@ -690,8 +690,9 @@
 // with NAME.exit's status (0 without one), reported as `lsp session
 // tests/lsp/session/NAME`; then the framing's own cases, input no .in can
 // hold, a header that isn't right among them (LSP_FRAME_CASES), and a
-// message bigger than rig lsp reads at a time (lsp_big_message_test), each
-// reported as `lsp: CASE`.
+// message bigger than rig lsp reads at a time (lsp_big_message_test) and,
+// on Linux, an editor that closes rig lsp's stdout (lsp_editor_gone_test),
+// each reported as `lsp: CASE`.
 //
 // Then rig check on every program of tests/run and tests/errors (not
 // tests/build's), from a file and from stdin under the file's name, a loaded
@@ -6323,6 +6324,93 @@ static String lsp_big_message_test(Arena *a, String rig) {
         replace_all(a, str(LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"), "@VERSION@", version_file_line(a));
     return lsp_run_test(a, rig, nullptr, in, expected, 0);
 }
+
+#ifndef _WIN32
+// An editor that goes, closing rig lsp's stdout, ends it through the write
+// that fails (EPIPE), which it logs, with status 1: rig lsp ignores
+// SIGPIPE, which would end it at once (141), its rig lsp-check children
+// left running. rig lsp starts with SIGPIPE's default action, as from a
+// shell, and a stdout no one reads from; it's given an initialize, whose
+// answer it can't write. Linux only: Windows has no SIGPIPE. {} when it
+// holds, else why not.
+static String lsp_editor_gone_test(Arena *a, String rig) {
+    Array<u8> input = {};
+    lsp_frame(a, &input, str(LSP_INITIALIZE));
+    const char *path = string_cstr(a, rig);
+    int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
+    bool piped = pipe(in) == 0 && pipe(out) == 0 && pipe(err) == 0;
+    if (out[0] >= 0) close(out[0]);  // before rig lsp starts, so no write of its can succeed
+    pid_t pid = piped ? fork() : -1;
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(in[0]);
+        close(in[1]);
+        close(out[1]);
+        close(err[0]);
+        close(err[1]);
+        signal(SIGPIPE, SIG_DFL);
+        execl(path, path, "lsp", (char *)nullptr);
+        _exit(127);
+    }
+    // The runner keeps its ends: in[1] and err[0].
+    if (in[0] >= 0) close(in[0]);
+    if (out[1] >= 0) close(out[1]);
+    if (err[1] >= 0) close(err[1]);
+    if (pid < 0) {
+        if (in[1] >= 0) close(in[1]);
+        if (err[0] >= 0) close(err[0]);
+        array_free(&input);
+        return str("couldn't start rig lsp: no pipes or no fork");
+    }
+    // Its input, then its end; rig lsp may be gone already, so the runner
+    // ignores SIGPIPE meanwhile.
+    struct sigaction ignore = {}, old = {};
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore, &old);
+    for (s64 at = 0; at < input.count;) {
+        ssize_t n = write(in[1], input.data + at, (size_t)(input.count - at));
+        if (n <= 0) break;
+        at += n;
+    }
+    sigaction(SIGPIPE, &old, nullptr);
+    close(in[1]);
+    array_free(&input);
+    // Its stderr, to its end or until TIMEOUT.
+    Array<u8> log = {};
+    s64 until = (s64)time(nullptr) + TIMEOUT;
+    bool late = false;
+    for (;;) {
+        s64 left = until - (s64)time(nullptr);
+        struct pollfd p = {err[0], POLLIN, 0};
+        if (left <= 0 || poll(&p, 1, (int)(left * 1000)) == 0) {
+            late = true;
+            kill(pid, SIGKILL);
+            break;
+        }
+        u8 chunk[4096];
+        ssize_t n = read(err[0], chunk, sizeof chunk);
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; i++) array_add(&log, chunk[i]);
+    }
+    close(err[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    String err_text = string_copy(a, {log.data, log.count});
+    array_free(&log);
+    if (late) return with_stderr(a, string_printf(a, "rig lsp took longer than %d seconds", TIMEOUT), err_text);
+    s32 code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (code != 1) {
+        return with_stderr(a, string_printf(a, "rig lsp exited with %d, expected 1", (int)code), err_text);
+    }
+    String gone = str("rig lsp: can't write a message to stdout: the editor has gone, so rig lsp ends\n");
+    if (find_from(err_text, 0, gone) < 0) {
+        return with_stderr(a, str("rig lsp didn't log that the editor has gone"), err_text);
+    }
+    return {};
+}
+#endif
 
 // --- rig build's report ------------------------------------------------------
 //
@@ -14800,6 +14888,9 @@ int main(int argc, char **argv) {
     report(string_cstr(&a, string_printf(&a, "lsp: a message of more than %lld bytes, in several reads",
                                          (long long)LSP_BIG_TEXT)),
            lsp_big_message_test(&a, rig), &passed, &failed);
+#ifndef _WIN32
+    report("lsp: the editor gone, its stdout closed", lsp_editor_gone_test(&a, rig), &passed, &failed);
+#endif
     check_tests(&a, rig, &passed, &failed);
     spec_tests(&a, rig, &passed, &failed);
     debug_tests(&a, rig, &passed, &failed, &skipped);

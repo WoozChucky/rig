@@ -238,8 +238,10 @@ struct Check_Run {
     Arena arena;  // the index's, which the program's answer takes over
     Json *index;  // CHECK_ANSWERED: the index; else null
     Check_Outcome outcome;
-    s64 started;  // when the worker started the child (lsp_milliseconds' clock); 0 if it never did
-    s64 took;     // milliseconds from the child's start to its end
+    // When the worker began to run the child (lsp_milliseconds' clock),
+    // whether or not the child could start; 0 when no worker ran.
+    s64 started;
+    s64 took;  // milliseconds from the child's start to its end
 };
 
 // What a program's checks gave: its newest answer, the index of the latest

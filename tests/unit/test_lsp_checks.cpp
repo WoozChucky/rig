@@ -1033,6 +1033,42 @@ TEST(lsp_checks_close) {
     checks_end(&t);
 }
 
+TEST(lsp_checks_close_while_checked) {
+    // A loose document closed while its check runs: its program is gone, so
+    // the check's end is neither logged nor kept as an answer.
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_close_while_checked", "echo");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    String elsewhere = programs_folder(&t.arena, "lsp_checks_close_while_checked_elsewhere");
+    CHECK(lsp_path_from_uri(&t.arena, lsp_uri_from_path(&t.arena, elsewhere), &elsewhere));
+    programs_write(&t.arena, elsewhere, "loose.rig", "main :: () {}\n");
+    String loose = path_join(&t.arena, elsewhere, str("loose.rig"));
+    // Opened a second ago, so its check is due at once, and started.
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", loose, "main :: () {}\n"), lsp_milliseconds() - 1000);
+    lsp_run_checks(t.server, lsp_milliseconds());
+    CHECK_EQ(t.server->runs.count, 1);
+    s64 program = t.server->runs.count == 1 ? t.server->runs[0]->program : -1;
+    // Its child has answered, and its end waits in the queue, when the
+    // document is closed.
+    lsp_lock(t.server->lock);
+    while (t.server->runs.count == 1 && lsp_count_checked(t.server->queue, 0) == 0) lsp_wait(t.server->lock, -1);
+    lsp_unlock(t.server->lock);
+    lsp_handle(t.server, programs_document(&t.arena, "didClose", loose, ""), lsp_milliseconds());
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    if (t.seen.count == 2) {
+        CHECK_STR(t.seen[1].main, string_cstr(&t.arena, loose));
+        CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
+        CHECK(!t.seen[1].answered);
+    }
+    CHECK(!lsp_program_answer(t.server, program));
+    String checked = string_printf(&t.arena, "rig lsp: checked " STR_FMT " ", STR_ARG(loose));
+    CHECK(!contains(checks_log(&t), string_cstr(&t.arena, checked)));
+    checks_end(&t);
+}
+
 TEST(lsp_checks_directory) {
     // The child runs in the workspace folder that holds the main file, at
     // any depth, else in the main file's own directory.
@@ -1141,6 +1177,14 @@ TEST(lsp_seconds) {
     CHECK_STR(lsp_seconds(&a, 1250), "1.25");
     CHECK_STR(lsp_seconds(&a, 1001), "1.001");
     arena_free(&a);
+}
+
+TEST(lsp_check_limit) {
+    // rig lsp's: one check a processor, at most 4.
+    CHECK_EQ(lsp_check_limit(1), 1);
+    CHECK_EQ(lsp_check_limit(3), 3);
+    CHECK_EQ(lsp_check_limit(4), 4);
+    CHECK_EQ(lsp_check_limit(16), 4);
 }
 
 TEST(lsp_checks_exit_stops_the_children) {

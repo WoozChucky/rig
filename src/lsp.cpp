@@ -1778,6 +1778,12 @@ static void lsp_log_to_stderr(void *, String line) {
     fflush(stderr);
 }
 
+// How many checks rig lsp runs at once on a machine with `processors`: one
+// a processor, at most 4.
+static s32 lsp_check_limit(s32 processors) {
+    return processors < 4 ? processors : 4;
+}
+
 int command_lsp(Arena *a, Array<String> words, void (*usage)()) {
     if (words.count > 1 || (words.count == 1 && !string_eq(words[0], str("--stdio")))) {
         usage();
@@ -1801,7 +1807,7 @@ int command_lsp(Arena *a, Array<String> words, void (*usage)()) {
     array_add(&checker, str("lsp-check"));
     Lsp_Setup setup = {};
     setup.checker = checker;
-    setup.max_children = lsp_processor_count() < 4 ? lsp_processor_count() : 4;
+    setup.max_children = lsp_check_limit(lsp_processor_count());
     setup.write = lsp_write_to_stdout;
     setup.log = lsp_log_to_stderr;
     Lsp_Server *s = lsp_server_make(&setup);
