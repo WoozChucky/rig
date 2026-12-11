@@ -870,7 +870,8 @@
 // there before comparing.
 //
 // A unity build of its own: just the parts of the compiler it needs (the
-// containers and the operating system layer), not LLVM.
+// containers, the operating system layer, and JSON, with archive.cpp for its
+// utf8_put), not LLVM.
 
 #include "../src/common.cpp"
 #include "../src/base.cpp"
@@ -885,7 +886,7 @@
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
 // rig lsp-check's input and index (lsp_index_tests): JSON, and archive.cpp
 // before it for its utf8_put, which writes a \u escape's character; both
-// need base.h alone.
+// need only what is included above.
 #include "../src/archive.cpp"
 #include "../src/json.cpp"
 
@@ -5861,6 +5862,8 @@ static const Command_Case COMMAND_CASES[] = {
     // lsp_session_tests').
     {"rig lsp with a file", {"lsp", "main.rig", nullptr}, 2, WHOLE_USAGE},
     {"rig lsp --stdio twice", {"lsp", "--stdio", "--stdio", nullptr}, 2, WHOLE_USAGE},
+    // rig lsp-check takes nothing (its input is on stdin, lsp_index_tests').
+    {"rig lsp-check with a word", {"lsp-check", "main.rig", nullptr}, 2, WHOLE_USAGE},
 };
 
 // One case of COMMAND_CASES or CHECK_CASES: runs rig with the case's

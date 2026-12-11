@@ -11,9 +11,10 @@
 // ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
 // child and its grandchild killed with the process that runs it (with
 // unit.cpp's --run-child-and-wait, the child setting its stdout aside as
-// rig lsp-check does), a directory, a relative path, a program that
-// isn't there, and no handle or descriptor left open by any of them; then
-// the lock's waits and wakes.
+// rig lsp-check does), the stdout it sets aside not inherited, a
+// directory, a relative path, a program that isn't there, and no handle
+// or descriptor left open by any of them; then the lock's waits and
+// wakes.
 // Time limits are generous, for a slow CI.
 
 #include "test.h"
@@ -584,6 +585,21 @@ TEST(lsp_child_dies_with_the_server) {
         CHECK(pids.count > 0 && process_gone(&a, grandchild));
     }
     os_remove_tree(file);
+    arena_free(&a);
+}
+
+TEST(lsp_child_kept_stdout_not_inherited) {
+    // The stdout rig lsp-check sets aside isn't one a program a #run starts
+    // inherits: one that ran on would hold the index's pipe open, and the
+    // run would last until its time limit.
+    Arena a = arena_make();
+    Array<String> argv = child_argv(&a, "kept");
+    Process_Result result = {};
+    String why = {};
+    CHECK_EQ(lsp_run_child(&a, argv, {}, {}, 10000, nullptr, &result, &why), CHILD_EXITED);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "not inherited\n");
+    array_free(&argv);
     arena_free(&a);
 }
 

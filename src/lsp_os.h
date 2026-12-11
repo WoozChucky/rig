@@ -180,8 +180,10 @@ bool lsp_write_stdout(String bytes);
 //   one, as lsp_run_child starts it, else ends the child alone (status 1).
 //   It comes when the thread that started the child ends, which for the
 //   server is its worker, waiting on the child until it ends. A server
-//   gone already, before the signal was asked for, is a parent that is no
-//   longer the one the child started with: false, ESRCH. Then descriptor
+//   that dies while the signal is asked for, its pid read just before no
+//   longer the parent's, gives false, ESRCH; one gone before rig lsp-check
+//   got this far isn't seen here: its child runs on until its check ends,
+//   and its index then goes to a pipe nobody reads. Then descriptor
 //   1 is copied, close-on-exec, kept, and made a copy of 2.
 // False with the reason for os_error_message.
 struct Lsp_Check_Out;

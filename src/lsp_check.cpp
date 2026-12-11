@@ -210,6 +210,9 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
     Names places = {};
     places.d = d;
     Names *at = n ? n : &places;
+    // The tree's modules and imports are said only of a program loaded; but
+    // one refused once loaded (module mode's test_module_is_given) has its
+    // tree all the same, which still tells a library's files.
     Ast_File *tree = n ? c->tree : nullptr;
     Checker *kept = tree ? tree->kept : nullptr;
     s32 made_file = main_is_made ? 0 : -1;
@@ -226,7 +229,7 @@ void lsp_check_write_index(Json_Writer *w, Compilation *c, Names *n, bool main_i
         json_write_key(w, str("path"));
         json_write_string(w, file->absolute_path);
         json_write_key(w, str("project"));
-        json_write_bool(w, lsp_check_project_file(d, tree, f, made_file));
+        json_write_bool(w, lsp_check_project_file(d, c->tree, f, made_file));
         if (f == made_file) {
             json_write_key(w, str("made"));
             json_write_bool(w, true);

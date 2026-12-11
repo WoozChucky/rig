@@ -421,11 +421,15 @@ struct Lsp_Check_Out {
     int (*flush[2])(FILE *stream);
 };
 
-// rig's own C runtime first, then ucrtbase.dll's, loaded as
-// os_find_c_function loads it, and msvcrt.dll's when the process has it
-// already: one loaded later starts with the standard handles as they are
-// then, stderr for its stdout. A runtime whose fflush or _dup2 can't be
-// found is left alone: its stdout can't be told apart from rig's.
+// rig's own C runtime first, then the process's standard output handle,
+// then ucrtbase.dll's, loaded as os_find_c_function loads it, and
+// msvcrt.dll's when the process has it already. A runtime loaded here
+// starts with the standard handles as they are then, stderr's for both its
+// 1 and 2, so its _dup2 closes nothing (the UCRT doesn't close the handle
+// its 1 and 2 share); were it loaded before the handle was set, its
+// 1 would be the copy rig's own _dup2 made, which its _dup2 would close
+// under rig's stdout. A runtime whose fflush or _dup2 can't be found is
+// left alone: its stdout can't be told apart from rig's.
 bool lsp_check_stdio(Lsp_Check_Out **out) {
     static Lsp_Check_Out kept = {};
     fflush(stdout);
@@ -438,7 +442,12 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
                               HANDLE_FLAG_PROTECT_FROM_CLOSE)) {
         return os_fail();
     }
-    if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) return os_fail();
+    if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) {
+        // _dup2 says why in errno, not in the last error os_fail reads.
+        SetLastError(errno == EMFILE ? ERROR_TOO_MANY_OPEN_FILES : ERROR_INVALID_HANDLE);
+        return os_fail();
+    }
+    SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
     HMODULE ucrtbase = GetModuleHandleW(L"ucrtbase.dll");
     if (!ucrtbase) ucrtbase = LoadLibraryW(L"ucrtbase.dll");
     HMODULE runtimes[2] = {ucrtbase, GetModuleHandleW(L"msvcrt.dll")};
@@ -451,7 +460,6 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
         dup2(2, 1);
         kept.flush[i] = flush;
     }
-    SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
     kept.out = original;
     *out = &kept;
     return true;

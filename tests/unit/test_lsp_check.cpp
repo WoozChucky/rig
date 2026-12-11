@@ -4,8 +4,9 @@
 // in .build/tests/lsp_check, checked in this process as the command checks
 // them (lsp_check.cpp's lsp_check_index), read back with json_parse: a
 // byte-order mark's offsets, a main file that is only an overlay, a
-// module's made program, a program that can't be loaded, and a message's
-// related lines and their places. The command itself, its stdout set aside
+// module's made program, and an error in it, which has no place; a program
+// that can't be loaded, and one refused once loaded, whose library's files
+// are still read-only; and a message's related lines and their places. The command itself, its stdout set aside
 // and its index whole, is bin/run-tests' (tests/lsp/index).
 
 #include "test.h"
@@ -349,22 +350,85 @@ TEST(lsp_check_not_loaded) {
     arena_free(&a);
 }
 
+TEST(lsp_check_not_loaded_library_file) {
+    // A module refused once the program was loaded (test_module_is_given):
+    // the index says "loaded" false, but the tree is there, and a library's
+    // file, in no module's place, is still read-only.
+    Arena a = arena_make();
+    Compilation c = {};
+    c.arena = &a;
+    diag_add_file(&c.d, str("main.rig"), str("x\n"));
+    diag_add_file(&c.d, str("lib/module.rig"), str("y\n"));
+    c.d.files[0].absolute_path = str(LSP_W "main.rig");
+    c.d.files[1].absolute_path = str(LSP_W "lib_module.rig");
+    Ast_File tree = {};
+    Ast_Scope program = {};
+    program.module_file = -1;
+    Ast_Scope library = {};
+    library.name = str("lib");
+    library.module_file = 1;
+    library.library = true;
+    array_add(&tree.scopes, program);
+    array_add(&tree.scopes, library);
+    array_add(&tree.file_scope, 0);
+    array_add(&tree.file_scope, 1);
+    c.tree = &tree;
+    Json_Writer w = {};
+    lsp_check_write_index(&w, &c, nullptr, false, {});
+    String expected = string_printf(&a,
+                                    "{\"loaded\":false,\"files\":["
+                                    "{\"path\":\"" LSP_W_JSON "main.rig\",\"project\":true,\"hash\":\"" STR_FMT "\"},"
+                                    "{\"path\":\"" LSP_W_JSON "lib_module.rig\",\"project\":false,"
+                                    "\"hash\":\"" STR_FMT "\"}],\"diagnostics\":[]}",
+                                    STR_ARG(hash_text(&a, c.d.files[0].text)), STR_ARG(hash_text(&a, c.d.files[1].text)));
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+    array_free(&tree.scopes);
+    array_free(&tree.file_scope);
+    compilation_free(&c);
+    arena_free(&a);
+}
+
+TEST(lsp_check_made_file_error) {
+    // A module's made main file whose import finds no module (lost/shapes,
+    // in no modules/ directory and with no rig.lock around it): the error
+    // is the made file's, which no editor has open, so it has no place.
+    Arena a = arena_make();
+    String dir = lsp_check_directory(&a, "made_error");
+    String module = lsp_check_write_file(&a, dir, "lost/shapes/module.rig", str("area :: 1;\n"));
+    Json *index = lsp_check_index_of(&a, module, PROGRAM_MODE_MODULE);
+    bool loaded = false;
+    CHECK(json_bool(json_get(index, "loaded"), &loaded) && loaded);
+    CHECK_EQ(json_count(json_get(index, "diagnostics")), 1);
+    Json *d = json_item(json_get(index, "diagnostics"), 0);
+    CHECK(starts_with(json_text(json_get(d, "message")), "there's no module 'shapes'"));
+    CHECK(!json_get(d, "file"));
+    CHECK(!json_get(d, "range"));
+    arena_free(&a);
+}
+
 TEST(lsp_check_related_places) {
     // A failed #run's frames and an instance's chain, after the message:
     // each line trimmed, and its place when it ends in one of the files'
     // paths, as messages name them, then :L:C, after a space or in
-    // parentheses; the longest path that does. Written for a program not
-    // loaded, whose index has only files and diagnostics.
+    // parentheses; the longest path that does, whichever order the files
+    // are in (b.rig, y b.rig and x y b.rig all end "x y b.rig:1:2").
+    // Written for a program not loaded, whose index has only files and
+    // diagnostics.
     Arena a = arena_make();
     Compilation c = {};
     c.arena = &a;
     diag_add_file(&c.d, str("b.rig"), str("x\ny\n"));
     diag_add_file(&c.d, str("sub/b.rig"), str("\xEF\xBB\xBF" "abc\ndef\n"));
     c.d.files[0].absolute_path = str(LSP_W "b.rig");
+    diag_add_file(&c.d, str("x y b.rig"), str("pq\n"));
+    diag_add_file(&c.d, str("y b.rig"), str("r\n"));
     c.d.files[1].absolute_path = str(LSP_W "sub_b.rig");
+    c.d.files[2].absolute_path = str(LSP_W "x_y_b.rig");
+    c.d.files[3].absolute_path = str(LSP_W "y_b.rig");
     diag_error(&c.d, {1, 2, 2}, "oops");
     diag_add_lines(&c.d, str("    in f (sub/b.rig:1:2)\n    ... 3 more calls\n    in g (b.rig:2:1)\n"));
-    c.d.context = str("    in 'max' with T = int, called at sub/b.rig:2:3\n    in 'h', called at nob.rig:1:1\n");
+    c.d.context = str("    in 'max' with T = int, called at sub/b.rig:2:3\n    in 'h', called at nob.rig:1:1\n"
+                      "    in 'k', called at x y b.rig:1:2\n");
     diag_error(&c.d, {}, "no place");
     c.d.context = {};
     Json_Writer w = {};
@@ -372,8 +436,13 @@ TEST(lsp_check_related_places) {
     String files = string_printf(&a,
                                  "{\"path\":\"" LSP_W_JSON "b.rig\",\"project\":true,\"hash\":\"" STR_FMT "\"},"
                                  "{\"path\":\"" LSP_W_JSON "sub_b.rig\",\"project\":true,"
+                                 "\"hash\":\"" STR_FMT "\"},"
+                                 "{\"path\":\"" LSP_W_JSON "x_y_b.rig\",\"project\":true,"
+                                 "\"hash\":\"" STR_FMT "\"},"
+                                 "{\"path\":\"" LSP_W_JSON "y_b.rig\",\"project\":true,"
                                  "\"hash\":\"" STR_FMT "\"}",
-                                 STR_ARG(hash_text(&a, c.d.files[0].text)), STR_ARG(hash_text(&a, c.d.files[1].text)));
+                                 STR_ARG(hash_text(&a, c.d.files[0].text)), STR_ARG(hash_text(&a, c.d.files[1].text)),
+                                 STR_ARG(hash_text(&a, c.d.files[2].text)), STR_ARG(hash_text(&a, c.d.files[3].text)));
     String expected = string_printf(
         &a,
         "{\"loaded\":false,\"files\":[" STR_FMT "],\"diagnostics\":["
@@ -383,7 +452,8 @@ TEST(lsp_check_related_places) {
         "{\"message\":\"in g (b.rig:2:1)\",\"file\":0,\"at\":2}]},"
         "{\"message\":\"no place\",\"related\":["
         "{\"message\":\"in 'max' with T = int, called at sub/b.rig:2:3\",\"file\":1,\"at\":9},"
-        "{\"message\":\"in 'h', called at nob.rig:1:1\"}]}]}",
+        "{\"message\":\"in 'h', called at nob.rig:1:1\"},"
+        "{\"message\":\"in 'k', called at x y b.rig:1:2\",\"file\":2,\"at\":1}]}]}",
         STR_ARG(files));
     CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
     compilation_free(&c);
