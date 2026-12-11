@@ -8,9 +8,11 @@
 // and runs on, a grandchild holding the pipes or running on after the
 // child (holding its input too), eight children at once, a child that
 // never reads its input, an empty input, the input after the output has
-// ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), a
-// directory, a relative path, a program that isn't there, and no handle or
-// descriptor left open by any of them; then the lock's waits and wakes.
+// ended, a limit past 32 bits, SIGPIPE's default in the child (Linux), the
+// child killed with the process that runs it (Windows, with unit.cpp's
+// --run-child-and-wait), a directory, a relative path, a program that
+// isn't there, and no handle or descriptor left open by any of them; then
+// the lock's waits and wakes.
 // Time limits are generous, for a slow CI.
 
 #include "test.h"
@@ -512,6 +514,49 @@ TEST(lsp_child_gets_sigpipe_back) {
     CHECK_EQ(end, CHILD_EXITED);
     CHECK_STR(result.out, "SIGPIPE not blocked, default\n");
     array_free(&argv);
+    arena_free(&a);
+}
+#endif
+
+#ifdef _WIN32
+TEST(lsp_child_dies_with_the_server) {
+    // The server killed while a check runs, as an editor may kill rig lsp:
+    // the job's one handle closes with the process, and Windows then kills
+    // the child (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). The
+    // server here is unit-tests --run-child-and-wait, whose child,
+    // --lsp-child tell, writes its pid to a file once it runs, then sleeps
+    // for 30 seconds.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"), true);
+    CHECK(os_remove_tree(file));
+    String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\"", STR_ARG(unit_tests_path(&a)),
+                                STR_ARG(file));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION server = {};
+    bool started = CreateProcessW(nullptr, to_wide(&a, line), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                                  nullptr, &startup, &server);
+    CHECK(started);
+    if (started) {
+        CloseHandle(server.hThread);
+        // The child's pid, once its line is whole: within 10 seconds.
+        String pid = {};
+        for (s32 i = 0; i < 1000 && pid.count == 0; i++) {
+            String text = {};
+            if (os_read_file(&a, file, &text) && text.count && text.data[text.count - 1] == '\n') {
+                pid = text;
+            } else {
+                pause_for(10);
+            }
+        }
+        CHECK(pid.count > 0);
+        TerminateProcess(server.hProcess, 1);
+        WaitForSingleObject(server.hProcess, INFINITE);
+        CloseHandle(server.hProcess);
+        CHECK(pid.count > 0 && process_gone(&a, pid));
+    }
+    os_remove_tree(file);
     arena_free(&a);
 }
 #endif

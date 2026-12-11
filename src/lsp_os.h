@@ -9,10 +9,14 @@
 //
 // os.h's runners wait for their program on the calling thread, and nothing
 // else can end them, so lsp_run_child is new (lsp_os_windows.cpp,
-// lsp_os_linux.cpp), built from os_windows.cpp's and os_linux.cpp's own
-// pipe helpers, which the unity build lets it call. Two things os.h's
-// runners don't need to care about, because Rig runs them one at a time,
-// matter here, where up to four children start and end at once:
+// lsp_os_linux.cpp), with what of os_windows.cpp and os_linux.cpp the
+// unity build lets it call: on Windows the command line's quoting, the
+// input's writer (write_pipe) and Thread_Start, the readers being its own,
+// which cap stderr; on Linux only the clock, Thread_Start and the error
+// reporting, the pipe loop being its own, since it caps stderr and watches
+// the stop. Two things os.h's runners don't need to care about, because
+// Rig runs them one at a time, matter here, where up to four children
+// start and end at once:
 // - On Windows a child must inherit only its own pipes: CreateProcessW
 //   gives a child every inheritable handle of the process, so one started
 //   while another's pipes were open would hold them, and that other's

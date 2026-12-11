@@ -170,8 +170,10 @@ int lsp_loop(Lsp_Server *server);
 // starts a worker thread with it, which runs the child (lsp_run_child),
 // reads its answer and posts the run back (LSP_EVENT_CHECKED). The worker
 // owns the run until it posts it, and never touches it again; the main
-// thread, until then, only reads the fields it filled, which the worker
-// never writes, and calls lsp_stop on its stop. The child's side:
+// thread, until then, only reads its program, generation and stop, which
+// the worker never writes, and calls lsp_stop on its stop. The worker
+// allocates what it keeps in the run's own arena, which the main thread
+// doesn't touch until the run is posted. The child's side:
 // - Its command line is setup.checker, nothing added. Its directory is the
 //   workspace folder holding the program's main file, else that file's own
 //   directory, as the editor's live check runs rig.

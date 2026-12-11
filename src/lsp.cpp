@@ -560,10 +560,12 @@ static bool lsp_read_settings(Lsp_Server *s, const Json *settings) {
             lsp_log(s, str("the setting checkTimeout must be a number of seconds"));
         }
     }
+    // Held to 2^62 ms, some 146 million years, as lsp_run_child holds a time
+    // limit on Linux, so that adding it to the clock can't overflow.
     j = json_get(settings, "checkDelay");
     if (j && j->kind != JSON_NULL) {
         if (json_s64(j, &milliseconds) && milliseconds >= 0) {
-            set->check_delay = milliseconds;
+            set->check_delay = milliseconds < ((s64)1 << 62) ? milliseconds : (s64)1 << 62;
         } else {
             lsp_log(s, str("the setting checkDelay must be a whole number of milliseconds"));
         }
@@ -1718,11 +1720,13 @@ int lsp_loop(Lsp_Server *s) {
 // ---------------------------------------------------------------------------
 // rig lsp
 
-// The reader thread: stdin into a buffer, 64 KiB at a time, each whole
-// message posted as it comes, then the input's end or a broken header. It
-// touches nothing of the server's but lsp_post.
-static void lsp_read_input(void *data) {
-    Lsp_Server *s = (Lsp_Server *)data;
+// The reader thread's loop: the input into a buffer, 64 KiB at a time,
+// each whole message posted as it comes, then the input's end or a broken
+// header. read(data, into, most) reads at most `most` bytes, as
+// lsp_read_stdin does: 0 at the input's end, -1 on an error. Apart from
+// stdin, so the unit tests can give it an input of their own. It touches
+// nothing of the server's but lsp_post.
+static void lsp_read_messages(Lsp_Server *s, s64 (*read)(void *data, u8 *into, s64 most), void *data) {
     const s64 CHUNK = 64 * 1024;
     Array<u8> buffer = {};
     for (;;) {
@@ -1741,7 +1745,7 @@ static void lsp_read_input(void *data) {
         if (buffer.capacity < buffer.count + CHUNK) {
             array_reserve(&buffer, buffer.capacity * 2 > buffer.count + CHUNK ? buffer.capacity * 2 : buffer.count + CHUNK);
         }
-        s64 n = lsp_read_stdin(buffer.data + buffer.count, CHUNK);
+        s64 n = read(data, buffer.data + buffer.count, CHUNK);
         if (n <= 0) {
             if (n < 0) {
                 why = lsp_heap_copy(str("stdin can't be read, so rig lsp ends"));
@@ -1754,6 +1758,15 @@ static void lsp_read_input(void *data) {
         buffer.count += n;
     }
     array_free(&buffer);
+}
+
+static s64 lsp_read_from_stdin(void *, u8 *into, s64 most) {
+    return lsp_read_stdin(into, most);
+}
+
+// The reader thread: stdin's messages (lsp_read_messages).
+static void lsp_read_input(void *data) {
+    lsp_read_messages((Lsp_Server *)data, lsp_read_from_stdin, nullptr);
 }
 
 static bool lsp_write_to_stdout(void *, String bytes) {

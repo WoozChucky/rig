@@ -121,8 +121,8 @@ static LONG WINAPI print_previous(EXCEPTION_POINTERS *) {
 }
 #endif
 
-// Helper modes for test_os.cpp and test_lsp_os.cpp, which run this program
-// as a child process.
+// Helper modes for the tests that run this program as a child process:
+// test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp and test_interp.cpp.
 static int helper_mode(int argc, char **argv) {
 #ifdef _WIN32
     // Bytes out exactly as written: no \n turned into \r\n.
@@ -202,6 +202,8 @@ static int helper_mode(int argc, char **argv) {
         //   crash     a write through a null pointer;
         //   garbage   a line that isn't JSON on stdout, exit 0;
         //   print TEXT  TEXT on stdout, exit 0;
+        //   tell FILE  its pid in FILE, a line, then 30 seconds' sleep,
+        //             then as echo;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
         //             on stdout, exit 0.
         Arena a = arena_make();
@@ -211,11 +213,17 @@ static int helper_mode(int argc, char **argv) {
             return 1;
         }
         const char *mode = argv[2];
+        const char *sleep_for = argc >= 4 ? argv[3] : "0";
+        if (strcmp(mode, "tell") == 0 && argc >= 4) {
+            if (!os_write_file(str(argv[3]), string_printf(&a, "%llu\n", (unsigned long long)os_process_id()))) return 1;
+            sleep_for = "30000";
+            mode = "sleep";
+        }
         if (strcmp(mode, "sleep") == 0 && argc >= 4) {
 #ifdef _WIN32
-            Sleep((DWORD)atoi(argv[3]));
+            Sleep((DWORD)atoi(sleep_for));
 #else
-            long ms = atol(argv[3]);
+            long ms = atol(sleep_for);
             struct timespec pause = {ms / 1000, ms % 1000 * 1000000};
             nanosleep(&pause, nullptr);
 #endif
@@ -271,6 +279,25 @@ static int helper_mode(int argc, char **argv) {
 #endif
         fprintf(stderr, "unknown --lsp-child mode %s\n", mode);
         return 2;
+    }
+    if (strcmp(argv[1], "--run-child-and-wait") == 0 && argc >= 3) {
+        // --run-child-and-wait FILE: runs --lsp-child tell FILE through
+        // lsp_run_child, with no time limit and no stop, as rig lsp runs a
+        // check, and waits for it: test_lsp_os.cpp kills this process
+        // meanwhile, as an editor may kill rig lsp, and on Windows the
+        // child must die with it.
+        Arena a = arena_make();
+        Array<String> child = {};
+        array_add(&child, lsp_executable_path(&a));
+        array_add(&child, str("--lsp-child"));
+        array_add(&child, str("tell"));
+        array_add(&child, str(argv[2]));
+        Process_Result result = {};
+        String why = {};
+        Child_End end = lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why);
+        array_free(&child);
+        arena_free(&a);
+        return end == CHILD_EXITED ? 0 : 1;
     }
     if (strcmp(argv[1], "--sleep") == 0) {
         // A program that runs too long, for os_run_for's timeout.

@@ -49,7 +49,7 @@
 // - Each path of the main setting is a `program`, whatever the scan says.
 // - A scanned file in no program's closure, which only a cycle of #loads
 //   reaches, is a `program` of its own.
-// - An open document the scan doesn't hold, a file under no workspace
+// - An open .rig document the scan doesn't hold, a file under no workspace
 //   folder or one the exclude setting leaves out, is a `program` of its own
 //   while it's open, unless it's a library's (workspace_is_library), which
 //   is never checked alone.

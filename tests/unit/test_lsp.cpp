@@ -1,13 +1,17 @@
 // test_lsp.cpp: rig lsp's protocol (src/lsp.h, issue #311): the framing,
 // a byte at a time and many messages at once, and every header it refuses;
 // the lifecycle, by tests/lsp/session/lifecycle.in's messages; documents
-// followed through their edits, in UTF-16 and UTF-8, by documents.in's;
-// the settings, from initializationOptions and a configuration change; the
-// workspace's folders, from initialize and as they change; notifications
-// dropped before initialize and after shutdown; and the event loop, left
-// and entered again, and ended by exit or a write that fails. The server
-// writes into arrays here, which the checks read: tests/runner.cpp runs the
-// same sessions through bin/rig lsp itself.
+// followed through their edits, in UTF-16 and UTF-8, by documents.in's,
+// and through a didChange of several changes, one of them refused; the
+// settings, from initializationOptions and a configuration change; the
+// workspace's folders, from initialize and as they change; an error the
+// editor answers with; notifications dropped before initialize and after
+// shutdown; the event loop, left and entered again, and ended by exit or a
+// write that fails; and the reader's loop, to the input's end, inside a
+// message or not, an input that can't be read and a broken header. The
+// log lines of each are checked too. The server writes into arrays here,
+// which the checks read: tests/runner.cpp runs the same sessions through
+// bin/rig lsp itself.
 
 #include "test.h"
 
@@ -214,6 +218,12 @@ TEST(lsp_lifecycle) {
     CHECK(server->exited);
     CHECK_EQ(server->status, 0);
     CHECK_EQ(server->encoding, LSP_UTF16);
+    // The start, in the log: the encoding, the folders (none) and
+    // runCompileTimeCode.
+    String log = lsp_test_log_text(&out);
+    CHECK(contains(log, "rig lsp: initialized: positions in utf-16\n"
+                        "rig lsp: no workspace folder\n"
+                        "rig lsp: runCompileTimeCode true\n"));
     lsp_server_free(server);
     array_free(&messages);
     array_free(&out.log);
@@ -261,11 +271,16 @@ TEST(lsp_documents_follow_edits) {
         }
         if (utf8) {
             messages[0] = str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,"
-                              "\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}");
+                              "\"rootUri\":null,\"clientInfo\":{\"name\":\"Visual Studio Code\",\"version\":\"1.96.0\"},"
+                              "\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}");
         }
         s64 next = 0;
         lsp_test_handle_through(server, messages, &next, "\"version\":4");
         CHECK_EQ(server->encoding, utf8 ? LSP_UTF8 : LSP_UTF16);
+        // The log names the client, when it says who it is, and the
+        // encoding.
+        CHECK(contains(lsp_test_log_text(&out), utf8 ? "rig lsp: initialized by Visual Studio Code 1.96.0: positions in utf-8\n"
+                                                     : "rig lsp: initialized: positions in utf-16\n"));
         CHECK_EQ(server->documents.count, 1);
         if (server->documents.count == 1) {
             Lsp_Document *d = &server->documents[0];
@@ -293,15 +308,21 @@ TEST(lsp_documents_follow_edits) {
                            : "x := \"\xC3\xA9!\xF0\x9F\x98\x80\";?\nstart :: () {}\n");
             CHECK_EQ(server->documents[0].version, 5);
         }
-        // An edit of a document that isn't open changes nothing.
+        // An edit of a document that isn't open changes nothing, and is
+        // said.
         lsp_test_handle_through(server, messages, &next, "never.rig");
         CHECK_EQ(server->documents.count, 1);
         if (server->documents.count == 1) CHECK_EQ(server->documents[0].version, 5);
-        // Closed, it's gone; closed again, nothing changes.
+        CHECK(contains(lsp_test_log_text(&out),
+                       "rig lsp: dropped textDocument/didChange of file:///p/never.rig, which isn't open\n"));
+        // Closed, it's gone; closed again, nothing changes, and that's said.
+        String closed_again = string_printf(&a, "rig lsp: dropped textDocument/didClose of %s, which isn't open\n", uri);
         lsp_test_handle_through(server, messages, &next, "didClose");
         CHECK_EQ(server->documents.count, 0);
+        CHECK_EQ(count_of(lsp_test_log_text(&out), string_cstr(&a, closed_again)), 0);
         lsp_test_handle_through(server, messages, &next, "didClose");
         CHECK_EQ(server->documents.count, 0);
+        CHECK_EQ(count_of(lsp_test_log_text(&out), string_cstr(&a, closed_again)), 1);
         // A document that is no file is kept, with no path.
         lsp_test_handle_through(server, messages, &next, "untitled:");
         CHECK_EQ(server->documents.count, 1);
@@ -325,6 +346,64 @@ TEST(lsp_documents_follow_edits) {
         array_free(&out.log);
         arena_free(&a);
     }
+}
+
+// A didChange of the document untitled:Untitled-1, at `version`, whose
+// contentChanges are `changes` (JSON).
+static String lsp_test_change(Arena *a, s64 version, const char *changes) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":"
+                         "{\"uri\":\"untitled:Untitled-1\",\"version\":%lld},\"contentChanges\":%s}}",
+                         (long long)version, changes);
+}
+
+TEST(lsp_did_change_takes_its_changes_in_turn) {
+    // A didChange's changes are applied in order, each to the text the one
+    // before it left: the second's range is right only after the first.
+    Arena a = arena_make();
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"),
+               0);
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                   "{\"uri\":\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"xyz\\n\"}}}"),
+               0);
+    lsp_handle(server,
+               lsp_test_change(&a, 2,
+                               "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},"
+                               "\"text\":\"ab\"},"
+                               "{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":2}},"
+                               "\"text\":\"B\"},"
+                               "{\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":4}},"
+                               "\"text\":\"Y\"}]"),
+               0);
+    CHECK_EQ(server->documents.count, 1);
+    if (server->documents.count == 1) {
+        CHECK_STR(lsp_test_text(&server->documents[0]), "aBxYz\n");
+        CHECK_EQ(server->documents[0].version, 2);
+    }
+    // A change that isn't right: the ones before it are applied, it and
+    // the ones after it dropped, the version taken, and that's said.
+    lsp_handle(server,
+               lsp_test_change(&a, 3,
+                               "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},"
+                               "\"text\":\"1\"},"
+                               "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}},"
+                               "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},"
+                               "\"text\":\"3\"}]"),
+               0);
+    if (server->documents.count == 1) {
+        CHECK_STR(lsp_test_text(&server->documents[0]), "1aBxYz\n");
+        CHECK_EQ(server->documents[0].version, 3);
+    }
+    CHECK(contains(lsp_test_log_text(&out),
+                   "rig lsp: dropped change 2 of untitled:Untitled-1 and the ones after it: a change needs a string "
+                   "'text'; its text may now differ from the editor's\n"));
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    arena_free(&a);
 }
 
 TEST(lsp_settings) {
@@ -355,6 +434,7 @@ TEST(lsp_settings) {
     CHECK_EQ(server->folders.count, 1);
     if (server->folders.count == 1) CHECK_STR(server->folders[0], string_cstr(&a, folder));
     CHECK(!server->settings.run_compile_time_code);
+    CHECK(contains(lsp_test_log_text(&out), "rig lsp: runCompileTimeCode false\n"));
     CHECK_EQ(server->settings.check, LSP_CHECK_ON_SAVE);
     CHECK_EQ(server->settings.check_timeout, 500);
     CHECK_EQ(server->settings.check_delay, 20);
@@ -415,6 +495,19 @@ TEST(lsp_settings) {
     CHECK_EQ(count_of(log, "rig lsp: the setting checkTimeout must be a number of seconds\n"), 2);
     CHECK_EQ(count_of(log, "rig lsp: the setting checkDelay must be a whole number of milliseconds\n"), 2);
 
+    // The largest checkDelay is held to 2^62 ms, so that the clock plus it
+    // can't overflow.
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
+                   "{\"rig\":{\"checkDelay\":9223372036854775807}}}}"),
+               0);
+    CHECK_EQ(server->settings.check_delay, (s64)1 << 62);
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
+                   "{\"rig\":{\"checkDelay\":20}}}}"),
+               0);
+    CHECK_EQ(server->settings.check_delay, 20);
+
     // A main that's neither is said and kept.
     lsp_handle(server,
                str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
@@ -453,12 +546,14 @@ TEST(lsp_workspace_folders) {
     const char *sep = HOST_IS_WINDOWS ? "\\" : "/";
 
     // workspaceFolders replaces rootUri; main is made absolute from the
-    // first of them.
+    // first of them. A folder that isn't a local directory is left out,
+    // and said; each other is logged.
     lsp_handle(server,
                string_printf(&a,
                              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,"
                              "\"rootUri\":\"" STR_FMT "\",\"workspaceFolders\":[{\"uri\":\"" STR_FMT "\",\"name\":"
-                             "\"one\"},{\"uri\":\"" STR_FMT "\",\"name\":\"two\"}],\"capabilities\":{},"
+                             "\"one\"},{\"uri\":\"vscode-vfs://github/rig\",\"name\":\"remote\"},"
+                             "{\"uri\":\"" STR_FMT "\",\"name\":\"two\"}],\"capabilities\":{},"
                              "\"initializationOptions\":{\"main\":\"src/main.rig\"}}}",
                              STR_ARG(root_uri), STR_ARG(one_uri), STR_ARG(two_uri)),
                0);
@@ -467,6 +562,13 @@ TEST(lsp_workspace_folders) {
         CHECK_STR(server->folders[0], string_cstr(&a, one));
         CHECK_STR(server->folders[1], string_cstr(&a, two));
     }
+    CHECK(contains(lsp_test_log_text(&out),
+                   string_cstr(&a, string_printf(&a,
+                                                 "rig lsp: the workspace folder vscode-vfs://github/rig isn't a local "
+                                                 "directory, left out\n"
+                                                 "rig lsp: workspace folder " STR_FMT "\n"
+                                                 "rig lsp: workspace folder " STR_FMT "\n",
+                                                 STR_ARG(one), STR_ARG(two)))));
     CHECK_EQ(server->settings.main.count, 1);
     if (server->settings.main.count == 1) {
         CHECK_STR(server->settings.main[0],
@@ -504,6 +606,13 @@ TEST(lsp_workspace_folders) {
     CHECK_EQ(server->folders.count, 2);
     CHECK(contains(lsp_test_log_text(&out), "rig lsp: dropped workspace/didChangeWorkspaceFolders: its params need "
                                             "an event with added and removed folders\n"));
+
+    // An error the editor answers a request of the server's with is said,
+    // and nothing answers it.
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"id\":\"rig/watch\",\"error\":{\"code\":-32601,\"message\":\"no\"}}"),
+               0);
+    CHECK(contains(lsp_test_log_text(&out), "rig lsp: the editor answered request \"rig/watch\" with an error: no\n"));
+    CHECK_EQ(count_of(lsp_test_bodies(&a, &out), "\n"), 1);
 
     lsp_server_free(server);
     array_free(&out.written);
@@ -588,6 +697,70 @@ TEST(lsp_loop_takes_events) {
     lsp_server_free(server);
     array_free(&out.written);
     array_free(&out.log);
+    arena_free(&a);
+}
+
+// An input for lsp_read_messages: `input`, at most `piece` bytes a read,
+// then its end (0), or an error (-1) when it `fails`.
+struct Lsp_Test_Input {
+    String input;
+    s64 at;
+    s64 piece;
+    bool fails;
+};
+
+static s64 lsp_test_read(void *data, u8 *into, s64 most) {
+    Lsp_Test_Input *in = (Lsp_Test_Input *)data;
+    s64 n = in->input.count - in->at;
+    if (n > in->piece) n = in->piece;
+    if (n > most) n = most;
+    if (n == 0) return in->fails ? -1 : 0;
+    memcpy(into, in->input.data + in->at, (size_t)n);
+    in->at += n;
+    return n;
+}
+
+// Reads `input` with lsp_read_messages, 5 bytes at a time, into a new
+// server, and runs it: its exit status. *log is its log, in the arena.
+static int lsp_test_read_all(Arena *a, const char *input, bool fails, String *log) {
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    Lsp_Test_Input in = {str(input), 0, 5, fails};
+    lsp_read_messages(server, lsp_test_read, &in);
+    int status = lsp_loop(server);
+    *log = string_copy(a, lsp_test_log_text(&out));
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    return status;
+}
+
+TEST(lsp_reader_ends_with_its_input) {
+    // The reader thread's loop, on inputs of its own: whole messages, read
+    // a few bytes at a time, then the input's end, which after a shutdown
+    // is 0; the end inside a message, an input that can't be read and a
+    // broken header are said, and are 1.
+    Arena a = arena_make();
+    const char *initialize = "Content-Length: 75\r\n\r\n"
+                             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}";
+    const char *shutdown = "Content-Length: 44\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}";
+    String log = {};
+    CHECK_EQ(lsp_test_read_all(&a, string_cstr(&a, string_printf(&a, "%s%s", initialize, shutdown)), false, &log), 0);
+    CHECK(contains(log, "rig lsp: initialized: positions in utf-16\n"));
+    CHECK(ends_with(string_cstr(&a, log), "rig lsp: the input ended\n"));
+
+    CHECK_EQ(lsp_test_read_all(&a, string_cstr(&a, string_printf(&a, "%sContent-Length: 44\r\n\r\n{\"json", initialize)),
+                               false, &log),
+             1);
+    CHECK(contains(log, "rig lsp: initialized: positions in utf-16\n"));
+    CHECK(ends_with(string_cstr(&a, log), "rig lsp: the input ended inside a message\n"));
+
+    CHECK_EQ(lsp_test_read_all(&a, initialize, true, &log), 1);
+    CHECK(ends_with(string_cstr(&a, log), "rig lsp: stdin can't be read, so rig lsp ends\n"));
+
+    CHECK_EQ(lsp_test_read_all(&a, string_cstr(&a, string_printf(&a, "%sLength: 3\r\n\r\n{}", initialize)), false, &log),
+             1);
+    CHECK(ends_with(string_cstr(&a, log), "rig lsp: a message's header has no Content-Length\n"));
     arena_free(&a);
 }
 

@@ -782,8 +782,9 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     for (s64 i = 0; i < n; i++) array_add(&cycle_only, !work.in_closure[i]);
 
     // The list: the scan roots and the files only a cycle reaches, by
-    // path; the project modules; the main setting's; the open documents
-    // the scan doesn't hold, but for a library's.
+    // path; the project modules; the main setting's; the open .rig
+    // documents the scan doesn't hold, but for a library's (a client may
+    // sync a rig.lock or any other file too).
     for (s64 i = 0; i < n; i++) {
         if (!reached[i] || cycle_only[i]) lsp_list_file(&work, i, -1, false);
     }
@@ -801,7 +802,9 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     }
     for (s64 d = 0; d < open_paths.count; d++) {
         String key = os_fold_case(&scratch, open_paths[d]);
-        if (open_paths[d].count == 0 || table_get(&work.index, key) || workspace_is_library(w, open_paths[d])) continue;
+        if (!is_rig_file(open_paths[d]) || table_get(&work.index, key) || workspace_is_library(w, open_paths[d])) {
+            continue;
+        }
         lsp_list_program(&work, open_paths[d], key, PROGRAM_MODE_PROGRAM, false, false);
     }
 

@@ -698,9 +698,13 @@ TEST(programs_of_open_documents) {
     programs_scan(&t);
     // A document under no folder is a program of its own, last; one of
     // Basic, rig's own module, is a library's, never checked alone; a
-    // document the scan holds adds nothing.
+    // document the scan holds adds nothing, and nor does one that isn't a
+    // .rig file, as a rig.lock or notes a client syncs too.
     String loose = path_absolute(&t.a, os_current_directory(&t.a), str(".build/tests/lsp/elsewhere/loose.rig"),
                                  HOST_IS_WINDOWS);
+    array_add(&t.open, path_absolute(&t.a, os_current_directory(&t.a), str(".build/tests/lsp/elsewhere/notes.txt"),
+                                     HOST_IS_WINDOWS));
+    array_add(&t.open, programs_path(&t.a, t.folder, "rig.lock"));
     String basic = path_join(&t.a, path_join(&t.a, t.w.places.places[1], str("Basic")), str("module.rig"));
     CHECK(os_file_exists(basic));
     CHECK(workspace_is_library(&t.w, basic));
@@ -1059,7 +1063,10 @@ TEST(lsp_programs_without_a_folder) {
     programs_post(server, programs_document(&a, "didClose", loose, ""));
     programs_run(server);
     CHECK_EQ(server->workspace.programs.count, 0);
-    CHECK_EQ(count_of(lsp_test_log_text(&out), "rig lsp: scanned "), 0);
+    log = lsp_test_log_text(&out);
+    CHECK_EQ(count_of(log, "rig lsp: scanned "), 0);
+    // Closed, it's gone, and that there are none is said.
+    CHECK(ends_with(string_cstr(&a, log), "rig lsp: no programs\n"));
     programs_server_end(server, &out);
     arena_free(&a);
 }
