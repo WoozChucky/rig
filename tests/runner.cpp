@@ -8514,9 +8514,10 @@ static String lsp_index_heads(Arena *a, const Json *index, const Program_Dir *pl
 // run_compile_time_code), from the repository's root, as the server runs
 // it in a workspace folder, in *said; or why it didn't run or its answer
 // isn't right. One that gives no answer, exit not 0, has its exit status
-// and its stderr, placeholders put in, in *result.
-static String lsp_index_check(Arena *a, String rig, const Program_Dir *place, String name, bool trusted,
-                              Lsp_Index_Said *said, Process_Result *result) {
+// and its stderr, placeholders put in, in *result. All of it in `a`, the
+// index and its parse tree too (lsp_index_check keeps only what's said).
+static String lsp_index_check_in(Arena *a, String rig, const Program_Dir *place, String name, bool trusted,
+                                 Lsp_Index_Said *said, Process_Result *result) {
     String here = os_current_directory(a);
     String file = program_file(a, place, name, ".rig");
     Json_Writer w = {};
@@ -8549,6 +8550,22 @@ static String lsp_index_check(Arena *a, String rig, const Program_Dir *place, St
     if (!json_parse(a, result->out, &index, &why)) return string_printf(a, "stdout isn't JSON: " STR_FMT, STR_ARG(why));
     said->answered = true;
     return lsp_index_heads(a, index, place, &said->heads);
+}
+
+// lsp_index_check_in, run in an arena of its own, freed here, as an index
+// and its parse tree are big (hundreds of megabytes over the sweeps) and
+// dead once its heads are taken: only the heads, the stderr, why, and the
+// stdout of one that gave no index are kept, in `a`. One that answered has
+// no stdout in *result: its index is gone.
+static String lsp_index_check(Arena *a, String rig, const Program_Dir *place, String name, bool trusted,
+                              Lsp_Index_Said *said, Process_Result *result) {
+    Arena scratch = arena_make();
+    String why = string_copy(a, lsp_index_check_in(&scratch, rig, place, name, trusted, said, result));
+    said->heads = string_copy(a, said->heads);
+    result->err = string_copy(a, result->err);
+    result->out = said->answered ? String{} : string_copy(a, result->out);
+    arena_free(&scratch);
+    return why;
 }
 
 // rig lsp-check of a program of `place`, trusted, held to `expected`, what

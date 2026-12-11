@@ -22,4 +22,10 @@ main :: () {
     c := o.key;
     p: Player;
     d := p.position;
+    xs: [2]int;
+    e := sum(1, ..xs);
 }
+
+// A call through a procedure value has a type but no call: it calls no
+// procedure the index knows.
+apply :: (f: (int) -> int, n: int) -> int { return f(n); }

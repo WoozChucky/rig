@@ -942,7 +942,9 @@ struct Ast_Call : Ast {
     Array<Ast *> baked; // in editor mode (Ast_File.editor) only: the arguments of a generic's baked
                         // parameters, $T: Type and $N: int, which check_generic_call drops from args once
                         // the instance is known, kept in order for the names index (names.h), which
-                        // links the names written in them. Empty otherwise; nothing else reads it
+                        // links the names written in them, and for rig lsp-check's types and calls
+                        // (lsp_check.cpp's code_walk and write_call, which gives each its parameter).
+                        // Empty otherwise; nothing else reads it
 };
 
 struct Ast_Load;

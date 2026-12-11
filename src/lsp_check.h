@@ -192,15 +192,16 @@
 //   typed as its shadow (Ast_File.shadows) has it.
 // - "calls": the project's files' calls of a procedure the index declares
 //   (one through a procedure value, a built-in's, an operator's, which no
-//   call writes, are left out), each an array: [file, open_paren, end,
-//   procedure, arguments], open_paren the offset of its '(', end just past
-//   its ')', procedure the declaration called (a generic's own for an
-//   instance), and arguments one [start, end, parameter] for each argument
-//   written, in order, parameter the declared procedure's parameter it
-//   fills, from 0, a generic's baked ones ($T: Type) counted: -1 past its
-//   fixed parameters, for a '..T' parameter's arguments, one by one or
-//   spread, and C's '..' ones. Rig has no named arguments, so the n-th
-//   argument fills the n-th parameter.
+//   call writes, and one of a generic that made no instance, its #modify
+//   block not run or its parameters not worked out, are left out), each an
+//   array: [file, open_paren, end, procedure, arguments], open_paren the
+//   offset of its '(', end just past its ')', procedure the declaration
+//   called (a generic's own for an instance), and arguments one [start,
+//   end, parameter] for each argument written, in order, parameter the
+//   declared procedure's parameter it fills, from 0, a generic's baked ones
+//   ($T: Type) counted: -1 past its fixed parameters, for a '..T'
+//   parameter's arguments, one by one or spread, and C's '..' ones. Rig has
+//   no named arguments, so the n-th argument fills the n-th parameter.
 // - "unchecked": the project's files' code never checked, where what a
 //   name means isn't known, so an editor renames nothing there (the
 //   server's design, section 5), each an object: "file", "range", and
