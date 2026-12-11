@@ -6307,6 +6307,17 @@ static const Lsp_Frame_Case LSP_FRAME_CASES[] = {
      {LSP_INITIALIZE, LSP_SHUTDOWN, LSP_EXIT},
      0,
      LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
+    // A byte that isn't UTF-8 in a string is read as U+FFFD: the didOpen is
+    // taken, and nothing is answered to it. A session's .in can't hold one,
+    // being text. 107: LSP_INITIALIZE's bytes.
+    {"a didOpen whose text has a byte that isn't UTF-8",
+     nullptr,
+     "Content-Length: 107\r\n\r\n" LSP_INITIALIZE,
+     {"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":"
+      "\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"a\xff" "b\"}}}",
+      LSP_SHUTDOWN, LSP_EXIT},
+     0,
+     LSP_INITIALIZE_RESULT "\n" LSP_SHUTDOWN_RESULT "\n"},
 };
 
 // One of LSP_FRAME_CASES. {} when it holds, else why not.

@@ -294,7 +294,9 @@ static int helper_mode(int argc, char **argv) {
         // child must die with it.
         Arena a = arena_make();
         Array<String> child = {};
-        array_add(&child, lsp_executable_path(&a));
+        String self = {};
+        if (!lsp_executable_path(&a, &self)) return 1;
+        array_add(&child, self);
         array_add(&child, str("--lsp-child"));
         array_add(&child, str("tell"));
         array_add(&child, str(argv[2]));

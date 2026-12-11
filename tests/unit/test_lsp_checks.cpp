@@ -14,7 +14,8 @@
 // an edit stopping the check that runs, the check setting (a save on type
 // included), the exclude setting, an edited text scanned when its check is
 // due, files changed on the disk (an open one included), a document
-// closed, the child's directory, an edit's pause and rank, the rank of a
+// closed, a document opened or closed with its file's text asking for no
+// check, the child's directory, an edit's pause and rank, the rank of a
 // file two programs load, the time limit in the log, and exit stopping the
 // children.
 
@@ -322,6 +323,10 @@ struct Checks_Test {
 };
 
 static const char *const CHECKS_MAIN = "#load \"world.rig\";\nmain :: () {}\n";
+// main.rig's text edited, as an open document's: it loads world.rig still.
+// A document opened with its file's text has nothing checked, since its
+// programs read the same (lsp_checks_open_unchanged).
+static const char *const CHECKS_MAIN_EDITED = "#load \"world.rig\";\nmain :: () { greet(); }\n";
 
 static bool checks_test_write(void *data, String bytes) {
     Checks_Test *t = (Checks_Test *)data;
@@ -568,7 +573,7 @@ TEST(lsp_checks_send_the_open_texts) {
     programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, text));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
-    Open_Text open[] = {{t.world, text}, {t.main, CHECKS_MAIN}};
+    Open_Text open[] = {{t.world, text}, {t.main, CHECKS_MAIN_EDITED}};
     if (t.seen.count == 2) {
         CHECK_STR(t.seen[1].main, string_cstr(&t.arena, t.main));
         CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
@@ -577,7 +582,7 @@ TEST(lsp_checks_send_the_open_texts) {
         CHECK(answer && answer->generation == 2);
     }
     // main.rig opened too: both texts, in the order they were opened.
-    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN_EDITED));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 3);
     if (t.seen.count == 3) {
@@ -873,7 +878,7 @@ TEST(lsp_checks_off_and_on_save) {
     checks_begin(&t, "lsp_checks_off_and_on_save", "echo");
     checks_initialize(&t, "");
     programs_run(t.server);
-    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN_EDITED));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
     s64 now = lsp_milliseconds();
@@ -990,7 +995,7 @@ TEST(lsp_checks_watched_files) {
     if (t.seen.count == 5) CHECK_STR(t.seen[4].main, string_cstr(&t.arena, t.main));
     // An open file asks for nothing: its text, not the disk's, is what its
     // checks read (an editor tells of its own saves too).
-    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN_EDITED));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 6);
     programs_post(t.server, programs_watched(&t.arena, t.main, 2));
@@ -1019,7 +1024,7 @@ TEST(lsp_checks_close) {
     }
     // world.rig open, then deleted and closed: it belongs to no program
     // now, but main.rig, which it belonged to, is checked without it.
-    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () {}\n"));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () { x := 1; }\n"));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 4);
     CHECK(os_remove_tree(t.world));
@@ -1030,6 +1035,47 @@ TEST(lsp_checks_close) {
         CHECK_STR(t.seen[4].main, string_cstr(&t.arena, t.main));
         CHECK_STR(t.seen[4].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", true)));
     }
+    checks_end(&t);
+}
+
+TEST(lsp_checks_open_unchanged) {
+    // A document opened with its file's text, or closed while it holds it,
+    // changes nothing its programs see: no check is asked for, and none
+    // that runs is stopped. A byte-order mark the editor drops counts for
+    // nothing either, as the compiler skips it.
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_open_unchanged", "echo");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    programs_post(t.server, programs_document(&t.arena, "didClose", t.main, ""));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    programs_write(&t.arena, t.folder, "world.rig", "\xEF\xBB\xBFgreet :: () {}\n");
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () {}\n"));
+    programs_run(t.server);
+    programs_post(t.server, programs_document(&t.arena, "didClose", t.world, ""));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    // Opened with another text, it's checked; closed, with the file's text
+    // back, checked again.
+    const char *newer = "#load \"world.rig\";\nmain :: () { greet(); }\n";
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, newer));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    programs_post(t.server, programs_document(&t.arena, "didClose", t.main, ""));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    // Opened again while open, with the text it holds: nothing changes.
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, newer));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, newer));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
     checks_end(&t);
 }
 
@@ -1111,7 +1157,7 @@ TEST(lsp_checks_edit_pause_and_rank) {
     programs_run(t.server);
     // An edit's check starts once the pause has passed.
     s64 posted = lsp_milliseconds();
-    programs_post(t.server, programs_document(&t.arena, "didOpen", other, "main :: () {}\n"));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", other, "main :: () { y := 2; }\n"));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 3);
     if (t.seen.count == 3) {
@@ -1147,7 +1193,7 @@ TEST(lsp_checks_rank_of_a_shared_file) {
     CHECK_EQ(t.seen.count, 3);
     // world.rig opened: both its programs are checked again, so other.rig
     // is the one checked longest ago.
-    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () {}\n"));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () { y := 2; }\n"));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 5);
     Array<s64> roots = {};

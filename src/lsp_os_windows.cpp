@@ -85,18 +85,19 @@ s32 lsp_processor_count() {
 // GetModuleFileNameW says nothing of the room a path needs: given too
 // little, it fills it all and gives its size. So the room doubles until the
 // path is shorter, up to the longest path Windows has, 32,767 characters.
-String lsp_executable_path(Arena *a) {
-    for (DWORD capacity = MAX_PATH;; capacity *= 2) {
-        wchar_t *path = (wchar_t *)heap_realloc(nullptr, capacity * sizeof(wchar_t));
-        DWORD n = GetModuleFileNameW(nullptr, path, capacity);
-        if (n > 0 && n < capacity) {
-            String s = from_wide(a, path, (int)n);
-            free(path);
-            return s;
-        }
-        free(path);
-        RIG_ASSERT(n == capacity && capacity < 65536);
+bool lsp_executable_path(Arena *a, String *path) {
+    *path = {};
+    for (DWORD capacity = MAX_PATH; capacity <= 65536; capacity *= 2) {
+        wchar_t *wide = (wchar_t *)heap_realloc(nullptr, capacity * sizeof(wchar_t));
+        DWORD n = GetModuleFileNameW(nullptr, wide, capacity);
+        if (n > 0 && n < capacity) *path = from_wide(a, wide, (int)n);
+        if (n == 0) os_fail();
+        free(wide);
+        if (n < capacity) return n > 0;
     }
+    SetLastError(ERROR_INSUFFICIENT_BUFFER);
+    os_fail();
+    return false;
 }
 
 struct Lsp_Stop {
@@ -205,7 +206,7 @@ static DWORD WINAPI read_capped(void *argument) {
     while (ReadFile(reader->pipe, chunk, sizeof chunk, &n, nullptr) && n > 0) {
         s64 keep = n;
         if (reader->max && reader->buffer.count + keep > reader->max) keep = reader->max - reader->buffer.count;
-        for (s64 i = 0; i < keep; i++) array_add(&reader->buffer, chunk[i]);
+        lsp_append(&reader->buffer, chunk, keep);
         reader->dropped += n - keep;
     }
     return 0;

@@ -152,9 +152,10 @@ void lsp_handle(Lsp_Server *server, String body, s64 now);
 // exit notification, the input's end, a broken header or a write that
 // fails), then gives its exit status: 0 after a shutdown, else 1; a broken
 // header or a write that fails 1. Before it returns, it stops every check
-// that runs, and waits for their workers and a scan that runs to post
-// their events, which it leaves unhandled: a scan can't be stopped, and no
-// thread may post to a server once it's freed. Meanwhile it waits for
+// that runs and a scan that runs, which ends at the next directory it
+// would list (and says so in the log), and waits for their workers and the
+// scan's thread to post their events, which it leaves unhandled: no thread
+// may post to a server once it's freed. Meanwhile it waits for
 // events until the next check is due, and starts the checks that are. A
 // LSP_EVENT_QUIT_WHEN_IDLE ends it with 0 too, the server not exited, as
 // soon as no scan or check runs or waits, so it can be called again with

@@ -27,12 +27,13 @@
 // change. It touches nothing of the server's: it's given copies of what it
 // needs, and posts its result (LSP_EVENT_SCANNED), which the main thread
 // takes into the workspace, putting each open document's text in place of
-// its file's. A scan asked for while one runs waits for its end, then runs
-// (Lsp_Server.scan_again); a file the editor says changed while one runs is
-// read again once its result is in (Lsp_Server.changed), since the scan may
-// have read it before the change. The programs are worked out again after
-// each of these, and after a document opens or closes, and logged when
-// they change.
+// its file's. A scan asked for while one runs stops it, and runs once its
+// stale result is in (Lsp_Server.scan_again); the server's exit stops it
+// too (lsp_wait_for_the_threads). A file the editor says changed while one
+// runs is read again once its result is in (Lsp_Server.changed), since the
+// scan may have read it before the change. The programs are worked out
+// again after each of these, and after a document opens or closes, and
+// logged when they change.
 //
 // The checks (lsp.h's Checks): after each event the loop asks the
 // scheduler (lsp_checks.h) which checks to start and stop (lsp_run_checks)
@@ -198,9 +199,12 @@ struct Lsp_Settings {
 // A scan of the workspace's folders, on its thread: what it's given,
 // copied into its own arena, and what it finds. The main thread makes it,
 // the scan thread fills `result` and posts it, and the main thread frees
-// it once the event is handled, or with the server when it never is.
+// it once the event is handled, or with the server when it never is. The
+// main thread sets `stop` (an atomic store) to stop it: then its result,
+// what it found so far, is stale, and dropped.
 struct Lsp_Scan {
     Lsp_Server *server;
+    s32 stop;
     Arena arena;
     Array<String> folders;
     Array<String> exclude;
@@ -256,7 +260,8 @@ struct Lsp_Server {
     // be the open documents' alone.
     bool workspace_ready;
     bool scanning;    // a scan thread runs, and will post LSP_EVENT_SCANNED
-    bool scan_again;  // the folders or exclude changed while it ran: its result is stale
+    Lsp_Scan *scan;   // its scan, while it runs: the main thread may stop it
+    bool scan_again;  // the folders or exclude changed while it ran: its result is stale, and it's stopped
     // The files the editor said changed while a scan ran, read again once
     // its result is in; in changed_arena.
     Array<String> changed;
@@ -407,6 +412,10 @@ static void lsp_send_writer(Lsp_Server *s, Json_Writer *w) {
 
 // Begins an answer to the request whose id is `id`: {"jsonrpc":"2.0",
 // "id":ID, with ID null when `id` is (a message whose id can't be told).
+// An id is written back as the request wrote it, a number's text as it
+// came (json_write_json), never read into an s64 or a double: JSON-RPC
+// asks for the same value back, so 1e400, which neither holds, comes back
+// as 1e400, and 1.0 as 1.0, whatever the client makes of them.
 static void lsp_begin_answer(Json_Writer *w, const Json *id) {
     json_begin_object(w);
     json_write_key(w, str("jsonrpc"));
@@ -521,6 +530,14 @@ static bool lsp_same_path(Arena *a, String x, String y) {
     return string_eq(os_fold_case(a, x), os_fold_case(a, y));
 }
 
+// Whether the number `j` isn't zero: a digit but 0 before its exponent.
+static bool lsp_nonzero(const Json *j) {
+    for (s64 i = 0; i < j->text.count && j->text.data[i] != 'e' && j->text.data[i] != 'E'; i++) {
+        if (j->text.data[i] >= '1' && j->text.data[i] <= '9') return true;
+    }
+    return false;
+}
+
 // Reads the settings `settings` holds (initializationOptions, or a
 // configuration change's rig section): a key that is absent, or null,
 // keeps its value, and one whose value is wrong is said in the log and
@@ -550,11 +567,14 @@ static bool lsp_read_settings(Lsp_Server *s, const Json *settings) {
             lsp_log(s, str("the setting check must be \"onType\", \"onSave\" or \"off\""));
         }
     }
-    // Seconds, read to the millisecond, as rig.checkTimeout has them.
+    // Seconds, rounded to the nearest millisecond; one under half a
+    // millisecond, but not 0, is one, never no limit.
     j = json_get(settings, "checkTimeout");
     s64 milliseconds = 0;
     if (j && j->kind != JSON_NULL) {
-        if (json_scaled(j, 3, &milliseconds) && milliseconds >= 0) {
+        bool negative = j->kind == JSON_NUMBER && j->text.count && j->text.data[0] == '-' && lsp_nonzero(j);
+        if (!negative && json_rounded(j, 3, &milliseconds) && milliseconds >= 0) {
+            if (milliseconds == 0 && lsp_nonzero(j)) milliseconds = 1;
             set->check_timeout = milliseconds;
         } else {
             lsp_log(s, str("the setting checkTimeout must be a number of seconds"));
@@ -744,17 +764,39 @@ static void lsp_rescan_from_disk(Lsp_Server *s, String path) {
     workspace_rescan_file(&s->workspace, path, text, exists);
 }
 
-// The file at `path` changed on the disk: made, changed or deleted, which
+// The path at `path` changed on the disk: made, changed or deleted, which
 // the disk tells. A rig.lock changes its directory's projects and the files
 // below it (an open document's text put back); a .rig file is read again,
-// unless it's open, whose text stands for it.
-static void lsp_file_changed(Lsp_Server *s, String path) {
+// unless it's open, whose text stands for it. Any other path is a
+// directory's, or a file the workspace doesn't read: a directory that's
+// there now is walked, as the scan would walk it, which brings in the files
+// of one renamed so (the editor tells of the directory, not of each file in
+// it), and one that's gone takes every file below it with it, an open
+// document's text then put back. False when nothing of the workspace's
+// could have changed.
+static bool lsp_file_changed(Lsp_Server *s, String path) {
     if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
         workspace_lock_changed(&s->workspace, path);
         lsp_rescan_open_documents(s);
-    } else if (is_rig_file(path) && lsp_document_of_path(s, path) < 0) {
-        lsp_rescan_from_disk(s, path);
+        return true;
     }
+    if (is_rig_file(path)) {
+        if (lsp_document_of_path(s, path) >= 0) return false;
+        lsp_rescan_from_disk(s, path);
+        return true;
+    }
+    File_Kind kind = os_file_kind(path);
+    if (kind == FILE_KIND_DIRECTORY) {
+        if (!workspace_scan_directory(&s->workspace, path)) {
+            lsp_log(s, string_printf(&s->scratch, "stopped looking for .rig files at %lld", (long long)SCAN_MAX_FILES));
+        }
+    } else if (kind == FILE_KIND_NONE) {
+        workspace_forget_below(&s->workspace, path);
+    } else {
+        return false;
+    }
+    lsp_rescan_open_documents(s);
+    return true;
 }
 
 // Takes a scan's files into the workspace, with each open document's text
@@ -784,16 +826,31 @@ static void lsp_take_scan(Lsp_Server *s, Scan_Result *r, bool log) {
 // the scan's once it's posted.
 static void lsp_scan_thread(void *data) {
     Lsp_Scan *scan = (Lsp_Scan *)data;
-    scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, &scan->result);
+    scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, &scan->stop, &scan->result);
     lsp_post(scan->server, {LSP_EVENT_SCANNED, {}, {}, scan});
 }
 
-// Scans the workspace's folders again, on the scan thread; after the one
-// that runs, when one does. With no folders there's nothing to scan: the
-// workspace is emptied at once.
+// Stops the scan that runs, if one does: it ends at the next directory it
+// would list, or file it would read, and posts what it found so far.
+static void lsp_stop_scan(Lsp_Server *s) {
+    if (s->scanning) __atomic_store_n(&s->scan->stop, 1, __ATOMIC_RELEASE);
+}
+
+// Says that a scan was stopped, with how far it got.
+static void lsp_log_stopped_scan(Lsp_Server *s, const Scan_Result *r) {
+    if (!r->stopped) return;
+    lsp_log(s, string_printf(&s->scratch, "stopped the scan of the workspace after %lld .rig file%s in %lld director%s",
+                             (long long)r->files.count, r->files.count == 1 ? "" : "s", (long long)r->directories,
+                             r->directories == 1 ? "y" : "ies"));
+}
+
+// Scans the workspace's folders again, on the scan thread; when one runs,
+// it's stopped, and the new one starts once it has ended. With no folders
+// there's nothing to scan: the workspace is emptied at once.
 static void lsp_start_scan(Lsp_Server *s) {
     if (s->scanning) {
         s->scan_again = true;
+        lsp_stop_scan(s);
         return;
     }
     if (s->folders.count == 0) {
@@ -817,12 +874,13 @@ static void lsp_start_scan(Lsp_Server *s) {
         lsp_log(s, string_printf(&s->scratch,
                                  "can't start the thread that scans the workspace, so it's scanned here: " STR_FMT,
                                  STR_ARG(os_error_message(&s->scratch))));
-        scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, &scan->result);
+        scan_folders(scan->folders, scan->exclude, &scan->places, scan->cache, nullptr, &scan->result);
         lsp_take_scan(s, &scan->result, true);
         lsp_scan_free(scan);
         return;
     }
     s->scanning = true;
+    s->scan = scan;
 }
 
 // A scan's result came: taken, unless the folders or the exclude setting
@@ -830,8 +888,10 @@ static void lsp_start_scan(Lsp_Server *s) {
 // scan runs again.
 static void lsp_scanned(Lsp_Server *s, Lsp_Scan *scan) {
     s->scanning = false;
+    s->scan = nullptr;
     if (s->scan_again) {
         s->scan_again = false;
+        lsp_log_stopped_scan(s, &scan->result);
         lsp_start_scan(s);
         return;
     }
@@ -1243,7 +1303,12 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
 }
 
 // Asks the client to watch the workspace's .rig files and rig.lock files
-// (workspace/didChangeWatchedFiles).
+// (workspace/didChangeWatchedFiles), every change of them; and every
+// path's making and deleting (kind 5: WatchKind's Create 1 and Delete 4),
+// for the directories: an editor tells of a directory made, deleted or
+// renamed, not of each file in it, and only to a watcher whose glob matches
+// the directory's own path (VS Code's do so), which neither of the others'
+// does.
 static void lsp_watch_files(Lsp_Server *s) {
     Json_Writer w = {};
     json_begin_object(&w);
@@ -1266,11 +1331,15 @@ static void lsp_watch_files(Lsp_Server *s) {
     json_begin_object(&w);
     json_write_key(&w, str("watchers"));
     json_begin_array(&w);
-    const char *globs[] = {"**/*.rig", "**/rig.lock"};
+    const char *globs[] = {"**/*.rig", "**/rig.lock", "**/*"};
     for (const char *glob : globs) {
         json_begin_object(&w);
         json_write_key(&w, str("globPattern"));
         json_write_string(&w, str(glob));
+        if (string_eq(str(glob), str("**/*"))) {
+            json_write_key(&w, str("kind"));
+            json_write_s64(&w, 5);
+        }
         json_end_object(&w);
     }
     json_end_array(&w);
@@ -1306,11 +1375,26 @@ static void lsp_dropped(Lsp_Server *s, String method, const char *why) {
     lsp_log(s, string_printf(&s->scratch, "dropped " STR_FMT ": %s", STR_ARG(method), why));
 }
 
+// `text` without a UTF-8 byte-order mark at its start, which the compiler
+// skips (and an editor drops from a file it opens).
+static String lsp_without_mark(String text) {
+    bool mark = text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF;
+    return mark ? string_slice(text, 3, text.count - 3) : text;
+}
+
+// Whether a program reads the same from `x` as from `y`, the texts of one
+// file: the same bytes, but for a byte-order mark at the start of either.
+static bool lsp_same_source(String x, String y) {
+    return string_eq(lsp_without_mark(x), lsp_without_mark(y));
+}
+
 // textDocument/didOpen: the document and its text, kept until its
 // didClose. A document opened again, which the client shouldn't do, gets
 // the new text. A file's text is scanned in place of the file's, and the
 // programs worked out again: a document the scan doesn't hold is a program
-// of its own while it's open. Its programs are checked with its text.
+// of its own while it's open. Its programs are checked with its text,
+// unless it's what they read already: the file's on the disk, or the text
+// it held when it was open already.
 static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     const Json *document = json_get(params, "textDocument");
     String uri = {}, text = {};
@@ -1321,13 +1405,17 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
         return;
     }
     s64 index = lsp_document_index(s, uri);
+    bool same = false;
     if (index < 0) {
         Lsp_Document d = {};
-        String path = {};
+        String path = {}, disk = {};
         lsp_path_from_uri(&s->scratch, uri, &path);  // none for a URI that isn't a file's
+        same = path.count && os_read_file(&s->scratch, path, &disk) && lsp_same_source(disk, text);
         lsp_document_name(&d, uri, path);
         array_add(&s->documents, d);
         index = s->documents.count - 1;
+    } else {
+        same = lsp_same_source(String{s->documents[index].text.data, s->documents[index].text.count}, text);
     }
     Lsp_Document *d = &s->documents[index];
     d->version = version;
@@ -1337,7 +1425,7 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     d->text.count = text.count;
     if (d->path.count) workspace_rescan_file(&s->workspace, d->path, text, true);
     lsp_update_programs(s);
-    lsp_request_edited(s, s->documents[index].path, {});
+    if (!same) lsp_request_edited(s, s->documents[index].path, {});
 }
 
 // textDocument/didChange: the document's edits, applied in order. One that
@@ -1380,7 +1468,8 @@ static void lsp_did_change(Lsp_Server *s, String method, const Json *params) {
 // textDocument/didClose: the document forgotten, the others kept in the
 // order they were opened. Its file is scanned again from the disk, which
 // holds what the editor saved, and the programs worked out again. The
-// programs it belonged to, and belongs to now, are checked with the file.
+// programs it belonged to, and belongs to now, are checked with the file,
+// unless it holds what the document held.
 static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     String uri = {};
     if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
@@ -1394,6 +1483,9 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
         return;
     }
     String path = string_copy(&s->scratch, s->documents[index].path);
+    String disk = {};
+    bool same = path.count && os_read_file(&s->scratch, path, &disk) &&
+                lsp_same_source(disk, String{s->documents[index].text.data, s->documents[index].text.count});
     Array<s64> before = {};
     if (path.count) workspace_programs_of(&s->workspace, path, &before);
     lsp_document_free(&s->documents[index]);
@@ -1404,7 +1496,7 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     s->documents.count--;
     if (path.count) lsp_rescan_from_disk(s, path);
     lsp_update_programs(s);
-    lsp_request_edited(s, path, before);
+    if (!same) lsp_request_edited(s, path, before);
     array_free(&before);
 }
 
@@ -1446,24 +1538,42 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     }
 }
 
-// workspace/didChangeWatchedFiles: files made, changed or deleted on the
+// Adds to *ids each program a file of which is below `folded`, a folded
+// directory.
+static void lsp_programs_below(Lsp_Server *s, String folded, Array<s64> *ids) {
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        Lsp_Program *p = &s->workspace.programs[i];
+        for (s64 k = 0; k < p->files.count; k++) {
+            if (lsp_path_within(p->files[k], folded)) {
+                array_add(ids, p->id);
+                break;
+            }
+        }
+    }
+}
+
+// workspace/didChangeWatchedFiles: paths made, changed or deleted on the
 // disk, each read again from it (lsp_file_changed), which tells which of
 // them it is better than the change's type, as more may have come since.
 // While a scan runs, they're read again once its result is in. The
 // programs a .rig file belonged to and belongs to now are checked after
 // the pause, and for a rig.lock every program whose main file is below it,
-// its project's; with the check setting onSave too, since the disk changed.
-// An open .rig file asks for nothing: its text, not the disk's, is what its
-// checks read, so a check would give what the last one gave (and an editor
-// tells of its own saves, which would stop the check the save asked for).
+// its project's, and for a directory every program a file of which was
+// below it or is now; with the check setting onSave too, since the disk
+// changed. An open .rig file asks for nothing: its text, not the disk's, is
+// what its checks read, so a check would give what the last one gave (and
+// an editor tells of its own saves, which would stop the check the save
+// asked for). Neither does a path that changes nothing of the workspace's:
+// a file that isn't a .rig file or a rig.lock, made or changed.
 static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Json *params) {
     const Json *changes = json_get(params, "changes");
     if (!changes || changes->kind != JSON_ARRAY) {
         lsp_dropped(s, method, "its params need a list of changes");
         return;
     }
-    Array<String> files = {}, locks = {};
+    Array<String> files = {}, locks = {}, directories = {};
     Array<s64> ids = {};
+    bool changed = false;
     for (s64 i = 0; i < changes->count; i++) {
         String uri = {}, path = {};
         if (!json_string(json_get(changes->items[i], "uri"), &uri) || !lsp_path_from_uri(&s->scratch, uri, &path)) {
@@ -1471,26 +1581,33 @@ static void lsp_did_change_watched_files(Lsp_Server *s, String method, const Jso
         }
         if (lsp_same_name(&s->scratch, path_last_name(path, HOST_IS_WINDOWS), str("rig.lock"))) {
             array_add(&locks, os_fold_case(&s->scratch, path_directory(path, HOST_IS_WINDOWS)));
-        } else if (is_rig_file(path) && lsp_document_of_path(s, path) < 0) {
+        } else if (is_rig_file(path)) {
+            if (lsp_document_of_path(s, path) >= 0) continue;
             array_add(&files, path);
             workspace_programs_of(&s->workspace, path, &ids);
+        } else {
+            String folded = os_fold_case(&s->scratch, path);
+            array_add(&directories, folded);
+            lsp_programs_below(s, folded, &ids);
         }
         if (s->scanning) {
             array_add(&s->changed, string_copy(&s->changed_arena, path));
-        } else {
-            lsp_file_changed(s, path);
+        } else if (lsp_file_changed(s, path)) {
+            changed = true;
         }
     }
-    lsp_update_programs(s);
+    if (changed) lsp_update_programs(s);
     for (s64 i = 0; i < files.count; i++) workspace_programs_of(&s->workspace, files[i], &ids);
     for (s64 i = 0; i < locks.count; i++) {
         for (s64 k = 0; k < s->workspace.programs.count; k++) {
             if (lsp_path_within(s->workspace.programs[k].key, locks[i])) array_add(&ids, s->workspace.programs[k].id);
         }
     }
+    for (s64 i = 0; i < directories.count; i++) lsp_programs_below(s, directories[i], &ids);
     lsp_request_checks(s, ids, s->now + s->settings.check_delay, 1);
     array_free(&files);
     array_free(&locks);
+    array_free(&directories);
     array_free(&ids);
 }
 
@@ -1652,12 +1769,17 @@ static void lsp_handle_event(Lsp_Server *s, Lsp_Event *e) {
     arena_reset(&s->scratch);
 }
 
+// The scan whose result `events` hold, from `from` on, or null.
+static Lsp_Scan *lsp_scan_in(Array<Lsp_Event> events, s64 from) {
+    for (s64 i = from; i < events.count; i++) {
+        if (events[i].kind == LSP_EVENT_SCANNED) return (Lsp_Scan *)events[i].data;
+    }
+    return nullptr;
+}
+
 // Whether `events`, from `from` on, hold a scan's result.
 static bool lsp_holds_a_scan(Array<Lsp_Event> events, s64 from) {
-    for (s64 i = from; i < events.count; i++) {
-        if (events[i].kind == LSP_EVENT_SCANNED) return true;
-    }
-    return false;
+    return lsp_scan_in(events, from) != nullptr;
 }
 
 // How many of `events`, from `from` on, are checks' ends.
@@ -1667,12 +1789,13 @@ static s64 lsp_count_checked(Array<Lsp_Event> events, s64 from) {
     return n;
 }
 
-// Once the server has exited: stops every check that runs, and waits for
-// their workers' events and a running scan's, which nothing handles now
-// (the server frees them with the events left), so no thread posts to a
-// server that's then freed. The scan can't be stopped: it's waited for.
+// Once the server has exited: stops every check that runs, and a scan
+// that runs, and waits for their events, which nothing handles now (the
+// server frees them with the events left), so no thread posts to a server
+// that's then freed. A stopped scan is said.
 static void lsp_wait_for_the_threads(Lsp_Server *s) {
     for (s64 i = 0; i < s->runs.count; i++) lsp_stop(s->runs[i]->stop);
+    lsp_stop_scan(s);
     // Those already taken are in: the others come to the queue.
     bool scan_in = !s->scanning || lsp_holds_a_scan(s->taken, s->taken_next);
     s64 runs_out = s->runs.count - lsp_count_checked(s->taken, s->taken_next);
@@ -1680,8 +1803,12 @@ static void lsp_wait_for_the_threads(Lsp_Server *s) {
     while ((!scan_in && !lsp_holds_a_scan(s->queue, 0)) || lsp_count_checked(s->queue, 0) < runs_out) {
         lsp_wait(s->lock, -1);
     }
+    Lsp_Scan *scan = s->scanning ? lsp_scan_in(s->queue, 0) : nullptr;
+    if (s->scanning && !scan) scan = lsp_scan_in(s->taken, s->taken_next);
     lsp_unlock(s->lock);
+    if (scan) lsp_log_stopped_scan(s, &scan->result);
     s->scanning = false;
+    s->scan = nullptr;
     s->runs.count = 0;
 }
 
@@ -1720,6 +1847,23 @@ int lsp_loop(Lsp_Server *s) {
 // ---------------------------------------------------------------------------
 // rig lsp
 
+// How much the reader reads at a time.
+const s64 LSP_READ_CHUNK = 64 * 1024;
+// The most room the reader's buffer keeps once the bytes it holds fit in
+// half of it: a message bigger than that (a didOpen of a file of
+// megabytes) grows it, and its room goes once the message is out.
+const s64 LSP_BUFFER_KEEP = 1024 * 1024;
+
+// Makes `buffer`, the reader's, small again when it has grown past
+// LSP_BUFFER_KEEP and what it holds now fits in half of that: room for
+// what it holds and a read more, at least two reads'.
+static void lsp_buffer_shrink(Array<u8> *buffer) {
+    if (buffer->capacity <= LSP_BUFFER_KEEP || buffer->count > LSP_BUFFER_KEEP / 2) return;
+    s64 room = buffer->count + LSP_READ_CHUNK > 2 * LSP_READ_CHUNK ? buffer->count + LSP_READ_CHUNK : 2 * LSP_READ_CHUNK;
+    buffer->data = (u8 *)heap_realloc(buffer->data, (u64)room);
+    buffer->capacity = room;
+}
+
 // The reader thread's loop: the input into a buffer, 64 KiB at a time,
 // each whole message posted as it comes, then the input's end or a broken
 // header. read(data, into, most) reads at most `most` bytes, as
@@ -1727,13 +1871,14 @@ int lsp_loop(Lsp_Server *s) {
 // stdin, so the unit tests can give it an input of their own. It touches
 // nothing of the server's but lsp_post.
 static void lsp_read_messages(Lsp_Server *s, s64 (*read)(void *data, u8 *into, s64 most), void *data) {
-    const s64 CHUNK = 64 * 1024;
+    const s64 CHUNK = LSP_READ_CHUNK;
     Array<u8> buffer = {};
     for (;;) {
         String body = {}, why = {};
         Frame_Result r = lsp_frame_take(&buffer, &body, &why);
         if (r == FRAME_MESSAGE) {
             lsp_post(s, {LSP_EVENT_MESSAGE, body, {}, nullptr});
+            lsp_buffer_shrink(&buffer);
             continue;
         }
         if (r == FRAME_BROKEN) {
@@ -1802,9 +1947,17 @@ int command_lsp(Arena *a, Array<String> words, void (*usage)()) {
 #endif
     lsp_stdio_binary();
 
+    // rig's own executable, which runs the checks; when the system can't
+    // say where it is, nothing is checked (said once the log can be
+    // written).
     Array<String> checker = {};
-    array_add(&checker, lsp_executable_path(a));
-    array_add(&checker, str("lsp-check"));
+    String self = {};
+    bool found_self = lsp_executable_path(a, &self);
+    String why_not_self = found_self ? String{} : os_error_message(a);
+    if (found_self) {
+        array_add(&checker, self);
+        array_add(&checker, str("lsp-check"));
+    }
     Lsp_Setup setup = {};
     setup.checker = checker;
     setup.max_children = lsp_check_limit(lsp_processor_count());
@@ -1814,6 +1967,10 @@ int command_lsp(Arena *a, Array<String> words, void (*usage)()) {
     Build_Stamp stamp = build_stamp();
     lsp_log(s, string_printf(&s->scratch, "Rig " STR_FMT " (" STR_FMT "), on stdin and stdout", STR_ARG(stamp.version),
                              STR_ARG(stamp_commit_short(&s->scratch, stamp))));
+    if (!found_self) {
+        lsp_log(s, string_printf(&s->scratch, "can't find rig's own executable, so nothing is checked: " STR_FMT,
+                                 STR_ARG(why_not_self)));
+    }
     arena_reset(&s->scratch);
     if (!lsp_thread_start(lsp_read_input, s)) {
         lsp_log(s, string_printf(&s->scratch, "can't start the thread that reads stdin: " STR_FMT,

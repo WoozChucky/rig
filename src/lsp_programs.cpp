@@ -141,10 +141,10 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
     // Its project, and whether it is the project's own module or one of
     // its modules/. With no rig.lock above it, its project is its own
     // directory; but a module.rig in DIR/modules/NAME/ is then a module of
-    // a program in DIR, which the compiler reads with the main file's
-    // project, DIR: its imports are looked for in DIR/modules.
+    // a program in DIR, as rig test finds it from the directory around
+    // modules/ (spec 10.1): as a main file it looks for its imports in
+    // DIR/modules.
     const Project *project = &lsp_project_of(projects, &scratch, f->path)->project;
-    f->project = string_copy(&f->arena, project->directory);
     if (project->own_module.count) {
         f->project_module = lsp_same_name(&scratch, f->path, path_join(&scratch, project->directory, str("module.rig")));
     }
@@ -156,6 +156,8 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
         }
         f->modules_module = lsp_same_name(&scratch, modules, path_join(&scratch, imports_from, str("modules")));
     }
+    f->project = string_copy(&f->arena, imports_from);
+    f->own_module = string_copy(&f->arena, project->own_module);
 
     // Its tokens, read as the compiler reads them; its errors go nowhere.
     Diagnostics d = {};
@@ -204,26 +206,16 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
             } else if (string_eq(t->text, str("load")) && next->kind == TOKEN_STRING && next->string_value.count) {
                 // As the loader finds it, then absolute, its ".." gone.
                 String loaded = load_path(&scratch, f->path, next->string_value, HOST_IS_WINDOWS);
-                array_add(&f->reaches, path_absolute(&f->arena, directory, loaded, HOST_IS_WINDOWS));
+                array_add(&f->loads, path_absolute(&f->arena, directory, loaded, HOST_IS_WINDOWS));
             } else if (string_eq(t->text, str("import")) && next->kind == TOKEN_STRING) {
                 String name = next->string_value;
                 if (string_eq(name, str("Compiler"))) f->imports_compiler = true;
-                // The project's files the import reaches: its own module,
-                // or one of its modules/, whether it's there yet or not
-                // (it's reached when it's a scanned file, so one made
-                // later joins the program as it's scanned). Anything else
-                // is a library's or rig's own.
-                if (!lsp_module_name(name)) break;
-                String modules = path_join(&scratch, imports_from, str("modules"));
-                String module = path_join(&f->arena, path_join(&scratch, modules, name), str("module.rig"));
-                if (project->own_module.count && string_eq(name, project->own_module)) {
-                    // Its modules/NAME too, which the compiler looks in
-                    // when there's no module.rig beside the lock
-                    // (module_find).
-                    array_add(&f->reaches, path_join(&f->arena, project->directory, str("module.rig")));
-                    f->own_module_elsewhere = module;
-                } else {
-                    array_add(&f->imports, module);
+                // The name, which a program's files are looked for by from
+                // its main file's project (workspace_programs): anything
+                // but a module's name is a path, never the project's, and
+                // Preload is always rig's (module_find).
+                if (lsp_module_name(name) && !string_eq(name, str("Preload"))) {
+                    array_add(&f->imports, string_copy(&f->arena, name));
                 }
             }
             break;
@@ -238,7 +230,7 @@ void scan_text(Scanned_File *f, String path, String text, Lsp_Projects *projects
 }
 
 void scanned_file_free(Scanned_File *f) {
-    array_free(&f->reaches);
+    array_free(&f->loads);
     array_free(&f->imports);
     arena_free(&f->arena);
     *f = {};
@@ -384,48 +376,109 @@ static Scanned_File *lsp_scan_from_disk(String path, Lsp_Projects *projects) {
     return f;
 }
 
-void scan_folders(Array<String> folders, Array<String> exclude, const Module_Places *places, String cache,
-                  Scan_Result *out) {
-    *out = {};
-    s64 start = lsp_milliseconds();
-    out->projects = lsp_projects_make();
+// `s` copied to the heap, for a directory left to walk: the walk's memory
+// is then what it has left to walk, not what it has walked.
+static String lsp_heap_string(String s) {
+    u8 *bytes = (u8 *)heap_realloc(nullptr, (u64)(s.count ? s.count : 1));
+    if (s.count) memcpy(bytes, s.data, (size_t)s.count);
+    return String{bytes, s.count};
+}
+
+// Whether `stop` (null: none) says to stop.
+static bool lsp_stop_asked(const s32 *stop) {
+    return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) != 0;
+}
+
+// A walk of directories under a workspace folder, as the scan walks them
+// (lsp_programs.h): what it leaves out, where its files go and how it went.
+struct Lsp_Walk {
+    Array<String> exclude;
+    Array<String> skipped;  // lsp_skipped_places'
+    const s32 *stop;        // null: none
+    s64 room;               // how many more files it may take
+    Lsp_Projects *projects;
+    Array<Scanned_File *> *files;
+    s64 directories;  // listed
+    bool capped;      // it found a file past its room
+    bool stopped;     // `stop` ended it
+};
+
+// Walks `start`, `folder` or a directory below it that the walk enters,
+// at any depth, adding the .rig files it takes to walk->files. Stop is
+// looked at before each directory is listed and each file read, so a
+// stop ends it within one directory's listing. The directories left are
+// on the heap, a stack (so a tree of any depth takes no more of the
+// thread's stack than one directory), and what a directory's listing
+// needs is in an arena reset for the next: the memory doesn't grow with
+// the entries walked.
+static void lsp_walk(Lsp_Walk *walk, String folder, String start) {
     Arena scratch = arena_make();
-    Array<String> skipped = lsp_skipped_places(&scratch, places, cache);
-    // The directories left to walk, a stack, so a tree of any depth takes
-    // no more of the thread's stack than one directory.
     Array<String> left = {};
-    for (s64 i = 0; i < folders.count && !out->capped; i++) {
-        String folder = folders[i];
-        array_add(&left, folder);
-        while (left.count && !out->capped) {
-            String directory = array_pop(&left);
-            out->directories++;
+    array_add(&left, lsp_heap_string(start));
+    while (left.count && !walk->capped && !walk->stopped) {
+        String directory = array_pop(&left);
+        arena_reset(&scratch);
+        if (lsp_stop_asked(walk->stop)) {
+            walk->stopped = true;
+        } else {
+            walk->directories++;
             Array<String> names = {};
-            if (!os_list_directory(&scratch, directory, &names)) continue;  // gone, or can't be read: none
-            for (s64 k = 0; k < names.count && !out->capped; k++) {
-                String path = path_join(&scratch, directory, names[k]);
-                // A link to a directory isn't followed, so links can't make
-                // the walk go round; a link to a .rig file is taken.
-                File_Kind kind = os_file_kind(path);
-                if (kind == FILE_KIND_DIRECTORY) {
-                    if (!lsp_skips_directory(&scratch, path, names[k], skipped)) array_add(&left, path);
-                    continue;
+            // One that's gone, or can't be read, has none.
+            if (os_list_directory(&scratch, directory, &names)) {
+                for (s64 k = 0; k < names.count && !walk->capped && !walk->stopped; k++) {
+                    String path = path_join(&scratch, directory, names[k]);
+                    // A link to a directory isn't followed, so links can't
+                    // make the walk go round; a link to a .rig file is
+                    // taken. A directory a glob matches holds nothing the
+                    // scan takes, so it isn't entered.
+                    File_Kind kind = os_file_kind(path);
+                    if (kind == FILE_KIND_DIRECTORY) {
+                        if (!lsp_skips_directory(&scratch, path, names[k], walk->skipped) &&
+                            !lsp_excluded(walk->exclude, lsp_relative(path, folder))) {
+                            array_add(&left, lsp_heap_string(path));
+                        }
+                        continue;
+                    }
+                    if (!is_rig_file(names[k])) continue;
+                    if (kind != FILE_KIND_FILE && !(kind == FILE_KIND_LINK && os_is_file(path))) continue;
+                    if (lsp_excluded(walk->exclude, lsp_relative(path, folder))) continue;
+                    if (walk->room <= 0) {
+                        walk->capped = true;
+                    } else if (lsp_stop_asked(walk->stop)) {
+                        walk->stopped = true;
+                    } else {
+                        array_add(walk->files, lsp_scan_from_disk(path, walk->projects));
+                        walk->room--;
+                    }
                 }
-                if (!is_rig_file(names[k])) continue;
-                if (kind != FILE_KIND_FILE && !(kind == FILE_KIND_LINK && os_is_file(path))) continue;
-                if (lsp_excluded(exclude, lsp_relative(path, folder))) continue;
-                if (out->files.count == SCAN_MAX_FILES) {
-                    out->capped = true;
-                    break;
-                }
-                array_add(&out->files, lsp_scan_from_disk(path, out->projects));
             }
             array_free(&names);
         }
-        left.count = 0;
+        free((void *)directory.data);
     }
+    for (s64 i = 0; i < left.count; i++) free((void *)left[i].data);
     array_free(&left);
-    array_free(&skipped);
+    arena_free(&scratch);
+}
+
+void scan_folders(Array<String> folders, Array<String> exclude, const Module_Places *places, String cache,
+                  const s32 *stop, Scan_Result *out) {
+    *out = {};
+    s64 start = lsp_milliseconds();
+    out->projects = lsp_projects_make();
+    Arena scratch = arena_make(1024);
+    Lsp_Walk walk = {};
+    walk.exclude = exclude;
+    walk.skipped = lsp_skipped_places(&scratch, places, cache);
+    walk.stop = stop;
+    walk.room = SCAN_MAX_FILES;
+    walk.projects = out->projects;
+    walk.files = &out->files;
+    for (s64 i = 0; i < folders.count && !walk.capped && !walk.stopped; i++) lsp_walk(&walk, folders[i], folders[i]);
+    out->directories = walk.directories;
+    out->capped = walk.capped;
+    out->stopped = walk.stopped;
+    array_free(&walk.skipped);
     arena_free(&scratch);
     out->milliseconds = lsp_milliseconds() - start;
 }
@@ -504,35 +557,87 @@ void workspace_take_scan(Lsp_Workspace *w, Scan_Result *r) {
     *r = {};
 }
 
-bool workspace_takes(Lsp_Workspace *w, String path) {
-    if (!is_rig_file(path)) return false;
+// Whether the scan would take the file at `path`, or with `directory` walk
+// the directory at `path`, below a folder (lsp_programs.h): the folder
+// holding it in *folder when it would.
+static bool lsp_takes(Lsp_Workspace *w, String path, bool directory, String *folder) {
+    if (!directory && !is_rig_file(path)) return false;
     Arena scratch = arena_make();
     Array<String> skipped = lsp_skipped_places(&scratch, &w->places, w->cache);
     String folded = os_fold_case(&scratch, path);
     bool takes = false;
     for (s64 i = 0; i < w->folders.count && !takes; i++) {
-        String folder = w->folders[i];
-        String folded_folder = os_fold_case(&scratch, folder);
+        *folder = w->folders[i];
+        String folded_folder = os_fold_case(&scratch, *folder);
         if (!lsp_path_within(folded, folded_folder) || folded.count == folded_folder.count) continue;
-        // The relative path's names, each of a directory but the last: one
-        // the walk enters, no link (to a directory, which it never follows)
-        // and none it leaves out. One that's gone is no link: a file
-        // deleted with its directory is taken away.
-        String relative = lsp_relative(path, folder);
-        takes = !lsp_excluded(w->exclude, relative);
+        // The relative path's names, each of a directory but a file's own:
+        // one the walk enters, no link (to a directory, which it never
+        // follows), none it leaves out and none a glob matches. One that's
+        // gone is no link: a file deleted with its directory is taken away.
+        String relative = lsp_relative(path, *folder);
+        takes = true;
         for (s64 at = 0; takes;) {
             s64 end = at;
             while (end < relative.count && !lsp_is_separator(relative.data[end], HOST_IS_WINDOWS)) end++;
+            takes = !lsp_excluded(w->exclude, string_slice(relative, 0, end));
+            if (end == relative.count && !directory) break;
+            String place = string_slice(path, 0, path.count - relative.count + end);
+            takes = takes && os_file_kind(place) != FILE_KIND_LINK &&
+                    !lsp_skips_directory(&scratch, place, string_slice(relative, at, end - at), skipped);
             if (end == relative.count) break;
-            String directory = string_slice(path, 0, path.count - relative.count + end);
-            takes = os_file_kind(directory) != FILE_KIND_LINK &&
-                    !lsp_skips_directory(&scratch, directory, string_slice(relative, at, end - at), skipped);
             at = end + 1;
         }
     }
     array_free(&skipped);
     arena_free(&scratch);
     return takes;
+}
+
+bool workspace_takes(Lsp_Workspace *w, String path) {
+    String folder = {};
+    return lsp_takes(w, path, false, &folder);
+}
+
+// How many files the workspace holds, the gone ones left out.
+static s64 lsp_file_count(Lsp_Workspace *w) {
+    s64 n = 0;
+    for (s64 i = 0; i < w->files.capacity; i++) n += w->files.slots[i].used && w->files.slots[i].value;
+    return n;
+}
+
+bool workspace_scan_directory(Lsp_Workspace *w, String directory) {
+    String folder = {};
+    if (os_file_kind(directory) != FILE_KIND_DIRECTORY || !lsp_takes(w, directory, true, &folder)) return true;
+    // A rig.lock may have come with it: the projects below it are looked
+    // for again.
+    lsp_projects_forget(w->projects, directory);
+    Arena scratch = arena_make(1024);
+    Array<Scanned_File *> files = {};
+    Lsp_Walk walk = {};
+    walk.exclude = w->exclude;
+    walk.skipped = lsp_skipped_places(&scratch, &w->places, w->cache);
+    walk.room = SCAN_MAX_FILES - lsp_file_count(w);
+    walk.projects = w->projects;
+    walk.files = &files;
+    lsp_walk(&walk, folder, directory);
+    for (s64 i = 0; i < files.count; i++) lsp_put_file(w, files[i]);
+    array_free(&files);
+    array_free(&walk.skipped);
+    arena_free(&scratch);
+    return !walk.capped;
+}
+
+void workspace_forget_below(Lsp_Workspace *w, String directory) {
+    Arena scratch = arena_make(1024);
+    String folded = os_fold_case(&scratch, directory);
+    lsp_projects_forget(w->projects, directory);
+    for (s64 i = 0; i < w->files.capacity; i++) {
+        Table_Slot<Scanned_File *> *slot = &w->files.slots[i];
+        if (!slot->used || !slot->value || !lsp_path_within(slot->key, folded)) continue;
+        lsp_file_free(slot->value);
+        slot->value = nullptr;
+    }
+    arena_free(&scratch);
 }
 
 void workspace_rescan_file(Lsp_Workspace *w, String path, String text, bool exists) {
@@ -585,34 +690,83 @@ static int lsp_compare_ordered(const void *x, const void *y) {
     return c ? c : lsp_compare_bytes(a->file->key, b->file->key);
 }
 
-// What workspace_programs works with: the files in order, their edges, and
-// the programs as they're listed.
-struct Lsp_Programs_Work {
-    Array<Lsp_Ordered_File> files;
-    Table<s64> index;        // a file's key: its place in `files`
-    Array<s64> edge_start;   // file i's edges: edges[edge_start[i]] to edges[edge_start[i + 1]]
-    Array<s64> edges;        // the files it reaches, itself never among them
-    Array<s64> visited;      // the closure that last visited each file
-    s64 closures;
-    Array<s64> closure;      // the last closure's files, in the order reached
-    Array<bool> in_closure;  // in some listed program's closure
-    Arena *arena;            // the new programs'
-    Array<Lsp_Program> programs;
-    Table<s64> listed;       // a main file's key: its program's place in `programs`
+// Where a program's imports are looked for (Scanned_File.project and
+// own_module of its main file), and what each name has reached so far.
+struct Lsp_Context {
+    String directory;
+    String own_module;
+    Table<s64> reached;  // an import's name: the file it reaches, or -1
 };
 
+// What workspace_programs works with: the files in order, their #loads,
+// the places their imports are looked for from, and the programs as
+// they're listed.
+struct Lsp_Programs_Work {
+    Arena *scratch;
+    Array<Lsp_Ordered_File> files;
+    Table<s64> index;         // a file's key: its place in `files`
+    Array<s64> load_start;    // file i's #loads: loads[load_start[i]] to loads[load_start[i + 1]]
+    Array<s64> loads;         // the files it loads, itself never among them
+    Array<Lsp_Context> contexts;
+    Table<s64> context_of;    // a context's folded directory: its place in `contexts`
+    Array<s64> own_context;   // file i's as a main file
+    Array<s64> visited;       // the closure that last visited each file
+    s64 closures;
+    Array<s64> closure;       // the last closure's files, in the order reached
+    Array<bool> in_closure;   // in some listed program's closure
+    Arena *arena;             // the new programs'
+    Array<Lsp_Program> programs;
+    Table<s64> listed;        // a main file's key: its program's place in `programs`
+};
+
+// The file the import of `name` reaches in context `c`, as the compiler
+// finds it (module_find): the project's own module, PROJECT/module.rig,
+// when `name` is its lock's module line and that's a scanned file; else
+// PROJECT/modules/NAME/module.rig, when it's a scanned file whose
+// directory is named NAME byte for byte, as the compiler finds a module
+// (module_in_place), on Windows too, where #import "Shapes" finds no
+// modules/shapes. -1 for none: a library's, rig's own, or not there.
+static s64 lsp_import_reaches(Lsp_Programs_Work *work, s64 c, String name) {
+    Lsp_Context *context = &work->contexts[c];
+    s64 *known = table_get(&context->reached, name);
+    if (known) return *known;
+    Arena *scratch = work->scratch;
+    s64 reached = -1;
+    if (context->own_module.count && string_eq(name, context->own_module)) {
+        String own = path_join(scratch, context->directory, str("module.rig"));
+        s64 *j = table_get(&work->index, os_fold_case(scratch, own));
+        if (j) reached = *j;
+    }
+    if (reached < 0) {
+        String module = path_join(scratch, path_join(scratch, path_join(scratch, context->directory, str("modules")), name),
+                                  str("module.rig"));
+        s64 *j = table_get(&work->index, os_fold_case(scratch, module));
+        if (j && string_eq(path_last_name(path_directory(work->files[*j].file->path, HOST_IS_WINDOWS), HOST_IS_WINDOWS),
+                           name)) {
+            reached = *j;
+        }
+    }
+    table_put(&context->reached, name, reached);
+    return reached;
+}
+
 // The files file `i` reaches at any depth, itself first, into
-// work->closure.
-static void lsp_closure(Lsp_Programs_Work *work, s64 i) {
+// work->closure, its imports looked for in context `c`; with `loads_only`,
+// by #load alone.
+static void lsp_closure(Lsp_Programs_Work *work, s64 i, s64 c, bool loads_only = false) {
     work->closures++;
     work->closure.count = 0;
     array_add(&work->closure, i);
     work->visited[i] = work->closures;
     for (s64 next = 0; next < work->closure.count; next++) {
         s64 at = work->closure[next];
-        for (s64 e = work->edge_start[at]; e < work->edge_start[at + 1]; e++) {
-            s64 j = work->edges[e];
-            if (work->visited[j] == work->closures) continue;
+        Scanned_File *f = work->files[at].file;
+        s64 load_count = work->load_start[at + 1] - work->load_start[at];
+        s64 count = load_count + (loads_only ? 0 : f->imports.count);
+        for (s64 e = 0; e < count; e++) {
+            s64 j = e < load_count ? work->loads[work->load_start[at] + e]
+                                   : lsp_import_reaches(work, c, f->imports[e - load_count]);
+            if (j < 0 || work->visited[j] == work->closures) continue;
             work->visited[j] = work->closures;
             array_add(&work->closure, j);
         }
@@ -665,7 +819,7 @@ static void lsp_list_program(Lsp_Programs_Work *work, String main, String key, P
 // Lists the program of the scanned file `i`, with its closure's mode, or
 // `mode` when it's given (not -1).
 static void lsp_list_file(Lsp_Programs_Work *work, s64 i, s32 mode, bool program) {
-    lsp_closure(work, i);
+    lsp_closure(work, i, work->own_context[i]);
     Program_Mode m = mode >= 0 ? (Program_Mode)mode : lsp_mode_of(work, i);
     const Scanned_File *f = work->files[i].file;
     lsp_list_program(work, f->path, f->key, m, true, program);
@@ -692,6 +846,7 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     Arena arena = {};
     Lsp_Programs_Work work = {};
     work.arena = &arena;
+    work.scratch = &scratch;
 
     // The files, by path.
     Array<String> folders = {};
@@ -719,63 +874,82 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     s64 n = work.files.count;
     for (s64 i = 0; i < n; i++) table_put(&work.index, work.files[i].file->key, i);
 
-    // The edges, and the files some other file reaches.
-    Array<bool> reached = {};
+    // Each file's #loads, and the place it looks for imports from as a
+    // main file: one context for each such place.
     for (s64 i = 0; i < n; i++) {
-        array_add(&work.edge_start, work.edges.count);
-        array_add(&reached, false);
+        Scanned_File *f = work.files[i].file;
+        array_add(&work.load_start, work.loads.count);
+        for (s64 k = 0; k < f->loads.count; k++) {
+            s64 *j = table_get(&work.index, os_fold_case(&scratch, f->loads[k]));
+            if (j && *j != i) array_add(&work.loads, *j);
+        }
+        String directory = os_fold_case(&scratch, f->project);
+        s64 *c = table_get(&work.context_of, directory);
+        if (!c) {
+            Lsp_Context context = {f->project, f->own_module, {}};
+            array_add(&work.contexts, context);
+            table_put(&work.context_of, directory, work.contexts.count - 1);
+            c = table_get(&work.context_of, directory);
+        }
+        array_add(&work.own_context, *c);
         array_add(&work.visited, (s64)0);
         array_add(&work.in_closure, false);
     }
+    array_add(&work.load_start, work.loads.count);
+
+    // The files some other file reaches. A #load reaches the same file
+    // wherever it is. An import reaches what it names in the project of
+    // the program's main file, which the compiler looks for every import
+    // of the program in, whichever of its files it's in: so the imports of
+    // the files a file no other loads (a load root) reaches by #load are
+    // looked for as that file's, and a file only a cycle of #loads reaches
+    // looks for its own.
+    Array<bool> reached = {}, load_root = {}, covered = {};
     for (s64 i = 0; i < n; i++) {
-        work.edge_start[i] = work.edges.count;
-        Scanned_File *f = work.files[i].file;
-        // An import of the project's own module reaches its modules/NAME,
-        // one more import, only when its module.rig is no scanned file, as
-        // the compiler takes the module.rig when there is one.
-        s64 imports = f->imports.count;
-        if (f->own_module_elsewhere.count &&
-            !table_get(&work.index, os_fold_case(&scratch, path_join(&scratch, f->project, str("module.rig"))))) {
-            imports++;
-        }
-        for (s64 k = 0; k < f->reaches.count + imports; k++) {
-            bool import = k >= f->reaches.count;
-            String path = !import                                   ? f->reaches[k]
-                          : k - f->reaches.count < f->imports.count ? f->imports[k - f->reaches.count]
-                                                                    : f->own_module_elsewhere;
-            s64 *j = table_get(&work.index, os_fold_case(&scratch, path));
-            if (!j || *j == i) continue;
-            // A module's directory is named as the import names it, byte
-            // for byte, as the compiler finds it (module_in_place): on
-            // Windows too, #import "Shapes" finds no modules/shapes.
-            if (import && !string_eq(path_last_name(path_directory(work.files[*j].file->path, HOST_IS_WINDOWS),
-                                                    HOST_IS_WINDOWS),
-                                     path_last_name(path_directory(path, HOST_IS_WINDOWS), HOST_IS_WINDOWS))) {
-                continue;
+        array_add(&reached, false);
+        array_add(&covered, false);
+    }
+    for (s64 e = 0; e < work.loads.count; e++) reached[work.loads[e]] = true;
+    for (s64 i = 0; i < n; i++) array_add(&load_root, !reached[i]);
+    for (s64 r = 0; r < n; r++) {
+        if (!load_root[r]) continue;
+        lsp_closure(&work, r, work.own_context[r], true);
+        for (s64 k = 0; k < work.closure.count; k++) {
+            s64 at = work.closure[k];
+            covered[at] = true;
+            Scanned_File *f = work.files[at].file;
+            for (s64 m = 0; m < f->imports.count; m++) {
+                s64 j = lsp_import_reaches(&work, work.own_context[r], f->imports[m]);
+                if (j >= 0 && j != at) reached[j] = true;
             }
-            array_add(&work.edges, *j);
-            reached[*j] = true;
         }
     }
-    array_add(&work.edge_start, work.edges.count);
+    for (s64 i = 0; i < n; i++) {
+        if (covered[i]) continue;
+        Scanned_File *f = work.files[i].file;
+        for (s64 m = 0; m < f->imports.count; m++) {
+            s64 j = lsp_import_reaches(&work, work.own_context[i], f->imports[m]);
+            if (j >= 0 && j != i) reached[j] = true;
+        }
+    }
 
     // The closures of the scan roots, the project modules and the main
     // setting's files decide which files only a cycle reaches; they're
     // listed in order after.
     for (s64 i = 0; i < n; i++) {
         if (reached[i]) continue;
-        lsp_closure(&work, i);
+        lsp_closure(&work, i, work.own_context[i]);
         for (s64 k = 0; k < work.closure.count; k++) work.in_closure[work.closure[k]] = true;
     }
     for (s64 i = 0; i < n; i++) {
         if (!work.files[i].file->project_module) continue;
-        lsp_closure(&work, i);
+        lsp_closure(&work, i, work.own_context[i]);
         for (s64 k = 0; k < work.closure.count; k++) work.in_closure[work.closure[k]] = true;
     }
     for (s64 m = 0; m < w->mains.count; m++) {
         s64 *i = table_get(&work.index, os_fold_case(&scratch, w->mains[m]));
         if (!i) continue;
-        lsp_closure(&work, *i);
+        lsp_closure(&work, *i, work.own_context[*i]);
         for (s64 k = 0; k < work.closure.count; k++) work.in_closure[work.closure[k]] = true;
     }
     Array<bool> cycle_only = {};
@@ -839,11 +1013,17 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     array_free(&kept);
     array_free(&cycle_only);
     array_free(&reached);
+    array_free(&load_root);
+    array_free(&covered);
     array_free(&folders);
     array_free(&work.files);
     table_free(&work.index);
-    array_free(&work.edge_start);
-    array_free(&work.edges);
+    array_free(&work.load_start);
+    array_free(&work.loads);
+    for (s64 c = 0; c < work.contexts.count; c++) table_free(&work.contexts[c].reached);
+    array_free(&work.contexts);
+    table_free(&work.context_of);
+    array_free(&work.own_context);
     array_free(&work.visited);
     array_free(&work.closure);
     array_free(&work.in_closure);

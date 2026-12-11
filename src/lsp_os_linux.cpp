@@ -97,19 +97,21 @@ s32 lsp_processor_count() {
 }
 
 // readlink says nothing of the room a path needs: given too little, it
-// fills it all. So the room doubles until the path is shorter.
-String lsp_executable_path(Arena *a) {
-    for (size_t capacity = 256;; capacity *= 2) {
-        char *path = (char *)heap_realloc(nullptr, capacity);
-        ssize_t n = readlink("/proc/self/exe", path, capacity);
-        if (n > 0 && (size_t)n < capacity) {
-            String s = string_copy(a, {(const u8 *)path, (s64)n});
-            free(path);
-            return s;
-        }
-        free(path);
-        RIG_ASSERT(n > 0);
+// fills it all. So the room doubles until the path is shorter, up to
+// PATH_MAX's 4096 bytes and well past.
+bool lsp_executable_path(Arena *a, String *path) {
+    *path = {};
+    for (size_t capacity = 256; capacity <= 65536; capacity *= 2) {
+        char *bytes = (char *)heap_realloc(nullptr, capacity);
+        ssize_t n = readlink("/proc/self/exe", bytes, capacity);
+        if (n < 0) os_fail();
+        if (n >= 0 && (size_t)n < capacity) *path = string_copy(a, {(const u8 *)bytes, (s64)n});
+        free(bytes);
+        if (n < 0 || (size_t)n < capacity) return n > 0;
     }
+    errno = ENAMETOOLONG;
+    os_fail();
+    return false;
 }
 
 struct Lsp_Stop {
@@ -201,7 +203,7 @@ static bool read_capped(int fd, Array<u8> *buffer, s64 max, s64 *dropped) {
     if (n <= 0) return false;
     s64 keep = n;
     if (max && buffer->count + keep > max) keep = max - buffer->count;
-    for (s64 i = 0; i < keep; i++) array_add(buffer, chunk[i]);
+    lsp_append(buffer, chunk, keep);
     *dropped += n - keep;
     return true;
 }

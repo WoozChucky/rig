@@ -68,9 +68,24 @@ s64 lsp_milliseconds();
 s32 lsp_processor_count();
 
 // This program's own file, absolute, for starting rig lsp-check: the same
-// executable, whatever the editor called it by. Windows: GetModuleFileNameW,
-// with room grown until the path fits; Linux: /proc/self/exe's target.
-String lsp_executable_path(Arena *a);
+// executable, whatever the editor called it by, in *path. Windows:
+// GetModuleFileNameW, with room grown until the path fits; Linux:
+// /proc/self/exe's target. False, with the reason for os_error_message,
+// when the system can't say (Linux without /proc mounted).
+bool lsp_executable_path(Arena *a, String *path);
+
+// Appends `count` bytes to `buffer` at once, the room doubling as
+// array_add's does, or more when they need more.
+inline void lsp_append(Array<u8> *buffer, const u8 *bytes, s64 count) {
+    if (count <= 0) return;
+    s64 needed = buffer->count + count;
+    if (needed > buffer->capacity) {
+        s64 doubled = buffer->capacity == 0 ? 8 : buffer->capacity * 2;
+        array_reserve(buffer, needed > doubled ? needed : doubled);
+    }
+    memcpy(buffer->data + buffer->count, bytes, (size_t)count);
+    buffer->count = needed;
+}
 
 // A stop for one child: any thread may call lsp_stop, any number of times,
 // and lsp_run_child, waiting on it with the child, then ends the child at

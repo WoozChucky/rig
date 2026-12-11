@@ -794,7 +794,8 @@ TEST(lsp_lock_wakes_every_waiter) {
 TEST(lsp_processor_count_and_path) {
     Arena a = arena_make();
     CHECK(lsp_processor_count() >= 1);
-    String path = lsp_executable_path(&a);
+    String path = {};
+    CHECK(lsp_executable_path(&a, &path));
 #ifdef _WIN32
     CHECK(ends_in(path, "\\unit-tests.exe"));
 #else

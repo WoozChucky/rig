@@ -3,12 +3,15 @@
 // the lifecycle, by tests/lsp/session/lifecycle.in's messages; documents
 // followed through their edits, in UTF-16 and UTF-8, by documents.in's,
 // and through a didChange of several changes, one of them refused; the
-// settings, from initializationOptions and a configuration change; the
+// settings, from initializationOptions and a configuration change (a
+// checkTimeout rounded to the millisecond); a string with a byte that
+// isn't UTF-8, taken as U+FFFD; the
 // workspace's folders, from initialize and as they change; an error the
 // editor answers with; notifications dropped before initialize and after
 // shutdown; the event loop, left and entered again, and ended by exit or a
 // write that fails; and the reader's loop, to the input's end, inside a
-// message or not, an input that can't be read and a broken header. The
+// message or not, an input that can't be read and a broken header, and
+// its buffer made small again after a big message. The
 // log lines of each are checked too. The server writes into arrays here,
 // which the checks read: tests/runner.cpp runs the same sessions through
 // bin/rig lsp itself.
@@ -406,6 +409,32 @@ TEST(lsp_did_change_takes_its_changes_in_turn) {
     arena_free(&a);
 }
 
+TEST(lsp_invalid_utf8_in_a_string) {
+    // A byte that isn't part of valid UTF-8 in a message's string is read
+    // as U+FFFD, as the writer writes one: the didOpen is taken, its text
+    // holding EF BF BD there, and nothing is answered. JSON that isn't
+    // right is still refused.
+    Arena a = arena_make();
+    Lsp_Test_Output out = {};
+    Lsp_Server *server = lsp_test_server(&out);
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"),
+               0);
+    lsp_test_bodies(&a, &out);
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                   "{\"uri\":\"untitled:Untitled-1\",\"languageId\":\"rig\",\"version\":1,\"text\":\"a\xff" "b\\n\"}}}"),
+               0);
+    CHECK_STR(lsp_test_bodies(&a, &out), "");
+    CHECK_EQ(server->documents.count, 1);
+    if (server->documents.count == 1) CHECK_STR(lsp_test_text(&server->documents[0]), "a\xEF\xBF\xBD" "b\n");
+    lsp_handle(server, str("{\"jsonrpc\":\"2.0\",\"method\":\xff}"), 0);
+    CHECK(contains(lsp_test_bodies(&a, &out), "\"code\":-32700"));
+    lsp_server_free(server);
+    array_free(&out.written);
+    array_free(&out.log);
+    arena_free(&a);
+}
+
 TEST(lsp_settings) {
     Arena a = arena_make();
     Lsp_Test_Output out = {};
@@ -507,6 +536,28 @@ TEST(lsp_settings) {
                    "{\"rig\":{\"checkDelay\":20}}}}"),
                0);
     CHECK_EQ(server->settings.check_delay, 20);
+
+    // A checkTimeout past the millisecond is rounded to the nearest one, a
+    // half up; one under half a millisecond is one, never no limit.
+    const char *timeouts[] = {"1.2344", "1.2345", "0.0001", "2.5e-4", "1.99999"};
+    const s64 milliseconds[] = {1234, 1235, 1, 1, 2000};
+    for (s64 i = 0; i < (s64)(sizeof timeouts / sizeof timeouts[0]); i++) {
+        lsp_handle(server,
+                   string_printf(&a,
+                                 "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":"
+                                 "{\"settings\":{\"rig\":{\"checkTimeout\":%s}}}}",
+                                 timeouts[i]),
+                   0);
+        CHECK_EQ(server->settings.check_timeout, milliseconds[i]);
+    }
+    CHECK_EQ(count_of(lsp_test_log_text(&out), "rig lsp: the setting checkTimeout must be a number of seconds\n"), 2);
+    // A negative one, however small, is said and kept.
+    lsp_handle(server,
+               str("{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":"
+                   "{\"rig\":{\"checkTimeout\":-0.0001}}}}"),
+               0);
+    CHECK_EQ(server->settings.check_timeout, 2000);
+    CHECK_EQ(count_of(lsp_test_log_text(&out), "rig lsp: the setting checkTimeout must be a number of seconds\n"), 3);
 
     // A main that's neither is said and kept.
     lsp_handle(server,
@@ -762,6 +813,28 @@ TEST(lsp_reader_ends_with_its_input) {
              1);
     CHECK(ends_with(string_cstr(&a, log), "rig lsp: a message's header has no Content-Length\n"));
     arena_free(&a);
+}
+
+TEST(lsp_reader_buffer_shrinks) {
+    // Grown past 1 MiB for a big message, the reader's buffer is made small
+    // again once what it holds fits in half that, its bytes kept; not
+    // while it still holds much, nor when it never grew that much.
+    Array<u8> buffer = {};
+    array_reserve(&buffer, 4 * 1024 * 1024);
+    for (const char *c = "Content-Length: 2"; *c; c++) array_add(&buffer, (u8)*c);
+    lsp_buffer_shrink(&buffer);
+    CHECK_EQ(buffer.capacity, 2 * LSP_READ_CHUNK);
+    CHECK_STR((String{buffer.data, buffer.count}), "Content-Length: 2");
+    array_reserve(&buffer, 4 * 1024 * 1024);
+    buffer.count = 600 * 1024;
+    lsp_buffer_shrink(&buffer);
+    CHECK_EQ(buffer.capacity, 4 * 1024 * 1024);
+    buffer.count = 300 * 1024;
+    lsp_buffer_shrink(&buffer);
+    CHECK_EQ(buffer.capacity, 300 * 1024 + LSP_READ_CHUNK);
+    lsp_buffer_shrink(&buffer);
+    CHECK_EQ(buffer.capacity, 300 * 1024 + LSP_READ_CHUNK);
+    array_free(&buffer);
 }
 
 TEST(lsp_loop_ends_at_exit_or_a_failed_write) {
