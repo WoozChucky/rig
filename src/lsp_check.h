@@ -223,8 +223,9 @@
 // while it's checked, a #run's Rig print or the C it calls (every C
 // library of the process, lsp_os.h's lsp_check_stdio), goes to its
 // standard error, which the server logs. Its exit status is 0 when it
-// wrote the index, whatever the program's errors; 1 when its input isn't
-// right, or the index couldn't be written; and a #run's exit()'s, when one
+// wrote the index, whatever the program's errors; 1 when its standard
+// output can't be set aside, its input can't be read or isn't right, or
+// the index couldn't be written; and a #run's exit()'s, when one
 // calls it, which ends the check as it ends rig check's (spec 7.8): the
 // diagnostics found so far on stderr, and no index. Anything after
 // "lsp-check" on its command line is the usage's mistake, 2.
