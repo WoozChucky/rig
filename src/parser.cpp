@@ -4864,15 +4864,20 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // close the branch (`#if A { * } N :: 1;`), and N is then the top level's,
 // read once skip_to_next_declaration stops at that '}'. An operator's
 // declaration, `* operator + :: (a: Vec2, b: Vec2) ...` (operator_at), is
-// found as IDENT '::' is, at its keyword.
+// found as IDENT '::' is, at its keyword. So is a global's, IDENT ':' or
+// IDENT ':=' (`*greet: W :: 5;`, `x: W :: 5; y: V :: 6;`): outside every
+// parenthesis and brace nothing else puts a ':' after a name. The global
+// is read by itself, so its own failure passes over what it read, and it
+// keeps its name; the search would otherwise find its type's name, W or V.
 //
 // The failed attempt may have read such a name itself (p->next is where it
 // stopped). A global reads one as its type or value, `l: W ::` half typed
 // or `x := W :: 5;`, and fails at the '::' after it: the name is the
 // global's, not a declaration, so the search passes over it and goes on
-// along the line (`y: W :: 5; f :: () {}` still finds f). Resuming at W
-// would declare a constant W: a second message, and 'already declared'
-// beside W's own declaration. A #run's or an #if's expression reads one
+// along the line (`y: W :: 5; f :: () {}` still finds f, as `x := 1 f ::
+// () {}` does at the very token x stopped at). Resuming at W would declare
+// a constant W: a second message, and 'already declared' beside W's own
+// declaration. A #run's or an #if's expression reads one
 // too, as in `#run main :: () {}`, and that is a stray directive in front
 // of a declaration, as a stray '*' is: the name is returned, and the
 // recovery goes back to it.
@@ -4889,6 +4894,12 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
         if ((kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) || operator_at(p, i)) {
             if (i == start) return -1;
             if (i >= p->next || !named) return i;
+        }
+        // The global at start is the one that failed.
+        Token_Kind after = p->tokens[i + 1].kind;
+        if (i > start && kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL) &&
+            (i >= p->next || !named)) {
+            return i;
         }
     }
     return -1;

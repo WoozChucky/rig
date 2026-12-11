@@ -212,7 +212,11 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
     // declaration stray tokens hid: the recovery doesn't resume there. One
     // message, at the '::', and the global's entry keeps its name; a
     // declaration later on the line, after what the global read, is still
-    // read whole. A #run's or an #if's expression that read the name is a
+    // read whole, one at the very token the global stopped at too (`x := 1
+    // f ::`). A global later on the line is read by itself, so a '::' after
+    // its type is its own mistake, said once, and it keeps its name too,
+    // after a failed global or stray tokens alike. A #run's or an #if's
+    // expression that read the name is a
     // stray directive in front of a declaration, as a stray '*' is: the
     // declaration is read whole, from its name, its own errors too
     // (`#run N :: ;`). A #run whose name is on the next line isn't resumed
@@ -231,6 +235,13 @@ TEST(a_name_a_failed_declaration_read_is_not_a_fresh_start) {
         {"x: Basic.T :: 5;\n", "1:12: expected ';', found '::'\n", "(broken x)\n"},
         {"x: [W :: 5]int;\n", "1:7: expected ']', found '::'\n", "(broken x)\n"},
         {"y: W :: 5; f :: () {}\n", "1:6: expected ';', found '::'\n", "(broken y)\n(proc f (params) (block))\n"},
+        {"x := 1 f :: () {}\n", "1:8: expected ';', found identifier 'f'\n", "(broken x)\n(proc f (params) (block))\n"},
+        {"x: W :: 5; y: V :: 6;\n", "1:6: expected ';', found '::'\n1:17: expected ';', found '::'\n",
+         "(broken x)\n(broken y)\n"},
+        {"counter: int = 1 2; y: V :: 6;\n",
+         "1:18: expected ';', found integer literal\n1:26: expected ';', found '::'\n", "(broken counter)\n(broken y)\n"},
+        {"*greet: W :: 5;\n", "1:1: expected identifier, found '*'\n1:11: expected ';', found '::'\n",
+         "(broken greet)\n"},
         {"#run main :: () {}\n", "1:11: expected ';', found '::'\n", "(proc main (params) (block))\n"},
         {"#if main :: () {}\n", "1:10: expected '{', found '::'\n", "(proc main (params) (block))\n"},
         {"#run N :: ;\n", "1:8: expected ';', found '::'\n1:11: expected an expression, found ';'\n", "(broken N)\n"},
