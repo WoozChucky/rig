@@ -30,6 +30,7 @@
 #include "base.h"
 #include "json.h"
 #include "lsp_checks.h"
+#include "lsp_index.h"
 #include "lsp_os.h"
 #include "lsp_programs.h"
 #include "lsp_text.h"
@@ -185,9 +186,15 @@ int lsp_loop(Lsp_Server *server);
 //   every open document that is a file, in the order they were opened,
 //   which the child reads in place of the files.
 // - Its stdout is the program's index, one JSON object, which lsp_check.h
-//   describes, every field of it. The answer is an exit status of 0 and an
-//   output that is a JSON object; anything else is none, as when the child
-//   refused its input (1) or a #run called exit (its status).
+//   describes, every field of it. The worker parses it and decodes the tree
+//   into an Lsp_Index (lsp_index.h), every id and range in it checked
+//   there, off the main thread: an index can be megabytes. The answer is an
+//   exit status of 0 and an output that is an index; anything else is none,
+//   as when the child refused its input (1), a #run called exit (its
+//   status), or the output isn't JSON, or isn't an index (lsp_index_read's
+//   why). The tree stays in the run's arena, for the checked hook, and goes
+//   with the run: the program's answer keeps the Lsp_Index alone, about the
+//   text's size where the tree is ten times it.
 // - Its stderr is anything else (a #run's output, and why the program
 //   couldn't be loaded, for an index whose "loaded" is false): the server
 //   keeps only its first 64 KiB (LSP_CHILD_OUTPUT_MAX), the rest counted as
@@ -197,6 +204,20 @@ int lsp_loop(Lsp_Server *server);
 // it runs past the checkTimeout setting, and when the server exits. When
 // the server dies, its job kills it on Windows (lsp_run_child), and on
 // Linux the child's own death signal does (lsp_check_stdio).
+//
+// The editor goes on typing while a check runs, so the offsets of its
+// index are into the texts the check read, which the open documents may
+// have left behind by the time it answers. So the check's start records,
+// for each open document that is a file, a text mark (Lsp_Text_Mark): which
+// opening of it, the number of the next edit made to it (lsp_text.h's
+// Lsp_Document.edits), and the hash of the text the child is given. The
+// answer keeps the marks of the check whose index it holds, and
+// lsp_answer_file_map gives, for a file of that index, the text it is in
+// now and the edits made to it since the index's text, through which an
+// offset maps (lsp_edits_map); or says the index's entries there are
+// stale, when the text it has isn't the one the index read. The edits no
+// answer and no check that runs still maps through are forgotten after
+// each answer kept, and after each edit.
 
 // How a check ended.
 enum Check_Outcome {
@@ -209,6 +230,13 @@ enum Check_Outcome {
 
 // How much of a child's stderr the log shows.
 const s64 LSP_CHILD_OUTPUT_MAX = 64 * 1024;
+
+// An open document as a check found it when it started (above).
+struct Lsp_Text_Mark {
+    s64 serial;     // the document's opening (Lsp_Document.serial)
+    s64 next_edit;  // the number its next edit was to get: the edits from it on came after
+    u64 hash;       // hash_string of its text then, which the check read
+};
 
 // One check of one program, from its start to its end. The main thread
 // fills the fields up to `own`, all of them in memory of the run's own, so
@@ -225,8 +253,11 @@ struct Check_Run {
     String input;
     s64 milliseconds;  // the time limit; 0 for none
     Lsp_Stop *stop;    // made with the run, freed with it
+    // A mark for each open document that is a file, as the input has its
+    // text; on the heap, freed with the run unless its answer takes them.
+    Array<Lsp_Text_Mark> marks;
     // The memory of the strings above, and of what the worker keeps of the
-    // child's stderr and why; freed with the run.
+    // child's stderr, why and reasons; freed with the run.
     Arena own;
 
     // The worker's:
@@ -238,11 +269,20 @@ struct Check_Run {
     Process_Result result;
     s64 err_dropped;
     // CHECK_NO_ANSWER: why the output is no index ("byte 0: expected a
-    // value, found 'n'"; empty for an exit status but 0); CHECK_NOT_STARTED:
-    // why the child couldn't start.
+    // value, found 'n'", "files must be a list"; empty for an exit status
+    // but 0), and `refused` when it is JSON but no index (lsp_index_read's
+    // why); CHECK_NOT_STARTED: why the child couldn't start.
     String why;
-    Arena arena;  // the index's, which the program's answer takes over
-    Json *index;  // CHECK_ANSWERED: the index; else null
+    bool refused;
+    Arena arena;  // the index's tree's, freed with the run
+    Json *index;  // CHECK_ANSWERED: the index as JSON; else null
+    // CHECK_ANSWERED: the index decoded, which the program's answer takes
+    // over; else null.
+    Lsp_Index *decoded;
+    // For an index whose "loaded" is false: why the program couldn't be
+    // loaded, each line of the child's stderr that starts with "rig: error: ",
+    // without it, ending in '\n'.
+    String reasons;
     Check_Outcome outcome;
     // When the worker began to run the child (lsp_milliseconds' clock),
     // whether or not the child could start; 0 when no worker ran.
@@ -251,16 +291,30 @@ struct Check_Run {
 };
 
 // What a program's checks gave: its newest answer, the index of the latest
-// check that answered, and how its latest check that wasn't stopped ended.
-// Diagnostics and every query (issue #311's second part) read them.
+// check that answered and the marks of that check's texts, and how its
+// latest check that wasn't stopped ended. Diagnostics and every query read
+// them.
 struct Program_Answer {
-    s64 program;  // the program's id
-    Arena arena;  // the index's, taken over from its run
-    Json *index;  // null until a check answers
-    s64 generation;  // the check's that answered
+    s64 program;       // the program's id
+    Lsp_Index *index;  // taken over from its run; null until a check answers
+    s64 generation;    // the check's that answered
+    Array<Lsp_Text_Mark> marks;  // that check's, taken over from its run
     Check_Outcome last;
     s32 exit_status;  // the last check's child's
     String why;       // the last check's, as Check_Run's; on the heap
+    s64 limit;        // the last check's time limit, in milliseconds; 0 for none
+    String reasons;   // the index's, as Check_Run's; on the heap
+};
+
+// The text a file of an answer's index is in now, and the edits made to it
+// since the index's text, which map an offset of the index to one of `text`
+// (lsp_edits_map) and back (lsp_edits_unmap).
+struct Lsp_File_Map {
+    String text;
+    bool from_disk;  // `text` is the disk's: the file isn't open (lsp_position's)
+    s64 document;    // the open document's index in the server's, -1 for a closed file
+    const Lsp_Edit *edits;  // the document's, valid until it changes again
+    s64 count;
 };
 
 // The child's input for checking `p`, in the server's scratch arena: the
@@ -270,6 +324,27 @@ String check_input(Lsp_Server *server, const Lsp_Program *p);
 // The answer of the program whose id is `program`, or null when none of
 // its checks has ended yet (but by being stopped).
 Program_Answer *lsp_program_answer(Lsp_Server *server, s64 program);
+
+// File `file` of the answer's index, as it is now (Lsp_File_Map), in *out:
+// - an open document, when the index read its text: the edits since the
+//   check's mark of it, when it was open as the check started and its
+//   mark's hash is the index's for the file; all its edits since it was
+//   opened, when it was opened after, with the index's text;
+// - a closed file, read from the disk into `a`, when it holds the text the
+//   index read (its hash), with no edits.
+// False otherwise: the index's entries in that file are stale, its text
+// changed in a way no edit recorded, and only the next check, which that
+// change asked for, gives them again; also for a made file, which no disk
+// holds, and one that can't be read.
+bool lsp_answer_file_map(Lsp_Server *server, const Program_Answer *answer, s32 file, Arena *a, Lsp_File_Map *out);
+
+// Adds to *ids the programs the file at `path` belongs to, each once (but
+// for those *ids held already): those whose closure, as the scan found it,
+// holds it (workspace_programs_of), then those whose answer's index lists
+// it, a read-only file too, both in the workspace's order. The index knows
+// what the check read, which the scan may not: a file under no workspace
+// folder, a library's that a program imports.
+void lsp_programs_of(Lsp_Server *server, String path, Array<s64> *ids);
 
 // rig lsp [--stdio]: the server on this process's stdin and stdout, until
 // the editor ends it; its exit status. `words` are the words after "lsp":

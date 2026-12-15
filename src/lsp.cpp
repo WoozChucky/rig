@@ -249,8 +249,10 @@ struct Lsp_Server {
     Lsp_Encoding encoding;
     bool initialized;  // the initialized notification has come
 
-    // The documents the editor has open, in the order it opened them.
+    // The documents the editor has open, in the order it opened them, and
+    // the serial the last one opened got (Lsp_Document.serial), from 1.
     Array<Lsp_Document> documents;
+    s64 last_serial;
     // The workspace's folders, absolute paths, in folders_arena.
     Array<String> folders;
     Arena folders_arena;
@@ -335,20 +337,24 @@ static void lsp_document_free(Lsp_Document *d) {
     *d = {};
 }
 
-// Frees a check's run, its stop and its memory, its index's unless its
-// program's answer took it over.
+// Frees a check's run, its stop and its memory, its index's tree, and its
+// decoded index and marks unless its program's answer took them over.
 static void lsp_run_free(Check_Run *run) {
     if (run->stop) lsp_stop_free(run->stop);
     array_free(&run->argv);
+    array_free(&run->marks);
     arena_free(&run->own);
     arena_free(&run->arena);
+    lsp_index_free(run->decoded);
     free(run);
 }
 
-// Frees a program's answer: its index and its why.
+// Frees a program's answer: its index, its marks, its why and its reasons.
 static void lsp_answer_free(Program_Answer *answer) {
-    arena_free(&answer->arena);
+    lsp_index_free(answer->index);
+    array_free(&answer->marks);
     free((void *)answer->why.data);
+    free((void *)answer->reasons.data);
     *answer = {};
 }
 
@@ -681,14 +687,40 @@ static void lsp_request_all(Lsp_Server *s) {
     }
 }
 
-// Asks for checks of the programs the document at `path` belongs to, after
-// an edit: the check setting's pause from now, the first of them first;
-// nothing unless the setting is onType. `before`, the programs it belonged
-// to before the edit, are asked for too.
+void lsp_programs_of(Lsp_Server *s, String path, Array<s64> *ids) {
+    s64 first = ids->count;
+    workspace_programs_of(&s->workspace, path, ids);
+    // The programs whose index lists it, of those the scan didn't give.
+    String key = os_fold_case(&s->scratch, path);
+    Array<s64> listed = {};
+    for (s64 i = 0; i < s->answers.count; i++) {
+        const Program_Answer *answer = &s->answers[i];
+        if (!answer->index || lsp_index_file(answer->index, key) < 0) continue;
+        bool given = false;
+        for (s64 k = first; k < ids->count && !given; k++) given = (*ids)[k] == answer->program;
+        if (!given) array_add(&listed, answer->program);
+    }
+    // In the workspace's order: the answers are in the order they came.
+    for (s64 i = 0; listed.count && i < s->workspace.programs.count; i++) {
+        s64 id = s->workspace.programs[i].id;
+        for (s64 k = 0; k < listed.count; k++) {
+            if (listed[k] == id) {
+                array_add(ids, id);
+                break;
+            }
+        }
+    }
+    array_free(&listed);
+}
+
+// Asks for checks of the programs the document at `path` belongs to
+// (lsp_programs_of), after an edit: the check setting's pause from now,
+// the first of them first; nothing unless the setting is onType. `before`,
+// the programs it belonged to before the edit, are asked for too.
 static void lsp_request_edited(Lsp_Server *s, String path, Array<s64> before) {
     if (s->settings.check != LSP_CHECK_ON_TYPE || path.count == 0) return;
     Array<s64> ids = {};
-    workspace_programs_of(&s->workspace, path, &ids);
+    lsp_programs_of(s, path, &ids);
     for (s64 i = 0; i < before.count; i++) array_add(&ids, before[i]);
     lsp_request_checks(s, ids, s->now + s->settings.check_delay, 0);
     array_free(&ids);
@@ -803,12 +835,12 @@ static void lsp_start_walk(Lsp_Server *s, Array<String> made);
 // first, then the rest, so a rename near SCAN_MAX_FILES has room. Once the
 // batch is read, the open documents' texts are put back once, if a
 // directory went or a lock changed, and the programs worked out once, if
-// anything changed. The programs a .rig file belonged to and belongs to
-// now are checked after the pause, and for a rig.lock every program whose
-// main file is below it, its project's, and for a directory gone every
-// program a file of which was below it (one made, once it's walked): with
-// the check setting onSave too, since the disk changed. True when the
-// programs were worked out.
+// anything changed. The programs a .rig file belonged to (lsp_programs_of,
+// its index's too) and belongs to now (the scan's) are checked after the
+// pause, and for a rig.lock every program whose main file is below it, its
+// project's, and for a directory gone every program a file of which was
+// below it (one made, once it's walked): with the check setting onSave
+// too, since the disk changed. True when the programs were worked out.
 static bool lsp_files_changed(Lsp_Server *s, Array<String> paths) {
     Lsp_Workspace *w = &s->workspace;
     Array<String> files = {}, locks = {}, gone = {}, made = {};
@@ -820,7 +852,7 @@ static bool lsp_files_changed(Lsp_Server *s, Array<String> paths) {
         } else if (is_rig_file(path)) {
             if (lsp_document_of_path(s, path) >= 0 || !workspace_takes(w, path)) continue;
             array_add(&files, path);
-            workspace_programs_of(w, path, &ids);
+            lsp_programs_of(s, path, &ids);
         } else {
             File_Kind kind = os_file_kind(path);
             if (kind == FILE_KIND_DIRECTORY) {
@@ -1136,6 +1168,29 @@ static const char *lsp_json_kind_name(Json_Kind kind) {
     return "a value";
 }
 
+// Why a program couldn't be loaded, from its child's stderr `err`: each
+// line that starts with "rig: error: ", as rig says why (lsp_check.h's
+// "loaded"), without it and without a \r before its \n, then a \n, in the
+// arena. A #run's output, the rest, is no reason: there is none, when the
+// program wasn't loaded.
+static String lsp_load_reasons(Arena *a, String err) {
+    String prefix = str("rig: error: ");
+    Array<u8> reasons = {};
+    for (s64 at = 0; at < err.count;) {
+        s64 end = at;
+        while (end < err.count && err.data[end] != '\n') end++;
+        String line = string_slice(err, at, end - at);
+        at = end + 1;
+        if (line.count && line.data[line.count - 1] == '\r') line.count--;
+        if (line.count <= prefix.count || memcmp(line.data, prefix.data, (size_t)prefix.count) != 0) continue;
+        for (s64 i = prefix.count; i < line.count; i++) array_add(&reasons, line.data[i]);
+        array_add(&reasons, '\n');
+    }
+    String text = string_copy(a, String{reasons.data, reasons.count});
+    array_free(&reasons);
+    return text;
+}
+
 // A check's worker: the child run, its answer read, the run posted. It
 // touches nothing but its run, and the server's queue through lsp_post,
 // and nothing of the run once it's posted.
@@ -1165,15 +1220,19 @@ static void lsp_check_thread(void *data) {
     case CHILD_EXITED:
         run->outcome = CHECK_NO_ANSWER;
         if (result.exit_code != 0) break;
-        // The index is read here, off the main thread: it can be
-        // megabytes.
+        // The index is read and decoded here, off the main thread: it can
+        // be megabytes.
         if (!json_parse(&run->arena, result.out, &run->index, &why)) {
             run->why = string_copy(&run->own, why);
         } else if (run->index->kind != JSON_OBJECT) {
             run->why = string_printf(&run->own, "it's %s", lsp_json_kind_name(run->index->kind));
             run->index = nullptr;
+        } else if (!lsp_index_read(&run->own, run->index, &run->decoded, &run->why)) {
+            run->refused = true;
+            run->index = nullptr;
         } else {
             run->outcome = CHECK_ANSWERED;
+            if (!run->decoded->loaded) run->reasons = lsp_load_reasons(&run->own, result.err);
         }
         break;
     }
@@ -1229,9 +1288,9 @@ static void lsp_log_check(Lsp_Server *s, const Check_Run *run) {
         break;
     case CHECK_NO_ANSWER:
         if (run->why.count) {
-            lsp_log(s, string_printf(&s->scratch,
-                                     "rig lsp-check's output for " STR_FMT " isn't a JSON object: " STR_FMT,
-                                     STR_ARG(run->main), STR_ARG(run->why)));
+            lsp_log(s, string_printf(&s->scratch, "rig lsp-check's output for " STR_FMT " isn't %s: " STR_FMT,
+                                     STR_ARG(run->main), run->refused ? "an index" : "a JSON object",
+                                     STR_ARG(run->why)));
         } else {
             lsp_log(s, string_printf(&s->scratch,
                                      "rig lsp-check stopped without an answer (exit status " STR_FMT
@@ -1252,9 +1311,10 @@ static void lsp_log_check(Lsp_Server *s, const Check_Run *run) {
     }
 }
 
-// Keeps how a check ended as its program's answer: the index, when it
-// answered, taken over from the run; the outcome, unless it was stopped,
-// which says nothing about the program.
+// Keeps how a check ended as its program's answer: the decoded index, the
+// marks of its texts and why it couldn't be loaded, when it answered, taken
+// over from the run; the outcome and the time limit, unless it was
+// stopped, which says nothing about the program.
 static void lsp_keep_answer(Lsp_Server *s, Check_Run *run) {
     if (run->outcome == CHECK_STOPPED) return;
     Program_Answer *answer = lsp_program_answer(s, run->program);
@@ -1265,16 +1325,85 @@ static void lsp_keep_answer(Lsp_Server *s, Check_Run *run) {
         answer = &s->answers[s->answers.count - 1];
     }
     if (run->outcome == CHECK_ANSWERED) {
-        arena_free(&answer->arena);
-        answer->arena = run->arena;
-        answer->index = run->index;
+        lsp_index_free(answer->index);
+        answer->index = run->decoded;
+        run->decoded = nullptr;
         answer->generation = run->generation;
-        run->arena = {};
+        array_free(&answer->marks);
+        answer->marks = run->marks;
+        run->marks = {};
+        free((void *)answer->reasons.data);
+        answer->reasons = run->reasons.count ? lsp_heap_copy(run->reasons) : String{};
     }
     answer->last = run->outcome;
     answer->exit_status = run->result.exit_code;
     free((void *)answer->why.data);
     answer->why = run->why.count ? lsp_heap_copy(run->why) : String{};
+    answer->limit = run->milliseconds;
+}
+
+// Where the edits of the open document `d` that the answer maps through
+// begin: true with *from the number of the first, when it maps through
+// them (lsp_answer_file_map's rules); false when it doesn't, its index not
+// holding d's file, or holding another text of it.
+static bool lsp_answer_edits_from(const Program_Answer *answer, const Lsp_Document *d, u64 index_hash, s64 *from) {
+    for (s64 i = 0; i < answer->marks.count; i++) {
+        const Lsp_Text_Mark *mark = &answer->marks.data[i];
+        if (mark->serial != d->serial) continue;
+        *from = mark->next_edit;
+        return mark->hash == index_hash && mark->next_edit >= d->edits_from;
+    }
+    // Opened after the check began: through every edit since its opening,
+    // when it was opened with the text the index read.
+    *from = 0;
+    return d->open_hash == index_hash && d->edits_from == 0;
+}
+
+// Forgets the edits of the open document `d` that nothing maps through any
+// more: those before the first that an answer (lsp_answer_edits_from) or a
+// check that runs, whose answer will be its marks', may still need.
+static void lsp_forget_edits(Lsp_Server *s, Lsp_Document *d) {
+    s64 lowest = d->edits_from + d->edits.count;
+    String key = d->path.count ? os_fold_case(&s->scratch, d->path) : String{};
+    for (s64 i = 0; key.count && i < s->answers.count; i++) {
+        const Program_Answer *answer = &s->answers[i];
+        s32 file = answer->index ? lsp_index_file(answer->index, key) : -1;
+        s64 from = 0;
+        if (file >= 0 && lsp_answer_edits_from(answer, d, answer->index->files[file].hash, &from) && from < lowest) {
+            lowest = from;
+        }
+    }
+    for (s64 i = 0; i < s->runs.count; i++) {
+        const Check_Run *run = s->runs[i];
+        for (s64 k = 0; k < run->marks.count; k++) {
+            const Lsp_Text_Mark *mark = &run->marks.data[k];
+            if (mark->serial == d->serial && mark->next_edit < lowest) lowest = mark->next_edit;
+        }
+    }
+    lsp_document_forget_edits(d, lowest);
+}
+
+bool lsp_answer_file_map(Lsp_Server *s, const Program_Answer *answer, s32 file, Arena *a, Lsp_File_Map *out) {
+    *out = {};
+    out->document = -1;
+    const Lsp_Index_File *f = &answer->index->files[file];
+    if (f->made) return false;
+    for (s64 i = 0; i < s->documents.count; i++) {
+        const Lsp_Document *d = &s->documents[i];
+        if (!d->path.count || !string_eq(os_fold_case(a, d->path), f->key)) continue;
+        s64 from = 0;
+        if (!lsp_answer_edits_from(answer, d, f->hash, &from)) return false;
+        out->text = String{d->text.data, d->text.count};
+        out->document = i;
+        out->edits = d->edits.data + (from - d->edits_from);
+        out->count = d->edits_from + d->edits.count - from;
+        return true;
+    }
+    String text = {};
+    if (!os_read_file(a, f->path, &text) || hash_string(text) != f->hash) return false;
+    out->text = text;
+    out->from_disk = true;
+    return true;
 }
 
 // A check ended (its worker posted it, or it couldn't start): its slot
@@ -1292,7 +1421,10 @@ static void lsp_checked(Lsp_Server *s, Check_Run *run) {
     bool kept = checks_finished(&s->checks, run->program, run->generation, s->now);
     if (kept) {
         lsp_log_check(s, run);
-        lsp_keep_answer(s, run);  // its index, when kept, stays where run->index points
+        lsp_keep_answer(s, run);  // its tree stays where run->index points, until the run is freed
+        // The answer it replaced, and the run, may have been the last to
+        // map through a document's older edits.
+        for (s64 i = 0; i < s->documents.count; i++) lsp_forget_edits(s, &s->documents[i]);
     }
     if (s->setup.checked) s->setup.checked(s->setup.checked_data, run);
     lsp_run_free(run);
@@ -1317,6 +1449,13 @@ static void lsp_start_check(Lsp_Server *s, s64 program, s64 generation) {
     for (s64 i = 0; i < s->setup.checker.count; i++) array_add(&run->argv, string_copy(&run->own, s->setup.checker[i]));
     run->directory = string_copy(&run->own, lsp_check_directory(s, p->main));
     run->input = string_copy(&run->own, check_input(s, p));
+    // The marks of the texts the input holds (lsp.h's Checks).
+    for (s64 i = 0; i < s->documents.count; i++) {
+        const Lsp_Document *d = &s->documents[i];
+        if (d->path.count == 0) continue;
+        String text = {d->text.data, d->text.count};
+        array_add(&run->marks, Lsp_Text_Mark{d->serial, d->edits_from + d->edits.count, hash_string(text)});
+    }
     run->milliseconds = s->settings.check_timeout;
     run->stop = lsp_stop_make();
     if (run->stop) {
@@ -1577,10 +1716,12 @@ static bool lsp_same_source(String x, String y) {
 }
 
 // textDocument/didOpen: the document and its text, kept until its
-// didClose. A document opened again, which the client shouldn't do, gets
-// the new text. A file's text is scanned in place of the file's, and the
-// programs worked out again: a document the scan doesn't hold is a program
-// of its own while it's open. Its programs are checked with its text,
+// didClose, with a serial of its own (Lsp_Document.serial) and its text's
+// hash. A document opened again, which the client shouldn't do, gets the
+// new text, recorded as an edit of all of the old one when it differs. A
+// file's text is scanned in place of the file's, and the programs worked
+// out again: a document the scan doesn't hold is a program of its own
+// while it's open. Its programs are checked with its text,
 // unless it's what they read already: the file's on the disk, or the text
 // it held when it was open already.
 static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
@@ -1600,10 +1741,16 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
         lsp_path_from_uri(&s->scratch, uri, &path);  // none for a URI that isn't a file's
         same = path.count && os_read_file(&s->scratch, path, &disk) && lsp_same_source(disk, text);
         lsp_document_name(&d, uri, path);
+        d.serial = ++s->last_serial;
+        d.open_hash = hash_string(text);
         array_add(&s->documents, d);
         index = s->documents.count - 1;
     } else {
-        same = lsp_same_source(String{s->documents[index].text.data, s->documents[index].text.count}, text);
+        String old = {s->documents[index].text.data, s->documents[index].text.count};
+        same = lsp_same_source(old, text);
+        // A new text, which offsets into the old one can't map through: an
+        // edit of all of it.
+        if (!string_eq(old, text)) array_add(&s->documents[index].edits, Lsp_Edit{0, old.count, text.count});
     }
     Lsp_Document *d = &s->documents[index];
     d->version = version;
@@ -1649,6 +1796,9 @@ static void lsp_did_change(Lsp_Server *s, String method, const Json *params) {
             break;
         }
     }
+    // With no check to come, as with the check setting off, the edits
+    // would pile up until one answers.
+    lsp_forget_edits(s, d);
     if (d->path.count) s->texts_changed = true;
     lsp_request_edited(s, d->path, {});
 }
@@ -1675,7 +1825,7 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     bool same = path.count && os_read_file(&s->scratch, path, &disk) &&
                 lsp_same_source(disk, String{s->documents[index].text.data, s->documents[index].text.count});
     Array<s64> before = {};
-    if (path.count) workspace_programs_of(&s->workspace, path, &before);
+    if (path.count) lsp_programs_of(s, path, &before);
     lsp_document_free(&s->documents[index]);
     s64 after = s->documents.count - index - 1;
     if (after > 0) {
@@ -1698,7 +1848,7 @@ static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
     }
     if (s->settings.check != LSP_CHECK_ON_SAVE || !lsp_path_from_uri(&s->scratch, uri, &path)) return;
     Array<s64> ids = {};
-    workspace_programs_of(&s->workspace, path, &ids);
+    lsp_programs_of(s, path, &ids);
     lsp_request_checks(s, ids, s->now, 0);
     array_free(&ids);
 }

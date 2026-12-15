@@ -720,12 +720,14 @@
 // status must be NAME.exit's (0 without one) and its stderr NAME.err's, or
 // empty without one, compared line by line once both are sorted, since C
 // runtimes flush what a #run printed in either order. With 0, its stdout
-// must be one JSON object, the index, which the runner checks and dumps
-// (lsp_index_dump): each file's hash must be hash_string's of the text it
-// read, its overlay's or the disk's, and the dump, a line for each entry,
-// its places as PATH:L:C converted back from the index's offsets, must be
-// NAME.out, or, for an index that differs by system, NAME.windows.out or
-// NAME.linux.out, the host's; with any other, its stdout must be empty. Each
+// must be one JSON object, the index, which rig lsp must read as one
+// (lsp_index_read: every id and range in bounds, every word known), and
+// which the runner checks and dumps (lsp_index_dump): each file's hash
+// must be hash_string's of the text it read, its overlay's or the
+// disk's, and the dump, a line for each entry, its places as PATH:L:C
+// converted back from the index's offsets, must be NAME.out, or, for an
+// index that differs by system, NAME.windows.out or NAME.linux.out, the
+// host's; with any other, its stdout must be empty. Each
 // is reported as `lsp index tests/lsp/index/NAME`.
 //
 // Then rig check on every program of tests/run and tests/errors (not
@@ -744,8 +746,9 @@
 // messages name the files as rig check's do: trusted, its index's
 // diagnostics, each shown as rig check's first line of a message, PATH:L:C:
 // error: MESSAGE, must be the head lines of what rig check prints (none for
-// tests/run), its stderr empty; or, for a program whose #run calls exit(),
-// which gives no index, its exit status and stderr rig check's
+// tests/run), its stderr empty, and rig lsp must read its index as one;
+// or, for a program whose #run calls exit(), which gives no index, its
+// exit status and stderr rig check's
 // (lsp_index_error_test, lsp_index_run_test). Untrusted, of those that
 // answered trusted, its diagnostics must be among the trusted ones: a check
 // that runs no compile-time code says nothing the program doesn't have
@@ -897,10 +900,12 @@
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
 // rig lsp-check's input and index (lsp_index_tests): JSON, and archive.cpp
-// before it for its utf8_put, which writes a \u escape's character; both
-// need only what is included above.
+// before it for its utf8_put, which writes a \u escape's character; then
+// the index read into memory as rig lsp reads it (lsp_index.h), which every
+// index the tests make must pass. All need only what is included above.
 #include "../src/archive.cpp"
 #include "../src/json.cpp"
+#include "../src/lsp_index.cpp"
 
 // The host's suffixes of an executable and an object file, and its
 // debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
@@ -6492,8 +6497,22 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
 // as PATH:L:C, Rig's lines and columns, so a .out reads as a program's
 // messages do, and the conversion from offsets is tested on the way.
 
+// Whether rig lsp reads `index` as an index (lsp_index_read: every id and
+// range in it in bounds, every word one it knows): false with *why,
+// "rig lsp would refuse the index: WHY", when it wouldn't.
+static bool lsp_index_decodes(Arena *a, const Json *index, String *why) {
+    Lsp_Index *decoded = nullptr;
+    String refused = {};
+    if (lsp_index_read(a, index, &decoded, &refused)) {
+        lsp_index_free(decoded);
+        return true;
+    }
+    *why = string_printf(a, "rig lsp would refuse the index: " STR_FMT, STR_ARG(refused));
+    return false;
+}
+
 // A file of an index, as its dump shows it.
-struct Lsp_Index_File {
+struct Lsp_Dump_File {
     String shown;  // its path from tests/lsp/index, '/' between names; <MODULE> for a read-only module's
                    // module.rig, <MODULE>/NAME for its other files
     String text;   // the text it was checked with, its overlay's or the disk's; none for a made file
@@ -6503,7 +6522,7 @@ struct Lsp_Index_File {
 };
 
 // A declaration of an index, as a dump shows it.
-struct Lsp_Index_Declaration {
+struct Lsp_Dump_Declaration {
     s64 file, at;
     s64 line, col;  // at's
     String name;
@@ -6511,7 +6530,7 @@ struct Lsp_Index_Declaration {
 };
 
 // A scope of an index, as a dump shows it: its file and its start, L:C.
-struct Lsp_Index_Scope {
+struct Lsp_Dump_Scope {
     s64 file;
     String start;
 };
@@ -6620,10 +6639,10 @@ static String lsp_index_text(Arena *a, String what, String path, String hash, bo
 
 // The place `at` of file `file` of `files`, as "PATH:L:C", in *shown; or
 // why it's no place of a file the index holds.
-static String lsp_index_place(Arena *a, Array<Lsp_Index_File> files, s64 file, s64 at, String *shown, s64 *line,
+static String lsp_index_place(Arena *a, Array<Lsp_Dump_File> files, s64 file, s64 at, String *shown, s64 *line,
                               s64 *col) {
     if (file < 0 || file >= files.count) return string_printf(a, "a place in file %lld, which isn't one", (long long)file);
-    const Lsp_Index_File *f = &files[file];
+    const Lsp_Dump_File *f = &files[file];
     if (f->made) return string_printf(a, "a place in " STR_FMT ", a made file", STR_ARG(f->shown));
     if (at < 0 || at > f->text.count) {
         return string_printf(a, "offset %lld, outside " STR_FMT "'s %lld bytes", (long long)at, STR_ARG(f->shown),
@@ -6655,7 +6674,7 @@ static String lsp_index_module_names(Arena *a, const Json *modules, const Json *
 // A range [start, end] of file `file` of an index, the JSON array `range`,
 // as "L:C-L:C" in *shown, its start's line and column in *line and *col.
 // Or why it isn't one.
-static String lsp_index_range(Arena *a, Array<Lsp_Index_File> files, s64 file, const Json *range, String *shown,
+static String lsp_index_range(Arena *a, Array<Lsp_Dump_File> files, s64 file, const Json *range, String *shown,
                               s64 *line, s64 *col) {
     s64 start = -1, end = -1, end_line = 0, end_col = 0;
     String ignored = {};
@@ -6676,7 +6695,7 @@ static String lsp_index_range(Arena *a, Array<Lsp_Index_File> files, s64 file, c
 // The declarations, references, strings, scopes, types, calls and unchecked
 // ranges of `index` (lsp_check.h's) as a dump's lines, added to *lines:
 // those of the project's files alone. Or why they aren't right.
-static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File> files,
+static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> files,
                               Array<Lsp_Index_Line> *lines) {
     const Json *declarations = json_get(index, "declarations");
     const Json *references = json_get(index, "references");
@@ -6692,12 +6711,12 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
         }
     }
     String why = {};
-    Array<Lsp_Index_Declaration> declared = {};
-    Array<Lsp_Index_Scope> scopes = {};
+    Array<Lsp_Dump_Declaration> declared = {};
+    Array<Lsp_Dump_Scope> scopes = {};
     // First what the lines name: each declaration's place, each scope's start.
     for (s64 i = 0; i < declarations->count && !why.count; i++) {
         const Json *d = declarations->items[i];
-        Lsp_Index_Declaration declaration = {};
+        Lsp_Dump_Declaration declaration = {};
         if (!json_string(json_get(d, "name"), &declaration.name) || !json_s64(json_get(d, "file"), &declaration.file) ||
             !json_s64(json_get(d, "at"), &declaration.at)) {
             why = string_printf(a, "declarations[%lld] lacks its name, file or place", (long long)i);
@@ -6709,7 +6728,7 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
             why = string_printf(a, "declarations[%lld]: " STR_FMT, (long long)i, STR_ARG(why));
             break;
         }
-        const Lsp_Index_File *f = &files[declaration.file];
+        const Lsp_Dump_File *f = &files[declaration.file];
         String written = string_slice(f->text, declaration.at,
                                       declaration.at + declaration.name.count <= f->text.count ? declaration.name.count : 0);
         if (!string_eq(written, declaration.name)) {
@@ -6724,7 +6743,7 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
     }
     for (s64 i = 0; i < scopes_json->count && !why.count; i++) {
         const Json *s = scopes_json->items[i];
-        Lsp_Index_Scope scope = {};
+        Lsp_Dump_Scope scope = {};
         String range = {};
         s64 line = 0, col = 0;
         if (!json_s64(json_get(s, "file"), &scope.file)) {
@@ -6743,7 +6762,7 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Index_File>
     // only for the project's files.
     for (s64 i = 0; i < declarations->count && !why.count; i++) {
         const Json *d = declarations->items[i];
-        const Lsp_Index_Declaration *declaration = &declared[i];
+        const Lsp_Dump_Declaration *declaration = &declared[i];
         String kind = {}, display = {}, range = {};
         s64 line = 0, col = 0;
         if (!json_string(json_get(d, "kind"), &kind) || !json_string(json_get(d, "display"), &display)) {
@@ -7078,12 +7097,12 @@ static String lsp_index_dump(Arena *a, const Json *index, String directory, Arra
     if (loaded && (!modules || modules->kind != JSON_ARRAY)) return str("the index has no 'modules'");
     if (!loaded && modules) return str("an index not loaded has 'modules'");
 
-    Array<Lsp_Index_File> files = {};
+    Array<Lsp_Dump_File> files = {};
     Array<Lsp_Index_Line> lines = {};
     String why = {};
     for (s64 i = 0; i < files_json->count && !why.count; i++) {
         const Json *f = files_json->items[i];
-        Lsp_Index_File file = {};
+        Lsp_Dump_File file = {};
         String path = {}, hash = {};
         s64 module = -1;
         bool made = false;
@@ -7391,6 +7410,8 @@ static String lsp_index_test(Arena *a, String rig, String name) {
             String dump = {};
             if (!json_parse(a, result.out, &index, &why)) {
                 why = string_printf(a, "stdout isn't JSON: " STR_FMT, STR_ARG(why));
+            } else if (!lsp_index_decodes(a, index, &why)) {
+                // rig lsp would refuse it: why is said.
             } else {
                 why = lsp_index_dump(a, index, directory, overlay_paths, overlay_texts, &dump);
                 if (!why.count && !string_eq(dump, without_carriage_returns(a, expected))) {
@@ -8547,6 +8568,7 @@ static String lsp_index_check_in(Arena *a, String rig, const Program_Dir *place,
     if (result->err.count) return with_stderr(a, str("rig lsp-check wrote to stderr"), result->err);
     Json *index = nullptr;
     if (!json_parse(a, result->out, &index, &why)) return string_printf(a, "stdout isn't JSON: " STR_FMT, STR_ARG(why));
+    if (!lsp_index_decodes(a, index, &why)) return why;
     said->answered = true;
     return lsp_index_heads(a, index, place, &said->heads);
 }

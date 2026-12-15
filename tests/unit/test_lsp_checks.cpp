@@ -17,7 +17,12 @@
 // closed, a document opened or closed with its file's text asking for no
 // check, the child's directory, an edit's pause and rank, the rank of a
 // file two programs load, the time limit in the log, and exit stopping the
-// children.
+// children. Then, with the stand-in's mode index, answering with indexes
+// the tests write: the index kept decoded, one refused, why a program
+// couldn't be loaded, the marks of the open texts a check read and what a
+// file of its index maps through now (a document's edits since, a closed
+// file's disk, a stale text), the edits forgotten once nothing maps
+// through them, and a file's programs by what their indexes list.
 
 #include "test.h"
 
@@ -368,10 +373,12 @@ static void checks_test_checked(void *data, const Check_Run *run) {
     lsp_unlock(t->lock);
 }
 
-// Begins a test whose child runs MODE [ARG]; with no MODE, a program that
-// isn't there. At most `limit` checks run at once.
+// Begins a test whose child runs MODE [ARG [ARG2]]; with no MODE, a
+// program that isn't there. Mode index's DIR, its ARG, is the test's
+// folder, where the test writes each NAME.json (checks_write_index), and
+// ARG2 its MS. At most `limit` checks run at once.
 static void checks_begin(Checks_Test *t, const char *name, const char *mode, const char *arg = nullptr,
-                         s32 limit = 2) {
+                         const char *arg2 = nullptr, s32 limit = 2) {
     *t = {};
     t->arena = arena_make();
     t->folder = programs_folder(&t->arena, name);
@@ -381,8 +388,9 @@ static void checks_begin(Checks_Test *t, const char *name, const char *mode, con
     CHECK(lsp_path_from_uri(&t->arena, t->uri, &t->folder));
     t->main = path_join(&t->arena, t->folder, str("main.rig"));
     t->world = path_join(&t->arena, t->folder, str("world.rig"));
+    if (mode && strcmp(mode, "index") == 0) arg = string_cstr(&t->arena, t->folder);
     if (mode) {
-        t->checker = child_argv(&t->arena, mode, arg);
+        t->checker = child_argv(&t->arena, mode, arg, arg2);
     } else {
         array_add(&t->checker, str(".build/no-such-program"));
     }
@@ -700,14 +708,6 @@ TEST(lsp_checks_no_json) {
     checks_end(&t);
 }
 
-// The index of a program's answer as JSON, in the arena; "" for none.
-static String checks_answer_index(Arena *a, const Program_Answer *answer) {
-    if (!answer || !answer->index) return string_printf(a, "");
-    Json_Writer w = {};
-    json_write_json(&w, answer->index);
-    return json_take(a, &w);
-}
-
 TEST(lsp_checks_answer_outlasts_a_failed_check) {
     // A check that gives no answer leaves the program's newest answer, its
     // index and generation, as they were, and says how it ended. The
@@ -720,7 +720,11 @@ TEST(lsp_checks_answer_outlasts_a_failed_check) {
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 1);
     s64 program = t.seen.count ? t.seen[0].program : -1;
-    const char *index = string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", true));
+    // The index kept: the answer keeps it decoded, the tree gone with its
+    // run, so it's known by where it is.
+    Program_Answer *first = lsp_program_answer(t.server, program);
+    const Lsp_Index *index = first ? first->index : nullptr;
+    CHECK(index != nullptr);
     struct Step {
         const char *mode;
         s32 exit_status;
@@ -737,7 +741,7 @@ TEST(lsp_checks_answer_outlasts_a_failed_check) {
         Program_Answer *answer = lsp_program_answer(t.server, program);
         CHECK(answer != nullptr);
         if (!answer) continue;
-        CHECK_STR(checks_answer_index(&t.arena, answer), index);
+        CHECK(answer->index == index);
         CHECK_EQ(answer->generation, 1);
         CHECK_EQ(answer->last, CHECK_NO_ANSWER);
         CHECK_EQ(answer->exit_status, steps[i].exit_status);
@@ -750,7 +754,10 @@ TEST(lsp_checks_answer_outlasts_a_failed_check) {
     CHECK_EQ(t.seen.count, 5);
     Program_Answer *answer = lsp_program_answer(t.server, program);
     CHECK(answer && answer->generation == 5 && answer->last == CHECK_ANSWERED);
-    CHECK_STR(checks_answer_index(&t.arena, answer), index);
+    CHECK(answer && answer->index && answer->index->loaded && answer->index->files.count == 0);
+    if (t.seen.count == 5) {
+        CHECK_STR(t.seen[4].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", true)));
+    }
     checks_end(&t);
 }
 
@@ -790,6 +797,7 @@ TEST(lsp_checks_time_limit) {
         CHECK(t.seen[0].took < 2000);
         Program_Answer *answer = lsp_program_answer(t.server, t.seen[0].program);
         CHECK(answer && !answer->index && answer->last == CHECK_TIMED_OUT);
+        if (answer) CHECK_EQ(answer->limit, 300);  // what its message will say
     }
     CHECK(contains(checks_log(&t), checks_line(&t, "checking %s took longer than 0.3 s and was stopped", t.main)));
     checks_end(&t);
@@ -1147,7 +1155,7 @@ TEST(lsp_checks_directory) {
 TEST(lsp_checks_edit_pause_and_rank) {
     // One check at a time, of main.rig and other.rig, a program of its own.
     Checks_Test t;
-    checks_begin(&t, "lsp_checks_edit_pause_and_rank", "echo", nullptr, 1);
+    checks_begin(&t, "lsp_checks_edit_pause_and_rank", "echo", nullptr, nullptr, 1);
     programs_write(&t.arena, t.folder, "other.rig", "main :: () {}\n");
     String other = path_join(&t.arena, t.folder, str("other.rig"));
     checks_initialize(&t, "");
@@ -1184,7 +1192,7 @@ TEST(lsp_checks_rank_of_a_shared_file) {
     // loaded by two programs, main.rig and app.rig, and other.rig is a
     // program of its own. One check at a time.
     Checks_Test t;
-    checks_begin(&t, "lsp_checks_rank_of_a_shared_file", "echo", nullptr, 1);
+    checks_begin(&t, "lsp_checks_rank_of_a_shared_file", "echo", nullptr, nullptr, 1);
     programs_write(&t.arena, t.folder, "app.rig", CHECKS_MAIN);
     programs_write(&t.arena, t.folder, "other.rig", "main :: () {}\n");
     String other = path_join(&t.arena, t.folder, str("other.rig"));
@@ -1213,6 +1221,305 @@ TEST(lsp_checks_rank_of_a_shared_file) {
         CHECK_EQ(t.seen[7].program, roots[1]);
     }
     array_free(&roots);
+    checks_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// The index kept, the texts it was read from, and the programs of a file,
+// with the stand-in's mode index: the tests write each index it answers.
+
+// `text`'s hash as an index writes it, 16 lower-case hex digits.
+static String checks_hash(Arena *a, const char *text) {
+    return string_printf(a, "%016llx", (unsigned long long)hash_string(str(text)));
+}
+
+// An index's entry for the project file at `path`, checked with `text`.
+static String checks_index_file(Arena *a, String path, const char *text) {
+    Json_Writer w = {};
+    json_write_string(&w, path);
+    String path_json = json_take(a, &w);
+    return string_printf(a, "{\"path\":" STR_FMT ",\"project\":true,\"hash\":\"" STR_FMT "\"}", STR_ARG(path_json),
+                         STR_ARG(checks_hash(a, text)));
+}
+
+// Writes the test folder's NAME.json, what the stand-in answers for
+// NAME.rig's program.
+static void checks_write_index(Checks_Test *t, const char *name, String json) {
+    String file = string_printf(&t->arena, "%s.json", name);
+    programs_write(&t->arena, t->folder, string_cstr(&t->arena, file), string_cstr(&t->arena, json));
+}
+
+// The id of the program whose main file is at `path`, or -1.
+static s64 checks_program(Checks_Test *t, String path) {
+    for (s64 i = 0; i < t->server->workspace.programs.count; i++) {
+        if (string_eq(t->server->workspace.programs[i].main, path)) return t->server->workspace.programs[i].id;
+    }
+    return -1;
+}
+
+TEST(lsp_checks_keep_a_compact_index) {
+    // echo's output, its input back, is a JSON object that holds none of an
+    // index's keys: an empty index. The checked hook still reads the tree,
+    // which goes with the run.
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_keep_a_compact_index", "echo");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    if (t.seen.count == 1) {
+        CHECK_STR(t.seen[0].index, string_cstr(&t.arena, checks_input(&t.arena, t.main, "program", true)));
+        Program_Answer *answer = lsp_program_answer(t.server, t.seen[0].program);
+        CHECK(answer && answer->index && answer->index->loaded && answer->index->files.count == 0 &&
+              answer->index->diagnostics.count == 0 && answer->index->preload == -1);
+    }
+    checks_end(&t);
+
+    // An output that is JSON but no index is no answer: the one before
+    // stays.
+    checks_begin(&t, "lsp_checks_keep_a_compact_index", "index");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    s64 program = checks_program(&t, t.main);
+    Program_Answer *answer = lsp_program_answer(t.server, program);
+    const Lsp_Index *kept = answer ? answer->index : nullptr;
+    CHECK(kept != nullptr);
+    checks_write_index(&t, "main", str("{\"loaded\":true,\"files\":5}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    if (t.seen.count == 2) CHECK_EQ(t.seen[1].outcome, CHECK_NO_ANSWER);
+    answer = lsp_program_answer(t.server, program);
+    CHECK(answer && answer->index == kept && answer->generation == 1 && answer->last == CHECK_NO_ANSWER);
+    if (answer) CHECK_STR(answer->why, "files must be a list");
+    CHECK(contains(checks_log(&t),
+                   checks_line(&t, "rig lsp-check's output for %s isn't an index: files must be a list", t.main)));
+    // An index of a program that couldn't be loaded is an answer, which
+    // keeps why from the child's stderr: its "rig: error: " lines alone.
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena, "{\"loaded\":false,\"files\":[" STR_FMT "],\"diagnostics\":[]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN))));
+    programs_write(&t.arena, t.folder, "main.err",
+                   "a #run printed this\nrig: error: X:1: rig.lock format 9 isn't one this rig reads; it reads 1\r\n"
+                   "rig: error: another\n");
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    answer = lsp_program_answer(t.server, program);
+    CHECK(answer && answer->index && !answer->index->loaded && answer->index->files.count == 1 &&
+          answer->generation == 3 && answer->last == CHECK_ANSWERED);
+    if (answer) CHECK_STR(answer->reasons, "X:1: rig.lock format 9 isn't one this rig reads; it reads 1\nanother\n");
+    // A loaded one has none.
+    checks_write_index(&t, "main", str("{}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    answer = lsp_program_answer(t.server, program);
+    CHECK(answer && answer->index && answer->index->loaded && answer->generation == 4);
+    if (answer) CHECK_STR(answer->reasons, "");
+    checks_end(&t);
+}
+
+TEST(lsp_checks_mark_open_texts) {
+    // main.rig opened, edited twice and saved, which starts its check; a
+    // third edit comes while it runs, which with onSave doesn't stop it.
+    // Its index read the text after two edits, and world.rig's from the
+    // disk.
+    const char *one = "#load \"world.rig\";\nmain :: () { a(); }\n";
+    const char *two = "#load \"world.rig\";\nmain :: () { b(); }\n";
+    const char *three = "#load \"world.rig\";\nmain :: () { c(); }\n";
+    const char *world = "greet :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_mark_open_texts", "index", nullptr, "300");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena, "{\"files\":[" STR_FMT "," STR_FMT "]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, two)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, world))));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_post(t.server, checks_change(&t.arena, t.main, 2, one));
+    programs_post(t.server, checks_change(&t.arena, t.main, 3, two));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, checks_save(&t.arena, t.main), now);
+    lsp_run_checks(t.server, now);
+    CHECK_EQ(t.server->runs.count, 1);
+    lsp_handle(t.server, checks_change(&t.arena, t.main, 4, three), now);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    if (t.seen.count == 2) CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
+
+    Program_Answer *answer = lsp_program_answer(t.server, checks_program(&t, t.main));
+    CHECK(answer && answer->index && answer->index->files.count == 2 && t.server->documents.count == 1);
+    if (!answer || !answer->index || answer->index->files.count != 2 || t.server->documents.count != 1) {
+        checks_end(&t);
+        return;
+    }
+    // Its mark of main.rig: the next edit was the third, number 2, and the
+    // text the one after two edits.
+    const Lsp_Document *d = &t.server->documents[0];
+    s64 marks = 0;
+    for (s64 i = 0; i < answer->marks.count; i++) {
+        if (answer->marks[i].serial != d->serial) continue;
+        marks++;
+        CHECK_EQ(answer->marks[i].next_edit, 2);
+        CHECK(answer->marks[i].hash == hash_string(str(two)));
+    }
+    CHECK_EQ(marks, 1);
+    // main.rig maps through the third edit alone.
+    Arena a = arena_make();
+    Lsp_File_Map map = {};
+    CHECK(lsp_answer_file_map(t.server, answer, 0, &a, &map));
+    CHECK_STR(map.text, three);
+    CHECK(!map.from_disk);
+    CHECK_EQ(map.document, 0);
+    CHECK_EQ(map.count, 1);
+    if (map.count == 1) {
+        CHECK_EQ(map.edits[0].start, 0);
+        CHECK_EQ(map.edits[0].end, (s64)strlen(two));
+        CHECK_EQ(map.edits[0].inserted, (s64)strlen(three));
+    }
+    // world.rig, never opened: the disk's text, with no edits.
+    CHECK(lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    CHECK_STR(map.text, world);
+    CHECK(map.from_disk);
+    CHECK_EQ(map.document, -1);
+    CHECK_EQ(map.count, 0);
+    // Changed on the disk, its text isn't the index's: stale.
+    programs_write(&t.arena, t.folder, "world.rig", "greet :: () { x := 1; }\n");
+    CHECK(!lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    // Opened after the check began, with the index's text: through every
+    // edit since it opened, none yet.
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, world));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK(lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    CHECK_STR(map.text, world);
+    CHECK(!map.from_disk);
+    CHECK_EQ(map.document, 1);
+    CHECK_EQ(map.count, 0);
+    // Edited, through that edit. Opened again while open, which the client
+    // shouldn't do, with another text: an edit of all of it, through which
+    // nothing of the old text maps.
+    const char *edited = "greet :: () { y := 2; }\n";
+    programs_post(t.server, checks_change(&t.arena, t.world, 2, edited));
+    programs_run(t.server);
+    CHECK(lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    CHECK_EQ(map.count, 1);
+    const char *reopened = "greet :: () {}\n\n";
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, reopened));
+    programs_run(t.server);
+    CHECK(lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    CHECK_EQ(map.count, 2);
+    if (map.count == 2) {
+        CHECK_EQ(map.edits[1].start, 0);
+        CHECK_EQ(map.edits[1].end, (s64)strlen(edited));
+        CHECK_EQ(map.edits[1].inserted, (s64)strlen(reopened));
+    }
+    // Opened again with the same text: nothing recorded.
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, reopened));
+    programs_run(t.server);
+    CHECK(lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    CHECK_EQ(map.count, 2);
+    // Closed, and opened with another text than the index's: stale.
+    programs_post(t.server, programs_document(&t.arena, "didClose", t.world, ""));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () { z := 3; }\n"));
+    programs_run(t.server);
+    CHECK(!lsp_answer_file_map(t.server, answer, 1, &a, &map));
+    arena_free(&a);
+    checks_end(&t);
+}
+
+TEST(lsp_checks_trim_edits) {
+    // Once an answer is kept, an open document's edits before the first any
+    // answer or running check maps through are forgotten.
+    const char *one = "#load \"world.rig\";\nmain :: () { a(); }\n";
+    const char *two = "#load \"world.rig\";\nmain :: () { b(); }\n";
+    const char *three = "#load \"world.rig\";\nmain :: () { c(); }\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_trim_edits", "index");
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    // The first check of main.rig open, after one edit, number 0: its
+    // answer maps through the edits from 1 on.
+    checks_write_index(&t, "main", string_printf(&t.arena, "{\"files\":[" STR_FMT "]}",
+                                                 STR_ARG(checks_index_file(&t.arena, t.main, one))));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_post(t.server, checks_change(&t.arena, t.main, 2, one));
+    programs_post(t.server, checks_save(&t.arena, t.main));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK_EQ(t.server->documents.count, 1);
+    if (t.server->documents.count == 1) {
+        CHECK_EQ(t.server->documents[0].edits_from, 1);
+        CHECK_EQ(t.server->documents[0].edits.count, 0);
+    }
+    // The second, after two more edits, with one more while it runs: the
+    // edits before its mark, 3, go.
+    programs_post(t.server, checks_change(&t.arena, t.main, 3, two));
+    programs_post(t.server, checks_change(&t.arena, t.main, 4, three));
+    programs_run(t.server);
+    checks_write_index(&t, "main", string_printf(&t.arena, "{\"files\":[" STR_FMT "]}",
+                                                 STR_ARG(checks_index_file(&t.arena, t.main, three))));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, checks_save(&t.arena, t.main), now);
+    lsp_run_checks(t.server, now);
+    CHECK_EQ(t.server->runs.count, 1);
+    lsp_handle(t.server, checks_change(&t.arena, t.main, 5, one), now);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    if (t.server->documents.count == 1) {
+        CHECK_EQ(t.server->documents[0].edits_from, 3);
+        CHECK_EQ(t.server->documents[0].edits.count, 1);
+    }
+    checks_end(&t);
+}
+
+TEST(lsp_checks_programs_of_an_index) {
+    // elsewhere.rig, under no workspace folder, which no scan reaches: the
+    // index of main.rig's program lists it, so it's that program's.
+    Checks_Test t;
+    checks_begin(&t, "lsp_checks_programs_of_an_index", "index");
+    String elsewhere = programs_folder(&t.arena, "lsp_checks_programs_of_an_index_elsewhere");
+    CHECK(lsp_path_from_uri(&t.arena, lsp_uri_from_path(&t.arena, elsewhere), &elsewhere));
+    const char *text = "x :: 1;\n";
+    programs_write(&t.arena, elsewhere, "elsewhere.rig", text);
+    String loose = path_join(&t.arena, elsewhere, str("elsewhere.rig"));
+    checks_write_index(&t, "main", string_printf(&t.arena, "{\"files\":[" STR_FMT "," STR_FMT "]}",
+                                                 STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN)),
+                                                 STR_ARG(checks_index_file(&t.arena, loose, text))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    s64 main = checks_program(&t, t.main);
+    Array<s64> ids = {};
+    lsp_programs_of(t.server, loose, &ids);
+    CHECK_EQ(ids.count, 1);
+    if (ids.count == 1) CHECK_EQ(ids[0], main);
+    // Open, it's a program of its own too, the scan's, which comes first.
+    programs_post(t.server, programs_document(&t.arena, "didOpen", loose, text));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    ids.count = 0;
+    lsp_programs_of(t.server, loose, &ids);
+    CHECK_EQ(ids.count, 2);
+    if (ids.count == 2) {
+        CHECK_EQ(ids[0], checks_program(&t, loose));
+        CHECK_EQ(ids[1], main);
+    }
+    array_free(&ids);
+    // Its edit asks for main.rig's check too.
+    const char *checked = checks_line(&t, "checked %s (program) in ", t.main);
+    String line = str(checked);
+    line.count--;  // its time and line break vary
+    CHECK_EQ(count_of(checks_log(&t), string_cstr(&t.arena, line)), 1);
+    programs_post(t.server, checks_change(&t.arena, loose, 2, "x :: 2;\n"));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_EQ(count_of(checks_log(&t), string_cstr(&t.arena, line)), 2);
     checks_end(&t);
 }
 
