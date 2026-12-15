@@ -331,6 +331,7 @@ static void lsp_document_name(Lsp_Document *d, String uri, String path) {
 static void lsp_document_free(Lsp_Document *d) {
     free((void *)d->uri.data);
     array_free(&d->text);
+    array_free(&d->edits);
     *d = {};
 }
 
