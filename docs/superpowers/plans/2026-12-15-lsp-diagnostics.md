@@ -36,7 +36,7 @@
 ## Global Constraints
 
 - **Base:** `main` at `4b652df2`. Every line number below was checked there.
-  - Branch `issue/311-lsp-diagnostics`, worktree `C:\dev\rig-wt\311b` (WSL: `~/rig-wt/311b`).
+  - Branch `issue/311-lsp-diagnostics`, worktree `C:\dev\rig-wt\311` (WSL: `~/rig-wt/311`).
   - This plan is the first commit, as `docs/superpowers/plans/2026-12-15-lsp-diagnostics.md`.
 - **Unchanged:**
   - Every other command's behaviour and output, `rig lsp-check`'s input and index included (`lsp_check.h`), and `rig build`'s output byte for byte.
@@ -48,25 +48,25 @@
   - C-style C++, no STL, no exceptions; allocation through `base.h`'s arenas, `Array` and `Table`.
 - **Release notes:** a list in the PR body under `## Added`:
   - `rig lsp` publishes the program's errors as you type, in every file of the project, open or not. A file in several programs shows each program's errors, the same one once. Errors move with the edits made since their check began, and an error inside an edited range waits for the next check. A check that takes longer than its time limit, crashes, or can't load the program says so on the program's main file (#311).
-- **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-311b` on Windows, `~/rig-scratch/cache-311b` on Linux.
-  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\311b`):
+- **Both hosts for every commit.** Run Windows before the push and Linux right after. Point `RIG_CACHE` at a scratch directory every time: `$env:TEMP\rig-cache-311` on Windows, `~/rig-scratch/cache-311` on Linux.
+  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\311`):
     ```powershell
-    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:VCToolsInstallDir = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\'; cmd /c C:\dev\rig-wt\311b\build.bat
-    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-311b"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
+    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:VCToolsInstallDir = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\'; cmd /c C:\dev\rig-wt\311\build.bat
+    $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-311"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js
     ```
     While working on a task, run its own tests first: `.\bin\unit-tests.exe FILTER` runs the tests whose name or file holds FILTER (`unit.cpp:729-740`).
-  - **Linux** (WSL, `~/rig-wt/311b`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/311b issue/311-lsp-diagnostics`. Then, from Git Bash:
+  - **Linux** (WSL, `~/rig-wt/311`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/311 issue/311-lsp-diagnostics`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
     set -e
-    cd ~/rig-wt/311b && git pull -q --ff-only
-    export RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux RIG_CACHE=$HOME/rig-scratch/cache-311b
+    cd ~/rig-wt/311 && git pull -q --ff-only
+    export RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux RIG_CACHE=$HOME/rig-scratch/cache-311
     ./build.sh && bin/unit-tests --self-test && bin/unit-tests && RIG_DEBUGGER_TESTS=required RIG_NETWORK_TESTS=required RIG_RAYLIB_TESTS=required bin/run-tests
     RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js
     EOF
     ```
-  - `RIG_RAYLIB_TESTS=required` needs raylib's libraries in the worktree: run the worktree's `scripts/get_raylib.*`. On Windows also run `scripts/get_mesa.bat` with `RIG_MESA_DIR=C:\dev\rig-wt\311b\deps\mesa-windows`.
+  - `RIG_RAYLIB_TESTS=required` needs raylib's libraries in the worktree: run the worktree's `scripts/get_raylib.*`. On Windows also run `scripts/get_mesa.bat` with `RIG_MESA_DIR=C:\dev\rig-wt\311\deps\mesa-windows`.
   - **Before the final review:** `build.bat release` and `./build.sh release`, each followed by the test commands.
   - New `.in`, `.out`, `.exit` and `.rig` files are LF (`.gitattributes`: `* text=auto eol=lf`).
   - The machine is short of memory: one build or one suite at a time.
@@ -192,7 +192,7 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
    - **Expected size.** About the text's size: some 1 MiB for rig-json's two programs against 22-28 MiB now, and some 60-80 MiB for Rig's repository without `exclude` against 943 MiB.
    - **Not shared.** Read-only files' entries, 90% of a Basic program's index, are kept once per program. Sharing them by path and hash is left for later (Notes).
    - **No server code.** `lsp_index.cpp` needs only `base.h`, `json.h` and `os_fold_case`, so the runner includes it and decodes every real index its tests make (Task 2).
-6. **Belonging.** `lsp_programs_of(s, path, ids)` gives the scan's programs (`workspace_programs_of`), then each program whose answer's index lists the path (any file, read-only too: an edit of a library file someone opened changes what every program importing it reads), each once, in the workspace's order. It replaces `workspace_programs_of` in `lsp.cpp` at `:690`, `:822`, `:1677` and `:1700`; `:848` (a directory gone) stays the scan's. #313 answers queries from the first.
+6. **Belonging.** `lsp_programs_of(s, path, ids)` gives the scan's programs (`workspace_programs_of`), then each program whose answer's index lists the path (any file, read-only too: an edit of a library file someone opened changes what every program importing it reads), each once, in the workspace's order. It replaces `workspace_programs_of` in `lsp.cpp` at `:690`, `:822`, `:1677` and `:1700`; `:848` (the changed files' programs once the programs are worked out again; `:822` has added their index's already) and `:828`'s `lsp_programs_below` (a directory gone) stay the scan's. #313 answers queries from the first.
 7. **The not-loaded answer** (`loaded` false, #321's open choice). It is an answer: it replaces the last index, whose places no longer mean anything.
    - **Reasons.** The worker keeps the child's stderr lines that start with `rig: error: `, that prefix dropped, as the answer's `reasons`.
    - **Diagnostics.** The main file gets one diagnostic for each reason, at (0,0)-(0,0), or `the program couldn't be loaded` when there's none.
@@ -297,7 +297,7 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
     - `[1,5]` → `[2,7]` (around E1: grows);
     - `[2,3]` → false; `[3,5]` → false; `[0,3]` → false (its end inside E1);
     - `[0,0]` → `[1,1]` (empty, at an insert: after it);
-    - `[10,10]` → `[11,11]`.
+    - `[10,10]` → `[12,12]` (E1 and E2 each add a byte).
   - `lsp_edits_map_back`, the same two edits, from `_abXYZefghij` (12 bytes) back:
     - `[1,2]` → `[0,1]`; `[6,8]` → `[4,6]`;
     - `[3,4]` → false (`X`, typed since); `[0,1]` → false (the inserted `_`);
@@ -323,19 +323,20 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
   - document serials and `open_hash` in `lsp_did_open` (`:1585-1616`), and the whole-text edit when a document opens again;
   - edit trimming after each kept answer;
   - `lsp_programs_of` at `:690`, `:822`, `:1677`, `:1700` (Decision 6);
-  - the log line `rig lsp-check's output for PATH isn't an index: WHY`.
+  - the log line `rig lsp-check's output for PATH isn't an index: WHY`, written by `lsp_log_check` (`:1209-1252`) for a refusal; output that isn't a JSON object keeps its `isn't a JSON object: WHY` line, which `lsp_checks_no_json` holds it to.
 - Create `tests/unit/test_lsp_index.cpp`; `unit.cpp`: after `test_lsp_text.cpp` (`:882`).
-- Modify `tests/unit/unit.cpp`: the stand-in's mode `index DIR [MS]`. It reads the input's `main` (`json_parse`), sleeps MS, writes `DIR/NAME.json` on stdout and `DIR/NAME.err`, when there is one, on stderr, NAME being the main file's name without `.rig`; exit 0. The mode list (`:277-303`) says so. The tests that use it write each `NAME.json` themselves, with the absolute paths of the files they wrote and each file's `hash` their own `hash_string` of its text, so the entries aren't stale (Decision 3).
+- Modify `tests/unit/unit.cpp`: the stand-in's mode `index DIR [MS]`. It reads the input's `main` (`json_parse`), sleeps MS, writes `DIR/NAME.json` on stdout and `DIR/NAME.err`, when there is one, on stderr, NAME being the main file's name without `.rig`; exit 0. With no `DIR/NAME.json` it writes `{}`, an empty index: `checks_begin` always writes `main.rig`, a program of its own beside the tests' `a.rig` and `b.rig`, and an open file outside the folder (`elsewhere.rig`) is checked alone. The mode list (`:277-303`) says so. `child_argv` (`test_lsp_os.cpp:28`) and `checks_begin` (`test_lsp_checks.cpp:373`) take one argument after the mode today: they gain a second, for MS. A test that changes the mode between checks, as `lsp_checks_answer_outlasts_a_failed_check` does with `t.checker[2]`, sets the arguments after it too. The tests that use it write each `NAME.json` themselves, with the absolute paths of the files they wrote and each file's `hash` their own `hash_string` of its text, so the entries aren't stale (Decision 3).
 - Modify `tests/unit/test_lsp_checks.cpp`: `checks_answer_index` (`:703-709`) compares the answer's `generation` and that its `index` is the one kept before, since the tree isn't kept.
 - Modify `tests/runner.cpp`:
   - `#include "../src/lsp_index.cpp"` beside `json.cpp`'s;
-  - `lsp_index_test` and the two sweeps (`lsp_index_error_test`, `lsp_index_untrusted_test`) also decode each index they read with `lsp_index_read`, a refusal failing the test with its `why`.
+  - the runner's own `Lsp_Index_File`, `Lsp_Index_Declaration` and `Lsp_Index_Scope` (`:6496-6517`, `lsp_index_dump`'s) would clash with `lsp_index.h`'s: they're renamed `Lsp_Dump_File`, `Lsp_Dump_Declaration` and `Lsp_Dump_Scope`, nothing else changed;
+  - `lsp_index_test` and the three sweeps (`lsp_index_run_test`, `lsp_index_error_test`, `lsp_index_untrusted_test`, all through `lsp_index_check_in`, `:8518`, which parses the index) also decode each index they read with `lsp_index_read`, a refusal failing the test with its `why`.
 
 **Interfaces:**
 - `src/lsp_index.h`, its header saying it is `lsp_check.h`'s index read into memory:
   - `template<typename T> struct Lsp_Slice { T *data; s64 count; T &operator[](s64 i) const; };`: in the index's arena.
-  - `enum Lsp_Declaration_Kind { DECL_PROCEDURE, DECL_STRUCT, DECL_UNION, DECL_ENUM, DECL_ENUM_MEMBER, DECL_FIELD, DECL_CONSTANT, DECL_GLOBAL, DECL_LOCAL, DECL_PARAMETER, DECL_MODULE, DECL_LIBRARY };`, from `names_kind`'s words (`lsp_check.h:115-117`).
-  - `enum Lsp_Visibility { VISIBILITY_NONE, VISIBILITY_EXPORT, VISIBILITY_MODULE, VISIBILITY_FILE };`
+  - `enum Lsp_Declaration_Kind { LSP_DECL_PROCEDURE, LSP_DECL_STRUCT, LSP_DECL_UNION, LSP_DECL_ENUM, LSP_DECL_ENUM_MEMBER, LSP_DECL_FIELD, LSP_DECL_CONSTANT, LSP_DECL_GLOBAL, LSP_DECL_LOCAL, LSP_DECL_PARAMETER, LSP_DECL_MODULE, LSP_DECL_LIBRARY };`, from `names_kind`'s words (`lsp_check.h:115-117`). The `LSP_` prefix is needed: `bindings.h:343`'s `Decl_Kind` has `DECL_STRUCT`, `DECL_UNION` and `DECL_ENUM`, in the unity build and the runner.
+  - `enum Lsp_Visibility { LSP_VISIBILITY_NONE, LSP_VISIBILITY_EXPORT, LSP_VISIBILITY_MODULE, LSP_VISIBILITY_FILE };` (`ast.h:163`'s `Visibility` has `VISIBILITY_EXPORT`, `VISIBILITY_MODULE` and `VISIBILITY_FILE`)
   - One struct per entry, offsets `s64`, indexes `s32`, -1 for none:
     - `Lsp_Index_File {path, key /*os_fold_case*/, project, made, hash (u64), module, imports}`
     - `Lsp_Index_Module {name, file, imports}`
@@ -381,7 +382,7 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
       - `lsp_answer_file_map` gives one edit, the third;
       - for `world.rig`, never opened, it gives the disk's text and no edits;
       - once `world.rig` is written on the disk with other bytes, it's stale (false);
-      - opened after the check with the disk's text, it maps through its edits from 0.
+      - opened after the check with its text from before that write (the index's hash), it maps through its edits from 0 (none yet).
     - `lsp_checks_trim_edits`: after two checks of the program holding `main.rig`, its document's `edits_from` is the second check's mark.
     - `lsp_checks_programs_of_an_index`: `index DIR`, its `main.json` listing `elsewhere.rig`, a file outside the workspace folder that no scan reaches. `lsp_programs_of(elsewhere.rig)` is that program. A didChange of `elsewhere.rig`, open, asks for its check (seen in the log).
 - [ ] **Step 2: Run them to see them fail.**
@@ -409,7 +410,7 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
   - `lsp_file_uri` (`:6129-6150`): a drive letter upper-cased;
   - the header's sessions paragraph (`:703-712`).
 - Create `tests/lsp/session/idle.in`, `idle.out`.
-- Modify `tests/unit/test_lsp.cpp`.
+- Modify `tests/unit/test_lsp_checks.cpp`: the tests need the stand-in checker, a folder with `main.rig` and the `checked` hook, which `Checks_Test` (`checks_begin`, `checks_initialize`) gives; `test_lsp.cpp` comes before `test_lsp_programs.cpp` and `test_lsp_checks.cpp` in `unit.cpp` and its `lsp_test_server` has no checker.
 - Modify `tests/lsp/session/exclude.in`'s comment (it says this part publishes nothing; it now says nothing there has errors).
 
 **Interfaces** (`lsp.cpp`, Decision 13):
@@ -428,7 +429,7 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
     - `S` → `SR`;
     - `rig/idle` id 10 → `{"jsonrpc":"2.0","id":10,"error":{"code":-32600,"message":"rig lsp is shut down"}}`;
     - `X`; exit 0.
-  - `tests/unit/test_lsp.cpp`, `lsp_idle_waits_for_the_checks`: the stand-in `sleep 400`, a workspace with `main.rig`. Posted at once: initialize, initialized, `rig/idle` (id 2), shutdown (9), exit, then `lsp_loop`. It returns 0. The bodies are `R16`, `{"jsonrpc":"2.0","id":2,"result":null}` and `SR`, in that order. The one check is `CHECK_ANSWERED`: without the barrier, the exit would have stopped it.
+  - `tests/unit/test_lsp_checks.cpp`, `lsp_idle_waits_for_the_checks`: the stand-in `sleep 400`, a workspace with `main.rig` (`checks_begin`). Posted at once: initialize, initialized, `rig/idle` (id 2), shutdown (9), exit, then `lsp_loop`. It returns 0. The bodies are `R16`, `{"jsonrpc":"2.0","id":2,"result":null}` and `SR`, in that order. The one check is `CHECK_ANSWERED`: without the barrier, the exit would have stopped it.
   - `lsp_idle_holds_the_input_end`: the same with `INPUT_ENDED` posted after `rig/idle` and no shutdown. The idle answer is written, then the loop returns 1.
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Write it**, and the runner's `@SESSIONS@`: `path_absolute(cwd, "tests/lsp/session")` made a URI by `lsp_file_uri`.
@@ -536,9 +537,9 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
 - `static String lsp_outcome_message(Arena *, const Program_Answer *);`: Decision 8's, empty for none.
 
 - [ ] **Step 1: Write the failing tests.**
-  - **`test_lsp_diagnostics.cpp`**, `lsp_relocated`. The index has files `main.rig` (project), `lib/module.rig` and `lib/x.rig` (read-only, module 1), and `Preload` (read-only, module 2). The modules are program (imports 1), lib and Preload. `strings` has `[0, 10, 7, 1]`, `#import "lib"` in `main.rig` naming `lib/module.rig`.
+  - **`test_lsp_diagnostics.cpp`**, `lsp_relocated`. The index has files `main.rig` (project), `lib/module.rig` and `lib/x.rig` (read-only, module 1), and `Preload` (read-only, module 2). The modules are program (imports 1), lib and Preload. `strings` has `[0, 8, 5, 1]`, the `"lib"` of `#import "lib";` at `main.rig`'s start, naming `lib/module.rig`.
     - A diagnostic in `x.rig` whose related is at `main.rig` 30 → `main.rig` at 30, `name` true.
-    - One with no related → the string, `[10, 17]`.
+    - One with no related → the string, `[8, 13]`.
     - One in Preload → false.
     - One whose related is in `x.rig` itself, then in `main.rig` → the second.
   - **`test_lsp_checks.cpp`** (extending #320's tests, which look with `contains`):
