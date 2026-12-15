@@ -6,7 +6,9 @@
 // Rig's line and column made a byte offset by Rig's own lines; a
 // document's incremental edits, in both units, and the changes refused;
 // the edits a document records, and offsets mapped through them, forward
-// and back, at an edit's edges and inside it; file URIs made paths (. and .. taken away, an escaped separator
+// and back, at an edit's edges and inside it, through a replacement, an
+// insert, a deletion and an edit of the whole text; file URIs made paths
+// (. and .. taken away, an escaped separator
 // refused, a share's written with four slashes) and paths URIs, by
 // Windows' rules and Linux's on either host.
 
@@ -343,31 +345,35 @@ TEST(lsp_edits_recorded) {
 // _abXYZefghij (12 bytes).
 static const Lsp_Edit LSP_EDITS[] = {{2, 4, 3}, {0, 0, 1}};
 
-// Checks that [start, end] maps forward through LSP_EDITS to [to_start,
-// to_end], or has no answer (to_start -1), leaving it unchanged then.
-static void check_map(s64 start, s64 end, s64 to_start, s64 to_end) {
+// Two more edits of abcdefghij, each alone: one deletes cd, abefghij, and
+// one replaces the whole text with a single byte.
+static const Lsp_Edit LSP_DELETE[] = {{2, 4, 0}};
+static const Lsp_Edit LSP_WHOLE[] = {{0, 10, 1}};
+
+// Checks that [start, end] maps through the `count` edits (forward, or
+// `back`) to [to_start, to_end], or has no answer (to_start -1), leaving it
+// unchanged then.
+static void check_move(const Lsp_Edit *edits, s64 count, bool back, s64 start, s64 end, s64 to_start,
+                       s64 to_end) {
     s64 s = start, e = end;
-    bool ok = lsp_edits_map(LSP_EDITS, 2, &s, &e);
+    bool ok = back ? lsp_edits_unmap(edits, count, &s, &e) : lsp_edits_map(edits, count, &s, &e);
     if (ok != (to_start >= 0) || (ok && (s != to_start || e != to_end))) {
-        fprintf(stderr, "  map [%lld, %lld]: %s [%lld, %lld]\n", (long long)start, (long long)end,
-                ok ? "gave" : "no answer, left", (long long)s, (long long)e);
+        fprintf(stderr, "  %s [%lld, %lld]: %s [%lld, %lld]\n", back ? "unmap" : "map", (long long)start,
+                (long long)end, ok ? "gave" : "no answer, left", (long long)s, (long long)e);
     }
     CHECK(ok == (to_start >= 0));
     CHECK_EQ(s, ok ? to_start : start);
     CHECK_EQ(e, ok ? to_end : end);
 }
 
+// check_move forward through LSP_EDITS.
+static void check_map(s64 start, s64 end, s64 to_start, s64 to_end) {
+    check_move(LSP_EDITS, 2, false, start, end, to_start, to_end);
+}
+
 // The same, back through LSP_EDITS, from the text after them to before.
 static void check_unmap(s64 start, s64 end, s64 to_start, s64 to_end) {
-    s64 s = start, e = end;
-    bool ok = lsp_edits_unmap(LSP_EDITS, 2, &s, &e);
-    if (ok != (to_start >= 0) || (ok && (s != to_start || e != to_end))) {
-        fprintf(stderr, "  unmap [%lld, %lld]: %s [%lld, %lld]\n", (long long)start, (long long)end,
-                ok ? "gave" : "no answer, left", (long long)s, (long long)e);
-    }
-    CHECK(ok == (to_start >= 0));
-    CHECK_EQ(s, ok ? to_start : start);
-    CHECK_EQ(e, ok ? to_end : end);
+    check_move(LSP_EDITS, 2, true, start, end, to_start, to_end);
 }
 
 TEST(lsp_edits_map_forward) {
@@ -378,6 +384,7 @@ TEST(lsp_edits_map_forward) {
     check_map(2, 3, -1, -1);  // c: replaced
     check_map(3, 5, -1, -1);  // de: its start replaced
     check_map(0, 3, -1, -1);  // abc: its end inside E1
+    check_map(1, 4, -1, -1);  // bcd: its end at E1's end, after the replaced d
     check_map(0, 0, 1, 1);    // empty, at E2's insert: after it
     check_map(10, 10, 12, 12);
     // No edits: everything stays.
@@ -394,18 +401,50 @@ TEST(lsp_edits_map_back) {
     check_unmap(0, 1, -1, -1);  // the inserted _
     check_unmap(2, 3, 1, 2);    // b
     check_unmap(2, 7, 1, 5);    // bXYZe, around E1: bcde
+    check_unmap(2, 6, -1, -1);  // bXYZ: its end at E1's end, after the typed Z
     check_unmap(12, 12, 10, 10);
 }
 
-TEST(lsp_edits_round_trip) {
-    // Every range of abcdefghij that maps forward comes back to itself.
+TEST(lsp_edits_map_delete) {
+    // Forward, what follows cd moves back two bytes, and a range ending
+    // where cd ended lost its last byte.
+    check_move(LSP_DELETE, 1, false, 0, 2, 0, 2);    // ab
+    check_move(LSP_DELETE, 1, false, 4, 6, 2, 4);    // ef
+    check_move(LSP_DELETE, 1, false, 4, 4, 2, 2);    // empty, after cd
+    check_move(LSP_DELETE, 1, false, 1, 5, 1, 3);    // bcde: around cd, be
+    check_move(LSP_DELETE, 1, false, 1, 4, -1, -1);  // bcd: its end at cd's end
+    check_move(LSP_DELETE, 1, false, 2, 3, -1, -1);  // c: deleted
+    // Back, the deletion is an insert of cd at 2: a start there moves past
+    // it, an end there stays before it.
+    check_move(LSP_DELETE, 1, true, 2, 2, 4, 4);  // empty, where cd was
+    check_move(LSP_DELETE, 1, true, 2, 4, 4, 6);  // ef
+    check_move(LSP_DELETE, 1, true, 0, 2, 0, 2);  // ab
+    check_move(LSP_DELETE, 1, true, 1, 3, 1, 5);  // be: bcde
+}
+
+TEST(lsp_edits_map_whole) {
+    // Every byte was replaced, so nothing has an answer but an empty range
+    // at the very end: no replaced byte comes after it, so it moves to the
+    // new text's end, and back.
+    check_move(LSP_WHOLE, 1, false, 0, 10, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 3, 5, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 0, 0, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 10, 10, 1, 1);
+    check_move(LSP_WHOLE, 1, true, 0, 1, -1, -1);
+    check_move(LSP_WHOLE, 1, true, 0, 0, -1, -1);
+    check_move(LSP_WHOLE, 1, true, 1, 1, 10, 10);
+}
+
+// Checks that every range of abcdefghij that maps forward through the
+// `count` edits comes back to itself.
+static void check_round_trip(const Lsp_Edit *edits, s64 count) {
     s64 mapped = 0;
     for (s64 a = 0; a <= 10; a++) {
         for (s64 b = a; b <= 10; b++) {
             s64 s = a, e = b;
-            if (!lsp_edits_map(LSP_EDITS, 2, &s, &e)) continue;
+            if (!lsp_edits_map(edits, count, &s, &e)) continue;
             mapped++;
-            if (!lsp_edits_unmap(LSP_EDITS, 2, &s, &e) || s != a || e != b) {
+            if (!lsp_edits_unmap(edits, count, &s, &e) || s != a || e != b) {
                 fprintf(stderr, "  [%lld, %lld] came back as [%lld, %lld]\n", (long long)a, (long long)b,
                         (long long)s, (long long)e);
                 CHECK(false);
@@ -413,6 +452,12 @@ TEST(lsp_edits_round_trip) {
         }
     }
     CHECK(mapped > 0);
+}
+
+TEST(lsp_edits_round_trip) {
+    check_round_trip(LSP_EDITS, 2);
+    check_round_trip(LSP_DELETE, 1);
+    check_round_trip(LSP_WHOLE, 1);
 }
 
 // Checks the path lsp_path_from_uri_for makes of `uri` by one system's
