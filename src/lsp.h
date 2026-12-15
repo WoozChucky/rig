@@ -172,8 +172,8 @@ int lsp_loop(Lsp_Server *server);
 // starts a worker thread with it, which runs the child (lsp_run_child),
 // reads its answer and posts the run back (LSP_EVENT_CHECKED). The worker
 // owns the run until it posts it, and never touches it again; the main
-// thread, until then, only reads its program, generation and stop, which
-// the worker never writes, and calls lsp_stop on its stop. The worker
+// thread, until then, only reads its program, generation, stop and marks,
+// which the worker never writes, and calls lsp_stop on its stop. The worker
 // allocates what it keeps in the run's own arena, which the main thread
 // doesn't touch until the run is posted. The child's side:
 // - Its command line is setup.checker, nothing added. Its directory is the
@@ -313,7 +313,10 @@ struct Lsp_File_Map {
     String text;
     bool from_disk;  // `text` is the disk's: the file isn't open (lsp_position's)
     s64 document;    // the open document's index in the server's, -1 for a closed file
-    const Lsp_Edit *edits;  // the document's, valid until it changes again
+    // The document's, valid only until the server handles its next message
+    // or check's end: an edit, an opening again or a trimming (after each
+    // answer kept) moves them. A map is used at once, never kept.
+    const Lsp_Edit *edits;
     s64 count;
 };
 

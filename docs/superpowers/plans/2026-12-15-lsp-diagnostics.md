@@ -595,3 +595,10 @@ The probes used a release `rig` built at `4b652df2`, copied with `modules/` into
 ## Settled by the maintainer
 
 1. **Where an error in a library's file is shown:** Decision 9 as planned. On the project's call that its instance chain names, else on the `#import` that reaches it, else at the main file's start, with the library's place at the front of the message. This refines the design's "on the `#import`" for the common case of a generic given a type it can't take.
+
+## Deviations
+
+1. **Review Focus 6's budget for rig-json isn't met** (Task 2). Measured on Windows, release build, private bytes: `check` off 20.5 MiB; two answers 40.6 MiB, 20 MiB over rather than at most 6; after 10 more checks 40.6-44.8 MiB. Rig's repository without `exclude` (778 programs) is 170.5 MiB, under its 250.
+   - **Where it goes.** Not to the indexes: with none kept at all the figure is the same. The server's process heap holds under 1 MiB (`HeapSummary`). The rest is in fully committed 4 MiB regions of the allocator's: the Windows build's `malloc` is LLVM's rpmalloc (`LLVMSupport.lib`, linked in place of the C runtime's). It maps 4 MiB at a time for each thread's heap and keeps it for the threads that come later, and it keeps freed blocks under some 4 MiB in its caches.
+   - **What was done.** The worker's arenas, the child's output and the JSON tree, use 4 MiB blocks (`LSP_RUN_BLOCK`), which rpmalloc maps from the system and gives back when freed. That took two answers from 48.6 to 40.6 MiB, and ten more checks from 56.9 to 44.8.
+   - **What's left.** About 4 MiB for each thread that allocates while checks run: each check's worker, and its child's output readers. It doesn't grow with the workspace or with the index's size. Removing it needs threads that don't allocate, or an allocator setting rig can't make, since the C runtime allocates before `main`. Not worth either here.

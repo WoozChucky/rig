@@ -19,7 +19,9 @@
 // start <= end, and every word (a declaration's kind, an unchecked range's
 // why) to be one rig lsp-check writes. An index that breaks any of it is no
 // index at all, refused whole with what was wrong, and nothing that reads
-// an Lsp_Index ever checks a bound again.
+// an Lsp_Index checks an id's bound again. An offset is only known to be 0
+// or more: the file's text isn't known here, so one may lie past its end,
+// and whatever reads a text at an offset clamps it (as lsp_position does).
 //
 // Each section the JSON leaves out is empty, and "loaded" left out is true:
 // rig lsp-check always writes them all (an index not loaded only "files"

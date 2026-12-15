@@ -122,7 +122,11 @@ struct Lsp_Document {
     s64 version;     // the client's, from didOpen and each didChange
     Array<u8> text;  // on the heap, freed with the document
     s64 serial;      // the server's number for this opening of it, never given to another
-    u64 open_hash;   // hash_string of its text when it was opened
+    // hash_string of the text its edits start from: its text when it was
+    // opened, or the disk's when that differed from it by a byte-order mark
+    // alone, whose removal (or addition) is then its first edit (lsp.cpp's
+    // lsp_did_open).
+    u64 open_hash;
     // The edits made to it, numbered from its opening: edits[0] is number
     // edits_from, and the next edit's number is edits_from + edits.count.
     // Those no check still maps through are forgotten

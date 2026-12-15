@@ -1191,12 +1191,22 @@ static String lsp_load_reasons(Arena *a, String err) {
     return text;
 }
 
+// The blocks of the arenas a check's worker holds its child's output and
+// the tree parsed from it in, megabytes for a big program. Each block is
+// large enough that the allocator maps it from the system and gives it
+// back when it's freed: blocks of 64 KiB would stay in the allocator's
+// caches once the run is freed (LLVM's rpmalloc, which the Windows build
+// links in place of the C runtime's malloc, keeps them), so the server
+// would hold its biggest check's tree for good.
+const u64 LSP_RUN_BLOCK = 4 * 1024 * 1024;
+
 // A check's worker: the child run, its answer read, the run posted. It
 // touches nothing but its run, and the server's queue through lsp_post,
 // and nothing of the run once it's posted.
 static void lsp_check_thread(void *data) {
     Check_Run *run = (Check_Run *)data;
-    Arena child = {};  // the child's output, dropped once read
+    run->arena = arena_make(LSP_RUN_BLOCK);
+    Arena child = arena_make(LSP_RUN_BLOCK);  // the child's output, dropped once read
     Process_Result result = {};
     String why = {};
     s64 dropped = 0;
@@ -1361,7 +1371,10 @@ static bool lsp_answer_edits_from(const Program_Answer *answer, const Lsp_Docume
 
 // Forgets the edits of the open document `d` that nothing maps through any
 // more: those before the first that an answer (lsp_answer_edits_from) or a
-// check that runs, whose answer will be its marks', may still need.
+// check that runs, whose answer will be its marks', may still need. A
+// check that runs with no mark of it began before it was opened, so its
+// answer maps through every edit since the opening, while none is
+// forgotten yet.
 static void lsp_forget_edits(Lsp_Server *s, Lsp_Document *d) {
     s64 lowest = d->edits_from + d->edits.count;
     String key = d->path.count ? os_fold_case(&s->scratch, d->path) : String{};
@@ -1373,12 +1386,16 @@ static void lsp_forget_edits(Lsp_Server *s, Lsp_Document *d) {
             lowest = from;
         }
     }
-    for (s64 i = 0; i < s->runs.count; i++) {
+    for (s64 i = 0; key.count && i < s->runs.count; i++) {
         const Check_Run *run = s->runs[i];
+        bool marked = false;
         for (s64 k = 0; k < run->marks.count; k++) {
             const Lsp_Text_Mark *mark = &run->marks.data[k];
-            if (mark->serial == d->serial && mark->next_edit < lowest) lowest = mark->next_edit;
+            if (mark->serial != d->serial) continue;
+            marked = true;
+            if (mark->next_edit < lowest) lowest = mark->next_edit;
         }
+        if (!marked && d->edits_from == 0) lowest = 0;
     }
     lsp_document_forget_edits(d, lowest);
 }
@@ -1715,15 +1732,27 @@ static bool lsp_same_source(String x, String y) {
     return string_eq(lsp_without_mark(x), lsp_without_mark(y));
 }
 
+// The edit that makes `to` of `from`, two texts of one file that differ:
+// of the byte-order mark alone, its 3 bytes dropped or added, when that is
+// all they differ by, so every other offset maps through it; else of all
+// of `from`, through which nothing maps.
+static Lsp_Edit lsp_edit_of_text(String from, String to) {
+    if (!lsp_same_source(from, to)) return Lsp_Edit{0, from.count, to.count};
+    return lsp_without_mark(from).count < from.count ? Lsp_Edit{0, 3, 0} : Lsp_Edit{0, 0, 3};
+}
+
 // textDocument/didOpen: the document and its text, kept until its
 // didClose, with a serial of its own (Lsp_Document.serial) and its text's
-// hash. A document opened again, which the client shouldn't do, gets the
-// new text, recorded as an edit of all of the old one when it differs. A
-// file's text is scanned in place of the file's, and the programs worked
-// out again: a document the scan doesn't hold is a program of its own
-// while it's open. Its programs are checked with its text,
-// unless it's what they read already: the file's on the disk, or the text
-// it held when it was open already.
+// hash. When its text is the disk's but for a byte-order mark (an editor
+// drops one as it reads the file), the hash is the disk's text's, and the
+// mark's removal its first edit: an index that read the disk counts the
+// mark's bytes in its offsets. A document opened again, which the client
+// shouldn't do, gets the new text, recorded as an edit (lsp_edit_of_text)
+// when it differs. A file's text is scanned in place of the file's, and
+// the programs worked out again: a document the scan doesn't hold is a
+// program of its own while it's open. Its programs are checked with its
+// text, unless it's what they read already: the file's on the disk, or the
+// text it held when it was open already.
 static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     const Json *document = json_get(params, "textDocument");
     String uri = {}, text = {};
@@ -1743,14 +1772,16 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
         lsp_document_name(&d, uri, path);
         d.serial = ++s->last_serial;
         d.open_hash = hash_string(text);
+        if (same && !string_eq(disk, text)) {
+            d.open_hash = hash_string(disk);
+            array_add(&d.edits, lsp_edit_of_text(disk, text));
+        }
         array_add(&s->documents, d);
         index = s->documents.count - 1;
     } else {
         String old = {s->documents[index].text.data, s->documents[index].text.count};
         same = lsp_same_source(old, text);
-        // A new text, which offsets into the old one can't map through: an
-        // edit of all of it.
-        if (!string_eq(old, text)) array_add(&s->documents[index].edits, Lsp_Edit{0, old.count, text.count});
+        if (!string_eq(old, text)) array_add(&s->documents[index].edits, lsp_edit_of_text(old, text));
     }
     Lsp_Document *d = &s->documents[index];
     d->version = version;
@@ -1807,7 +1838,10 @@ static void lsp_did_change(Lsp_Server *s, String method, const Json *params) {
 // order they were opened. Its file is scanned again from the disk, which
 // holds what the editor saved, and the programs worked out again. The
 // programs it belonged to, and belongs to now, are checked with the file,
-// unless it holds what the document held.
+// unless it holds the very bytes the document held: the offsets of an
+// index that read the document's text don't hold in a file that differs
+// from it by a byte-order mark alone, which the compiler skips, and a
+// closed file has no edits to map them through.
 static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     String uri = {};
     if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
@@ -1823,7 +1857,7 @@ static void lsp_did_close(Lsp_Server *s, String method, const Json *params) {
     String path = string_copy(&s->scratch, s->documents[index].path);
     String disk = {};
     bool same = path.count && os_read_file(&s->scratch, path, &disk) &&
-                lsp_same_source(disk, String{s->documents[index].text.data, s->documents[index].text.count});
+                string_eq(disk, String{s->documents[index].text.data, s->documents[index].text.count});
     Array<s64> before = {};
     if (path.count) lsp_programs_of(s, path, &before);
     lsp_document_free(&s->documents[index]);

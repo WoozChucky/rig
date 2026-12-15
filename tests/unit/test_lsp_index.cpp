@@ -2,11 +2,12 @@
 // (src/lsp_index.h, issue #311): every section of an index read back, field
 // by field, with a file looked up by its folded path; an index not loaded,
 // and an object holding none of an index's keys, which reads as an empty
-// one; and the indexes refused, each with what's wrong in it: a section
+// one; each word of a declaration's kind and visibility read as its own
+// value; and the indexes refused, each with what's wrong in it: a section
 // that isn't a list, a field missing, a hash that isn't one, an id out of
-// range, a range that ends before it starts, a word rig lsp-check doesn't
-// write, a scope's parent that isn't an earlier scope, and a call's
-// argument of the wrong shape. The runner (tests/runner.cpp) decodes every
+// range (in each place that names one), a range that ends before it
+// starts, a word rig lsp-check doesn't write, a scope's parent that isn't
+// an earlier scope, and a call's argument of the wrong shape. The runner (tests/runner.cpp) decodes every
 // index rig lsp-check writes in its tests too.
 
 #include "test.h"
@@ -287,7 +288,74 @@ TEST(lsp_index_refuses) {
                   "\"calls\":[[0,1,5,1,[]]]}",
                   "calls[0] names declaration 1 of 1");
     check_refused("{\"files\":[\"x\"]}", "files[0] must be an object");
+    // A declaration's type_declaration, a file's imports and a scope's
+    // name, each naming one that isn't there.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"local\",\"file\":0,"
+                  "\"at\":0,\"range\":[0,1],\"display\":\"d\",\"type_declaration\":5}]}",
+                  "declarations[0].type_declaration must name one of the 1 declarations");
+    check_refused("{\"files\":[{\"path\":\"/p/a.rig\",\"project\":true,\"hash\":\"0123456789abcdef\",\"imports\":[3]}]}",
+                  "files[0].imports[0] names module 3 of 0");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[[7,0]]}]}",
+                  "scopes[0].names[0] names declaration 7 of 1");
+    // A file that isn't there, in each section that names one.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[1,0,1,0]]}",
+                  "references[0] names file 1 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"strings\":[[1,1,2,0]]}", "strings[0] names file 1 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"types\":[[1,1,2,\"int\"]]}", "types[0] names file 1 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[1,1,5,0,[]]]}",
+                  "calls[0] names file 1 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"scopes\":[{\"file\":1,\"range\":[0,1],\"parent\":-1,\"names\":[]}]}",
+                  "scopes[0].file must name one of the 1 files");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"local\",\"file\":1,"
+                  "\"at\":0,\"range\":[0,1],\"display\":\"d\"}]}",
+                  "declarations[0].file must name one of the 1 files");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"unchecked\":[{\"file\":1,\"range\":[0,1],\"why\":\"if\"}]}",
+                  "unchecked[0].file must name one of the 1 files");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"message\":\"m\",\"related\":[{\"message\":\"r\","
+                  "\"file\":1,\"at\":0}]}]}",
+                  "diagnostics[0].related[0].file must name one of the 1 files");
 #undef REFUSED_DECLARATION
+}
+
+TEST(lsp_index_kinds_and_visibilities) {
+    // Each word a declaration's kind or visibility is written as, read as
+    // its own value.
+    static const char *const kinds[] = {"procedure", "struct", "union", "enum",      "enum member", "field",
+                                        "constant",  "global", "local", "parameter", "module",      "library"};
+    static const Lsp_Declaration_Kind kind_values[] = {
+        LSP_DECL_PROCEDURE, LSP_DECL_STRUCT, LSP_DECL_UNION,     LSP_DECL_ENUM,   LSP_DECL_ENUM_MEMBER,
+        LSP_DECL_FIELD,     LSP_DECL_CONSTANT, LSP_DECL_GLOBAL, LSP_DECL_LOCAL, LSP_DECL_PARAMETER,
+        LSP_DECL_MODULE,    LSP_DECL_LIBRARY};
+    static const char *const visibilities[] = {"export", "module", "file"};
+    static const Lsp_Visibility visibility_values[] = {LSP_VISIBILITY_EXPORT, LSP_VISIBILITY_MODULE,
+                                                       LSP_VISIBILITY_FILE};
+    Arena a = arena_make();
+    for (s64 k = 0; k < (s64)(sizeof kinds / sizeof kinds[0]); k++) {
+        String text = string_printf(&a,
+                                    "{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"%s\","
+                                    "\"file\":0,\"at\":0,\"range\":[0,1],\"display\":\"d\"}]}",
+                                    kinds[k]);
+        Lsp_Index *x = nullptr;
+        String why = {};
+        CHECK(read_index_text(&a, string_cstr(&a, text), &x, &why));
+        if (x) CHECK_EQ(x->declarations[0].kind, kind_values[k]);
+        lsp_index_free(x);
+    }
+    for (s64 k = 0; k < (s64)(sizeof visibilities / sizeof visibilities[0]); k++) {
+        String text = string_printf(&a,
+                                    "{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"local\","
+                                    "\"file\":0,\"at\":0,\"range\":[0,1],\"display\":\"d\",\"visibility\":\"%s\"}]}",
+                                    visibilities[k]);
+        Lsp_Index *x = nullptr;
+        String why = {};
+        CHECK(read_index_text(&a, string_cstr(&a, text), &x, &why));
+        if (x) CHECK_EQ(x->declarations[0].visibility, visibility_values[k]);
+        lsp_index_free(x);
+    }
+    arena_free(&a);
 }
 
 #undef REFUSED_FILE
