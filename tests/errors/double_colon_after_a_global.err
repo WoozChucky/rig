@@ -1,0 +1,57 @@
+tests/errors/double_colon_after_a_global.rig:13:6: error: expected ';', found '::'
+    l: W ::
+         ^
+tests/errors/double_colon_after_a_global.rig:14:8: error: expected ';', found '::'
+    v: int :: ;
+           ^
+tests/errors/double_colon_after_a_global.rig:15:8: error: expected ';', found '::'
+    x := W :: 5;
+           ^
+tests/errors/double_colon_after_a_global.rig:16:13: error: expected ']', found '::'
+    counter: [W :: 5]int;
+                ^
+tests/errors/double_colon_after_a_global.rig:17:6: error: expected ';', found '::'
+    y: W :: 5; f :: () -> int { return 1; }
+         ^
+tests/errors/double_colon_after_a_global.rig:18:27: error: expected ';', found '::'
+    #if OS == .WINDOWS { k: W :: } else { k: W :: }
+                              ^
+tests/errors/double_colon_after_a_global.rig:18:44: error: expected ';', found '::'
+    #if OS == .WINDOWS { k: W :: } else { k: W :: }
+                                               ^
+tests/errors/double_colon_after_a_global.rig:19:8: error: expected ';', found identifier 'e'
+    u := 1 e :: () -> int { return 5; }
+           ^
+tests/errors/double_colon_after_a_global.rig:20:1: error: expected identifier, found '*'
+    *s: W :: 7;
+    ^
+tests/errors/double_colon_after_a_global.rig:20:7: error: expected ';', found '::'
+    *s: W :: 7;
+          ^
+tests/errors/double_colon_after_a_global.rig:21:6: error: expected ';', found '::'
+    z: W :: 5; t: W :: 6;
+         ^
+tests/errors/double_colon_after_a_global.rig:21:17: error: expected ';', found '::'
+    z: W :: 5; t: W :: 6;
+                    ^
+tests/errors/double_colon_after_a_global.rig:22:6: error: expected ';', found ':'
+    a: W : 5;
+         ^
+tests/errors/double_colon_after_a_global.rig:29:8: error: expected ';', found '::'
+    #run g :: () -> int { return 2; }
+           ^
+tests/errors/double_colon_after_a_global.rig:30:7: error: expected '{', found '::'
+    #if h :: () -> int { return 3; }
+          ^
+tests/errors/double_colon_after_a_global.rig:31:29: error: expected ';', found '::'
+    #if OS == .WINDOWS { #run q :: () -> int { return 4; } } else { #run q :: () -> int { return 4; } }
+                                ^
+tests/errors/double_colon_after_a_global.rig:31:72: error: expected ';', found '::'
+    #if OS == .WINDOWS { #run q :: () -> int { return 4; } } else { #run q :: () -> int { return 4; } }
+                                                                           ^
+tests/errors/double_colon_after_a_global.rig:32:7: error: expected ';', found ':'
+    #run r: int = 5;
+          ^
+tests/errors/double_colon_after_a_global.rig:33:10: error: expected ';', found '::'
+    #run y.v :: 1;
+             ^

@@ -1,0 +1,38 @@
+// A '::' after a global's type or value, as an editor sees `l: W ::` while
+// it is typed (issue #322), is the global's mistake, said once, at the '::',
+// in an #if's branch too. The name before the '::' was read as the global's
+// type or value, so the recovery doesn't resume there as at a declaration
+// stray tokens hid: the global keeps its name, and its uses say nothing
+// more. A declaration later on the line, after what the global read, is
+// still read whole, one right where the global stopped too. A second global
+// on the line is read by itself, so its own '::' is said once, and it keeps
+// its name too, as a global behind a stray '*' does. A ':' for the '::'
+// is said once too: the type before it isn't taken for a global's name.
+W :: struct { a: int; }
+
+l: W ::
+v: int :: ;
+x := W :: 5;
+counter: [W :: 5]int;
+y: W :: 5; f :: () -> int { return 1; }
+#if OS == .WINDOWS { k: W :: } else { k: W :: }
+u := 1 e :: () -> int { return 5; }
+*s: W :: 7;
+z: W :: 5; t: W :: 6;
+a: W : 5;
+
+// A #run or an #if in front of a declaration reads its name as an
+// expression, then stops at the '::': it was a stray directive, as a stray
+// '*' would be, and the declaration is read whole, from its name, in an
+// #if's branch too, a global's too. A member's name after a '.' is no
+// declaration's: v isn't declared a second time.
+#run g :: () -> int { return 2; }
+#if h :: () -> int { return 3; }
+#if OS == .WINDOWS { #run q :: () -> int { return 4; } } else { #run q :: () -> int { return 4; } }
+#run r: int = 5;
+#run y.v :: 1;
+
+main :: () {
+    n := f() + g() + h() + q() + e();
+    m := l.a + v + x.a + y.a + counter[0] + k.a + u + z.a + t.a + s.a + a.a + r;
+}

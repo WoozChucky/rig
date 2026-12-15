@@ -4864,16 +4864,61 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // close the branch (`#if A { * } N :: 1;`), and N is then the top level's,
 // read once skip_to_next_declaration stops at that '}'. An operator's
 // declaration, `* operator + :: (a: Vec2, b: Vec2) ...` (operator_at), is
-// found as IDENT '::' is, at its keyword.
+// found as IDENT '::' is, at its keyword. So is a global's, IDENT ':' or
+// IDENT ':=' (`*greet: W :: 5;`, `x: W :: 5; y: V :: 6;`): outside every
+// parenthesis and brace only a for's named iterator, `for i: xs`, puts a
+// ':' after a name too, and a for is a statement, which no declaration
+// follows on its line, so a 'for' ends the search as a '(' does. The
+// global is read by itself, so its own failure passes over what it read,
+// and it keeps its name; the search would otherwise find its type's name,
+// W or V. A name after a '.' that follows a name, or that the failed
+// attempt read, is a member's (`#run a.b :: 1;`, `* a.b :: 1;`, `#if OS ==
+// .WINDOWS ::`), never a declaration's, so the search passes over it. A
+// '.' the attempt never read, after no name, is a stray token in front of
+// a declaration, as a '*' is (`.f :: () {}`, `* .f :: () {}`); so is one
+// right after the token the attempt began at, even one a #run or an #if
+// read as an enum literal (`#run .f :: () {}`), or one after the name it
+// began with: `Vec2.add :: (a: int) ...` is add's declaration written as a
+// method, as other languages do, and the recovery goes back to add.
+//
+// The failed attempt may have read such a name itself (p->next is where it
+// stopped). A global reads one as its type or value, `l: W ::` half typed
+// or `x := W :: 5;`, and fails at the '::' after it: the name is the
+// global's, not a declaration, so the search passes over it and goes on
+// along the line (`y: W :: 5; f :: () {}` still finds f, as `x := 1 f ::
+// () {}` does at the very token x stopped at). Resuming at W would declare
+// a constant W: a second message, and 'already declared' beside W's own
+// declaration. A #run's or an #if's expression reads one
+// too, as in `#run main :: () {}`, and that is a stray directive in front
+// of a declaration, as a stray '*' is: the name is returned, and the
+// recovery goes back to it.
 static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     s32 line = p->tokens[start].pos.line;
+    // A declaration that begins with a name, as a global does; a #run or an
+    // #if begins with its directive.
+    bool named = p->tokens[start].kind == TOKEN_IDENT;
     // The token after i always exists: the loop stops at TOKEN_EOF, the last.
     for (s64 i = start; p->tokens[i].kind != TOKEN_EOF && p->tokens[i].pos.line == line; i++) {
         Token_Kind kind = p->tokens[i].kind;
-        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE) return -1;
+        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACE || kind == TOKEN_FOR) return -1;
         if (kind == TOKEN_RBRACE && p->branches > 0) return -1;
-        if (kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) return i > start ? i : -1;
-        if (operator_at(p, i)) return i > start ? i : -1;
+        // A member's name, as in `#run a.b ::`, is never a declaration's; a
+        // '.' the failed attempt never read, after no name, is stray, as is
+        // one right after start (`Vec2.add ::`, `#run .f ::`).
+        if (i > start + 2 && p->tokens[i - 1].kind == TOKEN_DOT &&
+            (i - 1 < p->next || p->tokens[i - 2].kind == TOKEN_IDENT)) {
+            continue;
+        }
+        if ((kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) || operator_at(p, i)) {
+            if (i == start) return -1;
+            if (i >= p->next || !named) return i;
+        }
+        // The global at start is the one that failed.
+        Token_Kind after = p->tokens[i + 1].kind;
+        if (i > start && kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL) &&
+            (i >= p->next || !named)) {
+            return i;
+        }
     }
     return -1;
 }
@@ -5099,13 +5144,28 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // The tokens before it were stray, not a declaration, so
             // they leave no entry; unless they began a global's
             // declaration, which failed before the next one on the line
-            // (`counter : int = 1 2; f :: () {}`): that keeps its name,
-            // as any failed global does. The failed attempt stopped
-            // before resume (> start, so the caller moves on).
-            RIG_ASSERT(p->next <= resume);
+            // (`counter : int = 1 2; f :: () {}`, `counter int = 0; y:
+            // int = 3;`, `counter = 0; f :: ...`): that keeps its name, as
+            // any failed global does (looks_declared). A name followed by
+            // stray tokens and then the '::' resumed at (`foo + f :: () {}`)
+            // keeps none: that '::' is f's. A failed global stopped before
+            // resume, as the search passes over a name it read; a #run's
+            // or an #if's expression may have read the name resumed at
+            // (`#run main :: () {}`), and the recovery goes back to it.
+            // Either way resume > start, so the caller moves on.
+            RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
+            // A name right in front of the declaration resumed at, or with
+            // only characters the lexer refused between them, is stray
+            // (`export main :: ...`, `foo @bar :: ...`, a C or Go habit),
+            // not a C-style global: it keeps no entry, so its uses are
+            // still unknown.
+            s64 next_name = start + 1;
+            while (p->tokens[next_name].kind == TOKEN_ERROR) next_name++;
             resume_after_stray_tokens(p, start, resume);
-            if (p->tokens[start].kind == TOKEN_IDENT && (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL)) {
+            if (p->tokens[start].kind == TOKEN_IDENT &&
+                (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
+                 ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
                 // With what was skipped of it, up to the declaration
                 // resumed at.
                 Ast *broken = ended(p, broken_entry(p, start));
