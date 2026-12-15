@@ -2038,8 +2038,9 @@ static void lsp_notification(Lsp_Server *s, String method, const Json *params) {
     } else if (string_eq(method, str("textDocument/didSave"))) {
         lsp_did_save(s, method, params);
     }
-    // Taken and dropped: $/cancelRequest, since every request is answered
-    // as it comes, so none is waiting to be cancelled.
+    // Taken and dropped: $/cancelRequest, since no request waits when it's
+    // handled: every one is answered as it comes but rig/idle, which holds
+    // every message after it, a cancel included, until it's answered.
     // Any other notification, $/setTrace among them, is dropped too, as the
     // protocol has a server do with one it doesn't know.
 }
@@ -2112,9 +2113,21 @@ static bool lsp_held_kind(const Lsp_Event *e) {
            e->kind == LSP_EVENT_QUIT_WHEN_IDLE;
 }
 
+// Puts the events `held` back in front of those `taken` and not yet handled
+// (from `taken_next` on), in the order they came: `taken` then holds them
+// all from its start, and `held`, with `taken`'s room, is empty.
+static void lsp_events_put_back(Array<Lsp_Event> *held, Array<Lsp_Event> *taken, s64 *taken_next) {
+    for (s64 i = *taken_next; i < taken->count; i++) array_add(held, (*taken)[i]);
+    // `held` becomes `taken`, and `taken`'s room, emptied, the next `held`.
+    Array<Lsp_Event> events = *taken;
+    *taken = *held;
+    *taken_next = 0;
+    *held = events;
+    held->count = 0;
+}
+
 // Answers the rig/idle that waits, with null, and puts the events held
-// meanwhile back in front of those taken and not yet handled, in the order
-// they came.
+// meanwhile back in front of those taken and not yet handled.
 static void lsp_answer_idle(Lsp_Server *s) {
     Json_Writer w = {};
     lsp_begin_answer(&w, s->idle_id);
@@ -2124,13 +2137,7 @@ static void lsp_answer_idle(Lsp_Server *s) {
     lsp_send_writer(s, &w);
     s->idle_id = nullptr;
     arena_reset(&s->idle_arena);
-    for (s64 i = s->taken_next; i < s->taken.count; i++) array_add(&s->held, s->taken[i]);
-    // `held` becomes `taken`, and `taken`'s room, emptied, the next `held`.
-    Array<Lsp_Event> events = s->taken;
-    s->taken = s->held;
-    s->taken_next = 0;
-    s->held = events;
-    s->held.count = 0;
+    lsp_events_put_back(&s->held, &s->taken, &s->taken_next);
     arena_reset(&s->scratch);
 }
 

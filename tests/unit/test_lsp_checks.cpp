@@ -495,7 +495,8 @@ static void checks_loop_start(Checks_Test *t) {
 
 // Waits for the loop's thread to end: whether it did within `milliseconds`.
 // It's waited for anyway, however long it takes, since it uses the test's
-// memory.
+// memory; when it's late, the input's end is posted, which ends a loop that
+// waits for more input.
 static bool checks_loop_wait(Checks_Test *t, s64 milliseconds) {
     s64 until = lsp_milliseconds() + milliseconds;
     lsp_lock(t->lock);
@@ -503,6 +504,9 @@ static bool checks_loop_wait(Checks_Test *t, s64 milliseconds) {
         lsp_wait(t->lock, until - now);
     }
     bool in_time = t->done;
+    lsp_unlock(t->lock);
+    if (!in_time) lsp_post(t->server, {LSP_EVENT_INPUT_ENDED, {}, {}, nullptr});
+    lsp_lock(t->lock);
     while (!t->done) lsp_wait(t->lock, -1);
     lsp_unlock(t->lock);
     return in_time;
@@ -1858,4 +1862,93 @@ TEST(lsp_idle_holds_the_input_end) {
     CHECK_EQ(t.seen.count, 1);
     if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_ANSWERED);
     checks_test_free(&t);
+}
+
+TEST(lsp_idle_holds_a_broken_header) {
+    // A broken header after rig/idle waits for its answer too: the check
+    // ends, rig/idle is answered, then the loop ends with 1.
+    Checks_Test t;
+    checks_begin(&t, "lsp_idle_holds_a_broken_header", "sleep", "400");
+    checks_initialize(&t, "");
+    programs_post(t.server, str(CHECKS_IDLE));
+    lsp_post(t.server, {LSP_EVENT_INPUT_BROKEN, {}, lsp_test_heap_copy("a message's header has no Content-Length"),
+                        nullptr});
+    CHECK_EQ(lsp_loop(t.server), 1);
+    String expected = string_printf(&t.arena, STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n",
+                                    STR_ARG(checks_initialize_answer(&t)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    CHECK_EQ(t.seen.count, 1);
+    if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_ANSWERED);
+    checks_test_free(&t);
+}
+
+TEST(lsp_idle_holds_the_quit) {
+    // The unit tests' stand-in for the input's end is held too: the
+    // request between it and rig/idle is answered before the loop returns.
+    Checks_Test t;
+    checks_begin(&t, "lsp_idle_holds_the_quit", "sleep", "400");
+    checks_initialize(&t, "");
+    programs_post(t.server, str(CHECKS_IDLE));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{}}"));
+    lsp_post(t.server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
+    CHECK_EQ(lsp_loop(t.server), 0);
+    String expected = string_printf(&t.arena,
+                                    STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
+                                            "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,"
+                                            "\"message\":\"unknown method 'textDocument/hover'\"}}\n",
+                                    STR_ARG(checks_initialize_answer(&t)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    checks_end(&t);
+}
+
+TEST(lsp_idle_answered_at_once) {
+    // With nothing scanned or checked (no initialized), rig/idle is
+    // answered right after it's handled, and the shutdown and the exit,
+    // taken with it, are handled after the answer.
+    Checks_Test t;
+    checks_begin(&t, "lsp_idle_answered_at_once", "sleep", "400");
+    programs_post(t.server, programs_initialize(&t.arena, t.uri, ""));
+    programs_post(t.server, str(CHECKS_IDLE));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    checks_loop_start(&t);
+    CHECK(checks_loop_wait(&t, 2000));
+    CHECK_EQ(t.status, 0);
+    String expected = string_printf(&t.arena,
+                                    STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
+                                            "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}\n",
+                                    STR_ARG(checks_initialize_answer(&t)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    CHECK_EQ(t.seen.count, 0);
+    checks_test_free(&t);
+}
+
+// A message whose body is `text`, as a marker: these events are never
+// handled, so nothing frees their bodies.
+static Lsp_Event checks_marker(const char *text) {
+    return {LSP_EVENT_MESSAGE, str(text), {}, nullptr};
+}
+
+TEST(lsp_events_put_back_in_order) {
+    // A and B held while X was handled: they go in front of Y and Z, taken
+    // with X and not yet handled.
+    Array<Lsp_Event> held = {}, taken = {};
+    array_add(&held, checks_marker("A"));
+    array_add(&held, checks_marker("B"));
+    array_add(&taken, checks_marker("X"));
+    array_add(&taken, checks_marker("Y"));
+    array_add(&taken, checks_marker("Z"));
+    s64 taken_next = 1;
+    lsp_events_put_back(&held, &taken, &taken_next);
+    CHECK_EQ(taken_next, 0);
+    CHECK_EQ(held.count, 0);
+    CHECK_EQ(taken.count, 4);
+    if (taken.count == 4) {
+        CHECK_STR(taken[0].body, "A");
+        CHECK_STR(taken[1].body, "B");
+        CHECK_STR(taken[2].body, "Y");
+        CHECK_STR(taken[3].body, "Z");
+    }
+    array_free(&held);
+    array_free(&taken);
 }
