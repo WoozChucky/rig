@@ -1193,11 +1193,12 @@ static String lsp_load_reasons(Arena *a, String err) {
 
 // The blocks of the arenas a check's worker holds its child's output and
 // the tree parsed from it in, megabytes for a big program. Each block is
-// large enough that the allocator maps it from the system and gives it
-// back when it's freed: blocks of 64 KiB would stay in the allocator's
-// caches once the run is freed (LLVM's rpmalloc, which the Windows build
-// links in place of the C runtime's malloc, keeps them), so the server
-// would hold its biggest check's tree for good.
+// large enough that LLVM's rpmalloc, which the Windows build links in
+// place of the C runtime's malloc, maps it from the system and gives it
+// back when it's freed: blocks of 64 KiB would stay in its caches once the
+// run is freed, so the server would hold its biggest check's tree for
+// good. (On Linux, glibc's malloc keeps freed blocks only up to its trim
+// threshold, a few megabytes for each of its arenas.)
 const u64 LSP_RUN_BLOCK = 4 * 1024 * 1024;
 
 // A check's worker: the child run, its answer read, the run posted. It
@@ -1735,7 +1736,8 @@ static bool lsp_same_source(String x, String y) {
 // The edit that makes `to` of `from`, two texts of one file that differ:
 // of the byte-order mark alone, its 3 bytes dropped or added, when that is
 // all they differ by, so every other offset maps through it; else of all
-// of `from`, through which nothing maps.
+// of `from`, through which nothing maps but an empty range at its end,
+// which no replaced byte follows: that one moves to the end of `to`.
 static Lsp_Edit lsp_edit_of_text(String from, String to) {
     if (!lsp_same_source(from, to)) return Lsp_Edit{0, from.count, to.count};
     return lsp_without_mark(from).count < from.count ? Lsp_Edit{0, 3, 0} : Lsp_Edit{0, 0, 3};

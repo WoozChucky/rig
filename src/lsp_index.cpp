@@ -71,8 +71,10 @@ static bool decode_number(const Json *j, s64 low, s64 high, s64 *out) {
     return json_s64(j, out) && *out >= low && *out <= high;
 }
 
-// The largest offset a range may have: any s64 that isn't negative.
-const s64 DECODE_FAR = INT64_MAX;
+// The largest offset (or length) an entry may have: 2^48, far past any
+// file's end, yet small enough that an offset plus a length, or an offset
+// moved through edits (lsp_edits_map), can't overflow an s64.
+const s64 DECODE_FAR = (s64)1 << 48;
 
 // Whether `j` is a hash as the index writes it, 16 hex digits, into *out.
 static bool decode_hash_of(const Json *j, u64 *out) {
@@ -97,7 +99,7 @@ static bool decode_hash_of(const Json *j, u64 *out) {
     return true;
 }
 
-// Whether `j` is a range, [start, end] with 0 <= start <= end.
+// Whether `j` is a range, [start, end] with 0 <= start <= end <= 2^48.
 static bool decode_range_of(const Json *j, s64 *start, s64 *end) {
     if (!j || j->kind != JSON_ARRAY || j->count != 2) return false;
     return decode_number(j->items[0], 0, DECODE_FAR, start) && decode_number(j->items[1], *start, DECODE_FAR, end);
@@ -131,7 +133,7 @@ static bool decode_offset(Decoder *r, Decode_Place p, const Json *e, const char 
     const Json *v = json_get(e, key);
     if (!v && !required) return true;
     if (decode_number(v, 0, DECODE_FAR, out)) return true;
-    return decode_refuse(r, p, string_printf(r->why_arena, ".%s must be a whole number, 0 or more", key));
+    return decode_refuse(r, p, string_printf(r->why_arena, ".%s must be a whole number from 0 to 2^48", key));
 }
 
 static bool decode_hash(Decoder *r, Decode_Place p, const Json *e, const char *key, u64 *out) {
@@ -144,7 +146,8 @@ static bool decode_range(Decoder *r, Decode_Place p, const Json *e, const char *
     const Json *v = json_get(e, key);
     if (!v && !required) return true;
     if (decode_range_of(v, start, end)) return true;
-    return decode_refuse(r, p, string_printf(r->why_arena, ".%s must be [start, end], 0 <= start <= end", key));
+    return decode_refuse(r, p,
+                         string_printf(r->why_arena, ".%s must be [start, end], 0 <= start <= end <= 2^48", key));
 }
 
 // An id of one of the `count` entries `things` names ("files"), or with
@@ -192,6 +195,11 @@ static bool decode_numbers(const Json *e, s64 from, s64 count, s64 *out) {
         if (!json_s64(e->items[from + k], &out[k])) return false;
     }
     return true;
+}
+
+// Whether a list entry's [at, at + length) is a range from 0 to 2^48.
+static bool decode_span(s64 at, s64 length) {
+    return at >= 0 && at <= DECODE_FAR && length >= 0 && length <= DECODE_FAR - at;
 }
 
 // An id a list entry holds, of one of the `count` entries `thing` names,
@@ -379,10 +387,10 @@ static bool decode_read_references(Decoder *r, const Json *list) {
         // [file, at, length, declaration], then its flags when they aren't 0.
         s64 n[5] = {};
         bool flags = e->kind == JSON_ARRAY && e->count == 5;
-        if (!decode_numbers(e, 0, flags ? 5 : 4, n) || e->count > 5 || n[1] < 0 || n[2] < 0 || n[4] < 0 ||
-            n[4] > INT32_MAX) {
+        if (!decode_numbers(e, 0, flags ? 5 : 4, n) || e->count > 5 || n[4] < 0 || n[4] > INT32_MAX) {
             return decode_refuse(r, p, str(" must be [file, at, length, declaration(, flags)]"));
         }
+        if (!decode_span(n[1], n[2])) return decode_refuse(r, p, str(" must have 0 <= at <= at + length <= 2^48"));
         if (!decode_names(r, p, n[0], r->files, "file", false, &ref->file) ||
             !decode_names(r, p, n[3], r->declarations, "declaration", false, &ref->declaration)) {
             return false;
@@ -402,9 +410,10 @@ static bool decode_read_strings(Decoder *r, const Json *list) {
         Decode_Place p = {"strings", i, nullptr, 0};
         Lsp_Index_String *s = &x->strings[i];
         s64 n[4] = {};
-        if (!decode_numbers(e, 0, 4, n) || e->count != 4 || n[1] < 0 || n[2] < 0) {
+        if (!decode_numbers(e, 0, 4, n) || e->count != 4) {
             return decode_refuse(r, p, str(" must be [file, at, length, target]"));
         }
+        if (!decode_span(n[1], n[2])) return decode_refuse(r, p, str(" must have 0 <= at <= at + length <= 2^48"));
         if (!decode_names(r, p, n[0], r->files, "file", false, &s->file) ||
             !decode_names(r, p, n[3], r->files, "file", false, &s->target)) {
             return false;
@@ -423,7 +432,8 @@ static bool decode_scope_names(Decoder *r, Decode_Place p, const Json *e, Lsp_In
     for (s64 k = 0; k < list->count; k++) {
         Decode_Place at = {p.section, p.i, "names", k};
         s64 n[2] = {};
-        if (!decode_numbers(list->items[k], 0, 2, n) || list->items[k]->count != 2 || n[1] < 0) {
+        if (!decode_numbers(list->items[k], 0, 2, n) || list->items[k]->count != 2 || n[1] < 0 ||
+            n[1] > DECODE_FAR) {
             return decode_refuse(r, at, str(" must be [declaration, from]"));
         }
         if (!decode_names(r, at, n[0], r->declarations, "declaration", false, &scope->names[k].declaration)) {
@@ -469,7 +479,9 @@ static bool decode_read_types(Decoder *r, const Json *list) {
         bool shaped = decode_numbers(e, 0, 3, n) && (e->count == 4 || e->count == 5) &&
                       json_string(e->items[3], &type) && (e->count == 4 || json_s64(e->items[4], &declaration));
         if (!shaped) return decode_refuse(r, p, str(" must be [file, start, end, type(, declaration)]"));
-        if (n[1] < 0 || n[2] < n[1]) return decode_refuse(r, p, str(" must have 0 <= start <= end"));
+        if (n[1] < 0 || n[2] < n[1] || n[2] > DECODE_FAR) {
+            return decode_refuse(r, p, str(" must have 0 <= start <= end <= 2^48"));
+        }
         if (!decode_names(r, p, n[0], r->files, "file", false, &t->file)) return false;
         t->declaration = -1;
         if (e->count == 5 && !decode_names(r, p, declaration, r->declarations, "declaration", false, &t->declaration)) {
@@ -483,14 +495,21 @@ static bool decode_read_types(Decoder *r, const Json *list) {
 }
 
 // A call's arguments: each [start, end, parameter], parameter -1 past the
-// fixed parameters.
+// fixed parameters, else one of the parameters of the procedure called,
+// which is read already.
 static bool decode_arguments(Decoder *r, Decode_Place p, const Json *list, Lsp_Index_Call *call) {
     call->arguments = decode_slice<Lsp_Index_Argument>(r, list->count);
+    s64 parameters = r->x->declarations[call->procedure].parameters.count;
     for (s64 k = 0; k < list->count; k++) {
+        Decode_Place at = {p.section, p.i, "arguments", k};
         s64 n[3] = {};
         if (!decode_numbers(list->items[k], 0, 3, n) || list->items[k]->count != 3 || n[0] < 0 || n[1] < n[0] ||
-            n[2] < -1 || n[2] > INT32_MAX) {
-            return decode_refuse(r, {p.section, p.i, "arguments", k}, str(" must be [start, end, parameter]"));
+            n[1] > DECODE_FAR || n[2] < -1) {
+            return decode_refuse(r, at, str(" must be [start, end, parameter]"));
+        }
+        if (n[2] >= parameters) {
+            return decode_refuse(r, at, string_printf(r->why_arena, " names parameter %lld of %lld", (long long)n[2],
+                                                      (long long)parameters));
         }
         call->arguments[k] = {n[0], n[1], (s32)n[2]};
     }
@@ -508,7 +527,9 @@ static bool decode_read_calls(Decoder *r, const Json *list) {
         if (!decode_numbers(e, 0, 4, n) || e->count != 5 || e->items[4]->kind != JSON_ARRAY) {
             return decode_refuse(r, p, str(" must be [file, open_paren, end, procedure, arguments]"));
         }
-        if (n[1] < 0 || n[2] < n[1]) return decode_refuse(r, p, str(" must have 0 <= open_paren <= end"));
+        if (n[1] < 0 || n[2] < n[1] || n[2] > DECODE_FAR) {
+            return decode_refuse(r, p, str(" must have 0 <= open_paren <= end <= 2^48"));
+        }
         if (!decode_names(r, p, n[0], r->files, "file", false, &call->file) ||
             !decode_names(r, p, n[3], r->declarations, "declaration", false, &call->procedure) ||
             !decode_arguments(r, p, e->items[4], call)) {

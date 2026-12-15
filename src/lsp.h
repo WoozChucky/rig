@@ -217,7 +217,7 @@ int lsp_loop(Lsp_Server *server);
 // offset maps (lsp_edits_map); or says the index's entries there are
 // stale, when the text it has isn't the one the index read. The edits no
 // answer and no check that runs still maps through are forgotten after
-// each answer kept, and after each edit.
+// each answer kept, and after each didChange.
 
 // How a check ended.
 enum Check_Outcome {

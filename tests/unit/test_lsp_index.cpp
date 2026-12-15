@@ -6,9 +6,11 @@
 // value; and the indexes refused, each with what's wrong in it: a section
 // that isn't a list, a field missing, a hash that isn't one, an id out of
 // range (in each place that names one), a range that ends before it
-// starts, a word rig lsp-check doesn't write, a scope's parent that isn't
-// an earlier scope, and a call's argument of the wrong shape. The runner (tests/runner.cpp) decodes every
-// index rig lsp-check writes in its tests too.
+// starts or past 2^48 (in each entry that holds one), a word rig lsp-check
+// doesn't write, a scope's parent that isn't an earlier scope, and a call's
+// argument of the wrong shape or filling a parameter its procedure doesn't
+// have. The runner (tests/runner.cpp) decodes every index rig lsp-check
+// writes in its tests too.
 
 #include "test.h"
 
@@ -239,12 +241,15 @@ TEST(lsp_index_refuses) {
                   "\"message\":\"m\"}]}",
                   "diagnostics[0].file must name one of the 2 files");
     check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"file\":0,\"range\":[5,4],\"message\":\"m\"}]}",
-                  "diagnostics[0].range must be [start, end], 0 <= start <= end");
+                  "diagnostics[0].range must be [start, end], 0 <= start <= end <= 2^48");
     check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"file\":0,\"message\":\"m\"}]}",
                   "diagnostics[0] must have both a file and a range, or neither");
     check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"message\":\"m\",\"related\":[{\"message\":\"r\","
                   "\"file\":0}]}]}",
-                  "diagnostics[0].related[0].at must be a whole number, 0 or more");
+                  "diagnostics[0].related[0].at must be a whole number from 0 to 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"message\":\"m\",\"related\":[{\"message\":\"r\","
+                  "\"at\":3}]}]}",
+                  "diagnostics[0].related[0] has an 'at' but no 'file'");
     // Three declarations, a reference naming a ninth.
 #define REFUSED_DECLARATION "{\"name\":\"d\",\"kind\":\"local\",\"file\":0,\"at\":0,\"range\":[0,1],\"display\":\"d\"}"
     check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "," REFUSED_DECLARATION
@@ -280,7 +285,8 @@ TEST(lsp_index_refuses) {
     check_refused("{\"loaded\":1}", "loaded must be true or false");
     check_refused("{\"files\":[" REFUSED_FILE "],\"strings\":[[0,1,2,1]]}", "strings[0] names file 1 of 1");
     check_refused("{\"files\":[" REFUSED_FILE "],\"types\":[[0,1,2,\"int\",0]]}", "types[0] names declaration 0 of 0");
-    check_refused("{\"files\":[" REFUSED_FILE "],\"types\":[[0,2,1,\"int\"]]}", "types[0] must have 0 <= start <= end");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"types\":[[0,2,1,\"int\"]]}",
+                  "types[0] must have 0 <= start <= end <= 2^48");
     check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"S\",\"kind\":\"struct\",\"file\":0,"
                   "\"at\":0,\"range\":[0,1],\"display\":\"S\",\"members\":[3]}]}",
                   "declarations[0].members[0] names declaration 3 of 1");
@@ -317,6 +323,86 @@ TEST(lsp_index_refuses) {
     check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"message\":\"m\",\"related\":[{\"message\":\"r\","
                   "\"file\":1,\"at\":0}]}]}",
                   "diagnostics[0].related[0].file must name one of the 1 files");
+    // The ranges of the entries that are lists, each ending before it
+    // starts, or starting before 0.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,9,5,0,[]]]}",
+                  "calls[0] must have 0 <= open_paren <= end <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,1,5,0,[[4,2,-1]]]]}",
+                  "calls[0].arguments[0] must be [start, end, parameter]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,1,5,0,[[1,2,-2]]]]}",
+                  "calls[0].arguments[0] must be [start, end, parameter]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[0,-1,1,0]]}",
+                  "references[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[0,1,-1,0]]}",
+                  "references[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[0,1,1,0,-1]]}",
+                  "references[0] must be [file, at, length, declaration(, flags)]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"strings\":[[0,-1,2,0]]}",
+                  "strings[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[[0,-1]]}]}",
+                  "scopes[0].names[0] must be [declaration, from]");
+    // An argument filling a parameter the procedure called doesn't have.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,"
+                  "\"at\":0,\"range\":[0,9],\"display\":\"f :: (a: int)\",\"parameters\":[\"a: int\"]}],"
+                  "\"calls\":[[0,1,5,0,[[2,3,0],[3,4,7]]]]}",
+                  "calls[0].arguments[1] names parameter 7 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,1,5,0,[[2,3,0]]]]}",
+                  "calls[0].arguments[0] names parameter 0 of 0");
+    // A word rig lsp-check doesn't write.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"local\",\"file\":0,"
+                  "\"at\":0,\"range\":[0,1],\"display\":\"d\",\"visibility\":\"public\"}]}",
+                  "declarations[0].visibility 'public' isn't one rig lsp-check writes");
+    // Offsets past 2^48 (281474976710656), which no file reaches, so that
+    // nothing that reads an offset can overflow adding to it: a range's,
+    // a reference's or a string's end, an offset alone, a list entry's.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"file\":0,\"range\":[0,9223372036854775807],"
+                  "\"message\":\"m\"}]}",
+                  "diagnostics[0].range must be [start, end], 0 <= start <= end <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"diagnostics\":[{\"file\":0,\"range\":[0,281474976710657],"
+                  "\"message\":\"m\"}]}",
+                  "diagnostics[0].range must be [start, end], 0 <= start <= end <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"d\",\"kind\":\"local\",\"file\":0,"
+                  "\"at\":281474976710657,\"range\":[0,1],\"display\":\"d\"}]}",
+                  "declarations[0].at must be a whole number from 0 to 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[0,281474976710656,1,0]]}",
+                  "references[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"references\":[[0,9223372036854775807,9223372036854775807,0]]}",
+                  "references[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"strings\":[[0,1,281474976710656,0]]}",
+                  "strings[0] must have 0 <= at <= at + length <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"types\":[[0,0,281474976710657,\"int\"]]}",
+                  "types[0] must have 0 <= start <= end <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,1,281474976710657,0,[]]]}",
+                  "calls[0] must have 0 <= open_paren <= end <= 2^48");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"calls\":[[0,1,5,0,[[1,281474976710657,-1]]]]}",
+                  "calls[0].arguments[0] must be [start, end, parameter]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                  "\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[[0,281474976710657]]}]}",
+                  "scopes[0].names[0] must be [declaration, from]");
+    // 2^48 itself is still an offset: a reference ending there, a range.
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String why = {};
+    CHECK(read_index_text(&a,
+                          "{\"files\":[" REFUSED_FILE "],\"declarations\":[" REFUSED_DECLARATION "],"
+                          "\"references\":[[0,281474976710655,1,0]],"
+                          "\"diagnostics\":[{\"file\":0,\"range\":[0,281474976710656],\"message\":\"m\"}]}",
+                          &x, &why));
+    CHECK_STR(why, "");
+    lsp_index_free(x);
+    arena_free(&a);
 #undef REFUSED_DECLARATION
 }
 

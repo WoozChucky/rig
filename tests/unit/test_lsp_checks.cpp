@@ -1406,7 +1406,7 @@ TEST(lsp_checks_mark_open_texts) {
     CHECK_EQ(map.count, 0);
     // Edited, through that edit. Opened again while open, which the client
     // shouldn't do, with another text: an edit of all of it, through which
-    // nothing of the old text maps.
+    // nothing of the old text maps but an empty range at its end.
     const char *edited = "greet :: () { y := 2; }\n";
     programs_post(t.server, checks_change(&t.arena, t.world, 2, edited));
     programs_run(t.server);

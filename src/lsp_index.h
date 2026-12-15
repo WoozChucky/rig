@@ -19,9 +19,11 @@
 // start <= end, and every word (a declaration's kind, an unchecked range's
 // why) to be one rig lsp-check writes. An index that breaks any of it is no
 // index at all, refused whole with what was wrong, and nothing that reads
-// an Lsp_Index checks an id's bound again. An offset is only known to be 0
-// or more: the file's text isn't known here, so one may lie past its end,
-// and whatever reads a text at an offset clamps it (as lsp_position does).
+// an Lsp_Index checks an id's bound again. An offset (or a length) is only
+// known to be from 0 to 2^48, far past any file's end, so that no sum of
+// them, and no offset moved through edits (lsp_edits_map), overflows: the
+// file's text isn't known here, so one may lie past its end, and whatever
+// reads a text at an offset clamps it (as lsp_position does).
 //
 // Each section the JSON leaves out is empty, and "loaded" left out is true:
 // rig lsp-check always writes them all (an index not loaded only "files"
@@ -219,11 +221,12 @@ struct Lsp_Index {
 //   files[0].path must be a string
 //   files[0].hash must be 16 hex digits
 //   diagnostics[0].file must name one of the 2 files
-//   diagnostics[0].range must be [start, end], 0 <= start <= end
+//   diagnostics[0].range must be [start, end], 0 <= start <= end <= 2^48
 //   references[0] names declaration 9 of 3
 //   declarations[0].kind 'widget' isn't one rig lsp-check writes
 //   scopes[0].parent must be an earlier scope or -1
 //   calls[0].arguments[0] must be [start, end, parameter]
+//   calls[0].arguments[0] names parameter 7 of 1
 //   unchecked[0].why must be "if" or "generic"
 //
 // and so on for each field. Then nothing is left to free.
