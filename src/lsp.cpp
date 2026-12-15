@@ -49,6 +49,21 @@
 // run (LSP_EVENT_CHECKED), the check's end is logged and its answer kept
 // as its program's (Program_Answer). Between events the loop waits until
 // the next check is due, at most.
+//
+// rig/idle, a request of Rig's own, is a barrier, for tests (a session's
+// .in can say "now wait for the checks") and editors' tests alike. Its id
+// is kept (Lsp_Server.idle_id) rather than answered, and from then on the
+// loop holds every event of the input it takes, a message, the input's end
+// or a broken header, in order (Lsp_Server.held), while it goes on handling
+// the scan's and the checks' events, and running the checks those ask for.
+// After each event, once nothing is scanned, checked or waits to be
+// (lsp_idle), it answers null and puts the held events back in front of
+// the rest (lsp_answer_idle): what the checks' ends sent comes before the
+// answer, and every message after the request is handled after it, as it
+// would have been without the wait. With nothing to wait for, the answer
+// comes right after the request's. It has no time limit of its own: a
+// check ends by checkTimeout, and with checkTimeout 0 a check that hangs
+// holds it, and the input with it.
 
 #include "lsp.h"
 
@@ -241,6 +256,13 @@ struct Lsp_Server {
     s64 taken_next;
     bool quit_when_idle;  // a LSP_EVENT_QUIT_WHEN_IDLE came
 
+    // The barrier (rig/idle): the request's id while it waits for its
+    // answer, a copy in idle_arena, else null; and the events of the
+    // input taken meanwhile, held in order until it's answered.
+    Json *idle_id;
+    Arena idle_arena;
+    Array<Lsp_Event> held;
+
     Arena scratch;  // a message's, reset after each event
 
     Lsp_State state;
@@ -371,8 +393,11 @@ static void lsp_event_free(Lsp_Event *e) {
 void lsp_server_free(Lsp_Server *s) {
     for (s64 i = s->taken_next; i < s->taken.count; i++) lsp_event_free(&s->taken[i]);
     for (s64 i = 0; i < s->queue.count; i++) lsp_event_free(&s->queue[i]);
+    for (s64 i = 0; i < s->held.count; i++) lsp_event_free(&s->held[i]);
     array_free(&s->taken);
     array_free(&s->queue);
+    array_free(&s->held);
+    arena_free(&s->idle_arena);
     lsp_lock_free(s->lock);
     for (s64 i = 0; i < s->documents.count; i++) lsp_document_free(&s->documents[i]);
     array_free(&s->documents);
@@ -1617,7 +1642,9 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     lsp_send_writer(s, &w);
 }
 
-// A request: answered at once, every one of them.
+// A request: answered at once, every one but rig/idle, whose id is kept
+// until the loop answers it (lsp_answer_idle), at once too when nothing
+// runs or waits.
 static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json *params) {
     if (s->state == LSP_STARTING) {
         if (string_eq(method, str("initialize"))) {
@@ -1641,6 +1668,14 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         json_write_null(&w);
         json_end_object(&w);
         lsp_send_writer(s, &w);
+    } else if (string_eq(method, str("rig/idle"))) {
+        // The id, a number or a string (lsp_handle), outlives the message's
+        // scratch arena: copied into an arena of its own, its text as it
+        // came (lsp_begin_answer). A second rig/idle can't come while one
+        // waits: the loop holds it.
+        s->idle_id = arena_new<Json>(&s->idle_arena);
+        s->idle_id->kind = id->kind;
+        s->idle_id->text = string_copy(&s->idle_arena, id->text);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));
@@ -2068,6 +2103,37 @@ static bool lsp_idle(Lsp_Server *s) {
     return !s->scanning && s->runs.count == 0 && checks_idle(&s->checks);
 }
 
+// Whether `e` waits for rig/idle's answer while one waits: the input's
+// events, a message, its end or a broken header, and the unit tests' stand-in
+// for its end (LSP_EVENT_QUIT_WHEN_IDLE), so each is handled after what came
+// before it. The scan's and the checks' are what the barrier waits for.
+static bool lsp_held_kind(const Lsp_Event *e) {
+    return e->kind == LSP_EVENT_MESSAGE || e->kind == LSP_EVENT_INPUT_ENDED || e->kind == LSP_EVENT_INPUT_BROKEN ||
+           e->kind == LSP_EVENT_QUIT_WHEN_IDLE;
+}
+
+// Answers the rig/idle that waits, with null, and puts the events held
+// meanwhile back in front of those taken and not yet handled, in the order
+// they came.
+static void lsp_answer_idle(Lsp_Server *s) {
+    Json_Writer w = {};
+    lsp_begin_answer(&w, s->idle_id);
+    json_write_key(&w, str("result"));
+    json_write_null(&w);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+    s->idle_id = nullptr;
+    arena_reset(&s->idle_arena);
+    for (s64 i = s->taken_next; i < s->taken.count; i++) array_add(&s->held, s->taken[i]);
+    // `held` becomes `taken`, and `taken`'s room, emptied, the next `held`.
+    Array<Lsp_Event> events = s->taken;
+    s->taken = s->held;
+    s->taken_next = 0;
+    s->held = events;
+    s->held.count = 0;
+    arena_reset(&s->scratch);
+}
+
 // Handles one event, and frees what it holds.
 static void lsp_handle_event(Lsp_Server *s, Lsp_Event *e) {
     s->now = lsp_milliseconds();
@@ -2165,8 +2231,16 @@ int lsp_loop(Lsp_Server *s) {
             s->taken = events;
             lsp_unlock(s->lock);
         }
-        if (s->taken_next < s->taken.count) lsp_handle_event(s, &s->taken[s->taken_next++]);
+        if (s->taken_next < s->taken.count) {
+            Lsp_Event *e = &s->taken[s->taken_next++];
+            if (s->idle_id && lsp_held_kind(e)) {
+                array_add(&s->held, *e);
+            } else {
+                lsp_handle_event(s, e);
+            }
+        }
         if (!s->exited) lsp_run_checks(s, lsp_milliseconds());
+        if (s->idle_id && !s->exited && lsp_idle(s)) lsp_answer_idle(s);
         if (s->quit_when_idle && !s->exited && lsp_idle(s)) {
             s->quit_when_idle = false;
             return 0;

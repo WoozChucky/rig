@@ -1798,3 +1798,64 @@ TEST(lsp_checks_exit_stops_the_children) {
     CHECK_EQ(t.seen.count, 0);
     checks_test_free(&t);
 }
+
+// ---------------------------------------------------------------------------
+// rig/idle
+
+static const char *const CHECKS_IDLE = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"rig/idle\"}";
+
+// The bodies the server wrote, a line each; its written bytes taken.
+static String checks_bodies(Checks_Test *t) {
+    Lsp_Test_Output out = {};
+    out.written = t->written;
+    t->written = {};
+    return lsp_test_bodies(&t->arena, &out);
+}
+
+// initialize's answer, R16: tests/lsp/session/lifecycle.out's first line,
+// its line break included.
+static String checks_initialize_answer(Checks_Test *t) {
+    String lifecycle = lsp_session_out(&t->arena, "lifecycle");
+    s64 end = 0;
+    while (end < lifecycle.count && lifecycle.data[end] != '\n') end++;
+    return string_slice(lifecycle, 0, end < lifecycle.count ? end + 1 : end);
+}
+
+TEST(lsp_idle_waits_for_the_checks) {
+    // Everything posted at once: without the barrier, the exit would come
+    // before the scan is in, and nothing would be checked; with it, the
+    // shutdown and the exit wait for the check's end.
+    Checks_Test t;
+    checks_begin(&t, "lsp_idle_waits_for_the_checks", "sleep", "400");
+    checks_initialize(&t, "");
+    programs_post(t.server, str(CHECKS_IDLE));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(t.server), 0);
+    String expected = string_printf(&t.arena,
+                                    STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
+                                            "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}\n",
+                                    STR_ARG(checks_initialize_answer(&t)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    CHECK_EQ(t.seen.count, 1);
+    if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_ANSWERED);
+    checks_test_free(&t);
+}
+
+TEST(lsp_idle_holds_the_input_end) {
+    // The input's end after rig/idle waits for its answer too: the check
+    // ends, rig/idle is answered, then the loop ends with 1, no shutdown
+    // having come.
+    Checks_Test t;
+    checks_begin(&t, "lsp_idle_holds_the_input_end", "sleep", "400");
+    checks_initialize(&t, "");
+    programs_post(t.server, str(CHECKS_IDLE));
+    lsp_post(t.server, {LSP_EVENT_INPUT_ENDED, {}, {}, nullptr});
+    CHECK_EQ(lsp_loop(t.server), 1);
+    String expected = string_printf(&t.arena, STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n",
+                                    STR_ARG(checks_initialize_answer(&t)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    CHECK_EQ(t.seen.count, 1);
+    if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_ANSWERED);
+    checks_test_free(&t);
+}

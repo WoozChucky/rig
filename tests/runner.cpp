@@ -705,8 +705,11 @@
 // given on its stdin, each framed with its Content-Length header, and must
 // answer with the messages whose bodies are NAME.out's lines, then exit
 // with NAME.exit's status (0 without one), reported as `lsp session
-// tests/lsp/session/NAME`; then the framing's own cases, input no .in can
-// hold, a header that isn't right among them (LSP_FRAME_CASES), and a
+// tests/lsp/session/NAME` (@SESSIONS@ in both stands for the file: URI of
+// tests/lsp/session, whose folders hold the sessions' Rig files, and a
+// session waits for rig lsp's checks with rig/idle, which rig lsp answers
+// once nothing is left to check); then the framing's own cases, input no
+// .in can hold, a header that isn't right among them (LSP_FRAME_CASES), and a
 // message bigger than rig lsp reads at a time (lsp_big_message_test) and,
 // on Linux, an editor that closes rig lsp's stdout (lsp_editor_gone_test),
 // each reported as `lsp: CASE`.
@@ -6117,9 +6120,15 @@ static String version_test(Arena *a, String rig, bool verbose) {
 // on its stdin, each framed (lsp_frames), the input then ending; NAME.out,
 // the bodies of the messages it must write, one a line, in order; NAME.exit,
 // its exit status, when it isn't 0. In a .out @VERSION@ stands for the
-// VERSION file's line, and in both @WORKSPACE@ for the file: URI of
-// tests/lsp/session/workspace, absolute, a folder of Rig files for a session
-// to name. Its stderr, the log, isn't compared. rig lsp is run through
+// VERSION file's line, and in both @SESSIONS@ for the file: URI of
+// tests/lsp/session, absolute, and @WORKSPACE@ for @SESSIONS@/workspace's.
+// A session with Rig files of its own keeps them in a folder beside its
+// .in, @SESSIONS@/FOLDER, which holds the files of that session (or of the
+// few that share them) alone, so adding a session changes no other. Since
+// rig lsp is given every message at once, a session that waits for its
+// checks says so with rig/idle, which rig lsp answers once nothing is
+// scanned, checked or waits to be, every message after it handled after
+// that answer. Its stderr, the log, isn't compared. rig lsp is run through
 // os_run_with_input, not run_with_input, which makes \r\n \n: a header's
 // lines end in \r\n.
 
@@ -6129,14 +6138,18 @@ static void report(const char *name, String why, s64 *passed, s64 *failed);
 // The file: URI of `path`, an absolute path of this host's, as an editor
 // gives it: file:///C:/x/a%20b on Windows, file:///home/x/a%20b on Linux,
 // every byte but the unreserved ones (A-Z a-z 0-9 - . _ ~), the separators
-// and a drive's ':' percent-encoded. Written here rather than taken from
-// rig's own (src/lsp_text.cpp), which the sessions test.
+// and a drive's ':' percent-encoded, and a drive's letter upper-case, as
+// rig lsp writes the URIs it makes from paths (lsp_uri_from_path), so those
+// of the files its checks name match the sessions' own. Written here rather
+// than taken from rig's own (src/lsp_text.cpp), which the sessions test.
 static String lsp_file_uri(Arena *a, String path) {
     static const char HEX[] = "0123456789ABCDEF";
     Array<u8> out = {};
     for (const char *c = HOST_IS_WINDOWS ? "file:///" : "file://"; *c; c++) array_add(&out, (u8)*c);
+    bool drive = HOST_IS_WINDOWS && path.count >= 2 && path.data[1] == ':';
     for (s64 i = 0; i < path.count; i++) {
         u8 c = path.data[i];
+        if (drive && i == 0 && c >= 'a' && c <= 'z') c = (u8)(c - 'a' + 'A');
         bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
                           c == '.' || c == '_' || c == '~';
         if (HOST_IS_WINDOWS && c == '\\') {
@@ -6259,12 +6272,15 @@ static String lsp_session_test(Arena *a, String rig, String name) {
     s32 expected_exit = 0;
     String why = read_exit_file(a, string_printf(a, STR_FMT ".exit", STR_ARG(base)), &expected_exit);
     if (why.count) return why;
-    String folder = path_absolute(a, os_current_directory(a), str("tests/lsp/session/workspace"), HOST_IS_WINDOWS);
-    String workspace = lsp_file_uri(a, folder);
+    String folder = path_absolute(a, os_current_directory(a), str("tests/lsp/session"), HOST_IS_WINDOWS);
+    String sessions = lsp_file_uri(a, folder);
+    String workspace = string_printf(a, STR_FMT "/workspace", STR_ARG(sessions));
     in = replace_all(a, in, "@WORKSPACE@", workspace);
+    in = replace_all(a, in, "@SESSIONS@", sessions);
     expected = without_carriage_returns(a, expected);
     expected = replace_all(a, expected, "@VERSION@", version_file_line(a));
     expected = replace_all(a, expected, "@WORKSPACE@", workspace);
+    expected = replace_all(a, expected, "@SESSIONS@", sessions);
     return lsp_run_test(a, rig, nullptr, lsp_frames(a, in), expected, expected_exit);
 }
 

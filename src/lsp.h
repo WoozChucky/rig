@@ -146,7 +146,8 @@ void lsp_post(Lsp_Server *server, Lsp_Event event);
 
 // Handles one message's body, on the main thread, at `now` (milliseconds,
 // lsp_milliseconds' clock). Every message it sends, answers and requests
-// alike, is written with setup.write before it returns.
+// alike, is written with setup.write before it returns, but rig/idle's
+// answer, which lsp_loop writes once nothing runs or waits.
 void lsp_handle(Lsp_Server *server, String body, s64 now);
 
 // Handles events, on the main thread, until the server has exited (the
@@ -157,10 +158,12 @@ void lsp_handle(Lsp_Server *server, String body, s64 now);
 // would list (and says so in the log), and waits for their workers and the
 // scan's thread to post their events, which it leaves unhandled: no thread
 // may post to a server once it's freed. Meanwhile it waits for
-// events until the next check is due, and starts the checks that are. A
-// LSP_EVENT_QUIT_WHEN_IDLE ends it with 0 too, the server not exited, as
-// soon as no scan or check runs or waits, so it can be called again with
-// the events that came after.
+// events until the next check is due, and starts the checks that are.
+// While a rig/idle waits for its answer, the input's events (and
+// LSP_EVENT_QUIT_WHEN_IDLE) are held, in order, and handled once it's
+// answered (lsp.cpp's header). A LSP_EVENT_QUIT_WHEN_IDLE ends it with 0
+// too, the server not exited, as soon as no scan or check runs or waits,
+// so it can be called again with the events that came after.
 int lsp_loop(Lsp_Server *server);
 
 // ---------------------------------------------------------------------------

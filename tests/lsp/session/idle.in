@@ -1,0 +1,14 @@
+// rig/idle, a request of rig lsp's own: answered with null once nothing is
+// being scanned or checked or waits to be, every message after it waiting
+// for that answer, so a session can wait for its checks. Before initialize
+// it's refused like any request (-32002), and after shutdown too (-32600).
+// Here nothing is checked: without a folder or a document there's no
+// program, so each one is answered at once.
+{"jsonrpc":"2.0","id":1,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","id":3,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","id":10,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"exit"}

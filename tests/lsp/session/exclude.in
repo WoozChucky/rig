@@ -1,7 +1,8 @@
 // The workspace folder of workspace.in, with the exclude setting leaving
 // world.rig out: main.rig is the one program, and world.rig, once open, is
-// checked alone. This part of rig lsp publishes nothing, so the answers are
-// workspace.in's; tests/unit/test_lsp_programs.cpp's
+// checked alone. No rig/idle waits for the checks, so the exit stops them
+// before any ends and nothing is published (world.rig alone has no main):
+// the answers are workspace.in's. tests/unit/test_lsp_programs.cpp's
 // lsp_programs_in_the_log follows the programs in the log.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@WORKSPACE@","name":"workspace"}],"capabilities":{},"initializationOptions":{"exclude":["**/world.rig"]}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
