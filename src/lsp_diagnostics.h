@@ -70,6 +70,11 @@ String lsp_diagnostics_json(Arena *a, Array<Lsp_Diagnostic> ds, bool related_inf
 // version of a document.
 String lsp_publish_json(Arena *a, String uri, s64 version, Array<Lsp_Diagnostic> ds, bool related_information);
 
+// Writes a Range into `w`: {"start":{"line":L,"character":C},"end":{...}}.
+// Every range rig lsp sends is written so, its questions' answers
+// (lsp_navigation.h) too.
+void lsp_write_range(Json_Writer *w, Lsp_Position start, Lsp_Position end);
+
 // Where the name that starts at `at` in `text` ends: past the ASCII
 // letters, digits and '_' from `at` on; `at` itself when none starts there.
 // An `at` past the text's end is its end; a negative one is 0.

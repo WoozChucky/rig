@@ -63,8 +63,7 @@ void lsp_diagnostics_free(Array<Lsp_Diagnostic> *ds) {
     array_free(ds);
 }
 
-// {"start":{"line":L,"character":C},"end":{...}}
-static void lsp_write_range(Json_Writer *w, Lsp_Position start, Lsp_Position end) {
+void lsp_write_range(Json_Writer *w, Lsp_Position start, Lsp_Position end) {
     json_begin_object(w);
     Lsp_Position ends[2] = {start, end};
     for (s64 i = 0; i < 2; i++) {

@@ -1,0 +1,558 @@
+// test_lsp_navigation.cpp: what rig lsp's questions about the code read in
+// one program's index (src/lsp_navigation.h, issue #313), apart from the
+// server: what is at an offset, a name, a string or the smallest typed
+// expression, with a cursor just past a name meaning it or not; a
+// declaration known by its name's place; where type definition goes from
+// each kind of declaration, and a named import's module; whether edits
+// since a check left a range untouched, and whether a name is still whole
+// in the text now; the workspace's subsequence match; the protocol's
+// symbol kinds; hover's text, as Markdown and as plain text; places joined,
+// sorted and each once; and the answers' JSON, document symbols nested and
+// flat.
+
+#include "test.h"
+
+#include "../../src/lsp_navigation.h"
+
+// The `navigation` session's program (the plan's Fact 5): main.rig, file 0,
+// and world.rig, file 1, project files; Basic's module.rig, file 2,
+// read-only, which the #import names.
+static const char *const NAV_MAIN =
+    "#import \"Basic\";\n"
+    "#load \"world.rig\";\n"
+    "\n"
+    "// A colour.\n"
+    "Color :: enum { RED; GREEN; }\n"
+    "\n"
+    "// A point\n"
+    "// in space.\n"
+    "Vec2 :: struct {\n"
+    "    x: float32;\n"
+    "    y: float32;\n"
+    "}\n"
+    "\n"
+    "length :: (v: Vec2) -> float32 {\n"
+    "    return v.x + v.y;\n"
+    "}\n"
+    "\n"
+    "main :: () {\n"
+    "    v := Vec2.{x = 1, y = 2};\n"
+    "    c: Color = .GREEN;\n"
+    "    n := length(v);\n"
+    "    w := make_world();\n"
+    "    print(\"% % %\\n\", w.size, n, c);\n"
+    "}\n";
+
+static const char *const NAV_WORLD =
+    "// The world.\n"
+    "World :: struct { size: int; }\n"
+    "\n"
+    "make_world :: () -> World { return World.{size = 1}; }\n";
+
+// The byte offset of the 0-based line and column `line`, `col` (both texts
+// are ASCII, so a column is a byte) of `text`, through rig_offset.
+static s64 nav_offset(const char *text, s32 line, s32 col) {
+    return rig_offset(str(text), line + 1, col + 1);
+}
+
+// The index of NAV_MAIN and NAV_WORLD as rig lsp-check writes it, every
+// M(L,C) an offset in main.rig and every W(L,C) one in world.rig. Its
+// declarations' ids, in order: Color 0, RED 1, GREEN 2, Vec2 3, x 4, y 5,
+// length 6, its parameter v 7, main 8, its locals v 9, c 10, n 11 and w 12,
+// World 13, size 14, make_world 15.
+static const char *const NAV_INDEX =
+    "{\"files\":["
+    "{\"path\":\"/proj/main.rig\",\"project\":true,\"hash\":\"0000000000000001\",\"module\":0},"
+    "{\"path\":\"/proj/world.rig\",\"project\":true,\"hash\":\"0000000000000002\",\"module\":0},"
+    "{\"path\":\"/rig/modules/Basic/module.rig\",\"project\":false,\"hash\":\"0000000000000003\",\"module\":1}],"
+    "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"Basic\",\"file\":2,\"imports\":[]}],"
+    "\"declarations\":["
+    "{\"name\":\"Color\",\"kind\":\"enum\",\"file\":0,\"at\":M(4,0),\"range\":[M(4,0),M(4,29)],"
+    "\"visibility\":\"module\",\"display\":\"Color :: enum { RED; GREEN; }\",\"comment\":[M(3,0),M(3,12)],"
+    "\"members\":[1,2]},"
+    "{\"name\":\"RED\",\"kind\":\"enum member\",\"file\":0,\"at\":M(4,16),\"range\":[M(4,16),M(4,20)],"
+    "\"display\":\"Color.RED\"},"
+    "{\"name\":\"GREEN\",\"kind\":\"enum member\",\"file\":0,\"at\":M(4,21),\"range\":[M(4,21),M(4,27)],"
+    "\"display\":\"Color.GREEN\"},"
+    "{\"name\":\"Vec2\",\"kind\":\"struct\",\"file\":0,\"at\":M(8,0),\"range\":[M(8,0),M(11,1)],"
+    "\"visibility\":\"module\",\"display\":\"Vec2 :: struct { x: float32; y: float32; }\","
+    "\"comment\":[M(6,0),M(7,13)],\"members\":[4,5]},"
+    "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":M(9,4),\"range\":[M(9,4),M(9,15)],\"display\":\"x: float32\"},"
+    "{\"name\":\"y\",\"kind\":\"field\",\"file\":0,\"at\":M(10,4),\"range\":[M(10,4),M(10,15)],"
+    "\"display\":\"y: float32\"},"
+    "{\"name\":\"length\",\"kind\":\"procedure\",\"file\":0,\"at\":M(13,0),\"range\":[M(13,0),M(15,1)],"
+    "\"visibility\":\"module\",\"display\":\"length :: (v: Vec2) -> float32\",\"parameters\":[\"v: Vec2\"]},"
+    "{\"name\":\"v\",\"kind\":\"parameter\",\"file\":0,\"at\":M(13,11),\"range\":[M(13,11),M(13,18)],"
+    "\"display\":\"v: Vec2\",\"type_declaration\":3},"
+    "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":M(17,0),\"range\":[M(17,0),M(23,1)],"
+    "\"visibility\":\"module\",\"display\":\"main :: ()\"},"
+    "{\"name\":\"v\",\"kind\":\"local\",\"file\":0,\"at\":M(18,4),\"range\":[M(18,4),M(18,28)],"
+    "\"display\":\"v: Vec2\",\"type_declaration\":3,\"inferred\":\"Vec2\"},"
+    "{\"name\":\"c\",\"kind\":\"local\",\"file\":0,\"at\":M(19,4),\"range\":[M(19,4),M(19,21)],"
+    "\"display\":\"c: Color\",\"type_declaration\":0},"
+    "{\"name\":\"n\",\"kind\":\"local\",\"file\":0,\"at\":M(20,4),\"range\":[M(20,4),M(20,18)],"
+    "\"display\":\"n: float32\",\"inferred\":\"float32\"},"
+    "{\"name\":\"w\",\"kind\":\"local\",\"file\":0,\"at\":M(21,4),\"range\":[M(21,4),M(21,21)],"
+    "\"display\":\"w: World\",\"type_declaration\":13,\"inferred\":\"World\"},"
+    "{\"name\":\"World\",\"kind\":\"struct\",\"file\":1,\"at\":W(1,0),\"range\":[W(1,0),W(1,30)],"
+    "\"visibility\":\"module\",\"display\":\"World :: struct { size: int; }\",\"comment\":[W(0,0),W(0,13)],"
+    "\"members\":[14]},"
+    "{\"name\":\"size\",\"kind\":\"field\",\"file\":1,\"at\":W(1,18),\"range\":[W(1,18),W(1,28)],"
+    "\"display\":\"size: int\"},"
+    "{\"name\":\"make_world\",\"kind\":\"procedure\",\"file\":1,\"at\":W(3,0),\"range\":[W(3,0),W(3,54)],"
+    "\"visibility\":\"module\",\"display\":\"make_world :: () -> World\"}],"
+    "\"references\":["
+    "[0,M(13,14),4,3],[0,M(18,9),4,3],"
+    "[0,M(14,11),1,7],[0,M(14,17),1,7],[0,M(14,13),1,4],[0,M(18,15),1,4],[0,M(14,19),1,5],[0,M(18,22),1,5],"
+    "[0,M(19,7),5,0],[0,M(19,16),5,2],[0,M(20,9),6,6],[0,M(20,16),1,9],[0,M(21,9),10,15],"
+    "[0,M(22,21),1,12],[0,M(22,23),4,14],[0,M(22,29),1,11],[0,M(22,32),1,10],"
+    "[1,W(3,20),5,13],[1,W(3,35),5,13],[1,W(3,42),4,14]],"
+    "\"strings\":[[0,M(0,8),7,2],[0,M(1,6),11,1]],"
+    "\"types\":[[0,M(14,11),M(14,14),\"float32\"],[0,M(14,17),M(14,20),\"float32\"],"
+    "[0,M(20,9),M(20,18),\"float32\"],[0,M(21,9),M(21,21),\"World\",13],[0,M(22,21),M(22,27),\"int\"]]}";
+
+// `text`, JSON, read as an index, or null after a failed check.
+static Lsp_Index *nav_read(Arena *a, String text) {
+    Json *j = nullptr;
+    String why = {};
+    Lsp_Index *x = nullptr;
+    CHECK(json_parse(a, text, &j, &why) && lsp_index_read(a, j, &x, &why));
+    CHECK_STR(why, "");
+    return x;
+}
+
+// NAV_INDEX with its places made offsets, read.
+static Lsp_Index *nav_index(Arena *a) {
+    Array<u8> out = {};
+    for (const char *p = NAV_INDEX; *p; p++) {
+        if ((*p == 'M' || *p == 'W') && p[1] == '(') {
+            const char *text = *p == 'M' ? NAV_MAIN : NAV_WORLD;
+            char *end = nullptr;
+            long line = strtol(p + 2, &end, 10);
+            long col = strtol(end + 1, &end, 10);
+            String n = string_printf(a, "%lld", (long long)nav_offset(text, (s32)line, (s32)col));
+            for (s64 k = 0; k < n.count; k++) array_add(&out, n.data[k]);
+            p = end;  // the ')'
+            continue;
+        }
+        array_add(&out, (u8)*p);
+    }
+    String text = string_copy(a, String{out.data, out.count});
+    array_free(&out);
+    return nav_read(a, text);
+}
+
+// The declaration named `name` in `x`, the first of that name.
+static s32 nav_declaration(const Lsp_Index *x, const char *name) {
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        if (string_eq(x->declarations[i].name, str(name))) return (s32)i;
+    }
+    return -1;
+}
+
+TEST(lsp_index_at_names) {
+    Arena a = arena_make();
+    Lsp_Index *x = nav_index(&a);
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    s32 vec2 = nav_declaration(x, "Vec2");
+    // Inside `Vec2` in the literal: the reference, the name its range.
+    Lsp_Hit h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 18, 10), false);
+    CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
+    CHECK_EQ(h.declaration, vec2);
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 18, 9));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 18, 13));
+    CHECK_EQ(x->references[h.entry].at, h.start);
+
+    // Just past it, on the '.': nothing for a hover, the name for a cursor.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 18, 13), false);
+    CHECK_EQ(h.kind, LSP_HIT_NONE);
+    CHECK_EQ(h.entry, -1);
+    CHECK_EQ(h.declaration, -1);
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 18, 13), true);
+    CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
+    CHECK_EQ(h.declaration, vec2);
+
+    // Its own name.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 8, 1), false);
+    CHECK_EQ(h.kind, LSP_HIT_DECLARATION);
+    CHECK_EQ(h.entry, vec2);
+    CHECK_EQ(h.declaration, vec2);
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 8, 0));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 8, 4));
+
+    // The #load's string, its quotes included, naming world.rig.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 1, 8), false);
+    CHECK_EQ(h.kind, LSP_HIT_STRING);
+    CHECK_EQ(h.declaration, -1);
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 1, 6));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 1, 17));
+    if (h.kind == LSP_HIT_STRING) CHECK_EQ(x->strings[h.entry].target, 1);
+
+    // make_world()'s ')': the call's type, World.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 21, 20), false);
+    CHECK_EQ(h.kind, LSP_HIT_TYPE);
+    CHECK_EQ(h.declaration, nav_declaration(x, "World"));
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 21, 9));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 21, 21));
+    if (h.kind == LSP_HIT_TYPE) CHECK_STR(x->types[h.entry].type, "World");
+
+    // Its '(': the call's type under the mouse; the procedure for a cursor
+    // just past its name.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 21, 19), false);
+    CHECK_EQ(h.kind, LSP_HIT_TYPE);
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 21, 19), true);
+    CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
+    CHECK_EQ(h.declaration, nav_declaration(x, "make_world"));
+
+    // A keyword is nothing, and so is the end of the file.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 14, 5), true);
+    CHECK_EQ(h.kind, LSP_HIT_NONE);
+    h = lsp_index_at(x, 0, (s64)strlen(NAV_MAIN), true);
+    CHECK_EQ(h.kind, LSP_HIT_NONE);
+
+    // The other file's names are its own: `size` in world.rig, and at the
+    // same offset in main.rig, nothing of world.rig's.
+    h = lsp_index_at(x, 1, nav_offset(NAV_WORLD, 3, 43), false);
+    CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
+    CHECK_EQ(h.declaration, nav_declaration(x, "size"));
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_index_at_innermost_type) {
+    Arena a = arena_make();
+    Lsp_Index *x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"project\":true,\"hash\":\"0000000000000001\"}],"
+                                    "\"types\":[[0,10,30,\"A\"],[0,12,20,\"B\"]]}"));
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Lsp_Hit h = lsp_index_at(x, 0, 15, false);
+    CHECK_EQ(h.kind, LSP_HIT_TYPE);
+    CHECK_EQ(h.entry, 1);
+    CHECK_EQ(h.start, 12);
+    CHECK_EQ(h.end, 20);
+    // Outside the inner one, the outer; past both, nothing. A type's end
+    // is no name's: `touching` doesn't make it one.
+    CHECK_EQ(lsp_index_at(x, 0, 25, false).entry, 0);
+    CHECK_EQ(lsp_index_at(x, 0, 30, true).kind, LSP_HIT_NONE);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_type_definitions) {
+    Arena a = arena_make();
+    Lsp_Index *x = nav_index(&a);
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    s32 color = nav_declaration(x, "Color"), vec2 = nav_declaration(x, "Vec2"), world = nav_declaration(x, "World");
+    // A struct is its own.
+    CHECK_EQ(lsp_type_definition(x, vec2), vec2);
+    CHECK_EQ(lsp_type_definition(x, color), color);
+    // An enum member's is its enum.
+    CHECK_EQ(lsp_enum_of(x, nav_declaration(x, "GREEN")), color);
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "GREEN")), color);
+    CHECK_EQ(lsp_enum_of(x, vec2), -1);
+    // A local's is its type's declaration: w, a World; n, a float32, has none.
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "w")), world);
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "n")), -1);
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "x")), -1);
+    // A procedure has none.
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "length")), -1);
+    CHECK_EQ(lsp_module_target(x, nav_declaration(x, "length")), -1);
+    lsp_index_free(x);
+
+    // A named import's module: the string in its range names module.rig. A
+    // module whose range holds no string (the index's own doing) has none,
+    // and a string in another file at the same offsets isn't its.
+    x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/main.rig\",\"project\":true,\"hash\":\"0000000000000001\"},"
+                         "{\"path\":\"/m/json/module.rig\",\"project\":false,\"hash\":\"0000000000000002\"}],"
+                         "\"declarations\":["
+                         "{\"name\":\"J\",\"kind\":\"module\",\"file\":0,\"at\":0,\"range\":[0,18],"
+                         "\"visibility\":\"file\",\"display\":\"J :: #import \\\"json\\\"\"},"
+                         "{\"name\":\"K\",\"kind\":\"module\",\"file\":0,\"at\":20,\"range\":[20,30],"
+                         "\"visibility\":\"file\",\"display\":\"K :: #import \\\"x\\\"\"},"
+                         "{\"name\":\"L\",\"kind\":\"module\",\"file\":1,\"at\":0,\"range\":[0,18],"
+                         "\"display\":\"L :: #import \\\"y\\\"\"}],"
+                         "\"strings\":[[0,12,6,1]]}"));
+    if (x) {
+        CHECK_EQ(lsp_module_target(x, 0), 1);
+        CHECK_EQ(lsp_module_target(x, 1), -1);
+        CHECK_EQ(lsp_module_target(x, 2), -1);
+        // A module is no type.
+        CHECK_EQ(lsp_type_definition(x, 0), -1);
+        lsp_index_free(x);
+    }
+    arena_free(&a);
+}
+
+TEST(lsp_declaration_named) {
+    Arena a = arena_make();
+    Lsp_Index *x = nav_index(&a);
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    s64 at = nav_offset(NAV_MAIN, 8, 0);
+    CHECK_EQ(lsp_declaration_named(x, 0, at), nav_declaration(x, "Vec2"));
+    CHECK_EQ(lsp_declaration_named(x, 0, at + 1), -1);
+    // The file counts: World is at (1,0) of world.rig, not of main.rig.
+    CHECK_EQ(lsp_declaration_named(x, 1, nav_offset(NAV_WORLD, 1, 0)), nav_declaration(x, "World"));
+    CHECK_EQ(lsp_declaration_named(x, 0, nav_offset(NAV_WORLD, 1, 0)), -1);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_edits_untouched) {
+    // One edit each, against [10, 20).
+    struct One {
+        Lsp_Edit edit;
+        bool untouched;
+    };
+    One ones[] = {
+        {{10, 10, 3}, true},   // an insert at its start
+        {{20, 20, 3}, true},   // an insert at its end
+        {{0, 5, 1}, true},     // an edit before it
+        {{25, 30, 0}, true},   // an edit after it
+        {{5, 10, 0}, true},    // an edit that ends at its start
+        {{20, 25, 9}, true},   // one that starts at its end
+        {{15, 15, 1}, false},  // an insert inside it
+        {{18, 22, 0}, false},  // an edit across its end
+        {{5, 12, 2}, false},   // an edit across its start
+        {{12, 14, 2}, false},  // bytes inside it replaced, its length the same
+        {{0, 30, 30}, false},  // all of it replaced
+    };
+    for (s64 i = 0; i < (s64)(sizeof ones / sizeof ones[0]); i++) {
+        CHECK_EQ(lsp_edits_untouched(&ones[i].edit, 1, 10, 20), ones[i].untouched);
+    }
+    // The range is carried through the edits in turn: an insert of 3 at 0
+    // moves it to [13, 23), and an insert at 13 is then at its start.
+    Lsp_Edit two[] = {{0, 0, 3}, {13, 13, 2}};
+    CHECK(lsp_edits_untouched(two, 2, 10, 20));
+    // ... while at 14 it is inside it.
+    two[1] = {14, 14, 2};
+    CHECK(!lsp_edits_untouched(two, 2, 10, 20));
+    // An edit at 15 after one that removed [0, 10) is at the range's 25,
+    // past its end, now [0, 10).
+    Lsp_Edit removed[] = {{0, 10, 0}, {15, 15, 1}};
+    CHECK(lsp_edits_untouched(removed, 2, 10, 20));
+    // No edits: untouched. An empty range: an insert at it isn't inside,
+    // but bytes replaced on both sides of it take it away.
+    CHECK(lsp_edits_untouched(nullptr, 0, 10, 20));
+    Lsp_Edit at[] = {{10, 10, 4}};
+    CHECK(lsp_edits_untouched(at, 1, 10, 10));
+    Lsp_Edit around[] = {{8, 12, 0}};
+    CHECK(!lsp_edits_untouched(around, 1, 10, 10));
+}
+
+TEST(lsp_whole_name) {
+    String text = str("  lengthx(v)");
+    CHECK(!lsp_whole_name(text, 2, 8));  // `x` follows
+    CHECK(lsp_whole_name(text, 2, 9));
+    CHECK(!lsp_whole_name(text, 3, 9));  // `l` before it
+    CHECK(lsp_whole_name(text, 10, 11)); // `v`, between ( and )
+    CHECK(lsp_whole_name(text, 0, 0));
+    CHECK(lsp_whole_name(text, 12, 12));  // the end
+    CHECK(!lsp_whole_name(text, 5, 40));  // past the end
+    CHECK(!lsp_whole_name(text, -1, 2));
+    CHECK(!lsp_whole_name(text, 6, 5));
+    // A name at the text's start and end has no byte around it.
+    CHECK(lsp_whole_name(str("abc"), 0, 3));
+    CHECK(!lsp_whole_name(str("ab_"), 0, 2));
+    CHECK(!lsp_whole_name(str("9ab"), 1, 3));
+}
+
+TEST(lsp_matching) {
+    CHECK(lsp_matches(str("Vec2"), str("vec")));
+    CHECK(lsp_matches(str("make_world"), str("mw")));
+    CHECK(lsp_matches(str("main"), str("MN")));
+    CHECK(lsp_matches(str("x"), str("")));
+    CHECK(lsp_matches(str("Json_Value"), str("jv")));
+    CHECK(lsp_matches(str("Vec2"), str("Vec2")));
+    CHECK(!lsp_matches(str("main"), str("nm")));
+    CHECK(!lsp_matches(str("Vec2"), str("vec3")));
+    CHECK(!lsp_matches(str(""), str("a")));
+    // Case folds ASCII letters alone: '_' and '\x7f' are themselves.
+    CHECK(!lsp_matches(str("a_b"), str("a\x7f")));
+}
+
+TEST(lsp_symbol_kinds) {
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_PROCEDURE), 12);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_STRUCT), 23);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_UNION), 23);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_ENUM), 10);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_ENUM_MEMBER), 22);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_FIELD), 8);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_CONSTANT), 14);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_GLOBAL), 13);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_LOCAL), 13);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_PARAMETER), 13);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_MODULE), 2);
+    CHECK_EQ(lsp_symbol_kind(LSP_DECL_LIBRARY), 4);
+}
+
+TEST(lsp_hover_values) {
+    Arena a = arena_make();
+    String code = str("Vec2 :: struct { x: float32; y: float32; }");
+    CHECK_STR(lsp_hover_value(&a, code, str("A point\nin space."), true),
+              "```rig\nVec2 :: struct { x: float32; y: float32; }\n```\n\nA point\nin space.");
+    CHECK_STR(lsp_hover_value(&a, code, str("A point\nin space."), false),
+              "Vec2 :: struct { x: float32; y: float32; }\n\nA point\nin space.");
+    CHECK_STR(lsp_hover_value(&a, code, {}, true), "```rig\nVec2 :: struct { x: float32; y: float32; }\n```");
+    CHECK_STR(lsp_hover_value(&a, code, {}, false), "Vec2 :: struct { x: float32; y: float32; }");
+
+    // The Hover, its kind as the value was made.
+    Json_Writer w = {};
+    lsp_write_hover(&w, str("```rig\nWorld\n```"), true, {21, 9}, {21, 21});
+    CHECK_STR(json_take(&a, &w), "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```rig\\nWorld\\n```\"},\"range\":"
+                                "{\"start\":{\"line\":21,\"character\":9},\"end\":{\"line\":21,\"character\":21}}}");
+    lsp_write_hover(&w, str("World"), false, {0, 0}, {0, 5});
+    CHECK_STR(json_take(&a, &w), "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"World\"},\"range\":"
+                                "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}}");
+    arena_free(&a);
+}
+
+TEST(lsp_locations_joined) {
+    Arena a = arena_make();
+    Array<Lsp_Location> ls = {};
+    array_add(&ls, Lsp_Location{str("b"), str("file:///b"), {3, 1}, {3, 4}});
+    array_add(&ls, Lsp_Location{str("a"), str("file:///a"), {3, 1}, {3, 4}});
+    array_add(&ls, Lsp_Location{str("b"), str("file:///b"), {3, 1}, {3, 4}});
+    array_add(&ls, Lsp_Location{str("a"), str("file:///a"), {1, 7}, {1, 8}});
+    lsp_locations_join(&ls);
+    CHECK_EQ(ls.count, 3);
+    if (ls.count == 3) {
+        CHECK_STR(ls[0].key, "a");
+        CHECK_EQ(ls[0].start.line, 1);
+        CHECK_STR(ls[1].key, "a");
+        CHECK_EQ(ls[1].start.line, 3);
+        CHECK_STR(ls[2].key, "b");
+    }
+    array_free(&ls);
+
+    // By key byte by byte, a shorter one first; then the end decides; one
+    // place is no join; none is none.
+    array_add(&ls, Lsp_Location{str("ab"), {}, {0, 0}, {0, 2}});
+    array_add(&ls, Lsp_Location{str("a"), {}, {0, 0}, {0, 3}});
+    array_add(&ls, Lsp_Location{str("a"), {}, {0, 0}, {0, 1}});
+    array_add(&ls, Lsp_Location{str("B"), {}, {0, 0}, {0, 1}});
+    lsp_locations_join(&ls);
+    CHECK_EQ(ls.count, 4);
+    if (ls.count == 4) {
+        CHECK_STR(ls[0].key, "B");
+        CHECK_STR(ls[1].key, "a");
+        CHECK_EQ(ls[1].end.character, 1);
+        CHECK_STR(ls[2].key, "a");
+        CHECK_EQ(ls[2].end.character, 3);
+        CHECK_STR(ls[3].key, "ab");
+    }
+    ls.count = 1;
+    lsp_locations_join(&ls);
+    CHECK_EQ(ls.count, 1);
+    ls.count = 0;
+    lsp_locations_join(&ls);
+    CHECK_EQ(ls.count, 0);
+    array_free(&ls);
+
+    // A Location, and highlights: the ranges alone.
+    Json_Writer w = {};
+    Lsp_Location l = {str("k"), str("file:///p/main.rig"), {8, 0}, {8, 4}};
+    lsp_write_location(&w, &l);
+    CHECK_STR(json_take(&a, &w), "{\"uri\":\"file:///p/main.rig\",\"range\":{\"start\":{\"line\":8,\"character\":0},"
+                                "\"end\":{\"line\":8,\"character\":4}}}");
+    array_add(&ls, l);
+    array_add(&ls, Lsp_Location{str("k"), str("file:///p/main.rig"), {14, 11}, {14, 12}});
+    lsp_write_highlights(&w, ls);
+    CHECK_STR(json_take(&a, &w), "[{\"range\":{\"start\":{\"line\":8,\"character\":0},\"end\":{\"line\":8,\"character\":4}}},"
+                                "{\"range\":{\"start\":{\"line\":14,\"character\":11},\"end\":{\"line\":14,"
+                                "\"character\":12}}}]");
+    ls.count = 0;
+    lsp_write_highlights(&w, ls);
+    CHECK_STR(json_take(&a, &w), "[]");
+    array_free(&ls);
+    arena_free(&a);
+}
+
+// The range (l1,c1)-(l2,c2) as lsp_write_range writes it, in the arena.
+static const char *nav_range(Arena *a, s64 l1, s64 c1, s64 l2, s64 c2) {
+    String r = string_printf(a, "{\"start\":{\"line\":%lld,\"character\":%lld},\"end\":{\"line\":%lld,\"character\":%lld}}",
+                             (long long)l1, (long long)c1, (long long)l2, (long long)c2);
+    return (const char *)r.data;
+}
+
+TEST(lsp_symbols_written) {
+    Arena a = arena_make();
+    String uri = str("file:///p/main.rig");
+    Array<Lsp_Symbol> ss = {};
+    array_add(&ss, Lsp_Symbol{str("Color"), 10, uri, {4, 0}, {4, 29}, {4, 0}, {4, 5}, -1});
+    array_add(&ss, Lsp_Symbol{str("RED"), 22, uri, {4, 16}, {4, 20}, {4, 16}, {4, 19}, 0});
+    array_add(&ss, Lsp_Symbol{str("GREEN"), 22, uri, {4, 21}, {4, 27}, {4, 21}, {4, 26}, 0});
+    array_add(&ss, Lsp_Symbol{str("Vec2"), 23, uri, {8, 0}, {11, 1}, {8, 0}, {8, 4}, -1});
+
+    Json_Writer w = {};
+    lsp_write_document_symbols(&w, ss, true);
+    String expected = string_printf(
+        &a,
+        "[{\"name\":\"Color\",\"kind\":10,\"range\":%s,\"selectionRange\":%s,\"children\":["
+        "{\"name\":\"RED\",\"kind\":22,\"range\":%s,\"selectionRange\":%s},"
+        "{\"name\":\"GREEN\",\"kind\":22,\"range\":%s,\"selectionRange\":%s}]},"
+        "{\"name\":\"Vec2\",\"kind\":23,\"range\":%s,\"selectionRange\":%s}]",
+        nav_range(&a, 4, 0, 4, 29), nav_range(&a, 4, 0, 4, 5), nav_range(&a, 4, 16, 4, 20),
+        nav_range(&a, 4, 16, 4, 19), nav_range(&a, 4, 21, 4, 27), nav_range(&a, 4, 21, 4, 26),
+        nav_range(&a, 8, 0, 11, 1), nav_range(&a, 8, 0, 8, 4));
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+
+    // Flat: four SymbolInformations, the whole ranges, the members with
+    // their enum's name.
+    lsp_write_document_symbols(&w, ss, false);
+    expected = string_printf(
+        &a,
+        "[{\"name\":\"Color\",\"kind\":10,\"location\":{\"uri\":\"file:///p/main.rig\",\"range\":%s}},"
+        "{\"name\":\"RED\",\"kind\":22,\"location\":{\"uri\":\"file:///p/main.rig\",\"range\":%s},"
+        "\"containerName\":\"Color\"},"
+        "{\"name\":\"GREEN\",\"kind\":22,\"location\":{\"uri\":\"file:///p/main.rig\",\"range\":%s},"
+        "\"containerName\":\"Color\"},"
+        "{\"name\":\"Vec2\",\"kind\":23,\"location\":{\"uri\":\"file:///p/main.rig\",\"range\":%s}}]",
+        nav_range(&a, 4, 0, 4, 29), nav_range(&a, 4, 16, 4, 20), nav_range(&a, 4, 21, 4, 27),
+        nav_range(&a, 8, 0, 11, 1));
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+
+    // A child's own children nest under it, a level deeper.
+    array_add(&ss, Lsp_Symbol{str("Inner"), 23, uri, {12, 0}, {12, 9}, {12, 0}, {12, 5}, 3});
+    array_add(&ss, Lsp_Symbol{str("deep"), 8, uri, {12, 2}, {12, 4}, {12, 2}, {12, 4}, 4});
+    lsp_write_document_symbols(&w, ss, true);
+    String nested = json_take(&a, &w);
+    String tail = string_printf(
+        &a,
+        "{\"name\":\"Vec2\",\"kind\":23,\"range\":%s,\"selectionRange\":%s,\"children\":["
+        "{\"name\":\"Inner\",\"kind\":23,\"range\":%s,\"selectionRange\":%s,\"children\":["
+        "{\"name\":\"deep\",\"kind\":8,\"range\":%s,\"selectionRange\":%s}]}]}]",
+        nav_range(&a, 8, 0, 11, 1), nav_range(&a, 8, 0, 8, 4), nav_range(&a, 12, 0, 12, 9),
+        nav_range(&a, 12, 0, 12, 5), nav_range(&a, 12, 2, 12, 4), nav_range(&a, 12, 2, 12, 4));
+    CHECK(nested.count >= tail.count &&
+          string_eq(string_slice(nested, nested.count - tail.count, tail.count), tail));
+
+    // None: an empty list, either way.
+    ss.count = 0;
+    lsp_write_document_symbols(&w, ss, true);
+    CHECK_STR(json_take(&a, &w), "[]");
+    lsp_write_document_symbols(&w, ss, false);
+    CHECK_STR(json_take(&a, &w), "[]");
+
+    // The workspace's: each at its name, no container.
+    array_add(&ss, Lsp_Symbol{str("Vec2"), 23, uri, {8, 0}, {11, 1}, {8, 0}, {8, 4}, -1});
+    array_add(&ss, Lsp_Symbol{str("f"), 12, str("file:///p/shared.rig"), {1, 0}, {1, 10}, {1, 0}, {1, 1}, -1});
+    lsp_write_workspace_symbols(&w, ss);
+    expected = string_printf(&a,
+                             "[{\"name\":\"Vec2\",\"kind\":23,\"location\":{\"uri\":\"file:///p/main.rig\",\"range\":%s}},"
+                             "{\"name\":\"f\",\"kind\":12,\"location\":{\"uri\":\"file:///p/shared.rig\",\"range\":%s}}]",
+                             nav_range(&a, 8, 0, 8, 4), nav_range(&a, 1, 0, 1, 1));
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+    array_free(&ss);
+    arena_free(&a);
+}
