@@ -1502,7 +1502,10 @@ TEST(lsp_navigation_symbols_through_edits) {
     // field, with it, until the byte is deleted again. A byte of x's name
     // replaced, by the same byte, takes x out alone: P's range only needs
     // to map, and an edit inside it keeps it. A byte of main's name
-    // replaced takes main out.
+    // replaced takes main out. P's closing brace deleted takes P out too:
+    // its name is still there, but its whole range's end, in the bytes
+    // deleted, doesn't map. The workspace's symbols are the top-level
+    // declarations alone, never x, and need only the name: P stays there.
     const char *main_text = "#load \"world.rig\";\nP :: struct { x: int; }\nmain :: () { greet(); }\n";
     s64 p = nav_offset(main_text, 1, 0), x = nav_offset(main_text, 1, 14), m = nav_offset(main_text, 2, 0);
     Checks_Test t;
@@ -1547,6 +1550,12 @@ TEST(lsp_navigation_symbols_through_edits) {
               nav_answer(&t, 6, nav_symbols(&t, main_alone, 1, false)));
     lsp_handle(t.server, checks_edit(&t.arena, t.main, 4, 1, 1, 1, 2, ""), lsp_milliseconds());
     CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 7, t.main)), nav_answer(&t, 7, nav_symbols(&t, all, 3, false)));
+    // x, still there, is no workspace symbol: a field has no visibility.
+    Lsp_Symbol greet = nav_symbol(&t, "greet", 12, t.world, 0, 0, 0, 14, -1);
+    Lsp_Symbol named[] = {greet, all[2], all[0]};
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 11, "")),
+              nav_answer(&t, 11, nav_symbols(&t, named, 3, true)));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 12, "x")), nav_answer(&t, 12, str("[]")));
     lsp_handle(t.server, checks_edit(&t.arena, t.main, 5, 1, 14, 1, 15, "x"), lsp_milliseconds());
     Lsp_Symbol no_x[] = {all[0], all[2]};
     CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 8, t.main)), nav_answer(&t, 8, nav_symbols(&t, no_x, 2, false)));
@@ -1554,8 +1563,11 @@ TEST(lsp_navigation_symbols_through_edits) {
     CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 9, t.main)), nav_answer(&t, 9, nav_symbols(&t, all, 1, false)));
     // The workspace's symbols are the same top-level names, still there:
     // P, and greet, whose file no edit touched.
-    Lsp_Symbol top[] = {nav_symbol(&t, "greet", 12, t.world, 0, 0, 0, 14, -1), all[0]};
+    Lsp_Symbol top[] = {greet, all[0]};
     CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 10, "")), nav_answer(&t, 10, nav_symbols(&t, top, 2, true)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 7, 1, 22, 1, 23, ""), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 13, t.main)), nav_answer(&t, 13, str("[]")));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 14, "")), nav_answer(&t, 14, nav_symbols(&t, top, 2, true)));
     checks_end(&t);
 }
 
@@ -1652,5 +1664,43 @@ TEST(lsp_navigation_workspace_symbols_joined) {
     CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 5, "gg")), nav_answer(&t, 5, str("[]")));
     lsp_handle(t.server, checks_edit(&t.arena, w_path, 3, 1, 1, 1, 1, "x"), lsp_milliseconds());
     CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 6, "")), nav_answer(&t, 6, str("[]")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_workspace_symbols_order) {
+    // main.rig declares f in both branches of an #if, both top-level, then
+    // gx and g; its index lists them backwards. The workspace's symbols
+    // are both fs, by their places, each its own, then g before gx, which
+    // it starts.
+    const char *main_text = "#load \"world.rig\";\n#if OS == .WINDOWS { f :: () {} } else { f :: () {} }\n"
+                            "gx :: () {}\ng :: () {}\n";
+    s64 f1 = nav_offset(main_text, 1, 21), f2 = nav_offset(main_text, 1, 41);
+    s64 gx = nav_offset(main_text, 2, 0), g = nav_offset(main_text, 3, 0);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_workspace_symbols_order", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"declarations\":["
+                                     "{\"name\":\"g\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,\"range\":"
+                                     "[%lld,%lld],\"visibility\":\"module\",\"display\":\"g :: ()\"},"
+                                     "{\"name\":\"gx\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,\"range\":"
+                                     "[%lld,%lld],\"visibility\":\"module\",\"display\":\"gx :: ()\"},"
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,\"range\":"
+                                     "[%lld,%lld],\"visibility\":\"module\",\"display\":\"f :: ()\"},"
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,\"range\":"
+                                     "[%lld,%lld],\"visibility\":\"module\",\"display\":\"f :: ()\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text)), (long long)g,
+                                     (long long)g, (long long)g + 10, (long long)gx, (long long)gx,
+                                     (long long)gx + 11, (long long)f2, (long long)f2, (long long)f2 + 10,
+                                     (long long)f1, (long long)f1, (long long)f1 + 10));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    Lsp_Symbol sorted[] = {nav_symbol(&t, "f", 12, t.main, 1, 21, 1, 31, -1),
+                           nav_symbol(&t, "f", 12, t.main, 1, 41, 1, 51, -1),
+                           nav_symbol(&t, "g", 12, t.main, 3, 0, 3, 10, -1),
+                           nav_symbol(&t, "gx", 12, t.main, 2, 0, 2, 11, -1)};
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 3, "")), nav_answer(&t, 3, nav_symbols(&t, sorted, 4, true)));
     checks_end(&t);
 }
