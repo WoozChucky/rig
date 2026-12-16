@@ -14,9 +14,10 @@
 // A few checks run the rig this repository built, bin/rig.exe or bin/rig,
 // in temporary directories of their own, with a cache of their own. A few
 // others need the extension's packages, which `npm ci` in editors/vscode
-// installs from the lockfile: they run bundle.js, which needs esbuild. With
-// no such rig, or no node_modules, they're skipped, unless
-// RIG_VSCODE_RIG_TESTS is `required`, which makes them fail instead:
+// installs from the lockfile: they run bundle.js, which needs esbuild, or
+// load vscode-languageclient from node_modules. With no such rig, or no
+// node_modules, they're skipped, unless RIG_VSCODE_RIG_TESTS is
+// `required`, which makes them fail instead:
 //
 //     RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js
 
@@ -56,7 +57,8 @@ function realRig() {
 }
 
 // The extension's packages, editors/vscode/node_modules, which `npm ci`
-// installs from package-lock.json, for the checks that run bundle.js.
+// installs from package-lock.json, for the checks that run bundle.js or
+// load vscode-languageclient from them.
 // Without them those checks are skipped, unless RIG_VSCODE_RIG_TESTS is
 // `required`, as with realRig: CI runs `npm ci` first.
 function packages() {
@@ -2872,9 +2874,10 @@ check('package.json declares rig.exclude and rig.inlayHints', () => {
     assert.match(exclude.markdownDescription, /each folder's globs apply in all of them/);
 });
 
-// Opening this repository in VS Code has rig lsp check its own programs, the
-// compiler's modules and the like, and not the some 800 of tests/ and
-// examples/, each a program of its own. The file is JSON with comments, as
+// Opening this repository in VS Code has rig lsp leave out the some 800
+// programs of tests/ and examples/, each a program of its own (rig's own
+// modules/ it leaves out by itself, when the repository's bin/rig runs it);
+// a test opened is still checked, alone. The file is JSON with comments, as
 // VS Code reads it.
 check('Rig\'s .vscode/settings.json leaves tests and examples out of rig lsp', () => {
     const text = fs.readFileSync(path.join(root, '.vscode', 'settings.json'), 'utf8');
@@ -4863,6 +4866,31 @@ check('rig.inlayHints: hints asked of rig lsp only when on, and asked again when
             assert.deepStrictEqual(stub.inlayProviders.map((p) => p.fired), [1, 1, 0]);
             assert.deepStrictEqual(client.notifications, [], 'rig lsp was sent something');
             assert.strictEqual(stub.clients.length, 1);
+
+            // Deactivated, with no rig lsp left, a change fires nothing,
+            // and says nothing.
+            await loadExtension().deactivate();
+            fire('configuration', settingsChanged('rig.inlayHints'));
+            await server.refresh();
+            assert.deepStrictEqual(stub.inlayProviders.map((p) => p.fired), [1, 1, 0], 'fired after deactivate');
+            assert.deepStrictEqual(stub.output, []);
+        });
+    });
+});
+
+// With no rig lsp running (here no compiler), there are no hints to ask
+// for again: a change of rig.inlayHints does nothing, and says nothing.
+check('rig.inlayHints changed with no rig lsp running does nothing', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = path.join(dir, 'nothere', RIG_FILE);
+        await withActivation(async (server) => {
+            assert.strictEqual(server.client, null);
+            fire('configuration', settingsChanged('rig.inlayHints'));
+            await server.refresh();
+            assert.deepStrictEqual(stub.output, []);
+            assert.strictEqual(stub.errors.length, 1, 'more said than the missing compiler');
         });
     });
 });
@@ -5449,9 +5477,10 @@ check('deactivate during a change of compiler starts and watches nothing', async
 // --- The language server, with the real client -------------------------------
 //
 // FakeClient does what the checks above need of the client. These run the
-// real one, vscode-languageclient, as the bundle holds it, against a rig
+// real one, vscode-languageclient: as the bundle holds it, against a rig
 // lsp that can't start, to see what the user would: how often it runs,
-// and every message shown.
+// and every message shown; and from node_modules, to pin the parts of its
+// API the extension relies on (the inlay hint feature).
 
 // Run as a Node of its own (-e), with the bundle's path, a workspace
 // folder, the compiler (rig.compilerPath), how it fails (`gone`: removed
