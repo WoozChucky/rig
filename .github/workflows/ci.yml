@@ -163,7 +163,10 @@ jobs:
       # that rig, reading locks as the Libraries view does and adding,
       # removing and fetching libraries from file:// archives they write,
       # offline, with a cache of their own. Both are required here, so
-      # those checks fail rather than skip.
+      # those checks fail rather than skip. Then install.sh packs a .vsix
+      # as the release does, but called from a directory that isn't the
+      # repository's, with a FILE relative to it: the .vsix must hold the
+      # bundle and its notices, and no node_modules.
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
@@ -177,6 +180,15 @@ jobs:
           node --version
           npm ci --prefix editors/vscode --no-audit --no-fund
           node editors/vscode/test/check.js
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/editors/vscode/install.sh" --vsix rig-vscode.vsix)
+          python3 - "$RUNNER_TEMP/rig-vscode.vsix" <<'EOF'
+          import sys, zipfile
+          names = zipfile.ZipFile(sys.argv[1]).namelist()
+          for name in ("extension/out/extension.js", "extension/out/THIRD-PARTY-NOTICES.txt"):
+              assert name in names, f"the .vsix has no {name}"
+          assert not [n for n in names if "node_modules" in n], "the .vsix holds node_modules"
+          print(f"The .vsix holds {len(names)} files.")
+          EOF
 
   # The one-line installers, site/public/install.sh and install.ps1,
   # against the releases on GitHub. scripts/test_install.sh runs install.sh

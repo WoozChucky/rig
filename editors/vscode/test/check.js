@@ -3293,7 +3293,8 @@ check('both install scripts pack the same files, every one package.json needs', 
     // Each script installs the packages from the lockfile, then bundles,
     // every time: a .vsix is never packed from a stale bundle.
     // install.bat calls npm, a batch file (npm.cmd), with `call`, or it
-    // wouldn't come back.
+    // wouldn't come back, and stops if either fails. (CI runs install.sh;
+    // nothing runs install.bat but by hand.)
     const order = (script, ci, bundle) => {
         const text = read(script);
         const at = text.indexOf(ci);
@@ -3301,7 +3302,7 @@ check('both install scripts pack the same files, every one package.json needs', 
         assert.ok(text.indexOf(bundle, at) > at, `${script} doesn't run ${bundle} after ${ci}`);
     };
     order('install.sh', 'npm ci --no-audit --no-fund --loglevel=error', 'npm run bundle');
-    order('install.bat', 'call npm ci --no-audit --no-fund --loglevel=error', 'call npm run bundle');
+    order('install.bat', 'call npm ci --no-audit --no-fund --loglevel=error || goto npmfailed', 'call npm run bundle || goto npmfailed');
 });
 
 // A .vsix is an Open Packaging Conventions zip: [Content_Types].xml must
@@ -3442,10 +3443,27 @@ check('package.json runs out/extension.js, which bundle.js writes', () => {
         // Not minified, with no source map, for node20: extension.js's
         // activate, deactivate and async functions read as they're written
         // (minifying renames them; an older target rewrites the async ones).
+        // No source map, in the bundle or a file beside it.
         const declared = read('extension.js').match(/^(?:async function \w+|function (?:activate|deactivate))\(/gm) || [];
         assert.ok(declared.length >= 3, 'extension.js declares no activate, deactivate or async function');
         for (const head of declared) assert.ok(text.includes(head), `the bundle has no ${head}`);
         assert.ok(!text.includes('sourceMappingURL'), 'the bundle has a source map');
+        assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['THIRD-PARTY-NOTICES.txt', 'extension.js'], 'bundle.js wrote more than the bundle and its notices');
+
+        // And laid out as it's written, a statement a line: activate's first
+        // three statements, each a line of extension.js, are the bundle's
+        // lines after its head, as esbuild prints them (its comments
+        // dropped, indented by two spaces, its strings in double quotes).
+        // Minifying puts them on one line, or joins the declarations.
+        const source = read('extension.js').replace(/\r\n/g, '\n').split('\n');
+        const head = source.indexOf('function activate(context) {');
+        assert.ok(head >= 0, 'extension.js has no `function activate(context) {` line');
+        const first = source.slice(head + 1).filter((line) => !line.trim().startsWith('//')).slice(0, 3);
+        for (const line of first) {
+            assert.ok(/^ {4}\S.*;$/.test(line) && !line.includes('"'), `activate's statement \`${line.trim()}\` isn't a line of its own, without double quotes`);
+        }
+        const printed = first.map((line) => `  ${line.trim().replace(/'/g, '"')}`);
+        assert.ok(text.includes(['function activate(context) {', ...printed].join('\n')), 'the bundle\'s activate isn\'t laid out as extension.js\'s');
 
         // Loaded in a Node of its own, with a `vscode` that has only what the
         // client needs to load: nothing of the extension's runs until
@@ -3537,15 +3555,22 @@ function scratchPackage(name, manifest) {
 
 // What bundle.js does with packages of its own making: each one's part
 // holds its licence files and thirdpartynotices.txt, and one it can't
-// credit, or an extension.js that doesn't parse, fails it.
+// credit, or an extension.js that doesn't parse, fails it. A package
+// nested in another's node_modules is credited as itself, and two versions
+// of one name each have a part, in version order.
 check('bundle.js credits each package it bundles, and fails on one it can\'t', () => {
     const dashes = `${'-'.repeat(72)}\n`;
     withOwnBundle({
-        'extension.js': "require('credited');\nrequire('@scope/other');\n",
+        'extension.js': "require('credited');\nrequire('@scope/other');\nrequire('inner');\n",
         ...scratchPackage('credited', { version: '1.2.3' }),
+        'node_modules/credited/index.js': "module.exports = require('inner');\n",
         'node_modules/credited/LICENSE': 'The licence of credited.\r\n\r\n\r\n',
         'node_modules/credited/ThirdPartyNotices.txt': 'The code of others credited holds.\n',
         'node_modules/credited/README.md': 'Not a notice.\n',
+        ...scratchPackage('credited/node_modules/inner', { name: 'inner', version: '2.0.0' }),
+        'node_modules/credited/node_modules/inner/LICENSE': 'The licence of inner 2.\n',
+        ...scratchPackage('inner'),
+        'node_modules/inner/LICENSE': 'The licence of inner 1.\n',
         ...scratchPackage('@scope/other', { license: 'ISC' }),
         'node_modules/@scope/other/LICENCE.md': 'The licence of other.\n',
     }, (dir, result) => {
@@ -3553,7 +3578,9 @@ check('bundle.js credits each package it bundles, and fails on one it can\'t', (
         assert.strictEqual(
             fs.readFileSync(path.join(dir, 'out', 'THIRD-PARTY-NOTICES.txt'), 'utf8'),
             `@scope/other 1.0.0 (ISC)\n\nThe licence of other.\n\n${dashes}` +
-                `credited 1.2.3 (MIT)\n\nThe licence of credited.\n\nThe code of others credited holds.\n\n${dashes}`,
+                `credited 1.2.3 (MIT)\n\nThe licence of credited.\n\nThe code of others credited holds.\n\n${dashes}` +
+                `inner 1.0.0 (MIT)\n\nThe licence of inner 1.\n\n${dashes}` +
+                `inner 2.0.0 (MIT)\n\nThe licence of inner 2.\n\n${dashes}`,
         );
     });
     const fails = (files, message) => withOwnBundle(files, (dir, result) => {
