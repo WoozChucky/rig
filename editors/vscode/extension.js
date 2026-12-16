@@ -1363,16 +1363,16 @@ class RigServer {
 
     // A bin/rig (bin/rig.exe on Windows) was created or changed in a
     // workspace folder, where findCompiler looks, by a build, which says
-    // so to no one else. While no compiler was found, it may be one now,
-    // in a trusted workspace (in Restricted Mode, serverCompiler refuses
-    // it): it's looked for again COMPILER_DELAY after the last such
-    // change, once the build is done writing it.
+    // so to no one else. In a trusted workspace (in Restricted Mode,
+    // serverCompiler refuses it) it may be the compiler now: where none was
+    // found, and before the PATH's rig, whether that one runs rig lsp or
+    // failed to start it. It's looked for again (refresh) COMPILER_DELAY
+    // after the last such change, once the build is done writing it; the
+    // same compiler found again changes nothing.
     binChanged() {
         clearTimeout(this.timer);
-        if (this.stopped || this.compiler) return;
-        this.timer = setTimeout(() => {
-            if (!this.compiler) this.refresh();
-        }, COMPILER_DELAY);
+        if (this.stopped) return;
+        this.timer = setTimeout(() => this.refresh(), COMPILER_DELAY);
     }
 
     // A .rig file was created or deleted: a folder's rig.main may name it,
@@ -2041,8 +2041,8 @@ function activate(context) {
     // a Rig one. (rig lsp watches the .rig files itself, for its programs.)
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
     // The compilers a build makes in a folder, where findCompiler looks:
-    // with none found, one may start rig lsp, in a trusted workspace
-    // (RigServer.binChanged).
+    // one may start rig lsp, in a trusted workspace, where none was found
+    // or the PATH's was (RigServer.binChanged).
     const builtRigs = vscode.workspace.createFileSystemWatcher(windows ? '**/bin/rig.exe' : '**/bin/rig');
     const libraries = new LibrariesView(output, server);
     // The Libraries view is shown in a Rig workspace only (its `when` in

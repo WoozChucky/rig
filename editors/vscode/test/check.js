@@ -3355,14 +3355,8 @@ function noticeText(file) {
 // a line of dashes. The packages extension.js may require are the lock's
 // that aren't dev: true; esbuild only makes the bundle.
 check('the notices give the licence of each package the bundle holds', () => {
-    const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
-    const usesPackages = requires('extension.js').some((name) => name !== 'vscode' && !name.startsWith('./') && !builtIn.includes(name));
     withBundle((dir) => {
         const notices = fs.readFileSync(path.join(dir, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
-        if (!usesPackages) {
-            assert.strictEqual(notices, 'The bundle holds no code of others.\n');
-            return;
-        }
         const parts = notices.split(`${'-'.repeat(72)}\n`).filter((part) => part.trim());
         const heads = parts.map((part) => part.split('\n')[0]);
         const lock = readJson('package-lock.json');
@@ -3414,7 +3408,8 @@ function scratchPackage(name, manifest) {
 // holds its licence files and thirdpartynotices.txt, and one it can't
 // credit, or an extension.js that doesn't parse, fails it. A package
 // nested in another's node_modules is credited as itself, and two versions
-// of one name each have a part, in version order.
+// of one name each have a part, in the order of their version strings. A
+// bundle of no package's code says so.
 check('bundle.js credits each package it bundles, and fails on one it can\'t', () => {
     const dashes = `${'-'.repeat(72)}\n`;
     withOwnBundle({
@@ -3439,6 +3434,10 @@ check('bundle.js credits each package it bundles, and fails on one it can\'t', (
                 `inner 1.0.0 (MIT)\n\nThe licence of inner 1.\n\n${dashes}` +
                 `inner 2.0.0 (MIT)\n\nThe licence of inner 2.\n\n${dashes}`,
         );
+    });
+    withOwnBundle({ 'extension.js': "require('fs');\n" }, (dir, result) => {
+        assert.strictEqual(result.status, 0, `bundle.js failed: ${result.stderr}`);
+        assert.strictEqual(fs.readFileSync(path.join(dir, 'out', 'THIRD-PARTY-NOTICES.txt'), 'utf8'), 'The bundle holds no code of others.\n');
     });
     const fails = (files, message) => withOwnBundle(files, (dir, result) => {
         assert.strictEqual(result.status, 1, `bundle.js didn't fail: ${result.stderr}`);
@@ -5046,6 +5045,45 @@ check('with no compiler, the bin/rig a build makes starts rig lsp once it\'s wri
     });
 });
 
+// The bin/rig a build makes in the folder comes before the PATH's rig, for
+// a build as for rig lsp: once it's written, rig lsp starts anew from it,
+// whether the PATH's rig runs rig lsp or failed to start it.
+check('the bin/rig a build makes takes rig lsp over from the PATH\'s rig', async () => {
+    await withAsyncScratch(async (dir) => {
+        const outside = fakeRig(dir, path.join('path', RIG_FILE));
+        const name = process.platform === 'win32' ? '**/bin/rig.exe' : '**/bin/rig';
+        for (const failed of [false, true]) {
+            const what = failed ? 'failed to start' : 'running';
+            const folder = path.join(dir, failed ? 'failed' : 'running');
+            fs.mkdirSync(folder);
+            reset();
+            stub.folders = [fakeFolder(folder)];
+            if (failed) stub.clientStart = new Error('spawn EINVAL');
+            await withSearchPath([path.dirname(outside)], () =>
+                withActivation(async (server) => {
+                    assert.strictEqual(stub.clients.length, 1, what);
+                    assert.strictEqual(stub.clients[0].serverOptions.command, outside, what);
+                    assert.strictEqual(server.client, failed ? null : stub.clients[0], what);
+                    stub.clientStart = undefined;
+                    const rig = fakeRig(folder);
+                    fire(`watch:create:${name}`, fileUri(rig));
+                    await sleep(400);
+                    fire(`watch:change:${name}`, fileUri(rig));
+                    await sleep(400);
+                    assert.strictEqual(stub.clients.length, 1, `${what}: started while the build still wrote it`);
+                    await until(`${what}: the start`, () => stub.clients.length === 2);
+                    await server.start();
+                    assert.strictEqual(server.client, stub.clients[1], what);
+                    assert.ok(stub.clients[1].started, what);
+                    assert.strictEqual(stub.clients[1].serverOptions.command, rig, what);
+                    assert.ok(failed || stub.clients[0].stopped, `${what}: the PATH's rig lsp runs on`);
+                    assert.strictEqual(stub.errors.length, failed ? 1 : 0, what);
+                }),
+            );
+        }
+    });
+});
+
 // The client's start() fails when rig can't be run, or when it's a rig
 // from before rig lsp, which prints its usage and exits: said once, by the
 // extension alone, with the button to rig.compilerPath, and not tried
@@ -5263,6 +5301,48 @@ check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s sai
                 process.chdir(cwd);
             }
         }
+    });
+});
+
+// The line is said once till the reason changes: another reason is said
+// at once, and so is the same one again once a compiler was found between.
+check('in Restricted Mode the line is said again for another reason, or after a compiler', async () => {
+    await withAsyncScratch(async (dir) => {
+        const folder = path.join(dir, 'ws');
+        const rig = fakeRig(folder);
+        const outside = fakeRig(dir, path.join('path', RIG_FILE));
+        reset();
+        stub.folders = [fakeFolder(folder)];
+        stub.trusted = false;
+        await withSearchPath([], () =>
+            withActivation(async (server) => {
+                assert.deepStrictEqual(stub.output, [NO_OUTSIDE_RIG]);
+                stub.compilerPath = '${workspaceFolder}/bin/rig';
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.deepStrictEqual(stub.output, [NO_OUTSIDE_RIG, inWorkspace(rig)]);
+                stub.compilerPath = '';
+                process.env.PATH = path.dirname(outside);
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.strictEqual(stub.clients.length, 1);
+                assert.strictEqual(server.client, stub.clients[0]);
+                assert.strictEqual(stub.clients[0].serverOptions.command, outside);
+                stub.compilerPath = '${workspaceFolder}/bin/rig';
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.strictEqual(server.client, null);
+                assert.ok(stub.clients[0].stopped);
+                assert.deepStrictEqual(stub.output, [NO_OUTSIDE_RIG, inWorkspace(rig), inWorkspace(rig)]);
+                stub.compilerPath = '';
+                process.env.PATH = '';
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.deepStrictEqual(stub.output, [NO_OUTSIDE_RIG, inWorkspace(rig), inWorkspace(rig), NO_OUTSIDE_RIG]);
+                assert.strictEqual(stub.clients.length, 1);
+                assert.deepStrictEqual(stub.errors, []);
+            }),
+        );
     });
 });
 
