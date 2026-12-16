@@ -306,6 +306,21 @@
                     "default": "",
                     "scope": "resource",
                     "markdownDescription": "A main file of this workspace folder's program, checked by `rig lsp` as a program whatever it holds (`~` and `${workspaceFolder}` work; a relative path is from the workspace folder). `rig lsp` finds the other programs by itself: each `.rig` file no other file loads."
+                },
+                "rig.exclude": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "scope": "resource",
+                    "markdownDescription": "Globs of files `rig lsp` leaves out of the workspace's programs, relative to the workspace folder: `*` within a name, `**` across folders, `?` one character; a glob that names a folder leaves out what's in it (`tests/**`, `examples`). A file left out is checked only while it's open, alone. In a workspace of several folders, each folder's globs apply in all of them."
+                },
+                "rig.inlayHints": {
+                    "type": "boolean",
+                    "default": false,
+                    "scope": "resource",
+                    "markdownDescription": "Show the type `rig lsp` infers for each `x := value` declaration after its name, as an inlay hint."
                 }
             }
         },

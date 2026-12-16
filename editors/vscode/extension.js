@@ -20,12 +20,13 @@
 //   the workspace as you type or when a file is saved (the setting
 //   rig.check), and its errors show as squiggles and in the Problems
 //   panel, every file's, open or not, without building. The extension gives
-//   it the settings rig.check, rig.checkTimeout and rig.main, and whether the
-//   workspace is trusted: in Restricted Mode it runs no #run code, and only
-//   a rig from outside the workspace. It starts it again for another
-//   compiler, or the same one rebuilt. While rig.check is on, the tasks use
-//   the problem matcher `$rig-runtime` instead, which takes only a
-//   program's runtime errors, so a build doesn't list the compile errors
+//   it the settings rig.check, rig.checkTimeout, rig.main and rig.exclude,
+//   and whether the workspace is trusted: in Restricted Mode it runs no
+//   #run code, and only a rig from outside the workspace. It asks it for
+//   inlay hints only where rig.inlayHints is on. It starts it again for
+//   another compiler, or the same one rebuilt. While rig.check is on, the
+//   tasks use the problem matcher `$rig-runtime` instead, which takes only
+//   a program's runtime errors, so a build doesn't list the compile errors
 //   twice;
 // - debugging: the debug type `rig`, which builds the file with the build
 //   task and then debugs the program with Microsoft's C/C++ extension
@@ -903,6 +904,11 @@ function debugFile(uri) {
 //   it would send VS Code's raw values: ~ and ${workspaceFolder}
 //   unexpanded, paths relative to a folder rig lsp can't tell, one
 //   folder's value for every folder, and no trust.
+// - Inlay hints. rig lsp isn't told of rig.inlayHints: the editor asks the
+//   client for a document's hints, and the client asks rig lsp only when
+//   the document's setting is on (the middleware, inlayHintsSetting). When
+//   the setting changes, VS Code is told the hints changed, and asks again
+//   (RigServer.inlayHintsChanged).
 // - Restarts. Each such change finds the compiler again: another one stops
 //   rig lsp, and starts it anew from it. So does the same one rebuilt,
 //   once a build is done writing its file (RigServer.watchCompiler).
@@ -964,6 +970,23 @@ function mainSetting(folder) {
     return { file: wanted };
 }
 
+// The setting rig.exclude of a workspace folder (its uri; undefined for the
+// window's): globs, relative to a workspace folder, of the files rig lsp
+// leaves out of the workspace's programs. The settings editor holds it to a
+// list of strings, but settings.json may hold anything: what isn't a glob
+// (a string, not empty) is left out, and what isn't a list is none.
+function excludeSetting(uri) {
+    const globs = vscode.workspace.getConfiguration('rig', uri).get('exclude', []);
+    return Array.isArray(globs) ? globs.filter((glob) => typeof glob === 'string' && glob !== '') : [];
+}
+
+// The setting rig.inlayHints of the file `uri`, its folder's: whether the
+// editor shows the types rig lsp infers as inlay hints. Off unless it's
+// true, as design section 5 has it: off in VS Code, on when asked for.
+function inlayHintsSetting(uri) {
+    return vscode.workspace.getConfiguration('rig', uri).get('inlayHints', false) === true;
+}
+
 // Whether a wrong rig.main has been said, since the extension started, the
 // setting last changed, or every folder's was last right: serverSettings
 // works the settings out again on every change, and once is enough.
@@ -982,10 +1005,15 @@ let toldMain = false;
 // - main: each folder's rig.main, absolute, in the folders' order. A wrong
 //   one is left out, and said once, with the button to the setting; one
 //   whose file is created later is sent then (RigServer.rigFilesChanged);
-// - exclude: none.
+// - exclude: the folders' rig.exclude joined, in the folders' order, each
+//   glob once (the window's, with no folder open). rig lsp has one list for
+//   every folder, its globs relative to each, so in a workspace of several
+//   folders each folder's apply in all of them, as the setting's
+//   description says; a workspace of one sees exactly its setting.
 function serverSettings() {
     const folders = vscode.workspace.workspaceFolders || [];
     const timeouts = folders.length ? folders.map((folder) => checkTimeout(folder.uri)) : [checkTimeout(undefined)];
+    const excludes = folders.length ? folders.map((folder) => excludeSetting(folder.uri)) : [excludeSetting(undefined)];
     const main = [];
     let wrong = false;
     for (const folder of folders) {
@@ -1006,7 +1034,7 @@ function serverSettings() {
         check: checkSetting(),
         checkTimeout: timeouts.includes(0) ? 0 : Math.max(...timeouts),
         main,
-        exclude: [],
+        exclude: [...new Set(excludes.flat())],
     };
 }
 
@@ -1097,9 +1125,9 @@ class RigClient extends LanguageClient {
 }
 
 // rig lsp, run through the language client (see the section's comment).
-// Each of start(), refresh(), restart(), rigFilesChanged(), lockChanged()
-// and stop() queues its work behind what's queued already (run), and
-// resolves once it's done.
+// Each of start(), refresh(), restart(), rigFilesChanged(), lockChanged(),
+// inlayHintsChanged() and stop() queues its work behind what's queued
+// already (run), and resolves once it's done.
 class RigServer {
     // `output` is the output channel Rig, where what isn't wrong is said.
     constructor(output) {
@@ -1253,6 +1281,12 @@ class RigServer {
                 },
                 // A rig lsp that refuses initialize isn't asked again.
                 initializationFailedHandler: () => false,
+                // A document's inlay hints are asked of rig lsp (next) only
+                // while its rig.inlayHints is on; otherwise it has none.
+                middleware: {
+                    provideInlayHints: (document, range, token, next) =>
+                        inlayHintsSetting(document.uri) ? next(document, range, token) : [],
+                },
             },
         );
         try {
@@ -1304,6 +1338,26 @@ class RigServer {
         return this.run(async () => {
             if (this.stopped || !this.client) return;
             await this.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: vscode.Uri.file(lock).toString(), type: FILE_CHANGED }] });
+        });
+    }
+
+    // rig.inlayHints changed: VS Code is told the hints of the open Rig
+    // documents changed, so it asks for them again, and gets them or none
+    // by the setting as it is now (the middleware). The client's inlay
+    // hint feature has a provider for the documents rig lsp gives hints of,
+    // once rig lsp announces it can: each provider of an open document is
+    // fired, once however many it has, as rig lsp's own
+    // workspace/inlayHint/refresh would. rig lsp itself is sent nothing.
+    inlayHintsChanged() {
+        return this.run(() => {
+            if (this.stopped || !this.client) return;
+            const feature = this.client.getFeature('textDocument/inlayHint');
+            const providers = new Set();
+            for (const document of vscode.workspace.textDocuments) {
+                const provider = feature.getProvider(document);
+                if (provider) providers.add(provider);
+            }
+            for (const provider of providers) provider.onDidChangeInlayHints.fire();
         });
     }
 
@@ -2053,7 +2107,8 @@ function activate(context) {
         // server finds the compiler again, and gets the settings if they
         // changed (refresh). A new compiler or main file may be wrong in a
         // new way, and is said to be once more. (rig.check doesn't cover
-        // rig.checkTimeout: a setting's section ends at a dot.)
+        // rig.checkTimeout: a setting's section ends at a dot.) rig lsp
+        // doesn't take rig.inlayHints: VS Code asks for the hints again.
         vscode.workspace.onDidChangeConfiguration((event) => {
             if (event.affectsConfiguration('rig.compilerPath')) server.toldMissing = false;
             if (event.affectsConfiguration('rig.main')) toldMain = false;
@@ -2061,10 +2116,12 @@ function activate(context) {
                 event.affectsConfiguration('rig.check') ||
                 event.affectsConfiguration('rig.checkTimeout') ||
                 event.affectsConfiguration('rig.compilerPath') ||
-                event.affectsConfiguration('rig.main')
+                event.affectsConfiguration('rig.main') ||
+                event.affectsConfiguration('rig.exclude')
             ) {
                 server.refresh();
             }
+            if (event.affectsConfiguration('rig.inlayHints')) server.inlayHintsChanged();
         }),
         // Trusted, rig lsp runs the programs' #run code: the same compiler
         // gets runCompileTimeCode true, and checks every program again; the

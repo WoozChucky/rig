@@ -2848,6 +2848,40 @@ check('the settings rig.check, rig.checkTimeout and rig.main are declared', () =
     }
 });
 
+// The files rig lsp leaves out of the workspace's programs, globs relative to
+// a workspace folder, and whether the editor asks it for inlay hints, off
+// by default (design section 5: off in VS Code, on when a client asks).
+// Both resource settings: each folder has its own.
+check('package.json declares rig.exclude and rig.inlayHints', () => {
+    const properties = readJson('package.json').contributes.configuration.properties;
+    const exclude = properties['rig.exclude'];
+    assert.ok(exclude, 'package.json declares no setting rig.exclude');
+    assert.strictEqual(exclude.type, 'array');
+    assert.deepStrictEqual(exclude.items, { type: 'string' });
+    assert.deepStrictEqual(exclude.default, []);
+    assert.strictEqual(exclude.scope, 'resource');
+    const hints = properties['rig.inlayHints'];
+    assert.ok(hints, 'package.json declares no setting rig.inlayHints');
+    assert.strictEqual(hints.type, 'boolean');
+    assert.strictEqual(hints.default, false);
+    assert.strictEqual(hints.scope, 'resource');
+    for (const [name, setting] of Object.entries({ exclude, inlayHints: hints })) {
+        assert.match(setting.markdownDescription || '', /`rig lsp`/, `rig.${name}'s description doesn't name rig lsp`);
+        assert.ok(read('extension.js').includes(`'${name}'`), `extension.js never reads '${name}'`);
+    }
+    assert.match(exclude.markdownDescription, /each folder's globs apply in all of them/);
+});
+
+// Opening this repository in VS Code has rig lsp check its own programs, the
+// compiler's modules and the like, and not the some 800 of tests/ and
+// examples/, each a program of its own. The file is JSON with comments, as
+// VS Code reads it.
+check('Rig\'s .vscode/settings.json leaves tests and examples out of rig lsp', () => {
+    const text = fs.readFileSync(path.join(root, '.vscode', 'settings.json'), 'utf8');
+    const json = text.replace(/^\s*\/\/.*$/gm, '');
+    assert.deepStrictEqual(JSON.parse(json), { 'rig.exclude': ['tests/**', 'examples/**'] });
+});
+
 // --- Debugging: package.json ------------------------------------------------
 
 // VS Code lets the editor's gutter set breakpoints only in the languages
@@ -3432,6 +3466,10 @@ function reset() {
         checkTimeout: 10,        // the setting rig.checkTimeout, where checkTimeouts has none
         checkTimeouts: {},       // the setting rig.checkTimeout, by the path of its workspace folder
         mains: {},               // the setting rig.main, by the path of its workspace folder
+        exclude: [],             // the setting rig.exclude, where excludes has none
+        excludes: {},            // the setting rig.exclude, by the path of its workspace folder
+        inlayHints: false,       // the setting rig.inlayHints, where folderInlayHints has none
+        folderInlayHints: {},    // the setting rig.inlayHints, by the path of its workspace folder
         trusted: true,           // vscode.workspace.isTrusted
         document: undefined,     // the active editor's document
         documents: [],           // the other open documents
@@ -3464,7 +3502,7 @@ function reset() {
         clientLog: [],           // what they did, in order: 'start N', 'started N' and 'stop N', N a client's index in clients
         clientStart: undefined,  // what each client's start() rejects with, when set: an Error, or a string as the real one's
         clientStartDelay: 0,     // how long, in ms, each client's start() takes
-        inlayProviders: [],      // the inlay hint providers the clients' feature gives
+        inlayProviders: [],      // the inlay hint providers the clients' feature gives: { documents, onDidChangeInlayHints }
     });
 }
 reset();
@@ -3603,27 +3641,21 @@ const vscodeStub = {
             return open;
         },
         getWorkspaceFolder: (uri) => stub.folders.find((f) => uri.fsPath.startsWith(f.uri.fsPath + path.sep)),
-        // rig.compilerPath, rig.main and rig.checkTimeout are the scope's
-        // folder's (scopeFolder); the other settings are the same
+        // rig.compilerPath, rig.main, rig.checkTimeout, rig.exclude and
+        // rig.inlayHints are the scope's folder's (scopeFolder), the
+        // window's where the folder has none; rig.check is the same
         // everywhere.
         getConfiguration: (section, scope) => ({
             get: (key, fallback) => {
-                if (key === 'compilerPath') {
-                    const folder = scopeFolder(scope);
-                    const own = folder && stub.compilerPaths[folder.uri.fsPath];
-                    return own !== undefined ? own : stub.compilerPath;
-                }
+                const folder = scopeFolder(scope);
+                const own = (byFolder) => folder && byFolder[folder.uri.fsPath];
+                const either = (byFolder, window) => (own(byFolder) !== undefined ? own(byFolder) : window);
+                if (key === 'compilerPath') return either(stub.compilerPaths, stub.compilerPath);
                 if (key === 'check') return stub.check;
-                if (key === 'checkTimeout') {
-                    const folder = scopeFolder(scope);
-                    const own = folder && stub.checkTimeouts[folder.uri.fsPath];
-                    return own !== undefined ? own : stub.checkTimeout;
-                }
-                if (key === 'main') {
-                    const folder = scopeFolder(scope);
-                    const own = folder && stub.mains[folder.uri.fsPath];
-                    return own !== undefined ? own : '';
-                }
+                if (key === 'checkTimeout') return either(stub.checkTimeouts, stub.checkTimeout);
+                if (key === 'main') return either(stub.mains, '');
+                if (key === 'exclude') return either(stub.excludes, stub.exclude);
+                if (key === 'inlayHints') return either(stub.folderInlayHints, stub.inlayHints);
                 return fallback;
             },
         }),
@@ -3847,9 +3879,12 @@ const CLIENT_STATE = { Stopped: 1, Running: 2, Starting: 3, StartFailed: 4 };
 //   starting, or whose start failed;
 // - its state is one of CLIENT_STATE's.
 //
-// getFeature gives the inlay hint feature, stub.inlayProviders its
-// providers. createDefaultErrorHandler gives a handler whose answers say
-// they're the default's.
+// getFeature('textDocument/inlayHint') gives the inlay hint feature (any
+// other, nothing), whose getProvider(document) gives the first of
+// stub.inlayProviders whose `documents` hold the document, as the real one
+// gives the first whose document selector matches it.
+// createDefaultErrorHandler gives a handler whose answers say they're the
+// default's.
 class FakeClient {
     constructor(id, name, serverOptions, clientOptions) {
         Object.assign(this, { id, name, serverOptions, clientOptions, started: false, stopped: false, notifications: [] });
@@ -3889,8 +3924,9 @@ class FakeClient {
     async sendNotification(method, params) {
         this.notifications.push({ method, params });
     }
-    getFeature() {
-        return { getProviders: () => stub.inlayProviders };
+    getFeature(method) {
+        if (method !== 'textDocument/inlayHint') return undefined;
+        return { getProvider: (document) => stub.inlayProviders.find((p) => p.documents.includes(document)) };
     }
 }
 
@@ -4734,6 +4770,103 @@ check('a rig.main that isn\'t a string is said, and rig lsp starts without it', 
     });
 });
 
+// rig lsp has one exclude list for every folder: it gets the folders'
+// rig.exclude joined, in the folders' order, each glob once, what isn't a
+// string left out (settings.json may hold anything), as is a value that
+// isn't a list. A folder with none of its own has the window's, as VS Code
+// gives it; with no folder open, the window's is all there is. A change of
+// the setting sends them again.
+check('rig.exclude: each folder\'s globs, joined', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const a = path.join(dir, 'A');
+        const b = path.join(dir, 'B');
+        fs.mkdirSync(a);
+        fs.mkdirSync(b);
+        stub.folders = [fakeFolder(a), fakeFolder(b)];
+        stub.compilerPath = fakeRig(dir);
+        stub.excludes = { [a]: ['tests/**', 7, 'a/**'], [b]: ['tests/**', 'b'] };
+        const { serverSettings } = loadExtension().forTests;
+        await withActivation(async (server) => {
+            const client = server.client;
+            assert.deepStrictEqual(client.initialized, { ...DEFAULT_SETTINGS, exclude: ['tests/**', 'a/**', 'b'] });
+            stub.excludes[b] = ['b', 'c/*.rig'];
+            fire('configuration', settingsChanged('rig.exclude'));
+            await server.start();
+            const sent = { ...DEFAULT_SETTINGS, exclude: ['tests/**', 'a/**', 'b', 'c/*.rig'] };
+            assert.deepStrictEqual(client.notifications, [{ method: 'workspace/didChangeConfiguration', params: { settings: { rig: sent } } }]);
+            assert.strictEqual(stub.clients.length, 1);
+        });
+        stub.excludes = { [a]: 'tests/**' };
+        stub.exclude = ['w/**'];
+        assert.deepStrictEqual(serverSettings().exclude, ['w/**'], 'A\'s isn\'t a list, and B, with none of its own, has the window\'s');
+        stub.excludes = {};
+        stub.folders = [];
+        stub.exclude = ['x/**', 'x/**', '', 'y'];
+        assert.deepStrictEqual(serverSettings().exclude, ['x/**', 'y']);
+        stub.exclude = 'x/**';
+        assert.deepStrictEqual(serverSettings().exclude, []);
+    });
+});
+
+// An inlay hint provider of the stand-in client's feature, for the
+// documents `documents`: its onDidChangeInlayHints counts how often it's
+// fired, in `fired`.
+function inlayProvider(documents) {
+    const provider = { documents, onDidChangeInlayHints: new EventEmitter(), fired: 0 };
+    provider.onDidChangeInlayHints.event(() => provider.fired++);
+    return provider;
+}
+
+// rig.inlayHints is off by default: the editor asks the client for a
+// document's hints, and the client asks rig lsp through the middleware,
+// which gives none when the document's setting is off, without asking. When
+// the setting changes, VS Code is told the hints of each provider that has
+// an open document changed, once each, so it asks again, as rig lsp's
+// workspace/inlayHint/refresh would have it; rig lsp itself is sent nothing.
+check('rig.inlayHints: hints asked of rig lsp only when on, and asked again when it changes', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        await withActivation(async (server) => {
+            const client = server.client;
+            const provide = client.clientOptions.middleware.provideInlayHints;
+            const document = fakeDocument(path.join(dir, 'a.rig'), 'x := 1;\n');
+            const range = new Range(new Position(0, 0), new Position(1, 0));
+            const token = { isCancellationRequested: false };
+            const hints = [{ label: ': int' }];
+            const asked = [];
+            const next = (...args) => {
+                asked.push(args);
+                return hints;
+            };
+            assert.deepStrictEqual(provide(document, range, token, next), []);
+            assert.deepStrictEqual(asked, [], 'rig lsp was asked with rig.inlayHints off');
+            stub.folderInlayHints[dir] = true;
+            assert.strictEqual(provide(document, range, token, next), hints);
+            assert.strictEqual(asked.length, 1);
+            assert.ok(asked[0][0] === document && asked[0][1] === range && asked[0][2] === token, 'next got other arguments');
+            stub.folderInlayHints[dir] = 'yes';
+            assert.deepStrictEqual(provide(document, range, token, next), [], 'a setting that isn\'t true is off');
+
+            const one = fakeDocument(path.join(dir, 'one.rig'), '');
+            const two = fakeDocument(path.join(dir, 'two.rig'), '');
+            const three = fakeDocument(path.join(dir, 'three.rig'), '');
+            stub.documents = [one, two, three, { ...fakeDocument(path.join(dir, 'notes.txt'), ''), languageId: 'plaintext' }];
+            stub.inlayProviders = [inlayProvider([one, two]), inlayProvider([three]), inlayProvider([])];
+            fire('configuration', settingsChanged('rig.check'));
+            await server.start();
+            assert.deepStrictEqual(stub.inlayProviders.map((p) => p.fired), [0, 0, 0], 'another setting asked for the hints again');
+            fire('configuration', settingsChanged('rig.inlayHints'));
+            await server.start();
+            assert.deepStrictEqual(stub.inlayProviders.map((p) => p.fired), [1, 1, 0]);
+            assert.deepStrictEqual(client.notifications, [], 'rig lsp was sent something');
+            assert.strictEqual(stub.clients.length, 1);
+        });
+    });
+});
+
 // Another compiler, set or found, is another rig lsp: the old one stops
 // before the new one starts, so there's never two. Changes made one after
 // another are taken in order, each once the last is done.
@@ -5431,6 +5564,102 @@ check('the real client runs a rig lsp that can\'t start once, and only the exten
     });
 });
 
+// Run as a Node of its own (-e), with editors/vscode/node_modules and
+// CLIENT_CLASSES as JSON: makes the real client with a stand-in vscode
+// (anything but what's named, as realClientChild's) and a middleware that
+// records its calls, registers the inlay hint provider a rig lsp
+// announcing hints would have it register, and asks the feature for a Rig
+// document's provider, and for another's, then fires the one and asks it
+// for hints. It prints, as its last line, RESULT and what it saw, as JSON.
+async function realInlayChild() {
+    const [modules, classes] = process.argv.slice(1);
+    const Module = require('module');
+    const path = require('path');
+    const resolve = Module._resolveFilename;
+    Module._resolveFilename = function (request, ...rest) {
+        return request === 'vscode' ? 'vscode' : resolve.call(this, request, ...rest);
+    };
+    const anything = () =>
+        new Proxy(function () {}, {
+            get: (target, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => '' : anything()),
+            apply: () => anything(),
+            construct: () => anything(),
+        });
+    const withRest = (known) => new Proxy(known, { get: (target, key) => (key in target ? target[key] : anything()) });
+    let fired = 0;
+    class EventEmitter {
+        constructor() {
+            this.event = () => ({ dispose() {} });
+        }
+        fire() {
+            fired++;
+        }
+        dispose() {}
+    }
+    const vscode = withRest({
+        version: '1.91.0',
+        EventEmitter,
+        // A document selector matches a document of its language.
+        languages: withRest({ match: (selector, document) => (selector.some((s) => s.language === document.languageId) ? 10 : 0) }),
+    });
+    for (const name of JSON.parse(classes)) vscode[name] = class {};
+    require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscode };
+    // As extension.js requires it, through the package's exports.
+    const { LanguageClient } = require(require.resolve('vscode-languageclient/node', { paths: [path.dirname(modules)] }));
+    const asked = [];
+    const selector = [{ scheme: 'file', language: 'rig' }];
+    const client = new LanguageClient('rig', 'Rig Language Server', { command: 'rig' }, {
+        documentSelector: selector,
+        middleware: {
+            provideInlayHints: (document, range, token, next) => {
+                asked.push([document.languageId, range, token, typeof next]);
+                return [];
+            },
+        },
+    });
+    const feature = client.getFeature('textDocument/inlayHint');
+    const rig = { uri: { scheme: 'file', fsPath: '/a.rig' }, languageId: 'rig' };
+    const other = { uri: { scheme: 'file', fsPath: '/a.txt' }, languageId: 'plaintext' };
+    const result = { getProvider: typeof feature.getProvider, before: feature.getProvider(rig) === undefined };
+    feature.register({ id: 'hints', registerOptions: { documentSelector: selector } });
+    const provider = feature.getProvider(rig);
+    result.other = feature.getProvider(other) === undefined;
+    result.emitter = provider.onDidChangeInlayHints instanceof EventEmitter;
+    provider.onDidChangeInlayHints.fire();
+    result.fired = fired;
+    result.hints = await provider.provider.provideInlayHints(rig, 'the range', 'the token');
+    result.asked = asked;
+    console.log(`RESULT ${JSON.stringify(result)}`);
+    process.exit(0);
+}
+
+// The extension refreshes the hints through the client's inlay hint
+// feature, getFeature('textDocument/inlayHint'): getProvider(document) is
+// the provider registered for a document, if any, and its
+// onDidChangeInlayHints an EventEmitter (FakeClient stands in for them).
+// A provider asks the middleware for hints, with the document, the range,
+// the token and the client's own way to ask rig lsp, next. All as the
+// real client does it, in the version the lockfile pins.
+check('the real client\'s inlay hint feature is as the extension uses it', () => {
+    const modules = packages();
+    const result = require('child_process').spawnSync(
+        process.execPath,
+        ['-e', `(${realInlayChild})()`, modules, JSON.stringify(CLIENT_CLASSES)],
+        { encoding: 'utf8', timeout: 60000 },
+    );
+    const last = result.stdout.trim().split('\n').pop();
+    assert.ok(last.startsWith('RESULT '), `the real client's run failed (${result.status}): ${result.stdout}${result.stderr}`);
+    assert.deepStrictEqual(JSON.parse(last.slice('RESULT '.length)), {
+        getProvider: 'function',
+        before: true,
+        other: true,
+        emitter: true,
+        fired: 1,
+        hints: [],
+        asked: [['rig', 'the range', 'the token', 'function']],
+    });
+});
+
 // --- The language server, the real one ---------------------------------------
 //
 // rig lsp itself, as the stand-in client was told to start it: what the
@@ -5630,6 +5859,26 @@ check('in Restricted Mode rig lsp, started as the extension starts it, runs no #
         for (const [name, diagnostics] of first) {
             for (const d of diagnostics) assert.doesNotMatch(d.message, /exit status 3/, `${name}${where}`);
         }
+        assert.strictEqual(status, 0, where);
+    });
+});
+
+// The folder's rig.exclude reaches rig lsp: tests/t.rig, a program of its
+// own, is left out of the workspace's programs, and nothing is published
+// for it; the other programs are checked as before.
+check('rig lsp, started as the extension starts it, leaves out what rig.exclude names', async () => {
+    const rig = realRig();
+    await withAsyncScratch(async (dir) => {
+        const file = serverFolder(dir);
+        reset();
+        stub.compilerPath = rig;
+        stub.folders = [fakeFolder(dir)];
+        stub.excludes[dir] = ['tests/**'];
+        const { phases, status, log } = await runServer(dir);
+        const [first] = phases;
+        const where = `\nrig lsp's log:\n${log}`;
+        assert.ok(!first.has(file('tests/t.rig')), `tests/t.rig got a publish${where}`);
+        assert.deepStrictEqual(shownDiagnostics(first.get(file('main.rig'))), [[3, 20, 3, 26, "unknown identifier 'nosuch'"]], where);
         assert.strictEqual(status, 0, where);
     });
 });
