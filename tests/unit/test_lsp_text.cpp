@@ -3,7 +3,7 @@
 // through surrogate pairs, a position inside a character, past a line's
 // end and past the text's, \r\n and a lone \r, and a byte-order mark in
 // a file's text and U+FEFF in an open document's;
-// Rig's line and column made a byte offset by Rig's own lines; a
+// Rig's line and column made a byte offset by Rig's own lines, and back; a
 // document's incremental edits, in both units, and the changes refused;
 // the edits a document records, and offsets mapped through them, forward
 // and back, at an edit's edges and inside it, through a replacement, an
@@ -142,6 +142,52 @@ TEST(rig_offsets) {
     CHECK_EQ(rig_offset(crlf, 2, 2), 5);
     CHECK_EQ(rig_offset(crlf, 2, 99), 6);
     CHECK_EQ(rig_offset(str(""), 1, 1), 0);
+}
+
+TEST(rig_places) {
+    // A byte-order mark, then ab \r\n cd \r e \n: BOM 0-2, a 3, b 4, \r 5,
+    // \n 6, c 7, d 8, \r 9, e 10, \n 11, the end 12.
+    String t = str("\xEF\xBB\xBF" "ab\r\ncd\re\n");
+    CHECK_EQ(t.count, 12);
+    struct Place {
+        s64 offset, line, col;
+        bool back;  // rig_offset makes the offset of the place
+    };
+    static const Place places[] = {
+        {0, 1, 1, false},  // inside the mark: line 1's start
+        {2, 1, 1, false},
+        {3, 1, 1, true},  // line 1's columns are counted after the mark
+        {4, 1, 2, true},
+        {5, 1, 3, true},   // the \r of a \r\n, the line's end
+        {6, 1, 4, false},  // its \n: rig_offset gives the line's end, 5
+        {7, 2, 1, true},
+        {9, 2, 3, true},  // a lone \r is a column, not a line break, for Rig
+        {10, 2, 4, true},
+        {11, 2, 5, true},
+        {12, 3, 1, true},   // the end
+        {40, 3, 1, false},  // past the end: the end's
+        {-1, 1, 1, false},
+    };
+    for (const Place &p : places) {
+        s64 line = 0, col = 0;
+        rig_place(t, p.offset, &line, &col);
+        if (line != p.line || col != p.col) {
+            fprintf(stderr, "  offset %lld: %lld:%lld, expected %lld:%lld\n", (long long)p.offset, (long long)line,
+                    (long long)col, (long long)p.line, (long long)p.col);
+        }
+        CHECK_EQ(line, p.line);
+        CHECK_EQ(col, p.col);
+        if (p.back) CHECK_EQ(rig_offset(t, (s32)line, (s32)col), p.offset);
+    }
+    CHECK_EQ(rig_offset(t, 1, 4), 5);
+    // With no mark, line 1's columns start at the text's start.
+    s64 line = 0, col = 0;
+    rig_place(str("ab\n"), 0, &line, &col);
+    CHECK_EQ(line, 1);
+    CHECK_EQ(col, 1);
+    rig_place(str("ab\n"), 2, &line, &col);
+    CHECK_EQ(line, 1);
+    CHECK_EQ(col, 3);
 }
 
 // A document holding `text`, named file:///p/a.rig (its path is never read

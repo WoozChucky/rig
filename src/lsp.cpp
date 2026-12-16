@@ -1733,22 +1733,6 @@ static bool lsp_map_range(Lsp_Server *s, const Lsp_File_Map *map, s64 start, s64
     return true;
 }
 
-// Rig's place of `offset` in `text` (spec 2.2), rig_offset's inverse: its
-// 1-based line, lines ending at \n, and its 1-based column, counting bytes,
-// on line 1 after a byte-order mark.
-static void lsp_rig_place(String text, s64 offset, s64 *line, s64 *col) {
-    if (offset > text.count) offset = text.count;
-    s64 start = text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF ? 3 : 0;
-    *line = 1;
-    for (s64 i = start; i < offset; i++) {
-        if (text.data[i] == '\n') {
-            (*line)++;
-            start = i + 1;
-        }
-    }
-    *col = offset > start ? offset - start + 1 : 1;
-}
-
 // Adds to *out a diagnostic at the main file's start, (0,0), saying
 // `message`, with no related line.
 static void lsp_add_at_start(Array<Lsp_Diagnostic> *out, String message) {
@@ -1769,9 +1753,10 @@ static void lsp_add_at_start(Array<Lsp_Diagnostic> *out, String message) {
 // - Those its index has in a read-only file, which the editor can't fix
 //   there, where the project reaches that file (lsp_relocate): when that's
 //   in this file, mapped as its own are. Each one's message starts with its
-//   own place, Rig's PATH:L:C (the path alone when the file's text isn't
-//   the index's), and, for a client that shows related information, that
-//   place is its first related location.
+//   own place, Rig's PATH:L:C (rig_place), the path alone when its place
+//   in the file's text now isn't known: that text isn't one the index's
+//   maps to, or an edit since cut into the place. For a client that shows
+//   related information, that place is its first related location.
 // - On its main file: those with no place, and those in a read-only file
 //   that nothing reaches, at (0,0); how its last check ended, when that gave
 //   no index (lsp_outcome_message), the last index's kept beside it; and
@@ -1836,7 +1821,7 @@ static void lsp_file_diagnostics(Lsp_Server *s, String key, Array<Lsp_Diagnostic
                     place.start = lsp_position(map->text, from, s->encoding, map->from_disk);
                     place.end = lsp_position(map->text, to, s->encoding, map->from_disk);
                     s64 line = 0, col = 0;
-                    lsp_rig_place(map->text, from, &line, &col);
+                    rig_place(map->text, from, &line, &col);
                     out.message = string_printf(&s->scratch, STR_FMT ":%lld:%lld: " STR_FMT, STR_ARG(f->path),
                                                 (long long)line, (long long)col, STR_ARG(d->message));
                     s64 version = 0;

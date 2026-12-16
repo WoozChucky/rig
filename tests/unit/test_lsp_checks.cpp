@@ -37,7 +37,9 @@
 // isn't an index's: a check that gives none said on the main file, the
 // last index's kept beside it; a program that couldn't be loaded, each of
 // rig's reasons on its main file; and errors in a library's files, shown
-// where the project reaches them, their own places said.
+// where the project reaches them, through the main file or a file it
+// loads, their own places said, in an open library file's text as edited
+// since.
 
 #include "test.h"
 
@@ -2672,9 +2674,11 @@ static String checks_module_file(Arena *a, String path, const char *text, bool p
 // main.rig; one in x.rig with no related line, which the #import of lib
 // reaches; one in Preload's file, which no file of the program imports by a
 // string, and which isn't on the disk. x.rig's path in *x, Preload's in
-// *preload.
-static void checks_library_begin(Checks_Test *t, bool related, String *x, String *preload) {
-    checks_begin(t, "lsp_diagnostics_in_a_library", "index");
+// *preload. The test's folder is `name`; `options` are JSON members of the
+// initializationOptions, after checkDelay's.
+static void checks_library_begin(Checks_Test *t, bool related, String *x, String *preload,
+                                 const char *name = "lsp_diagnostics_in_a_library", const char *options = "") {
+    checks_begin(t, name, "index");
     programs_write(&t->arena, t->folder, "main.rig", LIBRARY_MAIN);
     programs_write(&t->arena, t->folder, "lib/module.rig", LIBRARY_MODULE);
     programs_write(&t->arena, t->folder, "lib/x.rig", LIBRARY_X);
@@ -2701,8 +2705,8 @@ static void checks_library_begin(Checks_Test *t, bool related, String *x, String
     programs_post(t->server, string_printf(&t->arena,
                                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
                                            "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":%s,"
-                                           "\"initializationOptions\":{\"checkDelay\":10}}}",
-                                           STR_ARG(t->uri), capabilities));
+                                           "\"initializationOptions\":{\"checkDelay\":10%s%s}}}",
+                                           STR_ARG(t->uri), capabilities, *options ? "," : "", options));
     programs_post(t->server, str(PROGRAMS_INITIALIZED));
     programs_run(t->server);
 }
@@ -2711,8 +2715,9 @@ TEST(lsp_diagnostics_in_a_library) {
     // Each error in a read-only file is shown where the project reaches it:
     // on the call of its instance, the name written there; on the #import
     // that reaches its module; else at the main file's start. Its message
-    // says its own place first, as Rig's PATH:L:C, the path alone when the
-    // file can't be read. Nothing is published in the read-only files.
+    // says its own place first, as Rig's PATH:L:C, the path alone when
+    // that isn't known, as for Preload's file, which can't be read. Nothing
+    // is published in the read-only files.
     Checks_Test t;
     String x = {}, preload = {};
     checks_library_begin(&t, false, &x, &preload);
@@ -2762,5 +2767,111 @@ TEST(lsp_diagnostics_in_a_library) {
     cba = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT, STR_ARG(c), STR_ARG(related_b), STR_ARG(related_a));
     CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
               string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, cba)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_in_an_edited_library_file) {
+    // x.rig opened, with its file's text, and main.rig saved, which starts
+    // its check; then, while it runs, a line put before everything in x.rig.
+    // Each error's own place, in the message and as its first related
+    // location, is where it is in x.rig's text now: a line further down.
+    Checks_Test t;
+    String x = {}, preload = {};
+    checks_library_begin(&t, true, &x, &preload, "lsp_diagnostics_in_an_edited_library_file", "\"check\":\"onSave\"");
+    checks_bodies(&t);
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", x, LIBRARY_X), now);
+    lsp_handle(t.server, checks_save(&t.arena, t.main), now);
+    lsp_run_checks(t.server, now);
+    lsp_handle(t.server, checks_edit(&t.arena, x, 2, 0, 0, 0, 0, "\n"), now);
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String x_uri = lsp_uri_from_path(&t.arena, x);
+    String in_x = checks_json_text(&t.arena, x);
+    const char *range = "{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}";
+    String c = checks_diagnostic(
+        &t.arena, 0, 0, 0, 0,
+        string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ": c", STR_ARG(checks_json_text(&t.arena, preload)))));
+    String b = string_printf(
+        &t.arena,
+        "{\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":13}},\"severity\":1,"
+        "\"source\":\"rig\",\"message\":\"" STR_FMT ":2:1: b\",\"relatedInformation\":[{\"location\":{\"uri\":"
+        "\"" STR_FMT "\",\"range\":" STR_FMT "},\"message\":\"b\"}]}",
+        STR_ARG(in_x), STR_ARG(x_uri), STR_ARG(string_printf(&t.arena, range, 1, 0, 1, 5)));
+    String a = string_printf(
+        &t.arena,
+        "{\"range\":{\"start\":{\"line\":1,\"character\":13},\"end\":{\"line\":1,\"character\":18}},\"severity\":1,"
+        "\"source\":\"rig\",\"message\":\"" STR_FMT ":3:14: a\",\"relatedInformation\":[{\"location\":{\"uri\":"
+        "\"" STR_FMT "\",\"range\":" STR_FMT "},\"message\":\"a\"},{\"location\":{\"uri\":\"" STR_FMT
+        "\",\"range\":" STR_FMT "},\"message\":\"in 'twice' with T = V, called at main.rig:2:14\"}]}",
+        STR_ARG(in_x), STR_ARG(x_uri), STR_ARG(string_printf(&t.arena, range, 2, 13, 2, 14)), STR_ARG(uri),
+        STR_ARG(string_printf(&t.arena, range, 1, 13, 1, 18)));
+    String cba = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT, STR_ARG(c), STR_ARG(b), STR_ARG(a));
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, cba)));
+    checks_end(&t);
+}
+
+// lsp_diagnostics_in_a_library_through_a_loaded_file's texts: main.rig
+// (CHECKS_MAIN) loads world.rig, which imports lib and calls its generic. In
+// world.rig, "lib" is [8, 13] and twice [26, 31], (1,11)-(1,16), Rig's
+// 2:12. x.rig starts with a byte-order mark: its "twice" is [3, 8], Rig's
+// 1:1, and its + is at 40, Rig's 2:14.
+static const char *const LIBRARY_WORLD = "#import \"lib\";\ngo :: () { twice(1); }\n";
+static const char *const LIBRARY_X_MARKED = "\xEF\xBB\xBF" "twice :: (x: $T) -> T {\n    return x + x;\n}\n";
+
+// main.rig's index for lsp_diagnostics_in_a_library_through_a_loaded_file,
+// lib's module.rig at `module` and x.rig at `x`, with the diagnostics
+// `diagnostics` (JSON items).
+static String checks_loaded_library_index(Checks_Test *t, String module, String x, const char *diagnostics) {
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "," STR_FMT "," STR_FMT "],"
+                         "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"lib\",\"file\":2}],"
+                         "\"strings\":[[0,6,11,1],[1,8,5,2],[2,6,7,3]],\"diagnostics\":[%s]}",
+                         STR_ARG(checks_module_file(&t->arena, t->main, CHECKS_MAIN, true, 0)),
+                         STR_ARG(checks_module_file(&t->arena, t->world, LIBRARY_WORLD, true, 0)),
+                         STR_ARG(checks_module_file(&t->arena, module, LIBRARY_MODULE, false, 1)),
+                         STR_ARG(checks_module_file(&t->arena, x, LIBRARY_X_MARKED, false, 1)), diagnostics);
+}
+
+TEST(lsp_diagnostics_in_a_library_through_a_loaded_file) {
+    // The project reaches lib through world.rig, which main.rig loads: an
+    // error in x.rig is shown on world.rig, at the call its instance chain
+    // names or at the #import, and nothing on main.rig. Fixed, world.rig is
+    // sent none.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_in_a_library_through_a_loaded_file", "index");
+    programs_write(&t.arena, t.folder, "world.rig", LIBRARY_WORLD);
+    programs_write(&t.arena, t.folder, "lib/module.rig", LIBRARY_MODULE);
+    programs_write(&t.arena, t.folder, "lib/x.rig", LIBRARY_X_MARKED);
+    String module = programs_path(&t.arena, t.folder, "lib/module.rig");
+    String x = programs_path(&t.arena, t.folder, "lib/x.rig");
+    checks_write_index(&t, "main",
+                       checks_loaded_library_index(
+                           &t, module, x,
+                           "{\"file\":3,\"range\":[40,41],\"message\":\"a\",\"related\":[{\"message\":"
+                           "\"in 'twice' with T = V, called at world.rig:2:12\",\"file\":1,\"at\":26}]},"
+                           "{\"file\":3,\"range\":[3,8],\"message\":\"b\"}"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String in_x = checks_json_text(&t.arena, x);
+    String b = checks_diagnostic(&t.arena, 0, 8, 0, 13,
+                                 string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ":1:1: b", STR_ARG(in_x))));
+    const char *call_line = "in 'twice' with T = V, called at world.rig:2:12";
+    String a = checks_diagnostic(
+        &t.arena, 1, 11, 1, 16,
+        string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ":2:14: a\\n%s", STR_ARG(in_x), call_line)));
+    String bodies = checks_bodies(&t);
+    CHECK_EQ(checks_publish_count(bodies), 1);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, main_uri), "");
+    CHECK_STR(checks_last_publish(&t.arena, bodies, world_uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, world_uri, -1,
+                                                   string_printf(&t.arena, STR_FMT "," STR_FMT, STR_ARG(b),
+                                                                 STR_ARG(a)))));
+    checks_write_index(&t, "main", checks_loaded_library_index(&t, module, x, ""));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, world_uri, -1, {})));
     checks_end(&t);
 }

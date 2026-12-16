@@ -116,6 +116,19 @@ s64 rig_offset(String text, s32 line, s32 col) {
     return at < end ? at : end;
 }
 
+void rig_place(String text, s64 offset, s64 *line, s64 *col) {
+    if (offset > text.count) offset = text.count;
+    s64 start = lsp_first_line_start(text);
+    *line = 1;
+    for (s64 i = start; i < offset; i++) {
+        if (text.data[i] == '\n') {
+            (*line)++;
+            start = i + 1;
+        }
+    }
+    *col = offset > start ? offset - start + 1 : 1;
+}
+
 // ---------------------------------------------------------------------------
 // Documents
 

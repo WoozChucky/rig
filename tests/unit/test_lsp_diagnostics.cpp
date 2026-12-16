@@ -6,8 +6,8 @@
 // its related lines as relatedInformation or folded into the message;
 // where an error in a read-only file is shown in the project (lsp.cpp's
 // lsp_relocate): the call its instance chain names, else the #import that
-// reaches its module, at any depth, else nowhere; and where a name written
-// at an offset ends, for a related line's range.
+// reaches its module, at any depth, in a project file, else nowhere; and
+// where a name written at an offset ends, for a related line's range.
 // test_lsp_checks.cpp's lsp_diagnostics_ tests follow them through the
 // server.
 
@@ -188,20 +188,28 @@ TEST(lsp_relocated) {
     lsp_index_free(x);
 
     // An import at any depth: main.rig imports app (a project module,
-    // module 1, by "app" at 8), app imports lib (module 2), and lib's file
-    // has the error. main.rig's #load "w.rig" comes first, but a #load
-    // stays in its file's module, so it isn't how the project reaches lib.
-    // Cycles (lib imports app back) end.
+    // module 2, by "app" at 20), app imports mid (module 3), mid imports
+    // lib (module 1), and lib's file has the error. app comes before mid,
+    // so only a second pass over the modules finds that app reaches lib.
+    // Before main.rig's string come dep's #import of lib, dep a read-only
+    // module, which the editor can't fix, and main.rig's #load "w.rig",
+    // which stays in its file's module, so isn't how the project reaches
+    // lib. The first project file's string that reaches lib is taken:
+    // main.rig's, before app's and mid's. Cycles (lib imports app back) end.
     const char *deep =
         "{\"files\":[{\"path\":\"/p/main.rig\",\"project\":true,\"hash\":\"0000000000000001\",\"module\":0},"
         "{\"path\":\"/p/w.rig\",\"project\":true,\"hash\":\"0000000000000002\",\"module\":0},"
-        "{\"path\":\"/p/modules/app/module.rig\",\"project\":true,\"hash\":\"0000000000000003\",\"module\":1},"
-        "{\"path\":\"/rig/modules/lib/module.rig\",\"project\":false,\"hash\":\"0000000000000004\",\"module\":2}],"
-        "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"app\",\"file\":2,\"imports\":[2]},"
-        "{\"name\":\"lib\",\"file\":3,\"imports\":[1]}],"
-        "\"strings\":[[0,0,7,1],[0,20,5,2],[2,8,5,3]],"
-        "\"diagnostics\":[{\"file\":3,\"range\":[1,2],\"message\":\"e\"}]}";
+        "{\"path\":\"/p/modules/app/module.rig\",\"project\":true,\"hash\":\"0000000000000003\",\"module\":2},"
+        "{\"path\":\"/p/modules/mid/module.rig\",\"project\":true,\"hash\":\"0000000000000004\",\"module\":3},"
+        "{\"path\":\"/rig/modules/lib/module.rig\",\"project\":false,\"hash\":\"0000000000000005\",\"module\":1},"
+        "{\"path\":\"/rig/modules/dep/module.rig\",\"project\":false,\"hash\":\"0000000000000006\",\"module\":4}],"
+        "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[2]},{\"name\":\"lib\",\"file\":4,\"imports\":[2]},"
+        "{\"name\":\"app\",\"file\":2,\"imports\":[3]},{\"name\":\"mid\",\"file\":3,\"imports\":[1]},"
+        "{\"name\":\"dep\",\"file\":5,\"imports\":[1]}],"
+        "\"strings\":[[5,8,5,4],[0,0,7,1],[0,20,5,2],[2,8,5,3],[3,8,5,4]],"
+        "\"diagnostics\":[{\"file\":4,\"range\":[1,2],\"message\":\"e\"}]}";
     CHECK(read_index_text(&a, deep, &x, &why));
+    CHECK_STR(why, "");
     if (x) {
         CHECK(lsp_relocate(x, &x->diagnostics[0], &file, &start, &end, &name));
         CHECK_EQ(file, 0);

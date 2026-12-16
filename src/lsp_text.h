@@ -103,6 +103,15 @@ Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_dis
 // the text's end; a line or column before the first is the first.
 s64 rig_offset(String text, s32 line, s32 col);
 
+// Rig's place of the byte offset `offset` in `text` (spec 2.2), rig_offset's
+// inverse: its 1-based line in *line, lines ending at \n, and its 1-based
+// column in *col, counting bytes, on line 1 after a byte-order mark.
+// rig_offset gives `offset` back from it, but for an offset inside the
+// mark, which is 1:1, and the \n of a \r\n, whose column is past the
+// line's end, which rig_offset makes the \r's offset. One past the text's
+// end is the end's place; a negative one is 1:1.
+void rig_place(String text, s64 offset, s64 *line, s64 *col);
+
 // One edit of a document's text: the bytes [start, end) of the text before
 // it became `inserted` bytes, [start, start + inserted) of the text after.
 struct Lsp_Edit {
