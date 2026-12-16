@@ -2077,6 +2077,45 @@ TEST(lsp_diagnostics_published) {
     checks_end(&t);
 }
 
+TEST(lsp_diagnostics_no_place) {
+    // A diagnostic with no place, as Rig gives for a made file's, is shown
+    // on the program's main file at (0,0); world.rig gets only its own.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_no_place", "index");
+    const char *w = "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}";
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN,
+                                         string_cstr(&t.arena, string_printf(&t.arena, "{\"message\":\"made\"},%s",
+                                                                             w))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String bodies = checks_bodies(&t);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, main_uri),
+              string_cstr(&t.arena,
+                          checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 0, "made"))));
+    CHECK_STR(checks_last_publish(&t.arena, bodies, world_uri),
+              string_cstr(&t.arena,
+                          checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"))));
+    CHECK_EQ(checks_publish_count(bodies), 2);
+    // Gone: main.rig is sent none, and world.rig, whose are the same,
+    // nothing.
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, w));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, {})));
+    // An index that lists no file, a check that read none: its one with no
+    // place goes to the main file, under the URI of the program's path.
+    checks_write_index(&t, "main", str("{\"diagnostics\":[{\"message\":\"none read\"}]}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    String none_read = checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 0, "none read"));
+    String expected = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(none_read),
+                                    STR_ARG(checks_publish(&t.arena, world_uri, -1, {})));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    checks_end(&t);
+}
+
 TEST(lsp_diagnostics_two_programs) {
     // w.rig, which a.rig and b.rig both load: each program's diagnostics in
     // it, the one they share once, sorted by place.
@@ -2209,6 +2248,14 @@ TEST(lsp_diagnostics_uri_spelling) {
     CHECK_EQ(t.seen.count, 2);
     String n = checks_diagnostic(&t.arena, 1, 1, 1, 7, "n");
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, localhost, -1, n)));
+    // And the ones after those, under the same URI, kept from that publish.
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"o\"}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    String o = checks_diagnostic(&t.arena, 1, 1, 1, 7, "o");
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, localhost, -1, o)));
     checks_end(&t);
 }
 
@@ -2241,6 +2288,48 @@ TEST(lsp_diagnostics_alone) {
     programs_post(t.server, programs_document(&t.arena, "didClose", loose, ""));
     programs_run(t.server);
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, {})));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_alone_elsewhere) {
+    // loose.rig, left out and open, checked alone, its index with one in
+    // world.rig; main.rig's program, which shows one there too, checked
+    // again with another: world.rig, worked out again, shows main.rig's
+    // alone, never loose.rig's.
+    const char *loose_text = "#load \"world.rig\";\nloose :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_alone_elsewhere", "index");
+    programs_write(&t.arena, t.folder, "loose.rig", loose_text);
+    String loose = path_join(&t.arena, t.folder, str("loose.rig"));
+    checks_write_index(&t, "loose",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":0,\"range\":[0,5],\"message\":\"l\"},"
+                                     "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, loose, loose_text)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD))));
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":1,\"range\":[0,5],\"message\":\"v\"}"));
+    checks_initialize(&t, "\"exclude\":[\"**/loose.rig\"]");
+    programs_run(t.server);
+    String world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String bodies = checks_bodies(&t);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, world_uri),
+              string_cstr(&t.arena,
+                          checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "v"))));
+    CHECK_EQ(checks_publish_count(bodies), 1);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", loose, loose_text));
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, loose);
+    CHECK_STR(checks_bodies(&t),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, 1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "l"))));
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":1,\"range\":[0,5],\"message\":\"u\"}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t),
+              string_cstr(&t.arena,
+                          checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "u"))));
     checks_end(&t);
 }
 

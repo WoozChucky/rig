@@ -61,6 +61,23 @@ TEST(lsp_diagnostics_joined) {
     CHECK_EQ(ds.count, 1);
     if (ds.count == 1 && ds[0].related.count == 1) CHECK_STR(ds[0].related[0].message, "first");
     lsp_diagnostics_free(&ds);
+
+    // The start decides before the end: (0,0)-(3,0) before (1,0)-(1,5),
+    // which ends first. Of the same range, a message before a longer one
+    // it starts: "a" before "ab".
+    array_add(&ds, diagnostic_at(1, 0, 1, 5, "c"));
+    array_add(&ds, diagnostic_at(0, 0, 3, 0, "c"));
+    array_add(&ds, diagnostic_at(4, 0, 4, 1, "ab"));
+    array_add(&ds, diagnostic_at(4, 0, 4, 1, "a"));
+    lsp_diagnostics_join(&ds);
+    CHECK_EQ(ds.count, 4);
+    if (ds.count == 4) {
+        CHECK_EQ(ds[0].start.line, 0);
+        CHECK_EQ(ds[1].start.line, 1);
+        CHECK_STR(ds[2].message, "a");
+        CHECK_STR(ds[3].message, "ab");
+    }
+    lsp_diagnostics_free(&ds);
 }
 
 TEST(lsp_publish_written) {

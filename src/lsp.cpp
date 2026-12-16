@@ -65,11 +65,13 @@
 // the next check, which that change asked for. They're joined, sorted and
 // each shown once (lsp_diagnostics_join), written as the notification's
 // diagnostics array, and sent, under the open document's URI and version
-// or, for a closed file, the URI it was last sent under, only when that
-// array isn't the one the file was last sent (Lsp_Published): what didn't
-// change is never sent again, and a file sent none is forgotten, as one
-// never sent any. A program that goes has every file that shows
-// diagnostics worked out again. Nothing is published before initialized,
+// or, for a closed file, the URI it was last sent under, else its path's
+// (lsp_uri_from_path), only when that array isn't the one the file was
+// last sent (Lsp_Published): what didn't change is never sent again, and a
+// file sent none is forgotten, as one never sent any. A program that goes
+// has every file that shows diagnostics worked out again, and a document
+// opened under another URI than its file's diagnostics were sent under has
+// them moved to its own (lsp_did_open). Nothing is published before initialized,
 // after shutdown, or while the check setting is off, whose turning off
 // sends none to every file that shows some; the answers are kept all the
 // same.
@@ -1581,10 +1583,12 @@ static bool lsp_uri_of(Lsp_Server *s, String key, String path, String *uri, s64 
     return true;
 }
 
-// Adds to *keys, in the scratch arena, the files the program `p`'s answer
-// shows diagnostics in (lsp_file_diagnostics): its main file for one with
-// no place, and each project file one is in; for a program checked alone,
-// its main file alone. Some may come twice.
+// Adds to *keys the files the program `p`'s answer shows diagnostics in
+// (lsp_file_diagnostics): its main file for one with no place, and each
+// project file one is in, copied to the scratch arena; for a program
+// checked alone, its main file alone. A main file's key is the program's
+// own, valid only until the programs are worked out again
+// (lsp_update_programs). Some may come twice.
 static void lsp_answer_keys(Lsp_Server *s, const Lsp_Program *p, const Program_Answer *answer, Array<String> *keys) {
     if (!answer || !answer->index) return;
     const Lsp_Index *x = answer->index;
@@ -1710,9 +1714,13 @@ static int lsp_compare_published(const void *a, const void *b) {
 static void lsp_send_diagnostics(Lsp_Server *s, String key, String uri, s64 version, Array<Lsp_Diagnostic> ds,
                                  String sent) {
     lsp_send(s, lsp_publish_json(&s->scratch, uri, version, ds, s->related_information));
+    // `uri` may be the old entry's own (lsp_uri_of), which forgetting it
+    // frees: the new entry is made first.
+    Lsp_Published fresh = {};
+    if (ds.count) fresh = lsp_published_make(key, uri, sent);
     s64 at = lsp_published_index(s, key);
     if (at >= 0) lsp_published_forget(s, at);
-    if (ds.count) array_add(&s->published, lsp_published_make(key, uri, sent));
+    if (ds.count) array_add(&s->published, fresh);
 }
 
 // Works out again the diagnostics of the files whose keys are `keys`
