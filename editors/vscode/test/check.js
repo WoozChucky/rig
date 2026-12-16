@@ -5007,16 +5007,26 @@ check('in Restricted Mode rig lsp runs no #run, with a rig from outside the work
 // Every way to a compiler in the workspace is refused in Restricted Mode:
 // a user rig.compilerPath with ${workspaceFolder} or a relative path (a
 // workspace's own isn't given, VS Code's rule), a PATH entry into the
-// folder, and one that's a link into it, as its real path shows. That's no
-// error: one line in the output channel Rig, once, however often the
-// server looks again; and so is there being no rig outside at all, or a
-// user rig.compilerPath naming none.
+// folder, one that's a link into it, as its real path shows, one into the
+// real folder of a folder opened through a link, and one into a folder
+// other than the first. That's no error: one line in the output channel
+// Rig, once, however often the server looks again; and so is there being
+// no rig outside at all, or a user rig.compilerPath naming none, or one
+// that isn't a path. A relative PATH entry names no rig: the extension
+// would look for it from its own directory, here one with a bin/rig, but
+// rig lsp would run what it names from the workspace folder, the folder's
+// own bin/rig.
 check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s said once, quietly', async () => {
     await withAsyncScratch(async (dir) => {
         const folder = path.join(dir, 'ws');
         const rig = fakeRig(folder);
         const link = path.join(dir, 'link');
         fs.symlinkSync(path.dirname(rig), link, 'junction');
+        const linkedFolder = path.join(dir, 'ws-link');
+        fs.symlinkSync(folder, linkedFolder, 'junction');
+        const second = path.join(dir, 'ws2');
+        const secondRig = fakeRig(second);
+        fakeRig(dir);
         const nothere = path.join(dir, 'nothere', RIG_FILE);
         const cases = [
             ['no rig outside', '', [], NO_OUTSIDE_RIG],
@@ -5026,29 +5036,45 @@ check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s sai
                 [],
                 `rig lsp isn't started in Restricted Mode. The setting rig.compilerPath is "${nothere}", but ${nothere} isn't a program.`,
             ],
+            [
+                'a rig.compilerPath that isn\'t a path',
+                5,
+                [],
+                "rig lsp isn't started in Restricted Mode. The setting rig.compilerPath is 5, which isn't a path.",
+            ],
             ['${workspaceFolder}', '${workspaceFolder}/bin/rig', [], inWorkspace(rig)],
             ['a relative rig.compilerPath', 'bin/rig', [], inWorkspace(rig)],
             ['a PATH entry in the folder', '', [path.dirname(rig)], inWorkspace(rig)],
             ['a PATH entry linked into it', '', [link], inWorkspace(path.join(link, RIG_FILE))],
+            ['a folder opened through a link', '', [path.dirname(rig)], inWorkspace(rig), [linkedFolder]],
+            ['a PATH entry in the second folder', '', [path.dirname(secondRig)], inWorkspace(secondRig), [folder, second]],
+            ['a relative PATH entry', '', ['bin'], NO_OUTSIDE_RIG],
         ];
-        for (const [what, setting, searched, line] of cases) {
+        const cwd = process.cwd();
+        for (const [what, setting, searched, line, folders = [folder]] of cases) {
             reset();
-            stub.folders = [fakeFolder(folder)];
+            stub.folders = folders.map(fakeFolder);
             stub.trusted = false;
             stub.compilerPath = setting;
-            await withSearchPath(searched, () =>
-                withActivation(async (server) => {
-                    assert.deepStrictEqual([stub.clients.length, server.client], [0, null], what);
-                    assert.deepStrictEqual(stub.errors, [], what);
-                    assert.deepStrictEqual(stub.output, [line], what);
-                    await server.refresh();
-                    fire('configuration', settingsChanged('rig.check'));
-                    fire('folders', { added: [], removed: [] });
-                    await server.start();
-                    assert.deepStrictEqual(stub.output, [line], `${what}: said again`);
-                    assert.strictEqual(stub.clients.length, 0, what);
-                }),
-            );
+            // The extension's directory holds a bin/rig, outside the workspace.
+            process.chdir(dir);
+            try {
+                await withSearchPath(searched, () =>
+                    withActivation(async (server) => {
+                        assert.deepStrictEqual([stub.clients.length, server.client], [0, null], what);
+                        assert.deepStrictEqual(stub.errors, [], what);
+                        assert.deepStrictEqual(stub.output, [line], what);
+                        await server.refresh();
+                        fire('configuration', settingsChanged('rig.check'));
+                        fire('folders', { added: [], removed: [] });
+                        await server.start();
+                        assert.deepStrictEqual(stub.output, [line], `${what}: said again`);
+                        assert.strictEqual(stub.clients.length, 0, what);
+                    }),
+                );
+            } finally {
+                process.chdir(cwd);
+            }
         }
     });
 });
@@ -5125,8 +5151,9 @@ check('granting trust checks again with #run, or restarts with the folder\'s rig
 // stopped changing for a second, so a rig half written never starts. A
 // delete does nothing, since the build's create follows (build.bat moves the
 // running rig.exe aside first). One that couldn't start is tried again once
-// rebuilt. Another compiler is watched instead; none is watched once the
-// extension stops.
+// rebuilt. A restart while another still starts rig lsp waits for it.
+// Another compiler is watched instead, and a wait for the old one's build
+// is dropped; none is watched once the extension stops.
 check('a rebuilt compiler restarts rig lsp, once its file has stopped changing', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -5148,7 +5175,8 @@ check('a rebuilt compiler restarts rig lsp, once its file has stopped changing',
             }
             await sleep(700);
             assert.strictEqual(stub.clients.length, 1, 'restarted while the build still wrote it');
-            await until('the restart', () => stub.clients.length === 2);
+            await sleep(600);
+            assert.strictEqual(stub.clients.length, 2, 'not restarted a second after the build wrote it');
             await server.start();
             assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0', 'start 1', 'started 1']);
             assert.strictEqual(server.client, stub.clients[1]);
@@ -5174,20 +5202,36 @@ check('a rebuilt compiler restarts rig lsp, once its file has stopped changing',
             assert.strictEqual(server.client, stub.clients[3]);
             assert.ok(stub.clients[3].started);
 
+            // A restart that comes while the one before still starts rig lsp
+            // waits for it: never two at once, each stopped before the next.
+            stub.clientStartDelay = 1500;
+            const before = stub.clientLog.length;
+            fire(`watch:change:${name}`, fileUri(rig));
+            await sleep(1300);
+            fire(`watch:change:${name}`, fileUri(rig));
+            await until('both restarts', () => stub.clients.length === 6 && stub.clients[5].started);
+            await server.start();
+            assert.deepStrictEqual(stub.clientLog.slice(before), ['stop 3', 'start 4', 'started 4', 'stop 4', 'start 5', 'started 5']);
+            assert.strictEqual(server.client, stub.clients[5]);
+            stub.clientStartDelay = 0;
+
             // Another compiler: the first is no longer watched, and its
-            // changes restart nothing.
+            // changes restart nothing, nor does a build of it that was still
+            // being waited for.
+            fire(`watch:change:${name}`, fileUri(rig));
+            await sleep(300);
             const other = fakeRig(dir, path.join('other', RIG_FILE));
             stub.compilerPath = other;
             fire('configuration', settingsChanged('rig.compilerPath'));
             await server.start();
-            assert.strictEqual(stub.clients.length, 5);
+            assert.strictEqual(stub.clients.length, 7);
             assert.ok(watcher.disposed, 'the old compiler is still watched');
             const otherName = `${path.dirname(other)}|${path.basename(other)}`;
             const otherWatchers = activated.watchers.slice(first).filter((w) => w.name === otherName);
             assert.strictEqual(otherWatchers.length, 1, 'the new compiler isn\'t watched');
             fire(`watch:change:${name}`, fileUri(rig));
             await sleep(1300);
-            assert.strictEqual(stub.clients.length, 5, 'the old compiler restarted rig lsp');
+            assert.strictEqual(stub.clients.length, 7, 'the old compiler restarted rig lsp');
             await loadExtension().deactivate();
             assert.ok(otherWatchers[0].disposed, 'the compiler is watched after the extension stopped');
         });
@@ -5211,6 +5255,33 @@ check('deactivate stops rig lsp', async () => {
             fire('configuration', settingsChanged('rig.compilerPath'));
             await server.refresh();
             assert.strictEqual(stub.clients.length, 1, 'rig lsp started after deactivate');
+        });
+    });
+});
+
+// deactivate while a change of compiler waits for the old rig lsp to stop:
+// the new compiler is neither started nor watched, with nothing left to
+// dispose of its watcher.
+check('deactivate during a change of compiler starts and watches nothing', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        loadExtension();
+        const first = activated.watchers.length;
+        await withActivation(async (server) => {
+            const client = server.client;
+            client.stop = () => sleep(200).then(() => (client.stopped = true));
+            const other = fakeRig(dir, path.join('other', RIG_FILE));
+            stub.compilerPath = other;
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await sleep(50);
+            await loadExtension().deactivate();
+            assert.ok(client.stopped, 'deactivate resolved before rig lsp stopped');
+            assert.strictEqual(stub.clients.length, 1, 'rig lsp started after deactivate');
+            const otherName = `${path.dirname(other)}|${path.basename(other)}`;
+            const watched = activated.watchers.slice(first).filter((w) => w.name === otherName);
+            assert.deepStrictEqual(watched, [], 'the new compiler is watched after deactivate');
         });
     });
 });

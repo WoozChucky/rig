@@ -108,11 +108,15 @@ function isProgram(file) {
 
 // The compiler named by a bare name ("rig"), as a shell finds it: the first
 // directory on the PATH that has it. On Windows only NAME.exe counts, since
-// Node can't start a .bat or .cmd without a shell.
+// Node can't start a .bat or .cmd without a shell. A relative directory
+// (bin, or an empty entry) is passed over: it would be looked in from the
+// extension host's current directory, but the rig found there run from
+// the folder the build or rig lsp runs in, which may hold another one, a
+// stranger's in Restricted Mode (serverCompiler).
 function searchPath(name) {
     const file = windows && !name.toLowerCase().endsWith('.exe') ? `${name}.exe` : name;
     for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-        if (dir && isProgram(path.join(dir, file))) return path.join(dir, file);
+        if (path.isAbsolute(dir) && isProgram(path.join(dir, file))) return path.join(dir, file);
     }
     return null;
 }
@@ -907,8 +911,9 @@ function debugFile(uri) {
 //   setting rig.compilerPath, by the extension alone: the client neither
 //   says it nor starts it again (RigClient). With no compiler, a bin/rig
 //   that a build makes in a folder starts it, once the build is done with
-//   it. One that stops later is the client's to start again, and to say
-//   so when it gives up.
+//   it, in a trusted workspace (Restricted Mode runs no rig of the
+//   workspace's). One that stops later is the client's to start again, and
+//   to say so when it gives up.
 //
 // Starting, the changes and stopping run one at a time, in order, each once
 // the one before is done: a change while rig lsp starts waits for it, so
@@ -1155,6 +1160,10 @@ class RigServer {
             return;
         }
         await this.stopClient();
+        // stop() may have been called while the old rig lsp stopped: it
+        // has unwatched the compiler already, and a new one would be watched,
+        // and run, for nothing.
+        if (this.stopped) return;
         this.compiler = found.compiler;
         this.watchCompiler(found.compiler);
         await this.startClient(found.compiler);
@@ -1163,11 +1172,12 @@ class RigServer {
     // Watches the file of `compiler` (null: none), the one rig lsp runs or
     // failed to start, for a build writing it: building Rig with its own
     // repository open writes the bin/rig the server runs (build.bat moves
-    // a running rig.exe aside first, which Windows lets it do, where it
-    // can't write over one). Once the file has stopped changing for
-    // COMPILER_DELAY, the build is done with it, and rig lsp is started
-    // anew from it (restart). A delete does nothing: the build's create
-    // follows. The compiler watched already keeps its watcher.
+    // a running rig.exe aside, which Windows lets it do, where it can't
+    // write over one, and the new one into its place). Once the file has
+    // stopped changing for COMPILER_DELAY, the build is done with it, and
+    // rig lsp is started anew from it (restart). A delete does nothing: the
+    // build's create follows. The compiler watched already keeps its
+    // watcher.
     watchCompiler(compiler) {
         if (compiler && this.watched && samePath(compiler, this.watched)) return;
         clearTimeout(this.rebuilt);
@@ -1299,9 +1309,10 @@ class RigServer {
 
     // A bin/rig (bin/rig.exe on Windows) was created or changed in a
     // workspace folder, where findCompiler looks, by a build, which says
-    // so to no one else. While no compiler was found, it may be one now:
-    // it's looked for again COMPILER_DELAY after the last such change,
-    // once the build is done writing it.
+    // so to no one else. While no compiler was found, it may be one now,
+    // in a trusted workspace (in Restricted Mode, serverCompiler refuses
+    // it): it's looked for again COMPILER_DELAY after the last such
+    // change, once the build is done writing it.
     binChanged() {
         clearTimeout(this.timer);
         if (this.stopped || this.compiler) return;
@@ -1976,7 +1987,8 @@ function activate(context) {
     // a Rig one. (rig lsp watches the .rig files itself, for its programs.)
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
     // The compilers a build makes in a folder, where findCompiler looks:
-    // with none found, one may start rig lsp (RigServer.binChanged).
+    // with none found, one may start rig lsp, in a trusted workspace
+    // (RigServer.binChanged).
     const builtRigs = vscode.workspace.createFileSystemWatcher(windows ? '**/bin/rig.exe' : '**/bin/rig');
     const libraries = new LibrariesView(output, server);
     // The Libraries view is shown in a Rig workspace only (its `when` in

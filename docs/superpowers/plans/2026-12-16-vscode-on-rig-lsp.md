@@ -181,7 +181,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
     - `middleware.provideInlayHints(document, range, token, next)` returns `[]` when the document's setting is off, else `next(...)`. The server gets no setting for it.
     - On a change of the setting, each provider of `getFeature('textDocument/inlayHint').getProviders()` fires its `onDidChangeInlayHints`, so VS Code asks again.
     - Until #314 the server announces no `inlayHintProvider`, so there's no provider.
-13. **`build.bat`** moves a running `bin\rig.exe` aside (Fact 4). Before the link at `:125`: `.build\old` is made if missing, `del /q .build\old\rig-*.exe 2>nul` drops the earlier ones no longer running, and `if exist bin\rig.exe move /y bin\rig.exe .build\old\rig-%RANDOM%%RANDOM%.exe >nul || exit /b 1`. A compile that then fails leaves no `bin\rig.exe`, which only a failed build sees. `build.sh` needs nothing (Fact 4).
+13. **`build.bat`** moves a running `bin\rig.exe` aside (Fact 4), once the new one is linked. The editor's running `rig lsp` starts `rig lsp-check` from `bin\rig.exe`, by the path it worked out when it started, for every check, so `bin\rig.exe` must stay there while Rig compiles, and after a compile that fails. Before the link at `:125`: `.build\old` is made if missing, and `del /q .build\old\rig-*.exe 2>nul` drops the earlier ones no longer running. The link writes `.build\rig-new.exe`, with `-Wl,/PDB:bin\rig.pdb` so the PDB is still `bin\rig.pdb` (and a release's `/PDBALTPATH:%_PDB%` still `rig.pdb`). Then `if exist bin\rig.exe move /y bin\rig.exe .build\old\rig-%RANDOM%%RANDOM%.exe >nul || exit /b 1` and `move /y .build\rig-new.exe bin\rig.exe >nul || exit /b 1`. A compile that fails leaves the old `bin\rig.exe` in place; there's none only between the two moves. `build.sh` needs nothing (Fact 4).
 14. **Rig's `.vscode/settings.json`**: JSON with comments, as `extensions.json` is:
     ```jsonc
     {
@@ -376,7 +376,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
   - `package.json says the extension is limited in an untrusted workspace` (`:3307`): the description is Decision 15's, and `restrictedConfigurations` is still `['rig.compilerPath']`.
   - The real-server check (Task 2's folder and `runServer`), untrusted: `stub.trusted = false`, the compiler `realRig()`, outside the folder. `run.rig` publishes `3:18-3:24 unknown identifier 'nosuch'` and nothing with `exit status 3`: its `#run` didn't run.
 - [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Write it** (Decisions 7, 8, 13). `build.bat`'s comment says why the rig is moved (an editor's `rig lsp` runs it) and why the old copies are deleted only when they can be.
+- [ ] **Step 3: Write it** (Decisions 7, 8, 13). `build.bat`'s comment says why the rig is moved (an editor's `rig lsp` runs it, and runs it again for each check), why only once the new one is linked, and why the old copies are deleted only when they can be.
 - [ ] **Step 4: Run it.**
   - The Windows commands, the full suites and `build.bat release`.
   - By hand: a scratch copy of the worktree (`git archive HEAD`), built there once with `build.bat`, opened with the scratch install, so `rig lsp` runs the copy's `bin\rig.exe`. Run the copy's `build.bat` from a terminal: it succeeds, and the output channel `Rig Language Server` shows the server starting again about a second after the link. A second `build.bat` deletes the first moved copy, or leaves it while it still runs.

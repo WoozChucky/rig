@@ -123,17 +123,24 @@ if "%1"=="release" set "RIG_LINK=-Wl,/PDBALTPATH:%%_PDB%%"
 
 if not exist bin mkdir bin
 rem An editor's rig lsp (Rig's VS Code extension) runs bin\rig.exe while
-rem Rig is built with its folder open, and Windows can't write over a
-rem running program, though it can rename one: the rig.exe there is moved
-rem aside to .build\old, under a name of its own, and the link writes a
-rem new one, which the editor then starts. The copies an earlier build
-rem moved there are deleted when they can be: one still running can't be,
-rem and stays till a later build (del names it on stdout, and says why on
-rem stderr: neither is shown).
+rem Rig is built with its folder open, and runs it again, by that path, for
+rem each check it makes (rig lsp-check). Windows can't write over a running
+rem program, though it can rename one. So the link writes the new rig to
+rem .build\rig-new.exe, its PDB still bin\rig.pdb (/PDB), and only once it
+rem has is the running rig.exe moved aside to .build\old, under a name of
+rem its own, and the new one moved into its place. A compile that fails
+rem leaves the old one there, and the editor's checks still run; only for
+rem the moment between the two moves is there no bin\rig.exe. The old rig
+rem lsp's checks then run the new rig, till the editor starts rig lsp anew
+rem from it, a second or so later. The copies an earlier build moved aside
+rem are deleted when they can be: one still running can't be, and stays
+rem till a later build (del names it on stdout, and says why on stderr:
+rem neither is shown).
 if not exist .build\old mkdir .build\old
 del /q .build\old\rig-*.exe >nul 2>nul
+"%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% %RIG_LINK% -Wl,/PDB:bin\rig.pdb -o .build\rig-new.exe || exit /b 1
 if exist bin\rig.exe move /y bin\rig.exe .build\old\rig-%RANDOM%%RANDOM%.exe >nul || exit /b 1
-"%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% %RIG_LINK% -o bin\rig.exe || exit /b 1
+move /y .build\rig-new.exe bin\rig.exe >nul || exit /b 1
 rem The unit tests: the whole compiler again, with the tests and their own main.
 "%CXX%" %FLAGS% tests\unit\unit.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\unit-tests.exe || exit /b 1
 rem The end-to-end tests' runner: no LLVM library, it only runs rig and its
