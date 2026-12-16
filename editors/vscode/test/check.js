@@ -3614,7 +3614,8 @@ const vscodeStub = {
                 }
                 if (key === 'main') {
                     const folder = scopeFolder(scope);
-                    return (folder && stub.mains[folder.uri.fsPath]) || '';
+                    const own = folder && stub.mains[folder.uri.fsPath];
+                    return own !== undefined ? own : '';
                 }
                 return fallback;
             },
@@ -4018,6 +4019,26 @@ check('rig.compilerPath with ${workspaceFolder} and no folder is an error', () =
     reset();
 });
 
+// settings.json may hold any JSON as rig.compilerPath: null is no setting,
+// and what isn't a string is no path, an error rather than another rig.
+check('rig.compilerPath that isn\'t a string is an error, and null is none', () => {
+    const { findCompiler } = loadExtension().forTests;
+    withScratch((dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        const folder = fakeFolder(dir);
+        stub.folders = [folder];
+        stub.compilerPath = null;
+        assert.deepStrictEqual(findCompiler(path.join(dir, 'a.rig'), folder), { compiler: rig });
+        assert.deepStrictEqual(findCompiler(undefined, folder), { compiler: rig });
+        stub.compilerPath = [rig];
+        assert.deepStrictEqual(findCompiler(path.join(dir, 'a.rig'), folder), {
+            error: `The setting rig.compilerPath is ${JSON.stringify([rig])}, which isn't a path.`,
+        });
+        reset();
+    });
+});
+
 // On Windows a program is NAME.exe, and the setting may leave off the .exe
 // as a shell lets you; elsewhere nothing is added.
 check('rig.compilerPath may leave off .exe on Windows', () => {
@@ -4385,6 +4406,14 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
         assert.deepStrictEqual(mainSetting(folder), {
             error: `The setting rig.main is "m.txt", but ${path.join(dir, 'm.txt')} isn't a .rig file.`,
         });
+        // settings.json may hold any JSON: null is no setting, and what
+        // isn't a string no path.
+        stub.mains[dir] = null;
+        assert.deepStrictEqual(mainSetting(folder), {});
+        stub.mains[dir] = ['m.rig', 'M.RIG'];
+        assert.deepStrictEqual(mainSetting(folder), { error: 'The setting rig.main is ["m.rig","M.RIG"], which isn\'t a path.' });
+        stub.mains[dir] = 5;
+        assert.deepStrictEqual(mainSetting(folder), { error: "The setting rig.main is 5, which isn't a path." });
         // A $ in the folder's path is taken as it is: $& there isn't what
         // ${workspaceFolder} matched.
         const odd = path.join(dir, 'a$&b');
@@ -4404,7 +4433,7 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
 // go to the collection 'rig', and its log to a channel of its own. The
 // extension sends the settings itself, and never shows the client's own
 // errors' output channel. With no folder open, rig lsp runs where VS Code
-// does.
+// does, with the window's settings.
 check('activate starts rig lsp from the compiler a build uses, for .rig files on disk', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -4433,10 +4462,14 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
             assert.deepStrictEqual(client.initialized, DEFAULT_SETTINGS);
             assert.deepStrictEqual(stub.errors, []);
         });
+        // Its settings are then the window's: its rig.checkTimeout, and no
+        // main.
         reset();
         stub.compilerPath = rig;
+        stub.checkTimeout = 3;
         await withActivation(async (server) => {
             assert.deepStrictEqual(server.client.serverOptions.options, { windowsHide: true });
+            assert.deepStrictEqual(server.client.initialized, { ...DEFAULT_SETTINGS, checkTimeout: 3 });
         });
         // rig.compilerPath is read for the first folder: a folder's own
         // value, in a workspace of several, is the one that runs.
@@ -4642,6 +4675,58 @@ check('a setting change sends the settings again, once, and only when they chang
     });
 });
 
+// rig.main may name a file not there yet, or gone for a while (a branch
+// checked out): it's left out, and sent once it's created, with no setting
+// changed; left out again once it's deleted, and said again, since it was
+// right in between. Another .rig file created sends nothing.
+check('a main file created or deleted sends the settings again', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        stub.mains[dir] = 'src/game.rig';
+        const game = path.join(dir, 'src', 'game.rig');
+        const missing = `Rig: The setting rig.main is "src/game.rig", but there's no file ${game}.`;
+        await withActivation(async (server) => {
+            const client = server.client;
+            const sent = (settings) => ({ method: 'workspace/didChangeConfiguration', params: { settings: { rig: settings } } });
+            assert.deepStrictEqual(client.initialized, DEFAULT_SETTINGS);
+            assert.deepStrictEqual(stub.errors, [missing]);
+            fs.mkdirSync(path.dirname(game));
+            fs.writeFileSync(game, 'main :: () {}\n');
+            fire('fsCreate', fileUri(game));
+            await server.start();
+            assert.deepStrictEqual(client.notifications, [sent({ ...DEFAULT_SETTINGS, main: [game] })]);
+            fire('fsCreate', fileUri(path.join(dir, 'other.rig')));
+            await server.start();
+            assert.strictEqual(client.notifications.length, 1, 'the same settings were sent again');
+            fs.rmSync(game);
+            fire('fsDelete', fileUri(game));
+            await server.start();
+            assert.deepStrictEqual(client.notifications.slice(1), [sent(DEFAULT_SETTINGS)]);
+            assert.deepStrictEqual(stub.errors, [missing, missing]);
+            assert.strictEqual(stub.clients.length, 1);
+        });
+    });
+});
+
+// settings.json may give rig.main a list (rig lsp's own main is one): it's
+// no path, said as a wrong rig.main is, and left out; rig lsp still starts.
+check('a rig.main that isn\'t a string is said, and rig lsp starts without it', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        stub.mains[dir] = ['a.rig', 'b.rig'];
+        await withActivation(async (server) => {
+            assert.ok(server.client && server.client.started, 'rig lsp didn\'t start');
+            assert.deepStrictEqual(server.client.initialized, DEFAULT_SETTINGS);
+            assert.deepStrictEqual(stub.errors, ['Rig: The setting rig.main is ["a.rig","b.rig"], which isn\'t a path.']);
+            assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+        });
+    });
+});
+
 // Another compiler, set or found, is another rig lsp: the old one stops
 // before the new one starts, so there's never two. Changes made one after
 // another are taken in order, each once the last is done.
@@ -4730,6 +4815,43 @@ check('with no compiler, it\'s said once, and rig lsp starts once there is one',
     });
 });
 
+// A build in a workspace folder (build.bat, build.sh) makes its bin/rig,
+// changing no setting. While there's no compiler, that one starts rig lsp,
+// once the build is done writing it: a second after its last change.
+check('with no compiler, the bin/rig a build makes starts rig lsp once it\'s written', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        const searched = process.env.PATH;
+        process.env.PATH = '';
+        loadExtension();
+        const first = activated.watchers.length;
+        try {
+            await withActivation(async (server) => {
+                assert.strictEqual(stub.clients.length, 0);
+                assert.strictEqual(stub.errors.length, 1);
+                const name = process.platform === 'win32' ? '**/bin/rig.exe' : '**/bin/rig';
+                const made = activated.watchers.slice(first).filter((w) => w.name === name);
+                assert.strictEqual(made.length, 1, "no watcher of the folders' bin/rig");
+                const rig = fakeRig(dir);
+                fire(`watch:create:${name}`, fileUri(rig));
+                await sleep(400);
+                fire(`watch:change:${name}`, fileUri(rig));
+                await sleep(400);
+                assert.strictEqual(stub.clients.length, 0, 'started while the build still wrote it');
+                await until('the start', () => stub.clients.length === 1);
+                await server.start();
+                assert.ok(stub.clients[0].started);
+                assert.strictEqual(server.client, stub.clients[0]);
+                assert.strictEqual(stub.clients[0].serverOptions.command, rig);
+                assert.strictEqual(stub.errors.length, 1);
+            });
+        } finally {
+            process.env.PATH = searched;
+        }
+    });
+});
+
 // The client's start() fails when rig can't be run, or when it's a rig
 // from before rig lsp, which prints its usage and exits: said once, by the
 // extension alone, with the button to rig.compilerPath, and not tried
@@ -4775,7 +4897,9 @@ check('a rig lsp that can\'t start is said once, with what it needs', async () =
 // A rig lsp that stopped is started again by the client, which then
 // refuses to stop it until that start has settled: a new compiler, or
 // deactivate, meanwhile waits for it, and stops it after, so it doesn't
-// run on beside the new one, or after the extension.
+// run on beside the new one, or after the extension. Meanwhile the client
+// is the extension's again: if that start fails, it doesn't try once more,
+// nor say so.
 check('a rig lsp the client is starting again is stopped once that start is over', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -4799,9 +4923,19 @@ check('a rig lsp the client is starting again is stopped once that start is over
                 stub.compilerPath = fakeRig(dir, path.join(done, 'rig.exe'));
                 fire('configuration', settingsChanged('rig.compilerPath'));
                 await sleep(50);
-                assert.deepStrictEqual(stub.clientLog.slice(before), [], `${done}: stopped while starting`);
+                // What it did meanwhile is checked once the start is over:
+                // till then, deactivate (after a failed check) would wait
+                // for it forever. Being stopped, it starts nothing again and
+                // shows nothing, however that start ends.
+                const meanwhile = stub.clientLog.slice(before);
+                const closed = client.clientOptions.errorHandler.closed();
+                client.error('a forced error', undefined, 'force');
+                const shown = stub.errors.slice();
                 settle(new Error('spawn ENOENT'));
                 await server.start();
+                assert.deepStrictEqual(meanwhile, [], `${done}: stopped while starting`);
+                assert.deepStrictEqual(closed, { action: clientStub.CloseAction.DoNotRestart, handled: true }, done);
+                assert.deepStrictEqual(shown, [], `${done}: the client showed an error while being stopped`);
                 const index = stub.clients.indexOf(client);
                 assert.deepStrictEqual(stub.clientLog.slice(before, before + 2), [`stop ${index}`, `start ${index + 1}`], done);
                 assert.strictEqual(client.stopped, done === 'started', `${done}: the restarted rig lsp runs on`);

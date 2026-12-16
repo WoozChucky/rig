@@ -356,7 +356,8 @@ function isFile(file) {
 }
 
 // Whether two paths name the same file: Windows' file names ignore case.
-// extension.js uses this one too.
+// extension.js uses this one: the tasks, the Libraries view and RigServer
+// compare paths with it.
 function samePath(a, b) {
     const x = path.resolve(a);
     const y = path.resolve(b);

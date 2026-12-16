@@ -133,6 +133,18 @@ function expandPath(setting, folder) {
     return wanted;
 }
 
+// The setting rig.KEY that names a path (rig.compilerPath, rig.main), for
+// `scope`, as { setting }, white space around it dropped: '' when it's
+// unset. settings.json may hold any JSON there, and VS Code only warns of
+// the wrong type: null is taken as unset, and anything else that isn't a
+// string (a list of files, say) is { error }.
+function pathSetting(key, scope) {
+    const value = vscode.workspace.getConfiguration('rig', scope).get(key, '');
+    if (value === null) return { setting: '' };
+    if (typeof value !== 'string') return { error: `The setting rig.${key} is ${JSON.stringify(value)}, which isn't a path.` };
+    return { setting: value.trim() };
+}
+
 // Where the compiler is, for a build of `file` in workspace folder `folder`
 // (undefined outside one): { compiler } or { error } saying what was tried.
 // rig lsp's compiler is the first folder's, with no file (serverCompiler):
@@ -149,7 +161,8 @@ function expandPath(setting, folder) {
 // 3. rig on the PATH.
 function findCompiler(file, folder) {
     const scope = file !== undefined ? vscode.Uri.file(file) : folder && folder.uri;
-    const setting = vscode.workspace.getConfiguration('rig', scope).get('compilerPath', '').trim();
+    const { setting, error } = pathSetting('compilerPath', scope);
+    if (error) return { error };
     if (setting) {
         // Outside a workspace folder, ${workspaceFolder} and a relative
         // path have no folder to start from. Replacing the variable with
@@ -870,17 +883,20 @@ function debugFile(uri) {
 // - Settings. Whenever they may have changed, after a change of a setting
 //   rig lsp takes, of the workspace folders or of trust, they're worked
 //   out again, and sent as workspace/didChangeConfiguration when they're
-//   not as last sent. The client could send them itself, but it would send
-//   VS Code's raw values: ~ and ${workspaceFolder} unexpanded, paths
-//   relative to a folder rig lsp can't tell, one folder's value for every
-//   folder, and no trust.
+//   not as last sent; and after a .rig file is created or deleted, since a
+//   folder's rig.main may name it. The client could send them itself, but
+//   it would send VS Code's raw values: ~ and ${workspaceFolder}
+//   unexpanded, paths relative to a folder rig lsp can't tell, one
+//   folder's value for every folder, and no trust.
 // - Restarts. Each such change finds the compiler again: another one stops
 //   rig lsp, and starts it anew from it.
 // - Failures. No compiler, or a rig lsp that can't start (rig can't run,
 //   or it's from before rig lsp), is said once, with the button to the
 //   setting rig.compilerPath, by the extension alone: the client neither
-//   says it nor starts it again (RigClient). One that stops later is the
-//   client's to start again, and to say so when it gives up.
+//   says it nor starts it again (RigClient). With no compiler, a bin/rig
+//   that a build makes in a folder starts it, once the build is done with
+//   it. One that stops later is the client's to start again, and to say
+//   so when it gives up.
 //
 // Starting, the changes and stopping run one at a time, in order, each once
 // the one before is done: a change while rig lsp starts waits for it, so
@@ -917,9 +933,11 @@ function checkTimeout(uri) {
 // directory (expandPath, which the two share), and a relative path is from
 // the folder. It must name a .rig file, in any case, as rig takes one: the
 // setting is said to be wrong for that whether or not the file exists, and
-// otherwise when there's no file there (a directory, or nothing).
+// otherwise when there's no file there (a directory, or nothing). What
+// isn't a path at all (pathSetting) is wrong too.
 function mainSetting(folder) {
-    const setting = vscode.workspace.getConfiguration('rig', folder.uri).get('main', '').trim();
+    const { setting, error } = pathSetting('main', folder.uri);
+    if (error) return { error };
     if (!setting) return {};
     // From the folder when relative; either way absolute and normalised, with
     // one kind of slash and no `..`, as the message and rig lsp are given it.
@@ -929,9 +947,9 @@ function mainSetting(folder) {
     return { file: wanted };
 }
 
-// Whether a wrong rig.main has been said, since the extension started or
-// the setting last changed: serverSettings works the settings out again on
-// every change, and once is enough.
+// Whether a wrong rig.main has been said, since the extension started, the
+// setting last changed, or every folder's was last right: serverSettings
+// works the settings out again on every change, and once is enough.
 let toldMain = false;
 
 // The settings rig lsp takes (lsp_read_settings, src/lsp.cpp), from VS
@@ -945,20 +963,27 @@ let toldMain = false;
 //   rig lsp has one for every folder, and so no folder's checks stop
 //   sooner than its setting says;
 // - main: each folder's rig.main, absolute, in the folders' order. A wrong
-//   one is left out, and said once, with the button to the setting;
+//   one is left out, and said once, with the button to the setting; one
+//   whose file is created later is sent then (RigServer.rigFilesChanged);
 // - exclude: none.
 function serverSettings() {
     const folders = vscode.workspace.workspaceFolders || [];
     const timeouts = folders.length ? folders.map((folder) => checkTimeout(folder.uri)) : [checkTimeout(undefined)];
     const main = [];
+    let wrong = false;
     for (const folder of folders) {
         const setting = mainSetting(folder);
         if (setting.file) main.push(setting.file);
-        if (setting.error && !toldMain) {
-            toldMain = true;
-            settingError(`Rig: ${setting.error}`, 'rig.main');
+        if (setting.error) {
+            wrong = true;
+            if (!toldMain) {
+                toldMain = true;
+                settingError(`Rig: ${setting.error}`, 'rig.main');
+            }
         }
     }
+    // Every main right again (its file created): one wrong later is said.
+    if (!wrong) toldMain = false;
     return {
         runCompileTimeCode: vscode.workspace.isTrusted,
         check: checkSetting(),
@@ -984,6 +1009,11 @@ function serverCompiler() {
 // What workspace/didChangeWatchedFiles calls a file that changed (the
 // protocol's FileChangeType.Changed).
 const FILE_CHANGED = 2;
+
+// How long, in milliseconds, after the last change to a compiler's file it
+// is taken to be done: a build writes it for a while, and a rig half
+// written can't start.
+const COMPILER_DELAY = 1000;
 
 // The language client, but for what it does while the extension starts it
 // or stops it, when `running` is false. By default it starts again a rig
@@ -1013,8 +1043,9 @@ class RigClient extends LanguageClient {
 }
 
 // rig lsp, run through the language client (see the section's comment).
-// Each of start(), refresh(), lockChanged() and stop() queues its work
-// behind what's queued already (run), and resolves once it's done.
+// Each of start(), refresh(), rigFilesChanged(), lockChanged() and stop()
+// queues its work behind what's queued already (run), and resolves once
+// it's done.
 class RigServer {
     // `output` is the output channel Rig, where what isn't wrong is said.
     constructor(output) {
@@ -1027,6 +1058,7 @@ class RigServer {
         this.stopped = false;     // stop() was called: nothing starts again
         this.toldMissing = false; // said that there's no compiler, till rig.compilerPath changes
         this.toldQuiet = undefined; // the line said in the channel Rig of why there's none, till another
+        this.timer = undefined;   // binChanged's wait for a build to be done
     }
 
     // Queues `work`, which runs once everything queued before it is done,
@@ -1170,10 +1202,33 @@ class RigServer {
         });
     }
 
+    // A bin/rig (bin/rig.exe on Windows) was created or changed in a
+    // workspace folder, where findCompiler looks, by a build, which says
+    // so to no one else. While no compiler was found, it may be one now:
+    // it's looked for again COMPILER_DELAY after the last such change,
+    // once the build is done writing it.
+    binChanged() {
+        clearTimeout(this.timer);
+        if (this.stopped || this.compiler) return;
+        this.timer = setTimeout(() => {
+            if (!this.compiler) this.refresh();
+        }, COMPILER_DELAY);
+    }
+
+    // A .rig file was created or deleted: a folder's rig.main may name it,
+    // and so be right now, or wrong. rig lsp gets the settings if they've
+    // changed (sendSettings).
+    rigFilesChanged() {
+        return this.run(async () => {
+            if (!this.stopped && this.client) await this.sendSettings();
+        });
+    }
+
     // Stops rig lsp for good, once what's queued before is done; what's
     // queued after does nothing.
     stop() {
         this.stopped = true;
+        clearTimeout(this.timer);
         return this.run(() => this.stopClient());
     }
 
@@ -1824,6 +1879,9 @@ function activate(context) {
     // A .rig file created, in VS Code or outside it, may make the workspace
     // a Rig one. (rig lsp watches the .rig files itself, for its programs.)
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
+    // The compilers a build makes in a folder, where findCompiler looks:
+    // with none found, one may start rig lsp (RigServer.binChanged).
+    const builtRigs = vscode.workspace.createFileSystemWatcher(windows ? '**/bin/rig.exe' : '**/bin/rig');
     const libraries = new LibrariesView(output, server);
     // The Libraries view is shown in a Rig workspace only (its `when` in
     // package.json): one whose folders hold a rig.lock or a .rig file, but
@@ -1854,6 +1912,12 @@ function activate(context) {
         libraries,
         vscode.window.createTreeView('rigLibraries', { treeDataProvider: libraries, showCollapseAll: true }),
         rigFiles.onDidCreate(created),
+        // A folder's rig.main may name the file.
+        rigFiles.onDidCreate(() => server.rigFilesChanged()),
+        rigFiles.onDidDelete(() => server.rigFilesChanged()),
+        builtRigs,
+        builtRigs.onDidCreate(() => server.binChanged()),
+        builtRigs.onDidChange(() => server.binChanged()),
         libraries.locks.onDidCreate(created),
         vscode.workspace.onDidOpenTextDocument((document) => {
             if (isRigDocument(document)) relevant();
