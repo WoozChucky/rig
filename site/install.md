@@ -75,7 +75,7 @@ The steps the scripts take, one at a time, for those who would rather see each o
 |---|---|
 | Windows x64 | [rig-windows-x64.zip](https://github.com/WoozChucky/rig/releases/latest/download/rig-windows-x64.zip): `rig.exe`, with LLVM's `lld-link.exe`, Rig's runtime (`rig_runtime.lib`, `ucrtbase.lib`, `kernel32.lib`), libclang (`libclang.dll`) with clang's headers (the `clang` folder) for `rig bindings`, and the `modules` folder, raylib's libraries (`raylib.lib`, `raylib.dll`) among them |
 | Linux x86-64 | [rig-linux-x64.tar.gz](https://github.com/WoozChucky/rig/releases/latest/download/rig-linux-x64.tar.gz): `rig`, with LLVM's `ld.lld`, Rig's runtime (`rig_runtime.o`), libclang (`libclang.so.23.1`) with clang's headers (the `clang` folder) for `rig bindings`, and the `modules` folder, raylib's libraries (`libraylib.a`, `libraylib.so`) among them |
-| VS Code 1.75 or later | [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix): the extension |
+| VS Code 1.91 or later | [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix): the extension |
 | | [SHA256SUMS](https://github.com/WoozChucky/rig/releases/latest/download/SHA256SUMS): the SHA-256 of each of the release's files |
 
 The links always get the latest release. The commands below download it, check it, and install it for your user alone, with no administrator rights. Each archive's files are at its top level: the linker, the runtime's files and the `modules` folder must stay in the same folder as `rig`, which runs the linker from there, links every program with the runtime's files from there, and finds there Preload, which every program imports, and the modules a program imports (`#import "Basic";`): without that folder rig compiles nothing. `rig bindings` loads libclang from there too, and gives it the headers in the `clang` folder; without them every other command still works.
@@ -235,7 +235,7 @@ Both print `Hello, World!`. From the release after 0.3.0 on, `rig build` also sa
 
 ## VS Code extension
 
-The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the compiler's errors as you type, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
+The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
 
 ```sh
 code --install-extension rig-vscode.vsix
@@ -247,7 +247,7 @@ or in VS Code: the Extensions view, its `...` menu, **Install from VSIX...**, an
 On Windows, double-clicking the `.vsix` file opens Visual Studio's VSIX Installer when Visual Studio is installed, which fails with "One or more extensions are for Visual Studio Code. Try installing them in Visual Studio Code." Install it from VS Code, as above.
 :::
 
-The extension runs the `rig` on your `PATH` (or the one its setting `rig.compilerPath` names): restart VS Code after installing Rig, so it sees the new `PATH`. Debugging also needs Microsoft's [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools), and gdb on Linux (`sudo apt install gdb`). The extension's [README](https://github.com/WoozChucky/rig/blob/main/editors/vscode/README.md) says what it does and how to set it up.
+The extension runs the `rig` on your `PATH` (or the one its setting `rig.compilerPath` names), and needs one with `rig lsp`, Rig's language server, as this release's is: restart VS Code after installing Rig, so it sees the new `PATH`. Debugging also needs Microsoft's [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools), and gdb on Linux (`sudo apt install gdb`). The extension's [README](https://github.com/WoozChucky/rig/blob/main/editors/vscode/README.md) says what it does and how to set it up.
 
 ## Build from source
 

@@ -3161,6 +3161,32 @@ check('extensionKind is workspace first, in package.json and the manifest alike'
     assert.match(p.description, /Libraries view/);
 });
 
+// The VS Code the extension needs is engines.vscode's, the client's own
+// (the check below): an older one refuses to install it. The README and the
+// docs site's install page say which, and must say the same, so a new
+// client's engine is raised in all four places (renovate.json's note).
+check('the README and site/install.md name the VS Code engines.vscode needs', () => {
+    const engine = readJson('package.json').engines.vscode.match(/^\^(\d+\.\d+)\.0$/);
+    assert.ok(engine, 'engines.vscode isn\'t ^MAJOR.MINOR.0');
+    for (const [file, text] of [
+        ['editors/vscode/README.md', read('README.md')],
+        ['site/install.md', fs.readFileSync(path.join(root, 'site', 'install.md'), 'utf8')],
+    ]) {
+        const named = [...text.matchAll(/VS Code (\d+\.\d+) or later/g)].map((m) => m[1]);
+        assert.ok(named.length > 0, `${file} doesn't say which VS Code the extension needs`);
+        for (const version of named) assert.strictEqual(version, engine[1], `${file} names VS Code ${version}, not ${engine[1]}`);
+    }
+});
+
+// The README's "Changing it" lists what each version added: raising the
+// version adds it there too, last.
+check('the README\'s versions end with package.json\'s', () => {
+    const line = read('README.md').split('\n').find((l) => l.includes('raises the version in both'));
+    assert.ok(line, 'the README has no list of versions');
+    const versions = [...line.matchAll(/(?:\(|, )(\d+\.\d+\.\d+) /g)].map((m) => m[1]);
+    assert.strictEqual(versions[versions.length - 1], readJson('package.json').version);
+});
+
 check('package.json says the extension is limited in an untrusted workspace', () => {
     // Without this, VS Code may turn the whole extension off in Restricted
     // Mode, grammar and snippets included. With it, only what runs code is
