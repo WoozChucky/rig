@@ -101,24 +101,25 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 
 1. **What the server has** (`src/lsp.h`, `src/lsp.cpp`):
    - **Answers.** `Program_Answer` (`lsp.h:309-319`): each program's newest `Lsp_Index`, null until a check answers, and the text marks of that check.
-   - **File maps.** `lsp_answer_file_map` (`lsp.h:354`, `lsp.cpp:1500-1523`) gives a file of an answer's index as it is now: the text, `from_disk`, and the edits since. It returns false when the index's entries there are stale, the file made, or unreadable. A closed file is read from the disk into the arena and hashed on every call.
+   - **File maps.** `lsp_answer_file_map` (`lsp.h:354`, `lsp.cpp:1500-1521`) gives a file of an answer's index as it is now: the text, `from_disk`, and the edits since. It returns false when the index's entries there are stale, the file made, or unreadable. A closed file is read from the disk into the arena and hashed on every call.
    - **Edits.** `lsp_edits_map` and `lsp_edits_unmap` (`lsp_text.h`) map ranges forward and back. An empty range maps as its start; an end in replaced or inserted bytes has none.
    - **A file's programs.** `lsp_programs_of` (`lsp.h:362`, `lsp.cpp:781-805`): the scan's programs holding it, then those whose index lists it, read-only files too, in the workspace's order.
    - **Positions.** `lsp_offset` and `lsp_position` (`lsp_text.h:91-97`) convert between the client's positions and bytes, `from_disk` telling a file's byte-order mark from an open document's text.
-   - **URIs.** `lsp_uri_of` (`lsp.cpp:1564-1592`) gives a file's URI: the open document's as the client gave it, else the one it was last published under, else `lsp_uri_from_path`.
+   - **URIs.** `lsp_uri_of(s, key, path, &uri, &version)` (`lsp.cpp:1564-1588`) gives a file's URI: the open document's as the client gave it, else the one it was last published under, else `lsp_uri_from_path`.
    - **Diagnostics' helpers**, all static in `lsp.cpp`:
-     - `Lsp_Mapped_File` and `lsp_mapped` (`:1704-1723`), each answer's file maps, looked up once;
-     - `lsp_map_range` (`:1728-1737`), a range mapped and converted;
+     - `Lsp_Mapped_File` and `lsp_mapped` (`:1704-1722`), each answer's file maps, looked up once;
+     - `lsp_map_range` (`:1728-1735`), a range mapped and converted;
      - `lsp_key_order` (`:1857-1862`), keys in byte order.
    - **Requests.** `lsp_request` (`:2159-2194`) knows `initialize`, `shutdown` and `rig/idle`; anything else gets `-32601 unknown method`. Every request but `rig/idle` is answered at once.
-   - **Capabilities.** `lsp_initialize` (`:2059-2154`) reads the client's capabilities (encoding, watched files, related information) and writes `positionEncoding`, `textDocumentSync`, `workspace` (`:2108-2140`).
+     - `lsp_document_index(s, uri)` (`:2256`), the open document of a URI, is defined after `lsp_request`: handlers above it declare it first, as `lsp.cpp` does `lsp_publish_shown` (`:840`).
+   - **Capabilities.** `lsp_initialize` (`:2059-2154`) reads the client's capabilities (encoding, watched files, related information) and writes `positionEncoding`, `textDocumentSync`, `workspace` (`:2115-2143`).
    - **The header.** `lsp.h:33-34` says "It answers no question about the code yet: those read the answers too (issues #313-#315)".
 2. **What the index holds** (`lsp_check.h`'s header, `lsp_index.h`):
    - **Declarations:** name, kind, file, `at` (the name's offset, `name.count` bytes long), whole range, scope, visibility, display text, comment range, `type_declaration`, `inferred`, `members`, `parameters`.
      - `visibility` is set for top-level declarations alone (taken or untaken `#if` branches' too), and is `NONE` for every other.
      - The declaration's own name is no reference.
    - **References:** `[file, at, length, declaration, flags]`, flag 1 dependent.
-     - Each is the name as written, and links only to a declaration of its own name (`names.h:48-86`).
+     - Each is the name as written, and links only to a declaration of its own name (`names.h:52-98`).
      - A dependent one, a name in a generic's body whose meaning depends on its parameters, links the first instance's declaration alone.
    - **Strings:** `#load`'s and `#import`'s, quotes included, with the file they name (an import's `module.rig`).
    - **Types:** the project files' calls and members, `[file, start, end, type, declaration?]`, the declaration being the struct, union or enum the type peels to. Void and unknown types are left out.
@@ -198,8 +199,9 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
      - Workspace symbols over all 303: 2,384 top-level project declarations, 13.6 ms.
 8. **The sessions** (`tests/runner.cpp`):
    - `lsp_session_test` (`:6272-6291`) puts `@VERSION@`, `@WORKSPACE@` and `@SESSIONS@` in place. It has no placeholder for rig's own `modules/`.
-   - `rig_modules` (`:1009-1012`, set by `module_places_of`, `:1016-1020`) is `<rig's directory>/../modules`, the place rig reads Basic from, and the `.err` files' `@MODULES@`.
-   - The answer to `initialize` is pinned in 24 `.out` files, each holding `"workspace":{"workspaceFolders":` once. `test_lsp.cpp:344` looks only for `positionEncoding`, with `contains`.
+   - `rig_modules` (`:1009`, set at `:16093` by `module_places_of`, `:1017-1021`) is `<rig's directory>/../modules`, the place rig reads Basic from, and the `.err` files' `@MODULES@`.
+   - The answer to `initialize` is pinned in 24 `.out` files, each holding `"workspace":{"workspaceFolders":` once, and in the runner's `LSP_INITIALIZE_RESULT` (`:6315-6319`, escaped: `\"workspace\":"` then `"{\"workspaceFolders\":`), which the framing's cases expect. `test_lsp.cpp:344` looks only for `positionEncoding`, with `contains`; `test_lsp_checks.cpp`'s `checks_initialize_answer` (`:1876`) reads `lifecycle.out`'s.
+   - **`textDocument/hover` is the tests' unknown request:** `unknown_methods.in`/`.out` and `test_lsp_checks.cpp`'s `lsp_idle_holds_the_quit` (`:1947-1953`) expect `-32601 unknown method 'textDocument/hover'`. Elsewhere (`after_shutdown.in`, `before_initialize.in`, `runner.cpp:6356`, `test_lsp.cpp:842`) it's refused by the state or never answered, which doesn't change.
 9. **The unit tests' stand-in** (`tests/unit/test_lsp_checks.cpp`):
    - `checks_begin(&t, NAME, "index", nullptr, MS)` (`:397`) writes `main.rig` (`CHECKS_MAIN`, `:347`) and `world.rig`.
    - `checks_write_index` (`:1318`) writes `NAME.json`, which the stand-in answers for `NAME.rig`; `checks_index_file` (`:1308`) writes a project file's entry with its text's hash.
@@ -207,7 +209,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - `unit.cpp` includes `test_lsp_checks.cpp` then `test_lsp_diagnostics.cpp` (`:914-915`) in one unit, so a later test file uses these helpers.
 10. **The unity build:** `src/all.cpp:81-87`, `lsp_diagnostics.cpp` before `lsp.cpp`.
 11. **VS Code** (`editors/vscode/test/check.js`):
-    - `runServer` (`:6018-6119`) drives the real `rig lsp` as the extension starts it. It resolves with `{phases, status, log}` and keeps `initialize`'s answer only to assert it.
+    - `runServer` (`:6018-6121`, its comment included) drives the real `rig lsp` as the extension starts it. It resolves with `{phases, status, log}` and keeps `initialize`'s answer only to assert it.
     - The extension's README says "Whatever else `rig lsp` says it can do, the client turns on by itself" (`editors/vscode/README.md:43`).
 
 ## Decisions
@@ -229,7 +231,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - **Disk texts:** each closed file's text by key, read and hashed once, or remembered as unreadable.
    - **File maps:** each answer's file maps, looked up once, `lsp_mapped`'s way.
 
-   A static `lsp_file_map_in(s, answer, file, lookups, out)` does `lsp_answer_file_map`'s work, a closed file's text taken from `lookups` when given one. `lsp_answer_file_map` keeps its signature and calls it with none, so publishing reads as it does today (Global Constraints); sharing the lookups with it is left for when a publish is found slow.
+   A static `lsp_file_map_in(s, answer, file, a, lookups, out)` does `lsp_answer_file_map`'s work, a closed file's text taken from `lookups` when given one, else read into `a`. `lsp_answer_file_map` keeps its signature and calls it with none, so publishing reads as it does today (Global Constraints); sharing the lookups with it is left for when a publish is found slow.
 4. **What is at an offset** (`lsp_index_at(x, file, offset, touching)`), the first of:
    - a reference or a declaration's name with `start <= offset < end`;
    - a string, quotes included, likewise;
@@ -283,7 +285,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
       - **Children:** `members` (struct and union fields, an anonymous member's fields in its place, enum members), in order.
       - **Left out:** a declaration whose name isn't still there (Decision 5) or whose whole range doesn't map, with its children.
       - **Nested procedures:** none. Only the top level may declare a procedure (Fact 3); locals aren't symbols.
-    - **Kinds** (`lsp_symbol_kind`): procedure 12 (Function), struct and union 23 (Struct), enum 10, enum member 22, field 8, constant 14, global 13 (Variable), module 2, library 4 (Package).
+    - **Kinds** (`lsp_symbol_kind`): procedure 12 (Function), struct and union 23 (Struct), enum 10, enum member 22, field 8, constant 14, global 13 (Variable), module 2, library 4 (Package). Local and parameter, never symbols, are 13 too, so every kind has one.
     - **Hierarchical** when `capabilities.textDocument.documentSymbol.hierarchicalDocumentSymbolSupport` is true: `{"name":N,"kind":K,"range":R,"selectionRange":S[,"children":[...]]}`, R the whole declaration, S its name, `children` only when there are any.
     - **Otherwise flat:** `SymbolInformation` `{"name":N,"kind":K,"location":{"uri":U,"range":R}[,"containerName":P]}`, each parent before its children, R the whole declaration, so a client nests them by their ranges.
 12. **Workspace symbols** (design: "the project's top-level declarations, by a case-insensitive subsequence of the query").
@@ -398,14 +400,15 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 
 **Files:**
 - Modify `src/lsp.cpp`:
-  - `Lsp_Lookups` and `lsp_file_map_in` (Decision 3); `lsp_answer_file_map` (`:1500-1523`) calls it with none. Publishing (`lsp_mapped`, `lsp_file_diagnostics`) is unchanged.
+  - `Lsp_Lookups` and `lsp_file_map_in` (Decision 3); `lsp_answer_file_map` (`:1500-1521`) calls it with none. Publishing (`lsp_mapped`, `lsp_file_diagnostics`) is unchanged.
   - `Lsp_Server` gains `s64 disk_reads`, the closed files the queries have read, for the tests.
-  - `Lsp_Server` (`:303-379`) gains `bool hover_markdown; bool hierarchical_symbols;`, read in `lsp_initialize` (`:2059`), where the three capabilities are written (`:2108-2140`).
+  - `Lsp_Server` (`:303-378`) gains `bool hover_markdown; bool hierarchical_symbols;`, read in `lsp_initialize` (`:2059`), where the three capabilities are written (`:2115-2143`).
   - `lsp_request` (`:2159-2194`): `textDocument/hover`, `textDocument/definition`, `textDocument/typeDefinition`.
-  - The header comment (`:1-100`) gains a paragraph walking a query: the place, the program that answers, still there, the answer.
-- Modify `src/lsp.h`'s header (`:15-35`): what it answers.
-- Modify `tests/runner.cpp`: `lsp_session_test` (`:6272-6291`) puts `@MODULES@` in place in `.in` and `.out`. The header's sessions paragraph (`:708-719`) says so.
+  - The header comment (`:1-96`) gains a paragraph walking a query: the place, the program that answers, still there, the answer.
+- Modify `src/lsp.h`'s header (`:15-34`): what it answers.
+- Modify `tests/runner.cpp`: `lsp_session_test` (`:6272-6291`) puts `@MODULES@` in place in `.in` and `.out`. The header's sessions paragraph (`:708-720`) and the sessions' comment (`:6121-6138`) say so. `LSP_INITIALIZE_RESULT` (`:6315-6319`) gains the three capabilities as the `.out` files do (Fact 8).
 - Modify every `tests/lsp/session/*.out` holding `initialize`'s answer (Fact 8). Replace `,"workspace":{"workspaceFolders":` with `,"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"workspace":{"workspaceFolders":`, in one pass, for example `sed -i` over `git grep -l`.
+- The unknown request of `unknown_methods.in`/`.out` (and its comment) and of `test_lsp_checks.cpp`'s `lsp_idle_holds_the_quit` becomes `textDocument/frob`, a method no issue plans: `textDocument/hover` is known now (Fact 8).
 - Create `tests/lsp/session/navigation/main.rig` and `world.rig` (Fact 5), and the sessions below.
 - Modify `tests/unit/test_lsp_navigation.cpp`.
 
@@ -413,9 +416,9 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 - `struct Lsp_Lookups { Array<Lsp_Disk_Text> disk; Array<Lsp_Answer_File> maps; };`, `lsp_lookups_free`.
   - `Lsp_Disk_Text` is `{key, text, hash, read}`.
   - `Lsp_Answer_File` is `{program, file, mapped, map}`: `Lsp_Mapped_File`'s, kept per answer and file.
-- `static const Lsp_File_Map *lsp_lookup_map(Lsp_Server *, Lsp_Lookups *, const Program_Answer *, s32 file);`: null when stale.
+- `static const Lsp_File_Map *lsp_lookup_map(Lsp_Server *, Lsp_Lookups *, const Program_Answer *, s32 file);`: null when stale. The pointer is into `maps`, which moves as it grows: valid until the next lookup, so whatever keeps a map copies it.
 - `struct Lsp_Place { String path, key, uri, text; bool from_disk; s64 offset; };` and `static bool lsp_request_place(Lsp_Server *, String method, const Json *id, const Json *params, Lsp_Place *);`. False after it has answered: an error for bad params, `null` for no file.
-- `struct Lsp_Found { const Program_Answer *answer; s32 file; const Lsp_File_Map *map; s64 offset; Lsp_Hit hit; };` and `static bool lsp_find(Lsp_Server *, Lsp_Lookups *, const Lsp_Place *, bool touching, Lsp_Found *);` (Decision 2).
+- `struct Lsp_Found { const Program_Answer *answer; s32 file; Lsp_File_Map map; s64 offset; Lsp_Hit hit; };` (the map copied, as above) and `static bool lsp_find(Lsp_Server *, Lsp_Lookups *, const Lsp_Place *, bool touching, Lsp_Found *);` (Decision 2).
 - `enum Lsp_Still { LSP_STILL_NAME, LSP_STILL_STRING, LSP_STILL_MAPS };`: what Decision 5 asks of a range, `MAPS` only that it maps (a comment, a symbol's whole range).
 - `static bool lsp_location_now(Lsp_Server *, Lsp_Lookups *, const Program_Answer *, s32 file, s64 start, s64 end, Lsp_Still still, Lsp_Location *);`:
   - the range mapped forward and still there (Decision 5);
@@ -428,7 +431,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 - `R(L1:C1-L2:C2)` is `{"start":{"line":L1,"character":C1},"end":{"line":L2,"character":C2}}`.
 - `LOC(FILE, L1:C1-L2:C2)` is `{"uri":"@SESSIONS@/FILE","range":R(...)}`.
 - `HM(V, RANGE)` is `{"contents":{"kind":"markdown","value":V},"range":R(RANGE)}`; `HP` the same with `plaintext`.
-- `I(FOLDER[, CAPS[, OPTIONS]])`, `W(N)`, `S`, `SR`, `X` and `R16` are #311's (its plan's Task 4 notation). `R16` now holds this task's capabilities.
+- `I(FOLDER[, CAPS[, OPTIONS]])` is #311's `I(FOLDER[, OPTIONS])` (its plan's Task 4 notation) with `"capabilities":CAPS` in place of `{}` when given. `N`, `W(N)`, `S`, `SR`, `X` and `R16` are #311's and the foundation's. `R16` now holds this task's capabilities.
 - `MD` is `{"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]}}}`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -495,7 +498,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 
 **Files:**
 - Modify `src/lsp.cpp`: `textDocument/references`, `textDocument/documentHighlight`; the two capabilities.
-- Modify every `.out` with `initialize`'s answer: `"typeDefinitionProvider":true,` becomes `"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,`.
+- Modify every `.out` with `initialize`'s answer, and `tests/runner.cpp`'s `LSP_INITIALIZE_RESULT`: `"typeDefinitionProvider":true,` becomes `"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,`.
 - Create `tests/lsp/session/shared_names/` (Fact 6), the sessions below; modify `tests/unit/test_lsp_navigation.cpp`.
 
 **Interfaces** (`lsp.cpp`, static; #315's rename builds on them):
@@ -524,7 +527,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
       - `a.json` has a reference in `a.rig`, `b.json` in `b.rig`, one of them flag 1 (dependent);
       - references with the declaration → four locations, `a.rig`, `b.rig`, then `w.rig`'s two, sorted, each once; the dependent one is there.
     - `lsp_navigation_references_stale`:
-      - as above, but `w.rig` open and edited (an insert before `g`) after `a`'s check and before `b`'s (`index DIR MS` with two delays);
+      - as above, `check` `onSave`, but after the first checks `w.rig` is opened with the disk's text and edited (an insert before `g`); then `b.json` is rewritten for the edited text (its hash, `g` moved) and `b.rig` saved (`didSave`), which checks `b` alone (`lsp_did_save`). The stand-in's one `MS` can't put an edit between two programs' checks, and under `onType` the edit would check `a` again too;
       - `a`'s index holds the text before the edit and maps through it, `b`'s holds the text after;
       - both find `g`, at the same offset now;
       - a third program whose `w.rig` hash is neither's adds nothing.
@@ -544,7 +547,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 
 **Files:**
 - Modify `src/lsp.cpp`: `textDocument/documentSymbol`, `workspace/symbol`; the two capabilities.
-- Modify every `.out` with `initialize`'s answer: `"documentHighlightProvider":true,` becomes `"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,`. Then `R16` is exactly:
+- Modify every `.out` with `initialize`'s answer, and `tests/runner.cpp`'s `LSP_INITIALIZE_RESULT`: `"documentHighlightProvider":true,` becomes `"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,`. Then `R16` is exactly:
   ```
   {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
   ```
@@ -584,10 +587,10 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 
 **Files:**
 - Modify `docs/rig-spec.md` 10.1, `rig lsp`'s paragraph (`:5976`).
-- Modify `CONTRIBUTING.md`: the sessions bullet, `@MODULES@`.
+- Modify `CONTRIBUTING.md`: the sessions bullet (`:124`), `@MODULES@`.
 - Modify `README.md:177`, `site/features.md:101`, `site/install.md:238` and `editors/vscode/README.md:9`: the extension shows hover, definitions, references and the outline from `rig lsp`, one phrase each.
 - Modify `editors/vscode/test/check.js`:
-  - `runServer` (`:6018-6119`) resolves with `capabilities` too, `initialize`'s answer's;
+  - `runServer` (`:6018-6121`) resolves with `capabilities` too, `initialize`'s answer's;
   - one check, below.
 
 - [ ] **Step 1: The VS Code check** (Windows; skipped without a built rig, as its neighbours): `rig lsp, started as the extension starts it, offers hover, definitions, references and symbols`. On `serverFolder`, `runServer(dir)`'s `capabilities` has `hoverProvider`, `definitionProvider`, `typeDefinitionProvider`, `referencesProvider`, `documentHighlightProvider`, `documentSymbolProvider` and `workspaceSymbolProvider` each `true`. vscode-languageclient turns on a feature for each (#312's Notes).
