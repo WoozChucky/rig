@@ -9,4 +9,5 @@
 {"jsonrpc":"2.0","id":10,"result":null}
 {"jsonrpc":"2.0","id":11,"result":null}
 {"jsonrpc":"2.0","id":12,"result":null}
+{"jsonrpc":"2.0","id":13,"result":{"contents":{"kind":"markdown","value":"```rig\nWorld\n```"},"range":{"start":{"line":21,"character":9},"end":{"line":21,"character":21}}}}
 {"jsonrpc":"2.0","id":9,"result":null}

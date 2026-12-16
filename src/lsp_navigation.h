@@ -26,7 +26,8 @@
 // saw is still there: no edit since inside it (lsp_edits_untouched), and,
 // for a name, nothing typed on to it, so that `length` made `lengthx` is no
 // longer `length` (lsp_whole_name). An answer that isn't still there is
-// left out until the next check, which that edit asked for.
+// left out until the next check (with check onType, the one that edit
+// asked for).
 //
 // The answers' JSON is written into a Json_Writer, after the caller's
 // "result" key, in the protocol's shapes: a range as lsp_diagnostics.h's

@@ -182,6 +182,13 @@ bool lsp_edits_map(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
 // was given.
 bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
 
+// The same for the lone offset *offset as a range's end, where an empty
+// range moves as its start: text typed at it, or bytes deleted just after
+// it, leave it where it is, so a cursor just past a name is still that
+// name's end in the text before. False, with *offset unchanged, when it
+// falls in bytes an edit inserted, past their start.
+bool lsp_edits_unmap_end(const Lsp_Edit *edits, s64 count, s64 *offset);
+
 // The local path a file URI names, by this host's rules, in the arena:
 // false, with *path empty, for any other URI. Only file:// URIs are paths,
 // the scheme in any case, with no host or "localhost" for this machine, no

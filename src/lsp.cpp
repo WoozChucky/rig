@@ -106,7 +106,8 @@
 //   (lsp_programs_of) whose answer's index holds the file's text now,
 //   through the edits made since its check (lsp_lookup_map, as
 //   lsp_answer_file_map gives it); maps the offset back to the text the
-//   check read (lsp_edits_unmap), which an offset in text typed since
+//   check read (lsp_edits_unmap; a cursor just past a name as that name's
+//   end too, lsp_edits_unmap_end), which an offset in text typed since
 //   can't be; has something there (lsp_index_at: a name, a string, an
 //   expression's type); and whose something is still there in the text
 //   now (lsp_still_there): no edit since inside it, and nothing typed on to
@@ -119,9 +120,10 @@
 //   (lsp_location_now), made the editor's positions, under the URI each
 //   file is known by (lsp_uri_of); a comment read in its file's text now.
 // With no such program, before any check has answered or once an edit has
-// cut into what the last one saw, the answer is null, until the next check,
-// which that edit asked for. A request reads each closed file from the
-// disk at most once, however many programs hold it (Lsp_Lookups).
+// cut into what the last one saw, the answer is null, until the next check
+// (with check onType, the one that edit asked for). A request reads each
+// closed file from the disk at most once, however many programs hold it
+// (Lsp_Lookups).
 
 #include "lsp.h"
 
@@ -2314,7 +2316,8 @@ struct Lsp_Found_Place {
 // lsp_programs_of's order, whose answer has an index that lists the file,
 // holds its text now (lsp_lookup_map: a stale one goes on to the next),
 // maps the place back to that index's text (one in text typed since goes
-// on), has something there (lsp_index_at, `touching` its), and whose
+// on; with `touching`, a cursor just past a name is mapped as its end
+// too), has something there (lsp_index_at, `touching` its), and whose
 // something is still there now (lsp_still_there): so a file two programs
 // read differently, an #if's branch one of them takes and the other
 // doesn't, or one checked since an edit and the other not, answers from
@@ -2331,8 +2334,24 @@ static bool lsp_find(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place, bool
         const Lsp_File_Map *map = file >= 0 ? lsp_lookup_map(s, l, answer, file) : nullptr;
         if (!map) continue;
         s64 offset = place->offset, same = place->offset;
-        if (!lsp_edits_unmap(map->edits, map->count, &offset, &same)) continue;
-        Lsp_Hit hit = lsp_index_at(answer->index, file, offset, touching);
+        Lsp_Hit hit = {LSP_HIT_NONE, -1, -1, 0, 0};
+        if (lsp_edits_unmap(map->edits, map->count, &offset, &same)) {
+            hit = lsp_index_at(answer->index, file, offset, touching);
+        }
+        // A cursor just past a name is the name's end, which text typed at
+        // it, or bytes deleted just after it, leave where it is; mapped back
+        // as an empty range, it would fall in the typed text or move past
+        // the deleted bytes. So, with no name or string there, it is mapped
+        // back as an end too, for a name that ends there.
+        bool named = hit.kind == LSP_HIT_REFERENCE || hit.kind == LSP_HIT_DECLARATION || hit.kind == LSP_HIT_STRING;
+        s64 at_end = place->offset;
+        if (touching && !named && lsp_edits_unmap_end(map->edits, map->count, &at_end)) {
+            Lsp_Hit name = lsp_index_at(answer->index, file, at_end, true);
+            if ((name.kind == LSP_HIT_REFERENCE || name.kind == LSP_HIT_DECLARATION) && name.end == at_end) {
+                hit = name;
+                offset = at_end;
+            }
+        }
         s64 start = hit.start, end = hit.end;
         if (hit.kind == LSP_HIT_NONE || !lsp_still_there(map, lsp_hit_still(hit.kind), &start, &end)) continue;
         *out = {answer, file, *map, offset, hit, start, end};
@@ -2505,6 +2524,9 @@ static void lsp_type_definition_request(Lsp_Server *s, const Json *id, const Jso
     }
     lsp_lookups_free(&l);
 }
+
+// ---------------------------------------------------------------------------
+// Requests and notifications
 
 static const char *lsp_encoding_name(Lsp_Encoding e) {
     return e == LSP_UTF8 ? "utf-8" : "utf-16";

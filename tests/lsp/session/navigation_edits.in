@@ -4,7 +4,12 @@
 // Vec2's hover and length's definition move with them, and the place in
 // the lines typed since has no answer. Then an x typed just past length in
 // n := length(v): lengthx is no name the check saw, so it goes nowhere,
-// while Vec2 on the line above still does.
+// while Vec2 on the line above still does. Then a space typed inside
+// make_world()'s parentheses: on its ')', the call is no longer the one
+// the check saw. Last, an x typed just past Vec2's declaration, Vec2x:
+// definition from Vec2 in the literal, and type definition from v, whose
+// type it is, go nowhere, as the declaration they would go to is no
+// longer there.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{},"initializationOptions":{"check":"onSave"}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
@@ -16,5 +21,11 @@
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","version":3},"contentChanges":[{"range":{"start":{"line":22,"character":15},"end":{"line":22,"character":15}},"text":"x"}]}}
 {"jsonrpc":"2.0","id":6,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":22,"character":12}}}
 {"jsonrpc":"2.0","id":7,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":10}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","version":4},"contentChanges":[{"range":{"start":{"line":23,"character":20},"end":{"line":23,"character":20}},"text":" "}]}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":23,"character":21}}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":4}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","version":5},"contentChanges":[{"range":{"start":{"line":10,"character":4},"end":{"line":10,"character":4}},"text":"x"}]}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":10}}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":4}}}
 {"jsonrpc":"2.0","id":9,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

@@ -7,7 +7,8 @@
 // document's incremental edits, in both units, and the changes refused;
 // the edits a document records, and offsets mapped through them, forward
 // and back, at an edit's edges and inside it, through a replacement, an
-// insert, a deletion and an edit of the whole text; file URIs made paths
+// insert, a deletion and an edit of the whole text, and a lone offset
+// mapped back as a range's end; file URIs made paths
 // (. and .. taken away, an escaped separator
 // refused, a share's written with four slashes) and paths URIs, by
 // Windows' rules and Linux's on either host.
@@ -466,6 +467,33 @@ TEST(lsp_edits_map_delete) {
     check_move(LSP_DELETE, 1, true, 2, 4, 4, 6);  // ef
     check_move(LSP_DELETE, 1, true, 0, 2, 0, 2);  // ab
     check_move(LSP_DELETE, 1, true, 1, 3, 1, 5);  // be: bcde
+}
+
+// Checks that the offset `offset`, a range's end, maps back through the
+// `count` edits to `to`, or has no answer (to -1), leaving it unchanged
+// then.
+static void check_unmap_end(const Lsp_Edit *edits, s64 count, s64 offset, s64 to) {
+    s64 o = offset;
+    bool ok = lsp_edits_unmap_end(edits, count, &o);
+    CHECK(ok == (to >= 0));
+    CHECK_EQ(o, ok ? to : offset);
+}
+
+TEST(lsp_edits_unmap_end) {
+    // In _abXYZefghij, an end stays before what was typed at it, where an
+    // empty range moves past it, or has no answer in it.
+    check_unmap_end(LSP_EDITS, 2, 3, 2);     // just past ab, before the typed X: ab's end
+    check_unmap_end(LSP_EDITS, 2, 0, 0);     // before the typed _
+    check_unmap_end(LSP_EDITS, 2, 1, -1);    // just past the typed _
+    check_unmap_end(LSP_EDITS, 2, 6, -1);    // just past the typed Z
+    check_unmap_end(LSP_EDITS, 2, 7, 5);     // just past e
+    check_unmap_end(LSP_EDITS, 2, 12, 10);   // the end
+    check_move(LSP_EDITS, 2, true, 3, 3, -1, -1);
+    // In abefghij, cd deleted: an end where it was stays before it, ab's
+    // end, where an empty range moves past it.
+    check_unmap_end(LSP_DELETE, 1, 2, 2);
+    check_move(LSP_DELETE, 1, true, 2, 2, 4, 4);
+    check_unmap_end(LSP_DELETE, 1, 4, 6);
 }
 
 TEST(lsp_edits_map_whole) {

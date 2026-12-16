@@ -240,6 +240,16 @@ bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end) {
     return true;
 }
 
+bool lsp_edits_unmap_end(const Lsp_Edit *edits, s64 count, s64 *offset) {
+    s64 o = *offset;
+    for (s64 i = count - 1; i >= 0; i--) {
+        const Lsp_Edit &e = edits[i];
+        if (!lsp_edit_move(&o, true, e.start, e.start + e.inserted, e.end)) return false;
+    }
+    *offset = o;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // URIs
 //
