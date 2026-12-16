@@ -7,7 +7,7 @@
 #             bundle: nothing is pushed yet
 #   linux     builds that commit, packs rig-linux-x64.tar.gz, with rig's
 #             debug information as rig-linux-x64-debug.tar.gz, tests the
-#             packed files, and packs rig-vscode.vsix
+#             packed files, and bundles and packs rig-vscode.vsix
 #   windows   builds that commit, packs rig-windows-x64.zip, with rig.exe's
 #             debug information as rig-windows-x64-debug.zip, and tests the
 #             build
@@ -199,12 +199,24 @@ jobs:
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
-      # The extension's checks first, those that run bin/rig among them,
-      # required as in CI, so a vsix is packed only once they've all run.
+      # The extension's packages, from its lockfile alone, as in CI.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      # The extension's checks first, those that run bin/rig and bundle.js
+      # among them, required as in CI, so a vsix is packed only once
+      # they've all run. install.sh bundles the extension again from the
+      # lockfile (npm ci, npm run bundle) and packs the bundle.
       - name: Pack rig-vscode.vsix
         env:
           RIG_VSCODE_RIG_TESTS: required
-        run: node editors/vscode/test/check.js && editors/vscode/install.sh --vsix dist/rig-vscode.vsix
+        run: |
+          npm ci --prefix editors/vscode --no-audit --no-fund
+          node editors/vscode/test/check.js
+          editors/vscode/install.sh --vsix dist/rig-vscode.vsix
 
       # What the release's rig, the packed one, says it is, for publish to
       # check.

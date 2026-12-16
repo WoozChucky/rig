@@ -3,18 +3,20 @@
 //
 //     node editors/vscode/test/check.js
 //
-// The extension has no build step and no npm packages, so it has no test
-// framework either: this file uses Node's `assert` and nothing else. It
-// can't start VS Code; it checks what can go wrong without it: a JSON file
-// that doesn't parse, a problem matcher whose regular expression misses the
+// The extension has no test framework: this file uses Node's `assert` and
+// nothing else, so most of it runs with no npm package installed. It can't
+// start VS Code; it checks what can go wrong without it: a JSON file that
+// doesn't parse, a problem matcher whose regular expression misses the
 // compiler's diagnostics, a command declared in package.json but never
 // registered by extension.js, and the like. It isn't part of the compiler's
 // tests (bin/run-tests); CI runs it as a step of its own.
 //
 // A few checks run the rig this repository built, bin/rig.exe or bin/rig,
-// in temporary directories of their own, with a cache of their own. With
-// no such rig they're skipped, unless RIG_VSCODE_RIG_TESTS is `required`,
-// which makes them fail instead:
+// in temporary directories of their own, with a cache of their own. A few
+// others need the extension's packages, which `npm ci` in editors/vscode
+// installs from the lockfile: they run bundle.js, which needs esbuild. With
+// no such rig, or no node_modules, they're skipped, unless
+// RIG_VSCODE_RIG_TESTS is `required`, which makes them fail instead:
 //
 //     RIG_VSCODE_RIG_TESTS=required node editors/vscode/test/check.js
 
@@ -51,6 +53,19 @@ function realRig() {
         assert.fail(`${rig} is missing, and RIG_VSCODE_RIG_TESTS is required: build rig first`);
     }
     throw new Skipped(`${rig} is missing: build rig to run this check`);
+}
+
+// The extension's packages, editors/vscode/node_modules, which `npm ci`
+// installs from package-lock.json, for the checks that run bundle.js.
+// Without them those checks are skipped, unless RIG_VSCODE_RIG_TESTS is
+// `required`, as with realRig: CI runs `npm ci` first.
+function packages() {
+    const modules = path.join(extension, 'node_modules');
+    if (fs.existsSync(modules)) return modules;
+    if (process.env.RIG_VSCODE_RIG_TESTS === 'required') {
+        assert.fail(`${modules} is missing, and RIG_VSCODE_RIG_TESTS is required: run npm ci in editors/vscode first`);
+    }
+    throw new Skipped('Run npm ci in editors/vscode to run this check');
 }
 
 function read(file) {
@@ -2919,11 +2934,6 @@ function registered(fn) {
     return [...read('extension.js').matchAll(re)].map((m) => m[1]);
 }
 
-check('package.json runs extension.js', () => {
-    assert.strictEqual(readJson('package.json').main, './extension.js');
-    assert.ok(fs.existsSync(path.join(extension, 'extension.js')), 'extension.js is missing');
-});
-
 // The Libraries view's commands, which run rig get, rig remove and rig fetch.
 const LIBRARY_COMMANDS = ['rig.addLibrary', 'rig.removeLibrary', 'rig.fetchLibraries'];
 
@@ -3229,12 +3239,16 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
             assert.ok(builtIn.includes(name), `${file} requires '${name}'`);
         }
     }
+    // bundle.js isn't part of the extension: it runs esbuild, at packing.
+    for (const name of requires('bundle.js')) {
+        assert.ok(['esbuild', 'fs', 'path'].includes(name), `bundle.js requires '${name}'`);
+    }
 });
 
 // Node parses the files without running them: a syntax error shows here
-// rather than when VS Code loads the extension.
-check('node --check extension.js, debug.js, diagnostics.js, libraries.js and program.js', () => {
-    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
+// rather than when VS Code loads the extension, or when it's packed.
+check('node --check extension.js, debug.js, diagnostics.js, libraries.js, program.js and bundle.js', () => {
+    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'libraries.js', 'program.js', 'bundle.js']) {
         const result = require('child_process').spawnSync(process.execPath, ['--check', path.join(extension, file)], {
             encoding: 'utf8',
         });
@@ -3256,20 +3270,38 @@ check('both install scripts pack the same files, every one package.json needs', 
     const sh = packedFiles('install.sh', /^files="([^"]*)"/m);
     const bat = packedFiles('install.bat', /^set "FILES=([^"]*)"/m);
     assert.deepStrictEqual(bat, sh, 'install.bat and install.sh list different files');
-    for (const f of sh) assert.ok(fs.existsSync(path.join(extension, f)), `${f} is packed but missing`);
+    // out/ is the bundle's, which the scripts write before packing; it
+    // isn't in the repository.
+    for (const f of sh) {
+        if (!f.startsWith('out/')) assert.ok(fs.existsSync(path.join(extension, f)), `${f} is packed but missing`);
+    }
 
-    // Every file package.json points VS Code at, the modules extension.js
-    // requires, and the README the manifest shows as the extension's page.
+    // Every file package.json points VS Code at (the bundle, which holds
+    // extension.js's modules), the bundle's notices, and the README the
+    // manifest shows as the extension's page.
     const p = readJson('package.json');
     const needed = [
         p.main,
-        ...ownModules(),
+        'out/THIRD-PARTY-NOTICES.txt',
         ...p.contributes.languages.map((l) => l.configuration),
         ...p.contributes.grammars.map((g) => g.path),
         ...p.contributes.snippets.map((s) => s.path),
         'README.md',
     ].map((f) => path.posix.normalize(f));
     for (const f of needed) assert.ok(sh.includes(f), `the install scripts don't pack ${f}`);
+
+    // Each script installs the packages from the lockfile, then bundles,
+    // every time: a .vsix is never packed from a stale bundle.
+    // install.bat calls npm, a batch file (npm.cmd), with `call`, or it
+    // wouldn't come back.
+    const order = (script, ci, bundle) => {
+        const text = read(script);
+        const at = text.indexOf(ci);
+        assert.ok(at >= 0, `${script} doesn't run ${ci}`);
+        assert.ok(text.indexOf(bundle, at) > at, `${script} doesn't run ${bundle} after ${ci}`);
+    };
+    order('install.sh', 'npm ci --no-audit --no-fund --loglevel=error', 'npm run bundle');
+    order('install.bat', 'call npm ci --no-audit --no-fund --loglevel=error', 'call npm run bundle');
 });
 
 // A .vsix is an Open Packaging Conventions zip: [Content_Types].xml must
@@ -3313,6 +3345,133 @@ check('package.json says the extension is limited in an untrusted workspace', ()
     assert.strictEqual(trust.supported, 'limited');
     assert.ok(trust.description, 'untrustedWorkspaces has no description');
     assert.deepStrictEqual(trust.restrictedConfigurations, ['rig.compilerPath']);
+});
+
+check('.gitignore leaves out the extension\'s node_modules and out', () => {
+    const lines = fs.readFileSync(path.join(root, '.gitignore'), 'utf8').split(/\r?\n/);
+    assert.ok(lines.includes('/editors/vscode/node_modules/'), '.gitignore has no /editors/vscode/node_modules/');
+    assert.ok(lines.includes('/editors/vscode/out/'), '.gitignore has no /editors/vscode/out/');
+});
+
+// --- The packages and the bundle -------------------------------------------
+
+// The extension's npm packages, exact, and package-lock.json, which `npm ci`
+// installs from: every package it brings at one version, from npm's
+// registry, with the hash npm checks the download against.
+check('package.json pins its two packages exactly, and the lockfile every package it brings', () => {
+    const p = readJson('package.json');
+    assert.deepStrictEqual(p.dependencies, { 'vscode-languageclient': '12.0.0' });
+    assert.deepStrictEqual(p.devDependencies, { esbuild: '0.28.2' });
+    for (const version of [...Object.values(p.dependencies), ...Object.values(p.devDependencies)]) {
+        assert.match(version, /^\d+\.\d+\.\d+$/);
+    }
+    const lock = readJson('package-lock.json');
+    assert.strictEqual(lock.lockfileVersion, 3);
+    assert.deepStrictEqual(lock.packages[''].dependencies, p.dependencies);
+    assert.deepStrictEqual(lock.packages[''].devDependencies, p.devDependencies);
+    for (const [name, entry] of Object.entries(lock.packages)) {
+        if (name === '') continue;
+        assert.ok(entry.version, `the lock's ${name} has no version`);
+        assert.ok(String(entry.resolved).startsWith('https://registry.npmjs.org/'), `the lock's ${name} comes from ${entry.resolved}`);
+        assert.ok(String(entry.integrity).startsWith('sha512-'), `the lock's ${name} has the integrity ${entry.integrity}`);
+    }
+});
+
+// The client throws in a VS Code older than its own engines.vscode, so the
+// extension declares the same: VS Code from package.json, the installer
+// from the manifest. The lock holds the client's engines, so this needs no
+// node_modules.
+check('engines.vscode is vscode-languageclient\'s, in package.json and the manifest', () => {
+    const p = readJson('package.json');
+    const client = readJson('package-lock.json').packages['node_modules/vscode-languageclient'];
+    assert.ok(client, 'the lock has no vscode-languageclient');
+    assert.strictEqual(client.engines.vscode, '^1.91.0');
+    assert.strictEqual(p.engines.vscode, client.engines.vscode);
+    const engine = read('vsix/extension.vsixmanifest').match(/Id="Microsoft\.VisualStudio\.Code\.Engine" Value="([^"]*)"/);
+    assert.ok(engine, 'the manifest has no Engine property');
+    assert.strictEqual(engine[1], p.engines.vscode);
+});
+
+// bundle.js run into a temporary directory of its own, `fn(dir)` called
+// with it, and the directory removed after.
+function withBundle(fn) {
+    packages();
+    return withScratch((dir) => {
+        const result = require('child_process').spawnSync(process.execPath, [path.join(extension, 'bundle.js'), dir], {
+            encoding: 'utf8',
+        });
+        assert.strictEqual(result.status, 0, `bundle.js failed: ${result.stderr}`);
+        assert.strictEqual(result.stdout, '', 'bundle.js printed something');
+        return fn(dir);
+    });
+}
+
+// The classes vscode-languageclient extends when it's loaded: a bundle that
+// holds it needs them in the `vscode` it's given.
+const CLIENT_CLASSES = [
+    'CancellationError', 'CallHierarchyItem', 'CodeAction', 'CodeLens', 'CompletionItem',
+    'Diagnostic', 'DocumentLink', 'InlayHint', 'TypeHierarchyItem', 'SymbolInformation',
+];
+
+check('package.json runs out/extension.js, which bundle.js writes', () => {
+    const p = readJson('package.json');
+    assert.strictEqual(p.main, './out/extension.js');
+    assert.strictEqual(p.scripts.bundle, 'node bundle.js');
+    const bytes = withBundle((dir) => fs.readFileSync(path.join(dir, 'extension.js')));
+    withBundle((dir) => {
+        const file = path.join(dir, 'extension.js');
+        assert.ok(fs.readFileSync(file).equals(bytes), 'two bundles differ');
+        const text = bytes.toString('utf8');
+        assert.strictEqual(
+            text.split('\n')[0],
+            '// Rig\'s VS Code extension, bundled from editors/vscode by bundle.js; the licences of the code of others in it are in THIRD-PARTY-NOTICES.txt.',
+        );
+        assert.ok(text.includes('require("vscode")'), 'the bundle doesn\'t require vscode');
+        assert.ok(!text.includes('require("vscode-languageclient'), 'the bundle requires the client rather than holding it');
+
+        // Loaded in a Node of its own, with a `vscode` that has only what the
+        // client needs to load: nothing of the extension's runs until
+        // activate.
+        const load = `
+            const Module = require('module');
+            const resolve = Module._resolveFilename;
+            Module._resolveFilename = function (request, ...rest) {
+                return request === 'vscode' ? 'vscode' : resolve.call(this, request, ...rest);
+            };
+            const vscode = { version: '1.91.0' };
+            for (const name of ${JSON.stringify(CLIENT_CLASSES)}) vscode[name] = class {};
+            require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscode };
+            const m = require(process.argv[1]);
+            console.log(typeof m.activate, typeof m.deactivate);
+        `;
+        const result = require('child_process').spawnSync(process.execPath, ['-e', load, file], { encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, `loading the bundle failed: ${result.stderr}`);
+        assert.strictEqual(result.stdout.trim(), 'function function');
+    });
+});
+
+// THIRD-PARTY-NOTICES.txt, packed beside the bundle: a part for each
+// package the bundle holds code of, headed `NAME VERSION (LICENSE)` and
+// ended by a line of dashes. The packages extension.js may require are the
+// lock's that aren't dev: true; esbuild only makes the bundle.
+check('the notices give the licence of each package the bundle holds', () => {
+    const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
+    const usesPackages = requires('extension.js').some((name) => name !== 'vscode' && !name.startsWith('./') && !builtIn.includes(name));
+    withBundle((dir) => {
+        const notices = fs.readFileSync(path.join(dir, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
+        if (!usesPackages) {
+            assert.strictEqual(notices, 'The bundle holds no code of others.\n');
+            return;
+        }
+        const heads = notices.split(`${'-'.repeat(72)}\n`).filter((part) => part.trim()).map((part) => part.split('\n')[0]);
+        const lock = readJson('package-lock.json');
+        for (const [key, entry] of Object.entries(lock.packages)) {
+            if (key === '' || entry.dev) continue;
+            const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
+            assert.ok(heads.includes(`${name} ${entry.version} (${entry.license})`), `the notices have no part for ${name} ${entry.version}`);
+        }
+        for (const head of heads) assert.ok(!/^(esbuild|@esbuild\/)/.test(head), `the notices name ${head}`);
+    });
 });
 
 // --- extension.js's behaviour, with a stand-in vscode ----------------------

@@ -16,6 +16,22 @@
       "groupName": "docs site"
     },
     {
+      "description": "The VS Code extension's npm packages (editors/vscode): minor and patch updates together; majors on their own",
+      "matchFileNames": ["editors/vscode/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "VS Code extension"
+    },
+    {
+      "description": "vscode-languageclient: a major may need a newer VS Code, which the extension then declares in four places, so it waits for approval on the dashboard",
+      "matchFileNames": ["editors/vscode/**"],
+      "matchPackageNames": ["vscode-languageclient"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "**This pull request isn't complete as Renovate opens it.** The client throws in a VS Code older than its own `engines.vscode`, which `editors/vscode/package-lock.json` holds (`node_modules/vscode-languageclient`). Before it can merge, the extension's minimum VS Code becomes the client's, in its four places:\n\n- [ ] `engines.vscode` in `editors/vscode/package.json`.\n- [ ] `Microsoft.VisualStudio.Code.Engine` in `editors/vscode/vsix/extension.vsixmanifest`.\n- [ ] The VS Code version \"Installing\" names in `editors/vscode/README.md`.\n- [ ] The VS Code version in `site/install.md`.\n\n`node editors/vscode/test/check.js` (after `npm ci` in `editors/vscode`) fails until the first two agree with the lock. Read the client's changelog for what else changed, and install the extension in a scratch VS Code profile (`install.bat` or `install.sh` with `--user-data-dir` and `--extensions-dir`) to see it start `rig lsp`."
+      ]
+    },
+    {
       "description": "LLVM: its archives' SHA-256s in scripts/get_llvm.*, the version the compiler reports and the clang that builds Rig change with it, so an update waits for approval on the dashboard",
       "matchPackageNames": ["llvm/llvm-project"],
       "dependencyDashboardApproval": true,

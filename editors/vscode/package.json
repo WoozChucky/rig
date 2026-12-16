@@ -11,7 +11,7 @@
         "url": "https://github.com/WoozChucky/rig"
     },
     "engines": {
-        "vscode": "^1.75.0"
+        "vscode": "^1.91.0"
     },
     "extensionKind": [
         "workspace",
@@ -20,7 +20,16 @@
     "categories": [
         "Programming Languages"
     ],
-    "main": "./extension.js",
+    "main": "./out/extension.js",
+    "scripts": {
+        "bundle": "node bundle.js"
+    },
+    "dependencies": {
+        "vscode-languageclient": "12.0.0"
+    },
+    "devDependencies": {
+        "esbuild": "0.28.2"
+    },
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
