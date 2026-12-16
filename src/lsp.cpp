@@ -135,10 +135,12 @@
 //   its file and its name's place now, as references know a declaration
 //   (lsp_workspace_symbol). Each is still there, or left out.
 // With no such program, before any check has answered or once an edit has
-// cut into what the last one saw, the answer is null (the workspace's
-// symbols, []), until the next check (with check onType, the one that
-// edit asked for). A request reads each closed file from the disk at most
-// once, however many programs hold it (Lsp_Lookups).
+// cut into what the last one saw, the answer is null until the next check
+// (with check onType, the one that edit asked for). A file's symbols are
+// null only when no program holds its text now, before any check has
+// answered too; the workspace's are then []. A symbol an edit cut into is
+// left out of either. A request reads each closed file from the disk at
+// most once, however many programs hold it (Lsp_Lookups).
 
 #include "lsp.h"
 
