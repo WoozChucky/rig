@@ -28,8 +28,11 @@
 // sent twice the same; a file two programs load, its diagnostics joined;
 // positions moved by the edits made while the check ran, one inside an
 // edit left out; a document opened under another URI than its file was
-// published under; a program checked alone, showing its main file's
-// alone; and the check setting turned off and on.
+// published under, and closed; a program checked alone, showing its main
+// file's alone, and one that comes to be checked alone or stops; a related
+// line in another file, folded once that file's text isn't the index's;
+// nothing published after shutdown, or by a check that ends with the
+// check setting off; and the check setting turned off and on.
 
 #include "test.h"
 
@@ -2037,14 +2040,15 @@ static String checks_main_index(Checks_Test *t, const char *main_text, const cha
 }
 
 TEST(lsp_diagnostics_published) {
-    // main.rig's index gives one in each file: both are published, as
-    // closed files with no version, their positions from the disk's texts.
+    // main.rig's index gives one in each file, world.rig's first: both are
+    // published, as closed files with no version, their positions from the
+    // disk's texts.
     Checks_Test t;
     checks_begin(&t, "lsp_diagnostics_published", "index");
     checks_write_index(&t, "main",
                        checks_main_index(&t, CHECKS_MAIN,
-                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\"},"
-                                         "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}"));
+                                         "{\"file\":1,\"range\":[0,5],\"message\":\"w\"},"
+                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}"));
     checks_initialize(&t, "");
     programs_run(t.server);
     String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
@@ -2188,6 +2192,23 @@ TEST(lsp_diagnostics_uri_spelling) {
     String expected = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, uri, -1, {})),
                                     STR_ARG(checks_publish(&t.arena, localhost, 1, m)));
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    // Closed, with the disk's text: nothing is checked or sent. Its next
+    // diagnostics go under the URI it was last published under, a closed
+    // file's, with no version.
+    programs_post(t.server, string_printf(&t.arena,
+                                          "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":"
+                                          "{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                                          STR_ARG(localhost)));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"n\"}"));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String n = checks_diagnostic(&t.arena, 1, 1, 1, 7, "n");
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, localhost, -1, n)));
     checks_end(&t);
 }
 
@@ -2223,30 +2244,191 @@ TEST(lsp_diagnostics_alone) {
     checks_end(&t);
 }
 
-TEST(lsp_diagnostics_check_off) {
-    // With the check setting off, every file's diagnostics are cleared; on
-    // again, every program is checked, and they're published again.
+TEST(lsp_diagnostics_alone_changes) {
+    // loose.rig, which the exclude setting leaves out, open and checked
+    // alone; then the main setting names it, which makes it a program like
+    // the others: its diagnostics in world.rig, which it loads, are shown.
+    // Without the setting, it's checked alone again, and they go.
+    const char *loose_text = "#load \"world.rig\";\nloose :: () {}\n";
     Checks_Test t;
-    checks_begin(&t, "lsp_diagnostics_check_off", "index");
+    checks_begin(&t, "lsp_diagnostics_alone_changes", "index");
+    programs_write(&t.arena, t.folder, "loose.rig", loose_text);
+    String loose = path_join(&t.arena, t.folder, str("loose.rig"));
+    checks_write_index(&t, "loose",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":0,\"range\":[0,5],\"message\":\"l\"},"
+                                     "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, loose, loose_text)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD))));
+    checks_initialize(&t, "\"exclude\":[\"**/loose.rig\"]");
+    programs_run(t.server);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", loose, loose_text));
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, loose), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String loose_l = checks_publish(&t.arena, uri, 1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "l"));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, loose_l));
+    programs_post(t.server, programs_configuration(&t.arena, "{\"main\":\"loose.rig\"}"));
+    programs_run(t.server);
+    String bodies = checks_bodies(&t);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, uri), string_cstr(&t.arena, loose_l));
+    CHECK_STR(checks_last_publish(&t.arena, bodies, world_uri),
+              string_cstr(&t.arena,
+                          checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"))));
+    programs_post(t.server, programs_configuration(&t.arena, "{\"main\":\"\"}"));
+    programs_run(t.server);
+    bodies = checks_bodies(&t);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, uri), string_cstr(&t.arena, loose_l));
+    CHECK_STR(checks_last_publish(&t.arena, bodies, world_uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, world_uri, -1, {})));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_related_elsewhere) {
+    // With relatedInformation, a related line in world.rig is a location
+    // there, under world.rig's URI, its range the name written there. Once
+    // world.rig is open with another text than the index read, which asks
+    // for main.rig's check, the same index's line is folded into the
+    // message.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_related_elsewhere", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN,
+                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\","
+                                         "\"related\":[{\"file\":1,\"at\":0,\"message\":\"r\"}]}"));
+    programs_post(t.server, string_printf(&t.arena,
+                                          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                          "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":"
+                                          "{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":true}}},"
+                                          "\"initializationOptions\":{\"checkDelay\":10}}}",
+                                          STR_ARG(t.uri)));
+    programs_post(t.server, str(PROGRAMS_INITIALIZED));
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String linked = string_printf(&t.arena,
+                                  "{\"range\":{\"start\":{\"line\":1,\"character\":1},\"end\":{\"line\":1,"
+                                  "\"character\":7}},\"severity\":1,\"source\":\"rig\",\"message\":\"m\","
+                                  "\"relatedInformation\":[{\"location\":{\"uri\":\"" STR_FMT "\",\"range\":"
+                                  "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}},"
+                                  "\"message\":\"r\"}]}",
+                                  STR_ARG(world_uri));
+    String bodies = checks_bodies(&t);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, main_uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, linked)));
+    CHECK_EQ(checks_publish_count(bodies), 1);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.world, "greet :: () { }\n"));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String folded = checks_diagnostic(&t.arena, 1, 1, 1, 7, "m\\nr");
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, folded)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_none_after_shutdown) {
+    // A check that ends after shutdown publishes nothing: main.rig's
+    // diagnostic, which its index gives now, isn't sent.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_none_after_shutdown", "index");
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, ""));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}"));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_watched(&t.arena, t.main, 2), now);
+    lsp_run_checks(t.server, now + 10);  // past the checkDelay pause
+    CHECK_EQ(t.server->runs.count, 1);
+    lsp_handle(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"), now);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK_STR(checks_bodies(&t), "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}\n");
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(t.server), 0);
+    checks_test_free(&t);
+}
+
+TEST(lsp_diagnostics_none_while_check_off) {
+    // The check setting turned off while main.rig's check runs: what was
+    // shown is cleared, and the check, which ends as it would, publishes
+    // nothing.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_none_while_check_off", "index");
     checks_write_index(&t, "main",
                        checks_main_index(&t, CHECKS_MAIN,
                                          "{\"file\":0,\"range\":[20,26],\"message\":\"m\"},"
                                          "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}"));
     checks_initialize(&t, "");
     programs_run(t.server);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 2);
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"n\"}"));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_watched(&t.arena, t.main, 2), now);
+    lsp_run_checks(t.server, now + 10);  // past the checkDelay pause
+    CHECK_EQ(t.server->runs.count, 1);
+    lsp_handle(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"), now);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
     String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
-    String published = string_printf(
-        &t.arena, STR_FMT STR_FMT,
-        STR_ARG(checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 1, 1, 1, 7, "m"))),
-        STR_ARG(checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"))));
-    CHECK(contains(checks_bodies(&t), string_cstr(&t.arena, published)));
+    String cleared = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, main_uri, -1, {})),
+                                   STR_ARG(checks_publish(&t.arena, world_uri, -1, {})));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, cleared));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_check_off) {
+    // With the check setting off, every file that shows diagnostics is sent
+    // none, in the byte order of their paths, an open document with its
+    // version; on again, every program is checked, and they're published
+    // again. A file sent none is forgotten: the check off again doesn't
+    // send it none twice.
+    const char *m = "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}";
+    const char *w = "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}";
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_check_off", "index");
+    // world.rig's first, then main.rig's: what was sent is kept in that
+    // order, not their paths'.
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, w));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String main_m = checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 1, 1, 1, 7, "m"));
+    String world_w = checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"));
+    String bodies = checks_bodies(&t);
+    CHECK(contains(bodies, string_cstr(&t.arena, world_w)));
+    CHECK_EQ(checks_publish_count(bodies), 1);
+    const char *both = string_cstr(&t.arena, string_printf(&t.arena, "%s,%s", m, w));
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, both));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, main_m));
+    // main.rig open with its file's text: nothing is checked or sent.
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_run(t.server);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
     programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"));
     programs_run(t.server);
-    String cleared = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, main_uri, -1, {})),
+    String cleared = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, main_uri, 1, {})),
                                    STR_ARG(checks_publish(&t.arena, world_uri, -1, {})));
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, cleared));
     programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"onType\"}"));
     programs_run(t.server);
+    String published = string_printf(
+        &t.arena, STR_FMT STR_FMT,
+        STR_ARG(checks_publish(&t.arena, main_uri, 1, checks_diagnostic(&t.arena, 1, 1, 1, 7, "m"))),
+        STR_ARG(world_w));
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, published));
+    // main.rig edited, and its check finds nothing in world.rig now:
+    // world.rig is sent none (main.rig's are the same, not sent again).
+    // Off again, only main.rig is sent none.
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN_EDITED, m));
+    programs_post(t.server, checks_change(&t.arena, t.main, 2, CHECKS_MAIN_EDITED));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, world_uri, -1, {})));
+    programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, 2, {})));
     checks_end(&t);
 }

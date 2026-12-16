@@ -30,13 +30,17 @@ TEST(lsp_diagnostics_joined) {
     array_add(&ds, again);
     array_add(&ds, diagnostic_at(2, 0, 2, 3, "a"));
     array_add(&ds, diagnostic_at(0, 4, 0, 6, "a"));
+    // The same start: the one that ends first comes first, whatever their
+    // messages.
+    array_add(&ds, diagnostic_at(5, 0, 5, 9, "a"));
+    array_add(&ds, diagnostic_at(5, 0, 5, 2, "b"));
     lsp_diagnostics_join(&ds);
-    CHECK_EQ(ds.count, 4);
-    if (ds.count == 4) {
-        const char *messages[] = {"a", "a", "a", "b"};
-        s64 ends[] = {5, 6, 3, 3};
-        s64 lines[] = {0, 0, 2, 2};
-        for (s64 i = 0; i < 4; i++) {
+    CHECK_EQ(ds.count, 6);
+    if (ds.count == 6) {
+        const char *messages[] = {"a", "a", "a", "b", "b", "a"};
+        s64 ends[] = {5, 6, 3, 3, 2, 9};
+        s64 lines[] = {0, 0, 2, 2, 5, 5};
+        for (s64 i = 0; i < 6; i++) {
             CHECK_STR(ds[i].message, messages[i]);
             CHECK_EQ(ds[i].start.line, lines[i]);
             CHECK_EQ(ds[i].end.character, ends[i]);

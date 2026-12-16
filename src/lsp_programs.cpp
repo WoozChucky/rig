@@ -1226,8 +1226,10 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
         lsp_list_program(&work, open_paths[d], key, PROGRAM_MODE_PROGRAM, false, false, true);
     }
 
-    // The ids: a program keeps its own while its main file's key and its
-    // mode stay; any other gets a new one.
+    // The ids: a program keeps its own while its main file's key, its mode
+    // and whether it's checked alone stay; any other gets a new one. One
+    // that comes to be checked alone, or stops, shows other files'
+    // diagnostics than before: it goes, its answer with it, and comes.
     Table<s64> old = {};
     Array<bool> kept_id = {};
     for (s64 i = 0; i < w->programs.count; i++) {
@@ -1237,7 +1239,7 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
     for (s64 i = 0; i < work.programs.count; i++) {
         Lsp_Program *p = &work.programs[i];
         s64 *was = table_get(&old, p->key);
-        if (was && w->programs[*was].mode == p->mode) {
+        if (was && w->programs[*was].mode == p->mode && w->programs[*was].alone == p->alone) {
             p->id = w->programs[*was].id;
             kept_id[*was] = true;
         } else {

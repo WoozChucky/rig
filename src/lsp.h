@@ -24,7 +24,8 @@
 // below), when lsp_checks.h's scheduler says so, and keeps each program's
 // answer. From the answers it publishes each file's diagnostics, in every
 // file of the project, open or not: those of every program whose index
-// lists it, the same one once (lsp_diagnostics.h), at their places in the
+// lists it (but a program checked alone, which shows its main file's
+// alone), the same one once (lsp_diagnostics.h), at their places in the
 // file's text now, worked out again as each check ends and sent when they
 // differ from what the editor has. It answers no question about the code
 // yet: those read the answers too (issues #313-#315).

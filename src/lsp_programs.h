@@ -218,7 +218,7 @@ void scan_result_free(Scan_Result *r);
 
 // A program of the workspace.
 struct Lsp_Program {
-    s64 id;     // its own while its mode and its main file's key stay the same
+    s64 id;     // its own while its mode, its main file's key and `alone` stay the same
     String main;  // its main file, absolute
     String key;   // os_fold_case(main)
     Program_Mode mode;
@@ -330,8 +330,8 @@ void workspace_lock_changed(Lsp_Workspace *w, String lock_path);
 // setting and `open_paths`, the open documents' paths (absolute, in the
 // order they were opened). True when anything changed: a program, its
 // files or their order; *added and *removed then hold the ids of the
-// programs that came and went (one whose mode or main file changed both
-// went and came, with a new id).
+// programs that came and went (one whose mode, main file or `alone`
+// changed both went and came, with a new id).
 bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *added, Array<s64> *removed);
 
 // The ids of the programs whose closure holds `path`, in the programs'

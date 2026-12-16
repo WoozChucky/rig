@@ -55,7 +55,9 @@
 // showed diagnostics in and those its new one shows them in are worked out
 // again, one at a time, in the byte order of their folded paths. A file's
 // are those of every program whose answer's index lists it as a project
-// file (lsp_file_diagnostics): each index's entries in it, mapped from the
+// file, but for a program checked alone, whose are its main file's alone,
+// and, on each program's main file, those with no place
+// (lsp_file_diagnostics): each index's entries in it, mapped from the
 // text the check read to the file's text now, an open document's or the
 // disk's, through the edits since (lsp_answer_file_map, lsp_edits_map),
 // then made the editor's positions; an index whose text of the file no
