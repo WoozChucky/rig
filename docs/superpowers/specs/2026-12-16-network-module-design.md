@@ -84,6 +84,8 @@ address_to_string :: (address: Address, allocator := context.allocator) -> strin
 endpoint_to_string :: (endpoint: Endpoint, allocator := context.allocator) -> string;  // "127.0.0.1:80", "[::1]:80"
 ```
 
+**Scope ids are numeric only** (*decided during the build*): `fe80::1%3` is read, an interface's name (`fe80::1%eth0`) is refused, since reading one needs a system call and parsing is pure.
+
 Constants and helpers for the common addresses: the IPv4 and IPv6 any and loopback addresses, and making an endpoint from an address and a port. `print` should show an `Address` and an `Endpoint` readably if Basic's printing gives a way to; otherwise `address_to_string` is the way.
 
 ### Name lookup
@@ -93,6 +95,11 @@ resolve :: (host: string, port: u16, allocator := context.allocator) -> []Endpoi
 ```
 
 Through the system's `getaddrinfo`, both families, in the order the system gives, without duplicates. A numeric address resolves to itself without a lookup. The view is the caller's to free. It blocks.
+
+Decided during the build, so that both systems answer alike:
+- ASCII names only. Any byte >= 0x80 gives `INVALID`; a program that wants an internationalised name passes its Punycode `xn--` form. (This replaces the design's `GetAddrInfoW` for non-ASCII names, in the builder's list below.)
+- Dotted decimal is the only numeric form. What C's `inet_aton` also reads (hexadecimal, octal, fewer than four parts) gives `NOT_FOUND` without a lookup, since one system reads those and the other doesn't.
+- A temporary resolver failure (`EAI_AGAIN`, `WSATRY_AGAIN`) gives `UNREACHABLE`.
 
 ### Errors
 
@@ -151,8 +158,8 @@ stream_write     :: (stream: Tcp_Stream, data: []u8) -> int, Net_Error;      // 
 stream_write_all :: (stream: Tcp_Stream, data: []u8) -> Net_Error;           // loops until all are written
 stream_shutdown  :: (stream: Tcp_Stream, how: Shutdown) -> Net_Error;        // Shutdown :: enum { READ; WRITE; BOTH; }
 
-tcp_close :: (listener: *Tcp_Listener);
-tcp_close :: (stream: *Tcp_Stream);       // or stream_close, if one name for two types doesn't fit Rig
+tcp_listener_close :: (listener: *Tcp_Listener);   // decided during the build: Rig has no overloading,
+stream_close       :: (stream: *Tcp_Stream);       // so the design's two tcp_close are these two names
 
 local_endpoint :: (socket: Socket) -> Endpoint, Net_Error;
 peer_endpoint  :: (stream: Tcp_Stream) -> Endpoint, Net_Error;
@@ -162,9 +169,9 @@ peer_endpoint  :: (stream: Tcp_Stream) -> Endpoint, Net_Error;
 - **Connecting without waiting** (*my call, after the builder check*): a program that polls starts a connect and finishes it separately:
   ```rig
   tcp_connect_start  :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error;  // non-blocking; NONE: connected already, WOULD_BLOCK: in progress
-  tcp_connect_finish :: (stream: Tcp_Stream) -> Net_Error;              // after net_poll says WRITE or ERROR: NONE, or why it failed
+  tcp_connect_finish :: (stream: Tcp_Stream) -> Net_Error;              // after net_poll says WRITE: NONE, or why it failed
   ```
-  The stream `tcp_connect_start` gives is non-blocking; `set_non_blocking(s, false)` turns it back. `tcp_connect_finish` reads the socket's error (`SO_ERROR`) and maps it like any other (`REFUSED`, `UNREACHABLE`, `TIMED_OUT`). Called before the connect is done, it gives `WOULD_BLOCK`.
+  The stream `tcp_connect_start` gives is non-blocking; `set_non_blocking(s, false)` turns it back. `tcp_connect_finish` reads the socket's error (`SO_ERROR`) and maps it like any other (`REFUSED`, `UNREACHABLE`, `TIMED_OUT`). Called before the connect is done, it gives `WOULD_BLOCK`. **Call it once per connect** (*decided during the build*): after a failure Linux gives the socket's error to the first call only, so a second call gives `NOT_CONNECTED` there, where Windows gives the failure again. The difference is documented, not hidden.
 - `tcp_connect` (blocking) is built on those two: start, then `net_poll` on the one socket with the timeout, then finish, then back to blocking. A timeout gives `TIMED_OUT` and closes the half-made socket. `-1` waits as long as the system does.
 - Writing to a connection the peer has closed gives `RESET` on both systems. On Linux that means sending with `MSG_NOSIGNAL`, so the program isn't killed by `SIGPIPE`.
 - Endpoints are IPv4 or IPv6. Listening on the IPv6 any address listens on IPv6 only, on both systems (`IPV6_V6ONLY` set; the two systems' defaults differ). A server for both listens twice.
@@ -184,6 +191,11 @@ udp_close    :: (udp: *Udp_Socket);
 
 A datagram longer than the buffer is cut, and the read says `MESSAGE_TOO_LONG` with the bytes it kept, on both systems (Windows reports it; Linux needs `MSG_TRUNC` to know).
 
+Decided during the build, so that both systems answer alike:
+- A datagram over 65535 bytes gives `MESSAGE_TOO_LONG` with no system call.
+- A family mismatch between socket and endpoint (an IPv6 socket and an IPv4 endpoint, or the reverse) gives `ADDRESS_NOT_AVAILABLE`. `udp_send` on a socket that isn't connected gives `NOT_CONNECTED`.
+- An unconnected socket never reports a reset from a closed port (`SIO_UDP_CONNRESET` off on Windows). A connected one reports `REFUSED` from `udp_receive` on both systems, and from `udp_send` too on Linux.
+
 ### Options and timeouts
 
 ```rig
@@ -199,6 +211,13 @@ set_send_buffer    :: (socket: Socket, bytes: int) -> Net_Error;
 
 Times are milliseconds as `int`, as Basic's `sleep_milliseconds` takes them. A read or write that runs past its timeout gives `TIMED_OUT`.
 
+Decided during the build:
+- Network keeps the read and write timeouts itself, never the system's `SO_RCVTIMEO` and `SO_SNDTIMEO`, in a fixed table of 1024 sockets (so keeping them allocates nothing). A 1025th socket with a timeout gets `NO_RESOURCES`.
+- Turning non-blocking on drops a socket's timeouts; setting a timeout >= 0 makes the socket blocking again. A socket is blocking, blocking with a limit, or non-blocking.
+- A timeout above 2^31-1 ms is clamped to it; one below -1 is `INVALID`.
+- `stream_write_all` applies the timeout per wait, not across the whole call.
+- A timed read or write gives `TIMED_OUT`, never `WOULD_BLOCK`, and the stream stays usable.
+
 ### Waiting on many sockets
 
 ```rig
@@ -213,7 +232,11 @@ Poll_Item :: struct {
 net_poll :: (items: []Poll_Item, timeout_ms: int) -> int, Net_Error;   // how many are ready; 0 on a timeout
 ```
 
-A listener is readable when a connection is waiting to be accepted; a stream when it has data or the peer closed; a UDP socket when a datagram has arrived. A connect in progress is writable when it finished, `ERROR` if it failed; `tcp_connect_finish` says how.
+A listener is readable when a connection is waiting to be accepted; a stream when it has data or the peer closed; a UDP socket when a datagram has arrived. A connect in progress is writable when it finished; `tcp_connect_finish` says how it went. (The design said `ERROR` for a failed one; see below.)
+
+**What `ERROR` and a socket's error mean** (*decided during the build*): `ERROR` means only a handle the system doesn't know (it was closed some other way than through Network). A socket error is not a flag of its own, since Linux's `POLLERR` goes once the error is taken and Windows' stays, and Windows shows a UDP error as readable: it shows as `READ` (and `HANG_UP` for a stream), and the next call gives it. A failed non-blocking connect polls `READ | WRITE | HANG_UP` on both systems, and `tcp_connect_finish` says why.
+
+**`HANG_UP` is level-triggered** (*decided during the build*): once the peer has shut down its sending side, every poll that includes the socket reports `READ | HANG_UP` at once, also when only `WRITE` is wanted. A program waiting to write on a half-closed stream should expect to wake repeatedly.
 
 **`HANG_UP`** (*my call, after the builder check*) means the peer will send nothing more: it shut down its writing side or closed, gracefully or not. It always comes with `READ`, and the read tells which: 0 bytes and `NONE` for a graceful end, an error such as `RESET` otherwise. The two systems report this differently (Linux gives `POLLIN` for a peer's half-close and `POLLHUP` only when both directions are down; Windows' `WSAPoll` gives `POLLHUP` on a graceful close), so Network asks Linux for `POLLRDHUP` and maps both to this one meaning. The program's own writing side is unaffected: a stream with `HANG_UP` can still be written to until the peer resets it. `poll` on Linux, `WSAPoll` on Windows; where `WSAPoll` is known to differ (it doesn't report a failed non-blocking connect on older Windows), Network checks the socket's error itself so the program sees the same result.
 
@@ -250,7 +273,7 @@ Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, f
 
 - How the module's files are split, and the system layer's internal names.
 - How each system's error codes map onto `Net_Error`, beyond the cases named above.
-- Whether `tcp_close` can be one name for two types in Rig, or needs two names.
+- Whether `tcp_close` can be one name for two types in Rig, or needs two names. (*Decided during the build:* two, `stream_close` and `tcp_listener_close`.)
 - The exact text of `net_error_string`.
 - How the tests are wired into rig's runner, following how existing `rig test` cases run.
 - Points the builder check raised that keep one behaviour on both systems, for the builder to handle:
@@ -258,7 +281,7 @@ Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, f
   - Accepted sockets inherit the listener's non-blocking mode on Windows, not on Linux. Make them blocking on both.
   - Windows' UDP reports a connection reset after an ICMP port-unreachable, Linux's doesn't for unconnected sockets. Turn it off with `SIO_UDP_CONNRESET`.
   - Windows' read and write timeout options leave a socket in an undefined state after they fire. Build timeouts by polling where that matters, so a stream stays usable after `TIMED_OUT`.
-  - Name lookup on Windows through `GetAddrInfoW`, for non-ASCII names.
+  - Name lookup on Windows through `GetAddrInfoW`, for non-ASCII names. (*Decided during the build:* ASCII names only; see Name lookup.)
   - IPv6 tests skip, saying why, where `::1` isn't configured (some CI containers).
 - **CI runs on Linux only.** The Windows suites run locally before merging.
 

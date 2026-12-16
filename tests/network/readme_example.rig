@@ -1,0 +1,182 @@
+// The echo server in modules/Network/README.md, run against itself over the
+// loopback interface. The code between the two lines of dashes is the
+// README's first example, and it MUST MATCH THE README, character for
+// character: when one changes, change the other. (The README's main is its
+// second block, which this program has no use for: rig test writes its own.)
+// The test is the clients, which no thread can be: each round, the server
+// takes a step, and then each client looks, without waiting, for its answer.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// ---------------------------------------------------------------------------
+MAX_CLIENTS :: 8;
+
+// A listener, and the streams it has accepted. A stream whose socket is zero
+// is a free slot, and net_poll skips it.
+Echo_Server :: struct {
+    listener: Tcp_Listener;
+    clients: [MAX_CLIENTS]Tcp_Stream;
+}
+
+// Listens at endpoint, port 0 for any free port.
+echo_start :: (endpoint: Endpoint) -> Echo_Server, Net_Error {
+    server: Echo_Server;
+    error: Net_Error;
+    server.listener, error = tcp_listen(endpoint);
+    return server, error;
+}
+
+// Waits up to timeout_ms (-1: as long as it takes) until the listener or a
+// client is ready, and serves what is: it accepts a connection, echoes what
+// a client sent, and closes a client whose end has come. Gives how many
+// sockets were ready, 0 when the time ran out.
+echo_step :: (server: *Echo_Server, timeout_ms: int) -> int, Net_Error {
+    items: [1 + MAX_CLIENTS]Poll_Item;
+    items[0].socket = server.listener.socket;
+    items[0].wants = .READ;
+    for i: 0..MAX_CLIENTS - 1 {
+        items[1 + i].socket = server.clients[i].socket;
+        items[1 + i].wants = .READ;
+    }
+    view: []Poll_Item;
+    view.data = *items[0];
+    view.count = 1 + MAX_CLIENTS;
+    ready, error := net_poll(view, timeout_ms);
+    if error != .NONE || ready == 0 { return ready, error; }
+
+    if (items[0].ready & .READ) != 0 {
+        stream, from, accept_error := tcp_accept(server.listener);
+        if accept_error == .NONE {
+            // The first free slot; a client with none is turned away.
+            placed := false;
+            for i: 0..MAX_CLIENTS - 1 {
+                if !placed && server.clients[i].socket.stored == 0 {
+                    server.clients[i] = stream;
+                    items[1 + i].ready = 0;
+                    placed = true;
+                }
+            }
+            if !placed { stream_close(*stream); }
+        }
+    }
+    for i: 0..MAX_CLIENTS - 1 {
+        if (items[1 + i].ready & .READ) == 0 { continue; }
+        buffer: [1024]u8;
+        chunk: []u8;
+        chunk.data = *buffer[0];
+        chunk.count = 1024;
+        got, read_error := stream_read(server.clients[i], chunk);
+        if read_error == .NONE && got > 0 {
+            chunk.count = got;
+            if stream_write_all(server.clients[i], chunk) != .NONE {
+                stream_close(*server.clients[i]);
+            }
+        } else {
+            // 0 bytes and NONE: the client ended its side. Anything else
+            // is an error, and the stream is done too.
+            stream_close(*server.clients[i]);
+        }
+    }
+    return ready, .NONE;
+}
+// ---------------------------------------------------------------------------
+
+// text's bytes as a view.
+bytes_of :: (text: string) -> []u8 {
+    view: []u8;
+    view.data = text.data;
+    view.count = text.count;
+    return view;
+}
+
+// The count bytes at data as a string.
+text_of :: (data: *u8, count: int) -> string {
+    text: string;
+    text.data = data;
+    text.count = count;
+    return text;
+}
+
+// How many clients the server holds.
+clients_held :: (server: *Echo_Server) -> int {
+    held := 0;
+    for i: 0..MAX_CLIENTS - 1 {
+        if server.clients[i].socket.stored != 0 { held += 1; }
+    }
+    return held;
+}
+
+// Whether stream has something to read, without waiting.
+has_data :: (stream: Tcp_Stream) -> bool {
+    item: Poll_Item;
+    item.socket = stream.socket;
+    item.wants = .READ;
+    view: []Poll_Item;
+    view.data = *item;
+    view.count = 1;
+    ready, error := net_poll(view, 0);
+    return error == .NONE && ready == 1;
+}
+
+// Steps the server, at most 50 times, until client has read count bytes
+// back into answer: how many it has.
+step_until_answered :: (t: *Test_State, server: *Echo_Server, client: Tcp_Stream, count: int, answer: *[64]u8) -> int {
+    got := 0;
+    for round: 0..49 {
+        echo_step(server, 100);
+        if got < count && has_data(client) {
+            rest: []u8;
+            rest.data = *answer.*[0] + got;
+            rest.count = count - got;
+            n, error := stream_read(client, rest);
+            if !expect_equal(t, error, Net_Error.NONE) { return got; }
+            got += n;
+        }
+        if got == count { break; }
+    }
+    return got;
+}
+
+test_readme_echo_server :: (t: *Test_State) #test {
+    server, error := echo_start(endpoint(IPV4_LOOPBACK, 0));
+    if !expect_equal(t, error, Net_Error.NONE) { return; }
+    defer tcp_listener_close(*server.listener);
+    defer for i: 0..MAX_CLIENTS - 1 { stream_close(*server.clients[i]); }
+    where, where_error := local_endpoint(server.listener.socket);
+    if !expect_equal(t, where_error, Net_Error.NONE) { return; }
+
+    // Nothing to do: the step waits its time out and gives 0.
+    ready, step_error := echo_step(*server, 10);
+    expect_equal(t, ready, 0);
+    expect_equal(t, step_error, Net_Error.NONE);
+
+    first, first_error := tcp_connect(where);
+    if !expect_equal(t, first_error, Net_Error.NONE) { return; }
+    defer stream_close(*first);
+    second, second_error := tcp_connect(where);
+    if !expect_equal(t, second_error, Net_Error.NONE) { return; }
+    defer stream_close(*second);
+    expect_equal(t, stream_write_all(first, bytes_of("hello")), Net_Error.NONE);
+    expect_equal(t, stream_write_all(second, bytes_of("rig")), Net_Error.NONE);
+
+    answer1: [64]u8;
+    answer2: [64]u8;
+    expect_equal(t, step_until_answered(t, *server, first, 5, *answer1), 5);
+    expect_equal(t, step_until_answered(t, *server, second, 3, *answer2), 3);
+    expect_equal(t, text_of(*answer1[0], 5), "hello");
+    expect_equal(t, text_of(*answer2[0], 3), "rig");
+    expect_equal(t, clients_held(*server), 2);
+
+    // The first client ends its side: the server closes its end of it, and
+    // the second client is still served.
+    expect_equal(t, stream_shutdown(first, Shutdown.WRITE), Net_Error.NONE);
+    for round: 0..49 {
+        echo_step(*server, 100);
+        if clients_held(*server) == 1 { break; }
+    }
+    expect_equal(t, clients_held(*server), 1);
+    expect_equal(t, stream_write_all(second, bytes_of("again")), Net_Error.NONE);
+    expect_equal(t, step_until_answered(t, *server, second, 5, *answer2), 5);
+    expect_equal(t, text_of(*answer2[0], 5), "again");
+}

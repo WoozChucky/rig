@@ -9,27 +9,37 @@
 //
 //     #import "Network";
 //
-// What it has so far is its addresses, its errors, its sockets, TCP, UDP
-// and waiting on many sockets. address.rig has Address, Endpoint,
-// parse_address, address_to_string, endpoint_to_string, endpoint and the
-// constants IPV4_ANY, IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK. error.rig
-// has Net_Error, the one enum of what can go wrong, which every call that
-// can fail gives back beside its result, and net_error_string, its text.
-// socket.rig has Socket, the handle the typed ones hold, SYSTEM_SOCKET and
-// the way to and from the system's own handle, local_endpoint, the buffer
-// sizes, set_non_blocking, set_read_timeout, set_write_timeout and
-// net_last_system_error. tcp.rig has Tcp_Listener and Tcp_Stream,
-// tcp_listen, tcp_accept, tcp_connect, tcp_connect_start,
-// tcp_connect_finish, stream_read, stream_write, stream_write_all,
-// stream_shutdown, stream_close, tcp_listener_close, peer_endpoint,
-// set_no_delay and set_keep_alive. udp.rig has Udp_Socket, udp_bind,
-// udp_open, udp_send_to, udp_receive_from, udp_connect, udp_send,
-// udp_receive, udp_close and set_broadcast. poll.rig has Poll_Events,
-// Poll_Item and net_poll, which waits on many sockets at once. resolve.rig
-// has resolve, a name's addresses. Nothing here
-// prints, and nothing ends the program: a failure is always returned.
-// Windows' start-up is done by the first call that needs it, so a program
-// has no set-up call to make.
+// What is in it, a part to a file:
+//
+// - address.rig: Address_Family, Address, Endpoint, endpoint, parse_address,
+//   address_to_string, endpoint_to_string and the constants IPV4_ANY,
+//   IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK.
+// - error.rig: Net_Error, the one enum of what can go wrong, which every
+//   call that can fail gives back beside its result, and net_error_string,
+//   its text.
+// - socket.rig: Socket, the handle the typed ones hold, SYSTEM_SOCKET and the
+//   way to and from the system's own handle, local_endpoint, the buffer
+//   sizes, set_non_blocking, set_read_timeout, set_write_timeout and
+//   net_last_system_error.
+// - tcp.rig: Shutdown, Tcp_Listener, Tcp_Stream, tcp_listen, tcp_accept,
+//   tcp_connect, tcp_connect_start, tcp_connect_finish, stream_read,
+//   stream_write, stream_write_all, stream_shutdown, stream_close,
+//   tcp_listener_close (two names, as Rig has no overloading),
+//   peer_endpoint, set_no_delay and set_keep_alive.
+// - udp.rig: Udp_Socket, udp_bind, udp_open, udp_send_to, udp_receive_from,
+//   udp_connect, udp_send, udp_receive, udp_close and set_broadcast.
+// - poll.rig: Poll_Events, Poll_Item and net_poll, which waits on many
+//   sockets at once.
+// - resolve.rig: resolve, a name's addresses; it blocks.
+// - system_windows.rig and system_linux.rig: the system's calls, the
+//   module's own.
+//
+// Nothing here prints, and nothing ends the program: a failure is always
+// returned. Windows' start-up is done by the first call that needs it, so a
+// program has no set-up call to make. SIGPIPE, IPv6's dual-stack default,
+// what a peer's end looks like to poll (HANG_UP) and Windows' UDP reset
+// (SIO_UDP_CONNRESET) are hidden: each system's behaviour is made the
+// same. README.md lists every public name and says how.
 //
 // What allocates: resolve, address_to_string and endpoint_to_string hand
 // back memory, from the allocator they are given, the context's unless another

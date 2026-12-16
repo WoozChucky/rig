@@ -1,0 +1,241 @@
+# Network
+
+Network is Rig's sockets library, written in Rig over the system's own calls: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and waiting on many sockets at once, on Windows x64 and Linux x86-64, with the same names, the same results and the same errors on both. It is the raw level: no protocol, no buffering, no event loop. TLS and HTTP will be modules of their own, written on it. A program without threads (Rig has none yet) serves many clients by waiting on all of them with `net_poll`.
+
+Nothing in Network prints, and nothing ends the program: a failure is always returned, as a `Net_Error` beside the result. Windows' start-up (`WSAStartup`) is done by the first call that needs it, so a program has no set-up call to make.
+
+## Importing it
+
+Network ships with rig, so a program imports it by its name (spec 2.14), beside Basic, which it uses:
+
+```rig
+#import "Basic";
+#import "Network";
+```
+
+Network is a scope of its own (spec 2.14). A program that imports it sees the public names below and none of the system's: `socket`, `bind`, `send`, `connect`, `shutdown` and the rest are `#scope_module`, so the program may have a `send` or a `connect` of its own.
+
+## An echo server
+
+This serves any number of clients, up to `MAX_CLIENTS`, in one thread: each step waits in `net_poll` for the listener or a client, then accepts a connection, echoes what a client sent, or closes a client whose end has come. It is `tests/network/readme_example.rig`, which runs it against itself on the loopback interface (`rig test tests/network/readme_example.rig`), so it compiles and works on both systems.
+
+```rig
+#import "Basic";
+#import "Network";
+
+MAX_CLIENTS :: 8;
+
+// A listener, and the streams it has accepted. A stream whose socket is zero
+// is a free slot, and net_poll skips it.
+Echo_Server :: struct {
+    listener: Tcp_Listener;
+    clients: [MAX_CLIENTS]Tcp_Stream;
+}
+
+// Listens at endpoint, port 0 for any free port.
+echo_start :: (endpoint: Endpoint) -> Echo_Server, Net_Error {
+    server: Echo_Server;
+    error: Net_Error;
+    server.listener, error = tcp_listen(endpoint);
+    return server, error;
+}
+
+// Waits up to timeout_ms (-1: as long as it takes) until the listener or a
+// client is ready, and serves what is: it accepts a connection, echoes what
+// a client sent, and closes a client whose end has come. Gives how many
+// sockets were ready, 0 when the time ran out.
+echo_step :: (server: *Echo_Server, timeout_ms: int) -> int, Net_Error {
+    items: [1 + MAX_CLIENTS]Poll_Item;
+    items[0].socket = server.listener.socket;
+    items[0].wants = .READ;
+    for i: 0..MAX_CLIENTS - 1 {
+        items[1 + i].socket = server.clients[i].socket;
+        items[1 + i].wants = .READ;
+    }
+    view: []Poll_Item;
+    view.data = *items[0];
+    view.count = 1 + MAX_CLIENTS;
+    ready, error := net_poll(view, timeout_ms);
+    if error != .NONE || ready == 0 { return ready, error; }
+
+    if (items[0].ready & .READ) != 0 {
+        stream, from, accept_error := tcp_accept(server.listener);
+        if accept_error == .NONE {
+            // The first free slot; a client with none is turned away.
+            placed := false;
+            for i: 0..MAX_CLIENTS - 1 {
+                if !placed && server.clients[i].socket.stored == 0 {
+                    server.clients[i] = stream;
+                    items[1 + i].ready = 0;
+                    placed = true;
+                }
+            }
+            if !placed { stream_close(*stream); }
+        }
+    }
+    for i: 0..MAX_CLIENTS - 1 {
+        if (items[1 + i].ready & .READ) == 0 { continue; }
+        buffer: [1024]u8;
+        chunk: []u8;
+        chunk.data = *buffer[0];
+        chunk.count = 1024;
+        got, read_error := stream_read(server.clients[i], chunk);
+        if read_error == .NONE && got > 0 {
+            chunk.count = got;
+            if stream_write_all(server.clients[i], chunk) != .NONE {
+                stream_close(*server.clients[i]);
+            }
+        } else {
+            // 0 bytes and NONE: the client ended its side. Anything else
+            // is an error, and the stream is done too.
+            stream_close(*server.clients[i]);
+        }
+    }
+    return ready, .NONE;
+}
+```
+
+A program runs it with a `main` that steps until something fails:
+
+```rig
+main :: () {
+    server, error := echo_start(endpoint(IPV4_ANY, 7000));
+    if error != .NONE {
+        print("cannot listen: {}\n", net_error_string(error));
+        return;
+    }
+    while true {
+        ready, step_error := echo_step(*server, -1);
+        if step_error != .NONE {
+            print("stopped: {}\n", net_error_string(step_error));
+            return;
+        }
+    }
+}
+```
+
+## Errors
+
+`Net_Error` is the one enum of what can go wrong. Every call that can fail gives one back beside its result, `NONE` when it didn't; the codes of the system (`errno`, `WSAGetLastError`) are mapped onto it in one place per system, so a program never sees a code that means different things on the two.
+
+- `NONE`
+- `WOULD_BLOCK`: a non-blocking call would have to wait; try again when `net_poll` says the socket is ready.
+- `TIMED_OUT`: a timeout ran out (Timeouts, below).
+- `REFUSED`: nothing is listening there.
+- `RESET`: the peer reset the connection, or, writing, has closed it.
+- `ABORTED`
+- `NOT_CONNECTED`
+- `ADDRESS_IN_USE`
+- `ADDRESS_NOT_AVAILABLE`: not an address of this machine, or, for UDP, an endpoint of the other address family than the socket's.
+- `UNREACHABLE`: the host or the network, or, for a lookup, a resolver that can't be reached for now.
+- `NOT_FOUND`: name lookup: no such host.
+- `MESSAGE_TOO_LONG`: UDP.
+- `ACCESS_DENIED`: a port below 1024, say, or broadcast not enabled.
+- `NO_RESOURCES`: out of sockets, buffers or memory.
+- `INVALID`: a bad argument, or a closed or never-opened handle.
+- `OTHER`: anything else; `net_last_system_error()` gives the system's own code of the last one.
+
+`net_error_string(error) -> string` is the text of an error, `"connection refused"` for `REFUSED`: a constant string, never freed.
+
+A peer that closes its end in an orderly way is not an error: a read gives 0 bytes and `NONE`.
+
+## Addresses (`address.rig`)
+
+Pure Rig: nothing here calls the system.
+
+- `Address_Family`: `IPV4`, `IPV6`.
+- `Address`: `family`, `bytes: [16]u8` (an IPv4 address in the first four, in network order, as on the wire) and `scope_id: u32` (IPv6's: the interface of a link-local address, otherwise 0). A zeroed `Address` is `0.0.0.0`.
+- `Endpoint`: an `address` and a `port: u16`, in the host's order. `endpoint(address, port) -> Endpoint` makes one.
+- `IPV4_ANY` (`0.0.0.0`), `IPV4_LOOPBACK` (`127.0.0.1`), `IPV6_ANY` (`::`), `IPV6_LOOPBACK` (`::1`).
+- `parse_address(text: string) -> Address, bool`: reads `"127.0.0.1"` (four decimal numbers, 0 to 255, none with a leading zero), and IPv6 as RFC 4291 gives it: groups of one to four hexadecimal digits, one `::`, a trailing IPv4 part (`::ffff:1.2.3.4`), and after a `%` a scope id. The scope id is numeric only (`fe80::1%3`): an interface's name (`fe80::1%eth0`) is refused, as is anything else that isn't an address. False, and a zeroed address, then.
+- `address_to_string(address, allocator := context.allocator) -> string`: as RFC 5952 writes it: IPv6 in lowercase with no leading zeros, the longest run of two or more zero groups as `::`, an IPv4-mapped address with its IPv4 part dotted, and a scope id other than 0 after a `%`.
+- `endpoint_to_string(endpoint, allocator := context.allocator) -> string`: `"127.0.0.1:80"`, and `"[::1]:80"` for IPv6.
+
+## Name lookup (`resolve.rig`)
+
+- `resolve(host: string, port: u16, allocator := context.allocator) -> []Endpoint, Net_Error`: the endpoints a host's name has, each with `port`, through the system's own resolver (`getaddrinfo`; `GetAddrInfoW` on Windows), so it reads what the machine reads: its hosts file, its DNS. Both families, in the order the system gives them, each once. A numeric address resolves to itself with no lookup. The view is one allocation from `allocator`, which the caller frees: `free(view.data, allocator)`. An error gives an empty view.
+
+It blocks until the system answers, and can't be polled: the system gives no portable way to. What it answers is the same on both systems:
+
+- ASCII names only. An empty name, one longer than 255 bytes, one with a zero byte, one with a `:` that isn't an address, and any with a byte of 0x80 or more are `INVALID`. A program that wants an internationalised name passes its Punycode form (`"xn--mnchen-3ya.de"`).
+- Dotted decimal is the only numeric form. What C's `inet_aton` also reads (hexadecimal, octal, fewer than four parts: `127.1`, `0x7f000001`) is `NOT_FOUND`, with no lookup, since one system reads those and the other doesn't.
+- A name the system doesn't know is `NOT_FOUND`. A resolver that can't be reached for now (`EAI_AGAIN`, `WSATRY_AGAIN`) is `UNREACHABLE`.
+
+## Sockets (`socket.rig`)
+
+- `Socket`: the handle every typed handle holds. It stores the system's handle plus one, so 0 is no socket on both systems. Rig has no field defaults, so a handle that is declared and never opened is all zero bytes; on Linux 0 is standard input's descriptor, and closing a handle that never was open must not close it. A call on a zeroed or closed handle gives `INVALID`.
+- `SYSTEM_SOCKET`: the system's own handle type, `u64` (`SOCKET`) on Windows and `s32` (the descriptor) on Linux. `socket_system_handle(socket) -> SYSTEM_SOCKET` and `socket_from_system(handle) -> Socket` go between the two, for whatever Network doesn't cover; the `Socket` made from a system handle owns it, and closing it closes the handle. The field is never the system's value: use these.
+- `local_endpoint(socket) -> Endpoint, Net_Error`: where the socket is, the port the system chose for port 0 included.
+- `set_non_blocking(socket, on: bool) -> Net_Error`, `set_read_timeout(socket, ms: int) -> Net_Error`, `set_write_timeout(socket, ms: int) -> Net_Error` (below).
+- `set_receive_buffer(socket, bytes: int) -> Net_Error`, `set_send_buffer(socket, bytes: int) -> Net_Error`: how much the system holds; it may round it, and Linux doubles it.
+- `net_last_system_error() -> s32`: the system's own code (`errno`, or `WSAGetLastError`'s) of the last failure that was given as `OTHER`; 0 before there was one.
+
+## TCP (`tcp.rig`)
+
+- `Tcp_Listener`, `Tcp_Stream`: a `socket: Socket` each. `Shutdown`: `READ`, `WRITE`, `BOTH`.
+- `tcp_listen(endpoint, backlog := 128) -> Tcp_Listener, Net_Error`: listens. The port may be taken again at once after a server that held it ended (`SO_REUSEADDR`; on Windows its safe equivalent, `SO_EXCLUSIVEADDRUSE`, since Windows' `SO_REUSEADDR` means something else). `ADDRESS_IN_USE` when a listener has the port, `ADDRESS_NOT_AVAILABLE` for an address that isn't this machine's, `ACCESS_DENIED` for a port the program may not take. Listening on the IPv6 any address listens on IPv6 only, on both systems (`IPV6_V6ONLY` is set; the systems' defaults differ): a server for both listens twice.
+- `tcp_accept(listener) -> Tcp_Stream, Endpoint, Net_Error`: waits for a connection and takes it: the stream, and the peer's endpoint. The stream is always blocking and has no timeouts, whatever the listener's mode (Windows' accepted sockets inherit the listener's; Linux's don't).
+- `tcp_connect(endpoint, timeout_ms := -1) -> Tcp_Stream, Net_Error`: connects, and gives a blocking stream. `-1` waits as long as the system does. `REFUSED` when nothing listens there, `UNREACHABLE`, `TIMED_OUT` when the time ran out (the half-made socket is closed). A timeout below -1 is `INVALID`; one over 2^31-1 is that long.
+- `tcp_connect_start(endpoint) -> Tcp_Stream, Net_Error` and `tcp_connect_finish(stream) -> Net_Error`: connecting without waiting, for a program that polls. The start gives a non-blocking stream, and `NONE` when it is connected already or `WOULD_BLOCK` when the connect is in progress. When `net_poll` says the stream is `WRITE`, the connect is over, either way, and `tcp_connect_finish` says how: `NONE`, or why it failed (`REFUSED`, `UNREACHABLE`, `TIMED_OUT`), or `WOULD_BLOCK` if it is still in progress. `set_non_blocking(stream.socket, false)` makes the stream blocking. Call `tcp_connect_finish` once per connect: after a failure, Linux gives the socket's error to the first call only, so a second gives `NOT_CONNECTED` there, where Windows gives the failure again.
+- `stream_read(stream, buffer: []u8) -> int, Net_Error`: waits for at least a byte and reads up to the buffer's size: how many. 0 and `NONE`: the peer ended its side. An empty buffer is `INVALID`, as 0 would read as the end.
+- `stream_write(stream, data: []u8) -> int, Net_Error`: waits until the system takes some: how many bytes it took, which may be fewer than all. Writing to a connection the peer has closed is `RESET` on both systems, and never kills the program (Linux's `SIGPIPE` is turned off for each send).
+- `stream_write_all(stream, data: []u8) -> Net_Error`: writes it all, in as many calls as it takes. On a non-blocking stream it stops with `WOULD_BLOCK` when the system takes no more, having written a part it doesn't say: write such a stream with `stream_write`, which says how much went.
+- `stream_shutdown(stream, how: Shutdown) -> Net_Error`: ends the reading, the writing or both. Ending the writing tells the peer, who reads 0 and `NONE` after what was written, while this side can go on reading.
+- `stream_close(stream: *Tcp_Stream)`, `tcp_listener_close(listener: *Tcp_Listener)`: close the system's handle and zero the handle, so closing twice, or a handle never opened, does nothing. They are two names because Rig has no overloading.
+- `peer_endpoint(stream) -> Endpoint, Net_Error`: what the stream is connected to.
+- `set_no_delay(stream, on: bool) -> Net_Error`, `set_keep_alive(stream, on: bool) -> Net_Error`.
+
+## UDP (`udp.rig`)
+
+- `Udp_Socket`: a `socket: Socket`. `MAX_DATAGRAM`: 65535, the most a datagram holds.
+- `udp_bind(endpoint) -> Udp_Socket, Net_Error`: binds, to receive at and send from (port 0 for any free port). `udp_open(family) -> Udp_Socket, Net_Error`: a socket that isn't bound, for sending; the system binds it to a free port on the first send.
+- `udp_send_to(udp, data: []u8, to: Endpoint) -> int, Net_Error`: sends one datagram: all of it, or none and an error. `udp_receive_from(udp, buffer: []u8) -> int, Endpoint, Net_Error`: waits for a datagram and gives how many bytes of it fit in the buffer, and the sender's endpoint. A datagram longer than the buffer is cut, and the read says `MESSAGE_TOO_LONG` with the bytes it kept, on both systems; the rest is lost. A datagram of no bytes is valid, to send and to receive.
+- `udp_connect(udp, endpoint) -> Net_Error`, `udp_send(udp, data) -> int, Net_Error`, `udp_receive(udp, buffer) -> int, Net_Error`: a socket connected to one endpoint sends to it and takes datagrams from it alone (the system drops the others). `udp_send` on a socket that isn't connected is `NOT_CONNECTED`.
+- `udp_close(udp: *Udp_Socket)`, `set_broadcast(udp, on: bool) -> Net_Error`: sending to the broadcast address without it is `ACCESS_DENIED`.
+
+A datagram over 65535 bytes is `MESSAGE_TOO_LONG` with no call to the system, whatever the count's size. An endpoint of the other address family than the socket's (an IPv6 socket and an IPv4 endpoint, or the reverse) is `ADDRESS_NOT_AVAILABLE`, from `udp_send_to` and `udp_connect`.
+
+Where a closed port is reported differs by system, and Network makes it one behaviour. Windows' habit of failing a receive for an earlier send's unreachable port is turned off (`SIO_UDP_CONNRESET`) for an unconnected socket, so an unconnected socket never reports a reset from a closed port. A connected socket does: `udp_receive` gives `REFUSED` on both systems; on Linux `udp_send` may give it first, which Windows doesn't.
+
+## Waiting on many sockets (`poll.rig`)
+
+- `Poll_Events`: flags `READ`, `WRITE`, `ERROR`, `HANG_UP`.
+- `Poll_Item`: a `socket: Socket`, what is wanted of it, `wants: Poll_Events` (`READ`, `WRITE`), and what `net_poll` found, `ready: Poll_Events`.
+- `net_poll(items: []Poll_Item, timeout_ms: int) -> int, Net_Error`: waits until a socket of `items` is ready or the time runs out (`-1`: no limit, 0: doesn't wait), and sets each item's `ready`. Gives how many items are ready, 0 when the time ran out. A timeout below -1 is `INVALID`, one over 2^31-1 is that long. An item whose socket is zeroed is skipped and its `ready` cleared, so a table of clients can keep closed ones' slots; with no item to wait on, it sleeps the timeout, and `INVALID` with no limit as well, as it would never return. A wait that a signal interrupts goes on for the time left.
+
+What is ready: a listener is `READ` when a connection waits to be accepted; a stream when it has data or its peer's end came; a UDP socket when a datagram came. A socket is `WRITE` when a write would take some of its data, and a connect in progress when it is over, either way.
+
+- `HANG_UP` means the peer will send nothing more: it shut down its writing side, or closed, gracefully or not. It always comes with `READ`, wanted or not, and the read says which: 0 bytes and `NONE` for a graceful end, an error such as `RESET` otherwise. The program's own writing side is unaffected: a stream with `HANG_UP` can still be written to until the peer resets it. It is level-triggered: once the peer has shut down its sending side, every poll that includes the socket reports `READ` and `HANG_UP` at once, also when only `WRITE` is wanted, so a program waiting to write on a half-closed stream should expect to wake repeatedly.
+- A socket's error is not a flag of its own. It shows as `READ` (and `HANG_UP` for a stream), and the next call gives it. A UDP socket's (a connected one's unreachable port) is `READ`, and `udp_receive` gives `REFUSED`. A non-blocking connect that failed polls `READ`, `WRITE` and `HANG_UP` together, on both systems, and `tcp_connect_finish` says why.
+- `ERROR` means only a handle the system doesn't know: the socket was closed some other way than through Network. It comes at once, wanted or not.
+
+`net_poll` allocates nothing for up to `POLL_ON_STACK` (64) items; for more it takes room for the system's copy of them from the context's allocator and gives it back before it returns (`NO_RESOURCES` when it can't).
+
+## Timeouts
+
+A socket is one of three: blocking, blocking with a limit, or non-blocking.
+
+- `set_read_timeout(socket, ms)` limits how long `stream_read`, `tcp_accept`, `udp_receive` and `udp_receive_from` wait; `set_write_timeout(socket, ms)` how long `stream_write`, `stream_write_all`, `udp_send` and `udp_send_to` wait for the system to take more. `-1` is no limit (the default), 0 doesn't wait. A value over 2^31-1 (about 24.8 days) is that long; one below -1 is `INVALID`.
+- A read or write that runs out of time gives `TIMED_OUT`, never `WOULD_BLOCK`, and the stream stays usable: it is as it was.
+- `stream_write_all` applies the timeout per wait, not across the whole call: a peer that reads slowly but goes on reading is waited for. When a wait runs out it stops with `TIMED_OUT`, having written a part.
+- Network keeps the timeouts itself, never the system's `SO_RCVTIMEO` and `SO_SNDTIMEO`, which on Windows leave a socket in a state Winsock doesn't define once they fire. They are in a table of 1024 sockets (`MAX_TIMED_SOCKETS`), so keeping them allocates nothing: a 1025th socket with a timeout gets `NO_RESOURCES`. An entry goes when both timeouts are -1, when the socket is made non-blocking, and when it is closed through Network. A program with that many sockets to serve waits on them with `net_poll`.
+- Turning non-blocking on drops a socket's timeouts, and setting a timeout of 0 or more makes it blocking again.
+
+## What it hides between the systems
+
+- **`SIGPIPE`.** Linux kills a program that writes to a connection the peer closed. Network sends with `MSG_NOSIGNAL`, so the write is `RESET` on both systems.
+- **Dual-stack.** The two systems' defaults for an IPv6 socket differ. Network sets `IPV6_V6ONLY`: an IPv6 listener takes IPv6 connections only, on both.
+- **`HANG_UP`.** Linux says `POLLIN` for a peer's half-close and `POLLHUP` only when both directions are down; Windows' `WSAPoll` says `POLLHUP` for a graceful close. Network asks Linux for `POLLRDHUP` too and maps both onto `HANG_UP` (Waiting on many sockets, above). Where `WSAPoll` differs further (a failed non-blocking connect it doesn't report on older Windows, a call with no socket the system knows), the Windows layer puts it right.
+- **`SIO_UDP_CONNRESET`.** Windows' UDP reports a connection reset after an ICMP port-unreachable, even for a socket that isn't connected; Linux's doesn't. Network turns it off, and on again for a connected socket (UDP, above).
+- **Winsock's start-up.** The first call that needs Winsock starts it (`WSAStartup` 2.2), once, with a module-scope flag, and never cleans up; the process's end does. When it fails the call gives `NO_RESOURCES`. Rig has no threads, so the flag needs no lock; when threads come this must be revisited.
+- **Accepted sockets and timeouts**, as above: accepted streams are blocking on both, and a timeout is Network's own on both.
+
+## What allocates
+
+Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, from the allocator they are given, the context's unless another is; the caller frees it. `net_poll` takes memory from the context's allocator for more than 64 items, and frees it before it returns. Copies of a name for the system are freed before a call returns. Nothing else allocates.
+
+## For programs that run
+
+Network is for programs at run time, not for a `#run` or a build program. On Linux the compiler carries a statically linked C library, whose `getaddrinfo` often can't look names up, and rig's own builds are offline (spec 10.9). Windows may happen to work; it isn't promised or tested.
+
+Everything above is public. The system's functions and constants (`system_windows.rig`, `system_linux.rig`) and the helpers of each part (the sockaddr's layout, the timeouts' table, the waiting that timeouts and `tcp_connect` are built on) are `#scope_module`, the module's own. Its tests, `tests/network`, run with `rig test tests/network/NAME.rig`.
