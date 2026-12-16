@@ -9,7 +9,7 @@
 //
 //     #import "Network";
 //
-// What it has so far is its addresses, its errors, its sockets and TCP.
+// What it has so far is its addresses, its errors, its sockets, TCP and UDP.
 // address.rig has Address, Endpoint, parse_address, address_to_string,
 // endpoint_to_string, endpoint and the constants IPV4_ANY, IPV4_LOOPBACK,
 // IPV6_ANY and IPV6_LOOPBACK. error.rig has Net_Error, the one enum of what
@@ -20,7 +20,9 @@
 // tcp.rig has Tcp_Listener and Tcp_Stream, tcp_listen, tcp_accept,
 // tcp_connect, stream_read, stream_write, stream_write_all, stream_shutdown,
 // stream_close, tcp_listener_close, peer_endpoint, set_no_delay and
-// set_keep_alive. Nothing here prints, and nothing ends the program: a
+// set_keep_alive. udp.rig has Udp_Socket, udp_bind, udp_open, udp_send_to,
+// udp_receive_from, udp_connect, udp_send, udp_receive, udp_close and
+// set_broadcast. Nothing here prints, and nothing ends the program: a
 // failure is always returned. Windows' start-up is done by the first call
 // that needs it, so a program has no set-up call to make.
 //
@@ -44,3 +46,4 @@
 #load "system_linux.rig";
 #load "socket.rig";
 #load "tcp.rig";
+#load "udp.rig";

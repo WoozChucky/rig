@@ -42,6 +42,9 @@
     os_connect :: (socket: u64, address: *void, length: s32) -> s32 #foreign ws2_32 "connect";
     os_send :: (socket: u64, data: *void, count: s32, flags: s32) -> s32 #foreign ws2_32 "send";
     os_recv :: (socket: u64, buffer: *void, count: s32, flags: s32) -> s32 #foreign ws2_32 "recv";
+    os_sendto :: (socket: u64, data: *void, count: s32, flags: s32, address: *void, length: s32) -> s32 #foreign ws2_32 "sendto";
+    os_recvfrom :: (socket: u64, buffer: *void, count: s32, flags: s32, address: *void, length: *s32) -> s32 #foreign ws2_32 "recvfrom";
+    os_wsa_ioctl :: (socket: u64, code: u32, input: *void, input_length: u32, output: *void, output_length: u32, returned: *u32, overlapped: *void, completion: *void) -> s32 #foreign ws2_32 "WSAIoctl";
     os_shutdown :: (socket: u64, how: s32) -> s32 #foreign ws2_32 "shutdown";
     os_getsockname :: (socket: u64, address: *void, length: *s32) -> s32 #foreign ws2_32 "getsockname";
     os_getpeername :: (socket: u64, address: *void, length: *s32) -> s32 #foreign ws2_32 "getpeername";
@@ -62,6 +65,7 @@
     LEVEL_SOCKET :: 0xffff;
     LEVEL_TCP :: 6;
     LEVEL_IPV6 :: 41;
+    OPTION_BROADCAST :: 0x20;
     OPTION_KEEP_ALIVE :: 8;
     OPTION_SEND_BUFFER :: 0x1001;
     OPTION_RECEIVE_BUFFER :: 0x1002;
@@ -76,6 +80,11 @@
     // FIONBIO, _IOW('f', 126, u_long): the command that turns a socket's
     // non-blocking mode on or off.
     COMMAND_NON_BLOCKING :: 0x8004667e;
+
+    // SIO_UDP_CONNRESET: the WSAIoctl code that turns on or off Windows'
+    // habit of failing a UDP socket's next receive (WSAECONNRESET) after an
+    // earlier send met an ICMP port-unreachable.
+    CODE_UDP_CONNRESET :: 0x9800000c;
 
     // INVALID_SOCKET, ~0.
     INVALID_SYSTEM_SOCKET :: 18446744073709551615;
@@ -135,7 +144,9 @@
 
     // A new socket of family (AF_INET or AF_INET6) and kind (SOCK_STREAM or
     // SOCK_DGRAM), with Winsock started first. An IPv6 socket is made IPv6
-    // only, as Linux's can be, so the two systems agree.
+    // only, as Linux's can be, and a datagram socket is made to not fail a
+    // receive for an earlier send's unreachable port (SIO_UDP_CONNRESET off),
+    // so the two systems agree.
     sys_socket :: (family: s32, kind: s32) -> SYSTEM_SOCKET, Net_Error {
         if !ensure_started() { return INVALID_SYSTEM_SOCKET, .NO_RESOURCES; }
         handle := os_socket(family, kind, 0);
@@ -143,6 +154,15 @@
         if family == AF_INET6 {
             error := sys_set_option(handle, LEVEL_IPV6, OPTION_IPV6_ONLY, 1);
             if error != .NONE {
+                os_closesocket(handle);
+                return INVALID_SYSTEM_SOCKET, error;
+            }
+        }
+        if kind == SOCK_DGRAM {
+            off: u32 = 0;
+            returned: u32 = 0;
+            if os_wsa_ioctl(handle, CODE_UDP_CONNRESET, *off, 4, null, 0, *returned, null, null) != 0 {
+                error := last_error();
                 os_closesocket(handle);
                 return INVALID_SYSTEM_SOCKET, error;
             }
@@ -215,6 +235,43 @@
             if got >= 0 { return cast(int) got, .NONE; }
             code := system_error();
             if is_interrupt(code) { continue; }
+            return 0, map_system_error(code);
+        }
+        return 0, .OTHER;
+    }
+
+    // Sends up to count bytes of data as one datagram to the sockaddr at
+    // address, length bytes long: how many went. A count over what the
+    // system's int holds is more than a datagram holds, and is
+    // MESSAGE_TOO_LONG without a call.
+    sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32) -> int, Net_Error {
+        if count > 0x40000000 { return 0, .MESSAGE_TOO_LONG; }
+        want := count;
+        while true {
+            sent := os_sendto(handle, data, cast(s32) want, 0, address, length);
+            if sent >= 0 { return cast(int) sent, .NONE; }
+            code := system_error();
+            if is_interrupt(code) { continue; }
+            return 0, map_system_error(code);
+        }
+        return 0, .OTHER;
+    }
+
+    // Receives one datagram of up to count bytes into buffer, writing the
+    // sender's sockaddr to address, whose room is at length: how many bytes
+    // it kept. A datagram longer than count is cut, and the call says
+    // MESSAGE_TOO_LONG, with the count it kept (WSAEMSGSIZE).
+    sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32) -> int, Net_Error {
+        want := count;
+        if want > 0x40000000 { want = 0x40000000; }
+        room := length.*;
+        while true {
+            length.* = room;
+            got := os_recvfrom(handle, buffer, cast(s32) want, 0, address, length);
+            if got >= 0 { return cast(int) got, .NONE; }
+            code := system_error();
+            if is_interrupt(code) { continue; }
+            if code == 10040 { return want, .MESSAGE_TOO_LONG; }
             return 0, map_system_error(code);
         }
         return 0, .OTHER;

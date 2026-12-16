@@ -1,0 +1,301 @@
+// Network's UDP over the loopback interface: sending and receiving, a
+// connected socket, a datagram longer than the buffer, what Windows would
+// make of an unreachable port, the broadcast option, a zeroed handle and
+// the argument sizes that must not end the program. IPv6 cases skip where
+// the machine has no ::1.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// text's bytes as a view, for udp_send_to.
+bytes_of :: (text: string) -> []u8 {
+    view: []u8;
+    view.data = text.data;
+    view.count = text.count;
+    return view;
+}
+
+// The count bytes at data as a view.
+view_of :: (data: *u8, count: int) -> []u8 {
+    view: []u8;
+    view.data = data;
+    view.count = count;
+    return view;
+}
+
+// Binds port 0 of address. False, with t marked skipped, when address is
+// IPv6 and the machine has no such address; false, with a failure, when it
+// fails otherwise.
+bind_on :: (t: *Test_State, address: Address) -> Udp_Socket, bool {
+    udp, error := udp_bind(endpoint(address, 0));
+    if error == .ADDRESS_NOT_AVAILABLE && address.family == .IPV6 {
+        skip(t, "no IPv6 loopback");
+        return udp, false;
+    }
+    expect_equal(t, error, Net_Error.NONE);
+    return udp, error == .NONE;
+}
+
+// Where udp is bound, with the port's being chosen checked.
+where_is :: (t: *Test_State, udp: Udp_Socket) -> Endpoint {
+    where, error := local_endpoint(udp.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    expect(t, where.port != 0, "the system picked a port");
+    return where;
+}
+
+// Whether the bytes at data are the text's.
+same_text :: (data: *u8, text: string) -> bool {
+    i := 0;
+    while i < text.count {
+        if data[i] != text[i] { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// A datagram from an unbound socket arrives whole, with the sender's
+// address and port.
+send_receive :: (t: *Test_State, address: Address) {
+    receiver, ok := bind_on(t, address);
+    defer udp_close(*receiver);
+    if !ok { return; }
+    where := where_is(t, receiver);
+
+    // A sender bound to the loopback is seen at exactly its own endpoint.
+    sender, error := udp_bind(endpoint(address, 0));
+    defer udp_close(*sender);
+    expect_equal(t, error, Net_Error.NONE);
+    sent, error2 := udp_send_to(sender, bytes_of("ping"), where);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, sent, 4);
+    buffer: [64]u8;
+    got, from, error3 := udp_receive_from(receiver, view_of(*buffer[0], 64));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 4);
+    expect(t, same_text(*buffer[0], "ping"), "the bytes are ping");
+    mine, error4 := local_endpoint(sender.socket);
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, from, mine);
+
+    // A sender that is only open is bound by the system on its first send:
+    // to some address of the machine, so the port is what is compared.
+    opener, error5 := udp_open(address.family);
+    defer udp_close(*opener);
+    expect_equal(t, error5, Net_Error.NONE);
+    sent, error2 = udp_send_to(opener, bytes_of("pong"), where);
+    expect_equal(t, error2, Net_Error.NONE);
+    got, from, error3 = udp_receive_from(receiver, view_of(*buffer[0], 64));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 4);
+    expect(t, same_text(*buffer[0], "pong"), "the bytes are pong");
+    named, error6 := local_endpoint(opener.socket);
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, from.port, named.port);
+    expect_equal(t, from.address, address);
+}
+
+test_send_receive_ipv4 :: (t: *Test_State) #test {
+    send_receive(t, IPV4_LOOPBACK);
+}
+
+test_send_receive_ipv6 :: (t: *Test_State) #test {
+    send_receive(t, IPV6_LOOPBACK);
+}
+
+// Two sockets connected to each other send and receive with no address.
+connected :: (t: *Test_State, address: Address) {
+    a, ok := bind_on(t, address);
+    defer udp_close(*a);
+    if !ok { return; }
+    b, error := udp_bind(endpoint(address, 0));
+    defer udp_close(*b);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, udp_connect(a, where_is(t, b)), Net_Error.NONE);
+    expect_equal(t, udp_connect(b, where_is(t, a)), Net_Error.NONE);
+
+    sent, error2 := udp_send(a, bytes_of("hello"));
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, sent, 5);
+    buffer: [16]u8;
+    got, error3 := udp_receive(b, view_of(*buffer[0], 16));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 5);
+    expect(t, same_text(*buffer[0], "hello"), "the bytes are hello");
+
+    sent, error2 = udp_send(b, bytes_of("hi"));
+    expect_equal(t, error2, Net_Error.NONE);
+    got, error3 = udp_receive(a, view_of(*buffer[0], 16));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 2);
+}
+
+test_connected_ipv4 :: (t: *Test_State) #test {
+    connected(t, IPV4_LOOPBACK);
+}
+
+test_connected_ipv6 :: (t: *Test_State) #test {
+    connected(t, IPV6_LOOPBACK);
+}
+
+// A datagram longer than the buffer is cut: the bytes that fit, and
+// MESSAGE_TOO_LONG, from either receive, on both systems. The next datagram
+// is not harmed.
+truncated :: (t: *Test_State, address: Address) {
+    a, ok := bind_on(t, address);
+    defer udp_close(*a);
+    if !ok { return; }
+    b, error := udp_open(address.family);
+    defer udp_close(*b);
+    expect_equal(t, error, Net_Error.NONE);
+    where := where_is(t, a);
+
+    big: [100]u8;
+    i := 0;
+    while i < 100 {
+        big[i] = cast(u8) i;
+        i += 1;
+    }
+    sent, error2 := udp_send_to(b, view_of(*big[0], 100), where);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, sent, 100);
+    small: [10]u8;
+    got, from, error3 := udp_receive_from(a, view_of(*small[0], 10));
+    expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
+    expect_equal(t, got, 10);
+    expect_equal(t, small[0], 0);
+    expect_equal(t, small[9], 9);
+    expect(t, from.port != 0, "the sender is known");
+
+    sent, error2 = udp_send_to(b, bytes_of("next"), where);
+    expect_equal(t, error2, Net_Error.NONE);
+    got, from, error3 = udp_receive_from(a, view_of(*small[0], 10));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 4);
+
+    // A connected receive is cut the same way.
+    expect_equal(t, udp_connect(b, where), Net_Error.NONE);
+    expect_equal(t, udp_connect(a, where_is(t, b)), Net_Error.NONE);
+    sent, error2 = udp_send(b, view_of(*big[0], 100));
+    expect_equal(t, error2, Net_Error.NONE);
+    got, error3 = udp_receive(a, view_of(*small[0], 10));
+    expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
+    expect_equal(t, got, 10);
+    expect_equal(t, small[9], 9);
+}
+
+test_truncated_ipv4 :: (t: *Test_State) #test {
+    truncated(t, IPV4_LOOPBACK);
+}
+
+test_truncated_ipv6 :: (t: *Test_State) #test {
+    truncated(t, IPV6_LOOPBACK);
+}
+
+// Windows reports an earlier send's ICMP port-unreachable as a reset on the
+// next receive unless it is turned off; here it must not, on either system.
+test_no_reset_after_unreachable :: (t: *Test_State) #test {
+    closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    dead := where_is(t, closed);
+    udp_close(*closed);
+
+    a, error2 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*a);
+    expect_equal(t, error2, Net_Error.NONE);
+    sent, error3 := udp_send_to(a, bytes_of("anyone"), dead);
+    expect_equal(t, error3, Net_Error.NONE);
+    // Time for the unreachable message to come back.
+    sleep_milliseconds(100);
+
+    other, error4 := udp_open(Address_Family.IPV4);
+    defer udp_close(*other);
+    expect_equal(t, error4, Net_Error.NONE);
+    sent, error3 = udp_send_to(other, bytes_of("hi"), where_is(t, a));
+    expect_equal(t, error3, Net_Error.NONE);
+    buffer: [16]u8;
+    got, from, error5 := udp_receive_from(a, view_of(*buffer[0], 16));
+    expect_equal(t, error5, Net_Error.NONE);
+    expect_equal(t, got, 2);
+}
+
+test_broadcast_option :: (t: *Test_State) #test {
+    u, error := udp_open(Address_Family.IPV4);
+    defer udp_close(*u);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, set_broadcast(u, true), Net_Error.NONE);
+    expect_equal(t, set_broadcast(u, false), Net_Error.NONE);
+}
+
+test_zeroed :: (t: *Test_State) #test {
+    u: Udp_Socket;
+    buffer: [4]u8;
+    expect_equal(t, udp_connect(u, endpoint(IPV4_LOOPBACK, 9)), Net_Error.INVALID);
+    sent, error := udp_send(u, bytes_of("x"));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error, Net_Error.INVALID);
+    sent, error = udp_send_to(u, bytes_of("x"), endpoint(IPV4_LOOPBACK, 9));
+    expect_equal(t, error, Net_Error.INVALID);
+    got, error2 := udp_receive(u, view_of(*buffer[0], 4));
+    expect_equal(t, got, 0);
+    expect_equal(t, error2, Net_Error.INVALID);
+    got2, from, error3 := udp_receive_from(u, view_of(*buffer[0], 4));
+    expect_equal(t, error3, Net_Error.INVALID);
+    expect_equal(t, set_broadcast(u, true), Net_Error.INVALID);
+    udp_close(*u);
+    udp_close(*u);
+    print("standard output still works\n");
+}
+
+// An unconnected socket can't send without an address, and a connected one
+// takes datagrams of no bytes.
+test_empty_and_unconnected :: (t: *Test_State) #test {
+    a, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*a);
+    expect_equal(t, error, Net_Error.NONE);
+    b, error2 := udp_open(Address_Family.IPV4);
+    defer udp_close(*b);
+    expect_equal(t, error2, Net_Error.NONE);
+    nothing: []u8;
+    sent, error3 := udp_send_to(b, nothing, where_is(t, a));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, sent, 0);
+    buffer: [4]u8;
+    got, from, error4 := udp_receive_from(a, view_of(*buffer[0], 4));
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, got, 0);
+
+    sent, error3 = udp_send(b, bytes_of("x"));
+    expect(t, error3 != Net_Error.NONE, "no peer to send to");
+}
+
+// A count no s32 holds must not end the program: it is more than a datagram
+// holds, so it is MESSAGE_TOO_LONG, and the system refuses it before it
+// reads the bytes, which are fewer than the count says.
+test_oversize_send :: (t: *Test_State) #test {
+    a, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*a);
+    expect_equal(t, error, Net_Error.NONE);
+    b, error2 := udp_open(Address_Family.IPV4);
+    defer udp_close(*b);
+    expect_equal(t, error2, Net_Error.NONE);
+    data: [8]u8;
+    sent, error3 := udp_send_to(b, view_of(*data[0], 1 << 33), where_is(t, a));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
+
+    // So is a count that fits an s32 but not a datagram (the bytes are
+    // there, though the system never reads them).
+    big: [70000]u8;
+    sent, error3 = udp_send_to(b, view_of(*big[0], 70000), where_is(t, a));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
+}
+
+test_family_mismatch :: (t: *Test_State) #test {
+    a, error := udp_open(Address_Family.IPV4);
+    defer udp_close(*a);
+    expect_equal(t, error, Net_Error.NONE);
+    sent, error2 := udp_send_to(a, bytes_of("x"), endpoint(IPV6_LOOPBACK, 9));
+    expect(t, error2 != Net_Error.NONE, "an IPv4 socket can't send to IPv6");
+}
