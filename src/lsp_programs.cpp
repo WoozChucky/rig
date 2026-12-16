@@ -989,9 +989,10 @@ static Program_Mode lsp_mode_of(Lsp_Programs_Work *work, s64 root) {
 // Lists a program whose main file is `main`, with `mode`: its files the
 // last closure's when `scanned`, else its main file's alone. A main file
 // listed already keeps its place, and its mode unless `program` (the main
-// setting's) says otherwise.
+// setting's) says otherwise. `alone`: an open document's, checked alone
+// (Lsp_Program.alone).
 static void lsp_list_program(Lsp_Programs_Work *work, String main, String key, Program_Mode mode, bool scanned,
-                             bool program) {
+                             bool program, bool alone) {
     s64 *known = table_get(&work->listed, key);
     if (known) {
         if (program) work->programs[*known].mode = PROGRAM_MODE_PROGRAM;
@@ -1001,6 +1002,7 @@ static void lsp_list_program(Lsp_Programs_Work *work, String main, String key, P
     p.main = string_copy(work->arena, main);
     p.key = string_copy(work->arena, key);
     p.mode = mode;
+    p.alone = alone;
     if (scanned) {
         for (s64 i = 0; i < work->closure.count; i++) {
             array_add(&p.files, string_copy(work->arena, work->files[work->closure[i]].file->key));
@@ -1018,16 +1020,16 @@ static void lsp_list_file(Lsp_Programs_Work *work, s64 i, s32 mode, bool program
     lsp_closure(work, i, work->own_context[i]);
     Program_Mode m = mode >= 0 ? (Program_Mode)mode : lsp_mode_of(work, i);
     const Scanned_File *f = work->files[i].file;
-    lsp_list_program(work, f->path, f->key, m, true, program);
+    lsp_list_program(work, f->path, f->key, m, true, program, false);
 }
 
 // Whether two lists of programs are the same: each program, its id, main
-// file, mode and files, in the same order.
+// file, mode, files and whether it's checked alone, in the same order.
 static bool lsp_same_programs(Array<Lsp_Program> x, Array<Lsp_Program> y) {
     if (x.count != y.count) return false;
     for (s64 i = 0; i < x.count; i++) {
         if (x[i].id != y[i].id || x[i].mode != y[i].mode || !string_eq(x[i].main, y[i].main) ||
-            x[i].files.count != y[i].files.count) {
+            x[i].alone != y[i].alone || x[i].files.count != y[i].files.count) {
             return false;
         }
         for (s64 k = 0; k < x[i].files.count; k++) {
@@ -1213,7 +1215,7 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
         if (i) {
             lsp_list_file(&work, *i, PROGRAM_MODE_PROGRAM, true);
         } else {
-            lsp_list_program(&work, w->mains[m], key, PROGRAM_MODE_PROGRAM, false, true);
+            lsp_list_program(&work, w->mains[m], key, PROGRAM_MODE_PROGRAM, false, true, false);
         }
     }
     for (s64 d = 0; d < open_paths.count; d++) {
@@ -1221,7 +1223,7 @@ bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *
         if (!is_rig_file(open_paths[d]) || table_get(&work.index, key) || workspace_is_library(w, open_paths[d])) {
             continue;
         }
-        lsp_list_program(&work, open_paths[d], key, PROGRAM_MODE_PROGRAM, false, false);
+        lsp_list_program(&work, open_paths[d], key, PROGRAM_MODE_PROGRAM, false, false, true);
     }
 
     // The ids: a program keeps its own while its main file's key and its

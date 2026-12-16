@@ -912,4 +912,5 @@ int main(int argc, char **argv) {
 #include "test_lsp.cpp"
 #include "test_lsp_programs.cpp"
 #include "test_lsp_checks.cpp"
+#include "test_lsp_diagnostics.cpp"
 #include "test_lsp_check.cpp"

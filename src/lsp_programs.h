@@ -225,6 +225,11 @@ struct Lsp_Program {
     // Its closure's keys: its main file's, then those it reaches, at any
     // depth, among the scanned files.
     Array<String> files;
+    // An open document the scan doesn't hold, checked alone: a file under
+    // no workspace folder, or one the exclude setting leaves out. Its
+    // diagnostics are its main file's alone (the design's section 4): what
+    // its check finds in the files it loads isn't the workspace's to show.
+    bool alone;
 };
 
 // The workspace: its scanned files and its programs. Owned by the server's

@@ -22,14 +22,19 @@
 // each file the editor says changed on the disk, and logs them. It checks
 // each program in a child process of its own, rig lsp-check (Checks,
 // below), when lsp_checks.h's scheduler says so, and keeps each program's
-// answer. It publishes no diagnostics and answers no question about the
-// code yet: those read the answers (issue #311's second part).
+// answer. From the answers it publishes each file's diagnostics, in every
+// file of the project, open or not: those of every program whose index
+// lists it, the same one once (lsp_diagnostics.h), at their places in the
+// file's text now, worked out again as each check ends and sent when they
+// differ from what the editor has. It answers no question about the code
+// yet: those read the answers too (issues #313-#315).
 
 #pragma once
 
 #include "base.h"
 #include "json.h"
 #include "lsp_checks.h"
+#include "lsp_diagnostics.h"
 #include "lsp_index.h"
 #include "lsp_os.h"
 #include "lsp_programs.h"

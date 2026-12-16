@@ -1,0 +1,14 @@
+// The folder shared: a.rig and b.rig, two programs, both load shared.rig,
+// in which each finds the same error. It's published once, whichever check
+// ends first: the second's answer changes nothing. Opened with the error
+// fixed, the first check to end publishes none, with the document's
+// version: the other program's index read the disk's text, which no
+// longer is the file's, so its error there waits for its own check, which
+// then finds none too, and sends nothing.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/shared","name":"shared"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/shared/shared.rig","languageId":"rig","version":1,"text":"f :: () { }\n"}}}
+{"jsonrpc":"2.0","id":3,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

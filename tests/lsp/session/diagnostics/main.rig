@@ -1,0 +1,5 @@
+#load "world.rig";
+
+main :: () {
+    s := "é😀"; greet(nosuch);
+}

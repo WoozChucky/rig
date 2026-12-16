@@ -1,0 +1,22 @@
+// The folder diagnostics: main.rig, which loads world.rig, calls greet with
+// a name that isn't declared, after a string of é (one UTF-16 unit, two
+// bytes) and 😀 (two units, four bytes), so the error is at UTF-16
+// characters 22-28 of line 3. Published once the first check ends, as a
+// closed file's, with no version. Opened with the disk's text, nothing is
+// checked or sent. The error fixed in the editor: the check of the open
+// text publishes none, with the document's version. Another one made, at
+// version 3: published at its own place. Closed, the file is the disk's
+// again, which its check finds the first error in, with no version.
+// rig/idle waits for each check's end.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/diagnostics","name":"diagnostics"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/diagnostics/main.rig","languageId":"rig","version":1,"text":"#load \"world.rig\";\n\nmain :: () {\n    s := \"é😀\"; greet(nosuch);\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/diagnostics/main.rig","version":2},"contentChanges":[{"range":{"start":{"line":3,"character":22},"end":{"line":3,"character":28}},"text":"1"}]}}
+{"jsonrpc":"2.0","id":3,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/diagnostics/main.rig","version":3},"contentChanges":[{"range":{"start":{"line":3,"character":22},"end":{"line":3,"character":23}},"text":"oops"}]}}
+{"jsonrpc":"2.0","id":4,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"@SESSIONS@/diagnostics/main.rig"}}}
+{"jsonrpc":"2.0","id":5,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

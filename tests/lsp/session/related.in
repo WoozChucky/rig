@@ -1,0 +1,9 @@
+// The folder related: the generic bigger, given a struct, compares two of
+// them, which its instance's check refuses in bigger's body, with the line
+// that says where the instance comes from. A client that can show related
+// information gets that line as one, its range the name written there.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/related","name":"related"}],"capabilities":{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

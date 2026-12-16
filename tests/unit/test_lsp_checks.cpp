@@ -22,7 +22,14 @@
 // couldn't be loaded, the marks of the open texts a check read and what a
 // file of its index maps through now (a document's edits since, a closed
 // file's disk, a stale text), the edits forgotten once nothing maps
-// through them, and a file's programs by what their indexes list.
+// through them, and a file's programs by what their indexes list. Then
+// rig/idle, the barrier. Last, the diagnostics published from those
+// indexes: each file's, closed ones included, cleared once fixed and never
+// sent twice the same; a file two programs load, its diagnostics joined;
+// positions moved by the edits made while the check ran, one inside an
+// edit left out; a document opened under another URI than its file was
+// published under; a program checked alone, showing its main file's
+// alone; and the check setting turned off and on.
 
 #include "test.h"
 
@@ -1951,4 +1958,295 @@ TEST(lsp_events_put_back_in_order) {
     }
     array_free(&held);
     array_free(&taken);
+}
+
+// ---------------------------------------------------------------------------
+// The diagnostics published (lsp.cpp's lsp_publish_files), with the
+// stand-in's mode index
+
+// A publishDiagnostics body's start, up to its URI's closing quote: what
+// every publish of the file named `uri` starts with.
+static String checks_publish_start(Arena *a, String uri) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":"
+                         "{\"uri\":\"" STR_FMT "\"",
+                         STR_ARG(uri));
+}
+
+// The publishDiagnostics body for the file named `uri`, with `version`
+// (none when negative) and the diagnostics `items`, each written out
+// (checks_diagnostic), with commas between them; a line break after it.
+static String checks_publish(Arena *a, String uri, s64 version, String items) {
+    String with_version = version >= 0 ? string_printf(a, ",\"version\":%lld", (long long)version) : String{};
+    return string_printf(a, STR_FMT STR_FMT ",\"diagnostics\":[" STR_FMT "]}}\n", STR_ARG(checks_publish_start(a, uri)),
+                         STR_ARG(with_version), STR_ARG(items));
+}
+
+// One diagnostic of a publish, from (l1,c1) to (l2,c2), with `message`, as
+// the server writes it.
+static String checks_diagnostic(Arena *a, s64 l1, s64 c1, s64 l2, s64 c2, const char *message) {
+    return string_printf(a,
+                         "{\"range\":{\"start\":{\"line\":%lld,\"character\":%lld},\"end\":{\"line\":%lld,"
+                         "\"character\":%lld}},\"severity\":1,\"source\":\"rig\",\"message\":\"%s\"}",
+                         (long long)l1, (long long)c1, (long long)l2, (long long)c2, message);
+}
+
+// The last publish of the file named `uri` in `bodies`, a line each, its
+// line break included; "" when there is none.
+static String checks_last_publish(Arena *a, String bodies, String uri) {
+    String start = checks_publish_start(a, uri);
+    String last = {};
+    for (s64 at = 0; at < bodies.count;) {
+        s64 end = at;
+        while (end < bodies.count && bodies.data[end] != '\n') end++;
+        String line = string_slice(bodies, at, end < bodies.count ? end + 1 - at : end - at);
+        if (line.count >= start.count && memcmp(line.data, start.data, (size_t)start.count) == 0) last = line;
+        at = end + 1;
+    }
+    return string_copy(a, last);
+}
+
+// How many publishDiagnostics bodies `bodies` holds.
+static s64 checks_publish_count(String bodies) {
+    return count_of(bodies, "\"method\":\"textDocument/publishDiagnostics\"");
+}
+
+// A didChange of the file at `path`, as `version`, replacing (l1,c1)-(l2,c2)
+// with `text`.
+static String checks_edit(Arena *a, String path, s64 version, s64 l1, s64 c1, s64 l2, s64 c2, const char *text) {
+    Json_Writer w = {};
+    json_write_string(&w, str(text));
+    String text_json = json_take(a, &w);
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":"
+                         "{\"uri\":\"" STR_FMT "\",\"version\":%lld},\"contentChanges\":[{\"range\":{\"start\":"
+                         "{\"line\":%lld,\"character\":%lld},\"end\":{\"line\":%lld,\"character\":%lld}},"
+                         "\"text\":" STR_FMT "}]}}",
+                         STR_ARG(lsp_uri_from_path(a, path)), (long long)version, (long long)l1, (long long)c1,
+                         (long long)l2, (long long)c2, STR_ARG(text_json));
+}
+
+static const char *const CHECKS_WORLD = "greet :: () {}\n";
+
+// main.json, listing main.rig (with `main_text`) and world.rig, and the
+// diagnostics `diagnostics` (JSON items).
+static String checks_main_index(Checks_Test *t, const char *main_text, const char *diagnostics) {
+    return string_printf(&t->arena, "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":[%s]}",
+                         STR_ARG(checks_index_file(&t->arena, t->main, main_text)),
+                         STR_ARG(checks_index_file(&t->arena, t->world, CHECKS_WORLD)), diagnostics);
+}
+
+TEST(lsp_diagnostics_published) {
+    // main.rig's index gives one in each file: both are published, as
+    // closed files with no version, their positions from the disk's texts.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_published", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN,
+                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\"},"
+                                         "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String bodies = checks_bodies(&t);
+    String main_m = checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 1, 1, 1, 7, "m"));
+    String world_w = checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"));
+    // In the byte order of their paths.
+    CHECK(contains(bodies, string_cstr(&t.arena, string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(main_m),
+                                                                 STR_ARG(world_w)))));
+    CHECK_EQ(checks_publish_count(bodies), 2);
+    // Fixed, on the disk: both cleared.
+    const char *fixed = "#load \"world.rig\";\nmain :: () { }\n";
+    programs_write(&t.arena, t.folder, "main.rig", fixed);
+    checks_write_index(&t, "main", checks_main_index(&t, fixed, ""));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    bodies = checks_bodies(&t);
+    CHECK(contains(bodies, string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, {}))));
+    CHECK(contains(bodies, string_cstr(&t.arena, checks_publish(&t.arena, world_uri, -1, {}))));
+    CHECK_EQ(checks_publish_count(bodies), 2);
+    // Checked again with the same answer: nothing more is sent.
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_two_programs) {
+    // w.rig, which a.rig and b.rig both load: each program's diagnostics in
+    // it, the one they share once, sorted by place.
+    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    const char *w_text = "x := 1;\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_two_programs", "index");
+    programs_write(&t.arena, t.folder, "a.rig", loads);
+    programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "w.rig", w_text);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":1,\"range\":[0,1],\"message\":\"x\"},"
+                                     "{\"file\":1,\"range\":[2,3],\"message\":\"y\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, a_path, loads)),
+                                     STR_ARG(checks_index_file(&t.arena, w_path, w_text))));
+    checks_write_index(&t, "b",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":1,\"range\":[2,3],\"message\":\"y\"},"
+                                     "{\"file\":1,\"range\":[4,5],\"message\":\"z\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, b_path, loads)),
+                                     STR_ARG(checks_index_file(&t.arena, w_path, w_text))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    String w_uri = lsp_uri_from_path(&t.arena, w_path);
+    String bodies = checks_bodies(&t);
+    String xyz = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT,
+                               STR_ARG(checks_diagnostic(&t.arena, 0, 0, 0, 1, "x")),
+                               STR_ARG(checks_diagnostic(&t.arena, 0, 2, 0, 3, "y")),
+                               STR_ARG(checks_diagnostic(&t.arena, 0, 4, 0, 5, "z")));
+    CHECK_STR(checks_last_publish(&t.arena, bodies, w_uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, w_uri, -1, xyz)));
+    // b.rig's program finds nothing now: a.rig's are left.
+    checks_write_index(&t, "b",
+                       string_printf(&t.arena, "{\"files\":[" STR_FMT "," STR_FMT "]}",
+                                     STR_ARG(checks_index_file(&t.arena, b_path, loads)),
+                                     STR_ARG(checks_index_file(&t.arena, w_path, w_text))));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    String xy = string_printf(&t.arena, STR_FMT "," STR_FMT, STR_ARG(checks_diagnostic(&t.arena, 0, 0, 0, 1, "x")),
+                              STR_ARG(checks_diagnostic(&t.arena, 0, 2, 0, 3, "y")));
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), w_uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, w_uri, -1, xy)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_follow_later_edits) {
+    // main.rig open and saved, which starts its check, then edited twice
+    // while it runs: two lines put before everything, and the "::" on what
+    // is then line 2 made ":=". Its index's positions move with the edits;
+    // the one inside the second edit is left out, until the next check.
+    const char *text = "main :: () {\n    x := q;\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_follow_later_edits", "index", nullptr, "500");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":0,\"range\":[22,23],\"message\":\"unknown identifier 'q'\"},"
+                                     "{\"file\":0,\"range\":[5,9],\"message\":\"p\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, text))));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    // The disk's text isn't the index's: nothing to publish.
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, text), now);
+    lsp_handle(t.server, checks_save(&t.arena, t.main), now);
+    lsp_run_checks(t.server, now);
+    CHECK_EQ(t.server->runs.count, 2);  // world.rig, a program of its own now, too
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 0, 0, 0, 0, "\n\n"), now);
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 3, 2, 5, 2, 7, ":="), now);
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String q = checks_diagnostic(&t.arena, 3, 9, 3, 10, "unknown identifier 'q'");
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, 3, q)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_uri_spelling) {
+    // main.rig's diagnostics, published under the URI its path makes; then
+    // the editor opens it as file://localhost/..., the same file, with the
+    // disk's text, so nothing is checked: the first URI is cleared, and the
+    // diagnostics go to the document's, with its version.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_uri_spelling", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String m = checks_diagnostic(&t.arena, 1, 1, 1, 7, "m");
+    CHECK(contains(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, m))));
+    CHECK(starts_with(uri, "file:///"));
+    String localhost = string_printf(&t.arena, "file://localhost/" STR_FMT,
+                                     STR_ARG(string_slice(uri, 8, uri.count - 8)));
+    Json_Writer w = {};
+    json_write_string(&w, str(CHECKS_MAIN));
+    String text_json = json_take(&t.arena, &w);
+    programs_post(t.server, string_printf(&t.arena,
+                                          "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                                          "{\"textDocument\":{\"uri\":\"" STR_FMT "\",\"languageId\":\"rig\","
+                                          "\"version\":1,\"text\":" STR_FMT "}}}",
+                                          STR_ARG(localhost), STR_ARG(text_json)));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    String expected = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, uri, -1, {})),
+                                    STR_ARG(checks_publish(&t.arena, localhost, 1, m)));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_alone) {
+    // loose.rig, which the exclude setting leaves out, is checked alone
+    // while it's open: only its own diagnostics are shown, not those its
+    // check finds in world.rig, which it loads. Closed, its program goes,
+    // and so do they.
+    const char *loose_text = "#load \"world.rig\";\nloose :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_alone", "index");
+    programs_write(&t.arena, t.folder, "loose.rig", loose_text);
+    String loose = path_join(&t.arena, t.folder, str("loose.rig"));
+    checks_write_index(&t, "loose",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"diagnostics\":["
+                                     "{\"file\":0,\"range\":[0,5],\"message\":\"l\"},"
+                                     "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, loose, loose_text)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD))));
+    checks_initialize(&t, "\"exclude\":[\"**/loose.rig\"]");
+    programs_run(t.server);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    programs_post(t.server, programs_document(&t.arena, "didOpen", loose, loose_text));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String uri = lsp_uri_from_path(&t.arena, loose);
+    CHECK_STR(checks_bodies(&t),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, 1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "l"))));
+    programs_post(t.server, programs_document(&t.arena, "didClose", loose, ""));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, {})));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_check_off) {
+    // With the check setting off, every file's diagnostics are cleared; on
+    // again, every program is checked, and they're published again.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_check_off", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN,
+                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\"},"
+                                         "{\"file\":1,\"range\":[0,5],\"message\":\"w\"}"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main), world_uri = lsp_uri_from_path(&t.arena, t.world);
+    String published = string_printf(
+        &t.arena, STR_FMT STR_FMT,
+        STR_ARG(checks_publish(&t.arena, main_uri, -1, checks_diagnostic(&t.arena, 1, 1, 1, 7, "m"))),
+        STR_ARG(checks_publish(&t.arena, world_uri, -1, checks_diagnostic(&t.arena, 0, 0, 0, 5, "w"))));
+    CHECK(contains(checks_bodies(&t), string_cstr(&t.arena, published)));
+    programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"));
+    programs_run(t.server);
+    String cleared = string_printf(&t.arena, STR_FMT STR_FMT, STR_ARG(checks_publish(&t.arena, main_uri, -1, {})),
+                                   STR_ARG(checks_publish(&t.arena, world_uri, -1, {})));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, cleared));
+    programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"onType\"}"));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, published));
+    checks_end(&t);
 }

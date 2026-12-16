@@ -1,0 +1,9 @@
+bigger :: (a: $T, b: T) -> T {
+    if b > a { return b; }
+    return a;
+}
+V :: struct { x: int; }
+main :: () {
+    v: V;
+    w := bigger(v, v);
+}

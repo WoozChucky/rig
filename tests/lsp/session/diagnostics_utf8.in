@@ -1,0 +1,7 @@
+// diagnostics.in's folder, with a client that offers UTF-8 positions: the
+// same error is at bytes 25-31 of line 3, é two bytes and 😀 four.
+{"jsonrpc":"2.0","id":"first","method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/diagnostics","name":"diagnostics"}],"capabilities":{"general":{"positionEncodings":["utf-8"]}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

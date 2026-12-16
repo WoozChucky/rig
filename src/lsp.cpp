@@ -50,6 +50,28 @@
 // as its program's (Program_Answer). Between events the loop waits until
 // the next check is due, at most.
 //
+// A check's end publishes its program's diagnostics (lsp_publish_files).
+// Unless it was stopped, which changes nothing, the files its old answer
+// showed diagnostics in and those its new one shows them in are worked out
+// again, one at a time, in the byte order of their folded paths. A file's
+// are those of every program whose answer's index lists it as a project
+// file (lsp_file_diagnostics): each index's entries in it, mapped from the
+// text the check read to the file's text now, an open document's or the
+// disk's, through the edits since (lsp_answer_file_map, lsp_edits_map),
+// then made the editor's positions; an index whose text of the file no
+// edit leads from, or a range an edit has cut into, gives none there until
+// the next check, which that change asked for. They're joined, sorted and
+// each shown once (lsp_diagnostics_join), written as the notification's
+// diagnostics array, and sent, under the open document's URI and version
+// or, for a closed file, the URI it was last sent under, only when that
+// array isn't the one the file was last sent (Lsp_Published): what didn't
+// change is never sent again, and a file sent none is forgotten, as one
+// never sent any. A program that goes has every file that shows
+// diagnostics worked out again. Nothing is published before initialized,
+// after shutdown, or while the check setting is off, whose turning off
+// sends none to every file that shows some; the answers are kept all the
+// same.
+//
 // rig/idle, a request of Rig's own, is a barrier, for tests (a session's
 // .in can say "now wait for the checks") and editors' tests alike. Its id
 // is kept (Lsp_Server.idle_id) rather than answered, and from then on the
@@ -243,6 +265,33 @@ static void lsp_scan_free(Lsp_Scan *scan) {
     free(scan);
 }
 
+// A file whose diagnostics the editor shows: what it was last sent, which
+// is never sent again (lsp_publish_files). A file sent none is forgotten,
+// as one never sent any, so only those that show some are kept. The three
+// strings are one block on the heap, freed with it.
+struct Lsp_Published {
+    String key;   // os_fold_case of its path
+    String uri;   // the URI they were sent under
+    String sent;  // the diagnostics array, as lsp_diagnostics_json wrote it
+};
+
+static Lsp_Published lsp_published_make(String key, String uri, String sent) {
+    u8 *bytes = (u8 *)heap_realloc(nullptr, (u64)(key.count + uri.count + sent.count + 1));
+    Lsp_Published p = {};
+    p.key = String{bytes, key.count};
+    p.uri = String{bytes + key.count, uri.count};
+    p.sent = String{bytes + key.count + uri.count, sent.count};
+    memcpy(bytes, key.data, (size_t)key.count);
+    memcpy(bytes + key.count, uri.data, (size_t)uri.count);
+    memcpy(bytes + key.count + uri.count, sent.data, (size_t)sent.count);
+    return p;
+}
+
+static void lsp_published_free(Lsp_Published *p) {
+    free((void *)p->key.data);
+    *p = {};
+}
+
 struct Lsp_Server {
     Lsp_Setup setup;
 
@@ -307,6 +356,13 @@ struct Lsp_Server {
     Array<Check_Run *> runs;
     Array<Program_Answer> answers;
     bool texts_changed;
+
+    // The diagnostics: whether the client shows related lines as related
+    // information (capabilities.textDocument.publishDiagnostics.
+    // relatedInformation), and what the editor was last sent for each file
+    // that shows some (lsp_publish_files).
+    bool related_information;
+    Array<Lsp_Published> published;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
     // clock).
@@ -415,6 +471,8 @@ void lsp_server_free(Lsp_Server *s) {
     array_free(&s->runs);
     for (s64 i = 0; i < s->answers.count; i++) lsp_answer_free(&s->answers[i]);
     array_free(&s->answers);
+    for (s64 i = 0; i < s->published.count; i++) lsp_published_free(&s->published[i]);
+    array_free(&s->published);
     checks_free(&s->checks);
     arena_free(&s->scratch);
     free(s);
@@ -771,11 +829,13 @@ static void lsp_log_programs(Lsp_Server *s) {
     }
 }
 
+static void lsp_publish_shown(Lsp_Server *s);
+
 // Works the programs out again, once the first scan is in, from the
 // workspace's files, the main setting and the open documents, and logs
 // them when they change. A program that came is checked now (every one,
 // after the first scan); one that went is forgotten, its check stopped if
-// it runs, and its answer dropped.
+// it runs, and its answer dropped, and with it what that answer showed.
 static void lsp_update_programs(Lsp_Server *s) {
     if (!s->workspace_ready) return;
     Array<String> open = {};
@@ -784,6 +844,7 @@ static void lsp_update_programs(Lsp_Server *s) {
     }
     Array<s64> added = {}, removed = {};
     if (workspace_programs(&s->workspace, open, &added, &removed)) lsp_log_programs(s);
+    bool dropped = false;
     for (s64 i = 0; i < removed.count; i++) {
         checks_forget(&s->checks, removed[i]);
         Program_Answer *answer = lsp_program_answer(s, removed[i]);
@@ -791,8 +852,10 @@ static void lsp_update_programs(Lsp_Server *s) {
             lsp_answer_free(answer);
             *answer = s->answers[s->answers.count - 1];
             s->answers.count--;
+            dropped = true;
         }
     }
+    if (dropped) lsp_publish_shown(s);
     lsp_request_checks(s, added, s->now, 1);
     array_free(&open);
     array_free(&added);
@@ -1449,10 +1512,270 @@ bool lsp_answer_file_map(Lsp_Server *s, const Program_Answer *answer, s32 file, 
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Publishing diagnostics
+
+// Whether diagnostics are published now: after initialized and before
+// shutdown, while the check setting isn't off (and there's a child to
+// check with). The answers are kept meanwhile all the same.
+static bool lsp_publishing(Lsp_Server *s) {
+    return s->initialized && s->state == LSP_RUNNING && lsp_checking(s);
+}
+
+// The entry of `published` for the file whose key is `key`, or -1.
+static s64 lsp_published_index(Lsp_Server *s, String key) {
+    for (s64 i = 0; i < s->published.count; i++) {
+        if (string_eq(s->published[i].key, key)) return i;
+    }
+    return -1;
+}
+
+// Forgets entry `i` of `published`.
+static void lsp_published_forget(Lsp_Server *s, s64 i) {
+    lsp_published_free(&s->published[i]);
+    s->published[i] = s->published[s->published.count - 1];
+    s->published.count--;
+}
+
+// The open document whose file's key is `key`, or -1.
+static s64 lsp_document_of_key(Lsp_Server *s, String key) {
+    for (s64 i = 0; i < s->documents.count; i++) {
+        const Lsp_Document *d = &s->documents[i];
+        if (d->path.count && string_eq(os_fold_case(&s->scratch, d->path), key)) return i;
+    }
+    return -1;
+}
+
+// The URI the file whose key is `key` is published under, in *uri, and the
+// version its diagnostics are of, in *version (-1 for none): an open
+// document's own URI, as the client gave it, and its version; else the URI
+// it was last published under; else its path's (lsp_uri_from_path), the
+// path an index or a program gives (`path`, when the caller has it, else
+// looked for). False when no path is known for it, so there's nothing to
+// send it under.
+static bool lsp_uri_of(Lsp_Server *s, String key, String path, String *uri, s64 *version) {
+    *version = -1;
+    s64 d = lsp_document_of_key(s, key);
+    if (d >= 0) {
+        *uri = s->documents[d].uri;
+        *version = s->documents[d].version;
+        return true;
+    }
+    s64 p = lsp_published_index(s, key);
+    if (p >= 0) {
+        *uri = s->published[p].uri;
+        return true;
+    }
+    for (s64 i = 0; !path.count && i < s->answers.count; i++) {
+        const Lsp_Index *x = s->answers[i].index;
+        s32 file = x ? lsp_index_file(x, key) : -1;
+        if (file >= 0) path = x->files[file].path;
+    }
+    for (s64 i = 0; !path.count && i < s->workspace.programs.count; i++) {
+        if (string_eq(s->workspace.programs[i].key, key)) path = s->workspace.programs[i].main;
+    }
+    if (!path.count) return false;
+    *uri = lsp_uri_from_path(&s->scratch, path);
+    return true;
+}
+
+// Adds to *keys, in the scratch arena, the files the program `p`'s answer
+// shows diagnostics in (lsp_file_diagnostics): its main file for one with
+// no place, and each project file one is in; for a program checked alone,
+// its main file alone. Some may come twice.
+static void lsp_answer_keys(Lsp_Server *s, const Lsp_Program *p, const Program_Answer *answer, Array<String> *keys) {
+    if (!answer || !answer->index) return;
+    const Lsp_Index *x = answer->index;
+    for (s64 i = 0; i < x->diagnostics.count; i++) {
+        s32 file = x->diagnostics[i].file;
+        if (file < 0 || p->alone) {
+            array_add(keys, p->key);
+        } else if (x->files[file].project) {
+            array_add(keys, string_copy(&s->scratch, x->files[file].key));
+        }
+    }
+}
+
+// A file of an answer's index as it is now, looked up once
+// (lsp_answer_file_map): `mapped` false when its entries are stale.
+struct Lsp_Mapped_File {
+    s32 file;
+    bool mapped;
+    Lsp_File_Map map;
+};
+
+// File `file` of `answer`'s index as it is now, from `maps` (this answer's)
+// or looked up and added to them: null when its entries are stale.
+static const Lsp_File_Map *lsp_mapped(Lsp_Server *s, const Program_Answer *answer, s32 file,
+                                      Array<Lsp_Mapped_File> *maps) {
+    for (s64 i = 0; i < maps->count; i++) {
+        if ((*maps)[i].file == file) return (*maps)[i].mapped ? &(*maps)[i].map : nullptr;
+    }
+    Lsp_Mapped_File m = {};
+    m.file = file;
+    m.mapped = lsp_answer_file_map(s, answer, file, &s->scratch, &m.map);
+    array_add(maps, m);
+    return m.mapped ? &(*maps)[maps->count - 1].map : nullptr;
+}
+
+// The range [start, end] of an index's text of a file, mapped to the text
+// it is now (`map`), as the editor's positions: false when an end falls in
+// bytes an edit replaced since. `name`: the range is the name written from
+// `start` on, its end found in the text now (lsp_name_end).
+static bool lsp_map_range(Lsp_Server *s, const Lsp_File_Map *map, s64 start, s64 end, bool name, Lsp_Position *from,
+                          Lsp_Position *to) {
+    if (!lsp_edits_map(map->edits, map->count, &start, &end)) return false;
+    if (name) end = lsp_name_end(map->text, start);
+    *from = lsp_position(map->text, start, s->encoding, map->from_disk);
+    *to = lsp_position(map->text, end, s->encoding, map->from_disk);
+    return true;
+}
+
+// The diagnostics the file whose key is `key` shows (in no order, repeats
+// kept: lsp_diagnostics_join's), added to *ds, which lsp_diagnostics_free
+// frees; their strings are the indexes' and the scratch arena's. For each
+// program, in the workspace's order, with an answer that holds an index:
+// - Those its index has in that file, when the index lists it as a project
+//   file and its text then is one the file's text now maps from
+//   (lsp_answer_file_map): each range mapped through the edits since,
+//   which leaves out one an end of which was in bytes an edit replaced,
+//   until the next check, which that edit asked for.
+// - On its main file, those with no place, at (0,0).
+// - For a program checked alone, only those of its main file.
+// Each related line that names a place in a file of the index whose text
+// maps is a related location, its range the name written there (in the
+// file's text now); the others have none, and are folded into the message
+// (lsp_diagnostics.h).
+static void lsp_file_diagnostics(Lsp_Server *s, String key, Array<Lsp_Diagnostic> *ds) {
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        const Lsp_Program *p = &s->workspace.programs[i];
+        const Program_Answer *answer = lsp_program_answer(s, p->id);
+        if (!answer || !answer->index) continue;
+        bool main = string_eq(p->key, key);
+        if (p->alone && !main) continue;
+        const Lsp_Index *x = answer->index;
+        s32 file = lsp_index_file(x, key);
+        if (file >= 0 && !x->files[file].project) file = -1;
+        Array<Lsp_Mapped_File> maps = {};
+        for (s64 k = 0; k < x->diagnostics.count; k++) {
+            const Lsp_Index_Diagnostic *d = &x->diagnostics[k];
+            Lsp_Diagnostic out = {};
+            if (d->file < 0) {
+                if (!main) continue;
+            } else {
+                if (file < 0 || d->file != file) continue;
+                const Lsp_File_Map *map = lsp_mapped(s, answer, file, &maps);
+                if (!map || !lsp_map_range(s, map, d->start, d->end, false, &out.start, &out.end)) continue;
+            }
+            out.message = d->message;
+            for (s64 r = 0; r < d->related.count; r++) {
+                const Lsp_Index_Related *line = &d->related[r];
+                Lsp_Diagnostic_Related related = {};
+                related.message = line->message;
+                const Lsp_File_Map *map = line->file >= 0 ? lsp_mapped(s, answer, line->file, &maps) : nullptr;
+                const Lsp_Index_File *f = line->file >= 0 ? &x->files[line->file] : nullptr;
+                s64 version = 0;
+                bool placed = map && lsp_map_range(s, map, line->at, line->at, true, &related.start, &related.end) &&
+                              lsp_uri_of(s, f->key, f->path, &related.uri, &version);
+                if (!placed) related.uri = {};  // folded into the message
+                array_add(&out.related, related);
+            }
+            array_add(ds, out);
+        }
+        array_free(&maps);
+    }
+}
+
+// Two keys in byte order, a shorter one before a longer one it starts.
+static int lsp_key_order(String x, String y) {
+    s64 n = x.count < y.count ? x.count : y.count;
+    int c = n ? memcmp(x.data, y.data, (size_t)n) : 0;
+    if (c) return c;
+    return x.count < y.count ? -1 : x.count > y.count ? 1 : 0;
+}
+
+static int lsp_compare_keys(const void *a, const void *b) {
+    return lsp_key_order(*(const String *)a, *(const String *)b);
+}
+
+static int lsp_compare_published(const void *a, const void *b) {
+    return lsp_key_order(((const Lsp_Published *)a)->key, ((const Lsp_Published *)b)->key);
+}
+
+// Sends the file whose key is `key` `ds`, its diagnostics, under `uri`, with
+// `version` (-1 for none), and keeps what it was sent, `sent`, unless that
+// is none.
+static void lsp_send_diagnostics(Lsp_Server *s, String key, String uri, s64 version, Array<Lsp_Diagnostic> ds,
+                                 String sent) {
+    lsp_send(s, lsp_publish_json(&s->scratch, uri, version, ds, s->related_information));
+    s64 at = lsp_published_index(s, key);
+    if (at >= 0) lsp_published_forget(s, at);
+    if (ds.count) array_add(&s->published, lsp_published_make(key, uri, sent));
+}
+
+// Works out again the diagnostics of the files whose keys are `keys`
+// (os_fold_case of their paths; one may come twice), in the byte order of
+// their keys, and sends each one's (textDocument/publishDiagnostics) when
+// they differ from what it was last sent, a file sent nothing counting as
+// sent none. A file published under another URI than the one it is now
+// (an open document's: lsp_uri_of) is first sent none there. Nothing is
+// sent while nothing is published (lsp_publishing).
+static void lsp_publish_files(Lsp_Server *s, Array<String> keys) {
+    if (!lsp_publishing(s) || keys.count == 0) return;
+    qsort(keys.data, (size_t)keys.count, sizeof(String), lsp_compare_keys);
+    for (s64 i = 0; i < keys.count; i++) {
+        String key = keys[i];
+        if (i > 0 && string_eq(keys[i - 1], key)) continue;
+        Array<Lsp_Diagnostic> ds = {};
+        lsp_file_diagnostics(s, key, &ds);
+        lsp_diagnostics_join(&ds);
+        String sent = lsp_diagnostics_json(&s->scratch, ds, s->related_information);
+        String uri = {};
+        s64 version = -1;
+        if (lsp_uri_of(s, key, {}, &uri, &version)) {
+            s64 at = lsp_published_index(s, key);
+            if (at >= 0 && !string_eq(s->published[at].uri, uri)) {
+                lsp_send_diagnostics(s, key, s->published[at].uri, -1, {}, {});
+                at = -1;
+            }
+            if (!string_eq(at >= 0 ? s->published[at].sent : str("[]"), sent)) {
+                lsp_send_diagnostics(s, key, uri, version, ds, sent);
+            }
+        }
+        lsp_diagnostics_free(&ds);
+    }
+}
+
+// Works out again the diagnostics of every file that shows some
+// (lsp_publish_files), after answers were dropped with their programs: a
+// file that showed a dropped answer's diagnostics is among them.
+static void lsp_publish_shown(Lsp_Server *s) {
+    Array<String> keys = {};
+    for (s64 i = 0; i < s->published.count; i++) array_add(&keys, string_copy(&s->scratch, s->published[i].key));
+    lsp_publish_files(s, keys);
+    array_free(&keys);
+}
+
+// Sends none to every file that shows diagnostics, and forgets them, in
+// the byte order of their keys: the check setting turned off.
+static void lsp_clear_published(Lsp_Server *s) {
+    if (s->published.count) {
+        qsort(s->published.data, (size_t)s->published.count, sizeof(Lsp_Published), lsp_compare_published);
+    }
+    for (s64 i = 0; i < s->published.count; i++) {
+        Lsp_Published *p = &s->published[i];
+        s64 d = lsp_document_of_key(s, p->key);
+        s64 version = d >= 0 && string_eq(s->documents[d].uri, p->uri) ? s->documents[d].version : -1;
+        lsp_send(s, lsp_publish_json(&s->scratch, p->uri, version, {}, false));
+        lsp_published_free(p);
+    }
+    s->published.count = 0;
+}
+
 // A check ended (its worker posted it, or it couldn't start): its slot
 // freed, the program checked again when an edit came meanwhile, its end
-// logged and its answer kept, unless its program is gone; then the run is
-// freed.
+// logged, its answer kept and the diagnostics of the files it changes
+// published, unless its program is gone; then the run is freed.
 static void lsp_checked(Lsp_Server *s, Check_Run *run) {
     for (s64 i = 0; i < s->runs.count; i++) {
         if (s->runs[i] == run) {
@@ -1464,10 +1787,21 @@ static void lsp_checked(Lsp_Server *s, Check_Run *run) {
     bool kept = checks_finished(&s->checks, run->program, run->generation, s->now);
     if (kept) {
         lsp_log_check(s, run);
+        // The files the answer showed diagnostics in, and those it shows
+        // now, are published again: a stopped check changes nothing.
+        const Lsp_Program *p = lsp_find_program(s, run->program);
+        bool changed = run->outcome != CHECK_STOPPED && p;
+        Array<String> keys = {};
+        if (changed) lsp_answer_keys(s, p, lsp_program_answer(s, run->program), &keys);
         lsp_keep_answer(s, run);  // its tree stays where run->index points, until the run is freed
         // The answer it replaced, and the run, may have been the last to
         // map through a document's older edits.
         for (s64 i = 0; i < s->documents.count; i++) lsp_forget_edits(s, &s->documents[i]);
+        if (changed) {
+            lsp_answer_keys(s, p, lsp_program_answer(s, run->program), &keys);
+            lsp_publish_files(s, keys);
+        }
+        array_free(&keys);
     }
     if (s->setup.checked) s->setup.checked(s->setup.checked_data, run);
     lsp_run_free(run);
@@ -1569,6 +1903,12 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_bool(json_get(json_get(json_get(capabilities, "workspace"), "didChangeWatchedFiles"), "dynamicRegistration"),
               &watch);
     s->watch_files = watch;
+    // Related lines as related information, when the client shows them;
+    // else in the message (lsp_diagnostics.h).
+    bool related = false;
+    json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "publishDiagnostics"), "relatedInformation"),
+              &related);
+    s->related_information = related;
 
     String client = {}, client_version = {};
     json_string(json_get(json_get(params, "clientInfo"), "name"), &client);
@@ -1789,7 +2129,8 @@ static Lsp_Edit lsp_edit_of_text(String from, String to) {
 // the programs worked out again: a document the scan doesn't hold is a
 // program of its own while it's open. Its programs are checked with its
 // text, unless it's what they read already: the file's on the disk, or the
-// text it held when it was open already.
+// text it held when it was open already. When its file's diagnostics were
+// published under another URI, they move to its own.
 static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     const Json *document = json_get(params, "textDocument");
     String uri = {}, text = {};
@@ -1829,6 +2170,18 @@ static void lsp_did_open(Lsp_Server *s, String method, const Json *params) {
     if (d->path.count) workspace_rescan_file(&s->workspace, d->path, text, true);
     lsp_update_programs(s);
     if (!same) lsp_request_edited(s, s->documents[index].path, {});
+    // A file whose diagnostics were published under another URI than the
+    // document's (another spelling of its path) is published again under
+    // the document's, its version with it, and none sent to the other.
+    d = &s->documents[index];
+    String key = d->path.count ? os_fold_case(&s->scratch, d->path) : String{};
+    s64 published = key.count ? lsp_published_index(s, key) : -1;
+    if (published >= 0 && !string_eq(s->published[published].uri, d->uri)) {
+        Array<String> keys = {};
+        array_add(&keys, key);
+        lsp_publish_files(s, keys);
+        array_free(&keys);
+    }
 }
 
 // textDocument/didChange: the document's edits, applied in order. One that
@@ -1930,9 +2283,10 @@ static void lsp_did_save(Lsp_Server *s, String method, const Json *params) {
 // nothing. A new exclude setting has the folders scanned again; any other
 // change works the programs out again (the main setting's). When
 // runCompileTimeCode turns true (the editor trusts the workspace now), or
-// the check setting turns on, every program is checked now. When it turns
-// off, the checks asked for are dropped (a check that runs ends as it
-// would).
+// the check setting turns on, every program is checked now, each check's
+// end publishing again what it finds. When it turns off, the checks asked
+// for are dropped (a check that runs ends as it would), and every file's
+// diagnostics are cleared.
 static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     bool ran = s->settings.run_compile_time_code;
     bool checked = s->settings.check != LSP_CHECK_OFF;
@@ -1941,7 +2295,10 @@ static void lsp_did_change_configuration(Lsp_Server *s, const Json *params) {
     } else {
         lsp_update_programs(s);
     }
-    if (checked && s->settings.check == LSP_CHECK_OFF) checks_cancel_waiting(&s->checks);
+    if (checked && s->settings.check == LSP_CHECK_OFF) {
+        checks_cancel_waiting(&s->checks);
+        lsp_clear_published(s);
+    }
     if ((!ran && s->settings.run_compile_time_code) || (!checked && s->settings.check != LSP_CHECK_OFF)) {
         lsp_request_all(s);
     }
