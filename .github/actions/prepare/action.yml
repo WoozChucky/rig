@@ -1,0 +1,81 @@
+# What each Linux job of ci.yml needs before it builds: LLVM, and, for a job
+# that runs the end-to-end tests or packs, the system packages and raylib's
+# libraries. The jobs run side by side, each on its own runner, so each
+# prepares its own checkout; with the caches warm this takes seconds.
+name: prepare
+description: LLVM, and for the tests the system packages and raylib, on a Linux runner
+inputs:
+  tests:
+    description: "'true' for a job that runs the end-to-end tests or packs: the system packages and raylib too"
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # The LLVM archive is 2 GB; what get_llvm.sh keeps of it is cached:
+    # LLVM's headers, libraries and lld, the clang that builds Rig and its
+    # runtime (build.sh uses it, not a clang of the image), and libclang,
+    # which build.sh puts beside rig for rig bindings. The key hashes the
+    # script, so a change to what it keeps fetches the archive again.
+    - name: Cache LLVM
+      id: llvm
+      uses: actions/cache@v6
+      with:
+        path: deps/llvm-linux
+        key: llvm-23.1.5-linux-${{ hashFiles('scripts/get_llvm.sh') }}
+
+    - name: Get LLVM
+      if: steps.llvm.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/get_llvm.sh
+
+    # What the tests need of the system that GitHub's Ubuntu image hasn't:
+    # gdb, for the debugger tests (tests/debug), required, so a gdb that
+    # can't start fails the run rather than skipping them; X11's
+    # development headers, which get_raylib.sh compiles GLFW against;
+    # and, for the raylib programs (tests/raylib), libGL and libX11, which
+    # they link, Xvfb, the X server the window test opens its window on,
+    # and Mesa's GLX and drivers, whose llvmpipe draws it. Pack (release)
+    # needs some of them too: package_linux.sh refuses to pack without
+    # gdb, which checks rig.debug, and its check of the archive links and
+    # runs a raylib program, with libGL and libX11. The homelab's runner
+    # image has them all, so apt runs only on a runner that lacks one
+    # (apt took from 40 seconds to 10 minutes there).
+    - name: System packages
+      if: inputs.tests == 'true'
+      shell: bash
+      run: |
+        packages="gdb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev xvfb libgl1 libglx-mesa0 libgl1-mesa-dri"
+        dpkg -s $packages >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y $packages; }
+        gdb --version | head -1
+
+    # The runner's glibc, for raylib's cache key: libraylib.so needs the
+    # glibc it was linked against, so one built on another image must not
+    # be restored here (getconf prints "glibc 2.39"; the key takes 2.39).
+    - name: glibc
+      id: glibc
+      if: inputs.tests == 'true'
+      shell: bash
+      run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+    # raylib's libraries, which get_raylib.sh builds from raylib's source
+    # with the pinned clang into modules/raylib/lib (git-ignored); cached,
+    # keyed by the version, the runner's glibc, the script, LLVM's script,
+    # which pins the clang that compiles them, and the committed raylib.h
+    # and LICENSE, so that an edit to either misses and Get raylib checks
+    # them. After System packages, since the build needs X11's headers.
+    - name: Cache raylib
+      id: raylib
+      if: inputs.tests == 'true'
+      uses: actions/cache@v6
+      with:
+        path: modules/raylib/lib
+        key: raylib-6.2-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+
+    # The script also copies the release's raylib.h and LICENSE into
+    # modules/raylib, where both are committed: git diff fails if they
+    # aren't the pinned release's, byte for byte. A cache hit skips it,
+    # but only while both are as they were when it last ran (the key).
+    - name: Get raylib
+      if: inputs.tests == 'true' && steps.raylib.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
