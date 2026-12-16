@@ -2341,19 +2341,25 @@ static bool lsp_find(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place, bool
         // A cursor just past a name is the name's end, which text typed at
         // it, or bytes deleted just after it, leave where it is; mapped back
         // as an empty range, it would fall in the typed text or move past
-        // the deleted bytes. So, with no name or string there, it is mapped
-        // back as an end too, for a name that ends there.
+        // the deleted bytes, onto what is there: with greet(x) made greet),
+        // onto x's name, which is gone. So, with no name or string there, or
+        // one that is no longer there, it is mapped back as an end too, for
+        // a name that ends there.
         bool named = hit.kind == LSP_HIT_REFERENCE || hit.kind == LSP_HIT_DECLARATION || hit.kind == LSP_HIT_STRING;
+        s64 start = hit.start, end = hit.end;
+        bool there = hit.kind != LSP_HIT_NONE && lsp_still_there(map, lsp_hit_still(hit.kind), &start, &end);
         s64 at_end = place->offset;
-        if (touching && !named && lsp_edits_unmap_end(map->edits, map->count, &at_end)) {
+        if (touching && (!named || !there) && lsp_edits_unmap_end(map->edits, map->count, &at_end)) {
             Lsp_Hit name = lsp_index_at(answer->index, file, at_end, true);
             if ((name.kind == LSP_HIT_REFERENCE || name.kind == LSP_HIT_DECLARATION) && name.end == at_end) {
                 hit = name;
                 offset = at_end;
+                start = name.start;
+                end = name.end;
+                there = lsp_still_there(map, LSP_STILL_NAME, &start, &end);
             }
         }
-        s64 start = hit.start, end = hit.end;
-        if (hit.kind == LSP_HIT_NONE || !lsp_still_there(map, lsp_hit_still(hit.kind), &start, &end)) continue;
+        if (!there) continue;
         *out = {answer, file, *map, offset, hit, start, end};
         found = true;
     }

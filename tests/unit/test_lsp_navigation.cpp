@@ -711,7 +711,7 @@ TEST(lsp_navigation_first_program_that_maps) {
     CHECK_EQ(nav_offset(NAV_W, 1, 10), 21);
     checks_write_index(&t, "a", nav_w_index(&t, a_path, loads, w_path, NAV_W, "a's g", true));
     checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, NAV_W, "b's g", true));
-    checks_initialize(&t, "");
+    checks_initialize(&t, "\"check\":\"onSave\"");  // an edit asks for no check: a change on the disk does
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", w_path, 1, 10)),
@@ -741,6 +741,25 @@ TEST(lsp_navigation_first_program_that_maps) {
     CHECK_EQ(t.seen.count, 6);
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "hover", w_path, 1, 10)), nav_answer(&t, 7, str("null")));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 8, "definition", w_path, 1, 10)), nav_answer(&t, 8, str("null")));
+    // Both read the disk's text again. w.rig is opened with it, and the
+    // call's name replaced (by the same byte, so the text stays the one
+    // both read): a has the call there, but the edit has cut into it since
+    // a's check, so it is no longer there, and nor is it for b. Once b is
+    // checked again, after the edit, b answers, though a comes first.
+    checks_write_index(&t, "a", nav_w_index(&t, a_path, loads, w_path, NAV_W, "a's g", true));
+    checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, NAV_W, "b's g", true));
+    programs_post(t.server, programs_watched(&t.arena, a_path, 2));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 8);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", w_path, NAV_W), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 2, 1, 10, 1, 11, "g"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 9, "hover", w_path, 1, 10)), nav_answer(&t, 9, str("null")));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 9);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 10, "hover", w_path, 1, 10)),
+              nav_answer(&t, 10, nav_hover(&t, "b's g", 1, 10, 1, 11)));
     checks_end(&t);
 }
 
@@ -784,6 +803,12 @@ TEST(lsp_navigation_through_edits) {
     CHECK_EQ(t.seen.count, 2);
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "hover", t.main, 2, 15)),
               nav_answer(&t, 5, nav_hover(&t, "greet :: ()", 2, 13, 2, 18)));
+    // Another spelling of the document's URI, a letter of its file's name
+    // escaped, names the same open document: its text, not the disk's.
+    String escaped = replaced(&t.arena, nav_request(&t.arena, 16, "hover", t.main, 2, 15), str("main.rig"),
+                              "m%61in.rig");
+    CHECK(contains(escaped, "m%61in.rig"));
+    CHECK_STR(nav_ask(&t, escaped), nav_answer(&t, 16, nav_hover(&t, "greet :: ()", 2, 13, 2, 18)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "definition", t.main, 2, 18)),
               nav_answer(&t, 6, nav_location(&t, t.world, 0, 0, 0, 5)));
     // The line typed since has no answer, though (1,13)'s offset now, 32,
@@ -814,6 +839,98 @@ TEST(lsp_navigation_through_edits) {
     lsp_handle(t.server, checks_edit(&t.arena, t.main, 7, 2, 15, 2, 16, "x"), now);
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 14, "hover", t.main, 2, 14)), nav_answer(&t, 14, str("null")));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 15, "definition", t.main, 2, 18)), nav_answer(&t, 15, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_deleted_after_a_name) {
+    // main.rig calls greet with X. It is opened with the text its check
+    // read, and "(X" just past greet deleted, greet);, the last argument
+    // of a call taken away with its '(': a cursor just past greet means it
+    // still, though the deleted bytes end with X's name, which is gone.
+    const char *main_text = "#load \"world.rig\";\nX :: 1;\nmain :: () { greet(X); }\n";
+    s64 x = nav_offset(main_text, 1, 0), call = nav_offset(main_text, 2, 13);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_deleted_after_a_name", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
+                                     "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,14],\"visibility\":"
+                                     "\"module\",\"display\":\"greet :: ()\"},{\"name\":\"X\",\"kind\":\"constant\","
+                                     "\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],\"visibility\":\"module\","
+                                     "\"display\":\"X :: 1\"}],\"references\":[[0,%lld,5,0],[0,%lld,1,1]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD)), (long long)x,
+                                     (long long)x, (long long)x + 6, (long long)call, (long long)call + 6));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 2, 18, 2, 20, ""), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "definition", t.main, 2, 18)),
+              nav_answer(&t, 3, nav_location(&t, t.world, 0, 0, 0, 5)));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_comment_through_edits) {
+    // greet's comment, in world.rig, which is opened with the text the
+    // check read. A word typed inside the comment is the comment's: the
+    // hover shows the comment now. Its last byte replaced, an edit has cut
+    // into its end: the hover shows the code alone.
+    const char *world_text = "// Says hello.\ngreet :: () {}\n";
+    s64 call = nav_offset(CHECKS_MAIN_EDITED, 1, 13);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_comment_through_edits", "index");
+    programs_write(&t.arena, t.folder, "main.rig", CHECKS_MAIN_EDITED);
+    programs_write(&t.arena, t.folder, "world.rig", world_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
+                                     "\"kind\":\"procedure\",\"file\":1,\"at\":15,\"range\":[15,29],\"visibility\":"
+                                     "\"module\",\"display\":\"greet :: ()\",\"comment\":[0,14]}],"
+                                     "\"references\":[[0,%lld,5,0]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN_EDITED)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, world_text)), (long long)call));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.world, world_text), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", t.main, 1, 14)),
+              nav_answer(&t, 3, nav_hover(&t, "greet :: ()\n\nSays hello.", 1, 13, 1, 18)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 2, 0, 8, 0, 8, "big "), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "hover", t.main, 1, 14)),
+              nav_answer(&t, 4, nav_hover(&t, "greet :: ()\n\nSays big hello.", 1, 13, 1, 18)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 3, 0, 17, 0, 18, "!"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "hover", t.main, 1, 14)),
+              nav_answer(&t, 5, nav_hover(&t, "greet :: ()", 1, 13, 1, 18)));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_past_the_end) {
+    // An index's offsets may lie past its file's end: main.rig's #load
+    // string here starts at its last byte and a typed expression at the one
+    // before, and both run past its end. Neither is still there, so
+    // neither answers, and nothing is read past the text.
+    s64 n = (s64)strlen(CHECKS_MAIN);
+    CHECK_EQ(nav_offset(CHECKS_MAIN, 1, 12), n - 2);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_past_the_end", "index");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
+                                     "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,14],\"visibility\":"
+                                     "\"module\",\"display\":\"greet :: ()\"}],\"strings\":[[0,%lld,6,1]],"
+                                     "\"types\":[[0,%lld,%lld,\"T\",0]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD)), (long long)n - 1,
+                                     (long long)n - 2, (long long)n + 5));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", t.main, 1, 12)), nav_answer(&t, 3, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "typeDefinition", t.main, 1, 12)),
+              nav_answer(&t, 4, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 13)), nav_answer(&t, 5, str("null")));
     checks_end(&t);
 }
 
@@ -892,6 +1009,13 @@ TEST(lsp_navigation_named_import) {
               nav_answer(&t, 4, nav_location(&t, j_path, 0, 0, 0, 0)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 2, 20)),
               nav_answer(&t, 5, nav_location(&t, t.main, 1, 0, 1, 1)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 8, "definition", t.main, 0, 14)),
+              nav_answer(&t, 8, nav_location(&t, j_path, 0, 0, 0, 0)));
+    // The module's file holds another text on the disk than the index
+    // read: stale, so neither J nor its string goes there.
+    programs_write(&t.arena, t.folder, "lib/j/module.rig", "f :: () { }\n");
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "definition", t.main, 2, 13)), nav_answer(&t, 6, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "definition", t.main, 0, 14)), nav_answer(&t, 7, str("null")));
     checks_end(&t);
 }
 
