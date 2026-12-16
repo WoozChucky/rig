@@ -1,0 +1,152 @@
+// Network's name lookup: a numeric address that needs none, localhost,
+// names that don't exist, the arguments that can't be names, a name from
+// the Windows' wide calls' side (non-ASCII), connecting to what a name
+// gave, and the allocator the view comes from. Loopback and reserved names
+// only: nothing here is looked up on the internet (".invalid" can't exist;
+// on some networks a query goes out for it, which never connects).
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// endpoint as text, freed again.
+text_of :: (e: Endpoint) -> string {
+    return endpoint_to_string(e, HEAP_ALLOCATOR);
+}
+
+// Whether e is a loopback address of either family, with the port.
+is_loopback :: (e: Endpoint, port: u16) -> bool {
+    if e.port != port { return false; }
+    if e.address.family == .IPV4 { return e.address.bytes[0] == 127; }
+    for i: 0..14 {
+        if e.address.bytes[i] != 0 { return false; }
+    }
+    return e.address.bytes[15] == 1;
+}
+
+// Checks that resolving host gives exactly the one endpoint text.
+expect_one :: (t: *Test_State, host: string, port: u16, text: string) {
+    view, error := resolve(host, port);
+    expect_equal(t, error, Net_Error.NONE);
+    if !expect_equal(t, view.count, 1) { return; }
+    shown := text_of(view.data[0]);
+    expect_equal(t, shown, text);
+    free(shown.data, HEAP_ALLOCATOR);
+    free(view.data);
+}
+
+// Checks that resolving host gives error and nothing.
+expect_failure :: (t: *Test_State, host: string, error: Net_Error) {
+    view, got := resolve(host, 80);
+    expect_equal(t, got, error);
+    expect_equal(t, view.count, 0);
+    expect(t, view.data == null, "no memory is given with an error");
+}
+
+test_numeric :: (t: *Test_State) #test {
+    expect_one(t, "127.0.0.1", 80, "127.0.0.1:80");
+    expect_one(t, "::1", 80, "[::1]:80");
+    expect_one(t, "10.1.2.3", 0, "10.1.2.3:0");
+    expect_one(t, "2001:db8::1", 65535, "[2001:db8::1]:65535");
+    expect_one(t, "fe80::1%3", 9, "[fe80::1%3]:9");
+}
+
+test_localhost :: (t: *Test_State) #test {
+    view, error := resolve("localhost", 8080);
+    expect_equal(t, error, Net_Error.NONE);
+    if !expect(t, view.count >= 1, "at least one address") { return; }
+    expect(t, view.count <= 2, "one address of each family at most");
+    for i: 0..view.count - 1 {
+        shown := text_of(view.data[i]);
+        expect(t, is_loopback(view.data[i], 8080), shown);
+        free(shown.data, HEAP_ALLOCATOR);
+        for j: 0..i - 1 {
+            a := text_of(view.data[i]);
+            b := text_of(view.data[j]);
+            expect_not_equal(t, a, b);
+            free(a.data, HEAP_ALLOCATOR);
+            free(b.data, HEAP_ALLOCATOR);
+        }
+    }
+    free(view.data);
+}
+
+test_not_found :: (t: *Test_State) #test {
+    expect_failure(t, "does-not-exist.invalid", .NOT_FOUND);
+    expect_failure(t, "bücher-gibt-es-nicht.invalid", .NOT_FOUND);
+    // Digits and dots that are no address are no name either, however the
+    // system's old forms would read them.
+    expect_failure(t, "1.2.3", .NOT_FOUND);
+    expect_failure(t, "127.1", .NOT_FOUND);
+    expect_failure(t, "256.1.1.1", .NOT_FOUND);
+}
+
+test_invalid_names :: (t: *Test_State) #test {
+    expect_failure(t, "", .INVALID);
+    expect_failure(t, "local\0host", .INVALID);
+    expect_failure(t, "\0", .INVALID);
+    expect_failure(t, "not:an:address", .INVALID);
+    expect_failure(t, "1:2:3:4:5:6:7:8:9", .INVALID);
+    long: [300]u8;
+    for i: 0..299 { long[i] = "a"[0]; }
+    name: string;
+    name.data = *long[0];
+    name.count = 300;
+    expect_failure(t, name, .INVALID);
+    name.count = 256;
+    expect_failure(t, name, .INVALID);
+}
+
+test_connect_by_name :: (t: *Test_State) #test {
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    if !expect_equal(t, error, Net_Error.NONE) { return; }
+    defer tcp_listener_close(*listener);
+    where, error2 := local_endpoint(listener.socket);
+    if !expect_equal(t, error2, Net_Error.NONE) { return; }
+
+    view, error3 := resolve("localhost", where.port);
+    if !expect_equal(t, error3, Net_Error.NONE) { return; }
+    defer free(view.data);
+    first := -1;
+    for i: 0..view.count - 1 {
+        if first < 0 && view.data[i].address.family == .IPV4 { first = i; }
+    }
+    if !expect(t, first >= 0, "localhost has an IPv4 address") { return; }
+
+    client, error4 := tcp_connect(view.data[first]);
+    if !expect_equal(t, error4, Net_Error.NONE) { return; }
+    defer stream_close(*client);
+    server, from, error5 := tcp_accept(listener);
+    if !expect_equal(t, error5, Net_Error.NONE) { return; }
+    stream_close(*server);
+}
+
+test_allocator :: (t: *Test_State) #test {
+    pool: Pool;
+    pool_init(*pool, 8 * size_of(Endpoint), 4, HEAP_ALLOCATOR);
+    defer free_all(pool_allocator(*pool));
+    mine := pool_allocator(*pool);
+
+    // A numeric address, a name, and failures, each from the pool or from
+    // nothing. The test's own allocator is the memory debugger, which
+    // reports whatever stays allocated from it.
+    view, error := resolve("127.0.0.1", 1, mine);
+    expect_equal(t, error, Net_Error.NONE);
+    if expect_equal(t, view.count, 1) {
+        base := cast(*u8) pool.memory;
+        at := cast(*u8) view.data;
+        expect(t, at >= base && at < base + pool.slot_size * pool.slot_count, "the view is the pool's");
+    }
+    free(view.data, mine);
+
+    view, error = resolve("localhost", 1, mine);
+    expect_equal(t, error, Net_Error.NONE);
+    expect(t, view.count >= 1, "localhost has an address");
+    free(view.data, mine);
+
+    view, error = resolve("does-not-exist.invalid", 1, mine);
+    expect_equal(t, error, Net_Error.NOT_FOUND);
+    expect_equal(t, view.count, 0);
+
+    view, error = resolve("", 1, mine);
+    expect_equal(t, error, Net_Error.INVALID);
+}

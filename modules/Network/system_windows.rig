@@ -71,6 +71,8 @@
     os_getsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: *s32) -> s32 #foreign ws2_32 "getsockopt";
     os_ioctlsocket :: (socket: u64, command: u32, argument: *u32) -> s32 #foreign ws2_32 "ioctlsocket";
     os_wsa_poll :: (entries: *System_Poll, count: u32, timeout: s32) -> s32 #foreign ws2_32 "WSAPoll";
+    os_get_addr_info :: (node: *u16, service: *u16, hints: *void, result: **void) -> s32 #foreign ws2_32 "GetAddrInfoW";
+    os_free_addr_info :: (list: *void) #foreign ws2_32 "FreeAddrInfoW";
     os_select :: (ignored: s32, read: *void, write: *void, failed: *void, timeout: *void) -> s32 #foreign ws2_32 "select";
 
     // kernel32's steady clock, which every program links (spec 10.6): a
@@ -506,5 +508,60 @@
         os_query_performance_frequency(*frequency);
         if frequency <= 0 { return 0; }
         return (count / frequency) * 1000000000 + (count % frequency) * 1000000000 / frequency;
+    }
+
+    // Name lookup (resolve.rig): GetAddrInfoW asked for stream addresses of
+    // either family, so each address comes once, and for no service, the
+    // port being the caller's. The name goes in UTF-16, as Basic makes it
+    // (to_wide_string), so a name with letters outside ASCII is read as the
+    // system reads it; a copy that is not valid UTF-8 is INVALID. The copy is
+    // freed before this returns. host is 1 to 255 bytes with no zero byte. On
+    // NONE, head is the system's list, which sys_lookup_free gives back; on
+    // an error head is null. GetAddrInfoW gives Winsock's own code as its
+    // result, and the codes for a name that is not there are NOT_FOUND here,
+    // as Linux's are.
+    sys_lookup :: (host: string, head: **void) -> Net_Error {
+        head.* = null;
+        if !ensure_started() { return .NO_RESOURCES; }
+        wide := to_wide_string(host, context.allocator);
+        if wide == null { return .INVALID; }
+        // ADDRINFOW: ai_flags and ai_family 0, ai_socktype SOCK_STREAM,
+        // ai_protocol 0, the rest 0.
+        hints: [6]u64;
+        hints[1] = SOCK_STREAM;
+        list: *void = null;
+        code := os_get_addr_info(wide, null, *hints[0], *list);
+        free(wide, context.allocator);
+        if code != 0 {
+            if code == 11001 || code == 11004 || code == 10109 { return .NOT_FOUND; }   // WSAHOST_NOT_FOUND, WSANO_DATA, WSATYPE_NOT_FOUND
+            if code == 11002 { return .UNREACHABLE; }             // WSATRY_AGAIN: the resolver can't be reached for now
+            if code == 11003 { last_other_error = code; return .OTHER; }   // WSANO_RECOVERY
+            return map_system_error(code);                        // WSA_NOT_ENOUGH_MEMORY, WSAEAFNOSUPPORT, WSAESOCKTNOSUPPORT and the rest
+        }
+        head.* = list;
+        return .NONE;
+    }
+
+    // The next entry of a list sys_lookup gave, null at the end. An entry is
+    // an ADDRINFOW: ai_next is the pointer at byte 40.
+    sys_lookup_next :: (node: *void) -> *void {
+        words := cast(*u64) node;
+        return cast(*void) words[5];
+    }
+
+    // Copies the entry's sockaddr (ai_addrlen, a size_t at byte 16, bytes of
+    // the one ai_addr, the pointer at byte 32, points to) to storage, which
+    // holds 128 bytes: false for one that is not 1 to 128 bytes long.
+    sys_lookup_entry :: (node: *void, storage: *void) -> bool {
+        words := cast(*u64) node;
+        length := words[2];
+        if length < 1 || length > 128 { return false; }
+        copy_memory(storage, cast(*void) words[4], cast(int) length);
+        return true;
+    }
+
+    // Gives a list sys_lookup made back to the system.
+    sys_lookup_free :: (head: *void) {
+        if head != null { os_free_addr_info(head); }
     }
 }

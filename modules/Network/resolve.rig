@@ -1,0 +1,111 @@
+// Network's name lookup: a host's name to the addresses the system knows it
+// by, as endpoints with the port the caller wants. It goes through the
+// system's own resolver (getaddrinfo on Linux, GetAddrInfoW on Windows, in
+// the system files), so it reads what the machine reads: its hosts file, its
+// DNS. It blocks until the system answers, and can't be polled: the system
+// gives no portable way to.
+//
+// What it answers is the same on both systems where the design says so. A
+// numeric address ("127.0.0.1", "::1") is itself, with no lookup. An empty
+// name, one with a zero byte, one longer than 255 bytes (a name can't be),
+// and one with a ":" that is not an address are INVALID, rather than going
+// to a system that would read them its own way. A name made only of digits
+// and dots that is not an IPv4 address ("1.2.3", "127.1", which C's old
+// forms read as one) is NOT_FOUND, so no machine takes it for an address.
+// A name the system doesn't know, however it says so, is NOT_FOUND, and a
+// resolver that can't be reached for now is UNREACHABLE. On Windows a name
+// is read as UTF-8 and given to the system in UTF-16, which also reads
+// internationalised names; Linux's resolver is given the bytes as they are.
+//
+// The endpoints come in the order the system gives, each once (the system
+// gives an address again for each kind of socket it could make, so the
+// lookup asks for streams only, and drops any other repeat). The view is one
+// allocation from the allocator given, the context's unless another is, big
+// enough for every address the system listed, and the caller frees it with
+// free(view.data, allocator), or gives it back by freeing the allocator. An
+// error gives an empty view and allocates nothing that stays. The system's
+// list, and the name's copy, are given back before resolve returns, on every
+// path.
+
+// The endpoints host has, each with port, or an empty view and why not (the
+// header says what).
+resolve :: (host: string, port: u16, allocator: Allocator = context.allocator) -> []Endpoint, Net_Error {
+    none: []Endpoint;
+    one, numeric := parse_address(host);
+    if numeric {
+        view: []Endpoint;
+        view.data = cast(*Endpoint) alloc(size_of(Endpoint), allocator);
+        if view.data == null { return none, .NO_RESOURCES; }
+        view.data[0] = endpoint(one, port);
+        view.count = 1;
+        return view, .NONE;
+    }
+    if host.count < 1 || host.count > 255 { return none, .INVALID; }
+    if find_byte(host, 0) >= 0 { return none, .INVALID; }
+    if find_byte(host, ":"[0]) >= 0 { return none, .INVALID; }
+    if only_digits_and_dots(host) { return none, .NOT_FOUND; }
+
+    head: *void = null;
+    error := sys_lookup(host, *head);
+    if error != .NONE { return none, error; }
+
+    entries := 0;
+    node := head;
+    while node != null {
+        entries += 1;
+        node = sys_lookup_next(node);
+    }
+    view: []Endpoint;
+    view.data = cast(*Endpoint) alloc(entries * size_of(Endpoint), allocator);
+    if view.data == null {
+        sys_lookup_free(head);
+        return none, .NO_RESOURCES;
+    }
+    node = head;
+    while node != null {
+        storage: Sockaddr;
+        found: Endpoint;
+        if sys_lookup_entry(node, *storage) && read_sockaddr(*storage, *found) {
+            found.port = port;
+            if !contains_endpoint(view, found) {
+                view.data[view.count] = found;
+                view.count += 1;
+            }
+        }
+        node = sys_lookup_next(node);
+    }
+    sys_lookup_free(head);
+    if view.count == 0 {
+        free(view.data, allocator);
+        return none, .NOT_FOUND;
+    }
+    return view, .NONE;
+}
+
+// The module's own from here on (spec 2.14).
+#scope_module
+
+// Whether text is not empty and has nothing but digits and dots.
+only_digits_and_dots :: (text: string) -> bool {
+    if text.count == 0 { return false; }
+    for i: 0..text.count - 1 {
+        c := text.data[i];
+        if c != "."[0] && (c < "0"[0] || c > "9"[0]) { return false; }
+    }
+    return true;
+}
+
+// Whether view already has an endpoint equal to found.
+contains_endpoint :: (view: []Endpoint, found: Endpoint) -> bool {
+    for i: 0..view.count - 1 {
+        have := view.data[i];
+        if have.port != found.port || have.address.family != found.address.family { continue; }
+        if have.address.scope_id != found.address.scope_id { continue; }
+        same := true;
+        for b: 0..15 {
+            if have.address.bytes[b] != found.address.bytes[b] { same = false; }
+        }
+        if same { return true; }
+    }
+    return false;
+}

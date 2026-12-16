@@ -25,13 +25,14 @@
 // set_no_delay and set_keep_alive. udp.rig has Udp_Socket, udp_bind,
 // udp_open, udp_send_to, udp_receive_from, udp_connect, udp_send,
 // udp_receive, udp_close and set_broadcast. poll.rig has Poll_Events,
-// Poll_Item and net_poll, which waits on many sockets at once. Nothing here
+// Poll_Item and net_poll, which waits on many sockets at once. resolve.rig
+// has resolve, a name's addresses. Nothing here
 // prints, and nothing ends the program: a failure is always returned.
 // Windows' start-up is done by the first call that needs it, so a program
 // has no set-up call to make.
 //
-// What allocates: address_to_string and endpoint_to_string hand back
-// memory, from the allocator they are given, the context's unless another
+// What allocates: resolve, address_to_string and endpoint_to_string hand
+// back memory, from the allocator they are given, the context's unless another
 // is, which the caller frees. net_poll, given more than POLL_ON_STACK items,
 // takes room for the system's copy of them from the context's allocator and
 // gives it back before it returns. Nothing else here allocates.
@@ -54,3 +55,4 @@
 #load "tcp.rig";
 #load "udp.rig";
 #load "poll.rig";
+#load "resolve.rig";
