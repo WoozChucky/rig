@@ -1140,7 +1140,7 @@ TEST(lsp_navigation_references_join) {
     Lsp_Location uses[] = {all[0], all[1], all[3]};
     CHECK_STR(nav_ask(&t, nav_references(&t.arena, 5, a_path, 1, 14, false)),
               nav_answer(&t, 5, nav_locations(&t, uses, 3)));
-    // A place with no name has none, nor has a string.
+    // A place with no name has none.
     CHECK_STR(nav_ask(&t, nav_references(&t.arena, 6, a_path, 1, 5, true)), nav_answer(&t, 6, str("null")));
     checks_end(&t);
 }
@@ -1194,9 +1194,74 @@ TEST(lsp_navigation_references_stale) {
     // c's own call is a use of c's g, which no other program knows of: c's
     // index is the one that answers from c.rig, and it can't say where g is.
     CHECK_STR(nav_ask(&t, nav_references(&t.arena, 7, c_path, 1, 13, true)), nav_answer(&t, 7, str("null")));
-    // g's name cut into since: none.
-    lsp_handle(t.server, checks_edit(&t.arena, w_path, 3, 1, 0, 1, 0, "x"), lsp_milliseconds());
-    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 8, a_path, 1, 13, true)), nav_answer(&t, 8, str("null")));
+    // A byte typed on to every use of g since (gx), w.rig's and, opened,
+    // a.rig's and b.rig's: g is still there, with no use, [].
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", a_path, NAV_W_CALLER), lsp_milliseconds());
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", b_path, NAV_W_CALLER), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, a_path, 2, 1, 14, 1, 14, "x"), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, b_path, 2, 1, 14, 1, 14, "x"), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 3, 2, 11, 2, 11, "x"), lsp_milliseconds());
+    CHECK_EQ(t.server->runs.count, 0);
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 8, w_path, 1, 0, false)), nav_answer(&t, 8, str("[]")));
+    // Each byte taken back: every use is there again.
+    lsp_handle(t.server, checks_edit(&t.arena, a_path, 3, 1, 14, 1, 15, ""), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, b_path, 3, 1, 14, 1, 15, ""), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 4, 2, 11, 2, 12, ""), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 9, w_path, 1, 0, true)),
+              nav_answer(&t, 9, nav_locations(&t, after, 4)));
+    // A name byte typed on to g's name since (xg): none.
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 5, 1, 0, 1, 0, "x"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 10, a_path, 1, 13, true)), nav_answer(&t, 10, str("null")));
+    checks_end(&t);
+}
+
+// A program's index of `main`, read with the text `main_read`, and w.rig,
+// at `w_path`, read with the text `w_read`: a procedure `name`, declared at
+// w.rig's start (`name :: () {}`), and its call in `main` at 28.
+static String nav_named_index(Checks_Test *t, String main, const char *main_read, String w_path, const char *w_read,
+                              const char *name) {
+    s32 length = (s32)strlen(name);
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"%s\",\"kind\":"
+                         "\"procedure\",\"file\":1,\"at\":0,\"range\":[0,%d],\"visibility\":\"module\",\"display\":"
+                         "\"%s :: ()\"}],\"references\":[[0,28,%d,0]]}",
+                         STR_ARG(checks_index_file(&t->arena, main, main_read)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)), name, (int)length + 9, name,
+                         (int)length);
+}
+
+TEST(lsp_navigation_references_same_name) {
+    // With check onSave, a.rig calls g and b.rig calls gg, each declared at
+    // the start of w.rig in the text its index read: b's index read
+    // "gg :: () {}", and a's, checked again once w.rig is opened, its second
+    // g deleted and a.rig saved, "g :: () {}". g's place now, mapped back to
+    // b's text, is where b's gg is, untouched by the edit, and is a whole
+    // name now; but gg is another declaration, whose call is no use of g.
+    const char *b_text = "#load \"w.rig\";\nmain :: () { gg(); }\n";
+    const char *w_before = "gg :: () {}\n";
+    const char *w_after = "g :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_references_same_name", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "b.rig", b_text);
+    programs_write(&t.arena, t.folder, "w.rig", w_before);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_named_index(&t, a_path, NAV_W_CALLER, w_path, w_after, "g"));
+    checks_write_index(&t, "b", nav_named_index(&t, b_path, b_text, w_path, w_before, "gg"));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", w_path, w_before), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 2, 0, 1, 0, 2, ""), lsp_milliseconds());
+    programs_post(t.server, checks_save(&t.arena, a_path));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_STR(t.seen[3].main, string_cstr(&t.arena, a_path));
+    Lsp_Location all[] = {nav_place(&t, a_path, 1, 13, 1, 14), nav_place(&t, w_path, 0, 0, 0, 1)};
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 3, a_path, 1, 13, true)),
+              nav_answer(&t, 3, nav_locations(&t, all, 2)));
     checks_end(&t);
 }
 
@@ -1223,6 +1288,25 @@ TEST(lsp_navigation_highlights_one_file) {
               nav_answer(&t, 5, nav_highlights(&t, in_w, 2)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "documentHighlight", w_path, 0, 3)),
               nav_answer(&t, 6, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_highlights_in_order) {
+    // w.rig calls g before it declares it: from g's own name, the call
+    // first, then the declaration, in the file's order.
+    const char *w_text = "f :: () { g(); }\ng :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_highlights_in_order", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "w.rig", w_text);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_caller_index(&t, a_path, w_path, w_text, 17, 10, 0));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    Lsp_Location in_w[] = {nav_place(&t, w_path, 0, 10, 0, 11), nav_place(&t, w_path, 1, 0, 1, 1)};
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "documentHighlight", w_path, 1, 0)),
+              nav_answer(&t, 3, nav_highlights(&t, in_w, 2)));
     checks_end(&t);
 }
 
@@ -1336,6 +1420,12 @@ TEST(lsp_navigation_params) {
                                 STR_ARG(uri));
     CHECK_STR(nav_ask(&t, half),
               "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"textDocument/typeDefinition's "
+              "params need a textDocument with a uri and a position\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/references\"}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32602,\"message\":\"textDocument/references's "
+              "params need a textDocument with a uri and a position\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/documentHighlight\"}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32602,\"message\":\"textDocument/documentHighlight's "
               "params need a textDocument with a uri and a position\"}}\n");
     String untitled = str("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/hover\",\"params\":"
                           "{\"textDocument\":{\"uri\":\"untitled:x\"},\"position\":{\"line\":0,\"character\":0}}}");

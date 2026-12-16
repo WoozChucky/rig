@@ -1,6 +1,7 @@
 // Find references in the folder navigation: of a field, from its own name,
 // with its declaration and without; of a struct in world.rig, which isn't
-// open, from a name in it; each list in order. A keyword has none.
+// open, from a name in it; each list in order. A keyword has none, nor
+// has a call's ')', away from its name, nor a #load's string.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
@@ -8,5 +9,7 @@
 {"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":9,"character":4},"context":{"includeDeclaration":false}}}
 {"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/navigation/world.rig"},"position":{"line":3,"character":21},"context":{"includeDeclaration":true}}}
 {"jsonrpc":"2.0","id":6,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":14,"character":5},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":21,"character":20},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":1,"character":8},"context":{"includeDeclaration":true}}}
 {"jsonrpc":"2.0","id":9,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}
