@@ -83,7 +83,7 @@ What works today, as [the specification](/spec/) describes it. The specification
   #import "Network";
 
   main :: () {
-      stream, error := tcp_connect(endpoint(IPV4_LOOPBACK, 7000), 2000);
+      stream, error := tcp_connect(endpoint(IPV4_LOOPBACK, 7000), 5000);
       if error != .NONE {
           print("cannot connect: {}\n", net_error_string(error));
           return;

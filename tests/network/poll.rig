@@ -18,6 +18,21 @@
 }
 TEST_MSG_OOB :: 1;
 
+// On Linux, getrusage, for how a wait went: the times the program gave the
+// processor up (ru_nvcsw, the 17th of struct rusage's 18 words), which one
+// long wait does about once and a wait in 10 ms pieces dozens of times, and
+// the processor time it used, in microseconds (ru_utime and ru_stime, two
+// timevals first), which a wait that spins uses up.
+#if OS != .WINDOWS {
+    test_getrusage :: (who: s32, usage: *[18]s64) -> s32 #foreign libc "getrusage";
+
+    usage_now :: () -> s64, s64 {
+        usage: [18]s64;
+        test_getrusage(0, *usage);
+        return usage[16], (usage[0] + usage[2]) * 1000000 + usage[1] + usage[3];
+    }
+}
+
 // text's bytes as a view, for stream_write.
 bytes_of :: (text: string) -> []u8 {
     view: []u8;
@@ -648,8 +663,11 @@ test_out_of_band_data :: (t: *Test_State) #test {
 
 // An item that wants neither READ nor WRITE isn't told of its socket's
 // error (a connected UDP socket's closed port), and the wait goes on to its
-// end, on both systems (Linux's poll reports the error to it anyway); one
-// that wants READ is told at once, and the receive gives REFUSED.
+// end, on both systems (Linux's poll reports the error to it anyway, and
+// the item is left out of the rest of the wait, so the wait is one, not
+// one of 10 ms pieces, nor a spin); another item in the same call is told what is
+// ready for it; and one that wants READ is told of the error at once, and
+// the receive gives REFUSED.
 test_error_wanting_nothing :: (t: *Test_State) #test {
     closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
     expect_equal(t, error, Net_Error.NONE);
@@ -664,13 +682,46 @@ test_error_wanting_nothing :: (t: *Test_State) #test {
     // The ICMP message comes back over the loopback at once.
     sleep_milliseconds(100);
 
+    // Another socket, with nothing to read yet.
+    other, error5 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*other);
+    expect_equal(t, error5, Net_Error.NONE);
+    items: [2]Poll_Item;
+    items[0] = item(udp.socket, 0);
+    items[1] = item(other.socket, .READ);
+    #if OS != .WINDOWS { switches_before, cpu_before := usage_now(); }
     timer := timer_start();
-    expect_equal(t, poll_one(t, udp.socket, 0, 300, 0), cast(Poll_Events) 0);
-    expect(t, timer_elapsed_ns(timer) >= 250 * 1000000, "it waited to the end");
+    count, error6 := net_poll(items_of(*items[0], 2), 500);
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, count, 0);
+    expect_equal(t, items[0].ready, cast(Poll_Events) 0);
+    expect(t, timer_elapsed_ns(timer) >= 450 * 1000000, "it waited to the end");
+    #if OS != .WINDOWS {
+        switches_after, cpu_after := usage_now();
+        expect(t, switches_after - switches_before < 15, "it waited in one piece, not in 10 ms ones");
+        expect(t, cpu_after - cpu_before < 100000, "it didn't spin");
+    }
+
+    // With a datagram waiting for the other socket, it is told at once.
+    where, error7 := local_endpoint(other.socket);
+    expect_equal(t, error7, Net_Error.NONE);
+    sender, error8 := udp_open(Address_Family.IPV4);
+    defer udp_close(*sender);
+    expect_equal(t, error8, Net_Error.NONE);
+    sent, error4 = udp_send_to(sender, bytes_of("hi"), where);
+    expect_equal(t, error4, Net_Error.NONE);
+    timer = timer_start();
+    count, error6 = net_poll(items_of(*items[0], 2), 5000);
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, count, 1);
+    expect_equal(t, items[0].ready, cast(Poll_Events) 0);
+    expect_equal(t, items[1].ready, Poll_Events.READ);
+    expect(t, timer_elapsed_ns(timer) < 2000 * 1000000, "it didn't wait");
+
     expect_equal(t, poll_one(t, udp.socket, .READ, 1000, 1), Poll_Events.READ);
     buffer: [8]u8;
-    got, error5 := udp_receive(udp, view_of(*buffer[0], 8));
-    expect_equal(t, error5, Net_Error.REFUSED);
+    got, error9 := udp_receive(udp, view_of(*buffer[0], 8));
+    expect_equal(t, error9, Net_Error.REFUSED);
 }
 
 main :: () {}

@@ -114,7 +114,7 @@ Net_Error :: enum {
     ABORTED;                // decided during the build: accept found a pending connection the system dropped (rare)
     NOT_CONNECTED;
     ADDRESS_IN_USE;
-    ADDRESS_NOT_AVAILABLE;  // not an address of this machine
+    ADDRESS_NOT_AVAILABLE;  // not an address of this machine, or no destination (the any address, IPv4-mapped, port 0)
     UNREACHABLE;            // host or network
     NOT_FOUND;              // name lookup: no such host
     MESSAGE_TOO_LONG;       // UDP

@@ -4,8 +4,10 @@
 // the argument sizes that must not end the program, the address families
 // that don't match, what is no destination (the any address, an IPv4-mapped
 // address, port 0) and a connected socket's port that is closed. IPv6
-// cases skip where the machine has no ::1. No test binds the any address,
-// which may make Windows' firewall ask the user about the test program.
+// cases skip where the machine has no ::1. No test binds the any address
+// itself, which may make Windows' firewall ask the user about the test
+// program; a socket from udp_open is still bound to it, by the system, at
+// its first send (as any socket that isn't bound is, on both systems).
 #import "Basic";
 #import "Network";
 #import "Testing";

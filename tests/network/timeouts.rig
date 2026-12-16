@@ -352,9 +352,6 @@ test_connect_timeout :: (t: *Test_State) #test {
     for i: 0..taken - 1 { stream_close(*streams[i]); }
 }
 
-// A refused connect is REFUSED, before its timeout runs out, not
-// TIMED_OUT. Windows takes about 2 s to say so (it tries the refused SYN
-// again), so the limit is well past that.
 // A port of the loopback that nothing listens on, held so that no other
 // socket is given it while a test uses it: a connected client's own port,
 // which the system keeps for the client, so a program that binds port 0
@@ -390,6 +387,9 @@ release_port :: (held: *Held_Port) {
     tcp_listener_close(*held.listener);
 }
 
+// A refused connect is REFUSED, before its timeout runs out, not
+// TIMED_OUT. Windows takes about 2 s to say so (it tries the refused SYN
+// again), so the limit is well past that.
 test_connect_timeout_refused :: (t: *Test_State) #test {
     held := hold_port(t);
     defer release_port(*held);
@@ -459,7 +459,7 @@ test_timeout_makes_blocking :: (t: *Test_State) #test {
 }
 
 // MAX_TIMED_SOCKETS sockets may have timeouts at once; one more is
-// NO_RESOURCES, and goes on working without; a socket that has an entry
+// NO_RESOURCES, and goes on working without one; a socket that has an entry
 // may change it; closing one gives its entry back. On Linux the test raises
 // the program's limit of descriptors to its hard limit if it must, and
 // skips where the system can't give it the sockets.
@@ -494,6 +494,26 @@ test_timed_sockets_limit :: (t: *Test_State) #test {
     expect_equal(t, set_write_timeout(last.socket, 1000), Net_Error.NO_RESOURCES);
     // No timeout is nothing to keep.
     expect_equal(t, set_read_timeout(last.socket, -1), Net_Error.NONE);
+    // The socket that got no timeout works, blocking: it sends, and
+    // receives the answer.
+    receiver, error3 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*receiver);
+    expect_equal(t, error3, Net_Error.NONE);
+    at, error4 := local_endpoint(receiver.socket);
+    expect_equal(t, error4, Net_Error.NONE);
+    sent, error5 := udp_send_to(last, bytes_of("ping"), at);
+    expect_equal(t, error5, Net_Error.NONE);
+    expect_equal(t, sent, 4);
+    buffer: [8]u8;
+    got, from, error6 := udp_receive_from(receiver, view_of(*buffer[0], 8));
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, got, 4);
+    sent, error5 = udp_send_to(receiver, bytes_of("pong"), endpoint(IPV4_LOOPBACK, from.port));
+    expect_equal(t, error5, Net_Error.NONE);
+    got, from, error6 = udp_receive_from(last, view_of(*buffer[0], 8));
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, got, 4);
+    expect_equal(t, from, at);
     // A socket that has an entry changes it.
     expect_equal(t, set_write_timeout(sockets[0].socket, 5), Net_Error.NONE);
     // Closing a socket gives its entry back, and so does taking both its
