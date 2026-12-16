@@ -1,0 +1,35 @@
+// Network: sockets for Rig programs on Windows x64 and Linux x86-64, with
+// the same names, the same results and the same errors on both. It is the
+// raw level: addresses, name lookup, TCP, UDP and waiting on many sockets,
+// with no protocol above them. TLS and HTTP will be modules of their own,
+// written on it.
+//
+// Network ships with rig, so a program imports it by the module's name
+// (spec 2.14), beside Basic:
+//
+//     #import "Network";
+//
+// What it has so far is its addresses and its errors, in pure Rig, with no
+// call to the system. address.rig has Address, Endpoint, parse_address,
+// address_to_string, endpoint_to_string, endpoint and the constants
+// IPV4_ANY, IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK. error.rig has
+// Net_Error, the one enum of what can go wrong, which every call that can
+// fail gives back beside its result, and net_error_string, its text. Nothing
+// here prints, and nothing ends the program: a failure is always returned.
+//
+// What allocates: address_to_string and endpoint_to_string hand back
+// memory, from the allocator they are given, the context's unless another
+// is, which the caller frees. Nothing else here allocates.
+//
+// Network is for programs that run: a #run, or a program that builds
+// others, doesn't get networking. On Linux the compiler carries a statically
+// linked C library whose name lookup often can't find names, and rig's own
+// builds are offline (spec 10.9).
+//
+// The system's own functions and constants, as later parts declare them, are
+// #scope_module, the module's own (spec 2.14): a program that imports
+// Network sees only its API, and can have a send or a connect of its own.
+#import "Basic";
+
+#load "error.rig";
+#load "address.rig";

@@ -1,0 +1,47 @@
+// Network's errors: what can go wrong, as one enum that is the same on
+// Windows and Linux. Each system's codes (errno, WSAGetLastError) are mapped
+// onto it in one place per system, in a later part, so a program never sees
+// a code that means different things on the two. Every failure is returned
+// as one of these, beside the result, and never printed.
+
+// Why a call failed, or NONE when it didn't.
+Net_Error :: enum {
+    NONE;
+    WOULD_BLOCK;            // non-blocking: try again when ready
+    TIMED_OUT;
+    REFUSED;                // nothing listening there
+    RESET;                  // the peer reset the connection
+    ABORTED;
+    NOT_CONNECTED;
+    ADDRESS_IN_USE;
+    ADDRESS_NOT_AVAILABLE;  // not an address of this machine
+    UNREACHABLE;            // host or network
+    NOT_FOUND;              // name lookup: no such host
+    MESSAGE_TOO_LONG;       // UDP
+    ACCESS_DENIED;          // e.g. a port below 1024, or broadcast not enabled
+    NO_RESOURCES;           // out of sockets, buffers or memory
+    INVALID;                // a bad argument or a closed handle
+    OTHER;                  // anything else
+}
+
+// The text of error, a constant string, never freed: "connection refused"
+// for REFUSED. A value outside the enum is "unknown error".
+net_error_string :: (error: Net_Error) -> string {
+    if error == .NONE { return "no error"; }
+    if error == .WOULD_BLOCK { return "operation would block"; }
+    if error == .TIMED_OUT { return "timed out"; }
+    if error == .REFUSED { return "connection refused"; }
+    if error == .RESET { return "connection reset by peer"; }
+    if error == .ABORTED { return "connection aborted"; }
+    if error == .NOT_CONNECTED { return "not connected"; }
+    if error == .ADDRESS_IN_USE { return "address already in use"; }
+    if error == .ADDRESS_NOT_AVAILABLE { return "address not available"; }
+    if error == .UNREACHABLE { return "host or network unreachable"; }
+    if error == .NOT_FOUND { return "host not found"; }
+    if error == .MESSAGE_TOO_LONG { return "message too long"; }
+    if error == .ACCESS_DENIED { return "access denied"; }
+    if error == .NO_RESOURCES { return "out of resources"; }
+    if error == .INVALID { return "invalid argument or closed socket"; }
+    if error == .OTHER { return "unknown network error"; }
+    return "unknown error";
+}

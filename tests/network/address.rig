@@ -1,0 +1,173 @@
+// Network's addresses and errors: parsing, printing, the constants and the
+// errors' text. Pure Rig, nothing here touches the system's sockets.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// Whether text parses to an IPv4 address with these four bytes.
+expect_ipv4 :: (t: *Test_State, text: string, a: u8, b: u8, c: u8, d: u8) {
+    address, ok := parse_address(text);
+    if !expect(t, ok, text) { return; }
+    expect_equal(t, address.family, Address_Family.IPV4);
+    expect_equal(t, address.bytes[0], a);
+    expect_equal(t, address.bytes[1], b);
+    expect_equal(t, address.bytes[2], c);
+    expect_equal(t, address.bytes[3], d);
+    expect_equal(t, address.scope_id, cast(u32) 0);
+}
+
+// Whether text doesn't parse.
+expect_bad :: (t: *Test_State, text: string) {
+    _, ok := parse_address(text);
+    expect(t, !ok, text);
+}
+
+// Whether text parses and prints as expected.
+expect_prints :: (t: *Test_State, text: string, expected: string) {
+    address, ok := parse_address(text);
+    if !expect(t, ok, text) { return; }
+    s := address_to_string(address);
+    expect_equal(t, s, expected);
+    free(s.data);
+}
+
+test_parse_ipv4 :: (t: *Test_State) #test {
+    expect_ipv4(t, "127.0.0.1", 127, 0, 0, 1);
+    expect_ipv4(t, "0.0.0.0", 0, 0, 0, 0);
+    expect_ipv4(t, "255.255.255.255", 255, 255, 255, 255);
+    expect_bad(t, "256.0.0.1");
+    expect_bad(t, "1.2.3");
+    expect_bad(t, "1.2.3.4.5");
+    expect_bad(t, "");
+    expect_bad(t, "01.2.3.4");
+    expect_bad(t, "1.2.3.");
+    expect_bad(t, "1..3.4");
+    expect_bad(t, "a.b.c.d");
+}
+
+test_parse_ipv6 :: (t: *Test_State) #test {
+    a, ok := parse_address("::1");
+    expect(t, ok, "::1");
+    expect_equal(t, a.family, Address_Family.IPV6);
+    expect_equal(t, a.bytes[15], cast(u8) 1);
+    expect_equal(t, a.bytes[0], cast(u8) 0);
+
+    a, ok = parse_address("::");
+    expect(t, ok, "::");
+    expect_equal(t, a.family, Address_Family.IPV6);
+    expect_equal(t, a.bytes[15], cast(u8) 0);
+
+    a, ok = parse_address("2001:db8::8a2e:370:7334");
+    expect(t, ok, "2001:db8::8a2e:370:7334");
+    expect_equal(t, a.bytes[0], cast(u8) 0x20);
+    expect_equal(t, a.bytes[1], cast(u8) 0x01);
+    expect_equal(t, a.bytes[2], cast(u8) 0x0d);
+    expect_equal(t, a.bytes[3], cast(u8) 0xb8);
+    expect_equal(t, a.bytes[4], cast(u8) 0);
+    expect_equal(t, a.bytes[10], cast(u8) 0x8a);
+    expect_equal(t, a.bytes[11], cast(u8) 0x2e);
+    expect_equal(t, a.bytes[12], cast(u8) 0x03);
+    expect_equal(t, a.bytes[13], cast(u8) 0x70);
+    expect_equal(t, a.bytes[14], cast(u8) 0x73);
+    expect_equal(t, a.bytes[15], cast(u8) 0x34);
+
+    a, ok = parse_address("::ffff:1.2.3.4");
+    expect(t, ok, "::ffff:1.2.3.4");
+    expect_equal(t, a.bytes[10], cast(u8) 0xff);
+    expect_equal(t, a.bytes[11], cast(u8) 0xff);
+    expect_equal(t, a.bytes[12], cast(u8) 1);
+    expect_equal(t, a.bytes[13], cast(u8) 2);
+    expect_equal(t, a.bytes[14], cast(u8) 3);
+    expect_equal(t, a.bytes[15], cast(u8) 4);
+
+    a, ok = parse_address("fe80::1%3");
+    expect(t, ok, "fe80::1%3");
+    expect_equal(t, a.scope_id, cast(u32) 3);
+    expect_equal(t, a.bytes[0], cast(u8) 0xfe);
+    expect_equal(t, a.bytes[1], cast(u8) 0x80);
+
+    a, ok = parse_address("1:2:3:4:5:6:7:8");
+    expect(t, ok, "1:2:3:4:5:6:7:8");
+    expect_equal(t, a.bytes[15], cast(u8) 8);
+
+    expect_bad(t, ":::");
+    expect_bad(t, "1::2::3");
+    expect_bad(t, "12345::");
+    expect_bad(t, "fe80::1%");
+    expect_bad(t, "1:2:3:4:5:6:7");
+    expect_bad(t, "1:2:3:4:5:6:7:8:9");
+    expect_bad(t, "1:2:3:4:5:6:7:8::");
+    expect_bad(t, ":1:2:3:4:5:6:7");
+    expect_bad(t, "g::1");
+    expect_bad(t, "::1.2.3");
+    expect_bad(t, "fe80::1%x");
+}
+
+test_address_text :: (t: *Test_State) #test {
+    expect_prints(t, "127.0.0.1", "127.0.0.1");
+    expect_prints(t, "255.0.10.200", "255.0.10.200");
+    expect_prints(t, "::1", "::1");
+    expect_prints(t, "::", "::");
+    expect_prints(t, "2001:db8::8a2e:370:7334", "2001:db8::8a2e:370:7334");
+    expect_prints(t, "2001:DB8::8A2E:370:7334", "2001:db8::8a2e:370:7334");
+    expect_prints(t, "::ffff:1.2.3.4", "::ffff:1.2.3.4");
+    expect_prints(t, "::ffff:0102:0304", "::ffff:1.2.3.4");
+    expect_prints(t, "fe80::1%3", "fe80::1%3");
+    // The longest run of zero groups is compressed, the first of equal runs.
+    expect_prints(t, "1:0:0:2:0:0:0:3", "1:0:0:2::3");
+    expect_prints(t, "1:0:0:2:0:0:3:4", "1::2:0:0:3:4");
+    expect_prints(t, "0:0:1:0:0:2:3:4", "::1:0:0:2:3:4");
+    // A single zero group is not compressed.
+    expect_prints(t, "1:0:2:3:4:5:6:7", "1:0:2:3:4:5:6:7");
+    expect_prints(t, "1:2:3:4:5:6:7:0", "1:2:3:4:5:6:7:0");
+    expect_prints(t, "1:2:3:4:5:6::", "1:2:3:4:5:6::");
+    expect_prints(t, "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8");
+    expect_prints(t, "1::", "1::");
+}
+
+// Whether the endpoint text parses to text, port by port.
+expect_endpoint_text :: (t: *Test_State, address_text: string, port: u16, expected: string) {
+    address, ok := parse_address(address_text);
+    if !expect(t, ok, address_text) { return; }
+    s := endpoint_to_string(endpoint(address, port));
+    expect_equal(t, s, expected);
+    free(s.data);
+}
+
+test_endpoint_text :: (t: *Test_State) #test {
+    expect_endpoint_text(t, "127.0.0.1", 80, "127.0.0.1:80");
+    expect_endpoint_text(t, "::1", 80, "[::1]:80");
+    expect_endpoint_text(t, "fe80::1%3", 8080, "[fe80::1%3]:8080");
+    expect_endpoint_text(t, "0.0.0.0", 0, "0.0.0.0:0");
+    expect_endpoint_text(t, "::", 65535, "[::]:65535");
+
+    e := endpoint(IPV4_LOOPBACK, 1234);
+    expect_equal(t, e.port, cast(u16) 1234);
+    expect_equal(t, e.address.family, Address_Family.IPV4);
+}
+
+// Whether address prints as expected.
+expect_constant :: (t: *Test_State, address: Address, expected: string) {
+    s := address_to_string(address);
+    expect_equal(t, s, expected);
+    free(s.data);
+}
+
+test_constants :: (t: *Test_State) #test {
+    expect_constant(t, IPV4_LOOPBACK, "127.0.0.1");
+    expect_constant(t, IPV6_LOOPBACK, "::1");
+    expect_constant(t, IPV4_ANY, "0.0.0.0");
+    expect_constant(t, IPV6_ANY, "::");
+}
+
+test_error_strings :: (t: *Test_State) #test {
+    for 0..15 {
+        s := net_error_string(cast(Net_Error) it);
+        expect(t, s.count > 0, "an error has text");
+    }
+    expect_equal(t, net_error_string(Net_Error.REFUSED), "connection refused");
+    expect_equal(t, cast(int) Net_Error.NONE, 0);
+    expect_equal(t, cast(int) Net_Error.OTHER, 15);
+}
+
+main :: () {}
