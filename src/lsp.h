@@ -34,7 +34,9 @@
 // hover, go to definition and go to type definition, at once, never
 // waiting for a check, each from the first of the file's programs whose
 // index knows the place, through the edits made since its check (lsp.cpp's
-// header). Completion and rename are to come (issues #314, #315).
+// header); find references from every program that reads the
+// declaration's file, each place once, and document highlights from the
+// first. Completion and rename are to come (issues #314, #315).
 
 #pragma once
 

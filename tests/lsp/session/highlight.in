@@ -1,0 +1,10 @@
+// Document highlights in the folder navigation: from a use of length's
+// parameter v, its declaration and its two uses, in order. An empty line
+// has none.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":14,"character":11}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":2,"character":0}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

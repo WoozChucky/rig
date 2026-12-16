@@ -96,9 +96,9 @@
 // holds it, and the input with it.
 //
 // A question about the code (hover, go to definition, go to type
-// definition: lsp_navigation.h) is a request answered at once from the
-// programs' answers, never waiting for a check, which may be running or
-// not even asked for. Its way through:
+// definition, find references, document highlights: lsp_navigation.h) is
+// a request answered at once from the programs' answers, never waiting for
+// a check, which may be running or not even asked for. Its way through:
 // - The place (lsp_request_place): the request's file, and its position
 //   made a byte offset into the file's text now, the open document's or
 //   the disk's.
@@ -119,6 +119,14 @@
 //   mapped forward to their files' texts now, each still there or left out
 //   (lsp_location_now), made the editor's positions, under the URI each
 //   file is known by (lsp_uri_of); a comment read in its file's text now.
+// - References: the declaration the answering program links the name to
+//   is known to every program by its file and its name's offset in the
+//   file's text now (Lsp_Declaration_Now), since each index has ids of its
+//   own and its own text of the file. Each program whose index holds that
+//   file's text now maps the place back and finds its declaration there
+//   (lsp_declaration_in), and gives its references to it, each mapped
+//   forward and still there (lsp_references_everywhere); joined, each
+//   place comes once.
 // With no such program, before any check has answered or once an edit has
 // cut into what the last one saw, the answer is null, until the next check
 // (with check onType, the one that edit asked for). A request reads each
@@ -2531,6 +2539,183 @@ static void lsp_type_definition_request(Lsp_Server *s, const Json *id, const Jso
     lsp_lookups_free(&l);
 }
 
+// A declaration as every program knows it (design, section 3): its file's
+// key and path, its name, and its name's offset in the file's text now.
+// Each index has its own ids, and its own text of the file, which edits
+// since its check may have moved the name in; the place now is the same
+// for all of them.
+struct Lsp_Declaration_Now {
+    String key, path, name;
+    s64 at;
+};
+
+// Declaration `declaration` of the answer's index as every program knows
+// it, in *out: false when its file's text is stale for that index, or its
+// name is no longer there (lsp_still_there), so that no program can be
+// asked for it.
+static bool lsp_declaration_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 declaration,
+                                Lsp_Declaration_Now *out) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[declaration];
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, decl->file);
+    s64 start = decl->at, end = decl->at + decl->name.count;
+    if (!map || !lsp_still_there(map, LSP_STILL_NAME, &start, &end)) return false;
+    const Lsp_Index_File *f = &answer->index->files[decl->file];
+    *out = {f->key, f->path, decl->name, start};
+    return true;
+}
+
+// The id in the answer's index of the declaration `now` is, and its file's
+// index in *file; -1 when the index doesn't list the file, holds another
+// text of it than the one now maps from (stale), or has no declaration of
+// that name whose name, mapped forward, is there now. The place is mapped
+// back to the index's text and the declaration found there
+// (lsp_declaration_named), then mapped forward again: an edit since inside
+// the name, or a name byte typed on to it, and it isn't the same one.
+static s32 lsp_declaration_in(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer,
+                              const Lsp_Declaration_Now *now, s32 *file) {
+    *file = lsp_index_file(answer->index, now->key);
+    if (*file < 0) return -1;
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, *file);
+    s64 start = now->at, end = now->at + now->name.count;
+    if (!map || !lsp_edits_unmap(map->edits, map->count, &start, &end)) return -1;
+    s32 d = lsp_declaration_named(answer->index, *file, start);
+    if (d < 0 || !string_eq(answer->index->declarations[d].name, now->name)) return -1;
+    if (!lsp_still_there(map, LSP_STILL_NAME, &start, &end) || start != now->at) return -1;
+    return d;
+}
+
+// A reference to a declaration in one program's index: the answer, the
+// reference's index in it and its flags (names.h's Name_Flags: 1,
+// dependent, which rename tells apart), and its place now.
+struct Lsp_Found_Reference {
+    const Program_Answer *answer;
+    s32 reference;
+    s32 flags;
+    Lsp_Location location;
+};
+
+// Adds to *out every reference to the declaration `now` in every program's
+// index (design, section 4: references join every program's index), in
+// the workspace's order: each answer that knows the declaration
+// (lsp_declaration_in) gives its references to it, a dependent one too,
+// each still there now (lsp_location_now). A program whose index is stale
+// in the declaration's file gives none: it can't say which of its names is
+// that declaration until its next check. Two programs that read the same
+// file give its references twice: the caller joins them.
+static void lsp_references_everywhere(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Declaration_Now *now,
+                                      Array<Lsp_Found_Reference> *out) {
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        const Program_Answer *answer = lsp_program_answer(s, s->workspace.programs[i].id);
+        if (!answer || !answer->index) continue;
+        s32 file = -1;
+        s32 d = lsp_declaration_in(s, l, answer, now, &file);
+        if (d < 0) continue;
+        const Lsp_Index *x = answer->index;
+        for (s32 k = 0; k < (s32)x->references.count; k++) {
+            const Lsp_Index_Reference *r = &x->references[k];
+            if (r->declaration != d) continue;
+            Lsp_Found_Reference found = {answer, k, r->flags, {}};
+            if (lsp_location_now(s, l, answer, r->file, r->at, r->at + r->length, LSP_STILL_NAME, &found.location)) {
+                array_add(out, found);
+            }
+        }
+    }
+}
+
+// Answers the request `id` with the places ls, joined (lsp_locations_join:
+// sorted, each once), as an array of Locations, or as DocumentHighlights.
+static void lsp_send_locations(Lsp_Server *s, const Json *id, Array<Lsp_Location> *ls, bool highlights) {
+    lsp_locations_join(ls);
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    if (highlights) {
+        lsp_write_highlights(&w, *ls);
+    } else {
+        json_begin_array(&w);
+        for (s64 i = 0; i < ls->count; i++) lsp_write_location(&w, &(*ls)[i]);
+        json_end_array(&w);
+    }
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
+// textDocument/references (design, section 5): from a name, a reference or
+// a declaration's own, every reference to its declaration, in every
+// program that reads the declaration's file (lsp_references_everywhere),
+// and the declaration's name too with context.includeDeclaration, each
+// place once, sorted by file and place. The declaration is the one the
+// first program that answers (lsp_find) links the name to, known to the
+// others by its place now. [] when every place is stale; null off a name
+// (a string, an expression) or when the declaration's own name is no
+// longer there. The place is a cursor's, as definition's. A name in a
+// generic's body that depends on its parameters is found only from its
+// first instance's declaration, which the index links it to.
+static void lsp_references(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/references"), id, params, &l, &place)) {
+        Lsp_Declaration_Now now = {};
+        if (!lsp_find(s, &l, &place, true, &found) ||
+            (found.hit.kind != LSP_HIT_REFERENCE && found.hit.kind != LSP_HIT_DECLARATION) ||
+            !lsp_declaration_now(s, &l, found.answer, found.hit.declaration, &now)) {
+            lsp_send_null(s, id);
+        } else {
+            Array<Lsp_Found_Reference> references = {};
+            lsp_references_everywhere(s, &l, &now, &references);
+            Array<Lsp_Location> ls = {};
+            for (s64 i = 0; i < references.count; i++) array_add(&ls, references[i].location);
+            bool declaration = false;
+            json_bool(json_get(json_get(params, "context"), "includeDeclaration"), &declaration);
+            Lsp_Location at = {};
+            if (declaration && lsp_declaration_location(s, &l, found.answer, found.hit.declaration, &at)) {
+                array_add(&ls, at);
+            }
+            lsp_send_locations(s, id, &ls, false);
+            array_free(&ls);
+            array_free(&references);
+        }
+    }
+    lsp_lookups_free(&l);
+}
+
+// textDocument/documentHighlight (design, section 5): from a name, a
+// reference or a declaration's own, its declaration's name when it is in
+// this file and every reference to it in this file, each still there now,
+// in order, from the first program that answers (lsp_find) alone: one
+// file, which one index has whole. Null off a name. The place is a
+// cursor's, as definition's.
+static void lsp_document_highlight(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/documentHighlight"), id, params, &l, &place)) {
+        if (!lsp_find(s, &l, &place, true, &found) ||
+            (found.hit.kind != LSP_HIT_REFERENCE && found.hit.kind != LSP_HIT_DECLARATION)) {
+            lsp_send_null(s, id);
+        } else {
+            const Lsp_Index *x = found.answer->index;
+            s32 d = found.hit.declaration;
+            Array<Lsp_Location> ls = {};
+            Lsp_Location at = {};
+            if (x->declarations[d].file == found.file && lsp_declaration_location(s, &l, found.answer, d, &at)) {
+                array_add(&ls, at);
+            }
+            for (s64 k = 0; k < x->references.count; k++) {
+                const Lsp_Index_Reference *r = &x->references[k];
+                if (r->declaration != d || r->file != found.file) continue;
+                if (lsp_location_now(s, &l, found.answer, r->file, r->at, r->at + r->length, LSP_STILL_NAME, &at)) {
+                    array_add(&ls, at);
+                }
+            }
+            lsp_send_locations(s, id, &ls, true);
+            array_free(&ls);
+        }
+    }
+    lsp_lookups_free(&l);
+}
+
 // ---------------------------------------------------------------------------
 // Requests and notifications
 
@@ -2635,6 +2820,10 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_bool(&w, true);
     json_write_key(&w, str("typeDefinitionProvider"));
     json_write_bool(&w, true);
+    json_write_key(&w, str("referencesProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("documentHighlightProvider"));
+    json_write_bool(&w, true);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -2698,6 +2887,10 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         lsp_definition(s, id, params);
     } else if (string_eq(method, str("textDocument/typeDefinition"))) {
         lsp_type_definition_request(s, id, params);
+    } else if (string_eq(method, str("textDocument/references"))) {
+        lsp_references(s, id, params);
+    } else if (string_eq(method, str("textDocument/documentHighlight"))) {
+        lsp_document_highlight(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));

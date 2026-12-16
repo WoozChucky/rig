@@ -18,6 +18,9 @@
 // named import's definition is its module's file; positions are UTF-16,
 // past a byte-order mark a file on the disk has; a request before any
 // check has answered isn't held for one; and params that aren't a place.
+// References join every program's index, each place once, a dependent one
+// too, each program's through its own edits since, a stale one adding
+// nothing, and read each closed file once; highlights are one file's.
 
 #include "test.h"
 
@@ -1052,6 +1055,225 @@ TEST(lsp_navigation_positions) {
               nav_answer(&t, 4, nav_hover(&t, "greet :: ()", 1, 18, 1, 23)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 18)),
               nav_answer(&t, 5, nav_location(&t, t.world, 0, 11, 0, 16)));
+    checks_end(&t);
+}
+
+// A request textDocument/references, `id`, at the editor's (line,
+// character) of the file at `path`, with the declaration or without.
+static String nav_references(Arena *a, s64 id, String path, s64 line, s64 character, bool declaration) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/references\",\"params\":"
+                         "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld},"
+                         "\"context\":{\"includeDeclaration\":%s}}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character,
+                         declaration ? "true" : "false");
+}
+
+// The place (l1,c1)-(l2,c2) in the file at `path`.
+static Lsp_Location nav_place(Checks_Test *t, String path, s64 l1, s64 c1, s64 l2, s64 c2) {
+    return Lsp_Location{{}, lsp_uri_from_path(&t->arena, path), {l1, c1}, {l2, c2}};
+}
+
+// The places ls[0..count) as a result: an array of Locations, in order.
+static String nav_locations(Checks_Test *t, const Lsp_Location *ls, s64 count) {
+    Json_Writer w = {};
+    json_begin_array(&w);
+    for (s64 i = 0; i < count; i++) lsp_write_location(&w, &ls[i]);
+    json_end_array(&w);
+    return json_take(&t->arena, &w);
+}
+
+// The ranges of ls[0..count) as DocumentHighlights, a result.
+static String nav_highlights(Checks_Test *t, const Lsp_Location *ls, s64 count) {
+    Array<Lsp_Location> all = {};
+    for (s64 i = 0; i < count; i++) array_add(&all, ls[i]);
+    Json_Writer w = {};
+    lsp_write_highlights(&w, all);
+    array_free(&all);
+    return json_take(&t->arena, &w);
+}
+
+// A program's main file that loads w.rig and calls its g, at 28: (1,13).
+static const char *const NAV_W_CALLER = "#load \"w.rig\";\nmain :: () { g(); }\n";
+
+// A program's index of `main` (NAV_W_CALLER) and w.rig, at `w_path`, read
+// with the text `w_read`, in which g is declared at `at` and called at
+// `call`: g, its call in w.rig and its call in `main`, with `flags`.
+static String nav_caller_index(Checks_Test *t, String main, String w_path, const char *w_read, s64 at, s64 call,
+                               s32 flags) {
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"g\","
+                         "\"kind\":\"procedure\",\"file\":1,\"at\":%lld,\"range\":[%lld,%lld],\"visibility\":"
+                         "\"module\",\"display\":\"g :: ()\"}],\"references\":[[1,%lld,1,0],[0,28,1,0,%d]]}",
+                         STR_ARG(checks_index_file(&t->arena, main, NAV_W_CALLER)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)), (long long)at, (long long)at,
+                         (long long)at + 10, (long long)call, (int)flags);
+}
+
+TEST(lsp_navigation_references_join) {
+    // a.rig and b.rig both load w.rig, which declares g and calls it, and
+    // each calls g; b's call is dependent (a name in a generic's body that
+    // depends on its parameters: still a use of g). Each index has g, w.rig's
+    // call and its own main file's: joined, the four places come in order,
+    // w.rig's once each, from g's declaration and from a call alike.
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_references_join", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "b.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    CHECK_EQ(nav_offset(NAV_W_CALLER, 1, 13), 28);
+    checks_write_index(&t, "a", nav_caller_index(&t, a_path, w_path, NAV_W, 0, 21, 0));
+    checks_write_index(&t, "b", nav_caller_index(&t, b_path, w_path, NAV_W, 0, 21, 1));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    Lsp_Location all[] = {nav_place(&t, a_path, 1, 13, 1, 14), nav_place(&t, b_path, 1, 13, 1, 14),
+                          nav_place(&t, w_path, 0, 0, 0, 1), nav_place(&t, w_path, 1, 10, 1, 11)};
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 3, w_path, 0, 0, true)),
+              nav_answer(&t, 3, nav_locations(&t, all, 4)));
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 4, b_path, 1, 13, true)),
+              nav_answer(&t, 4, nav_locations(&t, all, 4)));
+    // Without the declaration, from just past a.rig's call.
+    Lsp_Location uses[] = {all[0], all[1], all[3]};
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 5, a_path, 1, 14, false)),
+              nav_answer(&t, 5, nav_locations(&t, uses, 3)));
+    // A place with no name has none, nor has a string.
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 6, a_path, 1, 5, true)), nav_answer(&t, 6, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_references_stale) {
+    // As above, with check onSave, and a third program, c.rig, whose index
+    // read another text of w.rig than either's: c's call is no use of g the
+    // others know of, since c's index is stale in g's file. After the first
+    // checks w.rig is opened with the disk's text and a line put before g;
+    // b, saved, is checked again (alone: the edit asked for nothing), with
+    // the text after the edit. a's index holds the text before it and maps
+    // g through the edit; b's holds the text after: both find g, where it
+    // is now, as both calls show.
+    const char *w_after = "// x\ng :: () {}\nf :: () { g(); }\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_references_stale", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "b.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "c.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String c_path = path_join(&t.arena, t.folder, str("c.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_caller_index(&t, a_path, w_path, NAV_W, 0, 21, 0));
+    checks_write_index(&t, "b", nav_caller_index(&t, b_path, w_path, NAV_W, 0, 21, 0));
+    checks_write_index(&t, "c", nav_caller_index(&t, c_path, w_path, "g :: () {}\n", 0, 21, 0));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    Lsp_Location before[] = {nav_place(&t, a_path, 1, 13, 1, 14), nav_place(&t, b_path, 1, 13, 1, 14),
+                             nav_place(&t, w_path, 0, 0, 0, 1), nav_place(&t, w_path, 1, 10, 1, 11)};
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 3, w_path, 0, 0, true)),
+              nav_answer(&t, 3, nav_locations(&t, before, 4)));
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", w_path, NAV_W), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 2, 0, 0, 0, 0, "// x\n"), lsp_milliseconds());
+    CHECK_EQ(t.server->runs.count, 0);
+    checks_write_index(&t, "b", nav_caller_index(&t, b_path, w_path, w_after, 5, 26, 0));
+    programs_post(t.server, checks_save(&t.arena, b_path));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 5);
+    CHECK_STR(t.seen[4].main, string_cstr(&t.arena, b_path));
+    Lsp_Location after[] = {nav_place(&t, a_path, 1, 13, 1, 14), nav_place(&t, b_path, 1, 13, 1, 14),
+                            nav_place(&t, w_path, 1, 0, 1, 1), nav_place(&t, w_path, 2, 10, 2, 11)};
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 4, w_path, 1, 0, true)),
+              nav_answer(&t, 4, nav_locations(&t, after, 4)));
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 5, b_path, 1, 13, true)),
+              nav_answer(&t, 5, nav_locations(&t, after, 4)));
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 6, a_path, 1, 13, true)),
+              nav_answer(&t, 6, nav_locations(&t, after, 4)));
+    // c's own call is a use of c's g, which no other program knows of: c's
+    // index is the one that answers from c.rig, and it can't say where g is.
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 7, c_path, 1, 13, true)), nav_answer(&t, 7, str("null")));
+    // g's name cut into since: none.
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 3, 1, 0, 1, 0, "x"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 8, a_path, 1, 13, true)), nav_answer(&t, 8, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_highlights_one_file) {
+    // g, declared in w.rig, is called in w.rig and in a.rig: from a.rig's
+    // call, only that call; from w.rig's, or g's own name, the declaration
+    // and w.rig's call, in order. Off a name, none.
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_highlights_one_file", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_caller_index(&t, a_path, w_path, NAV_W, 0, 21, 0));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    Lsp_Location in_a[] = {nav_place(&t, a_path, 1, 13, 1, 14)};
+    Lsp_Location in_w[] = {nav_place(&t, w_path, 0, 0, 0, 1), nav_place(&t, w_path, 1, 10, 1, 11)};
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "documentHighlight", a_path, 1, 14)),
+              nav_answer(&t, 3, nav_highlights(&t, in_a, 1)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "documentHighlight", w_path, 1, 10)),
+              nav_answer(&t, 4, nav_highlights(&t, in_w, 2)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "documentHighlight", w_path, 0, 0)),
+              nav_answer(&t, 5, nav_highlights(&t, in_w, 2)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "documentHighlight", w_path, 0, 3)),
+              nav_answer(&t, 6, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_reads_each_file_once) {
+    // main.rig, a.rig and b.rig, three programs, none open, each call
+    // greet, which lib/x.rig, a read-only file each index lists, declares.
+    // References of greet, from main.rig, read each file once: main.rig,
+    // for the place, lib/x.rig, for greet's place now, which all three
+    // indexes map, and a.rig and b.rig, for their calls. (Each loads
+    // world.rig, so that world.rig is no program of its own; lib/x.rig,
+    // which none loads, is one, whose check gives no index.)
+    const char *main_text = CHECKS_MAIN_EDITED;
+    const char *x_text = "// Says hello.\ngreet :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_reads_each_file_once", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    programs_write(&t.arena, t.folder, "a.rig", main_text);
+    programs_write(&t.arena, t.folder, "b.rig", main_text);
+    programs_write(&t.arena, t.folder, "lib/x.rig", x_text);
+    String x_path = programs_path(&t.arena, t.folder, "lib/x.rig");
+    Json_Writer w = {};
+    json_write_string(&w, x_path);
+    String x_json = json_take(&t.arena, &w);
+    const char *names[] = {"main", "a", "b"};
+    String paths[3] = {};
+    for (s64 i = 0; i < 3; i++) {
+        paths[i] = path_join(&t.arena, t.folder, string_printf(&t.arena, "%s.rig", names[i]));
+        checks_write_index(&t, names[i],
+                           string_printf(&t.arena,
+                                         "{\"files\":[" STR_FMT ",{\"path\":" STR_FMT ",\"project\":false,\"hash\":"
+                                         "\"" STR_FMT "\"}],\"declarations\":[{\"name\":\"greet\",\"kind\":"
+                                         "\"procedure\",\"file\":1,\"at\":15,\"range\":[15,29],\"visibility\":"
+                                         "\"module\",\"display\":\"greet :: ()\"}],\"references\":[[0,32,5,0]]}",
+                                         STR_ARG(checks_index_file(&t.arena, paths[i], main_text)), STR_ARG(x_json),
+                                         STR_ARG(checks_hash(&t.arena, x_text))));
+    }
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);  // lib/x.rig's too
+    // In the keys' order: a.rig, b.rig, lib/x.rig, main.rig.
+    Lsp_Location uses[] = {nav_place(&t, paths[1], 1, 13, 1, 18), nav_place(&t, paths[2], 1, 13, 1, 18),
+                           nav_place(&t, paths[0], 1, 13, 1, 18)};
+    Lsp_Location all[] = {uses[0], uses[1], nav_place(&t, x_path, 1, 0, 1, 5), uses[2]};
+    s64 reads = t.server->disk_reads;
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 3, paths[0], 1, 15, false)),
+              nav_answer(&t, 3, nav_locations(&t, uses, 3)));
+    CHECK_EQ(t.server->disk_reads, reads + 4);
+    // Each request reads them again: a file may have changed since.
+    CHECK_STR(nav_ask(&t, nav_references(&t.arena, 4, paths[0], 1, 15, true)),
+              nav_answer(&t, 4, nav_locations(&t, all, 4)));
+    CHECK_EQ(t.server->disk_reads, reads + 8);
     checks_end(&t);
 }
 
