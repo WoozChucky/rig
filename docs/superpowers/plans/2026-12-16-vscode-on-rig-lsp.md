@@ -23,7 +23,7 @@
 ## Global Constraints
 
 - **Base:** `main` at `3d330a9f`. Every line number below was checked there.
-  - Branch `issue/312-vscode-on-rig-lsp`, worktree `C:\dev\rig-wt\312` (WSL: `~/rig-wt/312`).
+  - Branch `issue/312-vscode-lsp` (draft PR #328), worktree `C:\dev\rig-wt\312` (WSL: `~/rig-wt/312`).
   - This plan is the first commit, as `docs/superpowers/plans/2026-12-16-vscode-on-rig-lsp.md`.
 - **Unchanged:**
   - The compiler and `rig lsp` (`src/`), their tests, and every command's behaviour. The one change outside `editors/vscode` that touches building is `build.bat`'s move of a running `bin\rig.exe` (Task 3).
@@ -34,14 +34,16 @@
   - The extension's README keeps its sections' depth; the root README keeps one line for the extension.
 - **Release notes:** a list in the PR body under `## Changed`:
   - The VS Code extension (0.18.0) checks as you type through `rig lsp`: every file of each program, open or not, shows its errors, the same error once, and a `#load`ed file is checked as part of every program that loads it. In Restricted Mode it still checks, without running `#run` code. New settings: `rig.exclude`, globs of files to leave out, and `rig.inlayHints`, for the type hints to come. It needs VS Code 1.91 or later and a `rig` with `rig lsp`; installing it from the repository needs Node.js (npm) (#312).
-- **Hosts.** Node isn't in WSL, so `check.js` runs on Windows here and on Linux in CI, as today. Point `RIG_CACHE` at a scratch directory every time.
-  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\312`). The worktree's `bin\rig.exe` is what `check.js`'s real-rig checks and the by-hand steps run, so build once (and again after Task 3's `build.bat` change):
+- **Hosts.** Node isn't in WSL, so `check.js` runs on Windows here and on Linux in CI, as today. Point `RIG_CACHE` at a fresh scratch directory every time (the session's scratch directory on Windows, `~/rig-scratch` in WSL), never the real cache.
+  - **Windows** (PowerShell, cwd `C:\dev\rig-wt\312`). The worktree's `bin\rig.exe` is what `check.js`'s real-rig checks run (and, copied, the by-hand steps), so build once (and again after Task 3's `build.bat` change):
     ```powershell
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:VCToolsInstallDir = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\'; cmd /c C:\dev\rig-wt\312\build.bat
     Push-Location editors\vscode; npm ci --no-audit --no-fund; Pop-Location
-    $env:RIG_CACHE = "$env:TEMP\rig-cache-312"; $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js
+    $env:RIG_CACHE = "SCRATCH\rig-cache-312"; $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js
     ```
-  - **Linux:** CI's `VS Code extension` step, after the push. Task 3 also runs the Windows suites (`.\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; .\bin\run-tests.exe` with `RIG_DEBUGGER_TESTS`, `RIG_NETWORK_TESTS` and `RIG_RAYLIB_TESTS` `required`), and `build.bat release` once, since the release builds with `build.bat`.
+  - **Linux:** CI's `VS Code extension` step, after the push. In WSL (`~/rig-wt/312`, no Node), once at the end: `./build.sh`, `bin/unit-tests` and `bin/run-tests` (`RIG_LLVM_DIR` exported), and `editors/vscode/install.sh --vsix ~/rig-scratch/x.vsix` without `npm` gives Decision 3's message and exit 1.
+  - **By hand in VS Code**, never the user's own VS Code or profile, and never on `C:\dev\rig`: `install.bat --user-data-dir SCRATCH\vscode-data --extensions-dir SCRATCH\vscode-ext` (the scratch install; `install.bat` passes its arguments to `code`), and `code` started with the same two options on a scratch copy of a project (rig-json's, or `git archive HEAD` of the worktree). A running `rig lsp` locks its `rig.exe`: run it only from a copy's `bin`, or stop it by its PID before building the worktree.
+  - Task 3 also runs the Windows suites (`.\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; .\bin\run-tests.exe` with `RIG_DEBUGGER_TESTS`, `RIG_NETWORK_TESTS` and `RIG_RAYLIB_TESTS` `required`), and `build.bat release` once, since the release builds with `build.bat`.
   - The machine is short of memory: one build or one suite at a time.
 - **Work flow:**
   - Open a draft PR with the plan's commit. Its body gets `Fixes #312` and the `## Changed` list. Label `editor`. Milestone `7: Tools`.
@@ -60,7 +62,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
    - The client checks it when it starts: `REQUIRED_VSCODE_VERSION = '^1.91.0'` (`lib/node/main.js:58`), and an older VS Code throws.
    - 12.0.0 brings, exact in the lockfile: `vscode-languageserver-protocol` 3.18.7, `vscode-jsonrpc` 10.0.2, `vscode-languageserver-types` 3.18.6, `vscode-languageserver-textdocument` 1.0.16, `semver` 7.8.6 (ISC), `minimatch` 11.0.13 and `@isaacs/nonrecursive-glob-match` 1.1.0 (BlueOak-1.0.0), `brace-expansion` 5.1.4, `balanced-match` 4.0.4; the rest MIT. esbuild 0.28.2 (MIT, Node 18+) adds `@esbuild/*`. `minimatch` needs Node `20 || >=22`.
    - **Settings.** Without `synchronize.configurationSection`, the client sends no `workspace/didChangeConfiguration` (`lib/common/configuration.js:145-156`). With it, it sends the raw section of `getConfiguration(section)`: window scope, `~` and `${workspaceFolder}` unexpanded, and no trust.
-   - **Loading.** Ten of its classes extend VS Code's at load time (`CompletionItem`, `Diagnostic`, `CodeAction`, `InlayHint`, ...), so `check.js`'s stand-in `vscode` can't load the real client.
+   - **Loading.** Ten of its classes extend VS Code's at load time (`CancellationError`, `CallHierarchyItem`, `CodeAction`, `CodeLens`, `CompletionItem`, `Diagnostic`, `DocumentLink`, `InlayHint`, `TypeHierarchyItem`, `SymbolInformation`), so `check.js`'s stand-in `vscode` can't load the real client.
    - **Transport.** `TransportKind.stdio` appends `--stdio` to the arguments (`lib/node/main.js:340`, `:398`, `:453`); `rig lsp` takes it (`src/lsp.cpp:2874`).
    - **Inlay hints.** The provider calls `middleware.provideInlayHints(document, range, token, next)` when given (`lib/common/inlayHint.js:59-62`). `getFeature('textDocument/inlayHint').getProviders()` gives each provider's `onDidChangeInlayHints` emitter.
    - **Failures.** A connection that closes is restarted up to 4 times in 3 minutes, then said (`DefaultErrorHandler`, `lib/common/client.js:172-198`). `sendNotification` before `start` resolves waits for it, and rejects once the client has stopped (`:670-673`).
@@ -90,11 +92,11 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
    - **Initialize.** The folders come from `workspaceFolders`, else `rootUri` (`:2091-2105`), and then `initializationOptions` is read (`:2107`). The result announces only `textDocumentSync` and `workspaceFolders` (`:2117-2140`).
 6. **The extension today** (`editors/vscode`):
    - **Requires.** `extension.js` requires `debug.js`, `diagnostics.js` (`samePath`, `parseDiagnostics`, `otherFilesError`, `characterOfByteColumn`), `program.js` (`declaresMain`, `pathOrder`, `searchable`, `doesntLoad`, `notTaken`, `tooOld`) and `libraries.js` (`:53-75`). Of those two files only `samePath` (tasks `:440`, `:473`; the view `:1561`, `:1567`, `:1637`) and `searchable` (`inBuildDirectory`, `:1472-1475`) outlive the live check.
-   - **The live check** is `:872-1433`: `CHECK_DELAY` 400, `checkSetting` (`:880-882`, which `makeTask` keeps using, `:584`), `checkTimeout` (`:894-898`), `mainSetting(file, folder)` (`:909-921`), `toDiagnostic`, `inFolder` and `LiveCheck`. `activate` wires it at `:2071`, `:2099-2101`, `:2127-2139`, `:2147-2179` and `:2184`.
+   - **The live check** is `:872-1433`: `CHECK_DELAY` 400, `checkSetting` (`:880-882`, which `makeTask` keeps using, `:584`), `checkTimeout` (`:894-898`), `mainSetting(file, folder)` (`:909-921`), `toDiagnostic`, `inFolder` and `LiveCheck`. `activate` wires it at `:2071`, `:2076` (`new LibrariesView(output, live)`), `:2099-2101`, `:2127-2139`, `:2147-2179` and `:2184`.
    - **It doesn't check in Restricted Mode** (`:1178`).
    - **The compiler.** `findCompiler(file, folder)` (`:162-218`) looks at `rig.compilerPath`, then `bin/rig[.exe]` in each workspace folder (the file's first), then the `PATH`. `rig.compilerPath` is `machine-overridable` and a restricted configuration (`package.json:25-31`, `:267-271`), so in Restricted Mode VS Code gives only the user's value.
    - **The Libraries view** has the live check checked again after a lock changes (`lockChanged`, `:1557-1577`, `this.acted`/`this.recheck`) and after each action (`runLibraryAction`'s `finally`, `:1976-1985`), `rig fetch`'s too: it fills the cache without changing the lock.
-   - **Settings** (`package.json:264-301`): `rig.check` (window scope), `rig.checkTimeout` and `rig.main` (resource). The tasks' matcher is `$rig-runtime` while `rig.check` isn't `off` (`:584`).
+   - **Settings** (`package.json:264-301`): `rig.check` (window scope), `rig.checkTimeout` and `rig.main` (resource). The tasks' matcher is `$rig-runtime` while `rig.check` isn't `off` (`extension.js:584`).
    - **Packing.** `main` is `./extension.js` (`package.json:23`). The install scripts' file lists (`install.sh` `files=`, `install.bat` `FILES=`) name the five `.js` files. `[Content_Types].xml` has `.json`, `.js`, `.md` and `.vsixmanifest`.
    - **Tests.** `check.js` loads `extension.js` with a stand-in `vscode` (`loadExtension`, `test/check.js:3788-3800`). It runs its real-`rig` checks against the repository's `bin/rig`, skipped without it unless `RIG_VSCODE_RIG_TESTS=required` (`:42-54`). Its live-check checks are:
      - `:435-664` (`diagnostics.js`, `program.js`);
@@ -102,7 +104,9 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
      - `:3959-3978`;
      - `:4012-5679`, but for `a build whose compiler Node can't start says so and fails` (`:4590`), a task's, which stays, and `:4344` and `:4641`, which change with `checkTimeout` and `mainSetting`.
 
-     Its Libraries checks of re-checking are `:6329-6395` and `:6977-7036`.
+     Its Libraries checks of re-checking are `:6329-6395` and `:6977-7036`; others assert a re-check in passing: `the view lists libraries in an untrusted workspace` (`:6425`, its `view.live.refreshAll` count, `:6429-6453`), Add (`:6588-6590`), `a failing action ...` (`:6903`) and `cancelling an action ends rig` (`:6968`).
+
+     `:4012-4222` also holds helpers the rest of `check.js` uses, which stay: `fakeDocument`, `fire`, `sleep`, `until` and `withStandIn` (`withActions`, `:6546`). `STAND_IN` (the stand-in `rig check`, which `withStandIn` writes), `calls` and `answers` serve only the live check and the re-check assertions above, and go with them.
 7. **CI and the release.**
    - CI's Linux job runs `node editors/vscode/test/check.js` with `RIG_VSCODE_RIG_TESTS: required` (`.github/workflows/ci.yml:158-167`), on the runner's Node.
    - The release packs `rig-vscode.vsix` on the **Linux** job: `node editors/vscode/test/check.js && editors/vscode/install.sh --vsix dist/rig-vscode.vsix` (`release.yml:202-207`). The Windows job packs nothing of the extension, so it needs no Node, whatever the design's section 6 says.
@@ -110,7 +114,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
    - Renovate (`renovate.json`, `config:recommended`) will find `editors/vscode/package.json` by itself.
 8. **The repository's `.vscode/`** tracks `c_cpp_properties.json`, `extensions.json` (with `//` comments), `launch.json` and `tasks.json`. `.gitignore` ignores none of `.vscode/settings.json`, `editors/vscode/node_modules/` or `editors/vscode/out/`.
 9. **Docs naming what changes:**
-   - the extension's README: the header's file list (`:11`), "Installing" (`:15-37`), "Errors as you type" (`:39-66`), "Errors from a build" (`:68-72`), `rig.compilerPath` (`:179-187`), `rig.main` (`:189-193`), "Checking it" (`:195-209`), "Changing it" (`:211-232`, the versions at `:225`, the install lists at `:228`);
+   - the extension's README: the header's "shows the compiler's errors as you type" (`:9`) and file list (`:13`), "Installing" (`:15-37`), "Errors as you type" (`:39-66`), "Errors from a build" (`:68-72`), `rig.compilerPath` (`:179-187`), `rig.main` (`:189-193`), "Checking it" (`:195-209`), "Changing it" (`:211-230`, the versions at `:225`, the install lists at `:228`);
    - `README.md:176`; `site/features.md:82`; `site/install.md:78` ("VS Code 1.75 or later"), `:238`, `:250`; `CONTRIBUTING.md:137`;
    - `docs/rig-spec.md:3976` (the extension stops a check after `rig.checkTimeout`) and `:6110` (it says a branch not taken in its output channel).
 
@@ -128,7 +132,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
    - **Notices.** `OUTDIR/THIRD-PARTY-NOTICES.txt` lists each package the metafile's inputs come from, sorted by name: `NAME VERSION (LICENSE)`, then its licence file and its `thirdpartynotices.txt` if it has one, then a line of 72 `-`. A package with no licence file fails the bundle. With none bundled, the file says `The bundle holds no code of others.`
    - `out/` and `node_modules/` are ignored (`/editors/vscode/out/`, `/editors/vscode/node_modules/`).
 3. **Packing.**
-   - `install.sh` and `install.bat` run `npm ci --no-audit --no-fund --loglevel=error`, then `npm run bundle`, in the extension's folder, every time, so a `.vsix` is always built from the lockfile.
+   - `install.sh` and `install.bat` run `npm ci --no-audit --no-fund --loglevel=error`, then `npm run bundle`, in the extension's folder, every time, so a `.vsix` is always built from the lockfile. `install.sh` does it in a subshell (`(cd "$here" && ...)`), so `--vsix FILE` stays relative to the caller's directory, as the release passes it.
    - Without `npm` on the `PATH`: `install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js` (`install.bat:` likewise), exit 1.
    - The packed files: `package.json language-configuration.json language-configuration-hash.json README.md out/extension.js out/THIRD-PARTY-NOTICES.txt syntaxes/rig.tmLanguage.json syntaxes/rig-lock.tmLanguage.json syntaxes/rig-options.tmLanguage.json snippets/rig.json`. `main` is `./out/extension.js`. `[Content_Types].xml` gains `.txt` (`text/plain`).
    - `install.bat` calls `npm` with `call` (it's `npm.cmd`).
@@ -142,7 +146,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
      - `clientOptions`: `documentSelector: [{ scheme: 'file', language: 'rig' }]` (an untitled file or a diff view's isn't checked, as today), `diagnosticCollectionName: 'rig'` (the live check's name, which no problem matcher owns), `outputChannelName: 'Rig Language Server'` (the server's log; the channel `Rig` stays the extension's own), `revealOutputChannelOn: RevealOutputChannelOn.Never`, `initializationOptions: () => serverSettings()`, `initializationFailedHandler: () => false`, and `middleware.provideInlayHints` (Decision 12).
      - No `synchronize`: the extension sends the settings itself (Fact 1).
    - **The folders:** the client sends `workspace/didChangeWorkspaceFolders` itself.
-   - **The compiler** is `findCompiler`'s for the first workspace folder, with that folder as the scope. In no folder, the scope is the window and a relative `rig.compilerPath` is an error: `The setting rig.compilerPath is "X", a path relative to the workspace folder, but no folder is open.`
+   - **The compiler** is `findCompiler`'s for the first workspace folder, with that folder as the scope. In no folder, the scope is the window and a relative `rig.compilerPath` is an error: `The setting rig.compilerPath is "X", a path relative to the workspace folder, but no folder is open.`; one with `${workspaceFolder}` likewise: `The setting rig.compilerPath is "X", which uses ${workspaceFolder}, but no folder is open.` (`findCompiler` today names a file there, and reads the setting for it: Task 2's Interfaces.)
    - **One change at a time:** `start`, `refresh`, restarts and `stop` run in order on one promise chain, so a refresh during a start waits for it.
 6. **The settings** (`serverSettings()`, plain values):
    - `runCompileTimeCode`: `vscode.workspace.isTrusted`.
@@ -251,7 +255,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
   - CI's step comment says `npm ci` comes from the lockfile. The release's step and the header (`release.yml:10`) say the vsix is bundled.
   - `renovate.json` gets Decision 1's rule, its `prBodyNotes` listing the four places of the engine.
   - Nothing of `extension.js` changes yet: the bundle is today's extension, and so are the notices.
-- [ ] **Step 4: Run it** (Windows commands), then `editors\vscode\install.bat --profile Rig312`. A `.rig` file there is coloured, shows its live check's errors as today, and **Rig: Build Current File** builds. Commit `Bundle the VS Code extension with esbuild, its packages pinned`, push; CI's Linux step passes.
+- [ ] **Step 4: Run it** (Windows commands), then the scratch install (Global Constraints, "By hand in VS Code"). A `.rig` file of a scratch project is coloured, shows its live check's errors as today, and **Rig: Build Current File** builds. Commit `Bundle the VS Code extension with esbuild, its packages pinned`, push; CI's Linux step passes.
 
 ---
 
@@ -268,7 +272,8 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 - Delete `editors/vscode/program.js`, `editors/vscode/diagnostics.js`. Move `samePath` and `searchable`, with their comments, to `libraries.js` and its exports.
 - Modify `editors/vscode/package.json`: `rig.check`'s, `rig.checkTimeout`'s and `rig.main`'s descriptions.
 - Modify `editors/vscode/test/check.js`:
-  - drop the checks of Fact 6's live-check ranges;
+  - drop the checks of Fact 6's live-check ranges, and the re-check assertions of the Libraries checks it lists;
+  - the requires checks (`:3219`, `:3236`): `extension.js`'s own modules are `debug.js` and `libraries.js`, it may require `vscode-languageclient/node` too, and `diagnostics.js` and `program.js` leave both lists;
   - the stand-in client;
   - the new checks;
   - `samePath`'s and `searchable`'s checks moved to `libraries.js`'s section.
@@ -276,6 +281,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 **Interfaces** (`extension.js`):
 - `function serverSettings()` → `{ runCompileTimeCode, check, checkTimeout, main, exclude }` (Decision 6; `exclude` is `[]` until Task 4).
 - `function serverCompiler()` → `{ compiler }` or `{ error }` (Decision 5; Task 3 adds Restricted Mode).
+- `findCompiler(file, folder)`: `file` may be `undefined` (the server's call), when the setting is read for `folder.uri` (the window's with no folder) and the two no-folder errors end `but no folder is open.` (Decision 5). With a file, as today.
 - `function mainSetting(folder)` → `{}`, `{ file }` or `{ error }`, as today but read for the folder.
 - `function checkTimeout(uri)` → seconds, 10 for what isn't a number of at least 0.
 - `class RigServer`:
@@ -334,8 +340,8 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
   - `rig.check`'s `markdownDescription`: `When rig lsp, Rig's language server, checks the programs of the workspace and shows their errors in the editor and the Problems panel, without building: as you type (after a pause) and when a file is saved, or only when one is saved, or never. While it's on, the build and run tasks list only a program's runtime errors, since the compile errors are already there.`
   - `rig.checkTimeout`'s: `The seconds rig lsp lets a check run before it stops it, since a #run runs code while checking, and that code may never finish (section 7.8 of the specification). A stopped check is said on the program's main file, and its last errors stay. 0: no limit. In a workspace of several folders, the longest of theirs applies.`
   - `rig.main`'s: `A main file of this workspace folder's program, checked by rig lsp as a program whatever it holds (~ and ${workspaceFolder} work; a relative path is from the workspace folder). rig lsp finds the other programs by itself: each .rig file no other file loads.`
-  - The Restricted Mode path stays as today (no server) until Task 3: `serverCompiler` returns `{ error }` there, said in the channel `Rig`.
-- [ ] **Step 5: Run it** (Windows commands; `npm ci` first, since the bundle now holds the client). The notices check now lists the 10 packages. Install with `install.bat --profile Rig312`, open a copy of rig-json: an error typed in `src/parse.rig` shows, once, and goes when fixed. Commit `Check as you type through rig lsp, with vscode-languageclient`, push; CI passes.
+  - The Restricted Mode path stays as today (no server) until Task 3: `serverCompiler` returns `{ error, quiet: true }` there (Task 3's form), said in the channel `Rig`.
+- [ ] **Step 5: Run it** (Windows commands; `npm ci` first, since the bundle now holds the client). The notices check now lists the 10 packages. Install it the scratch way, open a scratch copy of rig-json: an error typed in `src/parse.rig` shows, once, and goes when fixed. Commit `Check as you type through rig lsp, with vscode-languageclient`, push; CI passes.
 
 ---
 
@@ -362,7 +368,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
     - with `PATH` holding the folder's `bin`: likewise;
     - a refresh adds no line.
   - `granting trust checks again with #run, or restarts with the folder's rig`:
-    - from the first case's state, `fire('grantTrust')` with `PATH`'s rig the only one: one notification with `runCompileTimeCode` true, no new client;
+    - from the first case's state, `stub.trusted = true` and `fire('trust')` (the stand-in's `onDidGrantWorkspaceTrust`) with `PATH`'s rig the only one: one notification with `runCompileTimeCode` true, no new client;
     - with the folder's `bin/rig` present: the first client stopped, a second started with `FOLDER/bin/rig[.exe]`.
   - `a rebuilt compiler restarts rig lsp, once its file has stopped changing`:
     - the watcher made for the compiler's directory and name;
@@ -373,7 +379,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 - [ ] **Step 3: Write it** (Decisions 7, 8, 13). `build.bat`'s comment says why the rig is moved (an editor's `rig lsp` runs it) and why the old copies are deleted only when they can be.
 - [ ] **Step 4: Run it.**
   - The Windows commands, the full suites and `build.bat release`.
-  - By hand: open the worktree in VS Code with the Task 2 install, so `rig lsp` runs the worktree's `bin\rig.exe`. Run `build.bat` from a terminal: it succeeds, and the output channel `Rig Language Server` shows the server starting again about a second after the link. A second `build.bat` deletes the first moved copy, or leaves it while it still runs.
+  - By hand: a scratch copy of the worktree (`git archive HEAD`), built there once with `build.bat`, opened with the scratch install, so `rig lsp` runs the copy's `bin\rig.exe`. Run the copy's `build.bat` from a terminal: it succeeds, and the output channel `Rig Language Server` shows the server starting again about a second after the link. A second `build.bat` deletes the first moved copy, or leaves it while it still runs.
   - Commit `Run rig lsp in Restricted Mode, and restart it for a new rig`, push; CI passes.
 
 ---
@@ -384,7 +390,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 - Modify `editors/vscode/package.json`: `rig.exclude`, `rig.inlayHints` (Decisions 11, 12).
 - Modify `editors/vscode/extension.js`: `serverSettings`' `exclude`, the middleware, the hint refresh in `activate`'s configuration listener.
 - Create `.vscode/settings.json` (Decision 14).
-- Modify `editors/vscode/test/check.js`.
+- Modify `editors/vscode/test/check.js`. The stand-in's `getConfiguration` gains `exclude` (`stub.exclude`, the window's, default `[]`, and `stub.excludes`, by the folder's path, as `stub.mains`) and `inlayHints` (`stub.inlayHints`, default `false`).
 
 **Interfaces:**
 - `rig.exclude`: `{ "type": "array", "items": { "type": "string" }, "default": [], "scope": "resource", "markdownDescription": "Globs of files rig lsp leaves out of the workspace's programs, relative to the workspace folder: * within a name, ** across folders, ? one character; a glob that names a folder leaves out what's in it (tests/**, examples). A file left out is checked only while it's open, alone. In a workspace of several folders, each folder's globs apply in all of them." }`
@@ -403,7 +409,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
   - The real-server check (Task 2) with `stub.excludes[FOLDER] = ['tests/**']`: `tests/t.rig` gets no publish before the idle answer.
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Write it.**
-- [ ] **Step 4: Run it.** By hand: the worktree opened in VS Code. The `Rig Language Server` channel lists the scan's programs with none under `tests/` or `examples/`, and the Problems panel is empty. A `tests/run` file opened shows its errors alone, if any. Commit `Add rig.exclude and rig.inlayHints; leave Rig's tests out of rig lsp`, push; CI passes.
+- [ ] **Step 4: Run it.** By hand: a scratch copy of the worktree (`git archive HEAD`, its `.vscode/settings.json` included) opened with the scratch install. The `Rig Language Server` channel lists the scan's programs with none under `tests/` or `examples/`, and the Problems panel is empty. A `tests/run` file opened shows its errors alone, if any. Commit `Add rig.exclude and rig.inlayHints; leave Rig's tests out of rig lsp`, push; CI passes.
 
 ---
 
@@ -414,7 +420,7 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 - Modify `editors/vscode/README.md`, `README.md:176`, `site/features.md:82`, `site/install.md:78`, `:238`, `:250`, `CONTRIBUTING.md:137`, `docs/rig-spec.md:3976`, `:6110`.
 
 - [ ] **Step 1: The extension's README** (Fact 9's sections):
-  - **The header** (`:11`): what the extension is made of, `extension.js`, `debug.js` and `libraries.js` bundled with `vscode-languageclient` into `out/extension.js`. "No npm, no packages, no build step" goes.
+  - **The header** (`:9`, `:13`): errors as you type through `rig lsp`; what the extension is made of, `extension.js`, `debug.js` and `libraries.js` bundled with `vscode-languageclient` into `out/extension.js`. "No npm, no packages, no build step" goes.
   - **Installing:** VS Code 1.91 or later. The scripts need Node.js 20 or later (npm), and run `npm ci` and `npm run bundle` first; a release's `rig-vscode.vsix` needs nothing. In WSL, Node is needed there too, or the Windows install copied with VS Code's "Install Local Extensions in 'WSL'".
   - **"Errors as you type"** is rewritten:
     - `rig lsp`, started from the compiler below, for the whole window;
@@ -445,16 +451,16 @@ The probes ran on Windows in a scratch copy of `editors/vscode`, with Node 26.13
 - [ ] **Step 3: The version.** 0.18.0 in `package.json` and the manifest; both descriptions Decision 15's (`extensionKind is workspace first, in package.json and the manifest alike` checks they agree).
 - [ ] **Step 4: Run it** (Windows commands). Commit `Describe the extension on rig lsp; version 0.18.0`, push; CI passes.
 - [ ] **Step 5: By hand, before the final review.**
-  - **Windows:** `install.bat --profile Rig312`, then open a copy of rig-json:
+  - **Windows:** the scratch install, then open a scratch copy of rig-json:
     - an error typed in `src/parse.rig` shows once, though both programs hold it;
     - an error in an unopened file shows in the Problems panel;
     - `rig.check` `onSave` and `off` behave as their table says;
     - a `#run` that loops forever, at `rig.checkTimeout` 1, shows `checking took longer than 1 s and was stopped` on its main file;
     - **Rig: Build Current File**, **Debug Current File**, a test task and the Libraries view's Fetch still work, and Fetch re-checks.
-  - **Restricted Mode:** the same copy opened in a new window as untrusted (`--profile Rig312`, "Don't Trust"), with `rig` on the `PATH`:
+  - **Restricted Mode:** the same copy opened in a new window of the scratch install as untrusted ("Don't Trust"), with `rig` on the `PATH`:
     - errors show, and the `#run` program shows its non-`#run` errors only;
     - trusting it checks again.
-  - **WSL:** in a WSL window, "Install Local Extensions in 'WSL'", `rig.compilerPath` in the user settings set to `~/rig-wt/312/bin/rig`, the WSL copy of rig-json: the same first two checks.
+  - **WSL:** in a WSL window, "Install Local Extensions in 'WSL'", `rig.compilerPath` in the user settings set to `~/rig-wt/312/bin/rig`, a scratch copy of rig-json in WSL: the same first two checks. Only from the scratch install's window, and only if the extension can be installed in WSL without touching the user's own `~/.vscode-server`; otherwise skipped and said so in the PR (CI's Linux job and the WSL suites cover Linux).
   - **The `.vsix`:** unzipped, it holds no `node_modules`, and `extension/out/` holds the bundle and the notices.
 
 ## Notes
