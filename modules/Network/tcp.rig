@@ -1,0 +1,174 @@
+// Network's TCP: a listener, a stream, and what a program does with them:
+// listen, accept, connect, read, write, shut one direction down, close, and
+// the stream's options. Blocking: a call waits until it can finish (a later
+// part adds timeouts, non-blocking mode and waiting on many sockets).
+//
+// A Tcp_Listener and a Tcp_Stream each hold a Socket (socket.rig); one that
+// is zeroed, closed or never opened gives INVALID from every call. Closing
+// takes a pointer, closes the system's handle and zeroes the handle, so
+// closing twice does nothing. The one name for both types the design hoped
+// for isn't possible, since Rig has no overloading: stream_close and
+// tcp_listener_close.
+//
+// Every failure is a returned Net_Error, the same on both systems. A peer
+// that ends its side in an orderly way is not one: stream_read gives 0 bytes
+// and NONE. Writing to a connection the peer has closed is RESET on both,
+// and never kills the program. A listener on the IPv6 any address listens on
+// IPv6 only, on both systems; a server for both listens twice. Nothing here
+// allocates.
+
+// Which direction of a stream stream_shutdown ends.
+Shutdown :: enum { READ; WRITE; BOTH; }
+
+// A socket listening for connections.
+Tcp_Listener :: struct {
+    socket: Socket;
+}
+
+// A connection: one end of a TCP conversation.
+Tcp_Stream :: struct {
+    socket: Socket;
+}
+
+// Listens at endpoint (port 0 takes any free port; local_endpoint says
+// which), with a queue of backlog connections waiting to be accepted. The
+// port may be taken again at once after a server that held it ended
+// (SO_REUSEADDR, or Windows' exclusive form of it). Gives a zeroed listener
+// and why not on failure: ADDRESS_IN_USE when a listener has the port,
+// ADDRESS_NOT_AVAILABLE for an address that isn't this machine's, and
+// ACCESS_DENIED for a port the program may not take.
+tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Error {
+    listener: Tcp_Listener;
+    socket, error := open_socket(endpoint.address.family, SOCK_STREAM);
+    if error != .NONE { return listener, error; }
+    error = set_int_option(socket, LEVEL_SOCKET, OPTION_REUSE_ADDRESS, 1);
+    if error == .NONE { error = bind_endpoint(socket, endpoint); }
+    if error == .NONE {
+        handle: SYSTEM_SOCKET;
+        handle_of(socket, *handle);
+        error = sys_listen(handle, cast(s32) backlog);
+    }
+    if error != .NONE {
+        close_socket(*socket);
+        return listener, error;
+    }
+    listener.socket = socket;
+    return listener, .NONE;
+}
+
+// Waits for a connection to the listener and takes it: the stream, always
+// blocking, and the peer's endpoint.
+tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
+    stream: Tcp_Stream;
+    from: Endpoint;
+    handle: SYSTEM_SOCKET;
+    if !handle_of(listener.socket, *handle) { return stream, from, .INVALID; }
+    storage: Sockaddr;
+    length: s32 = 128;
+    accepted, error := sys_accept(handle, *storage, *length);
+    if error != .NONE { return stream, from, error; }
+    // Windows' accepted sockets are the listener's mode, Linux's blocking.
+    error = sys_set_blocking(accepted, true);
+    if error == .NONE && !read_sockaddr(*storage, *from) { error = .OTHER; }
+    if error != .NONE {
+        sys_close(accepted);
+        return stream, from, error;
+    }
+    stream.socket = socket_from_system(accepted);
+    return stream, from, .NONE;
+}
+
+// Connects to endpoint, waiting as long as the system does. Gives a zeroed
+// stream and why not on failure: REFUSED when nothing listens there,
+// UNREACHABLE, TIMED_OUT.
+tcp_connect :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error {
+    stream: Tcp_Stream;
+    socket, error := open_socket(endpoint.address.family, SOCK_STREAM);
+    if error != .NONE { return stream, error; }
+    handle: SYSTEM_SOCKET;
+    handle_of(socket, *handle);
+    storage: Sockaddr;
+    length := write_sockaddr(endpoint, *storage);
+    error = sys_connect(handle, *storage, length);
+    if error != .NONE {
+        close_socket(*socket);
+        return stream, error;
+    }
+    stream.socket = socket;
+    return stream, .NONE;
+}
+
+// Reads what has come, up to buffer's size, waiting for at least a byte:
+// how many it read. 0 and NONE: the peer ended its side. An empty buffer is
+// INVALID, since 0 would read as the end.
+stream_read :: (stream: Tcp_Stream, buffer: []u8) -> int, Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return 0, .INVALID; }
+    if buffer.count <= 0 { return 0, .INVALID; }
+    got, error := sys_receive(handle, buffer.data, buffer.count);
+    return got, error;
+}
+
+// Writes data, waiting until the system takes some: how many bytes it took,
+// which may be fewer than all. An empty data writes 0 bytes and is NONE.
+stream_write :: (stream: Tcp_Stream, data: []u8) -> int, Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return 0, .INVALID; }
+    if data.count <= 0 { return 0, .NONE; }
+    sent, error := sys_send(handle, data.data, data.count);
+    return sent, error;
+}
+
+// Writes all of data, as many calls as it takes: NONE, or why it stopped.
+stream_write_all :: (stream: Tcp_Stream, data: []u8) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return .INVALID; }
+    done := 0;
+    while done < data.count {
+        sent, error := sys_send(handle, data.data + done, data.count - done);
+        if error != .NONE { return error; }
+        done += sent;
+    }
+    return .NONE;
+}
+
+// Ends the stream's reading, writing or both. Ending the writing side tells
+// the peer, which reads 0 and NONE after what was written, while this side
+// can go on reading.
+stream_shutdown :: (stream: Tcp_Stream, how: Shutdown) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return .INVALID; }
+    code: s32 = SHUTDOWN_BOTH;
+    if how == .READ { code = SHUTDOWN_READ; }
+    if how == .WRITE { code = SHUTDOWN_WRITE; }
+    return sys_shutdown(handle, code);
+}
+
+// Closes the stream and zeroes it, so a second close, or one of a stream
+// never opened, does nothing.
+stream_close :: (stream: *Tcp_Stream) {
+    close_socket(*stream.socket);
+}
+
+// Closes the listener and zeroes it, as stream_close does a stream.
+tcp_listener_close :: (listener: *Tcp_Listener) {
+    close_socket(*listener.socket);
+}
+
+// What the stream is connected to: the peer's endpoint.
+peer_endpoint :: (stream: Tcp_Stream) -> Endpoint, Net_Error {
+    result, error := endpoint_of(stream.socket, true);
+    return result, error;
+}
+
+// Whether the stream sends what is written at once (on), or waits to join
+// small writes (off, the default).
+set_no_delay :: (stream: Tcp_Stream, on: bool) -> Net_Error {
+    return set_int_option(stream.socket, LEVEL_TCP, OPTION_NO_DELAY, flag(on));
+}
+
+// Whether the system sends probes on an idle connection to find a peer that
+// has gone.
+set_keep_alive :: (stream: Tcp_Stream, on: bool) -> Net_Error {
+    return set_int_option(stream.socket, LEVEL_SOCKET, OPTION_KEEP_ALIVE, flag(on));
+}

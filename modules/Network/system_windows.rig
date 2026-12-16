@@ -1,0 +1,263 @@
+// Network's system layer on Windows: Winsock 2 (ws2_32), declared here and
+// reached nowhere else, and the small procedures that give the rest of the
+// module one way to call it that is the same on Linux (system_linux.rig has
+// the same names, with Linux's own calls under them). Everything here is the
+// module's own (#scope_module, spec 2.14): a program that imports Network
+// sees none of it, and can have a send or a connect of its own.
+//
+// Winsock must be started before its first call. ensure_started does it, on
+// the first call that needs it, with WSAStartup asking for version 2.2, once,
+// with a flag at the module's scope; it is never cleaned up, as the end of
+// the process does that. Rig has no threads, so the flag needs no lock; when
+// threads come this must be revisited. If it fails, the call that wanted it
+// gives NO_RESOURCES.
+//
+// What a call gives back is the system's own status turned into a Net_Error
+// at once, by map_system_error, in this file: WSAGetLastError's code onto the
+// design's names. A code that has no name of its own is OTHER, and is kept for
+// net_last_system_error. Writing to a connection the peer has closed gives
+// WSAECONNABORTED or WSAECONNRESET according to a timing a program can't
+// see; both are RESET here, as on Linux.
+//
+// Reuse-address is SO_EXCLUSIVEADDRUSE on Windows: SO_REUSEADDR there lets
+// another program take the port a server is listening on, which Linux's
+// doesn't, and the exclusive form is what lets a server bind again at once
+// after it was restarted.
+#scope_module
+
+#if OS == .WINDOWS {
+    ws2_32 :: #system_library "ws2_32";
+
+    // WSAStartup's, WSAGetLastError's and the other calls' own declarations,
+    // each under a name that starts with os_, to keep them apart from the
+    // names of the module's own. SOCKET is a UINT_PTR, 64 bits; a
+    // sockaddr's length an int.
+    os_wsa_startup :: (version: u16, data: *void) -> s32 #foreign ws2_32 "WSAStartup";
+    os_wsa_get_last_error :: () -> s32 #foreign ws2_32 "WSAGetLastError";
+    os_socket :: (family: s32, kind: s32, protocol: s32) -> u64 #foreign ws2_32 "socket";
+    os_closesocket :: (socket: u64) -> s32 #foreign ws2_32 "closesocket";
+    os_bind :: (socket: u64, address: *void, length: s32) -> s32 #foreign ws2_32 "bind";
+    os_listen :: (socket: u64, backlog: s32) -> s32 #foreign ws2_32 "listen";
+    os_accept :: (socket: u64, address: *void, length: *s32) -> u64 #foreign ws2_32 "accept";
+    os_connect :: (socket: u64, address: *void, length: s32) -> s32 #foreign ws2_32 "connect";
+    os_send :: (socket: u64, data: *void, count: s32, flags: s32) -> s32 #foreign ws2_32 "send";
+    os_recv :: (socket: u64, buffer: *void, count: s32, flags: s32) -> s32 #foreign ws2_32 "recv";
+    os_shutdown :: (socket: u64, how: s32) -> s32 #foreign ws2_32 "shutdown";
+    os_getsockname :: (socket: u64, address: *void, length: *s32) -> s32 #foreign ws2_32 "getsockname";
+    os_getpeername :: (socket: u64, address: *void, length: *s32) -> s32 #foreign ws2_32 "getpeername";
+    os_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign ws2_32 "setsockopt";
+    os_getsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: *s32) -> s32 #foreign ws2_32 "getsockopt";
+    os_ioctlsocket :: (socket: u64, command: u32, argument: *u32) -> s32 #foreign ws2_32 "ioctlsocket";
+
+    // The system's numbers, under the names the module uses for both
+    // systems. AF_INET6 is 23 here, 10 on Linux; the rest of a sockaddr's
+    // layout is the same.
+    AF_INET :: 2;
+    AF_INET6 :: 23;
+    SOCK_STREAM :: 1;
+    SOCK_DGRAM :: 2;
+    SHUTDOWN_READ :: 0;
+    SHUTDOWN_WRITE :: 1;
+    SHUTDOWN_BOTH :: 2;
+    LEVEL_SOCKET :: 0xffff;
+    LEVEL_TCP :: 6;
+    LEVEL_IPV6 :: 41;
+    OPTION_KEEP_ALIVE :: 8;
+    OPTION_SEND_BUFFER :: 0x1001;
+    OPTION_RECEIVE_BUFFER :: 0x1002;
+    OPTION_ERROR :: 0x1007;
+    OPTION_NO_DELAY :: 1;
+    OPTION_IPV6_ONLY :: 27;
+
+    // SO_EXCLUSIVEADDRUSE, which is ~SO_REUSEADDR: -5 as the int it is
+    // given as.
+    OPTION_REUSE_ADDRESS :: -5;
+
+    // FIONBIO, _IOW('f', 126, u_long): the command that turns a socket's
+    // non-blocking mode on or off.
+    COMMAND_NON_BLOCKING :: 0x8004667e;
+
+    // INVALID_SOCKET, ~0.
+    INVALID_SYSTEM_SOCKET :: 18446744073709551615;
+
+    // Whether Winsock is started (see the header).
+    winsock_started := false;
+
+    // The last system error code of a call mapped to OTHER (the design's
+    // net_last_system_error).
+    last_other_error: s32 = 0;
+
+    // Starts Winsock on the first call, with version 2.2: true when it is
+    // started, false when WSAStartup failed.
+    ensure_started :: () -> bool {
+        if winsock_started { return true; }
+        // WSADATA is 408 bytes on x64; the words keep it 8-aligned.
+        data: [64]u64;
+        if os_wsa_startup(0x0202, *data[0]) != 0 { return false; }
+        winsock_started = true;
+        return true;
+    }
+
+    // The code of the last failed call of this thread.
+    system_error :: () -> s32 {
+        return os_wsa_get_last_error();
+    }
+
+    // WSAEINTR: a blocking call that was interrupted, to be tried again.
+    is_interrupt :: (code: s32) -> bool {
+        return code == 10004;
+    }
+
+    // Winsock's error code as a Net_Error. A code with no name here is OTHER,
+    // and is kept for net_last_system_error.
+    map_system_error :: (code: s32) -> Net_Error {
+        if code == 10035 || code == 10036 || code == 10037 { return .WOULD_BLOCK; }   // WSAEWOULDBLOCK, WSAEINPROGRESS, WSAEALREADY
+        if code == 10060 { return .TIMED_OUT; }               // WSAETIMEDOUT
+        if code == 10061 { return .REFUSED; }                 // WSAECONNREFUSED
+        if code == 10054 { return .RESET; }                   // WSAECONNRESET
+        if code == 10053 { return .ABORTED; }                 // WSAECONNABORTED
+        if code == 10057 { return .NOT_CONNECTED; }           // WSAENOTCONN
+        if code == 10048 { return .ADDRESS_IN_USE; }          // WSAEADDRINUSE
+        if code == 10049 || code == 10047 { return .ADDRESS_NOT_AVAILABLE; }   // WSAEADDRNOTAVAIL, WSAEAFNOSUPPORT
+        if code == 10050 || code == 10051 || code == 10064 || code == 10065 { return .UNREACHABLE; }   // WSAENETDOWN, WSAENETUNREACH, WSAEHOSTDOWN, WSAEHOSTUNREACH
+        if code == 10040 { return .MESSAGE_TOO_LONG; }        // WSAEMSGSIZE
+        if code == 10013 { return .ACCESS_DENIED; }           // WSAEACCES
+        if code == 10024 || code == 10055 || code == 8 { return .NO_RESOURCES; }   // WSAEMFILE, WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY
+        if code == 10009 || code == 10022 || code == 10038 || code == 10014 || code == 10039 || code == 10043 || code == 10056 || code == 10093 { return .INVALID; }   // WSAEBADF, WSAEINVAL, WSAENOTSOCK, WSAEFAULT, WSAEDESTADDRREQ, WSAEPROTONOSUPPORT, WSAEISCONN, WSANOTINITIALISED
+        last_other_error = code;
+        return .OTHER;
+    }
+
+    // The error of the call that just failed, as a Net_Error.
+    last_error :: () -> Net_Error {
+        return map_system_error(system_error());
+    }
+
+    // A new socket of family (AF_INET or AF_INET6) and kind (SOCK_STREAM or
+    // SOCK_DGRAM), with Winsock started first. An IPv6 socket is made IPv6
+    // only, as Linux's can be, so the two systems agree.
+    sys_socket :: (family: s32, kind: s32) -> SYSTEM_SOCKET, Net_Error {
+        if !ensure_started() { return INVALID_SYSTEM_SOCKET, .NO_RESOURCES; }
+        handle := os_socket(family, kind, 0);
+        if handle == INVALID_SYSTEM_SOCKET { return handle, last_error(); }
+        if family == AF_INET6 {
+            error := sys_set_option(handle, LEVEL_IPV6, OPTION_IPV6_ONLY, 1);
+            if error != .NONE {
+                os_closesocket(handle);
+                return INVALID_SYSTEM_SOCKET, error;
+            }
+        }
+        return handle, .NONE;
+    }
+
+    // Closes the socket.
+    sys_close :: (handle: SYSTEM_SOCKET) {
+        os_closesocket(handle);
+    }
+
+    // Binds to the sockaddr at address, length bytes long.
+    sys_bind :: (handle: SYSTEM_SOCKET, address: *void, length: s32) -> Net_Error {
+        if os_bind(handle, address, length) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Starts listening, with a queue of backlog.
+    sys_listen :: (handle: SYSTEM_SOCKET, backlog: s32) -> Net_Error {
+        if os_listen(handle, backlog) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Takes the next connection, writing the peer's sockaddr to address,
+    // whose length is at length (its room on the way in, its size on the
+    // way out). Interrupted, it tries again.
+    sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32) -> SYSTEM_SOCKET, Net_Error {
+        while true {
+            accepted := os_accept(handle, address, length);
+            if accepted != INVALID_SYSTEM_SOCKET { return accepted, .NONE; }
+            if is_interrupt(system_error()) { continue; }
+            return INVALID_SYSTEM_SOCKET, last_error();
+        }
+        return INVALID_SYSTEM_SOCKET, .OTHER;
+    }
+
+    // Connects to the sockaddr at address. Blocking, unless the socket is
+    // not, when WOULD_BLOCK says it is in progress.
+    sys_connect :: (handle: SYSTEM_SOCKET, address: *void, length: s32) -> Net_Error {
+        if os_connect(handle, address, length) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Sends up to count bytes of data: how many went, which may be fewer.
+    // A connection the peer has closed gives RESET. A count over what the
+    // system takes at once is cut to it.
+    sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int) -> int, Net_Error {
+        want := count;
+        if want > 0x40000000 { want = 0x40000000; }
+        while true {
+            sent := os_send(handle, data, cast(s32) want, 0);
+            if sent >= 0 { return cast(int) sent, .NONE; }
+            code := system_error();
+            if is_interrupt(code) { continue; }
+            error := map_system_error(code);
+            if error == .ABORTED { error = .RESET; }
+            return 0, error;
+        }
+        return 0, .OTHER;
+    }
+
+    // Receives up to count bytes into buffer: how many came, 0 when the peer
+    // has finished sending.
+    sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int) -> int, Net_Error {
+        want := count;
+        if want > 0x40000000 { want = 0x40000000; }
+        while true {
+            got := os_recv(handle, buffer, cast(s32) want, 0);
+            if got >= 0 { return cast(int) got, .NONE; }
+            code := system_error();
+            if is_interrupt(code) { continue; }
+            return 0, map_system_error(code);
+        }
+        return 0, .OTHER;
+    }
+
+    // Shuts one direction, or both, down (SHUTDOWN_READ, _WRITE, _BOTH).
+    sys_shutdown :: (handle: SYSTEM_SOCKET, how: s32) -> Net_Error {
+        if os_shutdown(handle, how) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Writes the socket's own sockaddr (peer false) or its peer's (peer
+    // true) to address, whose room is at length.
+    sys_name :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, peer: bool) -> Net_Error {
+        result: s32 = 0;
+        if peer {
+            result = os_getpeername(handle, address, length);
+        } else {
+            result = os_getsockname(handle, address, length);
+        }
+        if result != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Sets an integer option.
+    sys_set_option :: (handle: SYSTEM_SOCKET, level: s32, name: s32, value: s32) -> Net_Error {
+        v := value;
+        if os_setsockopt(handle, level, name, *v, 4) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Reads an integer option.
+    sys_get_option :: (handle: SYSTEM_SOCKET, level: s32, name: s32, value: *s32) -> Net_Error {
+        length: s32 = 4;
+        if os_getsockopt(handle, level, name, value, *length) != 0 { return last_error(); }
+        return .NONE;
+    }
+
+    // Makes the socket blocking or not.
+    sys_set_blocking :: (handle: SYSTEM_SOCKET, blocking: bool) -> Net_Error {
+        argument: u32 = 1;
+        if blocking { argument = 0; }
+        if os_ioctlsocket(handle, COMMAND_NON_BLOCKING, *argument) != 0 { return last_error(); }
+        return .NONE;
+    }
+}

@@ -1,0 +1,234 @@
+// Network's TCP over the loopback interface: listening, connecting,
+// accepting, reading and writing, the peer closing, the errors the two
+// systems must give alike, a zeroed handle, and the options. IPv6 cases skip
+// where the machine has no ::1.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// text's bytes as a view, for stream_write.
+bytes_of :: (text: string) -> []u8 {
+    view: []u8;
+    view.data = text.data;
+    view.count = text.count;
+    return view;
+}
+
+// The count bytes at data as a view.
+view_of :: (data: *u8, count: int) -> []u8 {
+    view: []u8;
+    view.data = data;
+    view.count = count;
+    return view;
+}
+
+// Listens on port 0 of address. False, with t marked skipped, when address
+// is IPv6 and the machine has no such address; false, with a failure, when
+// it fails otherwise.
+listen_on :: (t: *Test_State, address: Address) -> Tcp_Listener, bool {
+    listener, error := tcp_listen(endpoint(address, 0));
+    if error == .ADDRESS_NOT_AVAILABLE && address.family == .IPV6 {
+        skip(t, "no IPv6 loopback");
+        return listener, false;
+    }
+    expect_equal(t, error, Net_Error.NONE);
+    return listener, error == .NONE;
+}
+
+// A connection over address's loopback: the listener, the client's end and
+// the server's end (accepted), and the client's endpoint as the server saw
+// it. False, with t skipped or failed, when it couldn't be made.
+connect_pair :: (t: *Test_State, address: Address, listener: *Tcp_Listener, client: *Tcp_Stream, server: *Tcp_Stream) -> bool {
+    ok := false;
+    listener.*, ok = listen_on(t, address);
+    if !ok { return false; }
+    where, error := local_endpoint(listener.socket);
+    if !expect_equal(t, error, Net_Error.NONE) { return false; }
+    if !expect(t, where.port != 0, "the system picked a port") { return false; }
+    client.*, error = tcp_connect(where);
+    if !expect_equal(t, error, Net_Error.NONE) { return false; }
+    accepted_from: Endpoint;
+    server.*, accepted_from, error = tcp_accept(listener.*);
+    return expect_equal(t, error, Net_Error.NONE);
+}
+
+// Reads from stream until buffer is full or the peer ends: the count read.
+read_all :: (stream: Tcp_Stream, buffer: []u8) -> int, Net_Error {
+    got := 0;
+    while got < buffer.count {
+        n, error := stream_read(stream, view_of(buffer.data + got, buffer.count - got));
+        if error != .NONE { return got, error; }
+        if n == 0 { break; }
+        got += n;
+    }
+    return got, Net_Error.NONE;
+}
+
+// The echo of the design: hello across, the endpoints agree, and a shutdown
+// of the writing side reads as the end.
+echo :: (t: *Test_State, address: Address) {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, address, *listener, *client, *server) { return; }
+
+    mine, error := local_endpoint(client.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    peer, error2 := peer_endpoint(server);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, peer, mine);
+    served, error3 := peer_endpoint(client);
+    expect_equal(t, error3, Net_Error.NONE);
+    listening, _ := local_endpoint(listener.socket);
+    expect_equal(t, served.port, listening.port);
+
+    expect_equal(t, stream_write_all(client, bytes_of("hello")), Net_Error.NONE);
+    buffer: [5]u8;
+    got, error4 := read_all(server, view_of(*buffer[0], 5));
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, got, 5);
+    expect_equal(t, buffer[0], "h"[0]);
+    expect_equal(t, buffer[4], "o"[0]);
+
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    n, error5 := stream_read(server, view_of(*buffer[0], 5));
+    expect_equal(t, n, 0);
+    expect_equal(t, error5, Net_Error.NONE);
+
+    // The other direction still works after the half-close.
+    expect_equal(t, stream_write_all(server, bytes_of("bye")), Net_Error.NONE);
+    got, error4 = read_all(client, view_of(*buffer[0], 3));
+    expect_equal(t, got, 3);
+    expect_equal(t, error4, Net_Error.NONE);
+}
+
+test_echo_ipv4 :: (t: *Test_State) #test {
+    echo(t, IPV4_LOOPBACK);
+}
+
+test_echo_ipv6 :: (t: *Test_State) #test {
+    echo(t, IPV6_LOOPBACK);
+}
+
+test_refused :: (t: *Test_State) #test {
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    where, _ := local_endpoint(listener.socket);
+    tcp_listener_close(*listener);
+    stream, error2 := tcp_connect(where);
+    expect_equal(t, error2, Net_Error.REFUSED);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+}
+
+test_address_in_use :: (t: *Test_State) #test {
+    first, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    defer tcp_listener_close(*first);
+    expect_equal(t, error, Net_Error.NONE);
+    where, _ := local_endpoint(first.socket);
+    second, error2 := tcp_listen(where);
+    expect_equal(t, error2, Net_Error.ADDRESS_IN_USE);
+    expect_equal(t, second.socket.stored, cast(u64) 0);
+}
+
+test_write_after_peer_closed :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    stream_close(*server);
+
+    data: [1024]u8;
+    error := Net_Error.NONE;
+    tries := 0;
+    while error == .NONE && tries < 200 {
+        sent := 0;
+        sent, error = stream_write(client, view_of(*data[0], 1024));
+        tries += 1;
+        sleep_milliseconds(5);
+    }
+    expect_equal(t, error, Net_Error.RESET);
+}
+
+test_zeroed_handle :: (t: *Test_State) #test {
+    s: Tcp_Stream;
+    buffer: [4]u8;
+    n, error := stream_read(s, view_of(*buffer[0], 4));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.INVALID);
+    stream_close(*s);
+    stream_close(*s);
+    l: Tcp_Listener;
+    tcp_listener_close(*l);
+    nobody, nowhere, error2 := tcp_accept(l);
+    expect_equal(t, error2, Net_Error.INVALID);
+    print("standard output still works\n");
+}
+
+test_empty_buffers :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    empty: []u8;
+    n, error := stream_read(client, empty);
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.INVALID);
+    n, error = stream_write(client, empty);
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, stream_write_all(client, empty), Net_Error.NONE);
+}
+
+test_options :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    expect_equal(t, set_no_delay(client, true), Net_Error.NONE);
+    expect_equal(t, set_keep_alive(client, true), Net_Error.NONE);
+    expect_equal(t, set_receive_buffer(client.socket, 65536), Net_Error.NONE);
+    expect_equal(t, set_send_buffer(client.socket, 65536), Net_Error.NONE);
+    z: Tcp_Stream;
+    expect_equal(t, set_no_delay(z, true), Net_Error.INVALID);
+}
+
+test_listen_restart :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    where, _ := local_endpoint(listener.socket);
+    // The server closes first, so its port is the one left in TIME_WAIT.
+    stream_close(*server);
+    stream_close(*client);
+    tcp_listener_close(*listener);
+    again, error := tcp_listen(where);
+    expect_equal(t, error, Net_Error.NONE);
+    tcp_listener_close(*again);
+}
+
+test_ipv6_only :: (t: *Test_State) #test {
+    probe, ok := listen_on(t, IPV6_LOOPBACK);
+    if !ok { return; }
+    tcp_listener_close(*probe);
+    listener, error := tcp_listen(endpoint(IPV6_ANY, 0));
+    defer tcp_listener_close(*listener);
+    expect_equal(t, error, Net_Error.NONE);
+    where, _ := local_endpoint(listener.socket);
+    stream, error2 := tcp_connect(endpoint(IPV4_LOOPBACK, where.port));
+    expect_equal(t, error2, Net_Error.REFUSED);
+    stream_close(*stream);
+}
+
+main :: () {}

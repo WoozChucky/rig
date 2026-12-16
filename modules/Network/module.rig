@@ -9,13 +9,20 @@
 //
 //     #import "Network";
 //
-// What it has so far is its addresses and its errors, in pure Rig, with no
-// call to the system. address.rig has Address, Endpoint, parse_address,
-// address_to_string, endpoint_to_string, endpoint and the constants
-// IPV4_ANY, IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK. error.rig has
-// Net_Error, the one enum of what can go wrong, which every call that can
-// fail gives back beside its result, and net_error_string, its text. Nothing
-// here prints, and nothing ends the program: a failure is always returned.
+// What it has so far is its addresses, its errors, its sockets and TCP.
+// address.rig has Address, Endpoint, parse_address, address_to_string,
+// endpoint_to_string, endpoint and the constants IPV4_ANY, IPV4_LOOPBACK,
+// IPV6_ANY and IPV6_LOOPBACK. error.rig has Net_Error, the one enum of what
+// can go wrong, which every call that can fail gives back beside its
+// result, and net_error_string, its text. socket.rig has Socket, the handle
+// the typed ones hold, SYSTEM_SOCKET and the way to and from the system's
+// own handle, local_endpoint, the buffer sizes and net_last_system_error.
+// tcp.rig has Tcp_Listener and Tcp_Stream, tcp_listen, tcp_accept,
+// tcp_connect, stream_read, stream_write, stream_write_all, stream_shutdown,
+// stream_close, tcp_listener_close, peer_endpoint, set_no_delay and
+// set_keep_alive. Nothing here prints, and nothing ends the program: a
+// failure is always returned. Windows' start-up is done by the first call
+// that needs it, so a program has no set-up call to make.
 //
 // What allocates: address_to_string and endpoint_to_string hand back
 // memory, from the allocator they are given, the context's unless another
@@ -33,3 +40,7 @@
 
 #load "error.rig";
 #load "address.rig";
+#load "system_windows.rig";
+#load "system_linux.rig";
+#load "socket.rig";
+#load "tcp.rig";
