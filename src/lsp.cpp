@@ -56,7 +56,11 @@
 // again, one at a time, in the byte order of their folded paths. A file's
 // are those of every program whose answer's index lists it as a project
 // file, but for a program checked alone, whose are its main file's alone,
-// and, on each program's main file, those with no place
+// those it has in a read-only file, a library's or one of rig's own
+// modules, where the project reaches that file (lsp_relocate), and, on each
+// program's main file, those with no place, how its last check ended when
+// that gave no index (lsp_outcome_message: a check past its time limit, a
+// crash, a #run's exit), and why a program couldn't be loaded
 // (lsp_file_diagnostics): each index's entries in it, mapped from the
 // text the check read to the file's text now, an open document's or the
 // disk's, through the edits since (lsp_answer_file_map, lsp_edits_map),
@@ -1583,20 +1587,112 @@ static bool lsp_uri_of(Lsp_Server *s, String key, String path, String *uri, s64 
     return true;
 }
 
+// What the editor is told, on the program's main file, of how its last
+// check ended when that gave no index (design, section 4, Robustness), in
+// the arena; empty when it gave one. The answer's index, the last one
+// that came, stays shown beside it until a check answers again.
+static String lsp_outcome_message(Arena *a, const Program_Answer *answer) {
+    switch (answer->last) {
+    case CHECK_TIMED_OUT:
+        return string_printf(a, "checking took longer than " STR_FMT " s and was stopped",
+                             STR_ARG(lsp_seconds(a, answer->limit)));
+    case CHECK_NO_ANSWER:
+        // Output that isn't JSON, or isn't an index, has its why; a child
+        // that ended with a status but 0 (a crash, a #run's exit) none.
+        if (answer->why.count) {
+            return string_printf(a, "rig lsp-check's output isn't an index: " STR_FMT, STR_ARG(answer->why));
+        }
+        return string_printf(a, "rig lsp-check stopped without an answer (exit status " STR_FMT ")",
+                             STR_ARG(lsp_exit_status(a, answer->exit_status)));
+    case CHECK_NOT_STARTED:
+        return string_printf(a, "rig lsp-check couldn't be started: " STR_FMT, STR_ARG(answer->why));
+    case CHECK_ANSWERED:
+    case CHECK_STOPPED:  // never an answer's: a stopped check changes nothing
+        break;
+    }
+    return {};
+}
+
+// Where the diagnostic `d`, in a read-only file of the index `x` (a
+// library's, or one of rig's own modules, which the editor shows but the
+// project can't change), is shown in the project: the place it reaches it
+// by. The first of:
+// - the call its instance chain names: the first related line whose place
+//   is in a project file, "called at main.rig:5:10" for a library generic
+//   given a type it can't take. *file and *start = *end its place, *name
+//   true: the range is the name written there, once its text is known
+//   (lsp_name_end);
+// - the #import that reaches the file's module: the first string of a
+//   project file that names a file of another module (an #import, not a
+//   #load, which stays in its file's module), whose module is the file's
+//   or imports it, at any depth through the modules' imports. *file and
+//   [*start, *end] the string, its quotes included, *name false.
+// False when there's neither, Preload's files' errors among them, which
+// nothing imports by a string: the diagnostic goes at the program's main
+// file's start.
+static bool lsp_relocate(const Lsp_Index *x, const Lsp_Index_Diagnostic *d, s32 *file, s64 *start, s64 *end,
+                         bool *name) {
+    for (s64 i = 0; i < d->related.count; i++) {
+        const Lsp_Index_Related *line = &d->related[i];
+        if (line->file < 0 || !x->files[line->file].project) continue;
+        *file = line->file;
+        *start = *end = line->at;
+        *name = true;
+        return true;
+    }
+    s32 module = d->file >= 0 ? x->files[d->file].module : -1;
+    if (module < 0) return false;  // a program not loaded has no modules
+    // The modules that reach `module`: it, and each that imports one that
+    // does, until no more join (imports can go round in a cycle).
+    Array<bool> reaches = {};
+    for (s64 i = 0; i < x->modules.count; i++) array_add(&reaches, i == module);
+    for (bool more = true; more;) {
+        more = false;
+        for (s64 i = 0; i < x->modules.count; i++) {
+            const Lsp_Slice<s32> &imports = x->modules[i].imports;
+            for (s64 k = 0; !reaches[i] && k < imports.count; k++) {
+                if (reaches[imports[k]]) reaches[i] = more = true;
+            }
+        }
+    }
+    bool found = false;
+    for (s64 i = 0; !found && i < x->strings.count; i++) {
+        const Lsp_Index_String *string = &x->strings[i];
+        s32 from = x->files[string->file].module;
+        s32 to = x->files[string->target].module;
+        if (!x->files[string->file].project || to < 0 || to == from || !reaches[to]) continue;
+        *file = string->file;
+        *start = string->at;
+        *end = string->at + string->length;
+        *name = false;
+        found = true;
+    }
+    array_free(&reaches);
+    return found;
+}
+
 // Adds to *keys the files the program `p`'s answer shows diagnostics in
-// (lsp_file_diagnostics): its main file for one with no place, and each
-// project file one is in, copied to the scratch arena; for a program
-// checked alone, its main file alone. A main file's key is the program's
-// own, valid only until the programs are worked out again
-// (lsp_update_programs). Some may come twice.
+// (lsp_file_diagnostics), copied to the scratch arena: its main file for
+// one with no place, for how its last check ended when that gave no index,
+// and for why it couldn't be loaded; each project file one is in; and,
+// for one in a read-only file, the project file it's shown in
+// (lsp_relocate), else the main file. For a program checked alone, its
+// main file alone. A main file's key is the program's own, valid only
+// until the programs are worked out again (lsp_update_programs). Some may
+// come twice.
 static void lsp_answer_keys(Lsp_Server *s, const Lsp_Program *p, const Program_Answer *answer, Array<String> *keys) {
-    if (!answer || !answer->index) return;
+    if (!answer) return;
     const Lsp_Index *x = answer->index;
-    for (s64 i = 0; i < x->diagnostics.count; i++) {
-        s32 file = x->diagnostics[i].file;
+    if (answer->last != CHECK_ANSWERED || (x && !x->loaded)) array_add(keys, p->key);
+    for (s64 i = 0; x && i < x->diagnostics.count; i++) {
+        const Lsp_Index_Diagnostic *d = &x->diagnostics[i];
+        s32 file = d->file;
+        s64 start = 0, end = 0;
+        bool name = false;
+        if (file >= 0 && !x->files[file].project && !lsp_relocate(x, d, &file, &start, &end, &name)) file = -1;
         if (file < 0 || p->alone) {
             array_add(keys, p->key);
-        } else if (x->files[file].project) {
+        } else {
             array_add(keys, string_copy(&s->scratch, x->files[file].key));
         }
     }
@@ -1637,16 +1733,50 @@ static bool lsp_map_range(Lsp_Server *s, const Lsp_File_Map *map, s64 start, s64
     return true;
 }
 
+// Rig's place of `offset` in `text` (spec 2.2), rig_offset's inverse: its
+// 1-based line, lines ending at \n, and its 1-based column, counting bytes,
+// on line 1 after a byte-order mark.
+static void lsp_rig_place(String text, s64 offset, s64 *line, s64 *col) {
+    if (offset > text.count) offset = text.count;
+    s64 start = text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF ? 3 : 0;
+    *line = 1;
+    for (s64 i = start; i < offset; i++) {
+        if (text.data[i] == '\n') {
+            (*line)++;
+            start = i + 1;
+        }
+    }
+    *col = offset > start ? offset - start + 1 : 1;
+}
+
+// Adds to *out a diagnostic at the main file's start, (0,0), saying
+// `message`, with no related line.
+static void lsp_add_at_start(Array<Lsp_Diagnostic> *out, String message) {
+    Lsp_Diagnostic d = {};
+    d.message = message;
+    array_add(out, d);
+}
+
 // The diagnostics the file whose key is `key` shows (in no order, repeats
 // kept: lsp_diagnostics_join's), added to *ds, which lsp_diagnostics_free
 // frees; their strings are the indexes' and the scratch arena's. For each
-// program, in the workspace's order, with an answer that holds an index:
+// program, in the workspace's order, with an answer:
 // - Those its index has in that file, when the index lists it as a project
 //   file and its text then is one the file's text now maps from
 //   (lsp_answer_file_map): each range mapped through the edits since,
 //   which leaves out one an end of which was in bytes an edit replaced,
 //   until the next check, which that edit asked for.
-// - On its main file, those with no place, at (0,0).
+// - Those its index has in a read-only file, which the editor can't fix
+//   there, where the project reaches that file (lsp_relocate): when that's
+//   in this file, mapped as its own are. Each one's message starts with its
+//   own place, Rig's PATH:L:C (the path alone when the file's text isn't
+//   the index's), and, for a client that shows related information, that
+//   place is its first related location.
+// - On its main file: those with no place, and those in a read-only file
+//   that nothing reaches, at (0,0); how its last check ended, when that gave
+//   no index (lsp_outcome_message), the last index's kept beside it; and
+//   for an index of a program that couldn't be loaded, each reason rig
+//   gave, else that it couldn't be loaded.
 // - For a program checked alone, only those of its main file.
 // Each related line that names a place in a file of the index whose text
 // maps is a related location, its range the name written there (in the
@@ -1656,24 +1786,69 @@ static void lsp_file_diagnostics(Lsp_Server *s, String key, Array<Lsp_Diagnostic
     for (s64 i = 0; i < s->workspace.programs.count; i++) {
         const Lsp_Program *p = &s->workspace.programs[i];
         const Program_Answer *answer = lsp_program_answer(s, p->id);
-        if (!answer || !answer->index) continue;
+        if (!answer) continue;
         bool main = string_eq(p->key, key);
         if (p->alone && !main) continue;
         const Lsp_Index *x = answer->index;
+        if (main) {
+            String outcome = lsp_outcome_message(&s->scratch, answer);
+            if (outcome.count) lsp_add_at_start(ds, outcome);
+            if (x && !x->loaded) {
+                // A line each, as the worker kept them, '\n' after each.
+                String reasons = answer->reasons;
+                for (s64 at = 0; at < reasons.count;) {
+                    s64 end = at;
+                    while (end < reasons.count && reasons.data[end] != '\n') end++;
+                    lsp_add_at_start(ds, string_slice(reasons, at, end - at));
+                    at = end + 1;
+                }
+                if (!reasons.count) lsp_add_at_start(ds, str("the program couldn't be loaded"));
+            }
+        }
+        if (!x) continue;
         s32 file = lsp_index_file(x, key);
         if (file >= 0 && !x->files[file].project) file = -1;
         Array<Lsp_Mapped_File> maps = {};
         for (s64 k = 0; k < x->diagnostics.count; k++) {
             const Lsp_Index_Diagnostic *d = &x->diagnostics[k];
             Lsp_Diagnostic out = {};
-            if (d->file < 0) {
+            s32 at = d->file;
+            s64 start = d->start, end = d->end;
+            bool name = false;
+            bool read_only = at >= 0 && !x->files[at].project;
+            if (read_only && !lsp_relocate(x, d, &at, &start, &end, &name)) at = -1;
+            if (at < 0) {
                 if (!main) continue;
             } else {
-                if (file < 0 || d->file != file) continue;
+                if (file < 0 || at != file) continue;
                 const Lsp_File_Map *map = lsp_mapped(s, answer, file, &maps);
-                if (!map || !lsp_map_range(s, map, d->start, d->end, false, &out.start, &out.end)) continue;
+                if (!map || !lsp_map_range(s, map, start, end, name, &out.start, &out.end)) continue;
             }
             out.message = d->message;
+            if (read_only) {
+                // Its own place, said: in the file's text now, which is the
+                // index's on the disk but for an open document's edits.
+                const Lsp_Index_File *f = &x->files[d->file];
+                const Lsp_File_Map *map = lsp_mapped(s, answer, d->file, &maps);
+                s64 from = d->start, to = d->end;
+                Lsp_Diagnostic_Related place = {};
+                if (map && lsp_edits_map(map->edits, map->count, &from, &to)) {
+                    place.start = lsp_position(map->text, from, s->encoding, map->from_disk);
+                    place.end = lsp_position(map->text, to, s->encoding, map->from_disk);
+                    s64 line = 0, col = 0;
+                    lsp_rig_place(map->text, from, &line, &col);
+                    out.message = string_printf(&s->scratch, STR_FMT ":%lld:%lld: " STR_FMT, STR_ARG(f->path),
+                                                (long long)line, (long long)col, STR_ARG(d->message));
+                    s64 version = 0;
+                    place.message = d->message;
+                    if (s->related_information && lsp_uri_of(s, f->key, f->path, &place.uri, &version)) {
+                        array_add(&out.related, place);
+                    }
+                } else {
+                    out.message = string_printf(&s->scratch, STR_FMT ": " STR_FMT, STR_ARG(f->path),
+                                                STR_ARG(d->message));
+                }
+            }
             for (s64 r = 0; r < d->related.count; r++) {
                 const Lsp_Index_Related *line = &d->related[r];
                 Lsp_Diagnostic_Related related = {};

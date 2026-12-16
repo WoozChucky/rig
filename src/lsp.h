@@ -27,8 +27,11 @@
 // lists it (but a program checked alone, which shows its main file's
 // alone), the same one once (lsp_diagnostics.h), at their places in the
 // file's text now, worked out again as each check ends and sent when they
-// differ from what the editor has. It answers no question about the code
-// yet: those read the answers too (issues #313-#315).
+// differ from what the editor has. An error in a read-only file is shown
+// where the project reaches it, and a check that gives no index, or a
+// program that can't be loaded, is said on the program's main file. It
+// answers no question about the code yet: those read the answers too
+// (issues #313-#315).
 
 #pragma once
 

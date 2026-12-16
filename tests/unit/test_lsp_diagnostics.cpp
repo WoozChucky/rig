@@ -3,8 +3,11 @@
 // diagnostics sorted by where they start and end, then by message, the
 // same one twice shown once with the first one's related lines; the
 // publishDiagnostics notification written, with its version or without,
-// its related lines as relatedInformation or folded into the message; and
-// where a name written at an offset ends, for a related line's range.
+// its related lines as relatedInformation or folded into the message;
+// where an error in a read-only file is shown in the project (lsp.cpp's
+// lsp_relocate): the call its instance chain names, else the #import that
+// reaches its module, at any depth, else nowhere; and where a name written
+// at an offset ends, for a related line's range.
 // test_lsp_checks.cpp's lsp_diagnostics_ tests follow them through the
 // server.
 
@@ -119,6 +122,94 @@ TEST(lsp_publish_written) {
               "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
               "\"file:///p/a.rig\",\"diagnostics\":[]}}");
     CHECK_STR(lsp_diagnostics_json(&a, ds, true), "[]");
+    arena_free(&a);
+}
+
+// An index for lsp_relocate: main.rig, the project's, which imports lib
+// ("lib" at 8, #import "lib"; at its start); lib's module.rig and x.rig,
+// read-only, in module 1; and Preload's file, read-only, in module 2, which
+// nothing imports by a string. The diagnostics are the cases, each in a
+// read-only file.
+static const char *const RELOCATED =
+    "{\"files\":[{\"path\":\"/p/main.rig\",\"project\":true,\"hash\":\"0000000000000001\",\"module\":0},"
+    "{\"path\":\"/p/lib/module.rig\",\"project\":false,\"hash\":\"0000000000000002\",\"module\":1},"
+    "{\"path\":\"/p/lib/x.rig\",\"project\":false,\"hash\":\"0000000000000003\",\"module\":1},"
+    "{\"path\":\"/rig/Preload.rig\",\"project\":false,\"hash\":\"0000000000000004\",\"module\":2}],"
+    "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"lib\",\"file\":1,\"imports\":[]},"
+    "{\"name\":\"Preload\",\"file\":3,\"imports\":[]}],"
+    "\"preload\":2,"
+    "\"strings\":[[0,8,5,1]],"
+    "\"diagnostics\":["
+    // 0: in x.rig, its instance called at main.rig 30.
+    "{\"file\":2,\"range\":[40,41],\"message\":\"a\","
+    "\"related\":[{\"message\":\"in 'f' with T = V, called at main.rig:2:16\",\"file\":0,\"at\":30}]},"
+    // 1: in x.rig, nothing related: the #import that reaches lib.
+    "{\"file\":2,\"range\":[40,41],\"message\":\"b\"},"
+    // 2: in Preload, which no string reaches: the main file's start.
+    "{\"file\":3,\"range\":[5,6],\"message\":\"c\"},"
+    // 3: related first in x.rig itself, a read-only place, then in main.rig.
+    "{\"file\":2,\"range\":[40,41],\"message\":\"d\",\"related\":["
+    "{\"message\":\"in 'g' with T = V, called at x.rig:1:1\",\"file\":2,\"at\":0},"
+    "{\"message\":\"... 2 more calls\"},"
+    "{\"message\":\"in 'f' with T = V, called at main.rig:3:2\",\"file\":0,\"at\":44}]}]}";
+
+TEST(lsp_relocated) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String why = {};
+    CHECK(read_index_text(&a, RELOCATED, &x, &why));
+    CHECK_STR(why, "");
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    s32 file = -1;
+    s64 start = -1, end = -1;
+    bool name = false;
+    // The call its instance chain names: the name written there.
+    CHECK(lsp_relocate(x, &x->diagnostics[0], &file, &start, &end, &name));
+    CHECK_EQ(file, 0);
+    CHECK_EQ(start, 30);
+    CHECK_EQ(end, 30);
+    CHECK(name);
+    // No call: the #import's string, its quotes included.
+    CHECK(lsp_relocate(x, &x->diagnostics[1], &file, &start, &end, &name));
+    CHECK_EQ(file, 0);
+    CHECK_EQ(start, 8);
+    CHECK_EQ(end, 13);
+    CHECK(!name);
+    // Neither: the main file's (0,0).
+    CHECK(!lsp_relocate(x, &x->diagnostics[2], &file, &start, &end, &name));
+    // The first related line in a project file, past one that isn't.
+    CHECK(lsp_relocate(x, &x->diagnostics[3], &file, &start, &end, &name));
+    CHECK_EQ(file, 0);
+    CHECK_EQ(start, 44);
+    CHECK(name);
+    lsp_index_free(x);
+
+    // An import at any depth: main.rig imports app (a project module,
+    // module 1, by "app" at 8), app imports lib (module 2), and lib's file
+    // has the error. main.rig's #load "w.rig" comes first, but a #load
+    // stays in its file's module, so it isn't how the project reaches lib.
+    // Cycles (lib imports app back) end.
+    const char *deep =
+        "{\"files\":[{\"path\":\"/p/main.rig\",\"project\":true,\"hash\":\"0000000000000001\",\"module\":0},"
+        "{\"path\":\"/p/w.rig\",\"project\":true,\"hash\":\"0000000000000002\",\"module\":0},"
+        "{\"path\":\"/p/modules/app/module.rig\",\"project\":true,\"hash\":\"0000000000000003\",\"module\":1},"
+        "{\"path\":\"/rig/modules/lib/module.rig\",\"project\":false,\"hash\":\"0000000000000004\",\"module\":2}],"
+        "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"app\",\"file\":2,\"imports\":[2]},"
+        "{\"name\":\"lib\",\"file\":3,\"imports\":[1]}],"
+        "\"strings\":[[0,0,7,1],[0,20,5,2],[2,8,5,3]],"
+        "\"diagnostics\":[{\"file\":3,\"range\":[1,2],\"message\":\"e\"}]}";
+    CHECK(read_index_text(&a, deep, &x, &why));
+    if (x) {
+        CHECK(lsp_relocate(x, &x->diagnostics[0], &file, &start, &end, &name));
+        CHECK_EQ(file, 0);
+        CHECK_EQ(start, 20);
+        CHECK_EQ(end, 25);
+        CHECK(!name);
+        lsp_index_free(x);
+    }
     arena_free(&a);
 }
 

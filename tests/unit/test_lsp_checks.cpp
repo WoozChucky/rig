@@ -10,7 +10,8 @@
 // 10 ms: the child's input and answer, the open texts, an untrusted
 // workspace, a crash and an exit status, an output that isn't a JSON
 // object, an answer outlasting the checks that give none, the child's
-// stderr in the log and its cut, the time limit, a child that can't start,
+// stderr in the log and its cut, the time limit, a child that can't start
+// (each failure shown on the main file too),
 // an edit stopping the check that runs, the check setting (a save on type
 // included), the exclude setting, an edited text scanned when its check is
 // due, files changed on the disk (an open one included), a document
@@ -32,7 +33,11 @@
 // file's alone, and one that comes to be checked alone or stops; a related
 // line in another file, folded once that file's text isn't the index's;
 // nothing published after shutdown, or by a check that ends with the
-// check setting off; and the check setting turned off and on.
+// check setting off; and the check setting turned off and on. Then what
+// isn't an index's: a check that gives none said on the main file, the
+// last index's kept beside it; a program that couldn't be loaded, each of
+// rig's reasons on its main file; and errors in a library's files, shown
+// where the project reaches them, their own places said.
 
 #include "test.h"
 
@@ -559,6 +564,36 @@ static void checks_end(Checks_Test *t) {
     checks_test_free(t);
 }
 
+// The bodies the server wrote, a line each; its written bytes taken.
+static String checks_bodies(Checks_Test *t) {
+    Lsp_Test_Output out = {};
+    out.written = t->written;
+    t->written = {};
+    return lsp_test_bodies(&t->arena, &out);
+}
+
+// `text` as it is inside a JSON string, without the quotes.
+static String checks_json_text(Arena *a, String text) {
+    Json_Writer w = {};
+    json_write_string(&w, text);
+    String quoted = json_take(a, &w);
+    return string_slice(quoted, 1, quoted.count - 2);
+}
+
+// The publish that shows how the check of the program whose main file is at
+// `path` ended, `message`, alone, at the main file's start: a closed file's,
+// with no version; its line break included.
+static const char *checks_outcome(Checks_Test *t, String path, const char *message) {
+    String body = string_printf(&t->arena,
+                                "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":"
+                                "{\"uri\":\"" STR_FMT "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,"
+                                "\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"source\":"
+                                "\"rig\",\"message\":\"" STR_FMT "\"}]}}\n",
+                                STR_ARG(lsp_uri_from_path(&t->arena, path)),
+                                STR_ARG(checks_json_text(&t->arena, str(message))));
+    return string_cstr(&t->arena, body);
+}
+
 TEST(lsp_checks_run_the_child) {
     Checks_Test t;
     checks_begin(&t, "lsp_checks_run_the_child", "echo");
@@ -668,6 +703,11 @@ TEST(lsp_checks_crash_costs_one_check) {
                                                    : "rig lsp-check stopped without an answer (exit status 139), "
                                                      "checking %s",
                                                t.main)));
+    // And the editor shows it on the program's main file.
+    CHECK(contains(checks_bodies(&t),
+                   checks_outcome(&t, t.main,
+                                  HOST_IS_WINDOWS ? "rig lsp-check stopped without an answer (exit status 0xC0000005)"
+                                                  : "rig lsp-check stopped without an answer (exit status 139)")));
     // The server goes on: checks_end has the shutdown answered.
     checks_end(&t);
 
@@ -679,6 +719,8 @@ TEST(lsp_checks_crash_costs_one_check) {
     if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_NO_ANSWER);
     CHECK(contains(checks_log(&t),
                    checks_line(&t, "rig lsp-check stopped without an answer (exit status 3), checking %s", t.main)));
+    CHECK(contains(checks_bodies(&t),
+                   checks_outcome(&t, t.main, "rig lsp-check stopped without an answer (exit status 3)")));
     checks_end(&t);
 }
 
@@ -693,6 +735,10 @@ TEST(lsp_checks_no_json) {
                                                "rig lsp-check's output for %s isn't a JSON object: byte 0: "
                                                "expected a value, found 'n'",
                                                t.main)));
+    // The editor is told it's no index at all, the log's why after it.
+    CHECK(contains(checks_bodies(&t),
+                   checks_outcome(&t, t.main,
+                                  "rig lsp-check's output isn't an index: byte 0: expected a value, found 'n'")));
     checks_end(&t);
 
     checks_begin(&t, "lsp_checks_no_json", "exit", "0");
@@ -814,6 +860,7 @@ TEST(lsp_checks_time_limit) {
         if (answer) CHECK_EQ(answer->limit, 300);  // what its message will say
     }
     CHECK(contains(checks_log(&t), checks_line(&t, "checking %s took longer than 0.3 s and was stopped", t.main)));
+    CHECK(contains(checks_bodies(&t), checks_outcome(&t, t.main, "checking took longer than 0.3 s and was stopped")));
     checks_end(&t);
 }
 
@@ -826,6 +873,10 @@ TEST(lsp_checks_not_started) {
     if (t.seen.count == 1) CHECK_EQ(t.seen[0].outcome, CHECK_NOT_STARTED);
     String start = string_printf(&t.arena, "rig lsp: couldn't start rig lsp-check for " STR_FMT ": ", STR_ARG(t.main));
     CHECK(contains(checks_log(&t), string_cstr(&t.arena, start)));
+    // The main file's diagnostic says so, why after it (the system's words).
+    String outcome = str(checks_outcome(&t, t.main, "rig lsp-check couldn't be started: "));
+    outcome.count -= str("\"}]}}\n").count;  // up to the message's end, which is the system's
+    CHECK(contains(checks_bodies(&t), string_cstr(&t.arena, outcome)));
     checks_end(&t);
 }
 
@@ -1818,14 +1869,6 @@ TEST(lsp_checks_exit_stops_the_children) {
 
 static const char *const CHECKS_IDLE = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"rig/idle\"}";
 
-// The bodies the server wrote, a line each; its written bytes taken.
-static String checks_bodies(Checks_Test *t) {
-    Lsp_Test_Output out = {};
-    out.written = t->written;
-    t->written = {};
-    return lsp_test_bodies(&t->arena, &out);
-}
-
 // initialize's answer, R16: tests/lsp/session/lifecycle.out's first line,
 // its line break included.
 static String checks_initialize_answer(Checks_Test *t) {
@@ -2519,5 +2562,205 @@ TEST(lsp_diagnostics_check_off) {
     programs_post(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"));
     programs_run(t.server);
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, 2, {})));
+    checks_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// What isn't an index's diagnostic (lsp.cpp's lsp_outcome_message, a
+// program not loaded) and errors in read-only files (lsp_relocate)
+
+TEST(lsp_diagnostics_keep_the_last_index) {
+    // main.rig's index gives one diagnostic; then its check gives no answer
+    // (exit 3), which is said at the main file's start, the last index's
+    // diagnostic kept after it; then an answer again, which clears it.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_keep_the_last_index", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN, "{\"file\":0,\"range\":[20,26],\"message\":\"m\"}"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String m = checks_diagnostic(&t.arena, 1, 1, 1, 7, "m");
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, m)));
+    t.checker[2] = str("exit");
+    t.checker[3] = str("3");
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String failed = checks_diagnostic(&t.arena, 0, 0, 0, 0, "rig lsp-check stopped without an answer (exit status 3)");
+    CHECK_STR(checks_bodies(&t),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, -1,
+                                                   string_printf(&t.arena, STR_FMT "," STR_FMT, STR_ARG(failed),
+                                                                 STR_ARG(m)))));
+    // The same failure again changes nothing that's shown.
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    CHECK_EQ(checks_publish_count(checks_bodies(&t)), 0);
+    t.checker[2] = str("index");
+    t.checker[3] = t.folder;
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, m)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_not_loaded) {
+    // An index whose program couldn't be loaded: each reason rig gave on
+    // stderr is a diagnostic at the main file's start; with none, it says
+    // the program couldn't be loaded.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_not_loaded", "index");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena, "{\"loaded\":false,\"files\":[" STR_FMT "],\"diagnostics\":[]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN))));
+    programs_write(&t.arena, t.folder, "main.err",
+                   "rig: error: X:1: rig.lock format 9 isn't one this rig reads; it reads 1\n");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String lock = checks_diagnostic(&t.arena, 0, 0, 0, 0, "X:1: rig.lock format 9 isn't one this rig reads; it reads 1");
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, lock)));
+    // Two reasons, a line each: two diagnostics.
+    programs_write(&t.arena, t.folder, "main.err",
+                   "a #run printed this\nrig: error: X:1: rig.lock format 9 isn't one this rig reads; it reads 1\n"
+                   "rig: error: another\n");
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    String both = string_printf(&t.arena, STR_FMT "," STR_FMT, STR_ARG(lock),
+                                STR_ARG(checks_diagnostic(&t.arena, 0, 0, 0, 0, "another")));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, both)));
+    // No reason given.
+    CHECK(os_remove_tree(path_join(&t.arena, t.folder, str("main.err"))));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    String none = checks_diagnostic(&t.arena, 0, 0, 0, 0, "the program couldn't be loaded");
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, none)));
+    // Loaded again, with nothing to say: cleared.
+    checks_write_index(&t, "main", checks_main_index(&t, CHECKS_MAIN, ""));
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, {})));
+    checks_end(&t);
+}
+
+// lsp_diagnostics_in_a_library's texts: main.rig imports lib, whose
+// module.rig loads x.rig, and calls its generic twice. In main.rig, "lib"
+// is [8, 13] and twice [28, 33], (1,13)-(1,18); in x.rig, + is at 37, Rig's
+// 2:14, (1,13).
+static const char *const LIBRARY_MAIN = "#import \"lib\";\nmain :: () { twice(1); }\n";
+static const char *const LIBRARY_MODULE = "#load \"x.rig\";\n";
+static const char *const LIBRARY_X = "twice :: (x: $T) -> T {\n    return x + x;\n}\n";
+
+// An index's entry for the file at `path`, read-only unless `project`, in
+// module `module`, checked with `text` (a hash of 0 for none).
+static String checks_module_file(Arena *a, String path, const char *text, bool project, s32 module) {
+    Json_Writer w = {};
+    json_write_string(&w, path);
+    String path_json = json_take(a, &w);
+    return string_printf(a, "{\"path\":" STR_FMT ",\"project\":%s,\"hash\":\"" STR_FMT "\",\"module\":%d}",
+                         STR_ARG(path_json), project ? "true" : "false",
+                         STR_ARG(text ? checks_hash(a, text) : str("0000000000000000")), (int)module);
+}
+
+// Begins lsp_diagnostics_in_a_library's server, the client showing related
+// information or not: main.rig's index has three errors in read-only files,
+// none of them in a project file. One in x.rig whose instance is called in
+// main.rig; one in x.rig with no related line, which the #import of lib
+// reaches; one in Preload's file, which no file of the program imports by a
+// string, and which isn't on the disk. x.rig's path in *x, Preload's in
+// *preload.
+static void checks_library_begin(Checks_Test *t, bool related, String *x, String *preload) {
+    checks_begin(t, "lsp_diagnostics_in_a_library", "index");
+    programs_write(&t->arena, t->folder, "main.rig", LIBRARY_MAIN);
+    programs_write(&t->arena, t->folder, "lib/module.rig", LIBRARY_MODULE);
+    programs_write(&t->arena, t->folder, "lib/x.rig", LIBRARY_X);
+    String module = programs_path(&t->arena, t->folder, "lib/module.rig");
+    *x = programs_path(&t->arena, t->folder, "lib/x.rig");
+    *preload = programs_path(&t->arena, t->folder, "nowhere/Preload.rig");
+    checks_write_index(
+        t, "main",
+        string_printf(&t->arena,
+                      "{\"files\":[" STR_FMT "," STR_FMT "," STR_FMT "," STR_FMT "],"
+                      "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1]},{\"name\":\"lib\",\"file\":1},"
+                      "{\"name\":\"Preload\",\"file\":3}],\"preload\":2,\"strings\":[[0,8,5,1],[1,6,7,2]],"
+                      "\"diagnostics\":["
+                      "{\"file\":2,\"range\":[37,38],\"message\":\"a\",\"related\":[{\"message\":"
+                      "\"in 'twice' with T = V, called at main.rig:2:14\",\"file\":0,\"at\":28}]},"
+                      "{\"file\":2,\"range\":[0,5],\"message\":\"b\"},"
+                      "{\"file\":3,\"range\":[0,1],\"message\":\"c\"}]}",
+                      STR_ARG(checks_module_file(&t->arena, t->main, LIBRARY_MAIN, true, 0)),
+                      STR_ARG(checks_module_file(&t->arena, module, LIBRARY_MODULE, false, 1)),
+                      STR_ARG(checks_module_file(&t->arena, *x, LIBRARY_X, false, 1)),
+                      STR_ARG(checks_module_file(&t->arena, *preload, nullptr, false, 2))));
+    const char *capabilities = related ? "{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":true}}}"
+                                       : "{}";
+    programs_post(t->server, string_printf(&t->arena,
+                                           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                           "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":%s,"
+                                           "\"initializationOptions\":{\"checkDelay\":10}}}",
+                                           STR_ARG(t->uri), capabilities));
+    programs_post(t->server, str(PROGRAMS_INITIALIZED));
+    programs_run(t->server);
+}
+
+TEST(lsp_diagnostics_in_a_library) {
+    // Each error in a read-only file is shown where the project reaches it:
+    // on the call of its instance, the name written there; on the #import
+    // that reaches its module; else at the main file's start. Its message
+    // says its own place first, as Rig's PATH:L:C, the path alone when the
+    // file can't be read. Nothing is published in the read-only files.
+    Checks_Test t;
+    String x = {}, preload = {};
+    checks_library_begin(&t, false, &x, &preload);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String in_x = checks_json_text(&t.arena, x);
+    String in_preload = checks_json_text(&t.arena, preload);
+    const char *call_line = "in 'twice' with T = V, called at main.rig:2:14";
+    String c = checks_diagnostic(&t.arena, 0, 0, 0, 0,
+                                 string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ": c", STR_ARG(in_preload))));
+    String b = checks_diagnostic(&t.arena, 0, 8, 0, 13,
+                                 string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ":1:1: b", STR_ARG(in_x))));
+    String a = checks_diagnostic(
+        &t.arena, 1, 13, 1, 18,
+        string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ":2:14: a\\n%s", STR_ARG(in_x), call_line)));
+    String cba = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT, STR_ARG(c), STR_ARG(b), STR_ARG(a));
+    String bodies = checks_bodies(&t);
+    CHECK_EQ(checks_publish_count(bodies), 1);
+    CHECK_STR(checks_last_publish(&t.arena, bodies, uri), string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, cba)));
+    checks_end(&t);
+
+    // A client that shows related information gets the error's own place
+    // as its first related location, its message the error's, then the
+    // call's line as a location of its own; Preload's file, which can't be
+    // read, has none.
+    checks_library_begin(&t, true, &x, &preload);
+    uri = lsp_uri_from_path(&t.arena, t.main);
+    String x_uri = lsp_uri_from_path(&t.arena, x);
+    in_x = checks_json_text(&t.arena, x);
+    in_preload = checks_json_text(&t.arena, preload);
+    const char *range = "{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}";
+    String related_b = string_printf(
+        &t.arena,
+        "{\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":13}},\"severity\":1,"
+        "\"source\":\"rig\",\"message\":\"" STR_FMT ":1:1: b\",\"relatedInformation\":[{\"location\":{\"uri\":"
+        "\"" STR_FMT "\",\"range\":" STR_FMT "},\"message\":\"b\"}]}",
+        STR_ARG(in_x), STR_ARG(x_uri), STR_ARG(string_printf(&t.arena, range, 0, 0, 0, 5)));
+    String related_a = string_printf(
+        &t.arena,
+        "{\"range\":{\"start\":{\"line\":1,\"character\":13},\"end\":{\"line\":1,\"character\":18}},\"severity\":1,"
+        "\"source\":\"rig\",\"message\":\"" STR_FMT ":2:14: a\",\"relatedInformation\":[{\"location\":{\"uri\":"
+        "\"" STR_FMT "\",\"range\":" STR_FMT "},\"message\":\"a\"},{\"location\":{\"uri\":\"" STR_FMT
+        "\",\"range\":" STR_FMT "},\"message\":\"%s\"}]}",
+        STR_ARG(in_x), STR_ARG(x_uri), STR_ARG(string_printf(&t.arena, range, 1, 13, 1, 14)), STR_ARG(uri),
+        STR_ARG(string_printf(&t.arena, range, 1, 13, 1, 18)), call_line);
+    c = checks_diagnostic(&t.arena, 0, 0, 0, 0,
+                          string_cstr(&t.arena, string_printf(&t.arena, STR_FMT ": c", STR_ARG(in_preload))));
+    cba = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT, STR_ARG(c), STR_ARG(related_b), STR_ARG(related_a));
+    CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
+              string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, cba)));
     checks_end(&t);
 }

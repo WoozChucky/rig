@@ -1,0 +1,4 @@
+exit :: (status: s32) #foreign libc;
+stop :: () -> int { exit(3); return 0; }
+N :: #run stop();
+main :: () { x := nosuch; }

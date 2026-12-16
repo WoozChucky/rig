@@ -1,0 +1,3 @@
+loop :: () -> int { while true {} return 0; }
+N :: #run loop();
+main :: () {}
