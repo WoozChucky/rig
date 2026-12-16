@@ -712,12 +712,13 @@
 // with NAME.exit's status (0 without one), reported as `lsp session
 // tests/lsp/session/NAME` (@SESSIONS@ in both stands for the file: URI of
 // tests/lsp/session, whose folders hold the sessions' Rig files, and
-// @MODULES@ for rig's own modules', and a session waits for rig lsp's checks with rig/idle, which rig lsp answers
-// once nothing is left to check); then the framing's own cases, input no
-// .in can hold, a header that isn't right among them (LSP_FRAME_CASES), and a
-// message bigger than rig lsp reads at a time (lsp_big_message_test) and,
-// on Linux, an editor that closes rig lsp's stdout (lsp_editor_gone_test),
-// each reported as `lsp: CASE`.
+// @MODULES@ for rig's own modules', and a session waits for rig lsp's
+// checks with rig/idle, which rig lsp answers once nothing is left to
+// check); then the framing's own cases, input no .in can hold, a header
+// that isn't right among them (LSP_FRAME_CASES), and a message bigger
+// than rig lsp reads at a time (lsp_big_message_test) and, on Linux, an
+// editor that closes rig lsp's stdout (lsp_editor_gone_test), each
+// reported as `lsp: CASE`.
 //
 // Then rig lsp-check, the server's checker, by its indexes
 // (lsp_index_tests): each tests/lsp/index/NAME.in is its input, a JSON
