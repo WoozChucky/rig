@@ -5238,6 +5238,33 @@ check('a rebuilt compiler restarts rig lsp, once its file has stopped changing',
     });
 });
 
+// A compiler no longer found (here a rig.compilerPath that names nothing)
+// is no longer watched: a build of it restarts nothing.
+check('a compiler no longer found is no longer watched', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        loadExtension();
+        const first = activated.watchers.length;
+        const name = `${path.dirname(rig)}|${path.basename(rig)}`;
+        await withActivation(async (server) => {
+            const [watcher] = activated.watchers.slice(first).filter((w) => w.name === name);
+            assert.ok(watcher, "no watcher of the compiler's file");
+            assert.strictEqual(stub.clients.length, 1);
+            stub.compilerPath = path.join(dir, 'nowhere', RIG_FILE);
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            assert.strictEqual(server.client, null);
+            assert.strictEqual(stub.errors.length, 1, 'the missing compiler is not said');
+            assert.ok(watcher.disposed, 'the compiler no longer found is still watched');
+            fire(`watch:change:${name}`, fileUri(rig));
+            await sleep(1300);
+            assert.strictEqual(stub.clients.length, 1, 'the compiler no longer found restarted rig lsp');
+        });
+    });
+});
+
 // deactivate, which VS Code awaits, stops rig lsp and resolves once it has
 // stopped; nothing starts it again after.
 check('deactivate stops rig lsp', async () => {
