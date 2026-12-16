@@ -18,7 +18,7 @@ rem                  folder (spec 10.10); no other command needs it
 rem   clang\include\ clang's own headers (stddef.h, stdarg.h...), which rig
 rem                  bindings gives libclang
 rem   modules\       the modules that ship with rig (Preload, Basic,
-rem                  Compiler, Testing, raylib), which rig finds in modules\ beside
+rem                  Compiler, Testing, Network, raylib), which rig finds in modules\ beside
 rem                  rig.exe (spec 2.14); raylib's (spec 10.11) holds its
 rem                  libraries, raylib.lib and raylib.dll, which
 rem                  scripts\get_raylib.bat builds into modules\raylib\lib
@@ -71,6 +71,10 @@ rem   - builds tests\run\basic_string.rig, which imports Basic, runs it and
 rem     compares what it prints with basic_string.out;
 rem   - runs rig test on tests\test\pass\main.rig, whose tests import
 rem     Testing and Basic, and compares what it prints with expected.out;
+rem   - runs rig test on tests\network\readme_example.rig, the echo server
+rem     of Network's README against its clients over the loopback, which
+rem     imports Network and links ws2_32, and must pass (its output isn't
+rem     compared: rig test's report is checked above);
 rem   - writes the bindings of tests\bindings\resource_headers\header.h with
 rem     rig bindings, which loads the archive's libclang.dll and reads clang's
 rem     headers in its clang\include, and looks for ok's line in them;
@@ -81,7 +85,7 @@ rem     with colors.out: its #run calls raylib through the archive's
 rem     raylib.dll while compiling, either way.
 rem Every program imports Preload without asking, hello too, so every build
 rem here finds the archive's modules\, beside its rig.exe: Preload in each,
-rem Compiler, Basic, Testing and raylib in theirs.
+rem Compiler, Basic, Testing, Network and raylib in theirs.
 rem
 rem It refuses to pack, before building anything, without raylib's two
 rem libraries in modules\raylib\lib (run scripts\get_raylib.bat first).
@@ -198,6 +202,17 @@ if not "%STATUS%"=="0" (
 )
 "%SystemRoot%\System32\fc.exe" /l "%ROOT%\tests\test\pass\expected.out" "%STAGE%\check\tested.txt" >nul || (
     echo package_windows.bat: the packed rig.exe's rig test of tests\test\pass\main.rig doesn't print its expected.out 1>&2
+    goto failed
+)
+
+rem A Network program, from the archive's modules\Network: the README's
+rem echo server and its clients, over the loopback alone.
+pushd "%STAGE%\check"
+.\rig.exe test "%ROOT%\tests\network\readme_example.rig" > network.txt
+set STATUS=%ERRORLEVEL%
+popd
+if not "%STATUS%"=="0" (
+    echo package_windows.bat: the packed rig.exe couldn't test tests\network\readme_example.rig 1>&2
     goto failed
 )
 

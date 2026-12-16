@@ -1,0 +1,70 @@
+// Network: sockets for Rig programs on Windows x64 and Linux x86-64, with
+// the same names, the same results and the same errors on both. It is the
+// raw level: addresses, name lookup, TCP, UDP and waiting on many sockets,
+// with no protocol above them. TLS and HTTP will be modules of their own,
+// written on it.
+//
+// Network ships with rig, so a program imports it by the module's name
+// (spec 2.14), beside Basic:
+//
+//     #import "Network";
+//
+// What is in it, a part to a file:
+//
+// - address.rig: Address_Family, Address, Endpoint, endpoint, parse_address,
+//   address_to_string, endpoint_to_string and the constants IPV4_ANY,
+//   IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK.
+// - error.rig: Net_Error, the one enum of what can go wrong, which every
+//   call that can fail gives back beside its result, and net_error_string,
+//   its text.
+// - socket.rig: Socket, the handle the typed ones hold, SYSTEM_SOCKET and the
+//   way to and from the system's own handle, local_endpoint, the buffer
+//   sizes, set_non_blocking, set_read_timeout, set_write_timeout and
+//   net_last_system_error.
+// - tcp.rig: Shutdown, Tcp_Listener, Tcp_Stream, tcp_listen, tcp_accept,
+//   tcp_connect, tcp_connect_start, tcp_connect_finish, stream_read,
+//   stream_write, stream_write_all, stream_shutdown, stream_close,
+//   tcp_listener_close (two names, as Rig has no overloading),
+//   peer_endpoint, set_no_delay and set_keep_alive.
+// - udp.rig: Udp_Socket, udp_bind, udp_open, udp_send_to, udp_receive_from,
+//   udp_connect, udp_send, udp_receive, udp_close and set_broadcast.
+// - poll.rig: Poll_Events, Poll_Item and net_poll, which waits on many
+//   sockets at once.
+// - resolve.rig: resolve, a name's addresses; it blocks.
+// - system_windows.rig and system_linux.rig: the system's calls, the
+//   module's own.
+//
+// Nothing here prints, and nothing ends the program: a failure is always
+// returned. Windows' start-up is done by the first call that needs it, so a
+// program has no set-up call to make. SIGPIPE, IPv6's dual-stack default,
+// what a peer's end looks like to poll (HANG_UP) and Windows' UDP reset
+// (SIO_UDP_CONNRESET) are hidden: each system's behaviour is made the
+// same. README.md lists every public name and says how, and lists what is
+// left to each system (a refused connect that takes Windows about 2 s, the
+// rest of Shutdown.READ, what a read gives after a reset).
+//
+// What allocates: resolve, address_to_string and endpoint_to_string hand
+// back memory, from the allocator they are given, the context's unless another
+// is, which the caller frees. net_poll, given more than POLL_ON_STACK items,
+// takes room for the system's copy of them from the context's allocator and
+// gives it back before it returns. Nothing else here allocates.
+//
+// Network is for programs that run: a #run, or a program that builds
+// others, doesn't get networking. On Linux the compiler carries a statically
+// linked C library whose name lookup often can't find names, and rig's own
+// builds are offline (spec 10.9).
+//
+// The system's own functions and constants, as later parts declare them, are
+// #scope_module, the module's own (spec 2.14): a program that imports
+// Network sees only its API, and can have a send or a connect of its own.
+#import "Basic";
+
+#load "error.rig";
+#load "address.rig";
+#load "system_windows.rig";
+#load "system_linux.rig";
+#load "socket.rig";
+#load "tcp.rig";
+#load "udp.rig";
+#load "poll.rig";
+#load "resolve.rig";

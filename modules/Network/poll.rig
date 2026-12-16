@@ -1,0 +1,294 @@
+// Network's waiting on many sockets: net_poll, which waits until one of
+// several sockets is ready to be read or written, or a timeout runs out, so
+// a program without threads can serve many clients. And the module's own
+// waiting that the timeouts and tcp_connect are built on.
+//
+// Each item names a socket and what is wanted of it (READ, WRITE); net_poll
+// sets what is ready. A listener is READ when a connection waits to be
+// accepted; a stream when it has data or its peer's end came; a UDP socket
+// when a datagram came; a socket is WRITE when a write would take some of
+// its data, and a connect in progress when it is over, either way.
+//
+// The two systems report a peer's end and an error each its own way, and
+// net_poll gives one meaning on both:
+//
+// - HANG_UP: the peer will send nothing more, as it shut down its writing
+//   side or closed, gracefully or not. It always comes with READ, whether
+//   READ was wanted or not, and the read says which: 0 bytes and NONE for a
+//   graceful end, an error such as RESET otherwise. Linux gives POLLIN for a
+//   peer's half-close and POLLHUP only when both directions are down, so
+//   Linux is asked for POLLRDHUP too; Windows' WSAPoll gives POLLHUP for
+//   either. Both are HANG_UP. A connect that failed is HANG_UP as well (and
+//   WRITE, when wanted): there will be no peer, and tcp_connect_finish says
+//   why. The program's own writing side is untouched by HANG_UP.
+// - An error the system holds for a socket is not a flag of its own: it is
+//   given by the next call, which a ready flag already leads to. With a
+//   peer's end, it is HANG_UP's (READ, and the read gives it); otherwise it
+//   is READ, WRITE or both, whichever is wanted, so a wait for either ends
+//   and the call after gives it. A UDP socket's (a connected one's
+//   unreachable port) is READ, when READ is wanted, and the receive gives
+//   REFUSED. Linux reports such an error as POLLERR, but Windows as
+//   readable for UDP, and Linux's POLLERR goes once the error is taken,
+//   Windows' stays; so a flag of its own couldn't be the same on both. An
+//   item that wants neither READ nor WRITE is not told of such an error,
+//   on either system, and the wait goes on: Linux's poll reports POLLERR
+//   whatever was asked, and an entry that found only that is left out of
+//   the rest of the wait (a negative descriptor, which poll passes over),
+//   so the other items are waited on as before. That item is told nothing
+//   more in that call, its peer's end included, as Windows tells it
+//   nothing.
+// - ERROR: the socket can't be waited on, as the system doesn't know the
+//   handle (POLLNVAL): it was closed some other way than through Network.
+//   It comes whether wanted or not, at once.
+//
+// Where WSAPoll is known to differ from poll, the Windows layer puts it
+// right (system_windows.rig): a failed connect older Windows don't report,
+// a call with no socket the system knows, and no POLLRDHUP.
+//
+// An item whose socket is zeroed (none, or closed) is skipped and its ready
+// cleared, so a table of clients can keep closed ones' slots. With no item
+// to wait on, net_poll sleeps the timeout and gives 0; with no limit as
+// well, INVALID, since it would never return. Times are milliseconds: -1 is
+// no limit, 0 doesn't wait, below -1 is INVALID, and longer than
+// MAX_TIMEOUT_MS (about 24.8 days, the most poll and WSAPoll take) is that
+// long. A wait that a signal interrupts, or that ends early, goes on for the
+// time left, by the system's steady clock, so a timeout is never cut short.
+//
+// net_poll allocates nothing for up to POLL_ON_STACK items, whose system
+// entries it keeps on the stack; for more, it takes room for them from the
+// context's allocator and gives it back before it returns.
+
+// What an item wants, and what net_poll found ready (see the header).
+Poll_Events :: enum_flags { READ; WRITE; ERROR; HANG_UP; }
+
+// A socket to wait on, what is wanted of it, and what net_poll found.
+Poll_Item :: struct {
+    socket: Socket;
+    wants: Poll_Events;    // READ, WRITE
+    ready: Poll_Events;    // set by net_poll; HANG_UP (with READ) and ERROR (an unknown handle) even when not wanted
+}
+
+// The longest timeout, in milliseconds: an s32's largest, about 24.8 days,
+// the most the systems' waits take at once. A longer one is cut to it.
+MAX_TIMEOUT_MS :: 2147483647;
+
+// The items net_poll handles without allocating.
+POLL_ON_STACK :: 64;
+
+// Waits until a socket of items is ready, or timeout_ms (-1: no limit) runs
+// out: how many items are ready, 0 when the time ran out. Each item's ready
+// is set: READ and WRITE when they are wanted and ready, HANG_UP (with
+// READ) and ERROR when they come, wanted or not (see the header). INVALID
+// for a timeout below -1, or no limit with no socket to wait on;
+// NO_RESOURCES when more than POLL_ON_STACK items need memory it can't get.
+net_poll :: (items: []Poll_Item, timeout_ms: int) -> int, Net_Error {
+    live := 0;
+    writing := false;
+    for i: 0..items.count - 1 {
+        items[i].ready = 0;
+        if items[i].socket.stored != 0 {
+            live += 1;
+            if (items[i].wants & .WRITE) != 0 { writing = true; }
+        }
+    }
+    if timeout_ms < -1 { return 0, .INVALID; }
+    if live == 0 {
+        if timeout_ms == -1 { return 0, .INVALID; }
+        sleep_for(deadline_in(timeout_ms));
+        return 0, .NONE;
+    }
+    // WSAPoll takes the count as a u32, and no program has more sockets
+    // than an s32 counts.
+    if live > 2147483647 { return 0, .INVALID; }
+
+    on_stack: [POLL_ON_STACK]System_Poll;
+    entries := *on_stack[0];
+    taken: *void = null;
+    if live > POLL_ON_STACK {
+        taken = alloc(live * size_of(System_Poll));
+        if taken == null { return 0, .NO_RESOURCES; }
+        entries = cast(*System_Poll) taken;
+    }
+    defer free(taken);
+
+    j := 0;
+    for i: 0..items.count - 1 {
+        if items[i].socket.stored == 0 { continue; }
+        set_entry(*entries[j], socket_system_handle(items[i].socket), items[i].wants);
+        j += 1;
+    }
+    error := poll_until(entries, live, deadline_in(timeout_ms), writing);
+    if error != .NONE { return 0, error; }
+
+    ready := 0;
+    j = 0;
+    for i: 0..items.count - 1 {
+        if items[i].socket.stored == 0 { continue; }
+        items[i].ready = events_of(entries[j].returned, items[i].wants);
+        if items[i].ready != 0 { ready += 1; }
+        j += 1;
+    }
+    return ready, .NONE;
+}
+
+// The module's own from here on (spec 2.14).
+#scope_module
+
+// When a wait ends: a point of the system's steady clock, in nanoseconds,
+// or never.
+Deadline :: struct {
+    never: bool;
+    at_ns: int;
+}
+
+// The deadline timeout_ms from now: never for -1, and no later than
+// MAX_TIMEOUT_MS from now. timeout_ms is -1 or more.
+deadline_in :: (timeout_ms: int) -> Deadline {
+    deadline: Deadline;
+    if timeout_ms < 0 {
+        deadline.never = true;
+        return deadline;
+    }
+    limit := timeout_ms;
+    if limit > MAX_TIMEOUT_MS { limit = MAX_TIMEOUT_MS; }
+    deadline.at_ns = steady_ns() + limit * 1000000;
+    return deadline;
+}
+
+// The milliseconds left until deadline, rounded up so a wait never ends
+// before it: -1 for never, 0 when it has passed.
+milliseconds_left :: (deadline: Deadline) -> s32 {
+    if deadline.never { return -1; }
+    left := deadline.at_ns - steady_ns();
+    if left <= 0 { return 0; }
+    ms := (left + 999999) / 1000000;
+    if ms > MAX_TIMEOUT_MS { ms = MAX_TIMEOUT_MS; }
+    return cast(s32) ms;
+}
+
+// Sleeps until deadline, which is not never.
+sleep_for :: (deadline: Deadline) {
+    while true {
+        left := milliseconds_left(deadline);
+        if left <= 0 { return; }
+        sleep_milliseconds(left);
+    }
+}
+
+// Makes entry wait on handle for wants, and always for the peer's end.
+set_entry :: (entry: *System_Poll, handle: SYSTEM_SOCKET, wants: Poll_Events) {
+    events := POLL_PEER_CLOSED;
+    if (wants & .READ) != 0 { events |= POLL_READ; }
+    if (wants & .WRITE) != 0 { events |= POLL_WRITE; }
+    entry.handle = handle;
+    entry.events = cast(s16) events;
+    entry.returned = 0;
+}
+
+// What the system found for an entry (returned), for an item that wants
+// wants, as the header says.
+events_of :: (returned: s16, wants: Poll_Events) -> Poll_Events {
+    found := cast(int) returned;
+    ready: Poll_Events = 0;
+    if (found & (POLL_HANG_UP | POLL_PEER_CLOSED)) != 0 { ready |= .HANG_UP | .READ; }
+    if (wants & .READ) != 0 && (found & (POLL_READ | POLL_ERROR)) != 0 { ready |= .READ; }
+    if (wants & .WRITE) != 0 && (found & (POLL_WRITE | POLL_ERROR)) != 0 { ready |= .WRITE; }
+    if (found & POLL_INVALID) != 0 { ready |= .ERROR; }
+    return ready;
+}
+
+// What an entry asks the system for, as the item's wants.
+wants_of :: (events: s16) -> Poll_Events {
+    asked := cast(int) events;
+    wants: Poll_Events = 0;
+    if (asked & POLL_READ) != 0 { wants |= .READ; }
+    if (asked & POLL_WRITE) != 0 { wants |= .WRITE; }
+    return wants;
+}
+
+// Waits until an entry of the count at entries finds something its item is
+// told of (events_of), or deadline: NONE either way (nothing an item is
+// told of when the time ran out), or why it couldn't wait. A wait that ends
+// with nothing found before the deadline (a signal, or a system that wakes
+// early) goes on for the time left. An entry that found only what its item
+// isn't told of (an error, for an item that wants nothing: see the header)
+// is left out of the rest of the wait, its handle made the system's
+// invalid one, which poll and WSAPoll pass over (a negative descriptor),
+// and its returned 0; with every entry left out, the time left is slept.
+// The entries are the caller's copies, made for this wait. writing says
+// some entry wants WRITE, when the wait is cut into pieces of
+// CONNECT_CHECK_MS on a system that needs it (system_windows.rig).
+poll_until :: (entries: *System_Poll, count: int, deadline: Deadline, writing: bool) -> Net_Error {
+    left_out := 0;
+    while true {
+        wait := milliseconds_left(deadline);
+        if left_out == count {
+            if wait < 0 {
+                while true { sleep_milliseconds(MAX_TIMEOUT_MS); }
+            }
+            sleep_for(deadline);
+            return .NONE;
+        }
+        if writing && CONNECT_CHECK_MS > 0 && (wait < 0 || wait > CONNECT_CHECK_MS) { wait = CONNECT_CHECK_MS; }
+        error := sys_poll(entries, count, wait);
+        if error != .NONE { return error; }
+        for i: 0..count - 1 {
+            if entries[i].returned == 0 { continue; }
+            if events_of(entries[i].returned, wants_of(entries[i].events)) != 0 { return .NONE; }
+        }
+        for i: 0..count - 1 {
+            if entries[i].returned == 0 { continue; }
+            entries[i].handle = INVALID_SYSTEM_SOCKET;
+            entries[i].returned = 0;
+            left_out += 1;
+        }
+        if milliseconds_left(deadline) == 0 { return .NONE; }
+    }
+    return .NONE;
+}
+
+// Waits on the one socket handle for wants until deadline: what is ready
+// (none when the time ran out), or why it couldn't wait.
+poll_handle :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -> Poll_Events, Net_Error {
+    entry: System_Poll;
+    set_entry(*entry, handle, wants);
+    error := poll_until(*entry, 1, deadline, (wants & .WRITE) != 0);
+    if error != .NONE { return 0, error; }
+    return events_of(entry.returned, wants), .NONE;
+}
+
+// The sleep a wait to write takes at a time while the peer's end is all
+// there is (see wait_for).
+HANG_UP_SLEEP_MS :: 10;
+
+// Waits on handle for wants until deadline: NONE when it is ready (or its
+// peer's end came, for a read, or it can't be waited on, which the call
+// after says), TIMED_OUT when the time ran out.
+//
+// The peer's end stays found once it came (Windows' POLLHUP can't be left
+// out, and Linux's POLLRDHUP stays set), so a wait to write that finds only
+// that, and no room to write, would come back at once every time: it is
+// not a reason to write, and the wait goes on in sleeps of
+// HANG_UP_SLEEP_MS, looking again after each, until there is room or an
+// error, or the deadline. A failed connect, or a reset, is WRITE as well,
+// on both systems, so it ends the wait.
+wait_for :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -> Net_Error {
+    while true {
+        ready, error := poll_handle(handle, wants, deadline);
+        if error != .NONE { return error; }
+        if ready == 0 { return .TIMED_OUT; }
+        if (wants & .WRITE) == 0 || (ready & (.WRITE | .ERROR)) != 0 { return .NONE; }
+        left := milliseconds_left(deadline);
+        if left == 0 { return .TIMED_OUT; }
+        if left < 0 || left > HANG_UP_SLEEP_MS { left = HANG_UP_SLEEP_MS; }
+        sleep_milliseconds(left);
+    }
+    return .NONE;
+}
+
+// Whether the deadline has passed, for a timed call whose system call found
+// nothing to do (WOULD_BLOCK) after its wait: then it is TIMED_OUT, never
+// another wait.
+passed :: (deadline: Deadline) -> bool {
+    return milliseconds_left(deadline) == 0;
+}

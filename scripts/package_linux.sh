@@ -24,7 +24,7 @@
 #              clang's own headers (stddef.h, stdarg.h...), which rig
 #              bindings gives libclang
 #   modules/   the modules that ship with rig (Preload, Basic, Compiler,
-#              Testing, raylib), which rig finds in modules/ beside rig (spec 2.14);
+#              Testing, Network, raylib), which rig finds in modules/ beside rig (spec 2.14);
 #              raylib's (spec 10.11) holds its libraries, libraylib.a and
 #              libraylib.so, which scripts/get_raylib.sh builds into
 #              modules/raylib/lib (git-ignored), with raylib.h, raylib's
@@ -78,6 +78,10 @@
 #     compares what it prints with basic_string.out;
 #   - runs rig test on tests/test/pass/main.rig, whose tests import
 #     Testing and Basic, and compares what it prints with expected.out;
+#   - runs rig test on tests/network/readme_example.rig, the echo server
+#     of Network's README against its clients over the loopback, which
+#     imports Network, and must pass (its output isn't compared: rig
+#     test's report is checked above);
 #   - writes the bindings of tests/bindings/resource_headers/header.h with
 #     rig bindings, which loads the archive's stripped libclang and reads
 #     clang's headers in its clang/include, and looks for ok's line in them;
@@ -88,7 +92,7 @@
 #     libraylib.so while compiling, either way.
 # Every program imports Preload without asking, hello too, so every build
 # here finds the archive's modules/, beside its rig: Preload in each,
-# Compiler, Basic, Testing and raylib in theirs.
+# Compiler, Basic, Testing, Network and raylib in theirs.
 #
 # It refuses to pack, before building anything, without raylib's two
 # libraries in modules/raylib/lib (run scripts/get_raylib.sh first) or
@@ -280,6 +284,13 @@ if ! (cd "$stage/check" && ./rig test "$root/tests/test/pass/main.rig" > tested.
 fi
 if ! cmp -s "$stage/check/tested.txt" tests/test/pass/expected.out; then
     echo "package_linux.sh: the packed rig's rig test of tests/test/pass/main.rig doesn't print its expected.out" >&2
+    exit 1
+fi
+
+# A Network program, from the archive's modules/Network: the README's echo
+# server and its clients, over the loopback alone.
+if ! (cd "$stage/check" && ./rig test "$root/tests/network/readme_example.rig" > network.txt); then
+    echo "package_linux.sh: the packed rig couldn't test tests/network/readme_example.rig" >&2
     exit 1
 fi
 

@@ -1,0 +1,345 @@
+// Network's TCP: a listener, a stream, and what a program does with them:
+// listen, accept, connect, read, write, shut one direction down, close, and
+// the stream's options. A call waits until it can finish, unless the socket
+// is non-blocking (set_non_blocking), when it gives WOULD_BLOCK instead, or
+// has a timeout (set_read_timeout, set_write_timeout, socket.rig), when it
+// gives TIMED_OUT once that runs out and the stream goes on working. A
+// connect can be started and finished apart, for a program that waits on
+// many sockets with net_poll (poll.rig); tcp_connect, which waits, is built
+// on the two, with a timeout of its own.
+//
+// A Tcp_Listener and a Tcp_Stream each hold a Socket (socket.rig); one that
+// is zeroed, closed or never opened gives INVALID from every call. Closing
+// takes a pointer, closes the system's handle and zeroes the handle, so
+// closing twice does nothing. The one name for both types the design hoped
+// for isn't possible, since Rig has no overloading: stream_close and
+// tcp_listener_close.
+//
+// Every failure is a returned Net_Error, the same on both systems. A peer
+// that ends its side in an orderly way is not one: stream_read gives 0 bytes
+// and NONE. Writing to a connection the peer has closed is RESET on both,
+// and never kills the program; so is writing after this side shut its
+// writing down. A listener on the IPv6 any address listens on IPv6 only, on
+// both systems; a server for both listens twice. What is left to each
+// system (README.md, What it doesn't hide) is said where it comes. Nothing
+// here allocates.
+
+// Which direction of a stream stream_shutdown ends.
+Shutdown :: enum { READ; WRITE; BOTH; }
+
+// A socket listening for connections.
+Tcp_Listener :: struct {
+    socket: Socket;
+}
+
+// A connection: one end of a TCP conversation.
+Tcp_Stream :: struct {
+    socket: Socket;
+}
+
+// Listens at endpoint (port 0 takes any free port; local_endpoint says
+// which), with a queue of backlog connections waiting to be accepted (clamped
+// to 0 or what an s32 holds; the system caps it further). The
+// port may be taken again at once after a server that held it ended
+// (SO_REUSEADDR, or Windows' exclusive form of it). Gives a zeroed listener
+// and why not on failure: ADDRESS_IN_USE when a listener has the port,
+// ADDRESS_NOT_AVAILABLE for an address that isn't this machine's (an
+// IPv4-mapped one among them: an IPv6 listener is IPv6 only), and
+// ACCESS_DENIED for a port the program may not take.
+tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Error {
+    listener: Tcp_Listener;
+    socket, error := open_socket(endpoint.address.family, SOCK_STREAM);
+    if error != .NONE { return listener, error; }
+    error = set_int_option(socket, LEVEL_SOCKET, OPTION_REUSE_ADDRESS, 1);
+    if error == .NONE { error = bind_endpoint(socket, endpoint); }
+    if error == .NONE {
+        handle: SYSTEM_SOCKET;
+        handle_of(socket, *handle);
+        // A backlog the system's integer can't hold is clamped to what it
+        // holds (the system caps it further to its own maximum).
+        queue := backlog;
+        if queue < 0 { queue = 0; }
+        if queue > 2147483647 { queue = 2147483647; }
+        error = sys_listen(handle, cast(s32) queue);
+    }
+    if error != .NONE {
+        close_socket(*socket);
+        return listener, error;
+    }
+    listener.socket = socket;
+    return listener, .NONE;
+}
+
+// Waits for a connection to the listener and takes it: the stream, always
+// blocking and with no timeouts, and the peer's endpoint. The listener's
+// read timeout is the longest it waits (TIMED_OUT); a non-blocking listener
+// with no connection waiting gives WOULD_BLOCK. A connection the peer reset
+// while it waited is taken all the same, on both systems, and its first
+// read gives RESET. ABORTED is for a connection the system itself dropped
+// before it could be taken (Linux's ECONNABORTED, Windows' WSAECONNRESET
+// from accept), which the systems give rarely; the listener goes on.
+tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
+    stream: Tcp_Stream;
+    from: Endpoint;
+    handle: SYSTEM_SOCKET;
+    if !handle_of(listener.socket, *handle) { return stream, from, .INVALID; }
+    storage: Sockaddr;
+    length: s32 = 128;
+    accepted: SYSTEM_SOCKET;
+    error: Net_Error;
+    limit := timeout_of(listener.socket, true);
+    if limit < 0 {
+        accepted, error = sys_accept(handle, *storage, *length);
+    } else {
+        deadline := deadline_in(limit);
+        while true {
+            error = wait_for(handle, .READ, deadline);
+            if error != .NONE { break; }
+            length = 128;
+            accepted, error = sys_accept(handle, *storage, *length, false);
+            if error != .WOULD_BLOCK { break; }
+            if passed(deadline) {
+                error = .TIMED_OUT;
+                break;
+            }
+        }
+    }
+    if error != .NONE { return stream, from, error; }
+    // Windows' accepted sockets are the listener's mode, Linux's blocking.
+    error = sys_set_blocking(accepted, true);
+    if error == .NONE && !read_sockaddr(*storage, *from) { error = .OTHER; }
+    if error != .NONE {
+        sys_close(accepted);
+        return stream, from, error;
+    }
+    // A new socket may have the handle of one closed some other way.
+    stream.socket = socket_from_system(accepted);
+    forget_timeouts(stream.socket);
+    return stream, from, .NONE;
+}
+
+// Connects to endpoint, waiting up to timeout_ms (-1: as long as the system
+// does, 0: not at all; longer than MAX_TIMEOUT_MS is that long; below -1
+// INVALID). Gives a blocking stream, or a zeroed one and why not on
+// failure: REFUSED when nothing listens there, UNREACHABLE, TIMED_OUT when
+// the timeout or the system's own ran out. It is tcp_connect_start, a wait
+// for the connect to be over, and tcp_connect_finish. Windows tries a
+// refused connect again before it gives up, so it says REFUSED after about
+// 2 s, where Linux says it at once; a timeout shorter than that gives
+// TIMED_OUT there.
+tcp_connect :: (endpoint: Endpoint, timeout_ms: int = -1) -> Tcp_Stream, Net_Error {
+    none: Tcp_Stream;
+    if timeout_ms < -1 { return none, .INVALID; }
+    stream, error := tcp_connect_start(endpoint);
+    if error == .WOULD_BLOCK {
+        handle: SYSTEM_SOCKET;
+        handle_of(stream.socket, *handle);
+        deadline := deadline_in(timeout_ms);
+        while true {
+            waited := wait_for(handle, .WRITE, deadline);
+            if waited != .NONE && waited != .TIMED_OUT {
+                error = waited;
+                break;
+            }
+            // Finished even when the wait ran out: a connect that ended as
+            // the time did is taken as it ended.
+            error = tcp_connect_finish(stream);
+            if error != .WOULD_BLOCK { break; }
+            if waited == .TIMED_OUT {
+                error = .TIMED_OUT;
+                break;
+            }
+        }
+    }
+    if error == .NONE { error = set_non_blocking(stream.socket, false); }
+    if error != .NONE {
+        stream_close(*stream);
+        return none, error;
+    }
+    return stream, .NONE;
+}
+
+// Starts connecting to endpoint, without waiting: a non-blocking stream,
+// and NONE when it is connected already or WOULD_BLOCK when the connect is
+// in progress. Then net_poll says WRITE when it is over, either way, and
+// tcp_connect_finish says how. set_non_blocking(stream.socket, false) makes
+// the stream blocking. On failure, a zeroed stream and why. The any
+// address (0.0.0.0 or ::), an IPv4-mapped address (an IPv6 socket is IPv6
+// only) and port 0 are nowhere to connect to: ADDRESS_NOT_AVAILABLE, with
+// no call to the system, on both systems (is_no_destination, address.rig).
+tcp_connect_start :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error {
+    stream: Tcp_Stream;
+    if is_no_destination(endpoint) { return stream, .ADDRESS_NOT_AVAILABLE; }
+    socket, error := open_socket(endpoint.address.family, SOCK_STREAM);
+    if error != .NONE { return stream, error; }
+    handle: SYSTEM_SOCKET;
+    handle_of(socket, *handle);
+    error = sys_set_blocking(handle, false);
+    if error == .NONE {
+        storage: Sockaddr;
+        length := write_sockaddr(endpoint, *storage);
+        error = sys_connect(handle, *storage, length);
+    }
+    if error != .NONE && error != .WOULD_BLOCK {
+        close_socket(*socket);
+        return stream, error;
+    }
+    stream.socket = socket;
+    return stream, error;
+}
+
+// How a connect tcp_connect_start began went, once net_poll says the stream
+// is WRITE (or HANG_UP): NONE when it is connected, or why it failed:
+// REFUSED, UNREACHABLE, TIMED_OUT and the like, from the socket's error
+// (SO_ERROR), the same on both systems. WOULD_BLOCK while it is still in
+// progress. Call it once: Linux gives the socket's error to the first call
+// only, so a second call after a failure gives NOT_CONNECTED there, where
+// Windows gives the failure again. On a stream that was connected anyway,
+// NONE. A stream whose connect failed is for closing: what a read, a write
+// or another call gives on it differs by system.
+tcp_connect_finish :: (stream: Tcp_Stream) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return .INVALID; }
+    code: s32 = 0;
+    error := sys_get_option(handle, LEVEL_SOCKET, OPTION_ERROR, *code);
+    if error != .NONE { return error; }
+    if code != 0 { return map_system_error(code); }
+    connected: bool;
+    connected, error = sys_is_connected(handle);
+    if error != .NONE { return error; }
+    if connected { return .NONE; }
+    // Not connected and no error: in progress, unless the connect is over,
+    // its error taken already (see above).
+    ready, error2 := poll_handle(handle, .WRITE, deadline_in(0));
+    if error2 != .NONE { return error2; }
+    if (ready & .HANG_UP) != 0 { return .NOT_CONNECTED; }
+    return .WOULD_BLOCK;
+}
+
+// Reads what has come, up to buffer's size, waiting for at least a byte:
+// how many it read. 0 and NONE: the peer ended its side. An empty buffer is
+// INVALID, since 0 would read as the end. TIMED_OUT when the read timeout
+// runs out first; WOULD_BLOCK when the stream is non-blocking and nothing
+// has come.
+stream_read :: (stream: Tcp_Stream, buffer: []u8) -> int, Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return 0, .INVALID; }
+    if buffer.count <= 0 { return 0, .INVALID; }
+    limit := timeout_of(stream.socket, true);
+    if limit < 0 {
+        got, error := sys_receive(handle, buffer.data, buffer.count);
+        return got, error;
+    }
+    deadline := deadline_in(limit);
+    while true {
+        error := wait_for(handle, .READ, deadline);
+        if error != .NONE { return 0, error; }
+        got, error2 := sys_receive(handle, buffer.data, buffer.count, false);
+        if error2 != .WOULD_BLOCK { return got, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
+    }
+    return 0, .OTHER;
+}
+
+// Writes data, waiting until the system takes some: how many bytes it took,
+// which may be fewer than all. An empty data writes 0 bytes and is NONE.
+// TIMED_OUT when the write timeout runs out first; WOULD_BLOCK when the
+// stream is non-blocking and the system takes nothing.
+stream_write :: (stream: Tcp_Stream, data: []u8) -> int, Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return 0, .INVALID; }
+    if data.count <= 0 { return 0, .NONE; }
+    sent, error := write_some(handle, data.data, data.count, timeout_of(stream.socket, false));
+    return sent, error;
+}
+
+// Writes all of data, as many calls as it takes: NONE, or why it stopped.
+// With a write timeout, each wait for the system to take more is limited by
+// it, so a peer that reads slowly but goes on reading is waited for.
+// On a non-blocking stream it stops with WOULD_BLOCK when the system takes
+// no more, having written a part it doesn't say: such a stream is written
+// with stream_write, which says how much went.
+stream_write_all :: (stream: Tcp_Stream, data: []u8) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return .INVALID; }
+    limit := timeout_of(stream.socket, false);
+    done := 0;
+    while done < data.count {
+        sent, error := write_some(handle, data.data + done, data.count - done, limit);
+        if error != .NONE { return error; }
+        done += sent;
+    }
+    return .NONE;
+}
+
+// Ends the stream's reading, writing or both. Ending the writing side tells
+// the peer, which reads 0 and NONE after what was written, while this side
+// can go on reading; a write after it is RESET, on both systems. After
+// ending the reading side, a read that waits gives 0 and NONE on both. The
+// rest of Shutdown.READ is the system's and is not hidden: on Windows,
+// net_poll doesn't see it (no READ or HANG_UP) and a read with a timeout
+// waits it out (TIMED_OUT), where Linux gives READ and HANG_UP and 0 and
+// NONE; and data the peer sends afterwards resets the connection on
+// Windows, where Linux takes it. After the peer reset the connection,
+// stream_shutdown gives NONE on Windows and NOT_CONNECTED on Linux.
+stream_shutdown :: (stream: Tcp_Stream, how: Shutdown) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(stream.socket, *handle) { return .INVALID; }
+    code: s32 = SHUTDOWN_BOTH;
+    if how == .READ { code = SHUTDOWN_READ; }
+    if how == .WRITE { code = SHUTDOWN_WRITE; }
+    return sys_shutdown(handle, code);
+}
+
+// Closes the stream and zeroes it, so a second close, or one of a stream
+// never opened, does nothing.
+stream_close :: (stream: *Tcp_Stream) {
+    close_socket(*stream.socket);
+}
+
+// Closes the listener and zeroes it, as stream_close does a stream.
+tcp_listener_close :: (listener: *Tcp_Listener) {
+    close_socket(*listener.socket);
+}
+
+// What the stream is connected to: the peer's endpoint. After the peer
+// reset the connection, Windows still gives it (NONE) and Linux gives
+// NOT_CONNECTED.
+peer_endpoint :: (stream: Tcp_Stream) -> Endpoint, Net_Error {
+    result, error := endpoint_of(stream.socket, true);
+    return result, error;
+}
+
+// Whether the stream sends what is written at once (on), or waits to join
+// small writes (off, the default).
+set_no_delay :: (stream: Tcp_Stream, on: bool) -> Net_Error {
+    return set_int_option(stream.socket, LEVEL_TCP, OPTION_NO_DELAY, flag(on));
+}
+
+// Whether the system sends probes on an idle connection to find a peer that
+// has gone.
+set_keep_alive :: (stream: Tcp_Stream, on: bool) -> Net_Error {
+    return set_int_option(stream.socket, LEVEL_SOCKET, OPTION_KEEP_ALIVE, flag(on));
+}
+
+// The module's own from here on (spec 2.14).
+#scope_module
+
+// Writes up to count bytes of data to the stream's handle, waiting for the
+// system to take some as long as the system does (limit -1) or up to limit
+// milliseconds: how many it took, or TIMED_OUT.
+write_some :: (handle: SYSTEM_SOCKET, data: *u8, count: int, limit: int) -> int, Net_Error {
+    if limit < 0 {
+        sent, error := sys_send(handle, data, count);
+        return sent, error;
+    }
+    deadline := deadline_in(limit);
+    while true {
+        error := wait_for(handle, .WRITE, deadline);
+        if error != .NONE { return 0, error; }
+        sent, error2 := sys_send(handle, data, count, false);
+        if error2 != .WOULD_BLOCK { return sent, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
+    }
+    return 0, .OTHER;
+}
