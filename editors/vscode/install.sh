@@ -48,10 +48,14 @@ if ! command -v python3 >/dev/null 2>&1; then
     echo "install.sh: python3 is needed to write the .vsix (a zip); install it, e.g. sudo apt install python3" >&2
     exit 1
 fi
-if ! command -v npm >/dev/null 2>&1; then
-    echo "install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js" >&2
-    exit 1
-fi
+# In WSL the PATH may hold Windows' npm too (/mnt/c/...), which can't
+# install packages into a Linux directory: it counts as none.
+case $(command -v npm 2>/dev/null) in
+    '' | /mnt/*)
+        echo "install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js" >&2
+        exit 1
+        ;;
+esac
 
 # The bundle, from the lockfile, every time. In a subshell, so the script
 # stays in the caller's directory, which --vsix FILE is relative to.
