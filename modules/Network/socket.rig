@@ -39,14 +39,14 @@ Socket :: struct {
 // Linux. Meaningless for a socket that is none (stored 0), which gives the
 // system's invalid handle.
 socket_system_handle :: (socket: Socket) -> SYSTEM_SOCKET {
-    return cast(SYSTEM_SOCKET) (socket.stored - 1);
+    return cast,trunc(SYSTEM_SOCKET) (socket.stored - 1);
 }
 
 // A Socket holding the system's own handle, which the Socket then owns:
 // closing it closes the handle.
 socket_from_system :: (handle: SYSTEM_SOCKET) -> Socket {
     socket: Socket;
-    socket.stored = cast(u64) handle + 1;
+    socket.stored = cast,trunc(u64) handle + 1;
     return socket;
 }
 
@@ -190,10 +190,11 @@ endpoint_of :: (socket: Socket, peer: bool) -> Endpoint, Net_Error {
     return result, .NONE;
 }
 
-// Sets an integer option of socket.
+// Sets an integer option of socket. A value that is not an s32 is INVALID.
 set_int_option :: (socket: Socket, level: s32, name: s32, value: int) -> Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(socket, *handle) { return .INVALID; }
+    if value < -2147483648 || value > 2147483647 { return .INVALID; }
     return sys_set_option(handle, level, name, cast(s32) value);
 }
 

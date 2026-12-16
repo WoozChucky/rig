@@ -231,4 +231,34 @@ test_ipv6_only :: (t: *Test_State) #test {
     stream_close(*stream);
 }
 
+test_handle_conversions :: (t: *Test_State) #test {
+    none: Socket;
+    handle := socket_system_handle(none);
+    #if OS == .WINDOWS {
+        expect(t, handle == cast,trunc(u64) -1, "no socket is INVALID_SOCKET");
+    } else {
+        expect_equal(t, handle, -1);
+    }
+    back := socket_from_system(handle);
+    expect_equal(t, back.stored, cast(u64) 0);
+
+    // A real handle goes there and back.
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    defer tcp_listener_close(*listener);
+    expect_equal(t, error, Net_Error.NONE);
+    again := socket_from_system(socket_system_handle(listener.socket));
+    expect_equal(t, again.stored, listener.socket.stored);
+}
+
+test_out_of_range_arguments :: (t: *Test_State) #test {
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0), 1 << 40);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, set_receive_buffer(listener.socket, 1 << 40), Net_Error.INVALID);
+    expect_equal(t, set_send_buffer(listener.socket, -(1 << 40)), Net_Error.INVALID);
+    tcp_listener_close(*listener);
+    small, error2 := tcp_listen(endpoint(IPV4_LOOPBACK, 0), -5);
+    expect_equal(t, error2, Net_Error.NONE);
+    tcp_listener_close(*small);
+}
+
 main :: () {}

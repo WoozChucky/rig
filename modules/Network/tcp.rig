@@ -31,7 +31,8 @@ Tcp_Stream :: struct {
 }
 
 // Listens at endpoint (port 0 takes any free port; local_endpoint says
-// which), with a queue of backlog connections waiting to be accepted. The
+// which), with a queue of backlog connections waiting to be accepted (clamped
+// to 0 or what an s32 holds; the system caps it further). The
 // port may be taken again at once after a server that held it ended
 // (SO_REUSEADDR, or Windows' exclusive form of it). Gives a zeroed listener
 // and why not on failure: ADDRESS_IN_USE when a listener has the port,
@@ -46,7 +47,12 @@ tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Erro
     if error == .NONE {
         handle: SYSTEM_SOCKET;
         handle_of(socket, *handle);
-        error = sys_listen(handle, cast(s32) backlog);
+        // A backlog the system's integer can't hold is clamped to what it
+        // holds (the system caps it further to its own maximum).
+        queue := backlog;
+        if queue < 0 { queue = 0; }
+        if queue > 2147483647 { queue = 2147483647; }
+        error = sys_listen(handle, cast(s32) queue);
     }
     if error != .NONE {
         close_socket(*socket);
