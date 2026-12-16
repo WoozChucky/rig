@@ -77,6 +77,25 @@ What works today, as [the specification](/spec/) describes it. The specification
       CloseWindow();
   }
   ```
+- **Network:** `#import "Network";` gives a program sockets, written in Rig over each system's own calls (Winsock on Windows, the C library's on Linux), with the same names, the same results and the same errors on both. IPv4 and IPv6 addresses, parsed and printed as RFC 5952 writes them (`[::1]:80`); name lookup through the system's resolver, ASCII names only, with `.invalid` answered locally; TCP listeners and streams, connected at once, with a timeout, or started and finished around a poll; UDP, unconnected or connected; and `net_poll`, which waits on many sockets at once, so a program without threads serves many clients. Every failure is a `Net_Error` returned beside the result, never printed, and nothing ends the program: a write to a closed peer is `RESET`, not Linux's `SIGPIPE`. Read and write timeouts are Network's own, so a stream that timed out goes on working, and where the systems differ (an IPv6 socket's dual stack, what a peer's close looks like to a poll, Windows' UDP reset reports, the any address, an IPv4-mapped address or port 0 as a destination) Network gives one behaviour; [its README](https://github.com/WoozChucky/rig/blob/main/modules/Network/README.md) lists the few things left to each system. It is for programs that run, not for a `#run`; TLS and HTTP will be modules of their own ([section 2.14](/spec/source-and-lexical-structure#214-modules-and-import)):
+  ```rig
+  #import "Basic";
+  #import "Network";
+
+  main :: () {
+      stream, error := tcp_connect(endpoint(IPV4_LOOPBACK, 7000), 2000);
+      if error != .NONE {
+          print("cannot connect: {}\n", net_error_string(error));
+          return;
+      }
+      defer stream_close(*stream);
+      hello := "hello\n";
+      data: []u8;
+      data.data = hello.data;
+      data.count = hello.count;
+      stream_write_all(stream, data);
+  }
+  ```
 - **Diagnostics** that name the file, line and column and show the line.
 - **Debug information** in every build: a PDB on Windows, DWARF on Linux. gdb, cdb, WinDbg, Visual Studio and VS Code stop at a line of any of the program's `.rig` files or at a procedure by its Rig name, show the call stack, step a line at a time, and show the variables and the named constants with their values, in an unoptimised build. To cdb, WinDbg, Visual Studio and VS Code on Windows a module's declarations are in a namespace named after the module (`json::skip_spaces`, `Basic::Table(string, int)`); gdb keeps plain names for them, `skip_spaces`, but both write a module's types qualified where an instance, an operator or a view names them (`Table(string, json::Value)`, `[]json::Color`, `show(T = n1::Hidden)`), so two that read alike are told apart.
 - **VS Code:** [the extension](https://github.com/WoozChucky/rig/tree/main/editors/vscode) colours `.rig` files, `rig.lock` and `rig bindings`' options files, shows the compiler's errors as you type, and builds, runs and debugs the current file; a task of `tasks.json` runs `rig test` on a file or a module's folder, its failed checks and runtime errors listed in the Problems panel, and a snippet writes a test. Its Libraries view, in the Explorer, lists the project's libraries from its `rig.lock`, those brought in `via` another under each that needs them and those missing from the cache marked, and adds, removes and fetches them with `rig get`, `rig remove` and `rig fetch`.
