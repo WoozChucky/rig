@@ -25,5 +25,9 @@
 /site/.vitepress/cache/
 /site/.vitepress/generated/
 /site/spec/
+# The VS Code extension's packages, which npm ci installs from its
+# package-lock.json, and the bundle editors/vscode/bundle.js writes
+/editors/vscode/node_modules/
+/editors/vscode/out/
 # Release archives (scripts/package_linux.sh, package_windows.bat)
 /dist/

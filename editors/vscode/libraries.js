@@ -355,6 +355,29 @@ function isFile(file) {
     }
 }
 
+// Whether two paths name the same file: Windows' file names ignore case.
+// extension.js uses this one: the tasks, the Libraries view and RigServer
+// compare paths with it.
+function samePath(a, b) {
+    const x = path.resolve(a);
+    const y = path.resolve(b);
+    return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+// Whether a file at `relative` (from its workspace folder, either
+// separator) is outside every .build directory: false when any of its
+// directories is named .build.
+//
+// .build is where rig writes what it builds, and where this repository's
+// tests write projects of their own, locks and .rig files among them; none
+// of them is a file being edited. extension.js uses this one: the Libraries
+// view leaves their locks alone, and their .rig files don't make a
+// workspace a Rig one.
+function searchable(relative) {
+    const directories = relative.split(/[\\/]/).slice(0, -1);
+    return !directories.includes('.build');
+}
+
 // Whether there's anything at `file`, its own name, a link itself
 // included, not followed: rig's os_file_kind isn't FILE_KIND_NONE.
 function isThere(file) {
@@ -395,7 +418,7 @@ function findProject(directory) {
 }
 
 // Whether two absolute directories are the same: Windows' file names ignore
-// case (as diagnostics.js's samePath).
+// case (as samePath).
 function sameDirectory(a, b) {
     return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
@@ -684,6 +707,8 @@ module.exports = {
     readLock,
     isInside,
     isFile,
+    samePath,
+    searchable,
     findProject,
     shownProjects,
     cacheDirectory,

@@ -37,6 +37,8 @@
 #     with it, which leaves the newer rig_runtime.lib in the folder.
 #   - An upgrade replaces the archive's modules\ and clang\ whole: a file
 #     the old ones had and the new ones haven't doesn't stay behind.
+#   - An upgrade while rig.exe runs (as VS Code's rig lsp runs it) moves the
+#     running one aside, and the next deletes it once it has stopped.
 #   - Installing the latest release: rig.exe and lld-link.exe in
 #     %LOCALAPPDATA%\Programs\rig, hello world built and run (Visual
 #     Studio's C++ tools must be installed), the extension installed.
@@ -175,8 +177,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $bad 'SHA256SUMS'), ('0' * 64) + "  rig-windows-x64.zip`n")
 
     # The stand-in releases 9.0.0, under fake/ and fake-runtime/, whose
-    # rig.exe says what it is to `rig version`, and to anything else,
-    # `rig build` included, prints a linker's error and exits with 1. The
+    # rig.exe says what it is to `rig version`, runs for a minute, doing
+    # nothing, as `rig lsp`, and to anything else, `rig build` included,
+    # prints a linker's error and exits with 1. The
     # archive under fake-runtime/ also holds rig_runtime.lib (empty), as
     # every release after 0.3.0 does: that rig links with its own files, so
     # a build that fails is a bug to report, not a missing requirement.
@@ -185,10 +188,15 @@ try {
     [IO.File]::WriteAllText((Join-Path $standIn 'standin.rig'), @'
 puts :: (s: *u8) -> s32 #foreign libc;
 exit :: (status: s32) #foreign libc;
+Sleep :: (milliseconds: u32) #foreign libc;
 main :: () {
     args := __command_line_arguments;
     if args.count > 1 && args[1] == "version" {
         puts("rig 9.0.0 (a stand-in)");
+        return;
+    }
+    if args.count > 1 && args[1] == "lsp" {
+        Sleep(60000);
         return;
     }
     puts("lld-link: error: could not open 'stand-in.lib': no such file or directory");
@@ -411,6 +419,28 @@ main :: () {
         if (Test-Path -LiteralPath (Join-Path $installed $file)) { Fail "installing again left $file, which the release hasn't got" $output }
     }
     Pass "installing again replaces modules\ and clang\ whole: a file the release hasn't got doesn't stay behind"
+
+    # Installing again while rig.exe runs, as VS Code's rig lsp runs it for
+    # as long as a Rig folder is open: Windows can't write over a running
+    # program, but can rename one, so it's moved aside into .old and the new
+    # one copied in. The next install, once it has stopped, deletes it, and
+    # .old with it.
+    $env:RIG_INSTALL_BASE_URL = "http://localhost:$port/fake"
+    $running = Start-Process -FilePath (Join-Path $installed 'rig.exe') -ArgumentList 'lsp' -WindowStyle Hidden -PassThru
+    try {
+        $output = Invoke-Child "& ([scriptblock]::Create((irm $url))) -Version 9.0.0 -NoModifyPath -NoVSCode"
+        if ($output -match 'THROWN') { Fail 'installing again while rig.exe runs' $output }
+        if ((Get-RigVersion) -ne 'rig 9.0.0 (a stand-in)') { Fail "installing again while rig.exe runs left no rig.exe that runs" $output }
+        if (@(Get-ChildItem -LiteralPath (Join-Path $installed '.old')).Count -ne 1) { Fail "installing again didn't move the running rig.exe aside into .old" $output }
+    } finally {
+        Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+        $running.WaitForExit()
+    }
+    $output = Invoke-Child "& ([scriptblock]::Create((irm $url))) -Version 9.0.0 -NoModifyPath -NoVSCode"
+    $env:RIG_INSTALL_BASE_URL = $null
+    if ($output -match 'THROWN') { Fail 'installing again after the rig.exe moved aside stopped' $output }
+    if (Test-Path -LiteralPath (Join-Path $installed '.old')) { Fail "installing again left .old, its rig.exe no longer running" $output }
+    Pass 'installing again while rig.exe runs moves it aside, and the next install deletes it once it has stopped'
 
     # --- Installing ---------------------------------------------------------
 

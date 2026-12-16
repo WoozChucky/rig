@@ -1,0 +1,6 @@
+{
+    // rig lsp checks every program in the folder; tests/ and examples/
+    // hold some 800, each a program of its own (a test opened is still
+    // checked, alone).
+    "rig.exclude": ["tests/**", "examples/**"]
+}

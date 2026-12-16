@@ -3,9 +3,13 @@
 #
 # VS Code installs extensions from a .vsix: a zip holding a manifest,
 # [Content_Types].xml and the extension's files under extension/. This
-# script lays those out in a temporary directory, zips them with Python's
-# zipfile module (python3 comes with Ubuntu and most distributions), and
-# hands the result to `code --install-extension`. Nothing is downloaded.
+# script first bundles the extension: `npm ci` installs its packages
+# exactly as package-lock.json has them (npm downloads them, or takes them
+# from its cache), and `npm run bundle` writes out/extension.js and its
+# notices (bundle.js). It then lays the files out in a temporary directory,
+# zips them with Python's zipfile module (python3 comes with Ubuntu and
+# most distributions), and hands the result to
+# `code --install-extension`.
 #
 # Any arguments go to `code` first, e.g. ./install.sh --profile Rig.
 # Run it again after changing the extension; --force replaces the old copy.
@@ -22,8 +26,10 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # The extension's files, from this directory: what the .vsix holds under
 # extension/. install.bat has the same list, and test/check.js checks the
-# two agree and hold every file package.json names.
-files="package.json language-configuration.json language-configuration-hash.json README.md extension.js debug.js diagnostics.js libraries.js program.js syntaxes/rig.tmLanguage.json syntaxes/rig-lock.tmLanguage.json syntaxes/rig-options.tmLanguage.json snippets/rig.json"
+# two agree and hold every file package.json names. The code is out/, the
+# bundle: the .js files of this folder are in it, with the npm packages
+# they require.
+files="package.json language-configuration.json language-configuration-hash.json README.md out/extension.js out/THIRD-PARTY-NOTICES.txt syntaxes/rig.tmLanguage.json syntaxes/rig-lock.tmLanguage.json syntaxes/rig-options.tmLanguage.json snippets/rig.json"
 
 vsix_only=
 if [ "$1" = --vsix ]; then
@@ -42,6 +48,27 @@ if ! command -v python3 >/dev/null 2>&1; then
     echo "install.sh: python3 is needed to write the .vsix (a zip); install it, e.g. sudo apt install python3" >&2
     exit 1
 fi
+npm=$(command -v npm 2>/dev/null) || npm=
+if [ -z "$npm" ]; then
+    echo "install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js" >&2
+    exit 1
+fi
+# In WSL the PATH may hold Windows' npm too (/mnt/c/...), which can't
+# install packages into a Linux directory: Node.js has to be in WSL itself.
+# WSL's kernel names Microsoft; elsewhere, a disk mounted under /mnt may
+# well hold a Linux Node.js.
+case $npm in
+    /mnt/[a-zA-Z]/*)
+        if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+            echo "install.sh: the npm on the PATH is Windows' ($npm); Node.js 20 or later must be installed in WSL itself to bundle the extension" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+# The bundle, from the lockfile, every time. In a subshell, so the script
+# stays in the caller's directory, which --vsix FILE is relative to.
+(cd "$here" && npm ci --no-audit --no-fund --loglevel=error && npm run bundle)
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

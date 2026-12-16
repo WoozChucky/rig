@@ -1,8 +1,8 @@
 {
     "name": "rig-language",
     "displayName": "Rig",
-    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type, build, run and test commands, debugging, and a Libraries view (rig get, remove, fetch)",
-    "version": "0.17.0",
+    "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type (rig lsp), build, run and test commands, debugging, and a Libraries view (rig get, remove, fetch)",
+    "version": "0.18.0",
     "publisher": "woozchucky",
     "license": "MIT",
     "homepage": "https://woozchucky.github.io/rig/",
@@ -11,7 +11,7 @@
         "url": "https://github.com/WoozChucky/rig"
     },
     "engines": {
-        "vscode": "^1.75.0"
+        "vscode": "^1.91.0"
     },
     "extensionKind": [
         "workspace",
@@ -20,11 +20,20 @@
     "categories": [
         "Programming Languages"
     ],
-    "main": "./extension.js",
+    "main": "./out/extension.js",
+    "scripts": {
+        "bundle": "node bundle.js"
+    },
+    "dependencies": {
+        "vscode-languageclient": "12.0.0"
+    },
+    "devDependencies": {
+        "esbuild": "0.28.2"
+    },
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "Building, running, debugging, checking as you type and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. The grammar, the snippets and the Libraries view's list work everywhere.",
+            "description": "Building, running, debugging and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. Errors as you type are shown everywhere, but in Restricted Mode with a rig from outside the workspace and without running the program's #run code. The grammar, the snippets and the Libraries view's list work everywhere.",
             "restrictedConfigurations": [
                 "rig.compilerPath"
             ]
@@ -278,25 +287,40 @@
                         "off"
                     ],
                     "enumDescriptions": [
-                        "Check the file as you type (after a pause), and when it opens and is saved.",
-                        "Check the file when it opens and when it's saved.",
+                        "Check as you type (after a pause), and when a file is saved.",
+                        "Check when a file is saved.",
                         "Don't check: errors show when you build, as the build's problem matcher reads them."
                     ],
                     "default": "onType",
-                    "markdownDescription": "When to run `rig check` on an open `.rig` file and show its errors in the editor and the Problems panel, without building. While it's on, the build and run tasks list only a program's runtime errors, since the compile errors are already there."
+                    "markdownDescription": "When `rig lsp`, Rig's language server, checks the programs of the workspace and shows their errors in the editor and the Problems panel, without building: as you type (after a pause) and when a file is saved, or only when one is saved, or never. While it's on, the build and run tasks list only a program's runtime errors, since the compile errors are already there."
                 },
                 "rig.checkTimeout": {
                     "type": "number",
                     "default": 10,
                     "minimum": 0,
                     "scope": "resource",
-                    "markdownDescription": "The seconds a check (`rig.check`) may run before the extension stops it, since a `#run` runs code while checking, and that code may never finish (section 7.8 of the specification). A stopped check leaves the file's errors as they were, and is said once. `0`: no limit."
+                    "markdownDescription": "The seconds `rig lsp` lets a check run before it stops it, since a `#run` runs code while checking, and that code may never finish (section 7.8 of the specification). A stopped check is said on the program's main file, and its last errors stay. `0`: no limit. In a workspace of several folders, the longest of theirs applies."
                 },
                 "rig.main": {
                     "type": "string",
                     "default": "",
                     "scope": "resource",
-                    "markdownDescription": "The main file of this workspace folder's program, which the live check checks a loaded file as part of (`~` and `${workspaceFolder}` work; a relative path is from the workspace folder). Empty, or when that program doesn't load the file: the first `.rig` file in the folder, in path order, that declares `main` and whose program loads it."
+                    "markdownDescription": "A main file of this workspace folder's program, checked by `rig lsp` as a program whatever it holds (`~` and `${workspaceFolder}` work; a relative path is from the workspace folder). `rig lsp` finds the other programs by itself: each `.rig` file no other file loads."
+                },
+                "rig.exclude": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "scope": "resource",
+                    "markdownDescription": "Globs of files `rig lsp` leaves out of the workspace's programs, relative to the workspace folder: `*` within a name, `**` across folders, `?` one character; a glob that names a folder leaves out what's in it (`tests/**`, `examples`). A file left out is checked only while it's open, alone. In a workspace of several folders, each folder's globs apply in all of them."
+                },
+                "rig.inlayHints": {
+                    "type": "boolean",
+                    "default": false,
+                    "scope": "resource",
+                    "markdownDescription": "Show the type `rig lsp` infers for each `x := value` declaration after its name, as an inlay hint."
                 }
             }
         },

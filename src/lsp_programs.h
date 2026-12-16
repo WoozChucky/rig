@@ -74,8 +74,7 @@
 // in the order they were opened. A path listed already keeps its place
 // (the main setting's making it a `program`). "By path" is by folder, in
 // the workspace's order, then by the path relative to it, '/' between
-// names, byte by byte, as the VS Code extension orders files (program.js,
-// pathOrder): the same order on every system and in every locale.
+// names, byte by byte: the same order on every system and in every locale.
 //
 // What the scan walks: each workspace folder, at any depth, but for a
 // directory whose name starts with '.' (.git, .build, .vscode), one holding
