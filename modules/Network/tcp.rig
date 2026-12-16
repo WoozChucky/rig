@@ -91,6 +91,10 @@ tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
             length = 128;
             accepted, error = sys_accept(handle, *storage, *length, false);
             if error != .WOULD_BLOCK { break; }
+            if passed(deadline) {
+                error = .TIMED_OUT;
+                break;
+            }
         }
     }
     if error != .NONE { return stream, from, error; }
@@ -217,6 +221,7 @@ stream_read :: (stream: Tcp_Stream, buffer: []u8) -> int, Net_Error {
         if error != .NONE { return 0, error; }
         got, error2 := sys_receive(handle, buffer.data, buffer.count, false);
         if error2 != .WOULD_BLOCK { return got, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
     }
     return 0, .OTHER;
 }
@@ -310,6 +315,7 @@ write_some :: (handle: SYSTEM_SOCKET, data: *u8, count: int, limit: int) -> int,
         if error != .NONE { return 0, error; }
         sent, error2 := sys_send(handle, data, count, false);
         if error2 != .WOULD_BLOCK { return sent, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
     }
     return 0, .OTHER;
 }

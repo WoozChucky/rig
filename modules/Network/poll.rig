@@ -219,12 +219,38 @@ poll_handle :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -
     return events_of(entry.returned, wants), .NONE;
 }
 
+// The sleep a wait to write takes at a time while the peer's end is all
+// there is (see wait_for).
+HANG_UP_SLEEP_MS :: 10;
+
 // Waits on handle for wants until deadline: NONE when it is ready (or its
-// peer's end came, or it can't be waited on, which the call after says),
-// TIMED_OUT when the time ran out.
+// peer's end came, for a read, or it can't be waited on, which the call
+// after says), TIMED_OUT when the time ran out.
+//
+// The peer's end stays found once it came (Windows' POLLHUP can't be left
+// out, and Linux's POLLRDHUP stays set), so a wait to write that finds only
+// that, and no room to write, would come back at once every time: it is
+// not a reason to write, and the wait goes on in sleeps of
+// HANG_UP_SLEEP_MS, looking again after each, until there is room or an
+// error, or the deadline. A failed connect, or a reset, is WRITE as well,
+// on both systems, so it ends the wait.
 wait_for :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -> Net_Error {
-    ready, error := poll_handle(handle, wants, deadline);
-    if error != .NONE { return error; }
-    if ready == 0 { return .TIMED_OUT; }
+    while true {
+        ready, error := poll_handle(handle, wants, deadline);
+        if error != .NONE { return error; }
+        if ready == 0 { return .TIMED_OUT; }
+        if (wants & .WRITE) == 0 || (ready & (.WRITE | .ERROR)) != 0 { return .NONE; }
+        left := milliseconds_left(deadline);
+        if left == 0 { return .TIMED_OUT; }
+        if left < 0 || left > HANG_UP_SLEEP_MS { left = HANG_UP_SLEEP_MS; }
+        sleep_milliseconds(left);
+    }
     return .NONE;
+}
+
+// Whether the deadline has passed, for a timed call whose system call found
+// nothing to do (WOULD_BLOCK) after its wait: then it is TIMED_OUT, never
+// another wait.
+passed :: (deadline: Deadline) -> bool {
+    return milliseconds_left(deadline) == 0;
 }

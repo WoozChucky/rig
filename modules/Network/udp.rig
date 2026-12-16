@@ -177,6 +177,7 @@ receive_datagram :: (udp: Udp_Socket, handle: SYSTEM_SOCKET, buffer: []u8, stora
         length = 128;
         got, error2 := sys_receive_from(handle, buffer.data, buffer.count, storage, *length, false);
         if error2 != .WOULD_BLOCK { return got, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
     }
     return 0, .OTHER;
 }
@@ -196,6 +197,7 @@ send_datagram :: (udp: Udp_Socket, handle: SYSTEM_SOCKET, data: []u8, address: *
         if error != .NONE { return 0, error; }
         sent, error2 := sys_send_to(handle, data.data, data.count, address, length, false);
         if error2 != .WOULD_BLOCK { return sent, error2; }
+        if passed(deadline) { return 0, .TIMED_OUT; }
     }
     return 0, .OTHER;
 }

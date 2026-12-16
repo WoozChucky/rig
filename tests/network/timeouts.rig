@@ -145,6 +145,40 @@ test_write_timeout :: (t: *Test_State) #test {
     expect_equal(t, sent, 1);
 }
 
+// A peer that shut down its writing side and doesn't read: its end is
+// always there to be found, so the wait for room to write can't block on
+// it, and still a write runs out of time, on both systems, and not after
+// long, and so does stream_write_all.
+test_write_timeout_after_peer_shutdown :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    expect_equal(t, set_send_buffer(server.socket, 8192), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(server.socket, 100), Net_Error.NONE);
+    data: [65536]u8;
+    error := Net_Error.NONE;
+    tries := 0;
+    timer: Timer;
+    while error == .NONE && tries < 10000 {
+        timer = timer_start();
+        n := 0;
+        n, error = stream_write(server, view_of(*data[0], 65536));
+        tries += 1;
+    }
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect_in_range(t, elapsed_ms(timer), 100, 2000);
+
+    timer = timer_start();
+    expect_equal(t, stream_write_all(server, view_of(*data[0], 65536)), Net_Error.TIMED_OUT);
+    expect_in_range(t, elapsed_ms(timer), 100, 2000);
+}
+
 // tcp_accept and a UDP receive wait no longer than the read timeout.
 test_accept_and_udp_timeouts :: (t: *Test_State) #test {
     listener, where := listen_here(t);
