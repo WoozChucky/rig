@@ -66,6 +66,10 @@
     LEVEL_TCP :: 6;
     LEVEL_IPV6 :: 41;
     OPTION_BROADCAST :: 0x20;
+
+    // SO_PROTOCOL_INFOW: the option that gives a WSAPROTOCOL_INFOW, 628
+    // bytes whose iAddressFamily is the int at byte 76.
+    OPTION_PROTOCOL_INFO :: 0x2005;
     OPTION_KEEP_ALIVE :: 8;
     OPTION_SEND_BUFFER :: 0x1001;
     OPTION_RECEIVE_BUFFER :: 0x1002;
@@ -125,14 +129,14 @@
         if code == 10061 { return .REFUSED; }                 // WSAECONNREFUSED
         if code == 10054 { return .RESET; }                   // WSAECONNRESET
         if code == 10053 { return .ABORTED; }                 // WSAECONNABORTED
-        if code == 10057 { return .NOT_CONNECTED; }           // WSAENOTCONN
+        if code == 10057 || code == 10039 { return .NOT_CONNECTED; }   // WSAENOTCONN, WSAEDESTADDRREQ
         if code == 10048 { return .ADDRESS_IN_USE; }          // WSAEADDRINUSE
         if code == 10049 || code == 10047 { return .ADDRESS_NOT_AVAILABLE; }   // WSAEADDRNOTAVAIL, WSAEAFNOSUPPORT
         if code == 10050 || code == 10051 || code == 10064 || code == 10065 { return .UNREACHABLE; }   // WSAENETDOWN, WSAENETUNREACH, WSAEHOSTDOWN, WSAEHOSTUNREACH
         if code == 10040 { return .MESSAGE_TOO_LONG; }        // WSAEMSGSIZE
         if code == 10013 { return .ACCESS_DENIED; }           // WSAEACCES
         if code == 10024 || code == 10055 || code == 8 { return .NO_RESOURCES; }   // WSAEMFILE, WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY
-        if code == 10009 || code == 10022 || code == 10038 || code == 10014 || code == 10039 || code == 10043 || code == 10056 || code == 10093 { return .INVALID; }   // WSAEBADF, WSAEINVAL, WSAENOTSOCK, WSAEFAULT, WSAEDESTADDRREQ, WSAEPROTONOSUPPORT, WSAEISCONN, WSANOTINITIALISED
+        if code == 10009 || code == 10022 || code == 10038 || code == 10014 || code == 10043 || code == 10056 || code == 10093 { return .INVALID; }   // WSAEBADF, WSAEINVAL, WSAENOTSOCK, WSAEFAULT, WSAEDESTADDRREQ, WSAEPROTONOSUPPORT, WSAEISCONN, WSANOTINITIALISED
         last_other_error = code;
         return .OTHER;
     }
@@ -240,18 +244,39 @@
         return 0, .OTHER;
     }
 
+    // The system's number of the address family socket was made with
+    // (AF_INET or AF_INET6), or why it can't be said.
+    sys_family :: (handle: SYSTEM_SOCKET) -> s32, Net_Error {
+        info: [80]u64;
+        length: s32 = 628;
+        if os_getsockopt(handle, LEVEL_SOCKET, OPTION_PROTOCOL_INFO, *info[0], *length) != 0 { return 0, last_error(); }
+        fields := cast(*s32) *info[0];
+        return fields[19], .NONE;
+    }
+
+    // Makes a connected datagram socket report, on a later send or receive,
+    // that its peer's port was unreachable (SIO_UDP_CONNRESET on), as Linux's
+    // does by itself. A socket that isn't connected never reports it.
+    sys_report_unreachable :: (handle: SYSTEM_SOCKET) -> Net_Error {
+        on: u32 = 1;
+        returned: u32 = 0;
+        if os_wsa_ioctl(handle, CODE_UDP_CONNRESET, *on, 4, null, 0, *returned, null, null) != 0 { return last_error(); }
+        return .NONE;
+    }
+
     // Sends up to count bytes of data as one datagram to the sockaddr at
-    // address, length bytes long: how many went. A count over what the
-    // system's int holds is more than a datagram holds, and is
-    // MESSAGE_TOO_LONG without a call.
+    // address (null on a connected socket), length bytes long: how many went.
+    // A connected socket whose peer's port was unreachable gives REFUSED
+    // (WSAECONNRESET), as Linux's ECONNREFUSED does. The caller keeps count
+    // to what a datagram holds.
     sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32) -> int, Net_Error {
-        if count > 0x40000000 { return 0, .MESSAGE_TOO_LONG; }
         want := count;
         while true {
             sent := os_sendto(handle, data, cast(s32) want, 0, address, length);
             if sent >= 0 { return cast(int) sent, .NONE; }
             code := system_error();
             if is_interrupt(code) { continue; }
+            if code == 10054 { return 0, .REFUSED; }
             return 0, map_system_error(code);
         }
         return 0, .OTHER;
@@ -272,6 +297,7 @@
             code := system_error();
             if is_interrupt(code) { continue; }
             if code == 10040 { return want, .MESSAGE_TOO_LONG; }
+            if code == 10054 { return 0, .REFUSED; }
             return 0, map_system_error(code);
         }
         return 0, .OTHER;

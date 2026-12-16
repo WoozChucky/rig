@@ -57,6 +57,9 @@
     LEVEL_IPV6 :: 41;
     OPTION_REUSE_ADDRESS :: 2;
     OPTION_BROADCAST :: 6;
+
+    // SO_DOMAIN: the option that gives a socket's address family.
+    OPTION_DOMAIN :: 39;
     OPTION_KEEP_ALIVE :: 9;
     OPTION_SEND_BUFFER :: 7;
     OPTION_RECEIVE_BUFFER :: 8;
@@ -103,14 +106,14 @@
         if code == 111 { return .REFUSED; }                   // ECONNREFUSED
         if code == 104 || code == 32 { return .RESET; }       // ECONNRESET, EPIPE
         if code == 103 { return .ABORTED; }                   // ECONNABORTED
-        if code == 107 { return .NOT_CONNECTED; }             // ENOTCONN
+        if code == 107 || code == 89 { return .NOT_CONNECTED; }   // ENOTCONN, EDESTADDRREQ
         if code == 98 { return .ADDRESS_IN_USE; }             // EADDRINUSE
         if code == 99 || code == 97 { return .ADDRESS_NOT_AVAILABLE; }   // EADDRNOTAVAIL, EAFNOSUPPORT
         if code == 100 || code == 101 || code == 112 || code == 113 { return .UNREACHABLE; }   // ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
         if code == 90 { return .MESSAGE_TOO_LONG; }           // EMSGSIZE
         if code == 13 || code == 1 { return .ACCESS_DENIED; } // EACCES, EPERM
         if code == 24 || code == 23 || code == 105 || code == 12 { return .NO_RESOURCES; }   // EMFILE, ENFILE, ENOBUFS, ENOMEM
-        if code == 9 || code == 22 || code == 88 || code == 14 || code == 89 || code == 93 || code == 106 { return .INVALID; }   // EBADF, EINVAL, ENOTSOCK, EFAULT, EDESTADDRREQ, EPROTONOSUPPORT, EISCONN
+        if code == 9 || code == 22 || code == 88 || code == 14 || code == 93 || code == 106 { return .INVALID; }   // EBADF, EINVAL, ENOTSOCK, EFAULT, EDESTADDRREQ, EPROTONOSUPPORT, EISCONN
         last_other_error = code;
         return .OTHER;
     }
@@ -198,9 +201,24 @@
         return 0, .OTHER;
     }
 
+    // The system's number of the address family socket was made with
+    // (AF_INET or AF_INET6), or why it can't be said.
+    sys_family :: (handle: SYSTEM_SOCKET) -> s32, Net_Error {
+        family: s32 = 0;
+        error := sys_get_option(handle, LEVEL_SOCKET, OPTION_DOMAIN, *family);
+        return family, error;
+    }
+
+    // A connected datagram socket reports its peer's unreachable port by
+    // itself here (ECONNREFUSED): nothing to turn on.
+    sys_report_unreachable :: (handle: SYSTEM_SOCKET) -> Net_Error {
+        return .NONE;
+    }
+
     // Sends up to count bytes of data as one datagram to the sockaddr at
-    // address, length bytes long: how many went. A count more than a
-    // datagram holds is MESSAGE_TOO_LONG.
+    // address (null on a connected socket), length bytes long: how many went.
+    // A connected socket whose peer's port was unreachable gives REFUSED.
+    // The caller keeps count to what a datagram holds.
     sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32) -> int, Net_Error {
         while true {
             sent := os_sendto(handle, data, cast(u64) count, SEND_NO_SIGNAL, address, cast(u32) length);

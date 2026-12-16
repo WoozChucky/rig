@@ -14,8 +14,27 @@
 // lost. A send longer than a datagram holds is MESSAGE_TOO_LONG, whatever
 // the count's size: no count ends the program. A datagram of no bytes is
 // valid, to send and to receive. Windows' habit of failing a receive for an
-// earlier send's unreachable port is turned off, so neither system gives
-// RESET or REFUSED for an unconnected socket. Nothing here allocates.
+// earlier send's unreachable port is turned off for an unconnected socket,
+// so neither system gives RESET or REFUSED for one. A connected socket whose
+// peer's port is unreachable gives REFUSED on the next udp_send or
+// udp_receive, on both systems (Windows' report is turned back on by
+// udp_connect, and its WSAECONNRESET is REFUSED here). The same on both: an
+// endpoint of the other address family than the socket's is
+// ADDRESS_NOT_AVAILABLE, from udp_send_to and udp_connect, and a udp_send on
+// a socket that isn't connected is NOT_CONNECTED. Nothing here allocates.
+
+// The most a datagram can hold (UDP's length field is 16 bits).
+MAX_DATAGRAM :: 65535;
+
+// NONE if endpoint is of the address family handle's socket was made with,
+// ADDRESS_NOT_AVAILABLE if not: the two systems say it differently
+// otherwise.
+check_family :: (handle: SYSTEM_SOCKET, endpoint: Endpoint) -> Net_Error {
+    family, error := sys_family(handle);
+    if error != .NONE { return error; }
+    if family != system_family(endpoint.address.family) { return .ADDRESS_NOT_AVAILABLE; }
+    return .NONE;
+}
 
 // A UDP socket.
 Udp_Socket :: struct {
@@ -49,12 +68,18 @@ udp_open :: (family: Address_Family) -> Udp_Socket, Net_Error {
 }
 
 // Sends data as one datagram to endpoint: how many bytes went (all of them,
-// or none and an error). A datagram too long is MESSAGE_TOO_LONG. For a connected
-// socket the systems differ on a send elsewhere, so use udp_send there.
+// or none and an error). A datagram longer than 65535 bytes is MESSAGE_TOO_LONG
+// (whatever the count's size, with no call to the system). An endpoint of
+// the other address family than the socket's is ADDRESS_NOT_AVAILABLE. For a
+// connected socket the systems differ on a send elsewhere, so use udp_send
+// there.
 udp_send_to :: (udp: Udp_Socket, data: []u8, to: Endpoint) -> int, Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(udp.socket, *handle) { return 0, .INVALID; }
     if data.count < 0 { return 0, .INVALID; }
+    if data.count > MAX_DATAGRAM { return 0, .MESSAGE_TOO_LONG; }
+    wrong := check_family(handle, to);
+    if wrong != .NONE { return 0, wrong; }
     storage: Sockaddr;
     length := write_sockaddr(to, *storage);
     sent, error := sys_send_to(handle, data.data, data.count, *storage, length);
@@ -78,27 +103,36 @@ udp_receive_from :: (udp: Udp_Socket, buffer: []u8) -> int, Endpoint, Net_Error 
 }
 
 // Makes endpoint the one udp sends to and receives from: other senders'
-// datagrams are dropped by the system. Another udp_connect changes it.
+// datagrams are dropped by the system. Another udp_connect changes it. An
+// endpoint of the other address family than the socket's is
+// ADDRESS_NOT_AVAILABLE.
 udp_connect :: (udp: Udp_Socket, endpoint: Endpoint) -> Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(udp.socket, *handle) { return .INVALID; }
+    wrong := check_family(handle, endpoint);
+    if wrong != .NONE { return wrong; }
     storage: Sockaddr;
     length := write_sockaddr(endpoint, *storage);
-    return sys_connect(handle, *storage, length);
+    error := sys_connect(handle, *storage, length);
+    if error != .NONE { return error; }
+    return sys_report_unreachable(handle);
 }
 
 // Sends data as one datagram to the endpoint udp is connected to: how many
-// bytes went. NOT_CONNECTED, or INVALID, if it isn't connected.
+// bytes went. NOT_CONNECTED if it isn't connected; REFUSED if an earlier
+// send met a closed port.
 udp_send :: (udp: Udp_Socket, data: []u8) -> int, Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(udp.socket, *handle) { return 0, .INVALID; }
     if data.count < 0 { return 0, .INVALID; }
+    if data.count > MAX_DATAGRAM { return 0, .MESSAGE_TOO_LONG; }
     sent, error := sys_send_to(handle, data.data, data.count, null, 0);
     return sent, error;
 }
 
 // Waits for a datagram from the endpoint udp is connected to and keeps up to
-// buffer's size of it: how many bytes. Cut as udp_receive_from cuts.
+// buffer's size of it: how many bytes. Cut as udp_receive_from cuts. REFUSED
+// if an earlier send met a closed port.
 udp_receive :: (udp: Udp_Socket, buffer: []u8) -> int, Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(udp.socket, *handle) { return 0, .INVALID; }

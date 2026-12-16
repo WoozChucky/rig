@@ -1,7 +1,8 @@
 // Network's UDP over the loopback interface: sending and receiving, a
 // connected socket, a datagram longer than the buffer, what Windows would
 // make of an unreachable port, the broadcast option, a zeroed handle and
-// the argument sizes that must not end the program. IPv6 cases skip where
+// the argument sizes that must not end the program, the address families
+// that don't match and a connected socket's port that is closed. IPv6 cases skip where
 // the machine has no ::1.
 #import "Basic";
 #import "Network";
@@ -270,8 +271,8 @@ test_empty_and_unconnected :: (t: *Test_State) #test {
 }
 
 // A count no s32 holds must not end the program: it is more than a datagram
-// holds, so it is MESSAGE_TOO_LONG, and the system refuses it before it
-// reads the bytes, which are fewer than the count says.
+// holds, so it is MESSAGE_TOO_LONG, given before any call to the system, so
+// the bytes, which are fewer than the count says, are never read.
 test_oversize_send :: (t: *Test_State) #test {
     a, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
     defer udp_close(*a);
@@ -284,18 +285,76 @@ test_oversize_send :: (t: *Test_State) #test {
     expect_equal(t, sent, 0);
     expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
 
+    sent, error3 = udp_send(b, view_of(*data[0], 1 << 33));
+    expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
+
     // So is a count that fits an s32 but not a datagram (the bytes are
-    // there, though the system never reads them).
+    // there).
     big: [70000]u8;
     sent, error3 = udp_send_to(b, view_of(*big[0], 70000), where_is(t, a));
     expect_equal(t, sent, 0);
     expect_equal(t, error3, Net_Error.MESSAGE_TOO_LONG);
 }
 
+// An endpoint of the other address family is ADDRESS_NOT_AVAILABLE from a
+// send_to and a connect, both ways round, on both systems; a udp_send with
+// no peer is NOT_CONNECTED.
 test_family_mismatch :: (t: *Test_State) #test {
-    a, error := udp_open(Address_Family.IPV4);
-    defer udp_close(*a);
+    four, error := udp_open(Address_Family.IPV4);
+    defer udp_close(*four);
     expect_equal(t, error, Net_Error.NONE);
-    sent, error2 := udp_send_to(a, bytes_of("x"), endpoint(IPV6_LOOPBACK, 9));
-    expect(t, error2 != Net_Error.NONE, "an IPv4 socket can't send to IPv6");
+    six, error2 := udp_open(Address_Family.IPV6);
+    defer udp_close(*six);
+    if error2 == .ADDRESS_NOT_AVAILABLE {
+        skip(t, "no IPv6");
+        return;
+    }
+    expect_equal(t, error2, Net_Error.NONE);
+
+    sent, error3 := udp_send_to(four, bytes_of("x"), endpoint(IPV6_LOOPBACK, 9));
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    sent, error3 = udp_send_to(six, bytes_of("x"), endpoint(IPV4_LOOPBACK, 9));
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, udp_connect(four, endpoint(IPV6_LOOPBACK, 9)), Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, udp_connect(six, endpoint(IPV4_LOOPBACK, 9)), Net_Error.ADDRESS_NOT_AVAILABLE);
+
+    sent, error3 = udp_send(four, bytes_of("x"));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error3, Net_Error.NOT_CONNECTED);
+    sent, error3 = udp_send(six, bytes_of("x"));
+    expect_equal(t, error3, Net_Error.NOT_CONNECTED);
+}
+
+// A connected socket whose peer's port is closed gets REFUSED from a later
+// send or receive, on both systems. The loop is bounded: the report comes
+// with the ICMP message, a moment after the first send.
+test_connected_refused :: (t: *Test_State) #test {
+    closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    dead := where_is(t, closed);
+    udp_close(*closed);
+
+    a, error2 := udp_open(Address_Family.IPV4);
+    defer udp_close(*a);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, udp_connect(a, dead), Net_Error.NONE);
+    // The first send meets the closed port; the system's report comes with
+    // the ICMP message a moment later, over the loopback at once. Linux gives
+    // it to the next send or receive, Windows to the next receive, so sends
+    // are tried (bounded) and then one receive, which finds the report
+    // waiting if a send didn't, and so doesn't wait.
+    result := Net_Error.NONE;
+    tries := 0;
+    while result == .NONE && tries < 20 {
+        sent, error3 := udp_send(a, bytes_of("anyone"));
+        result = error3;
+        sleep_milliseconds(10);
+        tries += 1;
+    }
+    if result == .NONE {
+        buffer: [8]u8;
+        got, error4 := udp_receive(a, view_of(*buffer[0], 8));
+        result = error4;
+    }
+    expect_equal(t, result, Net_Error.REFUSED);
 }
