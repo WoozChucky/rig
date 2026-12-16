@@ -2,8 +2,9 @@
 // names that don't exist, the arguments that can't be names, a name from
 // the Windows' wide calls' side (non-ASCII), connecting to what a name
 // gave, and the allocator the view comes from. Loopback and reserved names
-// only: nothing here is looked up on the internet (".invalid" can't exist;
-// on some networks a query goes out for it, which never connects).
+// only: nothing here is looked up on the internet, and no query goes out
+// (".invalid" names are answered by resolve itself, RFC 6761; "localhost" by
+// the machine's hosts file).
 #import "Basic";
 #import "Network";
 #import "Testing";
@@ -71,7 +72,14 @@ test_localhost :: (t: *Test_State) #test {
 }
 
 test_not_found :: (t: *Test_State) #test {
+    // The .invalid domain, which RFC 6761 keeps from existing, in any case
+    // and with a dot at the end or none: answered with no lookup.
     expect_failure(t, "does-not-exist.invalid", .NOT_FOUND);
+    expect_failure(t, "invalid", .NOT_FOUND);
+    expect_failure(t, "INVALID", .NOT_FOUND);
+    expect_failure(t, "invalid.", .NOT_FOUND);
+    expect_failure(t, "x.invalid.", .NOT_FOUND);
+    expect_failure(t, "a.b.Invalid", .NOT_FOUND);
     // Digits and dots that are no address are no name either, however the
     // system's old forms would read them.
     expect_failure(t, "1.2.3", .NOT_FOUND);
