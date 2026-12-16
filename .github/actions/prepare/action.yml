@@ -1,9 +1,9 @@
-# What each Linux job of ci.yml needs before it builds: LLVM, and, for a job
-# that runs the end-to-end tests or packs, the system packages and raylib's
-# libraries. The jobs run side by side, each on its own runner, so each
+# What each Linux job of ci.yml needs before it builds: LLVM and mbedTLS's
+# objects, and, for a job that runs the end-to-end tests or packs, the
+# system packages and raylib's libraries. The jobs run side by side, each on its own runner, so each
 # prepares its own checkout; with the caches warm this takes seconds.
 name: prepare
-description: LLVM, and for the tests the system packages and raylib, on a Linux runner
+description: LLVM and mbedTLS, and for the tests the system packages and raylib, on a Linux runner
 inputs:
   tests:
     description: "'true' for a job that runs the end-to-end tests or packs: the system packages and raylib too"
@@ -28,6 +28,35 @@ runs:
       shell: bash
       run: scripts/get_llvm.sh
 
+    # The runner's glibc, for the mbedTLS and raylib cache keys: objects
+    # compiled against another image's C library must not be restored here
+    # (getconf prints "glibc 2.39"; the keys take 2.39).
+    - name: glibc
+      id: glibc
+      shell: bash
+      run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+    # mbedTLS's objects, which build.sh compiles into .build/mbedtls and
+    # every build links (its flags don't depend on the build type, so debug
+    # and release share them). build.sh compiles them again when a file of
+    # third_party/mbedtls or build.sh is newer than .build/mbedtls/stamp,
+    # and a checkout makes every file newer than any stamp a cache restores:
+    # on a hit the stamp is touched. The key takes what the stamp stands
+    # for, the sources, build.sh (their flags), LLVM's script (the clang
+    # that compiles them, which build.sh also checks against the stamp's
+    # line) and the runner's glibc, so a change to any compiles them again.
+    - name: Cache mbedTLS
+      id: mbedtls
+      uses: actions/cache@v6
+      with:
+        path: .build/mbedtls
+        key: mbedtls-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('third_party/mbedtls/**', 'build.sh', 'scripts/get_llvm.sh') }}
+
+    - name: mbedTLS up to date
+      if: steps.mbedtls.outputs.cache-hit == 'true'
+      shell: bash
+      run: touch .build/mbedtls/stamp
+
     # What the tests need of the system that GitHub's Ubuntu image hasn't:
     # gdb, for the debugger tests (tests/debug), required, so a gdb that
     # can't start fails the run rather than skipping them; X11's
@@ -47,15 +76,6 @@ runs:
         packages="gdb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev xvfb libgl1 libglx-mesa0 libgl1-mesa-dri"
         dpkg -s $packages >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y $packages; }
         gdb --version | head -1
-
-    # The runner's glibc, for raylib's cache key: libraylib.so needs the
-    # glibc it was linked against, so one built on another image must not
-    # be restored here (getconf prints "glibc 2.39"; the key takes 2.39).
-    - name: glibc
-      id: glibc
-      if: inputs.tests == 'true'
-      shell: bash
-      run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
 
     # raylib's libraries, which get_raylib.sh builds from raylib's source
     # with the pinned clang into modules/raylib/lib (git-ignored); cached,
