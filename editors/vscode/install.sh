@@ -48,12 +48,21 @@ if ! command -v python3 >/dev/null 2>&1; then
     echo "install.sh: python3 is needed to write the .vsix (a zip); install it, e.g. sudo apt install python3" >&2
     exit 1
 fi
+npm=$(command -v npm 2>/dev/null) || npm=
+if [ -z "$npm" ]; then
+    echo "install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js" >&2
+    exit 1
+fi
 # In WSL the PATH may hold Windows' npm too (/mnt/c/...), which can't
-# install packages into a Linux directory: it counts as none.
-case $(command -v npm 2>/dev/null) in
-    '' | /mnt/*)
-        echo "install.sh: npm (Node.js 20 or later) is needed to bundle the extension; install Node.js" >&2
-        exit 1
+# install packages into a Linux directory: Node.js has to be in WSL itself.
+# WSL's kernel names Microsoft; elsewhere, a disk mounted under /mnt may
+# well hold a Linux Node.js.
+case $npm in
+    /mnt/[a-zA-Z]/*)
+        if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+            echo "install.sh: the npm on the PATH is Windows' ($npm); Node.js 20 or later must be installed in WSL itself to bundle the extension" >&2
+            exit 1
+        fi
         ;;
 esac
 

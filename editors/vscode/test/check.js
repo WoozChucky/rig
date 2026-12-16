@@ -3357,18 +3357,29 @@ check('.gitignore leaves out the extension\'s node_modules and out', () => {
 
 // The extension's npm packages, exact, and package-lock.json, which `npm ci`
 // installs from: every package it brings at one version, from npm's
-// registry, with the hash npm checks the download against.
+// registry, with the hash npm checks the download against. The versions
+// aren't named here: Renovate's updates change package.json and the lock
+// together, and pass as long as the two agree.
 check('package.json pins its two packages exactly, and the lockfile every package it brings', () => {
     const p = readJson('package.json');
-    assert.deepStrictEqual(p.dependencies, { 'vscode-languageclient': '12.0.0' });
-    assert.deepStrictEqual(p.devDependencies, { esbuild: '0.28.2' });
+    assert.deepStrictEqual(Object.keys(p.dependencies), ['vscode-languageclient']);
+    assert.deepStrictEqual(Object.keys(p.devDependencies), ['esbuild']);
     for (const version of [...Object.values(p.dependencies), ...Object.values(p.devDependencies)]) {
         assert.match(version, /^\d+\.\d+\.\d+$/);
     }
     const lock = readJson('package-lock.json');
     assert.strictEqual(lock.lockfileVersion, 3);
+    // npm ci doesn't mind a stale name or version here, so a version raised
+    // in package.json alone would go unseen.
+    assert.strictEqual(lock.name, p.name);
+    assert.strictEqual(lock.version, p.version);
+    assert.strictEqual(lock.packages[''].name, p.name);
+    assert.strictEqual(lock.packages[''].version, p.version);
     assert.deepStrictEqual(lock.packages[''].dependencies, p.dependencies);
     assert.deepStrictEqual(lock.packages[''].devDependencies, p.devDependencies);
+    for (const [name, version] of Object.entries({ ...p.dependencies, ...p.devDependencies })) {
+        assert.strictEqual((lock.packages[`node_modules/${name}`] || {}).version, version, `the lock's ${name} isn't ${version}`);
+    }
     for (const [name, entry] of Object.entries(lock.packages)) {
         if (name === '') continue;
         assert.ok(entry.version, `the lock's ${name} has no version`);
@@ -3385,7 +3396,6 @@ check('engines.vscode is vscode-languageclient\'s, in package.json and the manif
     const p = readJson('package.json');
     const client = readJson('package-lock.json').packages['node_modules/vscode-languageclient'];
     assert.ok(client, 'the lock has no vscode-languageclient');
-    assert.strictEqual(client.engines.vscode, '^1.91.0');
     assert.strictEqual(p.engines.vscode, client.engines.vscode);
     const engine = read('vsix/extension.vsixmanifest').match(/Id="Microsoft\.VisualStudio\.Code\.Engine" Value="([^"]*)"/);
     assert.ok(engine, 'the manifest has no Engine property');
@@ -3429,6 +3439,14 @@ check('package.json runs out/extension.js, which bundle.js writes', () => {
         assert.ok(text.includes('require("vscode")'), 'the bundle doesn\'t require vscode');
         assert.ok(!text.includes('require("vscode-languageclient'), 'the bundle requires the client rather than holding it');
 
+        // Not minified, with no source map, for node20: extension.js's
+        // activate, deactivate and async functions read as they're written
+        // (minifying renames them; an older target rewrites the async ones).
+        const declared = read('extension.js').match(/^(?:async function \w+|function (?:activate|deactivate))\(/gm) || [];
+        assert.ok(declared.length >= 3, 'extension.js declares no activate, deactivate or async function');
+        for (const head of declared) assert.ok(text.includes(head), `the bundle has no ${head}`);
+        assert.ok(!text.includes('sourceMappingURL'), 'the bundle has a source map');
+
         // Loaded in a Node of its own, with a `vscode` that has only what the
         // client needs to load: nothing of the extension's runs until
         // activate.
@@ -3450,10 +3468,17 @@ check('package.json runs out/extension.js, which bundle.js writes', () => {
     });
 });
 
+// A file of a package as bundle.js puts it in the notices: its line endings
+// \n, without the blank lines at its end.
+function noticeText(file) {
+    return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trimEnd();
+}
+
 // THIRD-PARTY-NOTICES.txt, packed beside the bundle: a part for each
-// package the bundle holds code of, headed `NAME VERSION (LICENSE)` and
-// ended by a line of dashes. The packages extension.js may require are the
-// lock's that aren't dev: true; esbuild only makes the bundle.
+// package the bundle holds code of, headed `NAME VERSION (LICENSE)`, then
+// the package's licence files and its thirdpartynotices.txt, and ended by
+// a line of dashes. The packages extension.js may require are the lock's
+// that aren't dev: true; esbuild only makes the bundle.
 check('the notices give the licence of each package the bundle holds', () => {
     const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
     const usesPackages = requires('extension.js').some((name) => name !== 'vscode' && !name.startsWith('./') && !builtIn.includes(name));
@@ -3463,15 +3488,84 @@ check('the notices give the licence of each package the bundle holds', () => {
             assert.strictEqual(notices, 'The bundle holds no code of others.\n');
             return;
         }
-        const heads = notices.split(`${'-'.repeat(72)}\n`).filter((part) => part.trim()).map((part) => part.split('\n')[0]);
+        const parts = notices.split(`${'-'.repeat(72)}\n`).filter((part) => part.trim());
+        const heads = parts.map((part) => part.split('\n')[0]);
         const lock = readJson('package-lock.json');
         for (const [key, entry] of Object.entries(lock.packages)) {
             if (key === '' || entry.dev) continue;
             const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
-            assert.ok(heads.includes(`${name} ${entry.version} (${entry.license})`), `the notices have no part for ${name} ${entry.version}`);
+            const part = parts[heads.indexOf(`${name} ${entry.version} (${entry.license})`)];
+            assert.ok(part, `the notices have no part for ${name} ${entry.version}`);
+            const files = fs.readdirSync(path.join(extension, key)).filter((n) => /^(licen[cs]e(\.[a-z]+)?|thirdpartynotices\.txt)$/i.test(n));
+            assert.ok(files.some((n) => /^licen/i.test(n)), `${name} has no licence file`);
+            for (const n of files) {
+                assert.ok(part.includes(noticeText(path.join(extension, key, n))), `the notices' part for ${name} hasn't its ${n}`);
+            }
         }
         for (const head of heads) assert.ok(!/^(esbuild|@esbuild\/)/.test(head), `the notices name ${head}`);
     });
+});
+
+// bundle.js run in a temporary directory of its own, beside an extension.js
+// and the packages of `files` (each path relative to it, with its text):
+// `fn(dir, result)` gets spawnSync's result. esbuild is the extension's,
+// through NODE_PATH.
+function withOwnBundle(files, fn) {
+    const modules = packages();
+    return withScratch((dir) => {
+        fs.copyFileSync(path.join(extension, 'bundle.js'), path.join(dir, 'bundle.js'));
+        for (const [file, text] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+            fs.writeFileSync(path.join(dir, file), text);
+        }
+        const result = require('child_process').spawnSync(process.execPath, [path.join(dir, 'bundle.js'), path.join(dir, 'out')], {
+            encoding: 'utf8',
+            env: { ...process.env, NODE_PATH: modules },
+        });
+        return fn(dir, result);
+    });
+}
+
+// A package of a scratch bundle: its package.json, with `manifest` merged
+// in, and an index.js.
+function scratchPackage(name, manifest) {
+    return {
+        [`node_modules/${name}/package.json`]: JSON.stringify({ name, version: '1.0.0', license: 'MIT', main: 'index.js', ...manifest }),
+        [`node_modules/${name}/index.js`]: 'module.exports = 1;\n',
+    };
+}
+
+// What bundle.js does with packages of its own making: each one's part
+// holds its licence files and thirdpartynotices.txt, and one it can't
+// credit, or an extension.js that doesn't parse, fails it.
+check('bundle.js credits each package it bundles, and fails on one it can\'t', () => {
+    const dashes = `${'-'.repeat(72)}\n`;
+    withOwnBundle({
+        'extension.js': "require('credited');\nrequire('@scope/other');\n",
+        ...scratchPackage('credited', { version: '1.2.3' }),
+        'node_modules/credited/LICENSE': 'The licence of credited.\r\n\r\n\r\n',
+        'node_modules/credited/ThirdPartyNotices.txt': 'The code of others credited holds.\n',
+        'node_modules/credited/README.md': 'Not a notice.\n',
+        ...scratchPackage('@scope/other', { license: 'ISC' }),
+        'node_modules/@scope/other/LICENCE.md': 'The licence of other.\n',
+    }, (dir, result) => {
+        assert.strictEqual(result.status, 0, `bundle.js failed: ${result.stderr}`);
+        assert.strictEqual(
+            fs.readFileSync(path.join(dir, 'out', 'THIRD-PARTY-NOTICES.txt'), 'utf8'),
+            `@scope/other 1.0.0 (ISC)\n\nThe licence of other.\n\n${dashes}` +
+                `credited 1.2.3 (MIT)\n\nThe licence of credited.\n\nThe code of others credited holds.\n\n${dashes}`,
+        );
+    });
+    const fails = (files, message) => withOwnBundle(files, (dir, result) => {
+        assert.strictEqual(result.status, 1, `bundle.js didn't fail: ${result.stderr}`);
+        assert.ok(result.stderr.includes(message), `bundle.js said ${result.stderr}`);
+    });
+    fails({ 'extension.js': "require('bare');\n", ...scratchPackage('bare') }, 'bundle.js: bare 1.0.0 has no licence file in ');
+    fails(
+        { 'extension.js': "require('old');\n", ...scratchPackage('old', { license: undefined, licenses: [{ type: 'MIT' }] }), 'node_modules/old/LICENSE': 'MIT\n' },
+        'bundle.js: old 1.0.0 has no license in its package.json',
+    );
+    fails({ 'extension.js': 'function (\n' }, 'extension.js:1:');
 });
 
 // --- extension.js's behaviour, with a stand-in vscode ----------------------

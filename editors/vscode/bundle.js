@@ -24,12 +24,13 @@
 // package's part of the notices is a line `NAME VERSION (LICENSE)`, then
 // its licence file and, if it has one, its thirdpartynotices.txt (the code
 // of others it holds in turn), then a line of 72 dashes; the parts sorted
-// by name. A package with no licence file fails the bundle: what can't be
-// credited isn't shipped. esbuild itself, which only makes the bundle, is
-// in none of it.
+// by name. A package with no licence file, or whose package.json has no
+// `license` string, fails the bundle: what can't be credited isn't
+// shipped. esbuild itself, which only makes the bundle, is in none of it.
 //
-// It prints nothing when it works; when it doesn't, it says why (esbuild
-// prints its own errors) and exits with 1.
+// It prints nothing when it works, but for esbuild's warnings, if it has
+// any; when it doesn't work, it says why (esbuild prints its own errors)
+// and exits with 1.
 
 'use strict';
 
@@ -57,6 +58,11 @@ function bundledPackages(metafile) {
         const dir = path.join(__dirname, input.slice(0, at), 'node_modules', name);
         if (found.has(dir)) continue;
         const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+        // The old forms, `licenses: [{ type }]` and `license: { type }`,
+        // would read (undefined) or ([object Object]) in the notices.
+        if (typeof manifest.license !== 'string') {
+            throw new Error(`${manifest.name} ${manifest.version} has no license in its package.json`);
+        }
         found.set(dir, { name: manifest.name, version: manifest.version, license: manifest.license, dir });
     }
     return [...found.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : 1));
