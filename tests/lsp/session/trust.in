@@ -1,0 +1,13 @@
+// The folder trust: main.rig's #run calls exit(3), and main uses a name
+// that isn't declared. In a workspace the editor doesn't trust, no
+// compile-time code runs, and the check finds the name. Trusted, every
+// program is checked again, running it: the #run ends rig lsp-check with
+// status 3, before any index. That is said on the main file, at its start,
+// and the last index's diagnostic is kept beside it.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/trust","name":"trust"}],"capabilities":{},"initializationOptions":{"runCompileTimeCode":false}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"rig":{"runCompileTimeCode":true}}}}
+{"jsonrpc":"2.0","id":3,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

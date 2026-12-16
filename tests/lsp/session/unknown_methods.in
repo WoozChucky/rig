@@ -1,6 +1,8 @@
 // A request rig lsp doesn't know is refused (-32601), $/ ones included; a
 // notification it doesn't know is dropped, and so is $/cancelRequest,
-// since every request is answered as it comes.
+// since no request waits when it's handled: every one is answered as it
+// comes but rig/idle, which holds every message after it until it's
+// answered.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}

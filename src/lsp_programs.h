@@ -218,13 +218,18 @@ void scan_result_free(Scan_Result *r);
 
 // A program of the workspace.
 struct Lsp_Program {
-    s64 id;     // its own while its mode and its main file's key stay the same
+    s64 id;     // its own while its mode, its main file's key and `alone` stay the same
     String main;  // its main file, absolute
     String key;   // os_fold_case(main)
     Program_Mode mode;
     // Its closure's keys: its main file's, then those it reaches, at any
     // depth, among the scanned files.
     Array<String> files;
+    // An open document the scan doesn't hold, checked alone: a file under
+    // no workspace folder, or one the exclude setting leaves out. Its
+    // diagnostics are its main file's alone (the design's section 4): what
+    // its check finds in the files it loads isn't the workspace's to show.
+    bool alone;
 };
 
 // The workspace: its scanned files and its programs. Owned by the server's
@@ -325,8 +330,8 @@ void workspace_lock_changed(Lsp_Workspace *w, String lock_path);
 // setting and `open_paths`, the open documents' paths (absolute, in the
 // order they were opened). True when anything changed: a program, its
 // files or their order; *added and *removed then hold the ids of the
-// programs that came and went (one whose mode or main file changed both
-// went and came, with a new id).
+// programs that came and went (one whose mode, main file or `alone`
+// changed both went and came, with a new id).
 bool workspace_programs(Lsp_Workspace *w, Array<String> open_paths, Array<s64> *added, Array<s64> *removed);
 
 // The ids of the programs whose closure holds `path`, in the programs'

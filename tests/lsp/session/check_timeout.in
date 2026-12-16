@@ -1,0 +1,8 @@
+// The folder hang: main.rig's #run loops forever, so its check runs past
+// checkTimeout, a second here, and is stopped. That is said on the main
+// file, at its start. It takes about a second.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/hang","name":"hang"}],"capabilities":{},"initializationOptions":{"checkTimeout":1}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

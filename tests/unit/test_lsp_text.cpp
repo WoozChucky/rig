@@ -3,9 +3,12 @@
 // through surrogate pairs, a position inside a character, past a line's
 // end and past the text's, \r\n and a lone \r, and a byte-order mark in
 // a file's text and U+FEFF in an open document's;
-// Rig's line and column made a byte offset by Rig's own lines; a
+// Rig's line and column made a byte offset by Rig's own lines, and back; a
 // document's incremental edits, in both units, and the changes refused;
-// file URIs made paths (. and .. taken away, an escaped separator
+// the edits a document records, and offsets mapped through them, forward
+// and back, at an edit's edges and inside it, through a replacement, an
+// insert, a deletion and an edit of the whole text; file URIs made paths
+// (. and .. taken away, an escaped separator
 // refused, a share's written with four slashes) and paths URIs, by
 // Windows' rules and Linux's on either host.
 
@@ -141,6 +144,52 @@ TEST(rig_offsets) {
     CHECK_EQ(rig_offset(str(""), 1, 1), 0);
 }
 
+TEST(rig_places) {
+    // A byte-order mark, then ab \r\n cd \r e \n: BOM 0-2, a 3, b 4, \r 5,
+    // \n 6, c 7, d 8, \r 9, e 10, \n 11, the end 12.
+    String t = str("\xEF\xBB\xBF" "ab\r\ncd\re\n");
+    CHECK_EQ(t.count, 12);
+    struct Place {
+        s64 offset, line, col;
+        bool back;  // rig_offset makes the offset of the place
+    };
+    static const Place places[] = {
+        {0, 1, 1, false},  // inside the mark: line 1's start
+        {2, 1, 1, false},
+        {3, 1, 1, true},  // line 1's columns are counted after the mark
+        {4, 1, 2, true},
+        {5, 1, 3, true},   // the \r of a \r\n, the line's end
+        {6, 1, 4, false},  // its \n: rig_offset gives the line's end, 5
+        {7, 2, 1, true},
+        {9, 2, 3, true},  // a lone \r is a column, not a line break, for Rig
+        {10, 2, 4, true},
+        {11, 2, 5, true},
+        {12, 3, 1, true},   // the end
+        {40, 3, 1, false},  // past the end: the end's
+        {-1, 1, 1, false},
+    };
+    for (const Place &p : places) {
+        s64 line = 0, col = 0;
+        rig_place(t, p.offset, &line, &col);
+        if (line != p.line || col != p.col) {
+            fprintf(stderr, "  offset %lld: %lld:%lld, expected %lld:%lld\n", (long long)p.offset, (long long)line,
+                    (long long)col, (long long)p.line, (long long)p.col);
+        }
+        CHECK_EQ(line, p.line);
+        CHECK_EQ(col, p.col);
+        if (p.back) CHECK_EQ(rig_offset(t, (s32)line, (s32)col), p.offset);
+    }
+    CHECK_EQ(rig_offset(t, 1, 4), 5);
+    // With no mark, line 1's columns start at the text's start.
+    s64 line = 0, col = 0;
+    rig_place(str("ab\n"), 0, &line, &col);
+    CHECK_EQ(line, 1);
+    CHECK_EQ(col, 1);
+    rig_place(str("ab\n"), 2, &line, &col);
+    CHECK_EQ(line, 1);
+    CHECK_EQ(col, 3);
+}
+
 // A document holding `text`, named file:///p/a.rig (its path is never read
 // here), at version 7, which no change touches.
 static Lsp_Document document_of(const char *text) {
@@ -153,6 +202,12 @@ static Lsp_Document document_of(const char *text) {
 
 static String document_text(const Lsp_Document *d) {
     return String{d->text.data, d->text.count};
+}
+
+// Frees what document_of and the changes gave d: its text and its edits.
+static void document_free(Lsp_Document *d) {
+    array_free(&d->text);
+    array_free(&d->edits);
 }
 
 // Applies the change `json` to d, checking it was taken.
@@ -228,7 +283,7 @@ TEST(lsp_document_changes) {
     change(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"a"})", LSP_UTF16);
     CHECK_STR(document_text(&d), "a");
     CHECK_EQ(d.version, 7);
-    array_free(&d.text);
+    document_free(&d);
 
     // UTF-8: é is two units, so character 7 is inside it, and the insert goes
     // at its start (in UTF-16 it would go after é, at byte 8).
@@ -239,7 +294,7 @@ TEST(lsp_document_changes) {
     // start would be the same byte, but the end would be past the line's end.
     change(&d, R"({"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":13}},"text":"?"})", LSP_UTF8);
     CHECK_STR(document_text(&d), "x := \"!\xC3\xA9?\";\nmain :: () {}\n");
-    array_free(&d.text);
+    document_free(&d);
 
     // A text that outgrows its buffer: 100 bytes inserted between the a and
     // the b of "ab", for which array_add reserved 8, so the buffer grows and
@@ -253,7 +308,7 @@ TEST(lsp_document_changes) {
     CHECK_STR(document_text(&d),
               "a0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789b");
     CHECK(d.text.count <= d.text.capacity);
-    array_free(&d.text);
+    document_free(&d);
 
     // A client's text that starts with U+FEFF holds it as a character, the
     // first of its line: no byte-order mark, which only a file read from
@@ -264,7 +319,7 @@ TEST(lsp_document_changes) {
     CHECK_STR(document_text(&d), "\xEF\xBB\xBF" "Xb\n");
     change(&d, R"({"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":4}},"text":"Y"})", LSP_UTF8);
     CHECK_STR(document_text(&d), "\xEF\xBB\xBF" "Yb\n");
-    array_free(&d.text);
+    document_free(&d);
 
     // A text never allocated, as an empty didOpen's is, gets one.
     d = {};
@@ -272,7 +327,183 @@ TEST(lsp_document_changes) {
            LSP_UTF16);
     CHECK_STR(document_text(&d), "main");
     CHECK(d.text.count <= d.text.capacity);
-    array_free(&d.text);
+    document_free(&d);
+}
+
+// Checks that d's edit numbered `number` is {start, end, inserted}.
+static void check_edit(Lsp_Document *d, s64 number, s64 start, s64 end, s64 inserted) {
+    s64 i = number - d->edits_from;
+    CHECK(i >= 0 && i < d->edits.count);
+    if (i < 0 || i >= d->edits.count) return;
+    Lsp_Edit e = d->edits[i];
+    if (e.start != start || e.end != end || e.inserted != inserted) {
+        fprintf(stderr, "  edit %lld: {%lld, %lld, %lld}, expected {%lld, %lld, %lld}\n", (long long)number,
+                (long long)e.start, (long long)e.end, (long long)e.inserted, (long long)start, (long long)end,
+                (long long)inserted);
+    }
+    CHECK_EQ(e.start, start);
+    CHECK_EQ(e.end, end);
+    CHECK_EQ(e.inserted, inserted);
+}
+
+TEST(lsp_edits_recorded) {
+    Lsp_Document d = document_of("x := 1;\n");
+    CHECK_EQ(d.edits.count, 0);
+    CHECK_EQ(d.edits_from, 0);
+    // The 1, bytes 5 to 6, made 22.
+    change(&d, R"({"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":6}},"text":"22"})", LSP_UTF16);
+    CHECK_STR(document_text(&d), "x := 22;\n");
+    CHECK_EQ(d.edits.count, 1);
+    check_edit(&d, 0, 5, 6, 2);
+    // An insert: nothing replaced, at byte 9, the empty last line.
+    change(&d, R"({"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}},"text":"y"})", LSP_UTF16);
+    CHECK_STR(document_text(&d), "x := 22;\ny");
+    check_edit(&d, 1, 9, 9, 1);
+    // No range: the whole text, all 10 bytes of it, replaced.
+    change(&d, R"({"text":"z"})", LSP_UTF16);
+    CHECK_STR(document_text(&d), "z");
+    check_edit(&d, 2, 0, 10, 1);
+    // A refused change records nothing.
+    change_refused(&d, R"({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}})",
+                   "a change needs a string 'text'");
+    CHECK_EQ(d.edits.count, 3);
+    // Forgetting the edits numbered below 2 leaves the third, numbered 2.
+    lsp_document_forget_edits(&d, 2);
+    CHECK_EQ(d.edits.count, 1);
+    CHECK_EQ(d.edits_from, 2);
+    check_edit(&d, 2, 0, 10, 1);
+    // The numbers go on from there. Forgetting below what's already gone
+    // changes nothing; forgetting past the last drops them all, and the
+    // next edit's number stays 4.
+    change(&d, R"({"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}},"text":"!"})", LSP_UTF16);
+    check_edit(&d, 3, 1, 1, 1);
+    lsp_document_forget_edits(&d, 1);
+    CHECK_EQ(d.edits_from, 2);
+    CHECK_EQ(d.edits.count, 2);
+    lsp_document_forget_edits(&d, 9);
+    CHECK_EQ(d.edits.count, 0);
+    CHECK_EQ(d.edits_from, 4);
+    document_free(&d);
+}
+
+// The two edits the mapping tests go through, of abcdefghij (10 bytes):
+// E1 makes cd (2 to 4) XYZ, abXYZefghij; E2 then inserts a byte at 0,
+// _abXYZefghij (12 bytes).
+static const Lsp_Edit LSP_EDITS[] = {{2, 4, 3}, {0, 0, 1}};
+
+// Two more edits of abcdefghij, each alone: one deletes cd, abefghij, and
+// one replaces the whole text with a single byte.
+static const Lsp_Edit LSP_DELETE[] = {{2, 4, 0}};
+static const Lsp_Edit LSP_WHOLE[] = {{0, 10, 1}};
+
+// Checks that [start, end] maps through the `count` edits (forward, or
+// `back`) to [to_start, to_end], or has no answer (to_start -1), leaving it
+// unchanged then.
+static void check_move(const Lsp_Edit *edits, s64 count, bool back, s64 start, s64 end, s64 to_start,
+                       s64 to_end) {
+    s64 s = start, e = end;
+    bool ok = back ? lsp_edits_unmap(edits, count, &s, &e) : lsp_edits_map(edits, count, &s, &e);
+    if (ok != (to_start >= 0) || (ok && (s != to_start || e != to_end))) {
+        fprintf(stderr, "  %s [%lld, %lld]: %s [%lld, %lld]\n", back ? "unmap" : "map", (long long)start,
+                (long long)end, ok ? "gave" : "no answer, left", (long long)s, (long long)e);
+    }
+    CHECK(ok == (to_start >= 0));
+    CHECK_EQ(s, ok ? to_start : start);
+    CHECK_EQ(e, ok ? to_end : end);
+}
+
+// check_move forward through LSP_EDITS.
+static void check_map(s64 start, s64 end, s64 to_start, s64 to_end) {
+    check_move(LSP_EDITS, 2, false, start, end, to_start, to_end);
+}
+
+// The same, back through LSP_EDITS, from the text after them to before.
+static void check_unmap(s64 start, s64 end, s64 to_start, s64 to_end) {
+    check_move(LSP_EDITS, 2, true, start, end, to_start, to_end);
+}
+
+TEST(lsp_edits_map_forward) {
+    check_map(0, 1, 1, 2);    // a: moved by E2's insert
+    check_map(0, 2, 1, 3);    // ab: its end at E1's start stays before it
+    check_map(4, 6, 6, 8);    // ef: after E1, one byte more, and E2's
+    check_map(1, 5, 2, 7);    // bcde: around E1, it grows with it
+    check_map(2, 3, -1, -1);  // c: replaced
+    check_map(3, 5, -1, -1);  // de: its start replaced
+    check_map(0, 3, -1, -1);  // abc: its end inside E1
+    check_map(1, 4, -1, -1);  // bcd: its end at E1's end, after the replaced d
+    check_map(0, 0, 1, 1);    // empty, at E2's insert: after it
+    check_map(10, 10, 12, 12);
+    // No edits: everything stays.
+    s64 s = 3, e = 7;
+    CHECK(lsp_edits_map(LSP_EDITS, 0, &s, &e));
+    CHECK_EQ(s, 3);
+    CHECK_EQ(e, 7);
+}
+
+TEST(lsp_edits_map_back) {
+    check_unmap(1, 2, 0, 1);    // a
+    check_unmap(6, 8, 4, 6);    // ef
+    check_unmap(3, 4, -1, -1);  // X, typed since
+    check_unmap(0, 1, -1, -1);  // the inserted _
+    check_unmap(2, 3, 1, 2);    // b
+    check_unmap(2, 7, 1, 5);    // bXYZe, around E1: bcde
+    check_unmap(2, 6, -1, -1);  // bXYZ: its end at E1's end, after the typed Z
+    check_unmap(12, 12, 10, 10);
+}
+
+TEST(lsp_edits_map_delete) {
+    // Forward, what follows cd moves back two bytes, and a range ending
+    // where cd ended lost its last byte.
+    check_move(LSP_DELETE, 1, false, 0, 2, 0, 2);    // ab
+    check_move(LSP_DELETE, 1, false, 4, 6, 2, 4);    // ef
+    check_move(LSP_DELETE, 1, false, 4, 4, 2, 2);    // empty, after cd
+    check_move(LSP_DELETE, 1, false, 1, 5, 1, 3);    // bcde: around cd, be
+    check_move(LSP_DELETE, 1, false, 1, 4, -1, -1);  // bcd: its end at cd's end
+    check_move(LSP_DELETE, 1, false, 2, 3, -1, -1);  // c: deleted
+    // Back, the deletion is an insert of cd at 2: a start there moves past
+    // it, an end there stays before it.
+    check_move(LSP_DELETE, 1, true, 2, 2, 4, 4);  // empty, where cd was
+    check_move(LSP_DELETE, 1, true, 2, 4, 4, 6);  // ef
+    check_move(LSP_DELETE, 1, true, 0, 2, 0, 2);  // ab
+    check_move(LSP_DELETE, 1, true, 1, 3, 1, 5);  // be: bcde
+}
+
+TEST(lsp_edits_map_whole) {
+    // Every byte was replaced, so nothing has an answer but an empty range
+    // at the very end: no replaced byte comes after it, so it moves to the
+    // new text's end, and back.
+    check_move(LSP_WHOLE, 1, false, 0, 10, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 3, 5, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 0, 0, -1, -1);
+    check_move(LSP_WHOLE, 1, false, 10, 10, 1, 1);
+    check_move(LSP_WHOLE, 1, true, 0, 1, -1, -1);
+    check_move(LSP_WHOLE, 1, true, 0, 0, -1, -1);
+    check_move(LSP_WHOLE, 1, true, 1, 1, 10, 10);
+}
+
+// Checks that every range of abcdefghij that maps forward through the
+// `count` edits comes back to itself.
+static void check_round_trip(const Lsp_Edit *edits, s64 count) {
+    s64 mapped = 0;
+    for (s64 a = 0; a <= 10; a++) {
+        for (s64 b = a; b <= 10; b++) {
+            s64 s = a, e = b;
+            if (!lsp_edits_map(edits, count, &s, &e)) continue;
+            mapped++;
+            if (!lsp_edits_unmap(edits, count, &s, &e) || s != a || e != b) {
+                fprintf(stderr, "  [%lld, %lld] came back as [%lld, %lld]\n", (long long)a, (long long)b,
+                        (long long)s, (long long)e);
+                CHECK(false);
+            }
+        }
+    }
+    CHECK(mapped > 0);
+}
+
+TEST(lsp_edits_round_trip) {
+    check_round_trip(LSP_EDITS, 2);
+    check_round_trip(LSP_DELETE, 1);
+    check_round_trip(LSP_WHOLE, 1);
 }
 
 // Checks the path lsp_path_from_uri_for makes of `uri` by one system's

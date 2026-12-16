@@ -300,7 +300,15 @@ static int helper_mode(int argc, char **argv) {
         //             setting it aside left that in its environment;
         //             exit 0;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
-        //             on stdout, exit 0.
+        //             on stdout, exit 0;
+        //   index DIR [MS]  the index the test wrote for the program: MS
+        //             milliseconds (none without it), then DIR/NAME.json
+        //             on stdout and DIR/NAME.err, when there is one, on
+        //             stderr, NAME the input's main file's name without its
+        //             .rig, exit 0. With no DIR/NAME.json, {}, an empty
+        //             index: a test of a.rig and b.rig has main.rig, which
+        //             checks_begin writes, checked too, and an open file
+        //             under no folder is a program of its own.
         Arena a = arena_make();
         String input = {};
         if (!os_read_stdin(&a, &input)) {
@@ -338,7 +346,9 @@ static int helper_mode(int argc, char **argv) {
             if (getenv("RIG_LSP_SERVER_PID")) said = string_printf(&a, STR_FMT "RIG_LSP_SERVER_PID kept\n", STR_ARG(said));
             return lsp_check_write(kept, said) ? 0 : 1;
         }
-        if (strcmp(mode, "sleep") == 0 && argc >= 4) {
+        bool index = strcmp(mode, "index") == 0 && argc >= 4;
+        if (index) sleep_for = argc >= 5 ? argv[4] : "0";
+        if ((strcmp(mode, "sleep") == 0 && argc >= 4) || index) {
 #ifdef _WIN32
             Sleep((DWORD)atoi(sleep_for));
 #else
@@ -346,7 +356,25 @@ static int helper_mode(int argc, char **argv) {
             struct timespec pause = {ms / 1000, ms % 1000 * 1000000};
             nanosleep(&pause, nullptr);
 #endif
-            mode = "echo";
+            if (!index) mode = "echo";
+        }
+        if (index) {
+            Json *in = nullptr;
+            String why = {}, main = {};
+            if (!json_parse(&a, input, &in, &why) || !json_string(json_get(in, "main"), &main)) {
+                fprintf(stderr, "an input with no main\n");
+                return 1;
+            }
+            String name = path_last_name(main, HOST_IS_WINDOWS);
+            if (name.count > 4) name.count -= 4;  // its .rig
+            String base = path_join(&a, str(argv[3]), name);
+            String json = {}, err = {};
+            if (!os_read_file(&a, string_printf(&a, STR_FMT ".json", STR_ARG(base)), &json)) json = str("{}");
+            fwrite(json.data, 1, (size_t)json.count, stdout);
+            if (os_read_file(&a, string_printf(&a, STR_FMT ".err", STR_ARG(base)), &err)) {
+                fwrite(err.data, 1, (size_t)err.count, stderr);
+            }
+            return 0;
         }
         if (strcmp(mode, "echo") == 0) {
             if (kept) {
@@ -880,7 +908,9 @@ int main(int argc, char **argv) {
 #include "test_json.cpp"
 #include "test_lsp_os.cpp"
 #include "test_lsp_text.cpp"
+#include "test_lsp_index.cpp"
 #include "test_lsp.cpp"
 #include "test_lsp_programs.cpp"
 #include "test_lsp_checks.cpp"
+#include "test_lsp_diagnostics.cpp"
 #include "test_lsp_check.cpp"

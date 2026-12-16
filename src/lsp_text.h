@@ -1,7 +1,8 @@
 // lsp_text.h: the language server's texts (issue #311): positions as the
 // editor gives them and as Rig gives them, made byte offsets and back; the
-// documents the editor has open, kept through its edits; and file URIs,
-// which name them, made paths and back.
+// documents the editor has open, kept through its edits, and offsets
+// mapped through those edits; and file URIs, which name them, made paths
+// and back.
 //
 // A document's text is bytes, UTF-8 as the client sends it (the JSON
 // reader makes any byte of a message's string that isn't part of valid
@@ -43,6 +44,28 @@
 //   so its offset 3 is (0,1) in UTF-16. Rig's lines skip it in either
 //   (rig_offset), as the compiler skips it in any text it reads, an open
 //   document's included.
+//
+// A check reads a document's text as it is when the check starts, and the
+// editor goes on typing while it runs, so the offsets its index gives are
+// in an older text than the one the editor shows. Each document records
+// the edits made to it (Lsp_Edit: which bytes of the text before were
+// replaced, and by how many), and an offset is mapped through them, from
+// the index's text to the current one (lsp_edits_map) or back
+// (lsp_edits_unmap). That costs three numbers an edit, where keeping each
+// check's text would cost the whole text a check. An offset in the bytes an
+// edit replaced has no answer: what was there is gone. A range's start
+// stands for the byte after it and its end for the byte before it, so
+// each has a rule of its own where an edit meets it:
+// - Its start stays where it is before an edit that starts after it, and
+//   moves with one that ends at or before it. So an insert (an edit that
+//   replaces nothing) at a range's start goes before the range: text typed
+//   there isn't the range's.
+// - Its end stays where it is before an edit that starts at or after it,
+//   and moves with one that ends before it. So an insert at a range's end
+//   goes after the range.
+// - So a range around an edit grows with it, and one whose start or end
+//   falls inside replaced bytes has no answer. An empty range maps as its
+//   start, both ends: after an insert at it.
 
 #pragma once
 
@@ -80,6 +103,21 @@ Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_dis
 // the text's end; a line or column before the first is the first.
 s64 rig_offset(String text, s32 line, s32 col);
 
+// Rig's place of the byte offset `offset` in `text` (spec 2.2), rig_offset's
+// inverse: its 1-based line in *line, lines ending at \n, and its 1-based
+// column in *col, counting bytes, on line 1 after a byte-order mark.
+// rig_offset gives `offset` back from it, but for an offset inside the
+// mark, which is 1:1, and the \n of a \r\n, whose column is past the
+// line's end, which rig_offset makes the \r's offset. One past the text's
+// end is the end's place; a negative one is 1:1.
+void rig_place(String text, s64 offset, s64 *line, s64 *col);
+
+// One edit of a document's text: the bytes [start, end) of the text before
+// it became `inserted` bytes, [start, start + inserted) of the text after.
+struct Lsp_Edit {
+    s64 start, end, inserted;
+};
+
 // A document the editor has open (didOpen to didClose), as the server keeps
 // it. The editor sends its whole text when it opens it, then each edit,
 // which lsp_document_change applies; the server reads this text in place of
@@ -92,6 +130,18 @@ struct Lsp_Document {
     String path;     // its file, by lsp_path_from_uri; empty for a URI that isn't a local file (untitled:)
     s64 version;     // the client's, from didOpen and each didChange
     Array<u8> text;  // on the heap, freed with the document
+    s64 serial;      // the server's number for this opening of it, never given to another
+    // hash_string of the text its edits start from: its text when it was
+    // opened, or the disk's when that differed from it by a byte-order mark
+    // alone, whose removal (or addition) is then its first edit (lsp.cpp's
+    // lsp_did_open).
+    u64 open_hash;
+    // The edits made to it, numbered from its opening: edits[0] is number
+    // edits_from, and the next edit's number is edits_from + edits.count.
+    // Those no check still maps through are forgotten
+    // (lsp_document_forget_edits). On the heap, freed with the document.
+    Array<Lsp_Edit> edits;
+    s64 edits_from;
 };
 
 // Applies one TextDocumentContentChangeEvent, `change`, to d's text: with
@@ -107,8 +157,30 @@ struct Lsp_Document {
 //   a range needs 'start' and 'end' positions
 //
 // It doesn't touch d->version, which comes with the didChange around the
-// changes, not with each.
+// changes, not with each. A change applied is recorded in d->edits, in
+// the text before it (a change with no range replaces all of it); one
+// refused records nothing.
 bool lsp_document_change(Lsp_Document *d, const Json *change, Lsp_Encoding e, String *why);
+
+// Drops d's edits numbered below `before`, which no check maps through any
+// more. The numbers of those left, and of the edits to come, don't change:
+// a `before` past the last edit drops them all, and the next edit keeps
+// its number.
+void lsp_document_forget_edits(Lsp_Document *d, s64 before);
+
+// Maps the range [*start, *end] of the text before `edits[0]` to the text
+// after `edits[count - 1]`, through each edit in turn, by the rules above:
+// false, with *start and *end unchanged, when either end falls in bytes an
+// edit replaced.
+bool lsp_edits_map(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
+
+// lsp_edits_map's inverse: maps the range [*start, *end] of the text after
+// `edits[count - 1]` back to the text before `edits[0]`, the edits taken
+// last first. False, with *start and *end unchanged, when either end falls
+// in bytes an edit inserted: a position in text typed since has no answer
+// in the text before. A range lsp_edits_map gives comes back to the one it
+// was given.
+bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
 
 // The local path a file URI names, by this host's rules, in the arena:
 // false, with *path empty, for any other URI. Only file:// URIs are paths,

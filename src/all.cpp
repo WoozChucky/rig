@@ -67,9 +67,11 @@
 #include "bindings_clang.cpp"
 // rig lsp, the language server (lsp.h), and JSON, which it speaks and which
 // rig lsp-check writes its index in (json.h); then the server's threads and
-// children (lsp_os.h), the host's, its documents (lsp_text.h), its programs
+// children (lsp_os.h), the host's, its documents (lsp_text.h), the index
+// rig lsp-check writes read into memory (lsp_index.h), its programs
 // (lsp_programs.h), rig lsp-check, the checker it runs as its child
-// (lsp_check.h), its scheduler (lsp_checks.h) and the server (lsp.h).
+// (lsp_check.h), its scheduler (lsp_checks.h), the diagnostics it
+// publishes (lsp_diagnostics.h) and the server (lsp.h).
 #include "json.cpp"
 #ifdef _WIN32
 #include "lsp_os_windows.cpp"
@@ -77,7 +79,9 @@
 #include "lsp_os_linux.cpp"
 #endif
 #include "lsp_text.cpp"
+#include "lsp_index.cpp"
 #include "lsp_programs.cpp"
 #include "lsp_check.cpp"
 #include "lsp_checks.cpp"
+#include "lsp_diagnostics.cpp"
 #include "lsp.cpp"

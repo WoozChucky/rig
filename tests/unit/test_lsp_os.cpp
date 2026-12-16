@@ -24,13 +24,14 @@
 
 #include "../../src/lsp_os.h"
 
-// unit-tests --lsp-child MODE [ARG], in the arena.
-static Array<String> child_argv(Arena *a, const char *mode, const char *arg = nullptr) {
+// unit-tests --lsp-child MODE [ARG [ARG2]], in the arena.
+static Array<String> child_argv(Arena *a, const char *mode, const char *arg = nullptr, const char *arg2 = nullptr) {
     Array<String> argv = {};
     array_add(&argv, unit_tests_path(a));
     array_add(&argv, str("--lsp-child"));
     array_add(&argv, str(mode));
     if (arg) array_add(&argv, str(arg));
+    if (arg && arg2) array_add(&argv, str(arg2));
     return argv;
 }
 

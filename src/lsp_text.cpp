@@ -116,6 +116,19 @@ s64 rig_offset(String text, s32 line, s32 col) {
     return at < end ? at : end;
 }
 
+void rig_place(String text, s64 offset, s64 *line, s64 *col) {
+    if (offset > text.count) offset = text.count;
+    s64 start = lsp_first_line_start(text);
+    *line = 1;
+    for (s64 i = start; i < offset; i++) {
+        if (text.data[i] == '\n') {
+            (*line)++;
+            start = i + 1;
+        }
+    }
+    *col = offset > start ? offset - start + 1 : 1;
+}
+
 // ---------------------------------------------------------------------------
 // Documents
 
@@ -156,6 +169,74 @@ bool lsp_document_change(Lsp_Document *d, const Json *change, Lsp_Encoding e, St
     if (tail > 0) memmove(d->text.data + start + text.count, d->text.data + end, (size_t)tail);
     if (text.count > 0) memcpy(d->text.data + start, text.data, (size_t)text.count);
     d->text.count = count;
+    array_add(&d->edits, Lsp_Edit{start, end, text.count});
+    return true;
+}
+
+void lsp_document_forget_edits(Lsp_Document *d, s64 before) {
+    s64 drop = before - d->edits_from;
+    if (drop <= 0) return;
+    if (drop > d->edits.count) drop = d->edits.count;
+    s64 left = d->edits.count - drop;
+    if (left > 0) memmove(d->edits.data, d->edits.data + drop, (size_t)left * sizeof(Lsp_Edit));
+    d->edits.count = left;
+    d->edits_from += drop;
+}
+
+// ---------------------------------------------------------------------------
+// Offsets through edits
+//
+// Both directions are one rule: an edit makes the bytes [s, from_end) of
+// one text [s, to_end) of the other, forward [start, end) into [start,
+// start + inserted), back the other way. An offset before s stays, one at
+// or after from_end moves by to_end - from_end, and one between has no
+// answer; a range's start and end differ only at s and from_end
+// themselves (lsp_text.h).
+
+// Moves the offset *o through one edit, `end` saying whether it is a
+// range's end: false when it falls in the replaced bytes.
+static bool lsp_edit_move(s64 *o, bool end, s64 s, s64 from_end, s64 to_end) {
+    // At s, a start moves past an insert (from_end is s): text typed at a
+    // range's start isn't the range's. An end at s stays, before anything
+    // there. A start at from_end moves; an end at from_end, when the edit
+    // replaced bytes, falls in them.
+    bool stays = end ? *o <= s : *o < s;
+    bool moves = end ? *o > from_end : *o >= from_end;
+    if (stays) return true;
+    if (!moves) return false;
+    *o += to_end - from_end;
+    return true;
+}
+
+// Moves [*start, *end] through one edit; an empty range moves as its start.
+static bool lsp_edit_move_range(s64 *start, s64 *end, s64 s, s64 from_end, s64 to_end) {
+    if (*start == *end) {
+        if (!lsp_edit_move(start, false, s, from_end, to_end)) return false;
+        *end = *start;
+        return true;
+    }
+    return lsp_edit_move(start, false, s, from_end, to_end) && lsp_edit_move(end, true, s, from_end, to_end);
+}
+
+bool lsp_edits_map(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end) {
+    s64 a = *start, b = *end;
+    for (s64 i = 0; i < count; i++) {
+        const Lsp_Edit &e = edits[i];
+        if (!lsp_edit_move_range(&a, &b, e.start, e.end, e.start + e.inserted)) return false;
+    }
+    *start = a;
+    *end = b;
+    return true;
+}
+
+bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end) {
+    s64 a = *start, b = *end;
+    for (s64 i = count - 1; i >= 0; i--) {
+        const Lsp_Edit &e = edits[i];
+        if (!lsp_edit_move_range(&a, &b, e.start, e.start + e.inserted, e.end)) return false;
+    }
+    *start = a;
+    *end = b;
     return true;
 }
 
