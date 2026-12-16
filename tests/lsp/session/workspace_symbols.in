@@ -1,0 +1,12 @@
+// Workspace symbols in the folder shared_names: a.rig and b.rig, two
+// programs, both load shared.rig. f, which both indexes hold, comes once;
+// the two mains are two declarations, each in its own file. Sorted by
+// name, then file. The query's letters in order, in any case: MN is main.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/shared_names","name":"shared_names"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":""}}
+{"jsonrpc":"2.0","id":4,"method":"workspace/symbol","params":{"query":"MN"}}
+{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":"zz"}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -20,7 +20,10 @@
 // check has answered isn't held for one; and params that aren't a place.
 // References join every program's index, each place once, a dependent one
 // too, each program's through its own edits since, a stale one adding
-// nothing, and read each closed file once; highlights are one file's.
+// nothing, and read each closed file once; highlights are one file's. A
+// file's symbols are its first program's that holds its text now, each
+// still there through the edits since, a member left out with its parent;
+// the workspace's are every program's, each declaration once.
 
 #include "test.h"
 
@@ -1432,5 +1435,222 @@ TEST(lsp_navigation_params) {
     CHECK_STR(nav_ask(&t, untitled), nav_answer(&t, 6, str("null")));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "definition", path_join(&t.arena, t.folder, str("none.rig")), 0, 0)),
               nav_answer(&t, 7, str("null")));
+    // A file's symbols need its uri alone; the workspace's, a query.
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/documentSymbol\",\"params\":"
+                              "{\"textDocument\":{}}}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":10,\"error\":{\"code\":-32602,\"message\":\"textDocument/documentSymbol's "
+              "params need a textDocument with a uri\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"workspace/symbol\",\"params\":"
+                              "{\"query\":1}}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":11,\"error\":{\"code\":-32602,\"message\":\"workspace/symbol's params need "
+              "a query\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"workspace/symbol\"}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":12,\"error\":{\"code\":-32602,\"message\":\"workspace/symbol's params need "
+              "a query\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"textDocument/documentSymbol\",\"params\":"
+                              "{\"textDocument\":{\"uri\":\"untitled:x\"}}}")),
+              nav_answer(&t, 13, str("null")));
+    checks_end(&t);
+}
+
+// A request textDocument/documentSymbol, `id`, of the file at `path`.
+static String nav_document_symbols(Arena *a, s64 id, String path) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/documentSymbol\",\"params\":"
+                         "{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)));
+}
+
+// A request workspace/symbol, `id`, of `query`.
+static String nav_workspace_symbols(Arena *a, s64 id, const char *query) {
+    return string_printf(a, "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"workspace/symbol\",\"params\":{\"query\":"
+                            "\"%s\"}}",
+                         (long long)id, query);
+}
+
+// The symbols ss[0..count) as a result: SymbolInformations, a file's as a
+// client with no tree takes them (the unit tests' client), or, with
+// `workspace`, the workspace's.
+static String nav_symbols(Checks_Test *t, const Lsp_Symbol *ss, s64 count, bool workspace) {
+    Array<Lsp_Symbol> all = {};
+    for (s64 i = 0; i < count; i++) array_add(&all, ss[i]);
+    Json_Writer w = {};
+    if (workspace) {
+        lsp_write_workspace_symbols(&w, all);
+    } else {
+        lsp_write_document_symbols(&w, all, false);
+    }
+    array_free(&all);
+    return json_take(&t->arena, &w);
+}
+
+// A symbol named `name`, of kind `kind`, in the file at `path`: its whole
+// range (l1,c1)-(l2,c2) and its name's, `name`'s length from (l1,c1), a
+// child of symbol `parent`, or -1.
+static Lsp_Symbol nav_symbol(Checks_Test *t, const char *name, s32 kind, String path, s64 l1, s64 c1, s64 l2,
+                             s64 c2, s32 parent) {
+    s64 length = (s64)strlen(name);
+    String uri = lsp_uri_from_path(&t->arena, path);
+    return Lsp_Symbol{str(name), kind, uri, {l1, c1}, {l2, c2}, {l1, c1}, {l1, c1 + length}, parent};
+}
+
+TEST(lsp_navigation_symbols_through_edits) {
+    // main.rig declares P, a struct with a field x, and main, which calls
+    // world.rig's greet. With check onSave, it is opened with the text its
+    // check read and edited. A call typed inside main's body leaves main,
+    // its range grown. A byte typed on to P's name takes P out, and x, its
+    // field, with it, until the byte is deleted again. A byte of x's name
+    // replaced, by the same byte, takes x out alone: P's range only needs
+    // to map, and an edit inside it keeps it. A byte of main's name
+    // replaced takes main out.
+    const char *main_text = "#load \"world.rig\";\nP :: struct { x: int; }\nmain :: () { greet(); }\n";
+    s64 p = nav_offset(main_text, 1, 0), x = nav_offset(main_text, 1, 14), m = nav_offset(main_text, 2, 0);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_symbols_through_edits", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":["
+                                     "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,\"range\":"
+                                     "[%lld,%lld],\"visibility\":\"module\",\"display\":\"main :: ()\"},"
+                                     "{\"name\":\"P\",\"kind\":\"struct\",\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],"
+                                     "\"visibility\":\"module\",\"display\":\"P :: struct { x: int; }\","
+                                     "\"members\":[2]},"
+                                     "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],"
+                                     "\"display\":\"x: int\"},"
+                                     "{\"name\":\"greet\",\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,14],"
+                                     "\"visibility\":\"module\",\"display\":\"greet :: ()\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD)), (long long)m,
+                                     (long long)m, (long long)m + 23, (long long)p, (long long)p, (long long)p + 23,
+                                     (long long)x, (long long)x, (long long)x + 7));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    // Closed, from the disk: by their names' places, main declared first in
+    // the index; x under P.
+    Lsp_Symbol all[] = {nav_symbol(&t, "P", 23, t.main, 1, 0, 1, 23, -1), nav_symbol(&t, "x", 8, t.main, 1, 14, 1, 21, 0),
+                        nav_symbol(&t, "main", 12, t.main, 2, 0, 2, 23, -1)};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 3, t.main)), nav_answer(&t, 3, nav_symbols(&t, all, 3, false)));
+    // world.rig's own, from the same index.
+    Lsp_Symbol world[] = {nav_symbol(&t, "greet", 12, t.world, 0, 0, 0, 14, -1)};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 4, t.world)),
+              nav_answer(&t, 4, nav_symbols(&t, world, 1, false)));
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 2, 13, 2, 13, "greet(); "), lsp_milliseconds());
+    CHECK_EQ(t.server->runs.count, 0);
+    all[2].end = {2, 32};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 5, t.main)), nav_answer(&t, 5, nav_symbols(&t, all, 3, false)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 3, 1, 1, 1, 1, "Q"), lsp_milliseconds());
+    Lsp_Symbol main_alone[] = {all[2]};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 6, t.main)),
+              nav_answer(&t, 6, nav_symbols(&t, main_alone, 1, false)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 4, 1, 1, 1, 2, ""), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 7, t.main)), nav_answer(&t, 7, nav_symbols(&t, all, 3, false)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 5, 1, 14, 1, 15, "x"), lsp_milliseconds());
+    Lsp_Symbol no_x[] = {all[0], all[2]};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 8, t.main)), nav_answer(&t, 8, nav_symbols(&t, no_x, 2, false)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 6, 2, 1, 2, 2, "a"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 9, t.main)), nav_answer(&t, 9, nav_symbols(&t, all, 1, false)));
+    // The workspace's symbols are the same top-level names, still there:
+    // P, and greet, whose file no edit touched.
+    Lsp_Symbol top[] = {nav_symbol(&t, "greet", 12, t.world, 0, 0, 0, 14, -1), all[0]};
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 10, "")), nav_answer(&t, 10, nav_symbols(&t, top, 2, true)));
+    checks_end(&t);
+}
+
+// A program's index of `main` (with `main_text`) and w.rig, at `w_path`,
+// read with the text `w_read`: NAV_W's g, and, when `f`, its f.
+static String nav_symbols_index(Checks_Test *t, String main, const char *main_text, String w_path,
+                                const char *w_read, bool f) {
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"g\","
+                         "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,10],\"visibility\":\"module\","
+                         "\"display\":\"g :: ()\"}%s]}",
+                         STR_ARG(checks_index_file(&t->arena, main, main_text)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)),
+                         f ? ",{\"name\":\"f\",\"kind\":\"procedure\",\"file\":1,\"at\":11,\"range\":[11,27],"
+                             "\"visibility\":\"module\",\"display\":\"f :: ()\"}"
+                           : "");
+}
+
+TEST(lsp_navigation_symbols_stale_first) {
+    // a.rig and b.rig both load w.rig, NAV_W. a's index has g alone in it,
+    // b's g and f. While a's index holds the disk's text of w.rig, w.rig's
+    // symbols are a's, its first program's; once a's has read another, b's;
+    // once b's has too, none: null. The workspace's symbols are each
+    // program's still there, each place once: g, which both hold, once.
+    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_symbols_stale_first", "index");
+    programs_write(&t.arena, t.folder, "a.rig", loads);
+    programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_symbols_index(&t, a_path, loads, w_path, NAV_W, false));
+    checks_write_index(&t, "b", nav_symbols_index(&t, b_path, loads, w_path, NAV_W, true));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    Lsp_Symbol g = nav_symbol(&t, "g", 12, w_path, 0, 0, 0, 10, -1);
+    Lsp_Symbol f = nav_symbol(&t, "f", 12, w_path, 1, 0, 1, 16, -1);
+    Lsp_Symbol from_a[] = {g}, from_b[] = {g, f}, sorted[] = {f, g};
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 3, w_path)),
+              nav_answer(&t, 3, nav_symbols(&t, from_a, 1, false)));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 4, "")), nav_answer(&t, 4, nav_symbols(&t, sorted, 2, true)));
+    checks_write_index(&t, "a", nav_symbols_index(&t, a_path, loads, w_path, "g :: () {}\n", false));
+    programs_post(t.server, programs_watched(&t.arena, a_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 5, w_path)),
+              nav_answer(&t, 5, nav_symbols(&t, from_b, 2, false)));
+    checks_write_index(&t, "b", nav_symbols_index(&t, b_path, loads, w_path, "g :: () {}\n", true));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 5);
+    CHECK_STR(nav_ask(&t, nav_document_symbols(&t.arena, 6, w_path)), nav_answer(&t, 6, str("null")));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 7, "")), nav_answer(&t, 7, str("[]")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_workspace_symbols_joined) {
+    // As lsp_navigation_references_stale: a.rig, b.rig and c.rig load w.rig,
+    // whose g each index declares, c's in another text of w.rig than the
+    // disk's. With check onSave, w.rig is opened and a line put before g; b
+    // is checked again with the text after the edit. a's g, mapped through
+    // the edit, and b's are at the same place now: g comes once, and c's
+    // not at all, its index being stale there. A query is matched in any
+    // case, its letters in order; a byte typed on to g's name takes it out.
+    const char *w_after = "// x\ng :: () {}\nf :: () { g(); }\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_workspace_symbols_joined", "index");
+    programs_write(&t.arena, t.folder, "a.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "b.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "c.rig", NAV_W_CALLER);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String c_path = path_join(&t.arena, t.folder, str("c.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    checks_write_index(&t, "a", nav_caller_index(&t, a_path, w_path, NAV_W, 0, 21, 0));
+    checks_write_index(&t, "b", nav_caller_index(&t, b_path, w_path, NAV_W, 0, 21, 0));
+    checks_write_index(&t, "c", nav_caller_index(&t, c_path, w_path, "g :: () {}\n", 0, 21, 0));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", w_path, NAV_W), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 2, 0, 0, 0, 0, "// x\n"), lsp_milliseconds());
+    checks_write_index(&t, "b", nav_caller_index(&t, b_path, w_path, w_after, 5, 26, 0));
+    programs_post(t.server, checks_save(&t.arena, b_path));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 5);
+    Lsp_Symbol g[] = {nav_symbol(&t, "g", 12, w_path, 1, 0, 1, 10, -1)};
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 3, "")), nav_answer(&t, 3, nav_symbols(&t, g, 1, true)));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 4, "G")), nav_answer(&t, 4, nav_symbols(&t, g, 1, true)));
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 5, "gg")), nav_answer(&t, 5, str("[]")));
+    lsp_handle(t.server, checks_edit(&t.arena, w_path, 3, 1, 1, 1, 1, "x"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_workspace_symbols(&t.arena, 6, "")), nav_answer(&t, 6, str("[]")));
     checks_end(&t);
 }

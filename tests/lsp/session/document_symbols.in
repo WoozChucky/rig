@@ -1,0 +1,11 @@
+// Document symbols in the folder navigation, as a tree, the client taking
+// one: each file's top-level declarations in order, a struct's fields and
+// an enum's members as their children, each with its whole range and its
+// name's. world.rig isn't open: its symbols are from the disk's text.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@SESSIONS@/navigation/world.rig"}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -1,0 +1,10 @@
+// Document symbols in the folder navigation, as a list, the client taking
+// no tree: SymbolInformations, each parent before its children, each
+// child's containerName its parent's name, each location the whole
+// declaration, so that the client nests them by their ranges.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

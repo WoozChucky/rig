@@ -36,7 +36,9 @@
 // index knows the place, through the edits made since its check (lsp.cpp's
 // header); find references from every program that reads the
 // declaration's file, each place once, and document highlights from the
-// first. Completion and rename are to come (issues #314, #315).
+// first; a file's symbols from the first that holds its text now, and the
+// workspace's from every program, each once. Completion and rename are to
+// come (issues #314, #315).
 
 #pragma once
 

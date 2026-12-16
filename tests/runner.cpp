@@ -6321,7 +6321,8 @@ static void lsp_session_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-16\","                    \
     "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},"                        \
     "\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,"                             \
-    "\"referencesProvider\":true,\"documentHighlightProvider\":true,\"workspace\":"                                   \
+    "\"referencesProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,"                 \
+    "\"workspaceSymbolProvider\":true,\"workspace\":"                                                                 \
     "{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":{\"name\":\"rig lsp\"," \
     "\"version\":\"@VERSION@\"}}}"
 #define LSP_SHUTDOWN "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"

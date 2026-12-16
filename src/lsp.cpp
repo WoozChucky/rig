@@ -96,9 +96,10 @@
 // holds it, and the input with it.
 //
 // A question about the code (hover, go to definition, go to type
-// definition, find references, document highlights: lsp_navigation.h) is
-// a request answered at once from the programs' answers, never waiting for
-// a check, which may be running or not even asked for. Its way through:
+// definition, find references, document highlights, a file's symbols and
+// the workspace's: lsp_navigation.h) is a request answered at once from
+// the programs' answers, never waiting for a check, which may be running
+// or not even asked for. Its way through:
 // - The place (lsp_request_place): the request's file, and its position
 //   made a byte offset into the file's text now, the open document's or
 //   the disk's.
@@ -127,11 +128,17 @@
 //   (lsp_declaration_in), and gives its references to it, each mapped
 //   forward and still there (lsp_references_everywhere); joined, each
 //   place comes once.
+// - Symbols name no place: a file's come from the first of its programs
+//   whose index holds its text now, its top-level declarations and their
+//   members (lsp_document_symbol); the workspace's from every program's
+//   index, the top-level declarations of its project files, each once by
+//   its file and its name's place now, as references know a declaration
+//   (lsp_workspace_symbol). Each is still there, or left out.
 // With no such program, before any check has answered or once an edit has
-// cut into what the last one saw, the answer is null, until the next check
-// (with check onType, the one that edit asked for). A request reads each
-// closed file from the disk at most once, however many programs hold it
-// (Lsp_Lookups).
+// cut into what the last one saw, the answer is null (the workspace's
+// symbols, []), until the next check (with check onType, the one that
+// edit asked for). A request reads each closed file from the disk at most
+// once, however many programs hold it (Lsp_Lookups).
 
 #include "lsp.h"
 
@@ -2716,6 +2723,195 @@ static void lsp_document_highlight(Lsp_Server *s, const Json *id, const Json *pa
     lsp_lookups_free(&l);
 }
 
+// Declaration `d` of the answer's index as a symbol, a child of symbol
+// `parent` (-1 for none), in *out: its name and its whole range in its
+// file's text now, under the URI the file is known by (lsp_location_now).
+// The name must be still there, as a name (lsp_still_there); the whole
+// range need only map, so that a procedure edited inside stays, its range
+// grown. False when either isn't so, or its file's text is stale.
+static bool lsp_symbol_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 d, s32 parent,
+                           Lsp_Symbol *out) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[d];
+    Lsp_Location name = {}, whole = {};
+    if (!lsp_location_now(s, l, answer, decl->file, decl->at, decl->at + decl->name.count, LSP_STILL_NAME, &name) ||
+        !lsp_location_now(s, l, answer, decl->file, decl->start, decl->end, LSP_STILL_MAPS, &whole)) {
+        return false;
+    }
+    *out = {decl->name, lsp_symbol_kind(decl->kind), name.uri, whole.start, whole.end, name.start, name.end, parent};
+    return true;
+}
+
+// A declaration of an index by its name's offset, for a file's symbols in
+// their order: an index's declarations come in its walk's.
+struct Lsp_Declaration_At {
+    s64 at;
+    s32 declaration;
+};
+
+static int lsp_compare_declarations_at(const void *a, const void *b) {
+    s64 x = ((const Lsp_Declaration_At *)a)->at, y = ((const Lsp_Declaration_At *)b)->at;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+// textDocument/documentSymbol (design, section 5): the file's top-level
+// declarations (those with a visibility), by their names' places, each
+// with its members as its children, in the index's order: a struct's or a
+// union's fields (an anonymous member's in its place) and an enum's
+// members. A procedure has none: only the top level declares one, and
+// locals are no symbols. They come from the first of the file's programs
+// (lsp_programs_of) whose index lists the file and holds its text now (a
+// stale one goes on to the next), each still there (lsp_symbol_now), a
+// declaration that isn't taking its children with it. As DocumentSymbols,
+// a tree, when the client takes one, else as SymbolInformations, which it
+// nests by their whole ranges (lsp_write_document_symbols). Null for a URI
+// that names no file, and when no program has the file's text now, before
+// any check has answered too.
+static void lsp_document_symbol(Lsp_Server *s, const Json *id, const Json *params) {
+    String uri = {}, path = {};
+    if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS,
+                       str("textDocument/documentSymbol's params need a textDocument with a uri"));
+        return;
+    }
+    if (!lsp_path_from_uri(&s->scratch, uri, &path)) {
+        lsp_send_null(s, id);
+        return;
+    }
+    String key = os_fold_case(&s->scratch, path);
+    Lsp_Lookups l = {};
+    Array<s64> ids = {};
+    lsp_programs_of(s, path, &ids);
+    const Program_Answer *answer = nullptr;
+    s32 file = -1;
+    for (s64 i = 0; i < ids.count && !answer; i++) {
+        const Program_Answer *a = lsp_program_answer(s, ids[i]);
+        if (!a || !a->index) continue;
+        file = lsp_index_file(a->index, key);
+        if (file >= 0 && lsp_lookup_map(s, &l, a, file)) answer = a;
+    }
+    array_free(&ids);
+    if (!answer) {
+        lsp_send_null(s, id);
+    } else {
+        const Lsp_Index *x = answer->index;
+        Array<Lsp_Declaration_At> top = {};
+        for (s32 d = 0; d < (s32)x->declarations.count; d++) {
+            const Lsp_Index_Declaration *decl = &x->declarations[d];
+            if (decl->file == file && decl->visibility != LSP_VISIBILITY_NONE) {
+                array_add(&top, Lsp_Declaration_At{decl->at, d});
+            }
+        }
+        if (top.count > 1) qsort(top.data, (size_t)top.count, sizeof(top[0]), lsp_compare_declarations_at);
+        Array<Lsp_Symbol> symbols = {};
+        for (s64 i = 0; i < top.count; i++) {
+            Lsp_Symbol symbol = {};
+            if (!lsp_symbol_now(s, &l, answer, top[i].declaration, -1, &symbol)) continue;
+            s32 parent = (s32)symbols.count;
+            array_add(&symbols, symbol);
+            const Lsp_Slice<s32> members = x->declarations[top[i].declaration].members;
+            for (s64 k = 0; k < members.count; k++) {
+                if (lsp_symbol_now(s, &l, answer, members[k], parent, &symbol)) array_add(&symbols, symbol);
+            }
+        }
+        Json_Writer w = {};
+        lsp_begin_answer(&w, id);
+        json_write_key(&w, str("result"));
+        lsp_write_document_symbols(&w, symbols, s->hierarchical_symbols);
+        json_end_object(&w);
+        lsp_send_writer(s, &w);
+        array_free(&symbols);
+        array_free(&top);
+    }
+    lsp_lookups_free(&l);
+}
+
+// A symbol of the workspace's and its file's key, which they're sorted and
+// told apart by.
+struct Lsp_Workspace_Symbol {
+    String key;
+    Lsp_Symbol symbol;
+};
+
+// Two names with their ASCII letters folded to lower case (lsp_fold_byte,
+// lsp_navigation.cpp's, which the unity build has before this file), byte
+// by byte, a shorter one before a longer one it starts.
+static int lsp_folded_order(String x, String y) {
+    s64 n = x.count < y.count ? x.count : y.count;
+    for (s64 i = 0; i < n; i++) {
+        u8 a = lsp_fold_byte(x.data[i]), b = lsp_fold_byte(y.data[i]);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return x.count < y.count ? -1 : x.count > y.count ? 1 : 0;
+}
+
+// By name, its case folded, then by file (lsp_key_order), then by the
+// name's place: 0 for two that are the same declaration, at the same place
+// of the same file's text now (whose bytes there are the name).
+static int lsp_compare_workspace_symbols(const void *a, const void *b) {
+    const Lsp_Workspace_Symbol *x = (const Lsp_Workspace_Symbol *)a, *y = (const Lsp_Workspace_Symbol *)b;
+    int c = lsp_folded_order(x->symbol.name, y->symbol.name);
+    if (!c) c = lsp_key_order(x->key, y->key);
+    if (!c) c = lsp_compare_positions(x->symbol.name_start, y->symbol.name_start);
+    return c;
+}
+
+// workspace/symbol (design, section 5): the project's top-level
+// declarations whose names hold the query's bytes in order, ASCII letters
+// in either case (lsp_matches; an empty query, every one). From every
+// program's index, in its project files alone: Basic's and a library's
+// declarations, read-only, are no part of the project to search. Each
+// still there now, at its name (lsp_location_now), the place the editor
+// lands on; each once, though every program that reads its file has it,
+// known by its file and its name's place now, as references know a
+// declaration; sorted by name, its case folded, then file, then place.
+// [] when none is, before any check has answered too.
+static void lsp_workspace_symbol(Lsp_Server *s, const Json *id, const Json *params) {
+    String query = {};
+    if (!json_string(json_get(params, "query"), &query)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS, str("workspace/symbol's params need a query"));
+        return;
+    }
+    Lsp_Lookups l = {};
+    Array<Lsp_Workspace_Symbol> found = {};
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        const Program_Answer *answer = lsp_program_answer(s, s->workspace.programs[i].id);
+        if (!answer || !answer->index) continue;
+        const Lsp_Index *x = answer->index;
+        for (s32 d = 0; d < (s32)x->declarations.count; d++) {
+            const Lsp_Index_Declaration *decl = &x->declarations[d];
+            if (decl->visibility == LSP_VISIBILITY_NONE || !x->files[decl->file].project ||
+                !lsp_matches(decl->name, query)) {
+                continue;
+            }
+            Lsp_Location name = {};
+            if (!lsp_location_now(s, &l, answer, decl->file, decl->at, decl->at + decl->name.count, LSP_STILL_NAME,
+                                  &name)) {
+                continue;
+            }
+            Lsp_Symbol symbol = {decl->name, lsp_symbol_kind(decl->kind), name.uri, name.start, name.end,
+                                 name.start, name.end, -1};
+            array_add(&found, Lsp_Workspace_Symbol{name.key, symbol});
+        }
+    }
+    if (found.count > 1) {
+        qsort(found.data, (size_t)found.count, sizeof(found[0]), lsp_compare_workspace_symbols);
+    }
+    Array<Lsp_Symbol> symbols = {};
+    for (s64 i = 0; i < found.count; i++) {
+        if (i > 0 && lsp_compare_workspace_symbols(&found[i - 1], &found[i]) == 0) continue;
+        array_add(&symbols, found[i].symbol);
+    }
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    lsp_write_workspace_symbols(&w, symbols);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+    array_free(&symbols);
+    array_free(&found);
+    lsp_lookups_free(&l);
+}
+
 // ---------------------------------------------------------------------------
 // Requests and notifications
 
@@ -2824,6 +3020,10 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_bool(&w, true);
     json_write_key(&w, str("documentHighlightProvider"));
     json_write_bool(&w, true);
+    json_write_key(&w, str("documentSymbolProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("workspaceSymbolProvider"));
+    json_write_bool(&w, true);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -2891,6 +3091,10 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         lsp_references(s, id, params);
     } else if (string_eq(method, str("textDocument/documentHighlight"))) {
         lsp_document_highlight(s, id, params);
+    } else if (string_eq(method, str("textDocument/documentSymbol"))) {
+        lsp_document_symbol(s, id, params);
+    } else if (string_eq(method, str("workspace/symbol"))) {
+        lsp_workspace_symbol(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));
