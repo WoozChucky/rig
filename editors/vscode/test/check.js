@@ -3525,6 +3525,7 @@ function reset() {
         searches: [],            // findFiles' calls: the arguments of each
         rigs: [],                // the stand-in compilers started (withStandIn): { cwd, args, ended }
         output: [],              // the lines written to the output channel Rig
+        channels: [],            // the output channels made, in order (createOutputChannel)
         contexts: {},            // the context keys set with setContext, by name
         clients: [],             // the language clients made (FakeClient), in order
         clientLog: [],           // what they did, in order: 'start N', 'started N' and 'stop N', N a client's index in clients
@@ -3791,21 +3792,38 @@ const vscodeStub = {
             });
             return Promise.resolve(task({ report() {} }, token));
         },
-        // A channel disposed of takes no more lines: VS Code's throws.
-        createOutputChannel: (name) => {
-            let closed = false;
+        // Each channel made is recorded in stub.channels too, with the
+        // options it was made with; disposing of one sets its `disposed`.
+        // A channel disposed of takes no more lines: VS Code's throws. Its
+        // appendLine writes to stub.output; a log channel's levels (info(),
+        // error() and the rest, which the language client writes with) to
+        // the channel's own `lines`.
+        createOutputChannel: (name, options) => {
+            const open = () => {
+                if (channel.disposed) throw new Error('Channel has been closed');
+            };
             const channel = {
                 name,
+                options,
+                disposed: false,
+                lines: [],
                 appendLine: (line) => {
-                    if (closed) throw new Error('Channel has been closed');
+                    open();
                     stub.output.push(line);
                 },
                 show: () => (stub.outputShown = true),
                 dispose() {
-                    closed = true;
+                    channel.disposed = true;
                 },
             };
+            for (const level of ['trace', 'debug', 'info', 'warn', 'error']) {
+                channel[level] = (line) => {
+                    open();
+                    channel.lines.push(line);
+                };
+            }
             activated.channels[name] = channel;
+            stub.channels.push(channel);
             return channel;
         },
         // The view's tree data provider is recorded, by the view's id, and
@@ -3904,8 +3922,12 @@ const CLIENT_STATE = { Stopped: 1, Running: 2, Starting: 3, StartFailed: 4 };
 //   so itself first, as an error shown whatever revealOutputChannelOn says
 //   (error() with 'force');
 // - its stop() refuses (throws) to stop a client that isn't running: one
-//   starting, or whose start failed;
-// - its state is one of CLIENT_STATE's.
+//   starting, or whose start failed. Stopping one that's starting still
+//   ends its server, as the real one's does: that start fails at once;
+// - its state is one of CLIENT_STATE's;
+// - it logs to clientOptions.outputChannel, or, without one, to a channel
+//   of its own, named clientOptions.outputChannelName, which it makes as
+//   it starts or logs an error, and disposes of as it stops, when it does.
 //
 // getFeature('textDocument/inlayHint') gives the inlay hint feature (any
 // other, nothing), whose getProvider(document) gives the first of
@@ -3920,16 +3942,35 @@ class FakeClient {
         this.index = stub.clients.length;
         stub.clients.push(this);
     }
+    get outputChannel() {
+        if (!this.channel) {
+            this.channel =
+                this.clientOptions.outputChannel ||
+                vscodeStub.window.createOutputChannel(this.clientOptions.outputChannelName || this.name, { log: true });
+        }
+        return this.channel;
+    }
     async start() {
         stub.clientLog.push(`start ${this.index}`);
         this.state = CLIENT_STATE.Starting;
+        this.outputChannel.info(`starting ${this.name}`);
         const options = this.clientOptions.initializationOptions;
         this.initialized = typeof options === 'function' ? options() : options;
-        if (stub.clientStartDelay) await sleep(stub.clientStartDelay);
-        if (stub.clientStart !== undefined) {
+        // The wait ends early when stop() ends the server meanwhile.
+        if (stub.clientStartDelay) {
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, stub.clientStartDelay);
+                this.end = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+            });
+        }
+        const failure = this.ended ? new Error('the server ended') : stub.clientStart;
+        if (failure !== undefined) {
             this.state = CLIENT_STATE.StartFailed;
-            this.error(`${this.name} client: couldn't create connection to server.`, stub.clientStart, 'force');
-            throw stub.clientStart;
+            this.error(`${this.name} client: couldn't create connection to server.`, failure, 'force');
+            throw failure;
         }
         this.state = CLIENT_STATE.Running;
         this.started = true;
@@ -3938,12 +3979,19 @@ class FakeClient {
     async stop() {
         stub.clientLog.push(`stop ${this.index}`);
         if (this.state !== CLIENT_STATE.Running && this.state !== CLIENT_STATE.Stopped) {
+            if (this.state === CLIENT_STATE.Starting && this.end) {
+                this.ended = true;
+                this.end();
+            }
             throw new Error(`Client is not running and can't be stopped. It's current state is: ${this.state}`);
         }
         this.state = CLIENT_STATE.Stopped;
         this.stopped = true;
+        if (this.channel && this.channel !== this.clientOptions.outputChannel) this.channel.dispose();
+        this.channel = undefined;
     }
     error(message, data, showNotification = true) {
+        this.outputChannel.error(message);
         if (showNotification === 'force') vscodeStub.window.showErrorMessage(message, 'Go to output');
     }
     createDefaultErrorHandler() {
@@ -4525,7 +4573,8 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
             const options = client.clientOptions;
             assert.deepStrictEqual(options.documentSelector, [{ scheme: 'file', language: 'rig' }]);
             assert.strictEqual(options.diagnosticCollectionName, 'rig');
-            assert.strictEqual(options.outputChannelName, 'Rig Language Server');
+            assert.strictEqual(options.outputChannel.name, 'Rig Language Server');
+            assert.deepStrictEqual(options.outputChannel.options, { log: true });
             assert.strictEqual(options.revealOutputChannelOn, 4);
             assert.strictEqual(options.initializationFailedHandler(), false);
             assert.strictEqual(options.synchronize, undefined, 'the client sends settings of its own');
@@ -4607,9 +4656,11 @@ check('rig lsp starts once the workspace is a Rig one', async () => {
 
 // The client restarts a rig lsp that stops, and says so, whatever
 // revealOutputChannelOn says, but not while the extension starts it: a
-// start that fails is the extension's to say (see the next checks), and
-// one that stops as it starts isn't started again. Once it's running, the
-// client handles it as it would by default.
+// start that fails is the extension's to say (see 'a rig lsp that can't
+// start is said once, with what it needs', and with the real client, 'the
+// real client runs a rig lsp that can't start once, and only the extension
+// says so'), and one that stops as it starts isn't started again. Once it's
+// running, the client handles it as it would by default.
 check('a rig lsp that stops as it starts isn\'t restarted, and only the extension says so', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -5123,6 +5174,94 @@ check('a rig lsp that can\'t start is said once, with what it needs', async () =
             assert.strictEqual(server.client, stub.clients[1]);
             assert.ok(stub.clients[1].started);
         });
+        // A .cmd wrapper in rig.compilerPath, which the client can't spawn
+        // on Windows, where it needs a shell: said as the tasks say it, and
+        // not as a rig too old. Elsewhere it's a program like any other.
+        reset();
+        const wrapper = fakeRig(dir, 'rig.cmd');
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = wrapper;
+        stub.clientStart = new Error('spawn EINVAL');
+        await withActivation(async () => {
+            const advice =
+                process.platform === 'win32'
+                    ? 'A .bat or .cmd file needs a shell; set rig.compilerPath to rig.exe itself.'
+                    : 'A rig from 0.6.0 or before has no rig lsp; update it.';
+            assert.deepStrictEqual(stub.errors, [`Rig: couldn't run ${wrapper}: spawn EINVAL. ${advice}`]);
+        });
+    });
+});
+
+// rig lsp's log is one output channel, Rig Language Server: every client
+// writes to it, through a start that failed, another compiler and a
+// restart, and it goes as the extension stops.
+check('rig lsp\'s log is one channel, kept through failed starts and restarts', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        stub.clientStart = new Error('spawn EINVAL');
+        const logs = () => stub.channels.filter((channel) => channel.name === 'Rig Language Server');
+        await withActivation(async (server) => {
+            assert.strictEqual(server.client, null);
+            stub.clientStart = undefined;
+            stub.compilerPath = fakeRig(dir, path.join('other', RIG_FILE));
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            await server.restart();
+            assert.strictEqual(stub.clients.length, 3);
+            assert.ok(server.client === stub.clients[2] && server.client.started);
+            const [log] = logs();
+            assert.deepStrictEqual(logs(), [log], 'more than one channel Rig Language Server');
+            assert.strictEqual(log.disposed, false);
+            for (const client of stub.clients) assert.strictEqual(client.clientOptions.outputChannel, log);
+        });
+        assert.deepStrictEqual(logs().map((channel) => channel.disposed), [true]);
+    });
+});
+
+// A rig lsp that never answers initialize (a wrapper script that waits on
+// its input, say) holds nothing up for good: its start is given up after
+// startTimeout, said as a start that failed, and the client stopped, which
+// ends it; another compiler then starts rig lsp. A client starting rig lsp
+// again after a crash is waited for as long at most: deactivate resolves.
+check('a rig lsp that never answers is given up, and holds nothing up', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        stub.clientStartDelay = 10000;
+        await withActivation(async (server) => {
+            server.startTimeout = 100;
+            await server.start();
+            assert.deepStrictEqual(stub.errors, [
+                `Rig: couldn't run ${rig}: rig lsp didn't answer in 0.1 s. A rig from 0.6.0 or before has no rig lsp; update it.`,
+            ]);
+            assert.strictEqual(server.client, null);
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'stop 0']);
+            await until('the stop to end its server', () => stub.clients[0].state === CLIENT_STATE.StartFailed);
+            stub.clientStartDelay = 0;
+            stub.compilerPath = fakeRig(dir, path.join('other', RIG_FILE));
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            const client = server.client;
+            assert.ok(client === stub.clients[1] && client.started);
+            // The client starts it again after a crash, and that start never
+            // ends.
+            let answer;
+            client.state = CLIENT_STATE.Starting;
+            client.start = () => new Promise((resolve) => (answer = resolve));
+            let timer;
+            const late = new Promise((resolve) => (timer = setTimeout(resolve, 5000, 'late')));
+            try {
+                const ended = await Promise.race([loadExtension().deactivate().then(() => 'done'), late]);
+                assert.strictEqual(ended, 'done', 'deactivate waits for a start that never ends');
+            } finally {
+                clearTimeout(timer);
+                if (answer) answer(); // so the queue goes on, whatever happened
+            }
+            assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
+        }, false);
     });
 });
 
@@ -5233,8 +5372,8 @@ check('in Restricted Mode rig lsp runs no #run, with a rig from outside the work
 // a user rig.compilerPath with ${workspaceFolder} or a relative path (a
 // workspace's own isn't given, VS Code's rule), a PATH entry into the
 // folder, one that's a link into it, as its real path shows, one into the
-// real folder of a folder opened through a link, and one into a folder
-// other than the first. That's no error: one line in the output channel
+// real folder of a folder opened through a link, one into a folder other
+// than the first, and on Windows one by the folder's short name. That's no error: one line in the output channel
 // Rig, once, however often the server looks again; and so is there being
 // no rig outside at all, or a user rig.compilerPath naming none, or one
 // that isn't a path. A relative PATH entry names no rig: the extension
@@ -5275,6 +5414,12 @@ check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s sai
             ['a PATH entry in the second folder', '', [path.dirname(secondRig)], inWorkspace(secondRig), [folder, second]],
             ['a relative PATH entry', '', ['bin'], NO_OUTSIDE_RIG],
         ];
+        // On Windows a PATH entry may name the folder by its short (8.3)
+        // name, as PATH entries often do (C:\PROGRA~1): its real path is the
+        // long one. A volume that keeps no short names can't give one, which
+        // is said once the other cases have passed.
+        const short = process.platform === 'win32' ? shortPath(path.dirname(rig)) : '';
+        if (short.includes('~')) cases.push(['a PATH entry by its short name', '', [short], inWorkspace(path.join(short, RIG_FILE))]);
         const cwd = process.cwd();
         for (const [what, setting, searched, line, folders = [folder]] of cases) {
             reset();
@@ -5301,8 +5446,17 @@ check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s sai
                 process.chdir(cwd);
             }
         }
+        if (process.platform === 'win32' && !short.includes('~')) {
+            throw new Skipped(`the volume gives ${path.dirname(rig)} no short name: the other cases passed`);
+        }
     });
 });
+
+// `file`'s short (8.3) path, as cmd's %~s gives it, on Windows: the path as
+// it is where the volume keeps no short names.
+function shortPath(file) {
+    return require('child_process').execSync(`for %I in ("${file}") do @echo %~sI`, { encoding: 'utf8', windowsHide: true }).trim();
+}
 
 // The line is said once till the reason changes: another reason is said
 // at once, and so is the same one again once a compiler was found between.
@@ -5832,7 +5986,7 @@ function samePlace(file) {
 // Resolves with { phases, status, log }: what rig lsp published before
 // each rig/idle's answer, a Map from each file (samePlace) to the last
 // diagnostics it got; the status it exited with; and what it wrote to
-// stderr, its log.
+// stderr, its log. It fails if the log says a setting was refused.
 async function runServer(folder, settingsChanges = []) {
     return withActivation(async (server) => {
         const client = server.client;
@@ -5909,7 +6063,10 @@ async function runServer(folder, settingsChanges = []) {
             }
             await request('shutdown');
             send({ method: 'exit' });
-            return { phases, status: await status, log };
+            const result = { phases, status: await status, log };
+            // rig lsp only logs a setting it can't read, and keeps its own.
+            assert.doesNotMatch(log, /the settings? \w* ?must be/, `rig lsp refused a setting:\n${log}`);
+            return result;
         } finally {
             clearTimeout(timer);
             child.kill(); // ended already, unless a request failed
@@ -5943,7 +6100,9 @@ function serverFolder(dir) {
 // Every file's errors, world.rig's though no editor opened it, before
 // rig/idle's answer; in a trusted workspace run.rig's #run runs, and the
 // check that ran it ends without an answer, which is said on its first
-// line. rig.check off, sent as a change, clears every file's.
+// line. rig.check off, sent as a change, clears every file's. A rig.main
+// (main.rig, a program as it is) and a rig.checkTimeout of the folder's
+// are sent as rig lsp takes them: it refuses neither (runServer).
 check('rig lsp, started as the extension starts it, shows a program\'s errors in every file and takes the settings', async () => {
     const rig = realRig();
     await withAsyncScratch(async (dir) => {
@@ -5951,8 +6110,11 @@ check('rig lsp, started as the extension starts it, shows a program\'s errors in
         reset();
         stub.compilerPath = rig;
         stub.folders = [fakeFolder(dir)];
+        stub.mains[dir] = 'main.rig';
+        stub.checkTimeouts[dir] = 60;
         const { forTests } = loadExtension();
         const off = { ...forTests.serverSettings(), check: 'off' };
+        assert.deepStrictEqual([off.main, off.checkTimeout], [[path.join(dir, 'main.rig')], 60]);
         const { phases, status, log } = await runServer(dir, [off]);
         const [first, cleared] = phases;
         const where = `\nrig lsp's log:\n${log}`;
@@ -7142,19 +7304,25 @@ check('an action runs the rig of its project\'s workspace folder', async () => {
 
 // A file of a nested project, whose src has a lock of its own, as
 // tests/build/workspace_project has: the view shows that project, and the
-// actions run there, not in the workspace folder.
+// actions run there, not in the workspace folder. rig lsp is told of that
+// project's rig.lock.
 check('the actions run in a nested project\'s directory', async () => {
-    await withActions(async (dir) => {
+    await withActions(async (dir, view) => {
         const src = path.join(dir, 'src');
         fs.mkdirSync(src);
         writeActionStandIns(src);
         fs.writeFileSync(path.join(src, 'rig.lock'), ACTIONS_LOCK);
         stub.document = fakeDocument(path.join(src, 'a.rig'), 'main :: () {}\n');
+        // rig lsp runs, Node standing in for rig.
+        fire('configuration', settingsChanged('rig.compilerPath'));
+        await view.server.start();
         stub.inputs = ['file://x@v1', ''];
         await addLibrary();
         await fetchLibraries();
+        await view.server.start();
         assert.deepStrictEqual(stub.pickLists, []);
         assert.deepStrictEqual([actions(dir), actions(src)], [[], [['get', 'file://x@v1'], ['fetch']]]);
+        assert.deepStrictEqual(view.server.client.notifications.slice(-1), [lockChangedNotification(path.join(src, 'rig.lock'))]);
         await rigsEnded();
     });
 });

@@ -329,13 +329,14 @@ function endProcess(child) {
 
 // What to say when the compiler, `program`, couldn't be started, Node's
 // error `e` (whose message is often as short as "spawn EINVAL"). For a .bat
-// or .cmd file on Windows, also what to do about it.
-function compilerFailure(program, e) {
-    let text = `couldn't run ${program}: ${e.message}`;
+// or .cmd file on Windows, also what to do about it; otherwise `advice`,
+// the caller's guess at what to do, if any.
+function compilerFailure(program, e, advice) {
+    const text = `couldn't run ${program}: ${e.message}`;
     if (windows && /^\.(bat|cmd)$/i.test(path.extname(program))) {
-        text += '. A .bat or .cmd file needs a shell; set rig.compilerPath to rig.exe itself.';
+        return `${text}. A .bat or .cmd file needs a shell; set rig.compilerPath to rig.exe itself.`;
     }
-    return text;
+    return advice ? `${text}. ${advice}` : text;
 }
 
 // --- The terminal a task runs in --------------------------------------------
@@ -913,7 +914,8 @@ function debugFile(uri) {
 //   rig lsp, and starts it anew from it. So does the same one rebuilt,
 //   once a build is done writing its file (RigServer.watchCompiler).
 // - Failures. No compiler, or a rig lsp that can't start (rig can't run,
-//   or it's from before rig lsp), is said once, with the button to the
+//   it's from before rig lsp, or it doesn't answer within
+//   SERVER_START_TIMEOUT), is said once, with the button to the
 //   setting rig.compilerPath, by the extension alone: the client neither
 //   says it nor starts it again (RigClient). With no compiler, a bin/rig
 //   that a build makes in a folder starts it, once the build is done with
@@ -1097,6 +1099,12 @@ const FILE_CHANGED = 2;
 // written can't start.
 const COMPILER_DELAY = 1000;
 
+// How long, in milliseconds, rig lsp has to answer initialize. The client
+// waits for good, and a program that never answers (a wrapper script that
+// waits on its input, a rig lsp stuck before it answers) would hold every
+// change and stop queued after its start for good too.
+const SERVER_START_TIMEOUT = 30000;
+
 // The language client, but for what it does while the extension starts it
 // or stops it, when `running` is false. By default it starts again a rig
 // lsp that stops, even one that stops as it starts (a rig from before rig
@@ -1144,6 +1152,8 @@ class RigServer {
         this.watcher = null;      // the watcher of the compiler's file (watchCompiler), or null
         this.watched = null;      // the compiler it watches
         this.rebuilt = undefined; // its wait for a build to be done writing the compiler
+        this.log = null;          // rig lsp's log, the output channel Rig Language Server, once made
+        this.startTimeout = SERVER_START_TIMEOUT; // how long rig lsp has to answer initialize
     }
 
     // Queues `work`, which runs once everything queued before it is done,
@@ -1259,11 +1269,19 @@ class RigServer {
     // runs. A .rig file on disk is the server's: an untitled one, or a
     // diff view's, isn't checked. The settings are asked for as the client
     // starts, and again as it starts rig lsp anew after it stopped, and are
-    // what rig lsp last got then. A start that fails leaves no client.
+    // what rig lsp last got then. A start that fails, or that rig lsp
+    // doesn't answer in time, leaves no client.
+    //
+    // Every client logs to the one channel Rig Language Server, made with
+    // the first and disposed of as the server stops (stop). A client's own
+    // would be made anew by each restart, the log so far gone with it, and
+    // left behind by a start that failed: the client disposes of its
+    // channel as it stops, and refuses to stop one that never ran.
     async startClient(compiler) {
         const folders = vscode.workspace.workspaceFolders || [];
         const options = { windowsHide: true };
         if (folders.length) options.cwd = folders[0].uri.fsPath;
+        if (!this.log) this.log = vscode.window.createOutputChannel('Rig Language Server', { log: true });
         const client = new RigClient(
             'rig',
             'Rig Language Server',
@@ -1272,7 +1290,7 @@ class RigServer {
                 documentSelector: [{ scheme: 'file', language: 'rig' }],
                 diagnosticCollectionName: 'rig',
                 // rig lsp's log; the channel Rig stays the extension's own.
-                outputChannelName: 'Rig Language Server',
+                outputChannel: this.log,
                 revealOutputChannelOn: RevealOutputChannelOn.Never,
                 initializationOptions: () => {
                     const settings = serverSettings();
@@ -1290,14 +1308,15 @@ class RigServer {
             },
         );
         try {
-            await client.start();
+            await this.answered(client.start());
         } catch (e) {
             // The client rejects with a string, not an Error, when the
             // program can't be spawned.
             const reason = e instanceof Error ? e : new Error(String(e));
-            compilerError(`Rig: ${compilerFailure(compiler, reason)}. A rig from 0.6.0 or before has no rig lsp; update it.`);
+            compilerError(`Rig: ${compilerFailure(compiler, reason, 'A rig from 0.6.0 or before has no rig lsp; update it.')}`);
             // The client's stop ends the process it may have started, though
-            // it refuses (throws) to stop a client that never ran.
+            // it refuses (throws) to stop a client that never ran, or one
+            // still waiting for initialize's answer.
             try {
                 await client.stop();
             } catch {
@@ -1307,6 +1326,16 @@ class RigServer {
         }
         client.running = true;
         this.client = client;
+    }
+
+    // `starting`, a client's start(), or a rejection saying rig lsp didn't
+    // answer, once startTimeout has passed without its end.
+    answered(starting) {
+        let timer;
+        const late = new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`rig lsp didn't answer in ${this.startTimeout / 1000} s`)), this.startTimeout);
+        });
+        return Promise.race([starting, late]).finally(() => clearTimeout(timer));
     }
 
     // Sends rig lsp the settings, when they're not as it last got them.
@@ -1384,13 +1413,17 @@ class RigServer {
         });
     }
 
-    // Stops rig lsp for good, once what's queued before is done; what's
-    // queued after does nothing.
+    // Stops rig lsp for good, once what's queued before is done, and
+    // disposes of its log; what's queued after does nothing.
     stop() {
         this.stopped = true;
         clearTimeout(this.timer);
         this.watchCompiler(null);
-        return this.run(() => this.stopClient());
+        return this.run(async () => {
+            await this.stopClient();
+            if (this.log) this.log.dispose();
+            this.log = null;
+        });
     }
 
     // Stops the running rig lsp, if any. The client stops it, and whatever
@@ -1398,14 +1431,16 @@ class RigServer {
     // all the same. From here on, the client starts nothing again
     // (RigClient). One starting rig lsp again after a crash refuses to stop
     // until that start is over, and would run on after it, unseen: it's
-    // waited for, whatever its outcome.
+    // waited for, whatever its outcome, for startTimeout at most; after
+    // that, the client's stop still ends the process, though it refuses to
+    // stop the client.
     async stopClient() {
         const client = this.client;
         if (!client) return;
         this.client = null;
         this.sent = undefined;
         client.running = false;
-        if (client.state === State.Starting) await client.start().catch(() => {});
+        if (client.state === State.Starting) await this.answered(client.start()).catch(() => {});
         try {
             await client.stop();
         } catch {
