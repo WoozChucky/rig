@@ -1,0 +1,293 @@
+// Network's timeouts over the loopback interface: a read and a write that
+// run out of time give TIMED_OUT, on both systems, and the stream goes on
+// working; an accept and a UDP receive take the read timeout too; how a
+// timeout and non-blocking mode meet; the values that are refused or cut;
+// and a connect's own timeout, against a listener whose queue is full
+// (Linux) and a port that refuses.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// text's bytes as a view, for stream_write.
+bytes_of :: (text: string) -> []u8 {
+    view: []u8;
+    view.data = text.data;
+    view.count = text.count;
+    return view;
+}
+
+// The count bytes at data as a view.
+view_of :: (data: *u8, count: int) -> []u8 {
+    view: []u8;
+    view.data = data;
+    view.count = count;
+    return view;
+}
+
+// A listener on the IPv4 loopback's port 0, with a queue of backlog, and
+// where it is.
+listen_here :: (t: *Test_State, backlog: int = 128) -> Tcp_Listener, Endpoint {
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0), backlog);
+    expect_equal(t, error, Net_Error.NONE);
+    where, error2 := local_endpoint(listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    return listener, where;
+}
+
+// A connection over the IPv4 loopback: the listener, the client's end and
+// the server's end. False, with t failed, when it couldn't be made.
+connect_pair :: (t: *Test_State, listener: *Tcp_Listener, client: *Tcp_Stream, server: *Tcp_Stream) -> bool {
+    where: Endpoint;
+    listener.*, where = listen_here(t);
+    error: Net_Error;
+    client.*, error = tcp_connect(where);
+    if !expect_equal(t, error, Net_Error.NONE) { return false; }
+    from: Endpoint;
+    server.*, from, error = tcp_accept(listener.*);
+    return expect_equal(t, error, Net_Error.NONE);
+}
+
+// The milliseconds since timer started.
+elapsed_ms :: (timer: Timer) -> int {
+    return timer_elapsed_ns(timer) / 1000000;
+}
+
+test_read_timeout :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+
+    expect_equal(t, set_read_timeout(server.socket, 100), Net_Error.NONE);
+    buffer: [8]u8;
+    timer := timer_start();
+    n, error := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect(t, elapsed_ms(timer) >= 100, "it waited the 100 ms");
+
+    // The stream goes on: what is sent after is read.
+    expect_equal(t, stream_write_all(client, bytes_of("late")), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 4);
+    expect_equal(t, error, Net_Error.NONE);
+    // A second timeout, and the stream still goes on.
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect_equal(t, stream_write_all(client, bytes_of("again")), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 5);
+    expect_equal(t, error, Net_Error.NONE);
+
+    // -1 takes the limit away: the read waits for the data.
+    expect_equal(t, set_read_timeout(server.socket, -1), Net_Error.NONE);
+    expect_equal(t, stream_write_all(client, bytes_of("x")), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 1);
+    expect_equal(t, error, Net_Error.NONE);
+}
+
+// A write that can't go on for the timeout gives TIMED_OUT, and once the
+// peer reads, writing goes on.
+test_write_timeout :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+
+    // A small send buffer fills sooner. The peer's receive buffer is left
+    // as it is: one smaller than the loopback's segment makes Linux hold
+    // back the window it opens when read, and the writer waits for its
+    // probes, seconds apart.
+    expect_equal(t, set_send_buffer(client.socket, 8192), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(client.socket, 100), Net_Error.NONE);
+    data: [65536]u8;
+    error := Net_Error.NONE;
+    total := 0;
+    tries := 0;
+    timer: Timer;
+    while error == .NONE && tries < 10000 {
+        timer = timer_start();
+        n := 0;
+        n, error = stream_write(client, view_of(*data[0], 65536));
+        total += n;
+        tries += 1;
+    }
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect(t, elapsed_ms(timer) >= 100, "the last write waited the 100 ms");
+    expect(t, total > 0, "some was written first");
+
+    // stream_write_all stops at the timeout too.
+    expect_equal(t, stream_write_all(client, view_of(*data[0], 65536)), Net_Error.TIMED_OUT);
+
+    // The peer reads all there is, and writing goes on.
+    expect_equal(t, set_read_timeout(server.socket, 200), Net_Error.NONE);
+    buffer: [65536]u8;
+    drained := 0;
+    error2 := Net_Error.NONE;
+    reads := 0;
+    while error2 == .NONE && reads < 10000 {
+        n := 0;
+        n, error2 = stream_read(server, view_of(*buffer[0], 65536));
+        drained += n;
+        reads += 1;
+    }
+    expect_equal(t, error2, Net_Error.TIMED_OUT);
+    expect(t, drained > 0, "the peer read some");
+    sent, error3 := stream_write(client, view_of(*data[0], 1));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, sent, 1);
+}
+
+// tcp_accept and a UDP receive wait no longer than the read timeout.
+test_accept_and_udp_timeouts :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    expect_equal(t, set_read_timeout(listener.socket, 50), Net_Error.NONE);
+    timer := timer_start();
+    nobody, from, error := tcp_accept(listener);
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect(t, elapsed_ms(timer) >= 50, "it waited the 50 ms");
+    client, error2 := tcp_connect(where);
+    defer stream_close(*client);
+    expect_equal(t, error2, Net_Error.NONE);
+    server, from2, error3 := tcp_accept(listener);
+    defer stream_close(*server);
+    expect_equal(t, error3, Net_Error.NONE);
+
+    udp, error4 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*udp);
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, set_read_timeout(udp.socket, 50), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(udp.socket, 50), Net_Error.NONE);
+    buffer: [8]u8;
+    got, error5 := udp_receive(udp, view_of(*buffer[0], 8));
+    expect_equal(t, error5, Net_Error.TIMED_OUT);
+    got2, sender, error6 := udp_receive_from(udp, view_of(*buffer[0], 8));
+    expect_equal(t, error6, Net_Error.TIMED_OUT);
+    here, error7 := local_endpoint(udp.socket);
+    sent, error8 := udp_send_to(udp, bytes_of("me"), here);
+    expect_equal(t, error8, Net_Error.NONE);
+    got2, sender, error6 = udp_receive_from(udp, view_of(*buffer[0], 8));
+    expect_equal(t, error6, Net_Error.NONE);
+    expect_equal(t, got2, 2);
+}
+
+// Non-blocking mode drops the timeouts, so a read doesn't wait; a timeout
+// set after makes the socket blocking again, waiting up to it.
+test_timeout_and_non_blocking :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    buffer: [8]u8;
+
+    expect_equal(t, set_read_timeout(server.socket, 5000), Net_Error.NONE);
+    expect_equal(t, set_non_blocking(server.socket, true), Net_Error.NONE);
+    timer := timer_start();
+    n, error := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, error, Net_Error.WOULD_BLOCK);
+    expect(t, elapsed_ms(timer) < 2500, "a non-blocking read doesn't wait");
+
+    expect_equal(t, set_read_timeout(server.socket, 50), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect_equal(t, set_read_timeout(server.socket, -1), Net_Error.NONE);
+    expect_equal(t, stream_write_all(client, bytes_of("ok")), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 2);
+    expect_equal(t, error, Net_Error.NONE);
+}
+
+// A timeout below -1 is INVALID; one longer than the system's longest is
+// cut to it, and doesn't end the program; a zeroed socket is INVALID; a
+// timeout of 0 doesn't wait.
+test_timeout_values :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+
+    expect_equal(t, set_read_timeout(server.socket, -2), Net_Error.INVALID);
+    expect_equal(t, set_write_timeout(server.socket, -(1 << 40)), Net_Error.INVALID);
+    expect_equal(t, set_read_timeout(server.socket, 1 << 40), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(server.socket, 1 << 62), Net_Error.NONE);
+    expect_equal(t, stream_write_all(client, bytes_of("x")), Net_Error.NONE);
+    buffer: [8]u8;
+    n, error := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 1);
+    expect_equal(t, error, Net_Error.NONE);
+    sent, error2 := stream_write(server, bytes_of("y"));
+    expect_equal(t, sent, 1);
+    expect_equal(t, error2, Net_Error.NONE);
+
+    expect_equal(t, set_read_timeout(server.socket, 0), Net_Error.NONE);
+    timer := timer_start();
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, error, Net_Error.TIMED_OUT);
+    expect(t, elapsed_ms(timer) < 1000, "a timeout of 0 doesn't wait");
+
+    z: Socket;
+    expect_equal(t, set_read_timeout(z, 100), Net_Error.INVALID);
+    expect_equal(t, set_write_timeout(z, 100), Net_Error.INVALID);
+
+    // A connect's timeout too: below -1 INVALID, very long cut.
+    where, error3 := local_endpoint(listener.socket);
+    stream, error4 := tcp_connect(where, -2);
+    expect_equal(t, error4, Net_Error.INVALID);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+    stream, error4 = tcp_connect(where, 1 << 40);
+    expect_equal(t, error4, Net_Error.NONE);
+    stream_close(*stream);
+}
+
+// Over the loopback a connect is accepted or refused at once, but for a
+// listener whose queue is full: Linux drops the SYN, and the connect waits.
+test_connect_timeout :: (t: *Test_State) #test {
+    #if OS == .WINDOWS {
+        skip(t, "Windows refuses a full backlog instead of letting a connect hang");
+        return;
+    }
+    listener, where := listen_here(t, 1);
+    defer tcp_listener_close(*listener);
+    streams: [32]Tcp_Stream;
+    result := Net_Error.NONE;
+    taken := 0;
+    timer: Timer;
+    while result == .NONE && taken < 32 {
+        timer = timer_start();
+        streams[taken], result = tcp_connect(where, 200);
+        taken += 1;
+    }
+    expect_equal(t, result, Net_Error.TIMED_OUT);
+    expect(t, elapsed_ms(timer) >= 200, "it waited the 200 ms");
+    expect_equal(t, streams[taken - 1].socket.stored, cast(u64) 0);
+    for i: 0..taken - 1 { stream_close(*streams[i]); }
+}
+
+// A refused connect is REFUSED, before its timeout runs out, not
+// TIMED_OUT. Windows takes about 2 s to say so (it tries the refused SYN
+// again), so the limit is well past that.
+test_connect_timeout_refused :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    tcp_listener_close(*listener);
+    timer := timer_start();
+    stream, error := tcp_connect(where, 8000);
+    expect_equal(t, error, Net_Error.REFUSED);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+    expect(t, elapsed_ms(timer) < 6000, "refused before the timeout");
+}
+
+main :: () {}

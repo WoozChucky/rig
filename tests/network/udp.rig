@@ -326,8 +326,10 @@ test_family_mismatch :: (t: *Test_State) #test {
 }
 
 // A connected socket whose peer's port is closed gets REFUSED from a later
-// send or receive, on both systems. The loop is bounded: the report comes
-// with the ICMP message, a moment after the first send.
+// receive, on both systems (on Linux a send may give it first). The loop is
+// bounded: the report comes with the ICMP message, a moment after the first
+// send; and the receive has a read timeout, so if the report never came the
+// test would fail, not hang.
 test_connected_refused :: (t: *Test_State) #test {
     closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
     expect_equal(t, error, Net_Error.NONE);
@@ -338,6 +340,7 @@ test_connected_refused :: (t: *Test_State) #test {
     defer udp_close(*a);
     expect_equal(t, error2, Net_Error.NONE);
     expect_equal(t, udp_connect(a, dead), Net_Error.NONE);
+    expect_equal(t, set_read_timeout(a.socket, 2000), Net_Error.NONE);
     // The first send meets the closed port; the system's report comes with
     // the ICMP message a moment later, over the loopback at once. Linux gives
     // it to the next send or receive, Windows to the next receive, so sends

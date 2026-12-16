@@ -9,26 +9,32 @@
 //
 //     #import "Network";
 //
-// What it has so far is its addresses, its errors, its sockets, TCP and UDP.
-// address.rig has Address, Endpoint, parse_address, address_to_string,
-// endpoint_to_string, endpoint and the constants IPV4_ANY, IPV4_LOOPBACK,
-// IPV6_ANY and IPV6_LOOPBACK. error.rig has Net_Error, the one enum of what
-// can go wrong, which every call that can fail gives back beside its
-// result, and net_error_string, its text. socket.rig has Socket, the handle
-// the typed ones hold, SYSTEM_SOCKET and the way to and from the system's
-// own handle, local_endpoint, the buffer sizes and net_last_system_error.
-// tcp.rig has Tcp_Listener and Tcp_Stream, tcp_listen, tcp_accept,
-// tcp_connect, stream_read, stream_write, stream_write_all, stream_shutdown,
-// stream_close, tcp_listener_close, peer_endpoint, set_no_delay and
-// set_keep_alive. udp.rig has Udp_Socket, udp_bind, udp_open, udp_send_to,
-// udp_receive_from, udp_connect, udp_send, udp_receive, udp_close and
-// set_broadcast. Nothing here prints, and nothing ends the program: a
-// failure is always returned. Windows' start-up is done by the first call
-// that needs it, so a program has no set-up call to make.
+// What it has so far is its addresses, its errors, its sockets, TCP, UDP
+// and waiting on many sockets. address.rig has Address, Endpoint,
+// parse_address, address_to_string, endpoint_to_string, endpoint and the
+// constants IPV4_ANY, IPV4_LOOPBACK, IPV6_ANY and IPV6_LOOPBACK. error.rig
+// has Net_Error, the one enum of what can go wrong, which every call that
+// can fail gives back beside its result, and net_error_string, its text.
+// socket.rig has Socket, the handle the typed ones hold, SYSTEM_SOCKET and
+// the way to and from the system's own handle, local_endpoint, the buffer
+// sizes, set_non_blocking, set_read_timeout, set_write_timeout and
+// net_last_system_error. tcp.rig has Tcp_Listener and Tcp_Stream,
+// tcp_listen, tcp_accept, tcp_connect, tcp_connect_start,
+// tcp_connect_finish, stream_read, stream_write, stream_write_all,
+// stream_shutdown, stream_close, tcp_listener_close, peer_endpoint,
+// set_no_delay and set_keep_alive. udp.rig has Udp_Socket, udp_bind,
+// udp_open, udp_send_to, udp_receive_from, udp_connect, udp_send,
+// udp_receive, udp_close and set_broadcast. poll.rig has Poll_Events,
+// Poll_Item and net_poll, which waits on many sockets at once. Nothing here
+// prints, and nothing ends the program: a failure is always returned.
+// Windows' start-up is done by the first call that needs it, so a program
+// has no set-up call to make.
 //
 // What allocates: address_to_string and endpoint_to_string hand back
 // memory, from the allocator they are given, the context's unless another
-// is, which the caller frees. Nothing else here allocates.
+// is, which the caller frees. net_poll, given more than POLL_ON_STACK items,
+// takes room for the system's copy of them from the context's allocator and
+// gives it back before it returns. Nothing else here allocates.
 //
 // Network is for programs that run: a #run, or a program that builds
 // others, doesn't get networking. On Linux the compiler carries a statically
@@ -47,3 +53,4 @@
 #load "socket.rig";
 #load "tcp.rig";
 #load "udp.rig";
+#load "poll.rig";

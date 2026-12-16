@@ -23,6 +23,25 @@
 // another program take the port a server is listening on, which Linux's
 // doesn't, and the exclusive form is what lets a server bind again at once
 // after it was restarted.
+//
+// Waiting on many sockets is WSAPoll, with three of its ways put right so
+// that net_poll gives what Linux's poll does. A failed non-blocking connect
+// is not reported by WSAPoll on Windows before 10's version 2004, so an
+// entry that wants to write and has nothing is asked of select, whose
+// exceptfds has always said a connect failed, and is given what newer
+// Windows gives, POLLERR, POLLHUP and POLLWRNORM; a wait with such an entry
+// is cut into pieces of CONNECT_CHECK_MS (poll.rig), so a failure is found
+// within one. When no entry is a socket WSAPoll fails with WSAENOTSOCK,
+// having marked each POLLNVAL, where Linux gives each POLLNVAL as a result:
+// that is taken as the result here. And WSAPoll has no POLLRDHUP: its
+// POLLHUP is the peer's end, graceful or not, which is what HANG_UP means.
+//
+// A call that must not wait (a timeout is kept by polling first, poll.rig)
+// is made with the socket non-blocking for the call and blocking again
+// after, since Winsock has no MSG_DONTWAIT; the caller makes sure the socket
+// is blocking otherwise. Winsock's own timeouts, SO_RCVTIMEO and
+// SO_SNDTIMEO, are never set: a call they end leaves the socket in a state
+// Winsock doesn't define.
 #scope_module
 
 #if OS == .WINDOWS {
@@ -51,6 +70,13 @@
     os_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign ws2_32 "setsockopt";
     os_getsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: *s32) -> s32 #foreign ws2_32 "getsockopt";
     os_ioctlsocket :: (socket: u64, command: u32, argument: *u32) -> s32 #foreign ws2_32 "ioctlsocket";
+    os_wsa_poll :: (entries: *System_Poll, count: u32, timeout: s32) -> s32 #foreign ws2_32 "WSAPoll";
+    os_select :: (ignored: s32, read: *void, write: *void, failed: *void, timeout: *void) -> s32 #foreign ws2_32 "select";
+
+    // kernel32's steady clock, which every program links (spec 10.6): a
+    // count that only goes up, and how many of it make a second.
+    os_query_performance_counter :: (count: *s64) -> s32 #foreign libc "QueryPerformanceCounter";
+    os_query_performance_frequency :: (frequency: *s64) -> s32 #foreign libc "QueryPerformanceFrequency";
 
     // The system's numbers, under the names the module uses for both
     // systems. AF_INET6 is 23 here, 10 on Linux; the rest of a sockaddr's
@@ -92,6 +118,34 @@
 
     // INVALID_SOCKET, ~0.
     INVALID_SYSTEM_SOCKET :: 18446744073709551615;
+
+    // WSAPOLLFD: a socket, the events wanted and the events WSAPoll found,
+    // 16 bytes.
+    System_Poll :: struct {
+        handle: u64;
+        events: s16;
+        returned: s16;
+        padding: s32;
+    }
+
+    // WSAPoll's events, under the names the module uses for both systems:
+    // POLLRDNORM, POLLWRNORM, POLLERR, POLLHUP and POLLNVAL. Windows has no
+    // POLLRDHUP, so POLL_PEER_CLOSED asks for nothing (see the header).
+    POLL_READ :: 0x100;
+    POLL_WRITE :: 0x10;
+    POLL_ERROR :: 0x1;
+    POLL_HANG_UP :: 0x2;
+    POLL_INVALID :: 0x4;
+    POLL_PEER_CLOSED :: 0;
+
+    // SO_CONNECT_TIME: the seconds a socket has been connected, or
+    // 0xFFFFFFFF when it isn't.
+    OPTION_CONNECT_TIME :: 0x700c;
+
+    // The longest piece a wait for writing is cut into, so that a failed
+    // connect older WSAPolls don't report is found by connect_failed
+    // within it (see the header).
+    CONNECT_CHECK_MS :: 100;
 
     // Whether Winsock is started (see the header).
     winsock_started := false;
@@ -193,8 +247,12 @@
 
     // Takes the next connection, writing the peer's sockaddr to address,
     // whose length is at length (its room on the way in, its size on the
-    // way out). Interrupted, it tries again.
-    sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32) -> SYSTEM_SOCKET, Net_Error {
+    // way out). Interrupted, it tries again. With wait false, on a blocking
+    // socket, it doesn't wait: WOULD_BLOCK when no connection is there.
+    sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, wait: bool = true) -> SYSTEM_SOCKET, Net_Error {
+        stopped := stop_waiting(handle, wait);
+        if stopped != .NONE { return INVALID_SYSTEM_SOCKET, stopped; }
+        defer start_waiting(handle, wait);
         while true {
             accepted := os_accept(handle, address, length);
             if accepted != INVALID_SYSTEM_SOCKET { return accepted, .NONE; }
@@ -206,17 +264,26 @@
 
     // Connects to the sockaddr at address. Blocking, unless the socket is
     // not, when WOULD_BLOCK says it is in progress.
+    // An interrupted connect goes on in progress, so it is WOULD_BLOCK too.
     sys_connect :: (handle: SYSTEM_SOCKET, address: *void, length: s32) -> Net_Error {
-        if os_connect(handle, address, length) != 0 { return last_error(); }
+        if os_connect(handle, address, length) != 0 {
+            code := system_error();
+            if is_interrupt(code) { return .WOULD_BLOCK; }
+            return map_system_error(code);
+        }
         return .NONE;
     }
 
     // Sends up to count bytes of data: how many went, which may be fewer.
     // A connection the peer has closed gives RESET. A count over what the
-    // system takes at once is cut to it.
-    sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int) -> int, Net_Error {
+    // system takes at once is cut to it. With wait false, on a blocking
+    // socket, it doesn't wait: WOULD_BLOCK when the system takes nothing.
+    sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int, wait: bool = true) -> int, Net_Error {
         want := count;
         if want > 0x40000000 { want = 0x40000000; }
+        stopped := stop_waiting(handle, wait);
+        if stopped != .NONE { return 0, stopped; }
+        defer start_waiting(handle, wait);
         while true {
             sent := os_send(handle, data, cast(s32) want, 0);
             if sent >= 0 { return cast(int) sent, .NONE; }
@@ -230,10 +297,14 @@
     }
 
     // Receives up to count bytes into buffer: how many came, 0 when the peer
-    // has finished sending.
-    sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int) -> int, Net_Error {
+    // has finished sending. With wait false, on a blocking socket, it
+    // doesn't wait: WOULD_BLOCK when nothing has come.
+    sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, wait: bool = true) -> int, Net_Error {
         want := count;
         if want > 0x40000000 { want = 0x40000000; }
+        stopped := stop_waiting(handle, wait);
+        if stopped != .NONE { return 0, stopped; }
+        defer start_waiting(handle, wait);
         while true {
             got := os_recv(handle, buffer, cast(s32) want, 0);
             if got >= 0 { return cast(int) got, .NONE; }
@@ -268,9 +339,13 @@
     // address (null on a connected socket), length bytes long: how many went.
     // A connected socket whose peer's port was unreachable gives REFUSED
     // (WSAECONNRESET), as Linux's ECONNREFUSED does. The caller keeps count
-    // to what a datagram holds.
-    sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32) -> int, Net_Error {
+    // to what a datagram holds. With wait false, on a blocking socket, it
+    // doesn't wait.
+    sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32, wait: bool = true) -> int, Net_Error {
         want := count;
+        stopped := stop_waiting(handle, wait);
+        if stopped != .NONE { return 0, stopped; }
+        defer start_waiting(handle, wait);
         while true {
             sent := os_sendto(handle, data, cast(s32) want, 0, address, length);
             if sent >= 0 { return cast(int) sent, .NONE; }
@@ -285,11 +360,15 @@
     // Receives one datagram of up to count bytes into buffer, writing the
     // sender's sockaddr to address, whose room is at length: how many bytes
     // it kept. A datagram longer than count is cut, and the call says
-    // MESSAGE_TOO_LONG, with the count it kept (WSAEMSGSIZE).
-    sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32) -> int, Net_Error {
+    // MESSAGE_TOO_LONG, with the count it kept (WSAEMSGSIZE). With wait
+    // false, on a blocking socket, it doesn't wait.
+    sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32, wait: bool = true) -> int, Net_Error {
         want := count;
         if want > 0x40000000 { want = 0x40000000; }
         room := length.*;
+        stopped := stop_waiting(handle, wait);
+        if stopped != .NONE { return 0, stopped; }
+        defer start_waiting(handle, wait);
         while true {
             length.* = room;
             got := os_recvfrom(handle, buffer, cast(s32) want, 0, address, length);
@@ -342,5 +421,90 @@
         if blocking { argument = 0; }
         if os_ioctlsocket(handle, COMMAND_NON_BLOCKING, *argument) != 0 { return last_error(); }
         return .NONE;
+    }
+
+    // For a call that mustn't wait (wait false): makes the blocking socket
+    // non-blocking for it (see the header). NONE when wait is true.
+    stop_waiting :: (handle: SYSTEM_SOCKET, wait: bool) -> Net_Error {
+        if wait { return .NONE; }
+        return sys_set_blocking(handle, false);
+    }
+
+    // After such a call: the socket blocking again.
+    start_waiting :: (handle: SYSTEM_SOCKET, wait: bool) {
+        if !wait { sys_set_blocking(handle, true); }
+    }
+
+    // Waits up to timeout_ms (-1: no limit) for an entry's events, writing
+    // what each found to its returned: NONE, with every returned 0 when the
+    // time ran out, or why it couldn't wait. count is at most what an s32
+    // holds (poll.rig makes sure). See the header for what is put right.
+    //
+    // A wait is looked at once without waiting first: WSAPoll waits out its
+    // timeout when one entry is a handle the system doesn't know (POLLNVAL)
+    // and the others aren't ready, where Linux's poll returns at once.
+    sys_poll :: (entries: *System_Poll, count: int, timeout_ms: s32) -> Net_Error {
+        if timeout_ms != 0 {
+            error := poll_once(entries, count, 0);
+            if error != .NONE { return error; }
+            for i: 0..count - 1 {
+                if entries[i].returned != 0 { return .NONE; }
+            }
+        }
+        return poll_once(entries, count, timeout_ms);
+    }
+
+    // One WSAPoll, put right (see sys_poll and the header).
+    poll_once :: (entries: *System_Poll, count: int, timeout_ms: s32) -> Net_Error {
+        for i: 0..count - 1 { entries[i].returned = 0; }
+        if os_wsa_poll(entries, cast(u32) count, timeout_ms) < 0 {
+            code := system_error();
+            marked := false;
+            for i: 0..count - 1 {
+                if (entries[i].returned & POLL_INVALID) != 0 { marked = true; }
+            }
+            if code != 10038 || !marked { return map_system_error(code); }   // WSAENOTSOCK
+        }
+        for i: 0..count - 1 {
+            entry := *entries[i];
+            if entry.returned == 0 && (entry.events & POLL_WRITE) != 0 && connect_failed(entry.handle) {
+                entry.returned = POLL_ERROR | POLL_HANG_UP | POLL_WRITE;
+            }
+        }
+        return .NONE;
+    }
+
+    // Whether the socket is connected: a connect in progress is not. (Its
+    // getpeername already gives the peer then, unlike Linux's.)
+    sys_is_connected :: (handle: SYSTEM_SOCKET) -> bool, Net_Error {
+        seconds: s32 = 0;
+        error := sys_get_option(handle, LEVEL_SOCKET, OPTION_CONNECT_TIME, *seconds);
+        if error != .NONE { return false, error; }
+        return seconds != -1, .NONE;
+    }
+
+    // Whether a non-blocking connect the socket started has failed, as
+    // select's exceptfds says, at once and without taking the socket's
+    // error from it. The fd_set is a u_int count, 4 bytes of padding, and
+    // the sockets; the timeval two longs, zero.
+    connect_failed :: (handle: SYSTEM_SOCKET) -> bool {
+        set: [2]u64;
+        set[0] = 1;
+        set[1] = handle;
+        no_wait: [2]s32;
+        return os_select(0, null, null, *set[0], *no_wait[0]) > 0;
+    }
+
+    // The steady clock, in nanoseconds from some point: it only goes up,
+    // whatever is done to the wall clock. The count is split at whole
+    // seconds so that nothing overflows for any frequency up to 9.2 GHz
+    // (Windows' is 10 MHz).
+    steady_ns :: () -> int {
+        count: s64 = 0;
+        frequency: s64 = 0;
+        os_query_performance_counter(*count);
+        os_query_performance_frequency(*frequency);
+        if frequency <= 0 { return 0; }
+        return (count / frequency) * 1000000000 + (count % frequency) * 1000000000 / frequency;
     }
 }

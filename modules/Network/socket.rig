@@ -1,8 +1,9 @@
 // Network's Socket: the handle every typed handle (Tcp_Listener, Tcp_Stream,
-// later Udp_Socket) holds, the system's own handle reached by name, the
-// endpoint a socket is at, the buffer sizes, and the module's own helpers
-// the TCP and UDP parts share: the sockaddr's layout and opening and
-// closing a socket by handle.
+// Udp_Socket) holds, the system's own handle reached by name, the endpoint
+// a socket is at, the buffer sizes, non-blocking mode and the read and
+// write timeouts, and the module's own helpers the TCP and UDP parts share:
+// the sockaddr's layout, opening and closing a socket by handle, and the
+// timeouts kept for each socket.
 //
 // A Socket stores the system's handle plus one, and 0 is no socket, on both
 // systems. Rig has no field defaults, so a handle declared and never
@@ -21,6 +22,28 @@
 // information, the address at 8 and the scope id, in the host's order, at
 // 24. These are the two systems' layouts, which agree but for the family's
 // number.
+//
+// A timeout is kept by Network, not by the system: Windows' own
+// (SO_RCVTIMEO, SO_SNDTIMEO) leave a socket in a state Winsock doesn't
+// define once they fire, so a stream couldn't be used after TIMED_OUT. A
+// call on a socket with a timeout waits for it with net_poll's wait, up to
+// the timeout, and then makes the system call without waiting (poll.rig),
+// so TIMED_OUT is Network's own, the same on both systems, and the socket is
+// as it was. The timeouts are kept in a table at the module's scope, an
+// entry for each socket that has one, found by the socket's handle: a fixed
+// table of MAX_TIMED_SOCKETS entries, so keeping them allocates nothing,
+// and a socket whose timeout would be one more is NO_RESOURCES. A program
+// with that many sockets to serve waits on them with net_poll instead. An
+// entry goes when both timeouts are -1, when the socket is made
+// non-blocking, and when it is closed through Network; a socket the system
+// makes (open, accept) starts with none, in case its handle's last owner
+// was closed some other way.
+//
+// A timeout is for a blocking socket: a non-blocking one never waits. So
+// making a socket non-blocking drops its timeouts, and setting a timeout of
+// 0 or more makes it blocking. Each socket is so one of three: blocking,
+// blocking with a limit, or non-blocking, and the system's mode never has
+// to be asked, which Windows can't do.
 
 // The system's own handle for a socket: SOCKET on Windows, the descriptor
 // on Linux.
@@ -69,6 +92,44 @@ set_receive_buffer :: (socket: Socket, bytes: int) -> Net_Error {
 set_send_buffer :: (socket: Socket, bytes: int) -> Net_Error {
     return set_int_option(socket, LEVEL_SOCKET, OPTION_SEND_BUFFER, bytes);
 }
+
+// Makes socket non-blocking (on), so a call that would wait gives
+// WOULD_BLOCK at once, or blocking again (off). Making it non-blocking drops
+// its read and write timeouts (see the header). A stream tcp_connect_start
+// gives is non-blocking; one tcp_accept gives is blocking, whatever the
+// listener's mode.
+set_non_blocking :: (socket: Socket, on: bool) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    error := sys_set_blocking(handle, !on);
+    if error != .NONE { return error; }
+    if on { forget_timeouts(socket); }
+    return .NONE;
+}
+
+// The longest a read on socket waits, in milliseconds: stream_read,
+// tcp_accept, udp_receive and udp_receive_from give TIMED_OUT when nothing
+// came in that time, and the socket goes on working. -1: no limit, the
+// default. 0 doesn't wait. A timeout longer than MAX_TIMEOUT_MS (about 24.8
+// days) is that long; one below -1 is INVALID. A timeout of 0 or more makes
+// the socket blocking (see the header). NO_RESOURCES when MAX_TIMED_SOCKETS
+// sockets have timeouts already.
+set_read_timeout :: (socket: Socket, ms: int) -> Net_Error {
+    return set_timeout(socket, ms, true);
+}
+
+// The longest a write on socket waits for the system to take more, in
+// milliseconds: stream_write, udp_send and udp_send_to give TIMED_OUT when
+// it took nothing in that time, and stream_write_all when one of its waits
+// runs out, having written part. The socket goes on working. As
+// set_read_timeout for the values.
+set_write_timeout :: (socket: Socket, ms: int) -> Net_Error {
+    return set_timeout(socket, ms, false);
+}
+
+// The most sockets that have a read or write timeout at one time (see the
+// header).
+MAX_TIMED_SOCKETS :: 1024;
 
 // The system's own code (errno, or WSAGetLastError's) of the last failure
 // that was given as OTHER, for a program that wants to say more. 0 before
@@ -156,14 +217,17 @@ open_socket :: (family: Address_Family, kind: s32) -> Socket, Net_Error {
         none: Socket;
         return none, error;
     }
-    return socket_from_system(handle), .NONE;
+    socket := socket_from_system(handle);
+    forget_timeouts(socket);
+    return socket, .NONE;
 }
 
 // Closes socket if it is open, and makes it none, so closing twice does
-// nothing.
+// nothing. Its timeouts go with it.
 close_socket :: (socket: *Socket) {
     handle: SYSTEM_SOCKET;
     if !handle_of(socket.*, *handle) { return; }
+    forget_timeouts(socket.*);
     sys_close(handle);
     socket.stored = 0;
 }
@@ -202,4 +266,70 @@ set_int_option :: (socket: Socket, level: s32, name: s32, value: int) -> Net_Err
 flag :: (on: bool) -> int {
     if on { return 1; }
     return 0;
+}
+
+// A socket's timeouts, in milliseconds, -1 for none: an entry of the table
+// (see the header), found by the socket's stored value.
+Timeouts :: struct {
+    stored: u64;
+    read_ms: int;
+    write_ms: int;
+}
+
+// The table of timeouts: its first timed_count entries are in use.
+timed: [MAX_TIMED_SOCKETS]Timeouts;
+timed_count := 0;
+
+// Where socket's entry is in the table, or -1.
+find_timeouts :: (socket: Socket) -> int {
+    for i: 0..timed_count - 1 {
+        if timed[i].stored == socket.stored { return i; }
+    }
+    return -1;
+}
+
+// Takes socket's entry out of the table, if it has one.
+forget_timeouts :: (socket: Socket) {
+    index := find_timeouts(socket);
+    if index < 0 { return; }
+    timed_count -= 1;
+    timed[index] = timed[timed_count];
+}
+
+// socket's read timeout (read true) or write timeout, -1 for none.
+timeout_of :: (socket: Socket, read: bool) -> int {
+    if timed_count == 0 { return -1; }
+    index := find_timeouts(socket);
+    if index < 0 { return -1; }
+    if read { return timed[index].read_ms; }
+    return timed[index].write_ms;
+}
+
+// Sets socket's read timeout (read true) or write timeout to ms, as
+// set_read_timeout says.
+set_timeout :: (socket: Socket, ms: int, read: bool) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    if ms < -1 { return .INVALID; }
+    limit := ms;
+    if limit > MAX_TIMEOUT_MS { limit = MAX_TIMEOUT_MS; }
+    index := find_timeouts(socket);
+    if limit == -1 {
+        if index < 0 { return .NONE; }
+        if read { timed[index].read_ms = -1; } else { timed[index].write_ms = -1; }
+        if timed[index].read_ms == -1 && timed[index].write_ms == -1 { forget_timeouts(socket); }
+        return .NONE;
+    }
+    if index < 0 && timed_count == MAX_TIMED_SOCKETS { return .NO_RESOURCES; }
+    error := sys_set_blocking(handle, true);
+    if error != .NONE { return error; }
+    if index < 0 {
+        index = timed_count;
+        timed_count += 1;
+        timed[index].stored = socket.stored;
+        timed[index].read_ms = -1;
+        timed[index].write_ms = -1;
+    }
+    if read { timed[index].read_ms = limit; } else { timed[index].write_ms = limit; }
+    return .NONE;
 }

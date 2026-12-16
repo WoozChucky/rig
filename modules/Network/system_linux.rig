@@ -16,6 +16,17 @@
 //
 // Reuse-address is SO_REUSEADDR here, so a server restarted at once can bind
 // the port again; Windows has its own form of it (system_windows.rig).
+//
+// Waiting on many sockets is poll, asked for POLLRDHUP too, so a peer's end
+// of writing is found as Windows' POLLHUP finds it (poll.rig maps both to
+// HANG_UP). A poll a signal interrupts (EINTR) has found nothing, and is
+// waited again for the time left (poll.rig). A connect a signal interrupts
+// goes on in progress, so it is WOULD_BLOCK, as a non-blocking connect's
+// EINPROGRESS is. A call that must not wait (a timeout is kept by polling
+// first, poll.rig) is made with MSG_DONTWAIT, or for accept, which has no
+// such flag, with the socket non-blocking for the call. The system's own
+// timeouts, SO_RCVTIMEO and SO_SNDTIMEO, are never set, so EAGAIN is always
+// a non-blocking call's WOULD_BLOCK, never a timeout's.
 #scope_module
 
 #if OS != .WINDOWS {
@@ -41,6 +52,9 @@
     // ioctl, which C declares with a variable argument list; its one pointer
     // argument is passed as C passes it to a function that takes one.
     os_ioctl :: (descriptor: s32, command: u64, argument: *s32) -> s32 #foreign libc "ioctl";
+
+    os_poll :: (entries: *System_Poll, count: u64, timeout: s32) -> s32 #foreign libc "poll";
+    os_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
 
     // The system's numbers, under the names the module uses for both
     // systems. AF_INET6 is 10 here, 23 on Windows; the rest of a sockaddr's
@@ -78,8 +92,40 @@
     // longer than the buffer and cut.
     RECEIVE_TRUNCATE :: 0x20;
 
+    // MSG_DONTWAIT: this call doesn't wait, whatever the socket's mode.
+    DONT_WAIT :: 0x40;
+
     // errno's EINTR.
     ERRNO_INTERRUPTED :: 4;
+
+    // struct pollfd: a descriptor, the events wanted and the events poll
+    // found, 8 bytes.
+    System_Poll :: struct {
+        handle: s32;
+        events: s16;
+        returned: s16;
+    }
+
+    // poll's events, under the names the module uses for both systems:
+    // POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL and POLLRDHUP, which is
+    // asked for always (see the header).
+    POLL_READ :: 0x1;
+    POLL_WRITE :: 0x4;
+    POLL_ERROR :: 0x8;
+    POLL_HANG_UP :: 0x10;
+    POLL_INVALID :: 0x20;
+    POLL_PEER_CLOSED :: 0x2000;
+
+    // poll reports a failed connect itself: a wait is never cut into
+    // pieces to look for one (system_windows.rig says why Windows does).
+    CONNECT_CHECK_MS :: 0;
+
+    // struct timespec, and CLOCK_MONOTONIC, the steady clock.
+    System_Time :: struct {
+        seconds: s64;
+        nanoseconds: s64;
+    }
+    CLOCK_MONOTONIC :: 1;
 
     // Not a descriptor.
     INVALID_SYSTEM_SOCKET :: -1;
@@ -157,8 +203,14 @@
 
     // Takes the next connection, writing the peer's sockaddr to address,
     // whose length is at length (its room on the way in, its size on the
-    // way out). Interrupted, it tries again.
-    sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32) -> SYSTEM_SOCKET, Net_Error {
+    // way out). Interrupted, it tries again. With wait false, on a blocking
+    // socket, it doesn't wait: WOULD_BLOCK when no connection is there.
+    sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, wait: bool = true) -> SYSTEM_SOCKET, Net_Error {
+        if !wait {
+            stopped := sys_set_blocking(handle, false);
+            if stopped != .NONE { return INVALID_SYSTEM_SOCKET, stopped; }
+        }
+        defer if !wait { sys_set_blocking(handle, true); }
         while true {
             wide: u32 = cast(u32) length.*;
             accepted := os_accept(handle, address, *wide);
@@ -172,16 +224,24 @@
 
     // Connects to the sockaddr at address. Blocking, unless the socket is
     // not, when WOULD_BLOCK says it is in progress.
+    // An interrupted connect goes on in progress, so it is WOULD_BLOCK too.
     sys_connect :: (handle: SYSTEM_SOCKET, address: *void, length: s32) -> Net_Error {
-        if os_connect(handle, address, cast(u32) length) != 0 { return last_error(); }
+        if os_connect(handle, address, cast(u32) length) != 0 {
+            code := system_error();
+            if code == ERRNO_INTERRUPTED { return .WOULD_BLOCK; }
+            return map_system_error(code);
+        }
         return .NONE;
     }
 
     // Sends up to count bytes of data: how many went, which may be fewer.
-    // A connection the peer has closed gives RESET, with no SIGPIPE.
-    sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int) -> int, Net_Error {
+    // A connection the peer has closed gives RESET, with no SIGPIPE. With
+    // wait false it doesn't wait: WOULD_BLOCK when the system takes nothing.
+    sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int, wait: bool = true) -> int, Net_Error {
+        flags: s32 = SEND_NO_SIGNAL;
+        if !wait { flags |= DONT_WAIT; }
         while true {
-            sent := os_send(handle, data, cast(u64) count, SEND_NO_SIGNAL);
+            sent := os_send(handle, data, cast(u64) count, flags);
             if sent >= 0 { return cast(int) sent, .NONE; }
             if system_error() == ERRNO_INTERRUPTED { continue; }
             return 0, last_error();
@@ -190,10 +250,13 @@
     }
 
     // Receives up to count bytes into buffer: how many came, 0 when the peer
-    // has finished sending.
-    sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int) -> int, Net_Error {
+    // has finished sending. With wait false it doesn't wait: WOULD_BLOCK
+    // when nothing has come.
+    sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, wait: bool = true) -> int, Net_Error {
+        flags: s32 = 0;
+        if !wait { flags = DONT_WAIT; }
         while true {
-            got := os_recv(handle, buffer, cast(u64) count, 0);
+            got := os_recv(handle, buffer, cast(u64) count, flags);
             if got >= 0 { return cast(int) got, .NONE; }
             if system_error() == ERRNO_INTERRUPTED { continue; }
             return 0, last_error();
@@ -218,10 +281,13 @@
     // Sends up to count bytes of data as one datagram to the sockaddr at
     // address (null on a connected socket), length bytes long: how many went.
     // A connected socket whose peer's port was unreachable gives REFUSED.
-    // The caller keeps count to what a datagram holds.
-    sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32) -> int, Net_Error {
+    // The caller keeps count to what a datagram holds. With wait false it
+    // doesn't wait.
+    sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32, wait: bool = true) -> int, Net_Error {
+        flags: s32 = SEND_NO_SIGNAL;
+        if !wait { flags |= DONT_WAIT; }
         while true {
-            sent := os_sendto(handle, data, cast(u64) count, SEND_NO_SIGNAL, address, cast(u32) length);
+            sent := os_sendto(handle, data, cast(u64) count, flags, address, cast(u32) length);
             if sent >= 0 { return cast(int) sent, .NONE; }
             if system_error() == ERRNO_INTERRUPTED { continue; }
             return 0, last_error();
@@ -233,12 +299,14 @@
     // sender's sockaddr to address, whose room is at length: how many bytes
     // it kept. A datagram longer than count is cut, and the call says
     // MESSAGE_TOO_LONG, with the count it kept (MSG_TRUNC tells the real
-    // length).
-    sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32) -> int, Net_Error {
+    // length). With wait false it doesn't wait.
+    sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32, wait: bool = true) -> int, Net_Error {
         room := length.*;
+        flags: s32 = RECEIVE_TRUNCATE;
+        if !wait { flags |= DONT_WAIT; }
         while true {
             wide: u32 = cast(u32) room;
-            got := os_recvfrom(handle, buffer, cast(u64) count, RECEIVE_TRUNCATE, address, *wide);
+            got := os_recvfrom(handle, buffer, cast(u64) count, flags, address, *wide);
             length.* = cast(s32) wide;
             if got >= 0 {
                 if got > count { return count, .MESSAGE_TOO_LONG; }
@@ -291,5 +359,39 @@
         if blocking { argument = 0; }
         if os_ioctl(handle, COMMAND_NON_BLOCKING, *argument) != 0 { return last_error(); }
         return .NONE;
+    }
+
+    // Waits up to timeout_ms (-1: no limit) for an entry's events, writing
+    // what each found to its returned: NONE, with every returned 0 when the
+    // time ran out or a signal came (EINTR; poll.rig waits again for the
+    // time left), or why it couldn't wait. count is at most what an s32
+    // holds (poll.rig makes sure).
+    sys_poll :: (entries: *System_Poll, count: int, timeout_ms: s32) -> Net_Error {
+        for i: 0..count - 1 { entries[i].returned = 0; }
+        if os_poll(entries, cast(u64) count, timeout_ms) < 0 {
+            code := system_error();
+            for i: 0..count - 1 { entries[i].returned = 0; }
+            if code == ERRNO_INTERRUPTED { return .NONE; }
+            return map_system_error(code);
+        }
+        return .NONE;
+    }
+
+    // Whether the socket is connected: a connect in progress is not
+    // (getpeername gives ENOTCONN).
+    sys_is_connected :: (handle: SYSTEM_SOCKET) -> bool, Net_Error {
+        storage: [16]u64;
+        length: s32 = 128;
+        error := sys_name(handle, *storage[0], *length, true);
+        if error == .NOT_CONNECTED { return false, .NONE; }
+        return error == .NONE, error;
+    }
+
+    // The steady clock, in nanoseconds from some point: it only goes up,
+    // whatever is done to the wall clock.
+    steady_ns :: () -> int {
+        time: System_Time;
+        if os_clock_gettime(CLOCK_MONOTONIC, *time) != 0 { return 0; }
+        return time.seconds * 1000000000 + time.nanoseconds;
     }
 }

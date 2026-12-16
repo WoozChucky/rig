@@ -1,0 +1,577 @@
+// Network's waiting on many sockets over the loopback interface: a
+// listener, streams and a UDP socket in net_poll, what a peer's end gives
+// (HANG_UP with READ, and the read saying how it ended), non-blocking calls
+// giving WOULD_BLOCK, a connect started and finished separately, items with
+// no socket, a socket the system doesn't know, an echo server serving five
+// clients in one loop, and 4 MiB through a poll loop in order. Every result
+// is checked exactly: it is the same on both systems.
+#import "Basic";
+#import "Network";
+#import "Testing";
+
+// text's bytes as a view, for stream_write.
+bytes_of :: (text: string) -> []u8 {
+    view: []u8;
+    view.data = text.data;
+    view.count = text.count;
+    return view;
+}
+
+// The count bytes at data as a view.
+view_of :: (data: *u8, count: int) -> []u8 {
+    view: []u8;
+    view.data = data;
+    view.count = count;
+    return view;
+}
+
+// The count items at data as a view, for net_poll.
+items_of :: (data: *Poll_Item, count: int) -> []Poll_Item {
+    view: []Poll_Item;
+    view.data = data;
+    view.count = count;
+    return view;
+}
+
+// An item that waits on socket for wants.
+item :: (socket: Socket, wants: Poll_Events) -> Poll_Item {
+    result: Poll_Item;
+    result.socket = socket;
+    result.wants = wants;
+    return result;
+}
+
+// Polls the one socket for wants, up to timeout_ms: what is ready, with
+// how many and the error checked.
+poll_one :: (t: *Test_State, socket: Socket, wants: Poll_Events, timeout_ms: int, expected_count: int, loc: Source_Code_Location = #caller_location) -> Poll_Events {
+    items: [1]Poll_Item;
+    items[0] = item(socket, wants);
+    count, error := net_poll(items_of(*items[0], 1), timeout_ms);
+    expect_equal(t, error, Net_Error.NONE, loc);
+    expect_equal(t, count, expected_count, loc);
+    return items[0].ready;
+}
+
+// A listener on the IPv4 loopback's port 0, and where it is.
+listen_here :: (t: *Test_State) -> Tcp_Listener, Endpoint {
+    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    where, error2 := local_endpoint(listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    return listener, where;
+}
+
+// A connection over the IPv4 loopback: the listener, the client's end and
+// the server's end. False, with t failed, when it couldn't be made.
+connect_pair :: (t: *Test_State, listener: *Tcp_Listener, client: *Tcp_Stream, server: *Tcp_Stream) -> bool {
+    where: Endpoint;
+    listener.*, where = listen_here(t);
+    error: Net_Error;
+    client.*, error = tcp_connect(where);
+    if !expect_equal(t, error, Net_Error.NONE) { return false; }
+    from: Endpoint;
+    server.*, from, error = tcp_accept(listener.*);
+    return expect_equal(t, error, Net_Error.NONE);
+}
+
+// A port on the loopback that nothing listens on: one the system gave a
+// listener that is closed again.
+closed_port :: (t: *Test_State) -> Endpoint {
+    listener, where := listen_here(t);
+    tcp_listener_close(*listener);
+    return where;
+}
+
+test_listener_readable :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    expect_equal(t, poll_one(t, listener.socket, .READ, 0, 0), cast(Poll_Events) 0);
+
+    client, error := tcp_connect(where);
+    defer stream_close(*client);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, poll_one(t, listener.socket, .READ, 1000, 1), Poll_Events.READ);
+    server, from, error2 := tcp_accept(listener);
+    defer stream_close(*server);
+    expect_equal(t, error2, Net_Error.NONE);
+}
+
+test_stream_readable_and_hang_up :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    expect_equal(t, poll_one(t, server.socket, .READ, 0, 0), cast(Poll_Events) 0);
+
+    // Data makes it readable.
+    expect_equal(t, stream_write_all(client, bytes_of("abc")), Net_Error.NONE);
+    expect_equal(t, poll_one(t, server.socket, .READ, 1000, 1), Poll_Events.READ);
+    buffer: [8]u8;
+    n, error := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, n, 3);
+
+    // The peer's end of writing: READ and HANG_UP, and the read is the end.
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    expect_equal(t, poll_one(t, server.socket, .READ, 1000, 1), Poll_Events.READ | .HANG_UP);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.NONE);
+    // HANG_UP comes when only WRITE is wanted too, and READ with it.
+    expect_equal(t, poll_one(t, server.socket, .WRITE, 1000, 1), Poll_Events.READ | .WRITE | .HANG_UP);
+
+    // A peer that closes with data it never read resets the connection.
+    listener2: Tcp_Listener;
+    client2: Tcp_Stream;
+    server2: Tcp_Stream;
+    defer tcp_listener_close(*listener2);
+    defer stream_close(*client2);
+    defer stream_close(*server2);
+    if !connect_pair(t, *listener2, *client2, *server2) { return; }
+    expect_equal(t, stream_write_all(client2, bytes_of("never read")), Net_Error.NONE);
+    expect_equal(t, poll_one(t, server2.socket, .READ, 1000, 1), Poll_Events.READ);
+    stream_close(*server2);
+    expect_equal(t, poll_one(t, client2.socket, .READ, 1000, 1), Poll_Events.READ | .HANG_UP);
+    n, error = stream_read(client2, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.RESET);
+}
+
+test_would_block :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+
+    expect_equal(t, set_non_blocking(server.socket, true), Net_Error.NONE);
+    buffer: [8]u8;
+    n, error := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.WOULD_BLOCK);
+    // And blocking again, it reads what comes.
+    expect_equal(t, set_non_blocking(server.socket, false), Net_Error.NONE);
+    expect_equal(t, stream_write_all(client, bytes_of("x")), Net_Error.NONE);
+    n, error = stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 1);
+    expect_equal(t, error, Net_Error.NONE);
+
+    expect_equal(t, set_non_blocking(listener.socket, true), Net_Error.NONE);
+    nobody, from, error2 := tcp_accept(listener);
+    expect_equal(t, error2, Net_Error.WOULD_BLOCK);
+    expect_equal(t, nobody.socket.stored, cast(u64) 0);
+
+    // A stream accepted from a non-blocking listener is blocking, on both
+    // systems: a read waits for the data written after it was accepted.
+    where, error3 := local_endpoint(listener.socket);
+    other, error4 := tcp_connect(where);
+    defer stream_close(*other);
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, poll_one(t, listener.socket, .READ, 1000, 1), Poll_Events.READ);
+    accepted, from2, error5 := tcp_accept(listener);
+    defer stream_close(*accepted);
+    expect_equal(t, error5, Net_Error.NONE);
+    expect_equal(t, set_read_timeout(accepted.socket, 2000), Net_Error.NONE);
+    expect_equal(t, stream_write_all(other, bytes_of("y")), Net_Error.NONE);
+    n, error = stream_read(accepted, view_of(*buffer[0], 8));
+    expect_equal(t, n, 1);
+    expect_equal(t, error, Net_Error.NONE);
+
+    z: Socket;
+    expect_equal(t, set_non_blocking(z, true), Net_Error.INVALID);
+}
+
+test_connect_start_finish :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    stream, error := tcp_connect_start(where);
+    defer stream_close(*stream);
+    expect(t, error == .NONE || error == .WOULD_BLOCK, "connected or in progress");
+    expect_equal(t, poll_one(t, stream.socket, .WRITE, 2000, 1), Poll_Events.WRITE);
+    expect_equal(t, tcp_connect_finish(stream), Net_Error.NONE);
+    // It is non-blocking until turned back, and then a stream as any.
+    buffer: [8]u8;
+    n, error2 := stream_read(stream, view_of(*buffer[0], 8));
+    expect_equal(t, error2, Net_Error.WOULD_BLOCK);
+    expect_equal(t, set_non_blocking(stream.socket, false), Net_Error.NONE);
+    server, from, error3 := tcp_accept(listener);
+    defer stream_close(*server);
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, stream_write_all(server, bytes_of("hi")), Net_Error.NONE);
+    n, error2 = stream_read(stream, view_of(*buffer[0], 8));
+    expect_equal(t, n, 2);
+    expect_equal(t, error2, Net_Error.NONE);
+
+    // To a closed port: the poll says the connect is over (Windows tries
+    // the refused SYN again for about 2 s, hence the long limit), and
+    // finishing says why.
+    dead := closed_port(t);
+    failed, error4 := tcp_connect_start(dead);
+    defer stream_close(*failed);
+    expect_equal(t, error4, Net_Error.WOULD_BLOCK);
+    expect_equal(t, poll_one(t, failed.socket, .WRITE, 10000, 1), Poll_Events.READ | .WRITE | .HANG_UP);
+    expect_equal(t, tcp_connect_finish(failed), Net_Error.REFUSED);
+
+    z: Tcp_Stream;
+    expect_equal(t, tcp_connect_finish(z), Net_Error.INVALID);
+}
+
+// tcp_connect_finish before the connect is over gives WOULD_BLOCK. A
+// connect stays in progress over the loopback on Windows to a closed port,
+// whose refusal it takes about 2 s to accept, and on Linux to a listener
+// whose queue is full, whose SYN Linux drops.
+test_finish_in_progress :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    #if OS == .WINDOWS {
+        tcp_listener_close(*listener);
+    } else {
+        // A queue of 1, filled until a connect waits.
+        tcp_listener_close(*listener);
+        error: Net_Error;
+        listener, error = tcp_listen(where, 1);
+        expect_equal(t, error, Net_Error.NONE);
+        filling: [32]Tcp_Stream;
+        result := Net_Error.NONE;
+        taken := 0;
+        while result == .NONE && taken < 32 {
+            filling[taken], result = tcp_connect(where, 200);
+            taken += 1;
+        }
+        defer for i: 0..taken - 1 { stream_close(*filling[i]); }
+        expect_equal(t, result, Net_Error.TIMED_OUT);
+    }
+    stream, error2 := tcp_connect_start(where);
+    defer stream_close(*stream);
+    expect_equal(t, error2, Net_Error.WOULD_BLOCK);
+    expect_equal(t, tcp_connect_finish(stream), Net_Error.WOULD_BLOCK);
+    expect_equal(t, poll_one(t, stream.socket, .WRITE, 0, 0), cast(Poll_Events) 0);
+}
+
+// An item whose socket is zeroed is skipped: its ready is cleared and the
+// call goes on with the rest. With no socket at all, a timeout is slept and
+// no limit is INVALID, as it would never return.
+test_zero_slot :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    client, error := tcp_connect(where);
+    defer stream_close(*client);
+    expect_equal(t, error, Net_Error.NONE);
+
+    nothing: Socket;
+    items: [3]Poll_Item;
+    items[0] = item(nothing, .READ | .WRITE);
+    items[0].ready = .READ | .ERROR;
+    items[1] = item(listener.socket, .READ);
+    items[2] = item(nothing, .READ);
+    items[2].ready = .HANG_UP;
+    count, error2 := net_poll(items_of(*items[0], 3), 1000);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 1);
+    expect_equal(t, items[0].ready, cast(Poll_Events) 0);
+    expect_equal(t, items[1].ready, Poll_Events.READ);
+    expect_equal(t, items[2].ready, cast(Poll_Events) 0);
+
+    only: [2]Poll_Item;
+    only[0] = item(nothing, .READ);
+    only[0].ready = .READ;
+    timer := timer_start();
+    count, error2 = net_poll(items_of(*only[0], 2), 50);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 0);
+    expect_equal(t, only[0].ready, cast(Poll_Events) 0);
+    expect(t, timer_elapsed_ns(timer) >= 50 * 1000000, "the timeout was slept");
+    count, error2 = net_poll(items_of(*only[0], 2), -1);
+    expect_equal(t, error2, Net_Error.INVALID);
+    empty: []Poll_Item;
+    count, error2 = net_poll(empty, 0);
+    expect_equal(t, count, 0);
+    expect_equal(t, error2, Net_Error.NONE);
+    count, error2 = net_poll(empty, -1);
+    expect_equal(t, error2, Net_Error.INVALID);
+}
+
+// A timeout below -1 is INVALID; one too long for the system is cut to the
+// longest it takes, and doesn't end the program.
+test_poll_timeouts :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    client, error := tcp_connect(where);
+    defer stream_close(*client);
+    expect_equal(t, error, Net_Error.NONE);
+    items: [1]Poll_Item;
+    items[0] = item(listener.socket, .READ);
+    count, error2 := net_poll(items_of(*items[0], 1), -2);
+    expect_equal(t, count, 0);
+    expect_equal(t, error2, Net_Error.INVALID);
+    count, error2 = net_poll(items_of(*items[0], 1), 1 << 40);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 1);
+    expect_equal(t, items[0].ready, Poll_Events.READ);
+}
+
+// A handle the system doesn't know (one closed behind Network's back) is
+// ERROR, at once, beside a socket that isn't ready.
+test_unknown_handle :: (t: *Test_State) #test {
+    // The listener first, so it can't be given the closed one's handle.
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    gone, error := udp_open(Address_Family.IPV4);
+    expect_equal(t, error, Net_Error.NONE);
+    stale := socket_from_system(socket_system_handle(gone.socket));
+    udp_close(*gone);
+
+    items: [2]Poll_Item;
+    items[0] = item(stale, .READ);
+    items[1] = item(listener.socket, .READ);
+    timer := timer_start();
+    count, error2 := net_poll(items_of(*items[0], 2), 5000);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 1);
+    expect_equal(t, items[0].ready, Poll_Events.ERROR);
+    expect_equal(t, items[1].ready, cast(Poll_Events) 0);
+    expect(t, timer_elapsed_ns(timer) < 4000 * 1000000, "it didn't wait for the timeout");
+
+    count, error2 = net_poll(items_of(*items[0], 1), 0);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 1);
+    expect_equal(t, items[0].ready, Poll_Events.ERROR);
+}
+
+// More items than net_poll keeps on the stack: room for them is taken and
+// given back, and each is answered. One socket may be in several items.
+test_many_items :: (t: *Test_State) #test {
+    udp, error := udp_open(Address_Family.IPV4);
+    defer udp_close(*udp);
+    expect_equal(t, error, Net_Error.NONE);
+    items: [200]Poll_Item;
+    for i: 0..199 {
+        if i % 2 == 0 { items[i] = item(udp.socket, .WRITE); }
+    }
+    count, error2 := net_poll(items_of(*items[0], 200), 1000);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, count, 100);
+    expect_equal(t, items[0].ready, Poll_Events.WRITE);
+    expect_equal(t, items[198].ready, Poll_Events.WRITE);
+    expect_equal(t, items[199].ready, cast(Poll_Events) 0);
+}
+
+// One listener, five clients, all non-blocking, served in one poll loop:
+// each client sends its index and gets it back, then closes; the server
+// closes its end when the client's ends.
+test_echo_server_many_clients :: (t: *Test_State) #test {
+    CLIENTS :: 5;
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    expect_equal(t, set_non_blocking(listener.socket, true), Net_Error.NONE);
+
+    clients: [CLIENTS]Tcp_Stream;
+    connected: [CLIENTS]bool;
+    sent: [CLIENTS]bool;
+    answered: [CLIENTS]bool;
+    servers: [CLIENTS]Tcp_Stream;
+    accepted := 0;
+    for i: 0..CLIENTS - 1 {
+        error: Net_Error;
+        clients[i], error = tcp_connect_start(where);
+        expect(t, error == .NONE || error == .WOULD_BLOCK, "connected or in progress");
+    }
+
+    // The items: the listener, then each client, then each server's end.
+    items: [1 + 2 * CLIENTS]Poll_Item;
+    rounds := 0;
+    while rounds < 1000 {
+        rounds += 1;
+        items[0] = item(listener.socket, .READ);
+        for i: 0..CLIENTS - 1 {
+            wants: Poll_Events = .READ;
+            if !connected[i] { wants = .WRITE; }
+            items[1 + i] = item(clients[i].socket, wants);
+            items[1 + CLIENTS + i] = item(servers[i].socket, .READ);
+        }
+        open := 0;
+        for i: 1..2 * CLIENTS {
+            if items[i].socket.stored != 0 { open += 1; }
+        }
+        if open == 0 && accepted == CLIENTS { break; }
+
+        count, error := net_poll(items_of(*items[0], 1 + 2 * CLIENTS), 2000);
+        if !expect_equal(t, error, Net_Error.NONE) { break; }
+        if !expect(t, count > 0, "something is ready") { break; }
+
+        if items[0].ready & .READ != 0 && accepted < CLIENTS {
+            from: Endpoint;
+            servers[accepted], from, error = tcp_accept(listener);
+            if error == .NONE {
+                expect_equal(t, set_non_blocking(servers[accepted].socket, true), Net_Error.NONE);
+                accepted += 1;
+            } else {
+                expect_equal(t, error, Net_Error.WOULD_BLOCK);
+            }
+        }
+        for i: 0..CLIENTS - 1 {
+            ready := items[1 + i].ready;
+            if ready != 0 && !connected[i] {
+                expect_equal(t, tcp_connect_finish(clients[i]), Net_Error.NONE);
+                connected[i] = true;
+            }
+            if connected[i] && !sent[i] {
+                byte: [1]u8;
+                byte[0] = cast(u8) i;
+                n, error2 := stream_write(clients[i], view_of(*byte[0], 1));
+                if error2 == .NONE && n == 1 { sent[i] = true; }
+            } else if ready & .READ != 0 && sent[i] {
+                byte: [1]u8;
+                n, error2 := stream_read(clients[i], view_of(*byte[0], 1));
+                if error2 != .WOULD_BLOCK {
+                    expect_equal(t, error2, Net_Error.NONE);
+                    expect_equal(t, n, 1);
+                    expect_equal(t, cast(int) byte[0], i);
+                    answered[i] = true;
+                    stream_close(*clients[i]);
+                }
+            }
+            // The server's end: echo what comes, close at the end.
+            if items[1 + CLIENTS + i].ready & .READ != 0 {
+                data: [16]u8;
+                n, error2 := stream_read(servers[i], view_of(*data[0], 16));
+                if error2 == .NONE && n == 0 {
+                    stream_close(*servers[i]);
+                } else if error2 == .NONE {
+                    expect_equal(t, stream_write_all(servers[i], view_of(*data[0], n)), Net_Error.NONE);
+                } else {
+                    expect_equal(t, error2, Net_Error.WOULD_BLOCK);
+                }
+            }
+        }
+    }
+    for i: 0..CLIENTS - 1 {
+        expect(t, answered[i], "each client was answered");
+        stream_close(*clients[i]);
+        stream_close(*servers[i]);
+    }
+    expect_equal(t, accepted, CLIENTS);
+}
+
+// The byte at position i of the test's pattern.
+pattern :: (i: int) -> u8 {
+    return cast,trunc(u8) (i * 7 + i / 251);
+}
+
+// 4 MiB of a pattern through a poll loop, the writer non-blocking, the
+// reader too: every byte arrives, in order.
+test_large_transfer :: (t: *Test_State) #test {
+    TOTAL :: 4 * 1024 * 1024;
+    CHUNK :: 65536;
+    listener: Tcp_Listener;
+    writer: Tcp_Stream;
+    reader: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*writer);
+    defer stream_close(*reader);
+    if !connect_pair(t, *listener, *writer, *reader) { return; }
+    expect_equal(t, set_non_blocking(writer.socket, true), Net_Error.NONE);
+    expect_equal(t, set_non_blocking(reader.socket, true), Net_Error.NONE);
+
+    out: [CHUNK]u8;
+    in: [CHUNK]u8;
+    written := 0;
+    received := 0;
+    finished := false;
+    wrong := 0;
+    would_block := 0;
+    rounds := 0;
+    while !finished && rounds < 1000000 {
+        rounds += 1;
+        items: [2]Poll_Item;
+        items[0] = item(writer.socket, .WRITE);
+        if written == TOTAL { items[0].socket.stored = 0; }
+        items[1] = item(reader.socket, .READ);
+        count, error := net_poll(items_of(*items[0], 2), 5000);
+        if !expect_equal(t, error, Net_Error.NONE) { break; }
+        if !expect(t, count > 0, "something is ready") { break; }
+
+        if items[0].ready & .WRITE != 0 {
+            piece := TOTAL - written;
+            if piece > CHUNK { piece = CHUNK; }
+            for i: 0..piece - 1 { out[i] = pattern(written + i); }
+            n, error2 := stream_write(writer, view_of(*out[0], piece));
+            if error2 == .WOULD_BLOCK {
+                would_block += 1;
+            } else if expect_equal(t, error2, Net_Error.NONE) {
+                written += n;
+                if written == TOTAL {
+                    expect_equal(t, stream_shutdown(writer, Shutdown.WRITE), Net_Error.NONE);
+                }
+            } else {
+                break;
+            }
+        }
+        if items[1].ready & .READ != 0 {
+            n, error2 := stream_read(reader, view_of(*in[0], CHUNK));
+            if error2 == .NONE && n == 0 {
+                finished = true;
+            } else if error2 == .NONE {
+                for i: 0..n - 1 {
+                    if in[i] != pattern(received + i) { wrong += 1; }
+                }
+                received += n;
+            } else if !expect_equal(t, error2, Net_Error.WOULD_BLOCK) {
+                break;
+            }
+        }
+    }
+    expect(t, finished, "the reader saw the end");
+    expect_equal(t, written, TOTAL);
+    expect_equal(t, received, TOTAL);
+    expect_equal(t, wrong, 0);
+}
+
+test_udp_readable :: (t: *Test_State) #test {
+    receiver, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*receiver);
+    expect_equal(t, error, Net_Error.NONE);
+    where, error2 := local_endpoint(receiver.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, poll_one(t, receiver.socket, .READ, 0, 0), cast(Poll_Events) 0);
+
+    sender, error3 := udp_open(Address_Family.IPV4);
+    defer udp_close(*sender);
+    expect_equal(t, error3, Net_Error.NONE);
+    sent, error4 := udp_send_to(sender, bytes_of("ping"), where);
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, poll_one(t, receiver.socket, .READ, 1000, 1), Poll_Events.READ);
+    // Writable too, when asked.
+    expect_equal(t, poll_one(t, receiver.socket, .READ | .WRITE, 1000, 1), Poll_Events.READ | .WRITE);
+
+    // A connected socket whose peer's port is closed: the report of it is
+    // READ, on both systems, and the receive gives it.
+    closed, error6 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error6, Net_Error.NONE);
+    dead, error7 := local_endpoint(closed.socket);
+    udp_close(*closed);
+    expect_equal(t, udp_connect(sender, dead), Net_Error.NONE);
+    sent, error4 = udp_send(sender, bytes_of("anyone"));
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, poll_one(t, sender.socket, .READ, 1000, 1), Poll_Events.READ);
+    expect_equal(t, set_read_timeout(sender.socket, 2000), Net_Error.NONE);
+    reply: [8]u8;
+    got0, error8 := udp_receive(sender, view_of(*reply[0], 8));
+    expect_equal(t, error8, Net_Error.REFUSED);
+
+    // A UDP socket that is non-blocking with nothing to receive.
+    buffer: [8]u8;
+    got, error5 := udp_receive(receiver, view_of(*buffer[0], 8));
+    expect_equal(t, got, 4);
+    expect_equal(t, error5, Net_Error.NONE);
+    expect_equal(t, set_non_blocking(receiver.socket, true), Net_Error.NONE);
+    got, error5 = udp_receive(receiver, view_of(*buffer[0], 8));
+    expect_equal(t, error5, Net_Error.WOULD_BLOCK);
+}
+
+main :: () {}
