@@ -1617,9 +1617,10 @@ static String lsp_outcome_message(Arena *a, const Program_Answer *answer) {
 // library's, or one of rig's own modules, which the editor shows but the
 // project can't change), is shown in the project: the place it reaches it
 // by. The first of:
-// - the call its instance chain names: the first related line whose place
-//   is in a project file, "called at main.rig:5:10" for a library generic
-//   given a type it can't take. *file and *start = *end its place, *name
+// - the first related line whose place is in a project file: a failed
+//   #run's frame, or the call or use its instance chain names, "called at
+//   main.rig:5:10" for a library generic given a type it can't take,
+//   "used at main.rig:5:8" for a library generic struct's instance. *file and *start = *end its place, *name
 //   true: the range is the name written there, once its text is known
 //   (lsp_name_end);
 // - the #import that reaches the file's module: the first string of a
