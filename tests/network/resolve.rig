@@ -72,16 +72,29 @@ test_localhost :: (t: *Test_State) #test {
 
 test_not_found :: (t: *Test_State) #test {
     expect_failure(t, "does-not-exist.invalid", .NOT_FOUND);
-    expect_failure(t, "bücher-gibt-es-nicht.invalid", .NOT_FOUND);
     // Digits and dots that are no address are no name either, however the
     // system's old forms would read them.
     expect_failure(t, "1.2.3", .NOT_FOUND);
     expect_failure(t, "127.1", .NOT_FOUND);
     expect_failure(t, "256.1.1.1", .NOT_FOUND);
+    expect_failure(t, "0x7f.1", .NOT_FOUND);
+    expect_failure(t, "0x7f000001", .NOT_FOUND);
+    expect_failure(t, "0X7F.0.0.1", .NOT_FOUND);
+    expect_failure(t, "0177.0.0.1", .NOT_FOUND);
 }
 
 test_invalid_names :: (t: *Test_State) #test {
     expect_failure(t, "", .INVALID);
+    // ASCII names only: internationalised ones, and invalid UTF-8, never reach
+    // the system.
+    expect_failure(t, "münchen.invalid", .INVALID);
+    bad: [8]u8;
+    bad[0] = 255;
+    for i: 0..6 { bad[i + 1] = ".invalid"[i + 1]; }
+    invalid_utf8: string;
+    invalid_utf8.data = *bad[0];
+    invalid_utf8.count = 8;
+    expect_failure(t, invalid_utf8, .INVALID);
     expect_failure(t, "local\0host", .INVALID);
     expect_failure(t, "\0", .INVALID);
     expect_failure(t, "not:an:address", .INVALID);

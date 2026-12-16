@@ -525,9 +525,10 @@
         if !ensure_started() { return .NO_RESOURCES; }
         wide := to_wide_string(host, context.allocator);
         if wide == null { return .INVALID; }
-        // ADDRINFOW: ai_flags and ai_family 0, ai_socktype SOCK_STREAM,
+        // ADDRINFOW: ai_flags AI_DISABLE_IDN_ENCODING, ai_family 0, ai_socktype SOCK_STREAM,
         // ai_protocol 0, the rest 0.
         hints: [6]u64;
+        hints[0] = 0x80000;   // AI_DISABLE_IDN_ENCODING: resolve gives ASCII names only
         hints[1] = SOCK_STREAM;
         list: *void = null;
         code := os_get_addr_info(wide, null, *hints[0], *list);
