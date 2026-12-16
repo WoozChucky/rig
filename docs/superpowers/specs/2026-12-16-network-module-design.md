@@ -97,6 +97,7 @@ resolve :: (host: string, port: u16, allocator := context.allocator) -> []Endpoi
 Through the system's `getaddrinfo`, both families, in the order the system gives, without duplicates. A numeric address resolves to itself without a lookup. The view is the caller's to free. It blocks.
 
 Decided during the build, so that both systems answer alike:
+- `"invalid"` and any name ending in `".invalid"` (any case, an optional dot at the end) give `NOT_FOUND` with no lookup, after the checks below: RFC 6761 (6.4) keeps that domain from existing and asks that it be answered locally, so no query for it leaves the machine.
 - ASCII names only. Any byte >= 0x80 gives `INVALID`; a program that wants an internationalised name passes its Punycode `xn--` form. (This replaces the design's `GetAddrInfoW` for non-ASCII names, in the builder's list below.)
 - Dotted decimal is the only numeric form. What C's `inet_aton` also reads (hexadecimal, octal, fewer than four parts) gives `NOT_FOUND` without a lookup, since one system reads those and the other doesn't.
 - A temporary resolver failure (`EAI_AGAIN`, `WSATRY_AGAIN`) gives `UNREACHABLE`.
@@ -110,14 +111,14 @@ Net_Error :: enum {
     TIMED_OUT;
     REFUSED;                // nothing listening there
     RESET;                  // the peer reset the connection
-    ABORTED;
+    ABORTED;                // decided during the build: a pending connection reset before it was accepted
     NOT_CONNECTED;
     ADDRESS_IN_USE;
     ADDRESS_NOT_AVAILABLE;  // not an address of this machine
     UNREACHABLE;            // host or network
     NOT_FOUND;              // name lookup: no such host
     MESSAGE_TOO_LONG;       // UDP
-    ACCESS_DENIED;          // e.g. a port below 1024, or broadcast not enabled
+    ACCESS_DENIED;          // e.g. a port below 1024 (on Linux), or broadcast not enabled
     NO_RESOURCES;           // out of sockets, buffers or memory
     INVALID;                // a bad argument or a closed handle
     OTHER;                  // anything else
@@ -169,12 +170,24 @@ peer_endpoint  :: (stream: Tcp_Stream) -> Endpoint, Net_Error;
 - **Connecting without waiting** (*my call, after the builder check*): a program that polls starts a connect and finishes it separately:
   ```rig
   tcp_connect_start  :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error;  // non-blocking; NONE: connected already, WOULD_BLOCK: in progress
-  tcp_connect_finish :: (stream: Tcp_Stream) -> Net_Error;              // after net_poll says WRITE: NONE, or why it failed
+  tcp_connect_finish :: (stream: Tcp_Stream) -> Net_Error;              // after net_poll says WRITE (decided during the build; the design said WRITE or ERROR): NONE, or why it failed
   ```
   The stream `tcp_connect_start` gives is non-blocking; `set_non_blocking(s, false)` turns it back. `tcp_connect_finish` reads the socket's error (`SO_ERROR`) and maps it like any other (`REFUSED`, `UNREACHABLE`, `TIMED_OUT`). Called before the connect is done, it gives `WOULD_BLOCK`. **Call it once per connect** (*decided during the build*): after a failure Linux gives the socket's error to the first call only, so a second call gives `NOT_CONNECTED` there, where Windows gives the failure again. The difference is documented, not hidden.
 - `tcp_connect` (blocking) is built on those two: start, then `net_poll` on the one socket with the timeout, then finish, then back to blocking. A timeout gives `TIMED_OUT` and closes the half-made socket. `-1` waits as long as the system does.
 - Writing to a connection the peer has closed gives `RESET` on both systems. On Linux that means sending with `MSG_NOSIGNAL`, so the program isn't killed by `SIGPIPE`.
 - Endpoints are IPv4 or IPv6. Listening on the IPv6 any address listens on IPv6 only, on both systems (`IPV6_V6ONLY` set; the two systems' defaults differ). A server for both listens twice.
+
+Decided during the build (after the final review), so that both systems answer alike:
+- The any address (`0.0.0.0`, `::`) as a destination gives `ADDRESS_NOT_AVAILABLE` from `tcp_connect_start` (so `tcp_connect`), `udp_connect` and `udp_send_to`, before any system call. Linux would take it for this machine; Windows refuses. It is not mapped to the loopback: explicit beats magic.
+- A port a listener holds on another address of the machine is `ADDRESS_IN_USE` on both (Windows says `WSAEACCES` under `SO_EXCLUSIVEADDRUSE`, and keeps no ports for the privileged, so its `WSAEACCES` from a bind is always this).
+- A write after the program shut its own writing down is `RESET` on both (Windows' `WSAESHUTDOWN`, Linux's `EPIPE`); a read after it shut its reading down, that waits, gives 0 and `NONE` on both. Windows' `WSAECONNABORTED` is `RESET` for a read as for a write.
+- A pending connection the peer reset before it was accepted is `ABORTED` from `tcp_accept` on both (Linux's `ECONNABORTED`; Windows' `WSAECONNRESET`).
+
+Left to the systems, and documented (the README's "What it doesn't hide"):
+- A refused connect takes Windows about 2 s, as it tries the SYN again; Linux says `REFUSED` at once. A connect timeout under about 2 s can't tell refused from timed out on Windows (`TIMED_OUT`). Not hideable cheaply.
+- A read after writing to a peer that had closed (its system answers the write with a reset): Windows `RESET`, Linux 0 and `NONE`, as Linux gives the end it had first; a second read after a reset likewise. Reading the socket's error on every end could turn a graceful close into an error, so it isn't.
+- The rest of `Shutdown.READ`: on Windows `net_poll` and a read with a timeout don't see it (no `READ | HANG_UP`, `TIMED_OUT`), and data that arrives afterwards resets the connection; Linux sees it and takes the data.
+- After a peer's reset, `peer_endpoint` and `stream_shutdown` give `NONE` on Windows and `NOT_CONNECTED` on Linux. A stream whose connect failed is for closing.
 
 ### UDP
 
@@ -226,7 +239,7 @@ Poll_Events :: enum_flags { READ; WRITE; ERROR; HANG_UP; }
 Poll_Item :: struct {
     socket: Socket;
     wants: Poll_Events;    // READ, WRITE
-    ready: Poll_Events;    // set by net_poll; ERROR and HANG_UP even when not wanted
+    ready: Poll_Events;    // set by net_poll; HANG_UP (with READ) and ERROR (an unknown handle) even when not wanted
 }
 
 net_poll :: (items: []Poll_Item, timeout_ms: int) -> int, Net_Error;   // how many are ready; 0 on a timeout
@@ -234,7 +247,7 @@ net_poll :: (items: []Poll_Item, timeout_ms: int) -> int, Net_Error;   // how ma
 
 A listener is readable when a connection is waiting to be accepted; a stream when it has data or the peer closed; a UDP socket when a datagram has arrived. A connect in progress is writable when it finished; `tcp_connect_finish` says how it went. (The design said `ERROR` for a failed one; see below.)
 
-**What `ERROR` and a socket's error mean** (*decided during the build*): `ERROR` means only a handle the system doesn't know (it was closed some other way than through Network). A socket error is not a flag of its own, since Linux's `POLLERR` goes once the error is taken and Windows' stays, and Windows shows a UDP error as readable: it shows as `READ` (and `HANG_UP` for a stream), and the next call gives it. A failed non-blocking connect polls `READ | WRITE | HANG_UP` on both systems, and `tcp_connect_finish` says why.
+**What `ERROR` and a socket's error mean** (*decided during the build*): `ERROR` means only a handle the system doesn't know (it was closed some other way than through Network). A socket error is not a flag of its own, since Linux's `POLLERR` goes once the error is taken and Windows' stays, and Windows shows a UDP error as readable: it shows as `READ` or `WRITE`, whichever is wanted (and `HANG_UP` for a stream), and the next call gives it. A failed non-blocking connect polls `READ | WRITE | HANG_UP` on both systems, and `tcp_connect_finish` says why.
 
 **`HANG_UP` is level-triggered** (*decided during the build*): once the peer has shut down its sending side, every poll that includes the socket reports `READ | HANG_UP` at once, also when only `WRITE` is wanted. A program waiting to write on a half-closed stream should expect to wake repeatedly.
 
@@ -246,7 +259,7 @@ The first call that needs Winsock starts it (`WSAStartup` 2.2), once, with a mod
 
 ### Memory
 
-Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, from the allocator given, the context's by default. Copies of a host's name for the system come from temporary storage or the heap and are freed before the call returns. Nothing else allocates.
+Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, from the allocator given, the context's by default. A host's name for the system is copied on the stack (decided during the build: names are ASCII and at most 255 bytes, so Windows' UTF-16 copy fits too). When the allocator has no memory, `address_to_string` and `endpoint_to_string` give the zeroed string, as Basic's string procedures do (decided during the build). Nothing else allocates.
 
 ## Testing
 

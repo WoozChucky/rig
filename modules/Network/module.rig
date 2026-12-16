@@ -39,7 +39,9 @@
 // program has no set-up call to make. SIGPIPE, IPv6's dual-stack default,
 // what a peer's end looks like to poll (HANG_UP) and Windows' UDP reset
 // (SIO_UDP_CONNRESET) are hidden: each system's behaviour is made the
-// same. README.md lists every public name and says how.
+// same. README.md lists every public name and says how, and lists what is
+// left to each system (a refused connect that takes Windows about 2 s, the
+// rest of Shutdown.READ, what a read gives after a reset).
 //
 // What allocates: resolve, address_to_string and endpoint_to_string hand
 // back memory, from the allocator they are given, the context's unless another
