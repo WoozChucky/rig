@@ -4547,12 +4547,14 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
 });
 
 // One server for the window, `rig lsp` from the compiler the first folder's
-// build would use, its bin/rig here, run in that folder, for the .rig files
-// on disk: an untitled one or a diff view's isn't checked. Its diagnostics
-// go to the collection 'rig', and its log to a channel of its own. The
-// extension sends the settings itself, and never shows the client's own
-// errors' output channel. With no folder open, rig lsp runs where VS Code
-// does, with the window's settings.
+// build would use, its bin/rig here, run in the user's home directory (not
+// in a folder, which Windows wouldn't let be deleted or renamed while rig
+// lsp runs there, even once it's removed from the workspace), for the .rig
+// files on disk: an untitled one or a diff view's isn't checked.
+// Its diagnostics go to the collection 'rig', and its log to a channel of
+// its own. The extension sends the settings itself, and never shows the
+// client's own errors' output channel. With no folder open, rig lsp runs
+// there too, with the window's settings.
 check('activate starts rig lsp from the compiler a build uses, for .rig files on disk', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -4568,7 +4570,7 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
                 command: rig,
                 args: ['lsp'],
                 transport: 0,
-                options: { cwd: dir, windowsHide: true },
+                options: { cwd: os.homedir(), windowsHide: true },
             });
             const options = client.clientOptions;
             assert.deepStrictEqual(options.documentSelector, [{ scheme: 'file', language: 'rig' }]);
@@ -4588,7 +4590,7 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
         stub.compilerPath = rig;
         stub.checkTimeout = 3;
         await withActivation(async (server) => {
-            assert.deepStrictEqual(server.client.serverOptions.options, { windowsHide: true });
+            assert.deepStrictEqual(server.client.serverOptions.options, { cwd: os.homedir(), windowsHide: true });
             assert.deepStrictEqual(server.client.initialized, { ...DEFAULT_SETTINGS, checkTimeout: 3 });
         });
         // rig.compilerPath is read for the first folder: a folder's own
@@ -4715,6 +4717,12 @@ check('the settings reach rig lsp: check, the longest checkTimeout, each folder\
             assert.deepStrictEqual(settings(), expected);
             assert.deepStrictEqual(stub.errors, [`Rig: The setting rig.main is "nothere.rig", but there's no file ${path.join(b, 'nothere.rig')}.`]);
             assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+            // Another setting changed, the main still wrong: not said again.
+            stub.checkTimeouts[a] = 3;
+            fire('configuration', settingsChanged('rig.checkTimeout'));
+            fire('configuration', settingsChanged('rig.check'));
+            await server.start();
+            assert.strictEqual(stub.errors.length, 1, 'the wrong rig.main was said again as another setting changed');
             // Changed, and wrong again: said again, once.
             stub.mains[b] = 'gone.rig';
             fire('configuration', settingsChanged('rig.main'));
@@ -4800,7 +4808,9 @@ check('a setting change sends the settings again, once, and only when they chang
 // rig.main may name a file not there yet, or gone for a while (a branch
 // checked out): it's left out, and sent once it's created, with no setting
 // changed; left out again once it's deleted, and said again, since it was
-// right in between. Another .rig file created sends nothing.
+// right in between. Another .rig file created sends nothing; one created or
+// deleted under .build, where rig writes (thousands, as Rig's own tests
+// run), isn't even looked at.
 check('a main file created or deleted sends the settings again', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -4822,9 +4832,20 @@ check('a main file created or deleted sends the settings again', async () => {
             fire('fsCreate', fileUri(path.join(dir, 'other.rig')));
             await server.start();
             assert.strictEqual(client.notifications.length, 1, 'the same settings were sent again');
+            let looked = 0;
+            const rigFilesChanged = server.rigFilesChanged.bind(server);
+            server.rigFilesChanged = () => {
+                looked++;
+                return rigFilesChanged();
+            };
+            const built = path.join(dir, '.build', 'tests', 'a.rig');
+            fire('fsCreate', fileUri(built));
+            fire('fsDelete', fileUri(built));
+            assert.strictEqual(looked, 0, 'a .rig file under .build was looked at');
             fs.rmSync(game);
             fire('fsDelete', fileUri(game));
             await server.start();
+            assert.strictEqual(looked, 1);
             assert.deepStrictEqual(client.notifications.slice(1), [sent(DEFAULT_SETTINGS)]);
             assert.deepStrictEqual(stub.errors, [missing, missing]);
             assert.strictEqual(stub.clients.length, 1);
@@ -5734,6 +5755,28 @@ check('deactivate during a change of compiler starts and watches nothing', async
     });
 });
 
+// deactivate while rig lsp's first start waits for its answer: once it's
+// started, it's stopped, and deactivate resolves only then. Left running,
+// nothing would be left to stop it.
+check('deactivate during rig lsp\'s first start stops it once it has started', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        await withActivation(async (server) => {
+            assert.strictEqual(stub.clients.length, 0, 'rig lsp started in a workspace that isn\'t a Rig one');
+            stub.clientStartDelay = 300;
+            server.start();
+            await until('the start', () => stub.clients.length === 1);
+            await loadExtension().deactivate();
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0']);
+            assert.ok(stub.clients[0].stopped, 'rig lsp was left running');
+            assert.strictEqual(server.client, null);
+            assert.strictEqual(stub.clients.length, 1);
+        }, false);
+    });
+});
+
 // --- The language server, with the real client -------------------------------
 //
 // FakeClient does what the checks above need of the client. These run the
@@ -5817,8 +5860,9 @@ async function realClientChild() {
 // each time, whatever revealOutputChannelOn says. It runs once, and the
 // extension's error is the one message. The same for a rig the client
 // can't spawn, which it rejects with a string, not an Error. Node stands
-// in for the old rig: `node lsp --stdio` runs the folder's lsp.js, which
-// notes it ran.
+// in for the old rig: `node lsp --stdio`, run in the home directory, which
+// is the folder here (HOME and USERPROFILE, which os.homedir reads), runs
+// the folder's lsp.js, which notes it ran.
 check('the real client runs a rig lsp that can\'t start once, and only the extension says so', () => {
     withBundle((out) => {
         const dir = path.join(out, 'folder');
@@ -5834,7 +5878,7 @@ check('the real client runs a rig lsp that can\'t start once, and only the exten
             const result = require('child_process').spawnSync(
                 process.execPath,
                 ['-e', `(${realClientChild})()`, path.join(out, 'extension.js'), dir, process.execPath, how, JSON.stringify(CLIENT_CLASSES)],
-                { encoding: 'utf8', timeout: 60000 },
+                { encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, USERPROFILE: dir } },
             );
             const last = result.stdout.trim().split('\n').pop();
             assert.ok(last.startsWith('RESULT '), `the real client's run failed (${result.status}): ${result.stdout}${result.stderr}`);

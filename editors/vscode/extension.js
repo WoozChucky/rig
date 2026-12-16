@@ -112,8 +112,9 @@ function isProgram(file) {
 // Node can't start a .bat or .cmd without a shell. A relative directory
 // (bin, or an empty entry) is passed over: it would be looked in from the
 // extension host's current directory, but the rig found there run from
-// the folder the build or rig lsp runs in, which may hold another one, a
-// stranger's in Restricted Mode (serverCompiler).
+// the directory the build or rig lsp runs in (a workspace folder, the home
+// directory), which may hold another one, a stranger's in Restricted Mode
+// (serverCompiler).
 function searchPath(name) {
     const file = windows && !name.toLowerCase().endsWith('.exe') ? `${name}.exe` : name;
     for (const dir of (process.env.PATH || '').split(path.delimiter)) {
@@ -1265,8 +1266,12 @@ class RigServer {
     }
 
     // Starts rig lsp from `compiler`, `rig lsp --stdio` (the client adds
-    // --stdio), in the first workspace folder; with none, where VS Code
-    // runs. A .rig file on disk is the server's: an untitled one, or a
+    // --stdio), in the user's home directory. It needs none of its own: it
+    // gets the folders, and each rig.main as an absolute path, and runs
+    // each check in the folder it's for. A workspace folder wouldn't do: on
+    // Windows, the directory a process runs in can't be deleted or renamed
+    // while it runs, and rig lsp runs on after that folder is removed from
+    // the workspace. A .rig file on disk is the server's: an untitled one, or a
     // diff view's, isn't checked. The settings are asked for as the client
     // starts, and again as it starts rig lsp anew after it stopped, and are
     // what rig lsp last got then. A start that fails, or that rig lsp
@@ -1278,9 +1283,7 @@ class RigServer {
     // left behind by a start that failed: the client disposes of its
     // channel as it stops, and refuses to stop one that never ran.
     async startClient(compiler) {
-        const folders = vscode.workspace.workspaceFolders || [];
-        const options = { windowsHide: true };
-        if (folders.length) options.cwd = folders[0].uri.fsPath;
+        const options = { cwd: os.homedir(), windowsHide: true };
         if (!this.log) this.log = vscode.window.createOutputChannel('Rig Language Server', { log: true });
         const client = new RigClient(
             'rig',
@@ -2109,9 +2112,14 @@ function activate(context) {
         libraries,
         vscode.window.createTreeView('rigLibraries', { treeDataProvider: libraries, showCollapseAll: true }),
         rigFiles.onDidCreate(created),
-        // A folder's rig.main may name the file.
-        rigFiles.onDidCreate(() => server.rigFilesChanged()),
-        rigFiles.onDidDelete(() => server.rigFilesChanged()),
+        // A folder's rig.main may name the file, though not one under
+        // .build, where rig writes, thousands as Rig's own tests run.
+        rigFiles.onDidCreate((uri) => {
+            if (!inBuildDirectory(uri)) server.rigFilesChanged();
+        }),
+        rigFiles.onDidDelete((uri) => {
+            if (!inBuildDirectory(uri)) server.rigFilesChanged();
+        }),
         builtRigs,
         builtRigs.onDidCreate(() => server.binChanged()),
         builtRigs.onDidChange(() => server.binChanged()),

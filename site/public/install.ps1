@@ -276,7 +276,13 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
         # libclang.dll beside it and clang's headers in clang\. The
         # programs and the other files go first: a program that is running
         # can't be overwritten, and when one is, the copy stops there and
-        # the old installation is still whole. Only then are the old
+        # the old installation is still whole. rig.exe is the exception, as
+        # VS Code's extension runs it, as rig lsp, for as long as a Rig
+        # folder is open: Windows can rename a running program, so the old
+        # rig.exe is moved aside into .old, under a name of its own, and the
+        # new one copied into its place, last. The ones moved aside are
+        # deleted when they can be, this one at once if it wasn't running:
+        # one still running stays till a later install. Only then are the old
         # modules\ and clang\ removed and the new ones copied in, so they
         # replace them whole: a file a module or clang's headers no longer
         # have mustn't stay behind, and Copy-Item copies a folder into the
@@ -302,8 +308,21 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
         $hasRuntime = Test-Path -LiteralPath (Join-Path $unpacked 'rig_runtime.lib')
         New-Item -ItemType Directory -Force -Path $dir > $null
         $wholeFolders = 'modules', 'clang'
+        $movedAside = Join-Path $dir '.old'
         try {
-            Get-ChildItem -LiteralPath $unpacked | Where-Object { $wholeFolders -notcontains $_.Name } | Copy-Item -Destination $dir -Recurse -Force
+            Get-ChildItem -LiteralPath $unpacked | Where-Object { $wholeFolders -notcontains $_.Name -and $_.Name -ne 'rig.exe' } | Copy-Item -Destination $dir -Recurse -Force
+            $oldRig = Join-Path $dir 'rig.exe'
+            if (Test-Path -LiteralPath $oldRig) {
+                New-Item -ItemType Directory -Force -Path $movedAside > $null
+                Move-Item -LiteralPath $oldRig -Destination (Join-Path $movedAside ('rig-' + [Guid]::NewGuid().ToString('N') + '.exe'))
+            }
+            Copy-Item -LiteralPath (Join-Path $unpacked 'rig.exe') -Destination $dir -Force
+            if (Test-Path -LiteralPath $movedAside) {
+                foreach ($old in Get-ChildItem -LiteralPath $movedAside) {
+                    try { Remove-Item -LiteralPath $old.FullName -Force } catch { }
+                }
+                if (-not (Get-ChildItem -LiteralPath $movedAside)) { Remove-Item -LiteralPath $movedAside -Force }
+            }
             foreach ($wholeFolder in $wholeFolders) {
                 $oldFolder = Join-Path $dir $wholeFolder
                 if (Test-Path -LiteralPath $oldFolder) { Remove-Item -LiteralPath $oldFolder -Recurse -Force }
@@ -311,7 +330,7 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
                 if (Test-Path -LiteralPath $newFolder) { Copy-Item -LiteralPath $newFolder -Destination $dir -Recurse -Force }
             }
         } catch {
-            throw "couldn't replace the files in $dir ($($_.Exception.Message)). Windows can't overwrite a program that is running: if rig.exe is (a build, or VS Code's extension checking a file), wait for it or close VS Code, then run this again"
+            throw "couldn't replace the files in $dir ($($_.Exception.Message)). Windows can't overwrite a program that is running: if one of them is (lld-link.exe in a build, say), wait for it, then run this again"
         }
         Write-Host "Installed Rig into $dir"
 
@@ -430,7 +449,7 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
             try {
                 Remove-Item -LiteralPath $dir -Recurse -Force
             } catch {
-                throw "couldn't remove $dir ($($_.Exception.Message)). Windows can't delete a program that is running: if rig.exe is, wait for it or close VS Code, then run this again"
+                throw "couldn't remove $dir ($($_.Exception.Message)). Windows can't delete a program that is running: VS Code's extension runs rig.exe, as rig lsp, for as long as a Rig folder is open, so close VS Code (and wait for a build that is running), then run this again"
             }
             Write-Host "Removed $dir"
             $removed = $true
