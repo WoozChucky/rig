@@ -2059,9 +2059,10 @@ static s64 checks_publish_count(String bodies) {
     return count_of(bodies, "\"method\":\"textDocument/publishDiagnostics\"");
 }
 
-// A didChange of the file at `path`, as `version`, replacing (l1,c1)-(l2,c2)
-// with `text`.
-static String checks_edit(Arena *a, String path, s64 version, s64 l1, s64 c1, s64 l2, s64 c2, const char *text) {
+// A didChange of the document at `uri`, as `version`, replacing
+// (l1,c1)-(l2,c2) with `text`.
+static String checks_edit_uri(Arena *a, String uri, s64 version, s64 l1, s64 c1, s64 l2, s64 c2,
+                              const char *text) {
     Json_Writer w = {};
     json_write_string(&w, str(text));
     String text_json = json_take(a, &w);
@@ -2070,8 +2071,13 @@ static String checks_edit(Arena *a, String path, s64 version, s64 l1, s64 c1, s6
                          "{\"uri\":\"" STR_FMT "\",\"version\":%lld},\"contentChanges\":[{\"range\":{\"start\":"
                          "{\"line\":%lld,\"character\":%lld},\"end\":{\"line\":%lld,\"character\":%lld}},"
                          "\"text\":" STR_FMT "}]}}",
-                         STR_ARG(lsp_uri_from_path(a, path)), (long long)version, (long long)l1, (long long)c1,
-                         (long long)l2, (long long)c2, STR_ARG(text_json));
+                         STR_ARG(uri), (long long)version, (long long)l1, (long long)c1, (long long)l2, (long long)c2,
+                         STR_ARG(text_json));
+}
+
+// The same, of the file at `path`, under the URI its path makes.
+static String checks_edit(Arena *a, String path, s64 version, s64 l1, s64 c1, s64 l2, s64 c2, const char *text) {
+    return checks_edit_uri(a, lsp_uri_from_path(a, path), version, l1, c1, l2, c2, text);
 }
 
 static const char *const CHECKS_WORLD = "greet :: () {}\n";
@@ -2244,6 +2250,24 @@ TEST(lsp_diagnostics_follow_later_edits) {
     CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
               string_cstr(&t.arena, checks_publish(&t.arena, uri, 3, q)));
     checks_end(&t);
+}
+
+// The file at `path`'s URI spelled file://localhost/..., which names the
+// same file as the one its path makes.
+static String checks_localhost_uri(Arena *a, String path) {
+    String uri = lsp_uri_from_path(a, path);
+    return string_printf(a, "file://localhost/" STR_FMT, STR_ARG(string_slice(uri, 8, uri.count - 8)));
+}
+
+// A didOpen of the document at `uri`, version 1, with `text`.
+static String checks_open_uri(Arena *a, String uri, const char *text) {
+    Json_Writer w = {};
+    json_write_string(&w, str(text));
+    String text_json = json_take(a, &w);
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":"
+                         "{\"uri\":\"" STR_FMT "\",\"languageId\":\"rig\",\"version\":1,\"text\":" STR_FMT "}}}",
+                         STR_ARG(uri), STR_ARG(text_json));
 }
 
 TEST(lsp_diagnostics_uri_spelling) {
@@ -2456,6 +2480,46 @@ TEST(lsp_diagnostics_related_elsewhere) {
     CHECK_EQ(t.seen.count, 2);
     String folded = checks_diagnostic(&t.arena, 1, 1, 1, 7, "m\\nr");
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, folded)));
+    checks_end(&t);
+}
+
+TEST(lsp_diagnostics_related_uri_spelling) {
+    // With relatedInformation, world.rig opened as file://localhost/...,
+    // with the disk's text, so nothing is checked: main.rig's next check
+    // gives its related location in world.rig under the URI the editor
+    // opened it as, not the one its path makes.
+    Checks_Test t;
+    checks_begin(&t, "lsp_diagnostics_related_uri_spelling", "index");
+    checks_write_index(&t, "main",
+                       checks_main_index(&t, CHECKS_MAIN,
+                                         "{\"file\":0,\"range\":[20,26],\"message\":\"m\","
+                                         "\"related\":[{\"file\":1,\"at\":0,\"message\":\"r\"}]}"));
+    programs_post(t.server, string_printf(&t.arena,
+                                          "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                          "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":"
+                                          "{\"textDocument\":{\"publishDiagnostics\":{\"relatedInformation\":true}}},"
+                                          "\"initializationOptions\":{\"checkDelay\":10}}}",
+                                          STR_ARG(t.uri)));
+    programs_post(t.server, str(PROGRAMS_INITIALIZED));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    String localhost = checks_localhost_uri(&t.arena, t.world);
+    programs_post(t.server, checks_open_uri(&t.arena, localhost, CHECKS_WORLD));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    checks_bodies(&t);
+    programs_post(t.server, programs_watched(&t.arena, t.main, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String main_uri = lsp_uri_from_path(&t.arena, t.main);
+    String linked = string_printf(&t.arena,
+                                  "{\"range\":{\"start\":{\"line\":1,\"character\":1},\"end\":{\"line\":1,"
+                                  "\"character\":7}},\"severity\":1,\"source\":\"rig\",\"message\":\"m\","
+                                  "\"relatedInformation\":[{\"location\":{\"uri\":\"" STR_FMT "\",\"range\":"
+                                  "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}},"
+                                  "\"message\":\"r\"}]}",
+                                  STR_ARG(localhost));
+    CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, checks_publish(&t.arena, main_uri, -1, linked)));
     checks_end(&t);
 }
 
@@ -2771,22 +2835,24 @@ TEST(lsp_diagnostics_in_a_library) {
 }
 
 TEST(lsp_diagnostics_in_an_edited_library_file) {
-    // x.rig opened, with its file's text, and main.rig saved, which starts
-    // its check; then, while it runs, a line put before everything in x.rig.
-    // Each error's own place, in the message and as its first related
-    // location, is where it is in x.rig's text now: a line further down.
+    // x.rig opened as file://localhost/..., with its file's text, and
+    // main.rig saved, which starts its check; then, while it runs, a line
+    // put before everything in x.rig. Each error's own place, in the
+    // message and as its first related location, is where it is in x.rig's
+    // text now, a line further down, the location under the URI the editor
+    // opened x.rig as.
     Checks_Test t;
     String x = {}, preload = {};
     checks_library_begin(&t, true, &x, &preload, "lsp_diagnostics_in_an_edited_library_file", "\"check\":\"onSave\"");
     checks_bodies(&t);
+    String x_uri = checks_localhost_uri(&t.arena, x);
     s64 now = lsp_milliseconds();
-    lsp_handle(t.server, programs_document(&t.arena, "didOpen", x, LIBRARY_X), now);
+    lsp_handle(t.server, checks_open_uri(&t.arena, x_uri, LIBRARY_X), now);
     lsp_handle(t.server, checks_save(&t.arena, t.main), now);
     lsp_run_checks(t.server, now);
-    lsp_handle(t.server, checks_edit(&t.arena, x, 2, 0, 0, 0, 0, "\n"), now);
+    lsp_handle(t.server, checks_edit_uri(&t.arena, x_uri, 2, 0, 0, 0, 0, "\n"), now);
     programs_run(t.server);
     String uri = lsp_uri_from_path(&t.arena, t.main);
-    String x_uri = lsp_uri_from_path(&t.arena, x);
     String in_x = checks_json_text(&t.arena, x);
     const char *range = "{\"start\":{\"line\":%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}}";
     String c = checks_diagnostic(
@@ -2809,6 +2875,22 @@ TEST(lsp_diagnostics_in_an_edited_library_file) {
     String cba = string_printf(&t.arena, STR_FMT "," STR_FMT "," STR_FMT, STR_ARG(c), STR_ARG(b), STR_ARG(a));
     CHECK_STR(checks_last_publish(&t.arena, checks_bodies(&t), uri),
               string_cstr(&t.arena, checks_publish(&t.arena, uri, -1, cba)));
+    // x.rig belongs to lib/module.rig's program, the scan's, as the file it
+    // loads, then to main.rig's, whose index lists it, read-only: saved, it
+    // asks for main.rig's check too.
+    Array<s64> ids = {};
+    lsp_programs_of(t.server, x, &ids);
+    CHECK_EQ(ids.count, 2);
+    if (ids.count == 2) {
+        CHECK_EQ(ids[0], checks_program(&t, programs_path(&t.arena, t.folder, "lib/module.rig")));
+        CHECK_EQ(ids[1], checks_program(&t, t.main));
+    }
+    array_free(&ids);
+    const char *checked = checks_checked_line(&t, t.main);
+    s64 checks = count_of(checks_log(&t), checked);
+    programs_post(t.server, checks_save(&t.arena, x));
+    programs_run(t.server);
+    CHECK_EQ(count_of(checks_log(&t), checked), checks + 1);
     checks_end(&t);
 }
 
