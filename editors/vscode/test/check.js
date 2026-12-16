@@ -260,14 +260,19 @@ check('the problem matcher is $rig, owned by rig-build, paths from the workspace
 // VS Code keeps the problems of a problem matcher, and of a diagnostic
 // collection, under an owner: the matcher's `owner`, the collection's name.
 // A task's matcher replaces or clears its owner's problems for the files it
-// reports, so a matcher owned by the live check's collection ('rig') would
-// wipe the live check's diagnostics whenever a task using it ran.
-check('no problem matcher shares its owner with the live check\'s collection', () => {
-    const collection = /createDiagnosticCollection\(\s*'([^']*)'\s*\)/.exec(read('extension.js'));
-    assert.ok(collection, 'extension.js makes no diagnostic collection');
-    const owners = readJson('package.json').contributes.problemMatchers.map((m) => m.owner);
-    assert.ok(!owners.includes(collection[1]), `a problem matcher is owned by '${collection[1]}'`);
-    assert.strictEqual(new Set(owners).size, owners.length, 'two problem matchers share an owner');
+// reports, so a matcher owned by the collection rig lsp's diagnostics go to
+// (the client's diagnosticCollectionName) would wipe them whenever a task
+// using it ran.
+check('no problem matcher shares its owner with rig lsp\'s diagnostics', async () => {
+    reset();
+    stub.compilerPath = process.execPath;
+    await withActivation(async (server) => {
+        const collection = server.client.clientOptions.diagnosticCollectionName;
+        assert.ok(collection, 'the client has no diagnosticCollectionName');
+        const owners = readJson('package.json').contributes.problemMatchers.map((m) => m.owner);
+        assert.deepStrictEqual(owners, ['rig-build', 'rig-runtime']);
+        assert.ok(!owners.includes(collection), `a problem matcher is owned by '${collection}'`);
+    });
 });
 
 // tests/errors/NAME.err is what `rig build tests/errors/NAME.rig` prints,
@@ -405,9 +410,9 @@ check('the problem matcher reads a warning, and not rig\'s own errors', () => {
 // --- $rig-runtime ----------------------------------------------------------
 
 // The second problem matcher, for the extension's own build and run tasks
-// while `rig check` shows the compile errors live (rig.check isn't off):
-// only a running program's `runtime error` lines, so a build doesn't list
-// the compile errors a second time.
+// while `rig lsp` shows the compile errors as you type (rig.check isn't
+// off): only a running program's `runtime error` lines, so a build doesn't
+// list the compile errors a second time.
 function runtimeMatcher() {
     const matchers = readJson('package.json').contributes.problemMatchers || [];
     const runtime = matchers.find((m) => m.name === 'rig-runtime');
@@ -424,7 +429,7 @@ function matchRuntime(line) {
 check('$rig-runtime reads a runtime error, from the workspace folder as $rig does', () => {
     const runtime = runtimeMatcher();
     // An owner of its own: VS Code clears a matcher's markers by owner, and
-    // the live check's diagnostics are the collection 'rig''s.
+    // rig lsp's diagnostics are the collection 'rig''s.
     assert.strictEqual(runtime.owner, 'rig-runtime');
     assert.strictEqual(runtime.source, 'rig');
     assert.deepStrictEqual(runtime.fileLocation, matcher().fileLocation);
@@ -445,236 +450,6 @@ check('$rig-runtime takes no line of tests/errors', () => {
             assert.strictEqual(matchRuntime(line), null, `${name}: $rig-runtime takes ${JSON.stringify(line)}`);
         }
     }
-});
-
-// --- Checking as you type: diagnostics.js ----------------------------------
-
-// The part of the live check that needs no VS Code: reading `rig check`'s
-// stderr into diagnostics. extension.js requires it; so does this file,
-// with no stand-in needed.
-function diagnostics() {
-    return require(path.join(extension, 'diagnostics.js'));
-}
-
-check('diagnostics.js reads with the same regular expression as $rig', () => {
-    const { DIAGNOSTIC } = diagnostics();
-    assert.ok(DIAGNOSTIC instanceof RegExp, 'diagnostics.js exports no DIAGNOSTIC regular expression');
-    assert.strictEqual(DIAGNOSTIC.source, new RegExp(matcher().pattern.regexp).source);
-    // And $rig-runtime is that one with `runtime ` required.
-    assert.strictEqual(runtimeMatcher().pattern.regexp, matcher().pattern.regexp.replace('(?:runtime )?', 'runtime '));
-});
-
-// What `rig check tests/errors/NAME.rig` prints is NAME.err, but for a
-// program with a NAME.check.err (left out here: buildErrFiles): each file's
-// diagnostics, and only those, come out for that file (NAME.rig, or a file
-// it #loads, in tests/errors/load/), at the line and column each names,
-// with its severity and message, and none of the source and caret lines.
-check('diagnostics.js reads every diagnostic of tests/errors', () => {
-    const { parseDiagnostics } = diagnostics();
-    const dir = path.join(root, 'tests', 'errors');
-    for (const name of buildErrFiles(dir)) {
-        const text = fs.readFileSync(path.join(dir, name), 'utf8');
-        // Each file's diagnostics, under its name as the .err gives it.
-        // NAME.rig is there even with none of its own: a name declared again
-        // in a file it loads is that file's error alone.
-        const own = `tests/errors/${name.replace(/\.err$/, '.rig')}`;
-        const expected = new Map([[own, []]]);
-        let count = 0;
-        for (const l of text.split(/\r?\n/).filter((l) => l && !/^\s/.test(l))) {
-            const m = /^([^:]+):(\d+):(\d+): (error|warning): (.*)$/.exec(l);
-            assert.ok(m, `${name}: ${l}`);
-            if (!expected.has(m[1])) expected.set(m[1], []);
-            expected.get(m[1]).push({ line: Number(m[2]), column: Number(m[3]), severity: m[4], message: m[5] });
-            count++;
-        }
-        assert.ok(count > 0, name);
-        // The names in the .err are relative to the repository's root,
-        // where rig ran; Windows' \r\n reads the same.
-        for (const [relative, list] of expected) {
-            const file = path.join(root, ...relative.split('/'));
-            const where = `${name}, ${relative}`;
-            assert.deepStrictEqual(parseDiagnostics(text, file, root), list, where);
-            assert.deepStrictEqual(parseDiagnostics(text.replace(/\r?\n/g, '\r\n'), file, root), list, `${where}, \\r\\n`);
-        }
-        // Another file's diagnostics aren't this one's.
-        assert.deepStrictEqual(parseDiagnostics(text, path.join(dir, 'other.rig'), root), [], `${name}, another file`);
-    }
-});
-
-check('diagnostics.js takes an absolute name, and on Windows any case', () => {
-    const { parseDiagnostics } = diagnostics();
-    const file = path.resolve('w', 'hello.rig');
-    const out = `${file}:2:14: error: unknown identifier 'putz'\n    main :: () { putz(); }\n                 ^\nrig: error: linking failed\n`;
-    assert.deepStrictEqual(parseDiagnostics(out, file, path.resolve('elsewhere')), [
-        { line: 2, column: 14, severity: 'error', message: "unknown identifier 'putz'" },
-    ]);
-    const upper = parseDiagnostics(out.replace(file, file.toUpperCase()), file, path.resolve('elsewhere'));
-    assert.strictEqual(upper.length, process.platform === 'win32' ? 1 : 0);
-    // A warning stays a warning.
-    assert.strictEqual(parseDiagnostics(`${file}:1:1: warning: w\n`, file, '.')[0].severity, 'warning');
-});
-
-// The errors rig check finds in the files a program #loads are counted in
-// one error on the checked file's first line, which names the first.
-check('diagnostics.js counts the errors in the other files of the program', () => {
-    const { otherFilesError } = diagnostics();
-    const text = fs.readFileSync(path.join(root, 'tests', 'errors', 'load_error_in_loaded_file.err'), 'utf8');
-    const main = path.join(root, 'tests', 'errors', 'load_error_in_loaded_file.rig');
-    assert.deepStrictEqual(otherFilesError(text, main, root), {
-        line: 1,
-        column: 1,
-        severity: 'error',
-        message: "2 errors in the program's other files, the first: load/bad_type.rig:3:14: 300 doesn't fit in 'u8'",
-    });
-    // From the loaded file, the main file's is the other one.
-    const loaded = path.join(root, 'tests', 'errors', 'load', 'bad_type.rig');
-    assert.strictEqual(
-        otherFilesError(text.replace(/\r?\n/g, '\r\n'), loaded, root).message,
-        "an error in another file of the program: ../load_error_in_loaded_file.rig:9:14: 256 doesn't fit in 'u8'",
-    );
-    // The live check gives rig the document's full path, so rig names a
-    // file it loads by an absolute path: on Windows the directory's '\',
-    // then the #load's '/'. It's named from the document's directory, with
-    // '/', as a #load there would name it.
-    const src = path.resolve('w', 'src');
-    const absolute = `${path.join(src, 'world')}/MAP.rig:1:20: error: 300 doesn't fit in 'u8'\n`;
-    assert.strictEqual(
-        otherFilesError(absolute, path.join(src, 'main.rig'), path.resolve('elsewhere')).message,
-        "an error in another file of the program: world/MAP.rig:1:20: 300 doesn't fit in 'u8'",
-    );
-    // None elsewhere, or only warnings and rig's own errors: none to count.
-    const own = `${main}:9:14: error: x\n    y : u8 = 256;\n             ^\nrig: error: linking failed\n`;
-    assert.strictEqual(otherFilesError(own, main, root), null);
-    assert.strictEqual(otherFilesError(`other.rig:1:1: warning: w\n`, main, root), null);
-    // A source line quoted under an error is indented, and isn't an error
-    // of its own, even when its text reads like one.
-    const quoted = `${main}:1:6: error: x\n    puts("other.rig:1:1: error: y");\n         ^\n`;
-    assert.strictEqual(otherFilesError(quoted, main, root), null);
-});
-
-// rig counts a column in bytes of UTF-8 (src/diag.h: a tab is one, and so is
-// each byte of a character); VS Code in UTF-16 code units.
-check('diagnostics.js turns rig\'s byte columns into VS Code\'s characters', () => {
-    const { characterOfByteColumn } = diagnostics();
-    assert.strictEqual(characterOfByteColumn('\tmain :: ()', 2), 1);
-    assert.strictEqual(characterOfByteColumn('a := "é"; b', 12), 10);  // é: two bytes, one unit
-    assert.strictEqual(characterOfByteColumn('s := "🎸"; x', 14), 11); // 🎸: four bytes, two units
-    // Past the end (an error at the end of the line): the end.
-    assert.strictEqual(characterOfByteColumn('abc', 9), 3);
-    assert.strictEqual(characterOfByteColumn('', 1), 0);
-});
-
-// --- Finding the program: program.js ---------------------------------------
-
-// The parts of finding the program a loaded file belongs to that need no
-// VS Code: which files declare main, the order they're tried in, which
-// files may be tried at all, and what rig's answers say. extension.js
-// requires it; so does this file, with no stand-in needed.
-function program() {
-    return require(path.join(extension, 'program.js'));
-}
-
-// main declared at the top level, and only there: not in a comment or a
-// string, not inside a procedure, and not a longer name that ends or starts
-// with main.
-check('program.js: declaresMain finds main :: at the top level only', () => {
-    const { declaresMain } = program();
-    const yes = [
-        'main :: () {}',
-        'main::(){}',
-        'x :: 1;\nmain :: () {\n}',
-        '/* a */ main :: () {}',
-        'main\n::\n() {}',
-        's :: "abc\nmain :: () {}',      // the unclosed string ends at its line
-        's :: "\\\\"; main :: () {}',    // an escaped backslash, then the closing quote
-        's :: "abc\\\nmain :: () {}',    // a backslash at the line's end doesn't take the break
-        's :: "{"; main :: () {}',       // a brace in a string isn't counted
-        '// x\nmain :: () {}',           // a line comment ends at its line
-        '}\nmain :: () {}',              // a stray } doesn't make the rest nested
-        'main\t\r\n::\t() {}',         // Windows line ends and tabs are white space
-        'helper :: () { putz(); }\nmain :: () {}',  // a closed body before main
-        'S :: struct { a: int; }\nf :: () { if x { } }\nmain :: () {}',
-        '\uFEFFmain :: () {}',           // a byte-order mark first isn't part of the name
-    ];
-    for (const text of yes) assert.strictEqual(declaresMain(text), true, JSON.stringify(text));
-    const no = [
-        '',
-        '// main :: () {}',
-        '/* /* */ main :: () {} */',     // block comments nest
-        's :: "main :: ()";',
-        's :: "\\" main :: ";',           // an escaped quote doesn't close the string
-        'f :: () { main :: () {} }',
-        'f :: () { if x { } main :: () {} }',  // closing an inner brace leaves the body open
-        'domain :: () {}',
-        'main2 :: () {}',
-        'my_main :: () {}',               // '_' and digits are part of a name
-        'x2main :: () {}',
-        'émain :: () {}',                 // as in função, a name beyond ASCII is one name
-        'mainé :: () {}',
-        'main : int = 0;',
-        '/* main :: () {}',               // an unclosed comment runs to the end
-    ];
-    for (const text of no) assert.strictEqual(declaresMain(text), false, JSON.stringify(text));
-});
-
-check('program.js: pathOrder sorts by the path from the folder, with / between names', () => {
-    const { pathOrder } = program();
-    const w = path.resolve('w');
-    const files = ['b.rig', 'sub/a.rig', 'sub0.rig', 'a.rig', 'B.rig', 'a0.rig', 'a-b.rig'].map((f) => path.join(w, f));
-    const given = files.slice();
-    // On Windows, '\' (after '0') would put sub0.rig first.
-    const expected = ['B.rig', 'a-b.rig', 'a.rig', 'a0.rig', 'b.rig', 'sub/a.rig', 'sub0.rig'].map((f) => path.join(w, f));
-    assert.deepStrictEqual(pathOrder(w, files), expected);
-    assert.deepStrictEqual(files, given, 'pathOrder changed the array it was given');
-});
-
-// rig writes its object files to .build, and this repository's tests write
-// scratch programs that declare main there: none of them is a program's main
-// file.
-check('program.js: searchable leaves out what is under a .build directory', () => {
-    const { searchable } = program();
-    for (const relative of ['a.rig', 'sub/a.rig', '.builder/a.rig']) {
-        assert.strictEqual(searchable(relative), true, relative);
-    }
-    for (const relative of ['.build/a.rig', 'x/.build/y/a.rig', 'x\\.build\\a.rig']) {
-        assert.strictEqual(searchable(relative), false, relative);
-    }
-});
-
-// What rig check MAIN --stdin-for FILE answers: FILE isn't in MAIN's program
-// (doesntLoad), or the option is unknown to this rig (tooOld).
-check('program.js: doesntLoad and tooOld read rig\'s answer', () => {
-    const { doesntLoad, tooOld } = program();
-    const line = "rig: error: 'm.rig' doesn't load 'h.rig'\n";
-    assert.strictEqual(doesntLoad(1, line), true);
-    assert.strictEqual(doesntLoad(1, `m.rig:1:1: warning: w\n    x\n    ^\n${line}`), true);
-    assert.strictEqual(doesntLoad(1, line.replace('\n', '\r\n')), true);
-    assert.strictEqual(doesntLoad(0, line), false);
-    assert.strictEqual(doesntLoad(2, line), false);
-    assert.strictEqual(doesntLoad(null, line), false);   // a check that was killed
-    assert.strictEqual(doesntLoad(1, "h.rig:3:16: error: unknown identifier 'c'\n        return a / c;\n                   ^\n"), false);
-    // A source line quoted under an error is indented: it isn't rig's answer.
-    assert.strictEqual(doesntLoad(1, `h.rig:1:6: error: x\n    ${line}`), false);
-    assert.strictEqual(tooOld(2, 'usage: rig build FILE.rig ...\n'), true);
-    assert.strictEqual(tooOld(1, 'usage: ...'), false);
-    assert.strictEqual(tooOld(2, "rig: error: x\n"), false);
-    assert.strictEqual(tooOld(2, 'rig: error: x\nusage: rig build FILE.rig ...\n'), false);
-});
-
-// rig check MAIN --stdin-for FILE's other answer: MAIN loads FILE only in an
-// #if branch not taken on this system (notTaken), which isn't doesntLoad's.
-check('program.js: notTaken reads rig\'s answer', () => {
-    const { notTaken, doesntLoad } = program();
-    const line = "rig: error: 'm.rig' loads 'h.rig' only in an #if branch not taken\n";
-    assert.strictEqual(notTaken(1, line), true);
-    assert.strictEqual(notTaken(1, line.replace('\n', '\r\n')), true);
-    assert.strictEqual(notTaken(0, line), false);
-    assert.strictEqual(notTaken(2, line), false);
-    assert.strictEqual(notTaken(null, line), false);   // a check that was killed
-    // A source line quoted under an error is indented: it isn't rig's answer.
-    assert.strictEqual(notTaken(1, `h.rig:1:6: error: x\n    ${line}`), false);
-    assert.strictEqual(notTaken(1, "rig: error: 'm.rig' doesn't load 'h.rig'\n"), false);
-    assert.strictEqual(doesntLoad(1, line), false);
 });
 
 // --- The libraries: libraries.js -------------------------------------------
@@ -1037,6 +812,31 @@ function makeTree(dir, tree) {
         }
     }
 }
+
+// Two paths name the same file whatever their case on Windows, whose file
+// names ignore it, and only there; a relative one is from the current
+// directory.
+check('samePath ignores case on Windows only', () => {
+    const { samePath } = libraries();
+    const file = path.resolve('w', 'hello.rig');
+    assert.strictEqual(samePath(file, file), true);
+    assert.strictEqual(samePath(file, path.join('w', 'x', '..', 'hello.rig')), true);
+    assert.strictEqual(samePath(file, file.toUpperCase()), process.platform === 'win32');
+    assert.strictEqual(samePath(file, path.resolve('w', 'other.rig')), false);
+});
+
+// rig writes its object files to .build, and this repository's tests write
+// projects of their own there, locks and .rig files among them: none of
+// them is a file being edited.
+check('searchable leaves out what is under a .build directory', () => {
+    const { searchable } = libraries();
+    for (const relative of ['a.rig', 'sub/a.rig', '.builder/a.rig', '.build']) {
+        assert.strictEqual(searchable(relative), true, relative);
+    }
+    for (const relative of ['.build/a.rig', 'x/.build/y/a.rig', 'x\\.build\\a.rig']) {
+        assert.strictEqual(searchable(relative), false, relative);
+    }
+});
 
 check('findProject finds the nearest rig.lock at or above a directory', () => {
     const { findProject } = libraries();
@@ -3010,27 +2810,6 @@ check('every task type in package.json has a provider in extension.js', () => {
     assert.ok(source.includes("'$rig-runtime'"), "extension.js doesn't use the problem matcher '$rig-runtime'");
 });
 
-check('the setting rig.check is declared: onType, onSave or off', () => {
-    const setting = readJson('package.json').contributes.configuration.properties['rig.check'];
-    assert.ok(setting, 'package.json declares no setting rig.check');
-    assert.strictEqual(setting.type, 'string');
-    assert.deepStrictEqual(setting.enum, ['onType', 'onSave', 'off']);
-    assert.strictEqual(setting.default, 'onType');
-    assert.strictEqual((setting.enumDescriptions || []).length, 3, 'one description per value');
-    assert.ok(setting.markdownDescription || setting.description, 'rig.check has no description');
-    assert.ok(read('extension.js').includes("'check'"), "extension.js never reads 'check'");
-});
-
-// The live check follows the documents: it starts on open, on a change
-// (after a pause) and on save, and forgets a document when it closes.
-check('extension.js listens to documents opening, changing, saving and closing', () => {
-    const source = read('extension.js');
-    for (const event of ['onDidOpenTextDocument', 'onDidChangeTextDocument', 'onDidSaveTextDocument', 'onDidCloseTextDocument']) {
-        assert.ok(new RegExp(`\\bvscode\\.workspace\\.${event}\\(`).test(source), `extension.js doesn't listen to ${event}`);
-    }
-    assert.ok(/createDiagnosticCollection\(\s*'rig'\s*\)/.test(source), "extension.js makes no diagnostic collection 'rig'");
-});
-
 check('the setting rig.compilerPath is declared and read', () => {
     const properties = readJson('package.json').contributes.configuration.properties;
     assert.strictEqual(properties['rig.compilerPath'].type, 'string');
@@ -3038,30 +2817,35 @@ check('the setting rig.compilerPath is declared and read', () => {
     assert.ok(read('extension.js').includes("'compilerPath'"), "extension.js never reads 'compilerPath'");
 });
 
-// The main file of a workspace folder's program, which the live check checks
-// a loaded file as part of: a resource setting, so each folder has its own.
-check('the setting rig.main is declared and read', () => {
-    const setting = readJson('package.json').contributes.configuration.properties['rig.main'];
-    assert.ok(setting, 'package.json declares no setting rig.main');
-    assert.strictEqual(setting.type, 'string');
-    assert.strictEqual(setting.default, '');
-    assert.strictEqual(setting.scope, 'resource');
-    assert.ok(setting.markdownDescription, 'rig.main has no description');
-    assert.ok(read('extension.js').includes("'main'"), "extension.js never reads 'main'");
-});
-
-// A #run runs code while checking (spec 7.8), which may never finish, so the
-// live check stops a check that runs too long: a resource setting, as a
-// folder whose programs run long work while compiling may want more.
-check('the setting rig.checkTimeout is declared: seconds, 10 by default, 0 for none, per resource', () => {
-    const setting = readJson('package.json').contributes.configuration.properties['rig.checkTimeout'];
-    assert.ok(setting, 'package.json declares no setting rig.checkTimeout');
-    assert.strictEqual(setting.type, 'number');
-    assert.strictEqual(setting.default, 10);
-    assert.strictEqual(setting.minimum, 0);
-    assert.strictEqual(setting.scope, 'resource');
-    assert.ok(setting.markdownDescription, 'rig.checkTimeout has no description');
-    assert.ok(read('extension.js').includes("'checkTimeout'"), "extension.js never reads 'checkTimeout'");
+// The settings rig lsp gets (serverSettings): when it checks, the window's,
+// onType, onSave or off; how long a check may run, since a #run runs code
+// while checking (spec 7.8) that may never finish, and the main file of a
+// workspace folder's program, each a resource setting, so each folder has
+// its own. Each description says what rig lsp does with it.
+check('the settings rig.check, rig.checkTimeout and rig.main are declared', () => {
+    const properties = readJson('package.json').contributes.configuration.properties;
+    const check = properties['rig.check'];
+    assert.ok(check, 'package.json declares no setting rig.check');
+    assert.strictEqual(check.type, 'string');
+    assert.deepStrictEqual(check.enum, ['onType', 'onSave', 'off']);
+    assert.strictEqual(check.default, 'onType');
+    assert.strictEqual(check.scope, undefined, 'rig.check is the window\'s');
+    assert.strictEqual((check.enumDescriptions || []).length, 3, 'one description per value');
+    const timeout = properties['rig.checkTimeout'];
+    assert.ok(timeout, 'package.json declares no setting rig.checkTimeout');
+    assert.strictEqual(timeout.type, 'number');
+    assert.strictEqual(timeout.default, 10);
+    assert.strictEqual(timeout.minimum, 0);
+    assert.strictEqual(timeout.scope, 'resource');
+    const main = properties['rig.main'];
+    assert.ok(main, 'package.json declares no setting rig.main');
+    assert.strictEqual(main.type, 'string');
+    assert.strictEqual(main.default, '');
+    assert.strictEqual(main.scope, 'resource');
+    for (const [name, setting] of Object.entries({ check, checkTimeout: timeout, main })) {
+        assert.match(setting.markdownDescription || '', /`rig lsp`/, `rig.${name}'s description doesn't name rig lsp`);
+        assert.ok(read('extension.js').includes(`'${name}'`), `extension.js never reads '${name}'`);
+    }
 });
 
 // --- Debugging: package.json ------------------------------------------------
@@ -3214,8 +2998,8 @@ function requires(file) {
     return [...read(file).matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
 }
 
-// The extension's own modules extension.js requires ('./diagnostics'), as
-// files of this folder ('diagnostics.js'), in alphabetical order.
+// The extension's own modules extension.js requires ('./debug'), as files
+// of this folder ('debug.js'), in alphabetical order.
 function ownModules() {
     return requires('extension.js')
         .filter((name) => name.startsWith('./'))
@@ -3223,18 +3007,21 @@ function ownModules() {
         .sort();
 }
 
-// No npm packages: VS Code's API, Node's own modules and the extension's own
-// files only. debug.js, diagnostics.js, libraries.js and program.js don't
-// need VS Code at all, so this file can test them as they are.
-check('extension.js requires only vscode, Node\'s built-in modules and its own', () => {
+// One npm package, the language client, which bundle.js bundles with the
+// rest: VS Code's API, the client, Node's own modules and the extension's
+// own files only. debug.js and libraries.js don't need VS Code at all, so
+// this file can test them as they are.
+check('extension.js requires only vscode, the language client, Node\'s built-in modules and its own', () => {
     const builtIn = ['child_process', 'crypto', 'path', 'fs', 'os'];
     const required = requires('extension.js');
     assert.ok(required.includes('vscode'), 'extension.js never requires vscode');
-    assert.deepStrictEqual(ownModules(), ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']);
+    assert.ok(required.includes('vscode-languageclient/node'), 'extension.js never requires vscode-languageclient/node');
+    assert.deepStrictEqual(ownModules(), ['debug.js', 'libraries.js']);
     for (const name of required) {
-        assert.ok(name === 'vscode' || name.startsWith('./') || builtIn.includes(name), `extension.js requires '${name}'`);
+        const allowed = name === 'vscode' || name === 'vscode-languageclient/node' || name.startsWith('./') || builtIn.includes(name);
+        assert.ok(allowed, `extension.js requires '${name}'`);
     }
-    for (const file of ['debug.js', 'diagnostics.js', 'libraries.js', 'program.js']) {
+    for (const file of ['debug.js', 'libraries.js']) {
         for (const name of requires(file)) {
             assert.ok(builtIn.includes(name), `${file} requires '${name}'`);
         }
@@ -3247,8 +3034,8 @@ check('extension.js requires only vscode, Node\'s built-in modules and its own',
 
 // Node parses the files without running them: a syntax error shows here
 // rather than when VS Code loads the extension, or when it's packed.
-check('node --check extension.js, debug.js, diagnostics.js, libraries.js, program.js and bundle.js', () => {
-    for (const file of ['extension.js', 'debug.js', 'diagnostics.js', 'libraries.js', 'program.js', 'bundle.js']) {
+check('node --check extension.js, debug.js, libraries.js and bundle.js', () => {
+    for (const file of ['extension.js', 'debug.js', 'libraries.js', 'bundle.js']) {
         const result = require('child_process').spawnSync(process.execPath, ['--check', path.join(extension, file)], {
             encoding: 'utf8',
         });
@@ -3601,8 +3388,10 @@ check('bundle.js credits each package it bundles, and fails on one it can\'t', (
 // checks give it a stand-in instead: plain objects with the few parts of
 // VS Code's API it uses, whose state each check sets (the active editor,
 // the setting, whether the workspace is trusted) and whose calls it records
-// (error messages, commands, tasks started). extension.js exports its
-// helpers as `forTests` for them.
+// (error messages, commands, tasks started). It requires the language
+// client too, vscode-languageclient/node, which can't load with the
+// stand-in (CLIENT_CLASSES), and gets a stand-in for it as well
+// (FakeClient). extension.js exports its helpers as `forTests` for them.
 const Module = require('module');
 const os = require('os');
 
@@ -3663,23 +3452,26 @@ function reset() {
         rigs: [],                // the stand-in compilers started (withStandIn): { cwd, args, ended }
         output: [],              // the lines written to the output channel Rig
         contexts: {},            // the context keys set with setContext, by name
+        clients: [],             // the language clients made (FakeClient), in order
+        clientLog: [],           // what they did, in order: 'start N', 'started N' and 'stop N', N a client's index in clients
+        clientStart: undefined,  // an Error each client's start() rejects with, when set
+        clientStartDelay: 0,     // how long, in ms, each client's start() takes
+        inlayProviders: [],      // the inlay hint providers the clients' feature gives
     });
 }
 reset();
 
 // What activate() set up once, for every check: the listeners it gave each
 // of VS Code's events, by the event's name, the task provider, the debug
-// configuration providers, by debug type, the diagnostic collections it
-// made, by name, each a Map from a document's uri (as a string) to its
-// diagnostics, the file system watchers it made (and those made since),
-// the output channels it made, by name (each writes its lines to
-// stub.output), the tree data providers of the views it made, and the
-// options each was made with, by the view's id, and its context.
+// configuration providers, by debug type, the file system watchers it made
+// (and those made since), the output channels it made, by name (each
+// writes its lines to stub.output), the tree data providers of the views it
+// made, and the options each was made with, by the view's id, and its
+// context.
 const activated = {
     listeners: {},
     taskProvider: null,
     debugProviders: {},
-    collections: {},
     watchers: [],
     channels: {},
     treeViews: {},
@@ -3712,8 +3504,8 @@ class Range {
     }
 }
 
-// A glob pattern within a folder, as findFiles takes it. `base` is a
-// WorkspaceFolder or a Uri, as VS Code allows.
+// A glob pattern within a folder, as createFileSystemWatcher takes it.
+// `base` is a WorkspaceFolder or a Uri, as VS Code allows.
 class RelativePattern {
     constructor(base, pattern) {
         Object.assign(this, { base, pattern });
@@ -3726,18 +3518,6 @@ function scopeFolder(scope) {
     if (!scope) return undefined;
     const uri = scope.uri || scope;
     return stub.folders.find((f) => f.uri.fsPath === uri.fsPath) || vscodeStub.workspace.getWorkspaceFolder(uri);
-}
-
-// The .rig files (any case) under `dir`, at any depth, as findFiles finds
-// them: in reverse path order, so a caller can't count on any order.
-function rigFiles(dir) {
-    const found = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const file = path.join(dir, entry.name);
-        if (entry.isDirectory()) found.push(...rigFiles(file));
-        else if (/\.rig$/i.test(entry.name)) found.push(file);
-    }
-    return found.sort().reverse();
 }
 
 // The files that make a workspace a Rig one under `dir`, at any depth but
@@ -3787,24 +3567,6 @@ const vscodeStub = {
     ThemeIcon,
     ThemeColor,
     ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
-    Diagnostic: class {
-        constructor(range, message, severity) {
-            Object.assign(this, { range, message, severity });
-        }
-    },
-    DiagnosticSeverity: { Error: 0, Warning: 1 },
-    languages: {
-        createDiagnosticCollection: (name) => {
-            const map = new Map();
-            activated.collections[name] = map;
-            return {
-                set: (uri, list) => map.set(uri.toString(), list),
-                delete: (uri) => map.delete(uri.toString()),
-                clear: () => map.clear(),
-                dispose: () => map.clear(),
-            };
-        },
-    },
     Uri: { file: fileUri },
     TaskGroup: { Build: 'build' },
     TaskRevealKind: { Always: 1 },
@@ -3852,29 +3614,19 @@ const vscodeStub = {
             },
         }),
         // Each call is recorded in stub.searches, which the checks compare
-        // with the arguments it should be given. A RelativePattern finds
-        // the .rig files under its base, and an exclude argument is recorded
-        // but not applied: VS Code would apply it instead of the setting
-        // files.exclude. A glob alone is the Libraries view's search of
-        // every folder for a Rig workspace's files: it finds each rig.lock
-        // and .rig file not under a .build directory, up to its limit,
-        // whatever glob and exclude it's given. (Checking them here would
-        // only reject the promise, which the extension takes for a search
-        // VS Code couldn't make.)
+        // with the arguments it should be given. It's the Libraries view's
+        // search of every folder for a Rig workspace's files: it finds each
+        // rig.lock and .rig file not under a .build directory, up to its
+        // limit, whatever glob and exclude it's given. (Checking them here
+        // would only reject the promise, which the extension takes for a
+        // search VS Code couldn't make.)
         findFiles: async (include, ...rest) => {
             stub.searches.push([include, ...rest]);
-            if (typeof include === 'string') {
-                return stub.folders.flatMap((f) => rigWorkspaceFiles(f.uri.fsPath)).slice(0, rest[1]).map(fileUri);
-            }
-            const base = include.base.uri ? include.base.uri.fsPath : include.base.fsPath;
-            return rigFiles(base).map(fileUri);
-        },
-        fs: {
-            readFile: (uri) => fs.promises.readFile(uri.fsPath),
+            return stub.folders.flatMap((f) => rigWorkspaceFiles(f.uri.fsPath)).slice(0, rest[1]).map(fileUri);
         },
         // Each watcher made is recorded in activated.watchers, with its glob
-        // pattern, and its name, by which its events are fired: the live
-        // check's, '**/*.rig', fires fsCreate, fsChange and fsDelete, and
+        // pattern, and its name, by which its events are fired: the .rig
+        // files', '**/*.rig', fires fsCreate, fsChange and fsDelete, and
         // any other fires watch:create:NAME, watch:change:NAME and
         // watch:delete:NAME, its name the glob, or DIR|GLOB for a
         // RelativePattern. Disposing of one sets its `disposed`, and takes
@@ -4063,20 +3815,96 @@ const vscodeStub = {
     },
 };
 
-// Loads extension.js with the stand-in as 'vscode', once, and activates it.
+// The stand-in for vscode-languageclient's LanguageClient, which starts no
+// server: it's pushed to stub.clients, and records how it was made, whether
+// it was started and stopped (stub.clientLog has the order across clients),
+// and the notifications it was asked to send. As the real one does, its
+// start() asks for clientOptions.initializationOptions, and keeps the
+// answer as `initialized`; it resolves, after stub.clientStartDelay ms, or
+// rejects with stub.clientStart when that's an Error. getFeature gives the
+// inlay hint feature, stub.inlayProviders its providers.
+class FakeClient {
+    constructor(id, name, serverOptions, clientOptions) {
+        Object.assign(this, { id, name, serverOptions, clientOptions, started: false, stopped: false, notifications: [] });
+        this.index = stub.clients.length;
+        stub.clients.push(this);
+    }
+    async start() {
+        stub.clientLog.push(`start ${this.index}`);
+        const options = this.clientOptions.initializationOptions;
+        this.initialized = typeof options === 'function' ? options() : options;
+        if (stub.clientStartDelay) await sleep(stub.clientStartDelay);
+        if (stub.clientStart instanceof Error) throw stub.clientStart;
+        this.started = true;
+        stub.clientLog.push(`started ${this.index}`);
+    }
+    async stop() {
+        stub.clientLog.push(`stop ${this.index}`);
+        this.stopped = true;
+    }
+    async sendNotification(method, params) {
+        this.notifications.push({ method, params });
+    }
+    getFeature() {
+        return { getProviders: () => stub.inlayProviders };
+    }
+}
+
+const clientStub = { LanguageClient: FakeClient, TransportKind: { stdio: 0 }, RevealOutputChannelOn: { Never: 4 } };
+
+// Loads extension.js with the stand-ins as 'vscode' and
+// 'vscode-languageclient/node', once, and activates it.
 let loaded = null;
 function loadExtension() {
     if (loaded) return loaded;
     const resolve = Module._resolveFilename;
+    const standIns = { vscode: vscodeStub, 'vscode-languageclient/node': clientStub };
     Module._resolveFilename = function (request, ...rest) {
-        return request === 'vscode' ? 'vscode' : resolve.call(this, request, ...rest);
+        return request in standIns ? request : resolve.call(this, request, ...rest);
     };
-    require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscodeStub };
+    for (const [name, exports] of Object.entries(standIns)) {
+        require.cache[name] = { id: name, filename: name, loaded: true, exports };
+    }
     loaded = require(path.join(extension, 'extension.js'));
     activated.context = { subscriptions: [] };
     loaded.activate(activated.context);
     assert.ok(loaded.forTests, 'extension.js exports no forTests');
     return loaded;
+}
+
+// Activates the extension again, on a context of its own, for a check of
+// its language server, with the stand-ins as they are set: `fn(server,
+// context)` gets the RigServer it made, once its first start is over. Its
+// listeners are its own: those of the first activation (loadExtension)
+// hear none of the events fired meanwhile, so no other server acts on
+// them. After, it's deactivated and its context disposed of, as VS Code
+// does, and the first activation's listeners, view, channel, providers and
+// commands are put back: they're the ones the other checks read and run.
+async function withActivation(fn) {
+    const { activate, deactivate, forTests } = loadExtension();
+    const kept = {
+        listeners: activated.listeners,
+        taskProvider: activated.taskProvider,
+        debugProviders: { ...activated.debugProviders },
+        channels: { ...activated.channels },
+        treeViews: { ...activated.treeViews },
+        treeViewOptions: { ...activated.treeViewOptions },
+        registered: { ...stub.registered },
+    };
+    activated.listeners = {};
+    const context = { subscriptions: [] };
+    try {
+        activate(context);
+        const server = forTests.server();
+        await server.start();
+        return await fn(server, context);
+    } finally {
+        await deactivate();
+        for (const subscription of context.subscriptions) subscription.dispose();
+        stub.registered = kept.registered;
+        delete kept.registered;
+        Object.assign(activated, kept);
+    }
 }
 
 // A scratch directory, removed after `fn`.
@@ -4126,6 +3954,16 @@ check('rig.compilerPath with ${workspaceFolder} and no folder is an error', () =
     const relative = findCompiler(path.resolve('a.rig'), undefined);
     assert.ok(relative.error, `found ${relative.compiler}`);
     assert.match(relative.error, /isn't in a workspace folder/);
+    // rig lsp's compiler is looked for with no file: with no folder open,
+    // that's what's said.
+    assert.deepStrictEqual(findCompiler(undefined, undefined), {
+        error: 'The setting rig.compilerPath is "bin/rig", a path relative to the workspace folder, but no folder is open.',
+    });
+    stub.compilerPath = '${workspaceFolder}/bin/rig';
+    assert.deepStrictEqual(findCompiler(undefined, undefined), {
+        error: 'The setting rig.compilerPath is "${workspaceFolder}/bin/rig", which uses ${workspaceFolder}, but no folder is open.',
+    });
+    reset();
 });
 
 // On Windows a program is NAME.exe, and the setting may leave off the .exe
@@ -4236,12 +4074,14 @@ check('the commands do nothing in an untrusted workspace but say so', async () =
     assert.strictEqual(stub.executed.length, 1);
 });
 
-check('activate listens to the documents for the live check', () => {
+// rig lsp hears of the settings, the folders and trust through the
+// extension; the .rig files' watcher is the Libraries view's, which shows
+// once one is created.
+check('activate listens to the settings, the folders, trust and the .rig files', () => {
     loadExtension();
-    for (const event of ['open', 'change', 'save', 'close', 'configuration', 'folders', 'fsCreate', 'fsChange', 'fsDelete']) {
+    for (const event of ['configuration', 'folders', 'trust', 'fsCreate']) {
         assert.ok((activated.listeners[event] || []).length > 0, `no listener for ${event}`);
     }
-    assert.ok(activated.collections.rig, "no diagnostic collection 'rig'");
     // The .rig files at any depth, not only the folder's own; disposed of
     // with the extension.
     const [watcher] = activated.watchers;
@@ -4254,7 +4094,7 @@ check('activate listens to the documents for the live check', () => {
     assert.ok(activated.context.subscriptions.includes(channel), 'the output channel is never disposed of');
 });
 
-// While the live check shows the compile errors, the tasks' matcher takes
+// While rig lsp shows the compile errors, the tasks' matcher takes
 // only runtime errors, or the Problems panel would list each error twice.
 check('the tasks use $rig-runtime while rig.check is on, $rig when it is off', () => {
     loadExtension();
@@ -4268,7 +4108,7 @@ check('the tasks use $rig-runtime while rig.check is on, $rig when it is off', (
 });
 
 // A test task's failed checks are `PATH:LINE:COL: error: MESSAGE` lines,
-// which the live check never shows: its matcher is $rig, which reads them,
+// which rig lsp never shows: its matcher is $rig, which reads them,
 // whatever rig.check says.
 check('a test task uses $rig, which reads a failed check, with rig.check on or off', () => {
     loadExtension();
@@ -4289,131 +4129,15 @@ check('a test task uses $rig, which reads a failed check, with rig.check on or o
     assert.strictEqual(matchRuntime('main.rig:16:40: error: expected 3, got 2'), null);
 });
 
-// --- The live check, with a stand-in compiler -------------------------------
+// --- Documents, events and a stand-in compiler -------------------------------
 //
-// A real check needs rig; these use Node itself as "the compiler" instead.
-// The setting rig.compilerPath names Node, so the extension runs
-// `node check FILE --stdin` or `node check MAIN --stdin-for FILE` in the
-// workspace folder (the file's directory when there's none), and Node runs
-// the script check.js there (written by the check, below): a stand-in for
-// `rig check`. It first adds its command line (what follows `check`) to
-// calls.log there, a line of JSON, so a check can count the processes the
-// extension started (calls). Then:
-//
-// - with --stdin, it reports each `putz` in stdin's text as rig would,
-//   under FILE's name, and an error in broken.rig if the text #loads it;
-// - with --stdin-for, it reads MAIN from disk. When MAIN has
-//   `#if NOT_TAKEN { #load "REL"; }`, REL being FILE's path from MAIN's
-//   directory with '/', it answers as rig does when MAIN loads FILE only in
-//   an #if branch not taken. Else, unless MAIN has the line `#load "REL";`,
-//   it answers as rig does when MAIN's program never loads FILE. Otherwise
-//   it reports stdin's `putz`s under the name rig gives a loaded file
-//   (MAIN's directory as MAIN names it, then REL), and MAIN's own under
-//   MAIN.
-//
-// Except for those two answers, each its line alone as rig's is, it adds a
-// warning about another file. Either way it answers slowly if
-// stdin's text says `slow`, or with --stdin-for if MAIN's does, and as it
-// answers it writes its arguments to answers.log as to calls.log, so a
-// check can tell that a rig it ended never answered (answers). When
-// there's a file named old-rig where it runs, it's a rig from before
-// --stdin-for instead: given that option, it answers at once, without
-// reading stdin, with that rig's usage and exit code 2, as it takes the
-// option for a second file. The documents are stand-ins too, never saved:
-// what's checked is their text.
+// What the checks below and the Libraries view's share: a stand-in for an
+// open document, VS Code's events fired at the extension's listeners, and
+// Node as "the compiler", which the actions' checks give scripts of their
+// own to run.
 
-const STAND_IN = `
-const fs = require('fs');
-const path = require('path');
-const args = process.argv.slice(2);
-fs.appendFileSync('calls.log', JSON.stringify(args) + '\\n');
-
-// Reports each putz in text as an error in the file named name, and returns
-// how many there were.
-function report(text, name) {
-    let errors = 0;
-    text.split(/\\r?\\n/).forEach((line, i) => {
-        const at = line.indexOf('putz');
-        if (at < 0) return;
-        errors++;
-        const column = Buffer.byteLength(line.slice(0, at)) + 1;
-        process.stderr.write(name + ':' + (i + 1) + ':' + column + ": error: unknown identifier 'putz'\\n");
-        process.stderr.write('    ' + line + '\\n');
-    });
-    return errors;
-}
-
-let text = '';
-if (args[1] === '--stdin-for' && fs.existsSync('old-rig')) {
-    process.stderr.write(
-        'usage: rig build FILE.rig [-o OUTPUT] [--no-bounds-checks]\\n' +
-            '       rig check FILE.rig [--stdin]\\n' +
-            '       rig version [--verbose]\\n',
-    );
-    process.exitCode = 2;
-} else {
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (s) => (text += s));
-    process.stdin.on('end', answer);
-}
-
-function answer() {
-    let slow = text.includes('slow');
-    if (args[1] === '--stdin-for' && fs.readFileSync(args[0], 'utf8').includes('slow')) slow = true;
-    setTimeout(() => {
-        fs.appendFileSync('answers.log', JSON.stringify(args) + '\\n');
-        let errors = 0;
-        if (args[1] === '--stdin-for') {
-            const main = args[0];
-            const file = args[2];
-            const rel = path.relative(path.dirname(main), file).split(path.sep).join('/');
-            const own = fs.readFileSync(main, 'utf8');
-            if (own.includes('#if NOT_TAKEN { #load "' + rel + '"; }')) {
-                process.stderr.write("rig: error: '" + main + "' loads '" + file + "' only in an #if branch not taken\\n");
-                process.exitCode = 1;
-                return;
-            }
-            if (!own.includes('#load "' + rel + '";')) {
-                process.stderr.write("rig: error: '" + main + "' doesn't load '" + file + "'\\n");
-                process.exitCode = 1;
-                return;
-            }
-            const directory = main.slice(0, Math.max(main.lastIndexOf('/'), main.lastIndexOf('\\\\')) + 1);
-            errors += report(text, directory + rel);
-            errors += report(own, main);
-        } else {
-            errors += report(text, args[0]);
-            if (text.includes('#load "broken.rig"')) {
-                process.stderr.write("broken.rig:2:5: error: unknown identifier 'x'\\n");
-                errors++;
-            }
-        }
-        process.stderr.write('other.rig:1:1: warning: not this file\\n');
-        process.exitCode = errors ? 1 : 0;
-    }, slow ? 1500 : 0);
-}
-`;
-
-// The command lines the stand-in compiler was started with in `dir`, in
-// order, each the list of words after `check`, as the log file `log` there
-// has them: calls.log by default, or answers.log for those that answered
-// (answers).
-function calls(dir, log = 'calls.log') {
-    log = path.join(dir, log);
-    if (!fs.existsSync(log)) return [];
-    return fs
-        .readFileSync(log, 'utf8')
-        .split('\n')
-        .filter((line) => line)
-        .map((line) => JSON.parse(line));
-}
-
-// The command lines of the stand-ins that answered in `dir`, in the order
-// they answered: one ended before it answered isn't there.
-function answers(dir) {
-    return calls(dir, 'answers.log');
-}
-
+// An open document of the .rig file at `file`, with the text `text`; the
+// file needn't be on disk.
 function fakeDocument(file, text) {
     return {
         uri: fileUri(file),
@@ -4423,22 +4147,6 @@ function fakeDocument(file, text) {
         text,
         getText() {
             return this.text;
-        },
-        get lineCount() {
-            return this.text.split(/\r?\n/).length;
-        },
-        lineAt(n) {
-            return { text: this.text.split(/\r?\n/)[n] || '' };
-        },
-        // A word as Rig's names are; VS Code's default is much the same.
-        getWordRangeAtPosition(at) {
-            const line = this.lineAt(at.line).text;
-            for (const m of line.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-                if (m.index <= at.character && at.character < m.index + m[0].length) {
-                    return new Range(new Position(at.line, m.index), new Position(at.line, m.index + m[0].length));
-                }
-            }
-            return undefined;
         },
     };
 }
@@ -4459,17 +4167,16 @@ async function until(what, condition) {
     }
 }
 
-// withScratch for an async fn, with the stand-in compiler set up: the
-// folder is a workspace folder, and rig.compilerPath is Node. Each process
-// the extension starts meanwhile is recorded in stub.rigs as it starts, its
-// directory, the words after `check`, and whether it has ended yet: a rig
-// ended at once may not have got as far as writing to calls.log.
+// withScratch for an async fn, with Node as the compiler: the folder is a
+// workspace folder, and rig.compilerPath is Node. Each process the
+// extension starts meanwhile is recorded in stub.rigs as it starts, its
+// directory, the words after the first (what Node runs), and whether it
+// has ended yet.
 async function withStandIn(fn) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
     const child_process = require('child_process');
     const spawn = child_process.spawn;
     try {
-        fs.writeFileSync(path.join(dir, 'check.js'), STAND_IN);
         reset();
         stub.folders = [fakeFolder(dir)];
         stub.compilerPath = process.execPath;
@@ -4483,331 +4190,9 @@ async function withStandIn(fn) {
         await fn(dir);
     } finally {
         child_process.spawn = spawn;
-        // Ends any check still running (and its timer) before the folder goes.
-        for (const document of vscodeStub.workspace.textDocuments) fire('close', document);
         fs.rmSync(dir, { recursive: true, force: true });
     }
 }
-
-// Another scratch directory with the stand-in compiler, for files in
-// another workspace folder or in none, removed after the async `fn`.
-async function withOtherDir(fn) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-check-'));
-    try {
-        fs.writeFileSync(path.join(dir, 'check.js'), STAND_IN);
-        await fn(dir);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-}
-
-check('a document is checked when it opens, as you type, and forgotten when it closes', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        // The file isn't on disk: what's checked is the text, on stdin.
-        const doc = fakeDocument(path.join(dir, 'a.rig'), 'main :: () {\n\tputz("é");\n}\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('open', doc);
-        await until('the first check', () => live.has(key));
-        // Only this file's line; at the word: the tab is one column.
-        const [d, ...rest] = live.get(key);
-        assert.deepStrictEqual(rest, []);
-        assert.strictEqual(d.message, "unknown identifier 'putz'");
-        assert.strictEqual(d.severity, vscodeStub.DiagnosticSeverity.Error);
-        assert.deepStrictEqual([d.range.start.line, d.range.start.character, d.range.end.character], [1, 1, 5]);
-
-        // A change is checked after a pause, not at once.
-        doc.text = 'main :: () {\n}\n';
-        fire('change', { document: doc, contentChanges: [{}] });
-        assert.strictEqual(live.get(key).length, 1, 'checked without waiting');
-        await until('the check after the change', () => live.get(key).length === 0);
-
-        // onSave: a change isn't checked; a save is.
-        stub.check = 'onSave';
-        doc.text = 'main :: () { putz(); }\n';
-        fire('change', { document: doc, contentChanges: [{}] });
-        await sleep(800);
-        assert.strictEqual(live.get(key).length, 0, 'onSave checked a change');
-        fire('save', doc);
-        await until('the check on save', () => live.get(key).length === 1);
-        // A word that starts at the column: from there to its end.
-        assert.deepStrictEqual([live.get(key)[0].range.start.character, live.get(key)[0].range.end.character], [13, 17]);
-
-        // Closing forgets it.
-        fire('close', doc);
-        assert.ok(!live.has(key), 'a closed document keeps its diagnostics');
-
-        // off: clears what's there, and checks nothing.
-        stub.check = 'onType';
-        fire('open', doc);
-        await until('the check on open', () => live.has(key));
-        stub.check = 'off';
-        fire('configuration', { affectsConfiguration: (section) => section === 'rig.check' || section === 'rig' });
-        assert.ok(!live.has(key), 'rig.check off kept the diagnostics');
-        fire('open', doc);
-        await sleep(300);
-        assert.ok(!live.has(key), 'rig.check off still checked');
-    });
-});
-
-check('an error in a file the document loads is counted on its first line', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const doc = fakeDocument(path.join(dir, 'm.rig'), '#load "broken.rig";\nmain :: () { putz(); }\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('open', doc);
-        await until('the check', () => live.has(key));
-        // The document's own, then the one for broken.rig, on the first line's
-        // first character (the '#', no word).
-        const [own, elsewhere, ...rest] = live.get(key);
-        assert.deepStrictEqual(rest, []);
-        assert.strictEqual(own.message, "unknown identifier 'putz'");
-        assert.strictEqual(
-            elsewhere.message,
-            "an error in another file of the program: broken.rig:2:5: unknown identifier 'x'",
-        );
-        assert.strictEqual(elsewhere.severity, vscodeStub.DiagnosticSeverity.Error);
-        assert.deepStrictEqual([elsewhere.range.start.line, elsewhere.range.start.character, elsewhere.range.end.character], [0, 0, 1]);
-        // broken.rig itself gets nothing: it isn't open.
-        assert.deepStrictEqual([...live.keys()], [key]);
-    });
-});
-
-check('an untitled document, a non-Rig one and an untrusted workspace aren\'t checked', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const notRig = Object.assign(fakeDocument(path.join(dir, 'a.txt'), 'putz'), { languageId: 'plaintext' });
-        const untitledRig = Object.assign(fakeDocument('Untitled-1', 'putz'), {
-            uri: { scheme: 'untitled', fsPath: 'Untitled-1', toString: () => 'untitled:Untitled-1' },
-            isUntitled: true,
-        });
-        // In a trusted workspace, where a .rig file would be checked: the
-        // stand-in would report their `putz`, had they been.
-        for (const d of [notRig, untitledRig]) fire('open', d);
-        await sleep(500);
-        assert.deepStrictEqual([...live.keys()], [], 'an untitled or non-Rig document was checked');
-        // A .rig file, but in Restricted Mode.
-        stub.trusted = false;
-        fire('open', fakeDocument(path.join(dir, 'b.rig'), 'putz'));
-        await sleep(500);
-        assert.deepStrictEqual([...live.keys()], [], 'a document was checked in an untrusted workspace');
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-check('a newer check ends the older one, whose output is ignored', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const doc = fakeDocument(path.join(dir, 'c.rig'), 'slow putz');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('save', doc); // the slow check, with an error
-        await sleep(200);
-        doc.text = 'main :: () {}';
-        fire('save', doc); // the quick one, with none
-        await until('the quick check', () => live.has(key));
-        assert.deepStrictEqual(live.get(key), []);
-        // The slow one would have answered by now, had it not been ended.
-        await sleep(1800);
-        assert.deepStrictEqual(live.get(key), []);
-    });
-});
-
-// settings.json may give rig.checkTimeout anything: what isn't a number of
-// at least 0 is the default, and a limit no timer can wait for is none.
-check('rig.checkTimeout reads as its default when it isn\'t a number of at least 0', () => {
-    const { checkTimeout } = loadExtension().forTests;
-    reset();
-    const uri = fileUri(path.join(os.tmpdir(), 'a.rig'));
-    const limit = (value) => {
-        stub.checkTimeout = value;
-        return checkTimeout(uri);
-    };
-    assert.deepStrictEqual([10, 0, 2.5, 1].map(limit), [10, 0, 2.5, 1]);
-    assert.deepStrictEqual([undefined, null, '5', -1, NaN].map(limit), [10, 10, 10, 10, 10]);
-    assert.deepStrictEqual([1e9, Infinity].map(limit), [0, 0]);
-    reset();
-});
-
-// What the live check says of a check stopped by rig.checkTimeout set to 1.
-const TIMED_OUT = 'Rig: a check took more than 1 second and was stopped; a #run may never finish.';
-
-// A configuration event for the setting rig.checkTimeout. The extension is
-// loaded once, for all the checks (loadExtension), and says a check was
-// stopped once until the setting changes, so each check that expects it to
-// be said fires this first, before any document is open.
-const TIMEOUT_CHANGED = { affectsConfiguration: (section) => section === 'rig.checkTimeout' || section === 'rig' };
-
-// The rigs started in `dir` (stub.rigs), in order.
-function started(dir) {
-    return stub.rigs.filter((rig) => rig.cwd === dir);
-}
-
-// Waits until the `count`th rig started in `dir` has ended: from then on,
-// it has answered (answers) if it ever will.
-async function pastAnswer(dir, count) {
-    await until(`rig number ${count} to end`, () => started(dir).length >= count && started(dir)[count - 1].ended);
-}
-
-// A #run runs code while checking, which may never finish, so a check that
-// runs past rig.checkTimeout is ended. That's said once, with the button to
-// the setting, and the document's problems stay as they were: the stopped
-// check found nothing. With no limit, the same check finishes.
-check('a check that runs past rig.checkTimeout is stopped and said once', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        fire('configuration', TIMEOUT_CHANGED);
-        stub.checkTimeout = 1;
-        stub.answers = ['Open Settings'];
-        const doc = fakeDocument(path.join(dir, 'e.rig'), 'slow putz');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('save', doc);
-        await until('the message', () => stub.errors.length > 0);
-        assert.ok(!live.has(key), 'a stopped check set problems');
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-        await until('the button\'s command', () => stub.commands.length > 0);
-        assert.deepStrictEqual(stub.commands, [['workbench.action.openSettings', 'rig.checkTimeout']]);
-        // Its rig was ended: it never answers.
-        await pastAnswer(dir, 1);
-        assert.deepStrictEqual(answers(dir), [], 'a stopped check\'s rig answered');
-        assert.ok(!live.has(key), 'a stopped check set problems');
-
-        // Stopped again, but said once.
-        fire('save', doc);
-        await pastAnswer(dir, 2);
-        assert.deepStrictEqual(answers(dir), [], 'a stopped check\'s rig answered');
-        assert.ok(!live.has(key), 'a stopped check set problems');
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-
-        // No limit: the slow check finishes, and its problem shows.
-        stub.checkTimeout = 0;
-        fire('save', doc);
-        await until('the check under no limit', () => live.has(key));
-        assert.deepStrictEqual(live.get(key).map((d) => d.message), ["unknown identifier 'putz'"]);
-
-        // A stopped check leaves that problem shown, though the text has none
-        // now, and says nothing more.
-        stub.checkTimeout = 1;
-        doc.text = 'slow';
-        fire('save', doc);
-        await pastAnswer(dir, 4);
-        assert.strictEqual(answers(dir).length, 1, 'a stopped check\'s rig answered');
-        assert.deepStrictEqual(live.get(key).map((d) => d.message), ["unknown identifier 'putz'"]);
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-    });
-});
-
-// A new rig.checkTimeout may stop checks again, which is said again, and
-// checks every open document again: one the old limit stopped may finish.
-// A limit other than 1 is said in seconds, even when it's less than 1.
-check('changing rig.checkTimeout checks again, and may say so again', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        fire('configuration', TIMEOUT_CHANGED);
-        stub.checkTimeout = 1;
-        const doc = fakeDocument(path.join(dir, 'f.rig'), 'slow putz');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('open', doc);
-        await until('the message', () => stub.errors.length > 0);
-        stub.checkTimeout = 0;
-        fire('configuration', TIMEOUT_CHANGED);
-        await until('the check under no limit', () => live.has(key));
-        assert.deepStrictEqual(live.get(key).map((d) => d.message), ["unknown identifier 'putz'"]);
-        stub.checkTimeout = 0.5;
-        fire('configuration', TIMEOUT_CHANGED);
-        await until('the message again', () => stub.errors.length > 1);
-        // Only the check under no limit answered.
-        await pastAnswer(dir, 3);
-        assert.strictEqual(answers(dir).length, 1, 'a stopped check\'s rig answered');
-        assert.deepStrictEqual(stub.errors, [
-            TIMED_OUT,
-            'Rig: a check took more than 0.5 seconds and was stopped; a #run may never finish.',
-        ]);
-        assert.deepStrictEqual(live.get(key).map((d) => d.message), ["unknown identifier 'putz'"]);
-    });
-});
-
-// rig.checkTimeout may be set for each workspace folder: a document's
-// check is under the limit of the folder it's in. Here one folder's limit
-// stops its slow check, and the other's, none, lets the same check finish.
-check('a document\'s check is under its own workspace folder\'s rig.checkTimeout', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        await withOtherDir(async (other) => {
-            fire('configuration', TIMEOUT_CHANGED);
-            stub.folders.push(fakeFolder(other));
-            stub.checkTimeouts = { [dir]: 1, [other]: 0 };
-            const stopped = fakeDocument(path.join(dir, 'g.rig'), 'slow putz');
-            const finished = fakeDocument(path.join(other, 'g.rig'), 'slow putz');
-            stub.documents = [stopped, finished];
-            fire('save', stopped);
-            fire('save', finished);
-            await until('the check under no limit', () => live.has(finished.uri.toString()));
-            assert.deepStrictEqual(live.get(finished.uri.toString()).map((d) => d.message), ["unknown identifier 'putz'"]);
-            await pastAnswer(dir, 1);
-            assert.deepStrictEqual(answers(dir), [], 'a stopped check\'s rig answered');
-            assert.ok(!live.has(stopped.uri.toString()), 'a stopped check set problems');
-            assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-        });
-    });
-});
-
-// rig.compilerPath may name a script that starts rig without exec, so that
-// rig isn't the process the extension started. A check that runs past
-// rig.checkTimeout ends that rig too, not only the script. Windows can't
-// start such a script (a .cmd needs a shell), so this is elsewhere only.
-check('a check that runs past rig.checkTimeout ends the rig a script started', async () => {
-    if (process.platform === 'win32') return;
-    loadExtension();
-    await withStandIn(async (dir) => {
-        fire('configuration', TIMEOUT_CHANGED);
-        // The exit after Node keeps sh from running Node in its own place.
-        const script = path.join(dir, 'rig');
-        fs.writeFileSync(script, `#!/bin/sh\n'${process.execPath}' "$@"\nexit $?\n`, { mode: 0o755 });
-        stub.compilerPath = script;
-        stub.checkTimeout = 1;
-        const doc = fakeDocument(path.join(dir, 'h.rig'), 'slow putz');
-        stub.document = doc;
-        fire('save', doc);
-        await until('the message', () => stub.errors.length > 0);
-        // The script's pipes close once both it and the stand-in it started,
-        // which holds them too, have ended.
-        await pastAnswer(dir, 1);
-        assert.deepStrictEqual(answers(dir), [], 'the rig of a stopped check\'s script answered');
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-    });
-});
-
-// The build command already says where it looked; the check runs on every
-// keystroke, so it says so once, not every time.
-check('a compiler that isn\'t there is said once, and nothing is checked', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        stub.compilerPath = path.join(dir, 'no-such-rig');
-        const doc = fakeDocument(path.join(dir, 'd.rig'), 'putz');
-        stub.document = doc;
-        fire('open', doc);
-        fire('save', doc);
-        await sleep(300);
-        fire('save', doc);
-        await sleep(300);
-        assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
-        assert.match(stub.errors[0], /rig\.compilerPath/);
-        assert.ok(!live.has(doc.uri.toString()) || live.get(doc.uri.toString()).length === 0);
-    });
-});
 
 // A compiler that's there but that Node can't start, and which it says so
 // about by throwing from spawn at once rather than with the 'error' event
@@ -4842,31 +4227,6 @@ async function withUnstartable(dir, fn) {
     }
 }
 
-check('a compiler Node can\'t start is said once, and the old diagnostics go', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const doc = fakeDocument(path.join(dir, 'e.rig'), 'putz');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('open', doc);
-        await until('the first check', () => live.has(key) && live.get(key).length === 1);
-        await withUnstartable(dir, async (program) => {
-            // Setting another compiler checks again, and may say so again.
-            stub.compilerPath = program;
-            fire('configuration', { affectsConfiguration: (section) => section === 'rig.compilerPath' || section === 'rig' });
-            fire('save', doc);
-            await sleep(300);
-            fire('save', doc);
-            await sleep(100);
-            assert.ok(!live.has(key), 'the last check\'s diagnostics stayed');
-            assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
-            assert.ok(stub.errors[0].includes(`couldn't run ${program}`), stub.errors[0]);
-            if (process.platform === 'win32') assert.match(stub.errors[0], /\.cmd file needs a shell/);
-        });
-    });
-});
-
 check('a build whose compiler Node can\'t start says so and fails', async () => {
     const { RigTerminal } = loadExtension().forTests;
     await withStandIn(async (dir) => {
@@ -4881,42 +4241,52 @@ check('a build whose compiler Node can\'t start says so and fails', async () => 
     });
 });
 
-// --- The live check of a loaded file ----------------------------------------
+// --- The language server, with a stand-in client -----------------------------
 //
-// A document that doesn't declare main is checked as part of the program
-// that loads it: rig.main's, else that of the first file of its folder, in
-// path order, that declares main and whose program loads it. Most checks'
-// document is helper.rig, with the text `putz();` (`putz(); // slow` where
-// the stand-in is to answer slowly), and not on disk (loaded); those whose
-// document is another file, has another text or is on disk say so. The
-// other .rig files a check names are written to disk, since that's where
-// the extension and rig read them.
+// extension.js starts rig lsp through the language client, for which
+// FakeClient stands in: these checks see the clients the extension made,
+// how, and what it sent them, as the settings, the folders and the
+// compiler change. Each runs on an activation of its own (withActivation).
+// The compiler is a file of a scratch directory's (fakeRig), which the
+// stand-in never runs.
 
-// Fires `event` (with `doc`, unless `value` is given) and waits for the
-// document's check to set its diagnostics: what calls(dir) gained meanwhile,
-// and the diagnostics, as [line, character, message].
-async function checked(dir, doc, event, value = doc) {
-    const live = activated.collections.rig;
-    const key = doc.uri.toString();
-    live.delete(key);
-    const before = calls(dir).length;
-    fire(event, value);
-    await until(`the check of ${path.basename(doc.uri.fsPath)} on ${event}`, () => live.has(key));
-    return {
-        calls: calls(dir).slice(before),
-        diagnostics: live.get(key).map((d) => [d.range.start.line, d.range.start.character, d.message]),
+// An empty program file at `name` in `dir`, by default bin/rig.exe
+// (Windows) or bin/rig, where findCompiler looks in a workspace folder:
+// its path.
+function fakeRig(dir, name = path.join('bin', process.platform === 'win32' ? 'rig.exe' : 'rig')) {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '', { mode: 0o755 });
+    return file;
+}
+
+// A configuration event that affects the settings `names` (rig.check), and
+// so `rig` too, as VS Code's does: a setting's section ends at a dot, so
+// rig.check doesn't cover rig.checkTimeout.
+function settingsChanged(...names) {
+    return { affectsConfiguration: (section) => section === 'rig' || names.includes(section) };
+}
+
+// What serverSettings gives rig lsp with every setting as reset() leaves it,
+// in a trusted workspace.
+const DEFAULT_SETTINGS = { runCompileTimeCode: true, check: 'onType', checkTimeout: 10, main: [], exclude: [] };
+
+// settings.json may give rig.checkTimeout anything: what isn't a number of
+// at least 0 is the default, 10. A number too big for a double, 1e400 in
+// the file, reads as Infinity, which JSON can't send: it's no limit, 0.
+check('rig.checkTimeout reads as its default when it isn\'t a number of at least 0', () => {
+    const { checkTimeout } = loadExtension().forTests;
+    reset();
+    const uri = fileUri(path.join(os.tmpdir(), 'a.rig'));
+    const limit = (value) => {
+        stub.checkTimeout = value;
+        return checkTimeout(uri);
     };
-}
-
-// A configuration event for the setting rig.main.
-const MAIN_CHANGED = { affectsConfiguration: (section) => section === 'rig.main' || section === 'rig' };
-
-// b.rig and c.rig load helper.rig and use putz; a.rig doesn't load it.
-function writeMains(dir) {
-    fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-    fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () { putz(); }\n');
-    fs.writeFileSync(path.join(dir, 'c.rig'), '#load "helper.rig";\nmain :: () { putz(); }\n');
-}
+    assert.deepStrictEqual([10, 0, 2.5, 1, 1e9].map(limit), [10, 0, 2.5, 1, 1e9]);
+    assert.deepStrictEqual([undefined, null, '5', -1, NaN].map(limit), [10, 10, 10, 10, 10]);
+    assert.strictEqual(limit(Infinity), 0);
+    reset();
+});
 
 check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () => {
     const { mainSetting } = loadExtension().forTests;
@@ -4924,23 +4294,22 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
         reset();
         const folder = fakeFolder(dir);
         stub.folders = [folder];
-        const file = path.join(dir, 'helper.rig');
         const m = path.join(dir, 'm.rig');
         fs.writeFileSync(m, 'main :: () {}\n');
-        assert.deepStrictEqual(mainSetting(file, folder), {});
+        assert.deepStrictEqual(mainSetting(folder), {});
         // Only white space is no setting, and white space around a path isn't
         // part of it.
         stub.mains[dir] = '  ';
-        assert.deepStrictEqual(mainSetting(file, folder), {});
+        assert.deepStrictEqual(mainSetting(folder), {});
         for (const setting of ['${workspaceFolder}/sub/../m.rig', 'm.rig', './m.rig', ' m.rig ']) {
             stub.mains[dir] = setting;
-            assert.deepStrictEqual(mainSetting(file, folder), { file: m }, setting);
+            assert.deepStrictEqual(mainSetting(folder), { file: m }, setting);
         }
         // .rig in any case, as rig takes it. (On Windows M.RIG is m.rig.)
         const upper = path.join(dir, 'M.RIG');
         fs.writeFileSync(upper, 'main :: () {}\n');
         stub.mains[dir] = 'M.RIG';
-        assert.deepStrictEqual(mainSetting(file, folder), { file: upper });
+        assert.deepStrictEqual(mainSetting(folder), { file: upper });
         // ~ with either slash on Windows, where both separate names.
         const home = path.join(os.homedir(), 'm.rig');
         for (const setting of process.platform === 'win32' ? ['~/m.rig', '~\\m.rig'] : ['~/m.rig']) {
@@ -4948,13 +4317,18 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
             const expected = fs.existsSync(home)
                 ? { file: home }
                 : { error: `The setting rig.main is "${setting}", but there's no file ${home}.` };
-            assert.deepStrictEqual(mainSetting(file, folder), expected, setting);
+            assert.deepStrictEqual(mainSetting(folder), expected, setting);
         }
         // A directory named like a .rig file is no file.
         fs.mkdirSync(path.join(dir, 'd.rig'));
         stub.mains[dir] = 'd.rig';
-        assert.deepStrictEqual(mainSetting(file, folder), {
+        assert.deepStrictEqual(mainSetting(folder), {
             error: `The setting rig.main is "d.rig", but there's no file ${path.join(dir, 'd.rig')}.`,
+        });
+        // Nor is a file that isn't a .rig file, there or not.
+        stub.mains[dir] = 'm.txt';
+        assert.deepStrictEqual(mainSetting(folder), {
+            error: `The setting rig.main is "m.txt", but ${path.join(dir, 'm.txt')} isn't a .rig file.`,
         });
         // A $ in the folder's path is taken as it is: $& there isn't what
         // ${workspaceFolder} matched.
@@ -4965,995 +4339,458 @@ check('rig.main expands ${workspaceFolder} and ~, and is from the folder', () =>
         const oddFolder = fakeFolder(odd);
         stub.folders = [oddFolder];
         stub.mains[odd] = '${workspaceFolder}/m.rig';
-        assert.deepStrictEqual(mainSetting(path.join(odd, 'helper.rig'), oddFolder), { file: oddM });
+        assert.deepStrictEqual(mainSetting(oddFolder), { file: oddM });
     });
 });
 
-check('a loaded file is checked through the first main file in path order that loads it', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        writeMains(dir);
-        // Between a.rig and b.rig in path order, and it loads the document,
-        // but it doesn't declare main: never tried, as rig would refuse it.
-        fs.writeFileSync(path.join(dir, 'a0.rig'), '#load "helper.rig";\nx :: 1;\n');
-        // Under .build, where rig writes: never a candidate, though it loads the document.
-        fs.mkdirSync(path.join(dir, '.build'));
-        fs.writeFileSync(path.join(dir, '.build', 'x.rig'), '#load "../helper.rig";\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const result = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(result.calls, [
-            [path.join(dir, 'a.rig'), '--stdin-for', file],
-            [path.join(dir, 'b.rig'), '--stdin-for', file],
-        ]);
-        assert.deepStrictEqual(result.diagnostics, [
-            [0, 0, "unknown identifier 'putz'"],
-            [0, 0, "an error in another file of the program: b.rig:2:14: unknown identifier 'putz'"],
-        ]);
-        assert.deepStrictEqual(stub.errors, []);
-        // The folder was searched with no exclude of the extension's own, so
-        // that VS Code leaves out what files.exclude does (the README says so).
-        assert.ok(stub.searches.length > 0, 'the folder was never searched');
-        assert.ok(stub.searches.every((args) => args[1] === undefined), 'findFiles was given an exclude');
-        // And at any depth, from the document's folder: the stub's findFiles
-        // finds every .rig file whatever the pattern, so it's checked here.
-        for (const [include] of stub.searches) {
-            assert.strictEqual(include.pattern, '**/*.rig');
-            assert.strictEqual((include.base.uri || include.base).fsPath, dir);
-        }
-    });
-});
-
-// A main file below the folder's top level is a candidate too, in path
-// order: sub/m.rig comes after b.rig, and before sub0.rig ('/' sorts before
-// '0'), which is then never tried.
-check('a main file in a subdirectory is found, in path order', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-        fs.writeFileSync(path.join(dir, 'b.rig'), 'main :: () {}\n');
-        fs.mkdirSync(path.join(dir, 'sub'));
-        const m = path.join(dir, 'sub', 'm.rig');
-        fs.writeFileSync(m, '#load "../helper.rig";\nmain :: () {}\n');
-        fs.writeFileSync(path.join(dir, 'sub0.rig'), '#load "helper.rig";\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const result = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(result.calls, [
-            [path.join(dir, 'a.rig'), '--stdin-for', file],
-            [path.join(dir, 'b.rig'), '--stdin-for', file],
-            [m, '--stdin-for', file],
-        ]);
-        assert.deepStrictEqual(result.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-// The document's file on disk may declare main while its text no longer
-// does (main deleted, not yet saved). It's still not a candidate, though
-// it comes first in path order: rig would be given it as MAIN and FILE.
-check('the document is never a candidate, even when its file on disk declares main', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'a.rig');
-        fs.writeFileSync(file, 'main :: () {}\n');
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "a.rig";\nmain :: () {}\n');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const result = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(result.calls, [[path.join(dir, 'b.rig'), '--stdin-for', file]]);
-        assert.deepStrictEqual(result.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-// A file that b.rig loads only in an #if branch not taken on this system
-// isn't part of its program here: rig says so, and the document shows no
-// problems, its program remembered as any other, and the output channel
-// says why, once while the document is open. a.rig, before b.rig in path
-// order, doesn't load it: the second check goes to b.rig straight away.
-check('a file only a branch not taken loads shows nothing, and says why once', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        const a = path.join(dir, 'a.rig');
-        const b = path.join(dir, 'b.rig');
-        fs.writeFileSync(a, 'main :: () {}\n');
-        fs.writeFileSync(b, '#if NOT_TAKEN { #load "helper.rig"; }\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const said = [`${file} isn't checked: ${b} loads it only in an #if branch not taken on this system.`];
-
-        const opened = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(opened.calls, [
-            [a, '--stdin-for', file],
-            [b, '--stdin-for', file],
-        ]);
-        assert.deepStrictEqual(opened.diagnostics, []);
-        assert.deepStrictEqual(stub.output, said);
-
-        const changed = await checked(dir, doc, 'change', { document: doc, contentChanges: [{}] });
-        assert.deepStrictEqual(changed.calls, [[b, '--stdin-for', file]], 'remembered');
-        assert.deepStrictEqual(changed.diagnostics, []);
-        assert.deepStrictEqual(stub.output, said, 'said again before the document closed');
-
-        fire('close', doc);
-        const reopened = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(reopened.diagnostics, []);
-        assert.deepStrictEqual(stub.output, [...said, ...said], 'not said again once the document reopened');
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-check('rig.main names the program, and one that doesn\'t load the file falls back to the search', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        writeMains(dir);
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        stub.mains[dir] = 'c.rig';
-        const first = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(first.calls, [[path.join(dir, 'c.rig'), '--stdin-for', file]]);
-        assert.deepStrictEqual(first.diagnostics, [
-            [0, 0, "unknown identifier 'putz'"],
-            [0, 0, "an error in another file of the program: c.rig:2:14: unknown identifier 'putz'"],
-        ]);
-
-        // On Windows rig.main may spell a.rig in another case than the search
-        // finds it in (VS Code's search lowercases the drive letter, for one):
-        // it's still the same file, tried once.
-        const a = process.platform === 'win32' ? path.join(dir, 'a.rig').toUpperCase() : path.join(dir, 'a.rig');
-        stub.mains[dir] = a;
-        const second = await checked(dir, doc, 'configuration', MAIN_CHANGED);
-        assert.deepStrictEqual(second.calls, [
-            [a, '--stdin-for', file],
-            [path.join(dir, 'b.rig'), '--stdin-for', file],
-        ]);
-        assert.deepStrictEqual(stub.errors, []);
-
-        // The search's b.rig is remembered, and tried before rig.main: the
-        // next keystroke's check runs rig once, through b.rig alone.
-        const third = await checked(dir, doc, 'change', { document: doc, contentChanges: [{}] });
-        assert.deepStrictEqual(third.calls, [[path.join(dir, 'b.rig'), '--stdin-for', file]]);
-    });
-});
-
-check('a main file, a file no program loads and a file in no folder are checked alone', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const alone = [file, '--stdin'];
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-
-        // It declares main: its own program.
-        const doc = fakeDocument(file, 'main :: () { putz(); }\n');
-        stub.document = doc;
-        const own = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(own.calls, [alone]);
-        assert.deepStrictEqual(own.diagnostics, [[0, 13, "unknown identifier 'putz'"]]);
-
-        // rig.main is the document itself. It must be a file to be compared
-        // with the document (else it's said to be missing), so it's on disk.
-        // On Windows it's the document in any case.
-        doc.text = 'putz();\n';
-        fs.writeFileSync(file, 'putz();\n');
-        stub.mains[dir] = 'helper.rig';
-        assert.deepStrictEqual((await checked(dir, doc, 'save')).calls, [alone]);
-        if (process.platform === 'win32') {
-            stub.mains[dir] = file.toUpperCase();
-            assert.deepStrictEqual((await checked(dir, doc, 'save')).calls, [alone]);
-        }
-        fs.rmSync(file);
-        delete stub.mains[dir];
-
-        // No program loads it.
-        fs.rmSync(path.join(dir, 'b.rig'));
-        fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-        const nobody = await checked(dir, doc, 'save');
-        assert.deepStrictEqual(nobody.calls, [[path.join(dir, 'a.rig'), '--stdin-for', file], alone]);
-        assert.deepStrictEqual(nobody.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-
-        // No workspace folder: rig runs in the file's directory.
-        stub.folders = [];
-        assert.deepStrictEqual((await checked(dir, doc, 'save')).calls, [alone]);
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-check('a bad rig.main is said once, with a button to the setting, and the search is used', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () { putz(); }\n');
-        const file = path.join(dir, 'helper.rig');
-        const b = [path.join(dir, 'b.rig'), '--stdin-for', file];
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-
-        stub.mains[dir] = 'nope.rig';
-        assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [b]);
-        assert.deepStrictEqual((await checked(dir, doc, 'save')).calls, [b]);
-        assert.deepStrictEqual(stub.errors, [
-            `Rig: The setting rig.main is "nope.rig", but there's no file ${path.normalize(path.join(dir, 'nope.rig'))}.`,
-        ]);
-
-        // Changing the setting may say so again; the button opens the setting.
-        stub.errors = [];
-        stub.answers = ['Open Settings'];
-        stub.mains[dir] = 'b.txt';
-        assert.deepStrictEqual((await checked(dir, doc, 'configuration', MAIN_CHANGED)).calls, [b]);
-        assert.deepStrictEqual(stub.errors, [
-            `Rig: The setting rig.main is "b.txt", but ${path.normalize(path.join(dir, 'b.txt'))} isn't a .rig file.`,
-        ]);
-        await until('the button\'s command', () => stub.commands.length > 0);
-        assert.deepStrictEqual(stub.commands, [['workbench.action.openSettings', 'rig.main']]);
-    });
-});
-
-// A compiler Node can't start is the answer of the first main file tried,
-// as it is of a document checked alone: said once, no problems listed, and
-// nothing else tried, neither the next main file nor the document alone.
-check('a compiler Node can\'t start ends the search at the first main file', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        writeMains(dir);
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        await withUnstartable(dir, async (program) => {
-            // Each start of the compiler: the words after `check`.
-            const child_process = require('child_process');
-            const spawn = child_process.spawn;
-            const started = [];
-            child_process.spawn = (command, args, ...rest) => {
-                if (command === program) started.push(args.slice(1));
-                return spawn.call(child_process, command, args, ...rest);
-            };
-            try {
-                // Setting the compiler checks the open document.
-                stub.compilerPath = program;
-                stub.document = doc;
-                fire('configuration', { affectsConfiguration: (section) => section === 'rig.compilerPath' || section === 'rig' });
-                await until('the error', () => stub.errors.length > 0);
-                await sleep(300);
-            } finally {
-                child_process.spawn = spawn;
-            }
-            assert.deepStrictEqual(started, [[path.join(dir, 'a.rig'), '--stdin-for', file]]);
-            assert.strictEqual(stub.errors.length, 1, stub.errors.join('\n'));
-            assert.ok(stub.errors[0].includes(`couldn't run ${program}`), stub.errors[0]);
-            assert.ok(!live.has(doc.uri.toString()), 'the document got diagnostics');
-        });
-    });
-});
-
-// A check through a main file that runs past rig.checkTimeout is the
-// search's answer too: it ends there, trying neither the next main file
-// nor the document alone, and sets no problems. That main file isn't
-// remembered as the document's program: with no limit, the next check
-// searches again from the start.
-check('a check through a main file that runs past rig.checkTimeout ends the search', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        fire('configuration', TIMEOUT_CHANGED);
-        writeMains(dir);
-        // b.rig's rig answers slowly; a.rig's, that its program doesn't load
-        // the document, at once.
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig"; // slow\nmain :: () { putz(); }\n');
-        stub.checkTimeout = 1;
-        const file = path.join(dir, 'helper.rig');
-        const a = [path.join(dir, 'a.rig'), '--stdin-for', file];
-        const b = [path.join(dir, 'b.rig'), '--stdin-for', file];
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        fire('open', doc);
-        await until('the message', () => stub.errors.length > 0);
-        await pastAnswer(dir, 2);
-        assert.deepStrictEqual(started(dir).map((rig) => rig.args), [a, b]);
-        assert.deepStrictEqual(answers(dir), [a], 'a stopped check\'s rig answered');
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-        assert.ok(!live.has(doc.uri.toString()), 'a stopped check set problems');
-
-        // A change, which forgets no program as a save does.
-        stub.checkTimeout = 0;
-        const result = await checked(dir, doc, 'change', { document: doc, contentChanges: [{}] });
-        assert.deepStrictEqual(result.calls, [a, b]);
-        assert.deepStrictEqual(result.diagnostics, [
-            [0, 0, "unknown identifier 'putz'"],
-            [0, 0, "an error in another file of the program: b.rig:2:14: unknown identifier 'putz'"],
-        ]);
-        assert.deepStrictEqual(stub.errors, [TIMED_OUT]);
-    });
-});
-
-// When VS Code can't search the folder, the document is checked alone, and
-// searched for again next time; a file it can't read isn't a main file to
-// try, as rig couldn't read it.
-check('a folder VS Code can\'t search, or a file it can\'t read, is no main file to try', async () => {
-    loadExtension();
-    const { findFiles, fs: files } = vscodeStub.workspace;
-    const readFile = files.readFile;
-    await withStandIn(async (dir) => {
-        writeMains(dir);
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        try {
-            vscodeStub.workspace.findFiles = async () => {
-                throw new Error('no search');
-            };
-            const unsearched = await checked(dir, doc, 'open');
-            assert.deepStrictEqual(unsearched.calls, [[file, '--stdin']]);
-            assert.deepStrictEqual(unsearched.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-
-            // That the folder couldn't be searched isn't remembered as no
-            // program loading the document: its next check searches.
-            vscodeStub.workspace.findFiles = findFiles;
-            const searched = await checked(dir, doc, 'change', { document: doc, contentChanges: [{}] });
-            assert.deepStrictEqual(searched.calls, [
-                [path.join(dir, 'a.rig'), '--stdin-for', file],
-                [path.join(dir, 'b.rig'), '--stdin-for', file],
-            ]);
-
-            files.readFile = (uri) =>
-                path.basename(uri.fsPath) === 'b.rig' ? Promise.reject(new Error('unreadable')) : readFile(uri);
-            const unread = await checked(dir, doc, 'save');
-            assert.deepStrictEqual(unread.calls, [
-                [path.join(dir, 'a.rig'), '--stdin-for', file],
-                [path.join(dir, 'c.rig'), '--stdin-for', file],
-            ]);
-            assert.deepStrictEqual(stub.errors, []);
-        } finally {
-            vscodeStub.workspace.findFiles = findFiles;
-            files.readFile = readFile;
-        }
-    });
-});
-
-// A check that starts while an older one is still searching (waiting for
-// findFiles or a file's text) takes over: the older one must then start no
-// rig and set nothing, or its answer could replace the newer one's.
-check('a search a newer check overtakes starts no process', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fire('save', doc);
-        doc.text = 'x :: 1;\n';
-        fire('save', doc);
-        await until('the check', () => live.has(key));
-        assert.deepStrictEqual(calls(dir), [[path.join(dir, 'b.rig'), '--stdin-for', file]]);
-        assert.deepStrictEqual(live.get(key), []);
-        await sleep(500);
-        assert.deepStrictEqual(live.get(key), []);
-        assert.strictEqual(calls(dir).length, 1);
-    });
-});
-
-// The same while the older check's `rig check MAIN --stdin-for FILE` runs:
-// its process is ended, and what it answers (nothing, or part of an
-// answer) is ignored, by a newer check and by the document closing alike.
-// Nothing else is tried for it either: no other main file, and not the
-// document alone.
-check('a check overtaken while its rig --stdin-for runs sets nothing and tries nothing else', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const b = [path.join(dir, 'b.rig'), '--stdin-for', file];
-        const doc = fakeDocument(file, 'putz(); // slow\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-
-        // A newer check, once the slow one's rig has started.
-        fire('save', doc);
-        await until('the slow check\'s rig', () => calls(dir).length === 1);
-        doc.text = 'putz();\n';
-        const newer = await checked(dir, doc, 'save');
-        assert.deepStrictEqual(newer.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-        await sleep(300);
-        assert.deepStrictEqual(calls(dir), [b, b]);
-
-        // The document closing.
-        doc.text = 'putz(); // slow\n';
-        fire('save', doc);
-        await until('the slow check\'s rig', () => calls(dir).length === 3);
-        fire('close', doc);
-        // The slow answer would have come by now, had its rig not been ended.
-        await sleep(1800);
-        assert.ok(!live.has(key), 'a closed document got diagnostics');
-        assert.deepStrictEqual(calls(dir), [b, b, b]);
-    });
-});
-
-// A newer check may also start in the moment between one rig answering
-// that its program doesn't load the document and the older check going on,
-// to the search for main files, to the next main file or to checking the
-// document alone: when run() is called from a promise's continuation, say.
-// The older check must then start nothing and search no more, so the rigs
-// started and the searches made from then on are the newer check's alone.
-// That moment is some promise steps after the first rig closes, so the
-// newer check is started 0 to 3 steps after it, each in turn: with another
-// main file to go on to (b.rig), with that and rig.main naming the first
-// (a.rig), whose rig is then started before the search, and with none.
-check('a check overtaken between two rigs starts no other and searches no more', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    const child_process = require('child_process');
-    const spawn = child_process.spawn;
-    const findFiles = vscodeStub.workspace.findFiles;
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-        const a = [path.join(dir, 'a.rig'), '--stdin-for', file];
-        const b = [path.join(dir, 'b.rig'), '--stdin-for', file];
-
-        // Each rig started: the words after `check`, and how many searches
-        // for main files were made. When `steps` isn't null, the next rig to
-        // close starts the newer check that many promise steps later, and
-        // started and searches are emptied for it.
-        let started = [];
-        let searches = 0;
-        let steps = null;
-        child_process.spawn = (program, args, ...rest) => {
-            const child = spawn.call(child_process, program, args, ...rest);
-            started.push(args.slice(1));
-            if (steps !== null) {
-                const n = steps;
-                steps = null;
-                child.on('close', () => {
-                    let step = Promise.resolve();
-                    for (let i = 0; i < n; i++) step = step.then(() => {});
-                    step.then(() => {
-                        started = [];
-                        searches = 0;
-                        fire('save', doc);
-                    });
-                });
-            }
-            return child;
-        };
-        vscodeStub.workspace.findFiles = (...args) => {
-            searches++;
-            return findFiles(...args);
-        };
-        try {
-            const loader = '#load "helper.rig";\nmain :: () {}\n';
-            for (const [bRig, main, expected] of [
-                [loader, '', [a, b]],
-                [loader, 'a.rig', [a, b]],
-                [null, '', [a, [file, '--stdin']]],
-            ]) {
-                if (bRig) fs.writeFileSync(path.join(dir, 'b.rig'), bRig);
-                else fs.rmSync(path.join(dir, 'b.rig'));
-                stub.mains[dir] = main;
-                for (let n = 0; n <= 3; n++) {
-                    const what = `${n} steps, ${bRig ? 'b.rig' : 'no b.rig'}, rig.main "${main}"`;
-                    live.delete(key);
-                    steps = n;
-                    fire('save', doc);
-                    await until('the newer check', () => live.has(key));
-                    assert.deepStrictEqual(started, expected, what);
-                    assert.strictEqual(searches, 1, what);
-                }
-            }
-        } finally {
-            child_process.spawn = spawn;
-            vscodeStub.workspace.findFiles = findFiles;
-        }
-    });
-});
-
-// Disposing of the live check ends a check still looking for the main file
-// too, which then starts no rig. A second activation, on a context of its
-// own, has the document to check (it checks the open documents at once),
-// and is disposed of while that check waits for findFiles.
-check('disposing of the live check stops a search', async () => {
-    const { activate } = loadExtension();
-    const collection = activated.collections.rig;
-    const firstView = activated.treeViews.rigLibraries;
-    const commands = { ...stub.registered };
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-        stub.document = fakeDocument(path.join(dir, 'helper.rig'), 'putz();\n');
-        const context = { subscriptions: [] };
-        try {
-            activate(context);
-            for (const subscription of context.subscriptions) subscription.dispose();
-            await sleep(500);
-            assert.deepStrictEqual(calls(dir), []);
-        } finally {
-            // The first activation's collection, view and commands are the
-            // ones the other checks read and run.
-            activated.collections.rig = collection;
-            activated.treeViews.rigLibraries = firstView;
-            stub.registered = commands;
-        }
-    });
-});
-
-// The main file found for a document is remembered, so a change of the
-// document runs one rig, not the search. It's forgotten, and searched for
-// again, when what the search saw may have changed: a .rig file of the
-// folder created, changed or deleted (the file system watcher's events, an
-// edit outside VS Code among them) or saved, or the workspace folders
-// changing, which checks the open documents again at once. A remembered
-// main file whose program no longer loads the document, changed with no
-// event, is dropped, and the search goes on without it.
-check('a document\'s program is remembered until a .rig file in its folder is created, changed, deleted or saved, or the folders change', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const rig = (name) => path.join(dir, name);
-        const through = (name) => [rig(name), '--stdin-for', file];
-        const change = { document: doc, contentChanges: [{}] };
-        const loader = '#load "helper.rig";\nmain :: () {}\n';
-        fs.writeFileSync(rig('a.rig'), 'main :: () {}\n');
-        fs.writeFileSync(rig('b.rig'), loader);
-
-        const opened = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(opened.calls, [through('a.rig'), through('b.rig')], 'on opening');
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('b.rig')], 'remembered');
-        // Closing the document forgets its program.
-        fire('close', doc);
-        assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [through('a.rig'), through('b.rig')], 'reopened');
-
-        fs.writeFileSync(rig('a0.rig'), loader);
-        fire('fsCreate', fileUri(rig('a0.rig')));
-        assert.deepStrictEqual(
-            (await checked(dir, doc, 'change', change)).calls,
-            [through('a.rig'), through('a0.rig')],
-            'after a file is created',
-        );
-
-        // Saving a.rig checks it too, alone, as it declares main, and checks
-        // the document again at once.
-        fs.writeFileSync(rig('a.rig'), loader);
-        const saved = fakeDocument(rig('a.rig'), loader);
-        const before = calls(dir).length;
-        const onSave = await checked(dir, doc, 'save', saved);
-        assert.deepStrictEqual(onSave.calls.filter((c) => c[1] === '--stdin-for'), [through('a.rig')], 'after a file is saved');
-        await until('the check of a.rig', () => live.has(saved.uri.toString()));
-        assert.strictEqual(calls(dir).slice(before).length, 2, 'after a file is saved');
-        fire('close', saved);
-
-        fs.rmSync(rig('a.rig'));
-        fire('fsDelete', fileUri(rig('a.rig')));
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('a0.rig')], 'after a file is deleted');
-
-        fs.writeFileSync(rig('a0.rig'), 'main :: () {}\n');
-        assert.deepStrictEqual(
-            (await checked(dir, doc, 'change', change)).calls,
-            [through('a0.rig'), through('b.rig')],
-            'after the remembered file stops loading the document',
-        );
-
-        fs.writeFileSync(rig('a.rig'), loader);
-        fire('fsChange', fileUri(rig('a.rig')));
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('a.rig')], 'after a file changes');
-
-        // A file deleted forgets the program even when it isn't the
-        // remembered main file: here 1.rig, added with no event, is found
-        // only by the search that x.rig's deletion starts.
-        fs.writeFileSync(rig('1.rig'), loader);
-        fs.writeFileSync(rig('x.rig'), 'x :: 1;\n');
-        fs.rmSync(rig('x.rig'));
-        fire('fsDelete', fileUri(rig('x.rig')));
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('1.rig')], 'after another file is deleted');
-
-        fs.writeFileSync(rig('0.rig'), loader);
-        assert.deepStrictEqual(
-            (await checked(dir, doc, 'folders', { added: [], removed: [] })).calls,
-            [through('0.rig')],
-            'after the folders change',
-        );
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-// rig.main may name a file in no workspace folder, whose changes the file
-// system watcher doesn't see. Saving it forgets the programs of the
-// documents with a rig.main, and checks them again at once, so a document
-// no program loaded, and so checked alone, is found to be part of
-// rig.main's program once that #loads it.
-check('saving a rig.main in no folder forgets the programs and re-checks the documents', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    // With the stand-in for the check of the saved file, which runs in its
-    // directory.
-    await withOtherDir(async (outside) => {
-        await withStandIn(async (dir) => {
-            const file = path.join(dir, 'helper.rig');
-            const doc = fakeDocument(file, 'putz();\n');
-            stub.document = doc;
-            const main = path.join(outside, 'm.rig');
-            fs.writeFileSync(main, 'main :: () {}\n');
-            stub.mains[dir] = main;
-            const through = [main, '--stdin-for', file];
-            const alone = [file, '--stdin'];
-            const change = { document: doc, contentChanges: [{}] };
-            assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [through, alone], 'on opening');
-            assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [alone], 'remembered');
-
-            const loader = `#load "${path.relative(outside, file).split(path.sep).join('/')}";\nmain :: () {}\n`;
-            fs.writeFileSync(main, loader);
-            const saved = fakeDocument(main, loader);
-            assert.deepStrictEqual((await checked(dir, doc, 'save', saved)).calls, [through], 'on saving m.rig');
-            await until('the check of m.rig', () => live.has(saved.uri.toString()));
-            fire('close', saved);
-            assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through], 'remembered again');
-            assert.deepStrictEqual(stub.errors, []);
-        });
-    });
-});
-
-// Saving a file may change the program of every open document of its
-// folder, so they're all checked again, not only the one saved, and their
-// programs searched for again. Here the saved main file's error goes from
-// the count of the program's other files' errors on the loaded document,
-// and lone.rig, which no program loads, is searched for again.
-check('saving a .rig file re-checks the other open documents of its folder', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const lone = path.join(dir, 'lone.rig');
-        const b = path.join(dir, 'b.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        const loneDoc = fakeDocument(lone, 'putz();\n');
-        fs.writeFileSync(b, '#load "helper.rig";\nmain :: () { putz(); }\n');
-        stub.document = doc;
-        stub.documents = [loneDoc];
-        fire('open', loneDoc);
-        const opened = await checked(dir, doc, 'open');
-        assert.deepStrictEqual(opened.diagnostics, [
-            [0, 0, "unknown identifier 'putz'"],
-            [0, 0, "an error in another file of the program: b.rig:2:14: unknown identifier 'putz'"],
-        ]);
-        await until('the check of lone.rig', () => live.has(loneDoc.uri.toString()));
-
-        const fixed = '#load "helper.rig";\nmain :: () {}\n';
-        fs.writeFileSync(b, fixed);
-        const saved = fakeDocument(b, fixed);
-        stub.documents.push(saved);
-        live.delete(loneDoc.uri.toString());
-        const before = calls(dir).length;
-        const onSave = await checked(dir, doc, 'save', saved);
-        assert.deepStrictEqual(onSave.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
-        await until('the check of lone.rig', () => live.has(loneDoc.uri.toString()));
-        await until('the check of b.rig', () => live.has(saved.uri.toString()));
-        const sorted = (list) => list.map((c) => JSON.stringify(c)).sort();
-        assert.deepStrictEqual(
-            sorted(calls(dir).slice(before)),
-            sorted([
-                [b, '--stdin'],
-                [b, '--stdin-for', file],
-                [b, '--stdin-for', lone],
-                [lone, '--stdin'],
-            ]),
-        );
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-// Only what may have changed is forgotten and checked again: a .rig file
-// saved or changed in one workspace folder leaves the documents of another
-// as they are, their programs remembered.
-check('a .rig file saved or changed in one folder leaves the other folders\' documents be', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withOtherDir(async (dir2) => {
-        await withStandIn(async (dir) => {
-            stub.folders.push(fakeFolder(dir2));
-            const loader = '#load "helper.rig";\nmain :: () {}\n';
-            const doc = fakeDocument(path.join(dir, 'helper.rig'), 'putz();\n');
-            const file2 = path.join(dir2, 'helper.rig');
-            const doc2 = fakeDocument(file2, 'putz();\n');
-            fs.writeFileSync(path.join(dir, 'b.rig'), loader);
-            fs.writeFileSync(path.join(dir2, 'a.rig'), 'main :: () {}\n');
-            fs.writeFileSync(path.join(dir2, 'b.rig'), loader);
-            const through2 = (name) => [path.join(dir2, name), '--stdin-for', file2];
-            stub.document = doc;
-            stub.documents = [doc2];
-            await checked(dir, doc, 'open');
-            assert.deepStrictEqual((await checked(dir2, doc2, 'open')).calls, [through2('a.rig'), through2('b.rig')]);
-
-            const saved = fakeDocument(path.join(dir, 'b.rig'), loader);
-            await checked(dir, doc, 'save', saved);
-            await until('the check of b.rig', () => live.has(saved.uri.toString()));
-            fire('close', saved);
-            // A change outside VS Code, not the save's own.
-            fs.writeFileSync(path.join(dir, 'b.rig'), `${loader}// changed\n`);
-            fire('fsChange', fileUri(path.join(dir, 'b.rig')));
-            await sleep(300);
-            assert.strictEqual(calls(dir2).length, 2, 'the other folder\'s document checked again');
-            const change2 = { document: doc2, contentChanges: [{}] };
-            assert.deepStrictEqual(
-                (await checked(dir2, doc2, 'change', change2)).calls,
-                [through2('b.rig')],
-                'the other folder\'s program forgotten',
-            );
-            assert.deepStrictEqual(stub.errors, []);
-        });
-    });
-});
-
-// rig.main may name a file in another workspace folder. A .rig file of
-// that folder created, changed, deleted or saved forgets that folder's
-// programs, and the programs of the documents with a rig.main, such as
-// those whose rig.main the file is; saved, it checks those documents again
-// too. Here the document is first
-// checked alone, as rig.main's program doesn't load it, then through
-// rig.main once that loads it.
-check('a file another folder\'s rig.main names forgets the programs of that folder\'s documents', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withOtherDir(async (app) => {
-        await withStandIn(async (dir) => {
-            stub.folders.push(fakeFolder(app));
-            const file = path.join(dir, 'helper.rig');
-            const doc = fakeDocument(file, 'putz();\n');
-            stub.document = doc;
-            const main = path.join(app, 'main.rig');
-            const loader = `#load "${path.relative(app, file).split(path.sep).join('/')}";\nmain :: () {}\n`;
-            const other = 'main :: () {}\n';
-            fs.writeFileSync(main, other);
-            stub.mains[dir] = main;
-            const through = [main, '--stdin-for', file];
-            const alone = [file, '--stdin'];
-            const change = { document: doc, contentChanges: [{}] };
-            assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [through, alone], 'on opening');
-
-            fs.writeFileSync(main, loader);
-            fire('fsChange', fileUri(main));
-            assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through], 'after it changes');
-            fs.writeFileSync(main, other);
-            fire('fsChange', fileUri(main));
-            assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through, alone], 'after it changes back');
-
-            fs.writeFileSync(main, loader);
-            const saved = fakeDocument(main, loader);
-            assert.deepStrictEqual((await checked(dir, doc, 'save', saved)).calls, [through], 'on saving it');
-            await until('the check of main.rig', () => live.has(saved.uri.toString()));
-            fire('close', saved);
-            assert.deepStrictEqual(stub.errors, []);
-        });
-    });
-});
-
-// rig.main's program may load files anywhere, in another workspace folder
-// or in none, not only rig.main itself. A .rig file created, changed,
-// deleted or saved in another folder, or in none, forgets the program of
-// each document with a rig.main. Here, with rig.main in another folder, a
-// file it loads changes outside VS Code to #load the document, and with
-// rig.main in no folder, one is saved so; the document, checked alone till
-// then, is checked through rig.main. (The stand-in reads only the main
-// file's text, so that's where the #load goes.)
-check('a file rig.main\'s program loads, in another folder or in none, forgets the program', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    for (const event of ['fsChange', 'save']) {
-        await withOtherDir(async (app) => {
-            await withStandIn(async (dir) => {
-                if (event === 'fsChange') stub.folders.push(fakeFolder(app));
-                const file = path.join(dir, 'helper.rig');
-                const doc = fakeDocument(file, 'putz();\n');
-                stub.document = doc;
-                const main = path.join(app, 'main.rig');
-                const lib = path.join(app, 'lib.rig');
-                fs.writeFileSync(main, '#load "lib.rig";\nmain :: () {}\n');
-                fs.writeFileSync(lib, '');
-                stub.mains[dir] = main;
-                const through = [main, '--stdin-for', file];
-                const alone = [file, '--stdin'];
-                const change = { document: doc, contentChanges: [{}] };
-                assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [through, alone], `${event}: on opening`);
-                assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [alone], `${event}: remembered`);
-
-                const loader = `#load "${path.relative(app, file).split(path.sep).join('/')}";\n`;
-                fs.writeFileSync(lib, loader);
-                fs.writeFileSync(main, `#load "lib.rig";\n${loader}main :: () {}\n`);
-                if (event === 'fsChange') {
-                    fire('fsChange', fileUri(lib));
-                    assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through], 'after lib.rig changes');
-                } else {
-                    const saved = fakeDocument(lib, loader);
-                    assert.deepStrictEqual((await checked(dir, doc, 'save', saved)).calls, [through], 'on saving lib.rig');
-                    await until('the check of lib.rig', () => live.has(saved.uri.toString()));
-                    fire('close', saved);
-                }
-                assert.deepStrictEqual(stub.errors, []);
+// One server for the window, `rig lsp` from the compiler the first folder's
+// build would use, its bin/rig here, run in that folder, for the .rig files
+// on disk: an untitled one or a diff view's isn't checked. Its diagnostics
+// go to the collection 'rig', and its log to a channel of its own. The
+// extension sends the settings itself, and never shows the client's own
+// errors' output channel. With no folder open, rig lsp runs where VS Code
+// does.
+check('activate starts rig lsp from the compiler a build uses, for .rig files on disk', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        await withActivation(async (server) => {
+            assert.strictEqual(stub.clients.length, 1);
+            const [client] = stub.clients;
+            assert.strictEqual(server.client, client);
+            assert.strictEqual(client.id, 'rig');
+            assert.strictEqual(client.name, 'Rig Language Server');
+            assert.deepStrictEqual(client.serverOptions, {
+                command: rig,
+                args: ['lsp'],
+                transport: 0,
+                options: { cwd: dir, windowsHide: true },
             });
+            const options = client.clientOptions;
+            assert.deepStrictEqual(options.documentSelector, [{ scheme: 'file', language: 'rig' }]);
+            assert.strictEqual(options.diagnosticCollectionName, 'rig');
+            assert.strictEqual(options.outputChannelName, 'Rig Language Server');
+            assert.strictEqual(options.revealOutputChannelOn, 4);
+            assert.strictEqual(options.initializationFailedHandler(), false);
+            assert.strictEqual(options.synchronize, undefined, 'the client sends settings of its own');
+            assert.strictEqual(client.started, true);
+            assert.deepStrictEqual(client.initialized, DEFAULT_SETTINGS);
+            assert.deepStrictEqual(stub.errors, []);
         });
-    }
+        reset();
+        stub.compilerPath = rig;
+        await withActivation(async (server) => {
+            assert.deepStrictEqual(server.client.serverOptions.options, { windowsHide: true });
+        });
+    });
 });
 
-// A .rig file in no workspace folder, such as a scratch file opened from
-// anywhere, isn't part of the program of a document without a rig.main,
-// which is found in the document's folder: saving it leaves that program
-// remembered.
-check('saving a .rig file in no folder leaves the programs of documents without a rig.main be', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withOtherDir(async (outside) => {
-        await withStandIn(async (dir) => {
-            const file = path.join(dir, 'helper.rig');
-            const doc = fakeDocument(file, 'putz();\n');
-            stub.document = doc;
-            const through = (name) => [path.join(dir, name), '--stdin-for', file];
-            fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-            fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-            assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [through('a.rig'), through('b.rig')]);
+// serverSettings: rig.check, the window's, onType when it isn't one of its
+// three values; the longest of the folders' rig.checkTimeout, 0 (no limit)
+// the longest of all; each folder's rig.main, in the folders' order,
+// absolute, and a wrong one left out and said once, with the button to the
+// setting; and whether the workspace is trusted, which lets rig lsp run a
+// program's #run code.
+check('the settings reach rig lsp: check, the longest checkTimeout, each folder\'s main, and trust', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const a = path.join(dir, 'A');
+        const b = path.join(dir, 'B');
+        fs.mkdirSync(path.join(a, 'src'), { recursive: true });
+        fs.mkdirSync(b);
+        const main = path.join(a, 'src', 'main.rig');
+        fs.writeFileSync(main, 'main :: () {}\n');
+        stub.folders = [fakeFolder(a), fakeFolder(b)];
+        stub.compilerPath = fakeRig(dir);
+        stub.check = 'onSave';
+        stub.checkTimeouts = { [a]: 2.5, [b]: 7 };
+        stub.mains = { [a]: '${workspaceFolder}/src/main.rig', [b]: 'nothere.rig' };
+        await withActivation(async (server) => {
+            const settings = server.client.clientOptions.initializationOptions;
+            const expected = { runCompileTimeCode: true, check: 'onSave', checkTimeout: 7, main: [main], exclude: [] };
+            assert.deepStrictEqual(server.client.initialized, expected);
+            assert.deepStrictEqual(settings(), expected);
+            assert.deepStrictEqual(stub.errors, [`Rig: The setting rig.main is "nothere.rig", but there's no file ${path.join(b, 'nothere.rig')}.`]);
+            assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+            stub.checkTimeouts[b] = 0;
+            assert.strictEqual(settings().checkTimeout, 0);
+            stub.checkTimeouts = { [a]: 'x', [b]: 'x' };
+            assert.strictEqual(settings().checkTimeout, 10);
+            stub.check = 'never';
+            assert.strictEqual(settings().check, 'onType');
+            stub.trusted = false;
+            assert.strictEqual(settings().runCompileTimeCode, false);
+            assert.strictEqual(stub.errors.length, 1, 'the wrong rig.main was said again');
+            // The folders in their order: B's main first, once B is first.
+            fs.writeFileSync(path.join(b, 'nothere.rig'), 'main :: () {}\n');
+            stub.folders.reverse();
+            assert.deepStrictEqual(settings().main, [path.join(b, 'nothere.rig'), main]);
+        });
+    });
+});
 
-            const scratch = path.join(outside, 'x.rig');
-            fs.writeFileSync(scratch, 'main :: () {}\n');
-            const saved = fakeDocument(scratch, 'main :: () {}\n');
-            fire('save', saved);
-            await until('the check of x.rig', () => live.has(saved.uri.toString()));
-            fire('close', saved);
-            await sleep(300);
-            assert.strictEqual(calls(dir).length, 2, 'the document checked again');
-            const change = { document: doc, contentChanges: [{}] };
-            assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('b.rig')]);
+// The settings go to rig lsp as workspace/didChangeConfiguration, each time
+// they're not as last sent: a change of a setting it takes, or of the
+// workspace folders. A change that leaves them as they were, or of another
+// setting, sends nothing.
+check('a setting change sends the settings again, once, and only when they changed', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        await withActivation(async (server) => {
+            const client = server.client;
+            const sent = (settings) => ({ method: 'workspace/didChangeConfiguration', params: { settings: { rig: settings } } });
+            stub.check = 'off';
+            fire('configuration', settingsChanged('rig.check'));
+            await server.start();
+            const off = { ...DEFAULT_SETTINGS, check: 'off' };
+            assert.deepStrictEqual(client.notifications, [sent(off)]);
+            fire('configuration', settingsChanged('rig.check'));
+            await server.start();
+            assert.strictEqual(client.notifications.length, 1, 'the same settings were sent again');
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            fire('configuration', settingsChanged('editor.tabSize'));
+            await server.start();
+            assert.strictEqual(client.notifications.length, 1, 'settings were sent when none changed');
+            assert.strictEqual(stub.clients.length, 1, 'the same compiler started rig lsp again');
+
+            stub.checkTimeout = 3;
+            fire('configuration', settingsChanged('rig.checkTimeout'));
+            await server.start();
+            const longer = { ...off, checkTimeout: 3 };
+            assert.deepStrictEqual(client.notifications[1], sent(longer));
+            const main = path.join(dir, 'main.rig');
+            fs.writeFileSync(main, 'main :: () {}\n');
+            stub.mains[dir] = 'main.rig';
+            fire('configuration', settingsChanged('rig.main'));
+            await server.start();
+            assert.deepStrictEqual(client.notifications[2], sent({ ...longer, main: [main] }));
+            // A folder added: its main too, after the first folder's.
+            const other = path.join(dir, 'other');
+            fs.mkdirSync(other);
+            fs.writeFileSync(path.join(other, 'm.rig'), 'main :: () {}\n');
+            stub.folders.push(fakeFolder(other));
+            stub.mains[other] = 'm.rig';
+            fire('folders', { added: [stub.folders[1]], removed: [] });
+            await server.start();
+            assert.deepStrictEqual(client.notifications[3], sent({ ...longer, main: [main, path.join(other, 'm.rig')] }));
+            assert.strictEqual(client.notifications.length, 4);
             assert.deepStrictEqual(stub.errors, []);
         });
     });
 });
 
-// VS Code's file system watcher reports the files VS Code saves, as well
-// as those changed outside it, so a save's own write comes back as a
-// change. The save has forgotten the programs it concerns, and checked
-// their documents again: the change forgets nothing more, so what those
-// checks found is kept. A change outside VS Code after that, which leaves
-// the file another time of modification, forgets it.
-check('a save\'s own change on disk forgets nothing more', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        const a = path.join(dir, 'a.rig');
-        const through = (name) => [path.join(dir, name), '--stdin-for', file];
-        const change = { document: doc, contentChanges: [{}] };
-        const loader = '#load "helper.rig";\nmain :: () {}\n';
-        fs.writeFileSync(a, 'main :: () {}\n');
-        fs.writeFileSync(path.join(dir, 'b.rig'), loader);
-        await checked(dir, doc, 'open');
+// Another compiler, set or found, is another rig lsp: the old one stops
+// before the new one starts, so there's never two. Changes made one after
+// another are taken in order, each once the last is done.
+check('a new compiler restarts rig lsp', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const first = fakeRig(dir, path.join('one', 'rig.exe'));
+        const second = fakeRig(dir, path.join('two', 'rig.exe'));
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = first;
+        await withActivation(async (server) => {
+            stub.compilerPath = second;
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            assert.strictEqual(stub.clients.length, 2);
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0', 'start 1', 'started 1']);
+            assert.strictEqual(stub.clients[1].serverOptions.command, second);
+            assert.strictEqual(server.client, stub.clients[1]);
+            assert.ok(stub.clients[1].started);
 
-        fs.writeFileSync(a, 'main :: () {}\n');
-        const saved = fakeDocument(a, 'main :: () {}\n');
-        const onSave = await checked(dir, doc, 'save', saved);
-        assert.deepStrictEqual(onSave.calls.filter((c) => c[1] === '--stdin-for'), [through('a.rig'), through('b.rig')], 'on saving a.rig');
-        await until('the check of a.rig', () => live.has(saved.uri.toString()));
-        fire('close', saved);
-        fire('fsChange', fileUri(a));
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('b.rig')], 'after the save\'s change');
-
-        fs.writeFileSync(a, loader);
-        fire('fsChange', fileUri(a));
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('a.rig')], 'after a change outside VS Code');
-        assert.deepStrictEqual(stub.errors, []);
-    });
-});
-
-// A remembered main file may be gone with no event for it: deleted outside
-// VS Code where the file system watcher doesn't look (in no workspace
-// folder, as here) or misses it. rig couldn't read it, so it isn't tried:
-// it's forgotten, and the search goes on.
-check('a remembered main file that is gone is forgotten', async () => {
-    loadExtension();
-    await withOtherDir(async (outside) => {
-        await withStandIn(async (dir) => {
-            const file = path.join(dir, 'helper.rig');
-            const doc = fakeDocument(file, 'putz();\n');
-            stub.document = doc;
-            const main = path.join(outside, 'm.rig');
-            fs.writeFileSync(main, `#load "${path.relative(outside, file).split(path.sep).join('/')}";\nmain :: () {}\n`);
-            stub.mains[dir] = main;
-            assert.deepStrictEqual((await checked(dir, doc, 'open')).calls, [[main, '--stdin-for', file]], 'on opening');
-
-            fs.rmSync(main);
-            const after = await checked(dir, doc, 'change', { document: doc, contentChanges: [{}] });
-            assert.deepStrictEqual(after.calls, [[file, '--stdin']]);
-            assert.deepStrictEqual(after.diagnostics, [[0, 0, "unknown identifier 'putz'"]]);
+            // A change while a start is under way waits for it: back to
+            // the first, whose start is slow, and to the second meanwhile.
+            stub.clientStartDelay = 200;
+            stub.compilerPath = first;
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await until('the slow start', () => stub.clients.length === 3);
+            stub.compilerPath = second;
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0', 'start 1', 'started 1', 'stop 1', 'start 2', 'started 2', 'stop 2', 'start 3', 'started 3']);
+            assert.deepStrictEqual(stub.clients.map((c) => c.serverOptions.command), [first, second, first, second]);
+            assert.strictEqual(server.client, stub.clients[3]);
+            assert.deepStrictEqual(stub.errors, []);
         });
     });
 });
 
-// A .rig file created while a search is under way may be the main file
-// the search would have found, had it been there: the search's answer
-// isn't remembered, and the next check searches again. First the search
-// has found a.rig alone, which doesn't load the document, and the file
-// created is b.rig, which does; then the search has found b.rig, and the
-// file created is a.rig, which loads the document too, and comes first.
-check('a search under way when a .rig file is created remembers nothing', async () => {
-    loadExtension();
-    const live = activated.collections.rig;
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz(); // slow\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        const through = (name) => [path.join(dir, name), '--stdin-for', file];
-        const loader = '#load "helper.rig";\nmain :: () {}\n';
-        fs.writeFileSync(path.join(dir, 'b.rig'), loader);
-        fire('open', doc);
-        await until('the slow check through b.rig', () => calls(dir).length === 1);
-        fs.writeFileSync(path.join(dir, 'a.rig'), loader);
-        fire('fsCreate', fileUri(path.join(dir, 'a.rig')));
-        await until('the check', () => live.has(key));
-        assert.deepStrictEqual(calls(dir), [through('b.rig')]);
-
-        doc.text = 'putz();\n';
-        const change = { document: doc, contentChanges: [{}] };
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('a.rig')]);
-        assert.deepStrictEqual(stub.errors, []);
-    });
-    await withStandIn(async (dir) => {
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz(); // slow\n');
-        const key = doc.uri.toString();
-        stub.document = doc;
-        const through = (name) => [path.join(dir, name), '--stdin-for', file];
-        fs.writeFileSync(path.join(dir, 'a.rig'), 'main :: () {}\n');
-        fire('open', doc);
-        await until('the slow check through a.rig', () => calls(dir).length === 1);
-        fs.writeFileSync(path.join(dir, 'b.rig'), '#load "helper.rig";\nmain :: () {}\n');
-        fire('fsCreate', fileUri(path.join(dir, 'b.rig')));
-        doc.text = 'putz();\n';
-        await until('the check', () => live.has(key));
-        assert.deepStrictEqual(calls(dir), [through('a.rig'), [file, '--stdin']]);
-
-        const change = { document: doc, contentChanges: [{}] };
-        assert.deepStrictEqual((await checked(dir, doc, 'change', change)).calls, [through('a.rig'), through('b.rig')]);
-        assert.deepStrictEqual(stub.errors, []);
+// The build command says where it looked too; this is said once, until
+// rig.compilerPath changes, and rig lsp starts once there's a compiler.
+check('with no compiler, it\'s said once, and rig lsp starts once there is one', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        const searched = process.env.PATH;
+        process.env.PATH = '';
+        try {
+            await withActivation(async (server) => {
+                assert.strictEqual(stub.clients.length, 0);
+                assert.strictEqual(server.client, null);
+                const rig = process.platform === 'win32' ? 'rig.exe' : 'rig';
+                assert.deepStrictEqual(stub.errors, [
+                    `Rig: Can't find the Rig compiler. Tried: ${path.join(dir, 'bin', rig)}, ${rig} on the PATH. Set rig.compilerPath to the path of ${rig}.`,
+                ]);
+                assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+                await server.refresh();
+                fire('folders', { added: [], removed: [] });
+                await server.start();
+                assert.strictEqual(stub.errors.length, 1, 'said again');
+                stub.compilerPath = fakeRig(dir, rig);
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.strictEqual(stub.clients.length, 1);
+                assert.ok(stub.clients[0].started);
+                assert.strictEqual(server.client, stub.clients[0]);
+                // A wrong compiler stops it, and is said: once again, since
+                // the setting changed.
+                stub.compilerPath = path.join(dir, 'nothere', rig);
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.ok(stub.clients[0].stopped);
+                assert.strictEqual(server.client, null);
+                assert.strictEqual(stub.errors.length, 2);
+                assert.match(stub.errors[1], /^Rig: The setting rig\.compilerPath is ".*", but .* isn't a program\.$/);
+            });
+        } finally {
+            process.env.PATH = searched;
+        }
     });
 });
 
-// A rig from before --stdin-for answers it with its usage: the document is
-// then checked alone, as it was before, which is better than nothing, and
-// the rig is said to be too old once, with the button to rig.compilerPath.
-// A new compiler may be too old as well, and is said to be again. Nothing
-// is remembered, so a rig updated in place is used at once.
-check('a rig too old for --stdin-for is said once, and the file is checked alone', async () => {
-    loadExtension();
-    await withStandIn(async (dir) => {
-        fs.writeFileSync(path.join(dir, 'old-rig'), '');
-        const b = path.join(dir, 'b.rig');
-        fs.writeFileSync(b, '#load "helper.rig";\nmain :: () {}\n');
-        const file = path.join(dir, 'helper.rig');
-        const doc = fakeDocument(file, 'putz();\n');
-        stub.document = doc;
-        stub.answers = ['Open Settings'];
-        const old = [[b, '--stdin-for', file], [file, '--stdin']];
-        for (const event of ['open', 'save']) {
-            const result = await checked(dir, doc, event);
-            assert.deepStrictEqual(result.calls, old, event);
-            assert.deepStrictEqual(result.diagnostics, [[0, 0, "unknown identifier 'putz'"]], event);
-        }
-        const message = 'Rig: this rig is too old to check a loaded file as part of its program; update it.';
-        assert.deepStrictEqual(stub.errors, [message]);
-        await until('the button\'s command', () => stub.commands.length > 0);
-        assert.deepStrictEqual(stub.commands, [['workbench.action.openSettings', 'rig.compilerPath']]);
+// The client's start() fails when rig can't be run, or when it's a rig
+// from before rig lsp, which prints its usage and exits: said once, with
+// the button to rig.compilerPath, and not tried again until the compiler
+// changes.
+check('a rig lsp that can\'t start is said once, with what it needs', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        stub.clientStart = new Error('spawn EINVAL');
+        await withActivation(async (server) => {
+            assert.deepStrictEqual(stub.errors, [`Rig: couldn't run ${rig}: spawn EINVAL. A rig from 0.6.0 or before has no rig lsp; update it.`]);
+            assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+            assert.strictEqual(server.client, null);
+            await server.refresh();
+            fire('configuration', settingsChanged('rig.check'));
+            await server.start();
+            assert.strictEqual(stub.errors.length, 1, 'said again');
+            assert.strictEqual(stub.clients.length, 1, 'started again with the same compiler');
+            // Another compiler is tried.
+            stub.clientStart = undefined;
+            stub.compilerPath = fakeRig(dir, path.join('other', 'rig.exe'));
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            assert.strictEqual(stub.clients.length, 2);
+            assert.strictEqual(server.client, stub.clients[1]);
+            assert.ok(stub.clients[1].started);
+        });
+    });
+});
 
-        const compilerChanged = { affectsConfiguration: (section) => section === 'rig.compilerPath' || section === 'rig' };
-        assert.deepStrictEqual((await checked(dir, doc, 'configuration', compilerChanged)).calls, old);
-        assert.deepStrictEqual(stub.errors, [message, message]);
+// deactivate, which VS Code awaits, stops rig lsp and resolves once it has
+// stopped; nothing starts it again after.
+check('deactivate stops rig lsp', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir);
+        await withActivation(async (server) => {
+            const client = server.client;
+            client.stop = () => sleep(100).then(() => (client.stopped = true));
+            await loadExtension().deactivate();
+            assert.ok(client.stopped, 'deactivate resolved before rig lsp stopped');
+            assert.strictEqual(server.client, null);
+            stub.compilerPath = fakeRig(dir, path.join('other', 'rig.exe'));
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.refresh();
+            assert.strictEqual(stub.clients.length, 1, 'rig lsp started after deactivate');
+        });
+    });
+});
+
+// --- The language server, the real one ---------------------------------------
+//
+// rig lsp itself, as the stand-in client was told to start it: what the
+// extension gives it, the settings first, works with the rig this
+// repository built.
+
+const url = require('url');
+
+// A file's path as a publish's URI names it, or as the check names it, the
+// same for the same file: its real path (the temporary directory may be
+// named through a link, or by a short name on Windows), in any case on
+// Windows.
+function samePlace(file) {
+    let real = file;
+    try {
+        real = fs.realpathSync.native(file);
+    } catch {
+        // gone: as it's named
+    }
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+// The real rig lsp, started as the stand-in client was told to (an
+// activation of its own, withActivation, with the stand-ins as the caller
+// set them): serverOptions' command, with its arguments and --stdio, which
+// the real client adds for the stdio transport, in its cwd, with a cache
+// of its own as RIG_CACHE. A driver speaks LSP to it over its pipes, in
+// Content-Length frames: initialize, with `folder` the workspace folder and
+// the client's initializationOptions; initialized; and rig/idle, a request
+// rig lsp answers once nothing is checked or waits to be. Then, for each
+// of `settingsChanges` (settings objects), workspace/didChangeConfiguration
+// with it, and rig/idle again; then shutdown and exit. A request of the
+// server's (registerCapability, for its file watchers) is answered null.
+//
+// Resolves with { phases, status, log }: what rig lsp published before
+// each rig/idle's answer, a Map from each file (samePlace) to the last
+// diagnostics it got; the status it exited with; and what it wrote to
+// stderr, its log.
+async function runServer(folder, settingsChanges = []) {
+    return withActivation(async (server) => {
+        const client = server.client;
+        assert.ok(client && client.started, `the extension started no rig lsp: ${stub.errors.join('\n')}`);
+        const { command, args, options } = client.serverOptions;
+        const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rig-vscode-cache-'));
+        const child = require('child_process').spawn(command, [...args, '--stdio'], {
+            cwd: options.cwd,
+            env: { ...process.env, RIG_CACHE: cache },
+            windowsHide: true,
+        });
+        let log = '';
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (text) => (log += text));
+        child.stdin.on('error', () => {}); // it ended before reading it all: the requests fail below
+        const pending = new Map(); // a request's id -> { resolve, reject }
+        const status = new Promise((resolve) =>
+            child.on('close', (code) => {
+                for (const { reject } of pending.values()) reject(new Error(`rig lsp ended (status ${code}):\n${log}`));
+                pending.clear();
+                resolve(code);
+            }),
+        );
+        const send = (message) => {
+            const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }), 'utf8');
+            child.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'latin1'), body]));
+        };
+        let lastId = 0;
+        const request = (method, params) =>
+            new Promise((resolve, reject) => {
+                const id = ++lastId;
+                pending.set(id, { resolve, reject });
+                send(params === undefined ? { id, method } : { id, method, params });
+            });
+        const phases = [new Map()];
+        let input = Buffer.alloc(0);
+        child.stdout.on('data', (chunk) => {
+            input = Buffer.concat([input, chunk]);
+            for (;;) {
+                const end = input.indexOf('\r\n\r\n');
+                if (end < 0) return;
+                const length = Number((/Content-Length: *(\d+)/i.exec(input.subarray(0, end).toString('latin1')) || [])[1]);
+                if (input.length < end + 4 + length) return;
+                const message = JSON.parse(input.subarray(end + 4, end + 4 + length).toString('utf8'));
+                input = input.subarray(end + 4 + length);
+                if (message.method !== undefined && message.id !== undefined) {
+                    send({ id: message.id, result: null });
+                } else if (message.method === 'textDocument/publishDiagnostics') {
+                    phases[phases.length - 1].set(samePlace(url.fileURLToPath(message.params.uri)), message.params.diagnostics);
+                } else if (message.id !== undefined && pending.has(message.id)) {
+                    pending.get(message.id).resolve(message);
+                    pending.delete(message.id);
+                }
+            }
+        });
+        // A server that never answers fails the check, rather than holding
+        // the run for good.
+        const timer = setTimeout(() => child.kill(), 120000);
+        try {
+            const initialized = await request('initialize', {
+                processId: null,
+                rootUri: null,
+                workspaceFolders: [{ uri: url.pathToFileURL(folder).href, name: path.basename(folder) }],
+                capabilities: {},
+                initializationOptions: client.clientOptions.initializationOptions(),
+            });
+            assert.ok(initialized.result, `initialize failed: ${JSON.stringify(initialized)}`);
+            send({ method: 'initialized', params: {} });
+            await request('rig/idle');
+            for (const settings of settingsChanges) {
+                phases.push(new Map());
+                send({ method: 'workspace/didChangeConfiguration', params: { settings: { rig: settings } } });
+                await request('rig/idle');
+            }
+            await request('shutdown');
+            send({ method: 'exit' });
+            return { phases, status: await status, log };
+        } finally {
+            clearTimeout(timer);
+            child.kill(); // ended already, unless a request failed
+            await status;
+            fs.rmSync(cache, { recursive: true, force: true });
+        }
+    });
+}
+
+// A file's diagnostics as [line, character, end line, end character,
+// message], UTF-16 positions from 0, as rig lsp sends them.
+function shownDiagnostics(diagnostics) {
+    return (diagnostics || []).map((d) => [d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character, d.message]);
+}
+
+// The folder of the checks of the real rig lsp: main.rig, a program that
+// loads world.rig, each with an error of its own (main.rig's after an é,
+// one UTF-16 unit and two bytes); tests/t.rig, a program of its own with
+// an error; and run.rig, whose #run ends the check with exit(3), before
+// its error is found, when compile-time code runs.
+function serverFolder(dir) {
+    makeTree(dir, {
+        'main.rig': '#load "world.rig";\n\nmain :: () {\n    s := "é"; greet(nosuch);\n}\n',
+        'world.rig': 'greet :: (x: int) { y: int = "no"; }\n',
+        tests: { 't.rig': 'main :: () { nope(); }\n' },
+        'run.rig': 'exit :: (status: s32) #foreign libc;\nstop :: () -> int { exit(3); return 0; }\nN :: #run stop();\nmain :: () { x := nosuch; }\n',
+    });
+    return (name) => samePlace(path.join(dir, ...name.split('/')));
+}
+
+// Every file's errors, world.rig's though no editor opened it, before
+// rig/idle's answer; in a trusted workspace run.rig's #run runs, and the
+// check that ran it ends without an answer, which is said on its first
+// line. rig.check off, sent as a change, clears every file's.
+check('rig lsp, started as the extension starts it, shows a program\'s errors in every file and takes the settings', async () => {
+    const rig = realRig();
+    await withAsyncScratch(async (dir) => {
+        const file = serverFolder(dir);
+        reset();
+        stub.compilerPath = rig;
+        stub.folders = [fakeFolder(dir)];
+        const { forTests } = loadExtension();
+        const off = { ...forTests.serverSettings(), check: 'off' };
+        const { phases, status, log } = await runServer(dir, [off]);
+        const [first, cleared] = phases;
+        const where = `\nrig lsp's log:\n${log}`;
+        assert.deepStrictEqual(shownDiagnostics(first.get(file('main.rig'))), [[3, 20, 3, 26, "unknown identifier 'nosuch'"]], where);
+        assert.deepStrictEqual(
+            shownDiagnostics(first.get(file('world.rig'))),
+            [[0, 29, 0, 33, "a value of type 'string' doesn't convert to 'int' implicitly"]],
+            where,
+        );
+        assert.deepStrictEqual(
+            shownDiagnostics(first.get(file('run.rig'))),
+            [[0, 0, 0, 0, 'rig lsp-check stopped without an answer (exit status 3)']],
+            where,
+        );
+        assert.ok(shownDiagnostics(first.get(file('tests/t.rig'))).some((d) => /'nope'/.test(d[4])), `tests/t.rig has no error${where}`);
+        for (const name of ['main.rig', 'world.rig', 'run.rig', 'tests/t.rig']) {
+            assert.deepStrictEqual(cleared.get(file(name)), [], `${name}'s errors weren't cleared${where}`);
+        }
+        assert.strictEqual(status, 0, where);
     });
 });
 
@@ -6049,10 +4886,7 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
         reset();
         fire('open', { uri: fileUri(path.join(dir, 'plain', 'rig.lock')), languageId: 'rig-lock' });
         assert.strictEqual(relevant(), true, 'a rig.lock opened');
-        // A .rig file opened, which the live check would check: with
-        // rig.check off, it runs no rig.
         reset();
-        stub.check = 'off';
         const opened = fakeDocument(path.join(dir, 'plain', 'b.rig'), '');
         fire('open', opened);
         assert.strictEqual(relevant(), true, 'a .rig file opened');
@@ -6060,9 +4894,8 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
         reset();
         fire('open', { uri: fileUri(path.join(dir, 'plain', 'notes.txt')), languageId: 'plaintext' });
         assert.strictEqual(relevant(), undefined, 'another file opened');
-        // The view reads a lock created again after a pause, and checks the
-        // open files again: that's let pass here, so it doesn't land in the
-        // next check.
+        // The view reads a lock created again after a pause: that's let
+        // pass here, so it doesn't land in the next check.
         await sleep(300);
     });
 });
@@ -6070,31 +4903,18 @@ check('the view shows in a workspace with a rig.lock or a .rig file', async () =
 // And when the extension starts: a workspace whose folders hold a Rig file,
 // or a Rig document open by then, which had no open event, such as the .rig
 // file opened from outside any folder whose opening started the extension.
-// Each is a second activation, on a context of its own, disposed of after.
+// Each is a second activation, on a context of its own, disposed of after
+// (withActivation).
 check('the view shows when the extension starts in a Rig workspace or with a Rig file open', async () => {
-    const { activate } = loadExtension();
     const relevant = () => stub.contexts['rig.libraries.relevant'];
-    const collection = activated.collections.rig;
-    const firstView = activated.treeViews.rigLibraries;
-    const channel = activated.channels.Rig;
-    const commands = { ...stub.registered };
     // Every watcher each activation made, disposed of with it.
     const made = [];
     const start = async () => {
-        const context = { subscriptions: [] };
         const first = activated.watchers.length;
         try {
-            activate(context);
-            await settle();
+            await withActivation(() => settle());
         } finally {
-            for (const subscription of context.subscriptions) subscription.dispose();
             made.push(...activated.watchers.slice(first));
-            // The first activation's are the ones the other checks read
-            // and run: its view's commands act on its view.
-            activated.collections.rig = collection;
-            activated.treeViews.rigLibraries = firstView;
-            activated.channels.Rig = channel;
-            stub.registered = { ...commands };
         }
     };
     await withAsyncScratch(async (dir) => {
@@ -6104,10 +4924,8 @@ check('the view shows when the extension starts in a Rig workspace or with a Rig
         await start();
         assert.deepStrictEqual(stub.searches, [['**/{rig.lock,*.rig}', '**/.build/**', 1]]);
         assert.strictEqual(relevant(), true, 'a folder with a .rig file');
-        // No folder, and a .rig file open, which with rig.check off the
-        // live check runs no rig for.
+        // No folder, and a .rig file open.
         reset();
-        stub.check = 'off';
         stub.document = fakeDocument(path.join(dir, 'project', 'main.rig'), '');
         await start();
         assert.strictEqual(relevant(), true, 'a .rig file open in no folder');
@@ -6377,7 +5195,6 @@ check('a library\'s tree in the cache is no project', async () => {
     const view = librariesView();
     await withLibraries({ 'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n` }, async (folder, cache) => {
         makeTree(cache, { [sum('a')]: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, 'module.rig': '' } });
-        stub.check = 'off';
         stub.document = fakeDocument(path.join(cache, sum('a'), 'module.rig'), '');
         fire('activeEditor', { document: stub.document });
         assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
@@ -6406,7 +5223,6 @@ check('a library rig vendor copied is no project', async () => {
         'rig.lock': `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`,
         modules: { json: { 'rig.lock': `rig.lock 1\nutf8 https://h/o/rig-utf8 v1 ${sum('b')}\n`, '.rig-vendor': marker, 'module.rig': '' } },
     }, async (folder) => {
-        stub.check = 'off';
         stub.document = fakeDocument(path.join(folder, 'modules', 'json', 'module.rig'), '');
         fire('activeEditor', { document: stub.document });
         assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json']);
@@ -6533,9 +5349,7 @@ check('the view follows the active editor and the lock', async () => {
         // A project outside every folder, the active file's, is named by
         // its directory, which its node shows. It's watched by a watcher of
         // its own, whose events read its lock again, and which is disposed
-        // of once the project isn't shown. (A lock read again checks the
-        // open files again too: with rig.check off, that runs no rig.)
-        stub.check = 'off';
+        // of once the project isn't shown.
         stub.folders = [fakeFolder(other)];
         stub.document = fakeDocument(path.join(folder, 'src', 'main.rig'), '');
         fire('activeEditor', { document: stub.document });
@@ -6601,68 +5415,59 @@ check('the view follows the active editor and the lock', async () => {
     });
 });
 
-// A lock made or changed on disk (rig get in a terminal, git pull) is read again,
-// once its writes have stopped for a moment, and the open files checked
-// again, since what their #imports find may have changed. A burst of
-// changes is read once; a lock under .build, where rig's tests write
-// hundreds in a run, isn't read at all, unless an open file is under it.
-check('the view reads the lock again when it changes, and checks the open files again', async () => {
+// A lock made or changed on disk (rig get in a terminal, git pull) is read
+// again, once its writes have stopped for a moment. A burst of changes is
+// read once; a lock under .build, where rig's tests write hundreds in a
+// run, isn't read at all. The extension tells rig lsp nothing of it: the
+// server watches the locks itself, and checks again what they change.
+check('the view reads the lock again when it changes', async () => {
     const view = librariesView();
     const saved = process.env.RIG_CACHE;
-    // How many times the open files were all checked again.
-    let rechecks = 0;
-    const refreshAll = view.live.refreshAll.bind(view.live);
-    view.live.refreshAll = () => {
-        rechecks++;
-        refreshAll();
+    let refreshes = 0;
+    view.refresh = function () {
+        refreshes++;
+        return Object.getPrototypeOf(this).refresh.call(this);
     };
     try {
         await withStandIn(async (dir) => {
             process.env.RIG_CACHE = path.join(dir, 'cache');
+            // rig lsp runs, Node standing in for rig.
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await view.server.start();
+            const client = view.server.client;
+            assert.ok(client && client.started, 'rig lsp isn\'t running');
+            const sent = client.notifications.length;
             const lock = path.join(dir, 'rig.lock');
             view.refresh();
             const labels = () => view.getChildren().map((element) => view.getTreeItem(element).label);
             assert.deepStrictEqual(labels(), []);
             assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
-            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+            refreshes = 0;
             fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
             await sleep(300);
-            assert.strictEqual(rechecks, 0, 'a lock under .build checked the open files again');
-            const aRig = [path.join(dir, 'a.rig'), '--stdin'];
-            // A lock made, as rig get in a terminal makes one: read, and the
-            // open file checked again.
+            assert.strictEqual(refreshes, 0, 'a lock under .build was read');
+            // A lock made, as rig get in a terminal makes one.
             fs.writeFileSync(lock, 'rig.lock 1\n');
             fire('watch:create:**/rig.lock', fileUri(lock));
             await until('the new lock read', () => labels()[0] === 'rig.lock names no libraries');
-            await until('the open file checked for it', () => stub.rigs.length === 1 && stub.rigs.every((rig) => rig.ended));
-            assert.deepStrictEqual(calls(dir), [aRig]);
             fs.writeFileSync(lock, `rig.lock 1\njson https://h/o/rig-json v1 ${sum('a')}\n`);
+            refreshes = 0;
             for (let i = 0; i < 3; i++) fire('watch:change:**/rig.lock', fileUri(lock));
-            // Not at once: after the pause.
+            // Not at once: after the pause, and once.
             assert.deepStrictEqual(labels(), ['rig.lock names no libraries']);
-            assert.deepStrictEqual(calls(dir), [aRig]);
             await until('the lock read again', () => labels()[0] === 'json');
-            await until('the open file checked again', () => calls(dir).length === 2);
-            assert.deepStrictEqual(calls(dir), [aRig, aRig]);
-            assert.strictEqual(rechecks, 2, 'a burst of changes checked the open files more than once');
-            // A lock deleted: the folder has none, and the open file is
-            // checked once more, which is let end before the folder goes.
+            await sleep(300);
+            assert.strictEqual(refreshes, 1, 'a burst of changes was read more than once');
+            // A lock deleted: the folder has none.
             fs.rmSync(lock);
             fire('watch:delete:**/rig.lock', fileUri(lock));
             await until('the lock gone', () => view.getChildren().length === 0);
             assert.strictEqual(stub.contexts['rig.libraries.state'], 'noLock');
-            await until('the check once more', () => stub.rigs.length === 3 && stub.rigs.every((rig) => rig.ended));
-            assert.deepStrictEqual(calls(dir), [aRig, aRig, aRig]);
-            // But a lock under .build that an open file is under is read:
-            // that file's #imports find what it names. (With rig.check off,
-            // checking it again runs no rig.)
-            stub.check = 'off';
-            stub.documents = [fakeDocument(path.join(dir, '.build', 'tests', 'x', 'b.rig'), '')];
-            fire('watch:change:**/rig.lock', fileUri(path.join(dir, '.build', 'tests', 'rig.lock')));
-            await until('the open file under .build checked again', () => rechecks === 4);
+            await view.server.start();
+            assert.strictEqual(client.notifications.length, sent, 'the extension told rig lsp of a lock');
         });
     } finally {
-        delete view.live.refreshAll;
+        delete view.refresh;
         if (saved === undefined) delete process.env.RIG_CACHE;
         else process.env.RIG_CACHE = saved;
         reset();
@@ -6682,7 +5487,6 @@ check('the view reads a lock once its changes have stopped for 200 ms', async ()
     };
     try {
         await withLibraries({ 'rig.lock': 'rig.lock 1\n' }, async (folder) => {
-            stub.check = 'off';
             const lock = fileUri(path.join(folder, 'rig.lock'));
             refreshes = 0;
             fire('watch:change:**/rig.lock', lock);
@@ -6704,41 +5508,28 @@ check('the view reads a lock once its changes have stopped for 200 ms', async ()
 // The view only reads: it lists the libraries where rig can't run.
 check('the view lists libraries in an untrusted workspace', async () => {
     const view = librariesView();
-    // How many times the open files were all checked again.
-    let rechecks = 0;
-    const refreshAll = view.live.refreshAll.bind(view.live);
-    view.live.refreshAll = () => {
-        rechecks++;
-        refreshAll();
-    };
-    try {
-        await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async (folder) => {
-            stub.trusted = false;
-            view.refresh();
-            assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
-                ['json', ['bytes', 'utf8']],
-                ['sneaky', []],
-            ]);
-            // Trusting the workspace reads the lock again, and checks the
-            // open files again, now that rig may run.
-            fs.writeFileSync(path.join(folder, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1 ${sum('a')}\n`);
-            delete stub.contexts['rig.libraries.state'];
-            stub.trusted = true;
-            fire('trust');
-            assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['png']);
-            assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
-            assert.strictEqual(rechecks, 1);
-        });
-    } finally {
-        delete view.live.refreshAll;
-    }
+    await withLibraries({ 'rig.lock': fs.readFileSync(VIA_LOCK, 'utf8') }, async (folder) => {
+        stub.trusted = false;
+        view.refresh();
+        assert.deepStrictEqual(shownItems(view).map((item) => [item.label, (item.children || []).map((c) => c.label)]), [
+            ['json', ['bytes', 'utf8']],
+            ['sneaky', []],
+        ]);
+        // Trusting the workspace reads the lock again.
+        fs.writeFileSync(path.join(folder, 'rig.lock'), `rig.lock 1\npng https://h/o/rig-png v1 ${sum('a')}\n`);
+        delete stub.contexts['rig.libraries.state'];
+        stub.trusted = true;
+        fire('trust');
+        assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['png']);
+        assert.strictEqual(stub.contexts['rig.libraries.state'], 'ok');
+    });
 });
 
 // --- The Libraries view's actions, with a stand-in rig ---------------------
 //
 // Add, Remove and Fetch run rig get, rig remove and rig fetch in the
-// project's directory. These checks use Node as "the compiler", as the live
-// check's do, so that the extension runs `node get ...`, `node remove ...`
+// project's directory. These checks use Node as "the compiler"
+// (withStandIn), so that the extension runs `node get ...`, `node remove ...`
 // and `node fetch`, which Node runs as the scripts get.js, remove.js and
 // fetch.js of the directory (ACTION_STAND_IN, each a copy of it). Each adds
 // its directory and its command line, its own command first, to
@@ -6845,14 +5636,12 @@ const addLibrary = (element) => stub.registered['rig.addLibrary'](element);
 const removeLibrary = (element) => stub.registered['rig.removeLibrary'](element);
 const fetchLibraries = (element) => stub.registered['rig.fetchLibraries'](element);
 
-// Waits for every rig started so far, the stand-in actions and the live
-// check's, to have ended, so the folder can go.
+// Waits for every rig started so far, the stand-in actions, to have
+// ended, so the folder can go.
 const rigsEnded = () => until('every rig ended', () => stub.rigs.every((rig) => rig.ended));
 
 check('Add runs rig get TARGET [as NAME] in the project\'s directory', async () => {
     await withActions(async (dir) => {
-        // An open .rig file is checked again once the lock may have changed.
-        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
         stub.inputs = ['file://../a/rig-json@v0.1.0', ''];
         await addLibrary();
         assert.deepStrictEqual(actions(dir), [['get', 'file://../a/rig-json@v0.1.0']]);
@@ -6866,8 +5655,6 @@ check('Add runs rig get TARGET [as NAME] in the project\'s directory', async () 
         assert.deepStrictEqual(stub.progress.map((p) => p.options), [
             { location: vscodeStub.ProgressLocation.Notification, title: 'Rig: rig get file://../a/rig-json@v0.1.0', cancellable: true },
         ]);
-        await until('the open file checked again', () => calls(dir).length === 1);
-        assert.deepStrictEqual(calls(dir), [[path.join(dir, 'a.rig'), '--stdin']]);
         await rigsEnded();
 
         // A name: `as` and the name, two words, as rig takes them. The
@@ -7162,10 +5949,9 @@ check('with no project, Add and Fetch say what to open', async () => {
 
 check('a failing action shows rig\'s error, and Show Output', async () => {
     await withActions(async (dir, view) => {
-        // After it too, the view is read again, and the open file checked
-        // again. From the project's node, Add reads nothing before rig
-        // runs, so the lock written meanwhile is seen only after.
-        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
+        // After it too, the view is read again. From the project's node,
+        // Add reads nothing before rig runs, so the lock written meanwhile
+        // is seen only after.
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.inputs = ['file://../nothere@v1', ''];
         stub.answers = ['Show Output'];
@@ -7180,9 +5966,7 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
         ]);
         assert.strictEqual(stub.status, undefined);
         assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
-        await until('the open file checked again', () => calls(dir).length === 1);
         await rigsEnded();
-        stub.documents = [];
 
         // No error line: rig's usage, say.
         stub.errors = [];
@@ -7231,12 +6015,10 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
 
 check('cancelling an action ends rig', async () => {
     await withActions(async (dir, view) => {
-        stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
         stub.inputs = ['file://../slow@v1', ''];
         const adding = addLibrary();
         await until('rig started', () => actions(dir).length === 1);
-        // Meanwhile, the lock changed: the view reads it again after, and
-        // the open file is checked again.
+        // Meanwhile, the lock changed: the view reads it again after.
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.progress[0].cancel();
         await adding;
@@ -7245,73 +6027,37 @@ check('cancelling an action ends rig', async () => {
         assert.strictEqual(stub.output[stub.output.length - 1], 'rig get was stopped');
         assert.deepStrictEqual(stub.errors, []);
         assert.deepStrictEqual(view.getChildren().map((element) => view.getTreeItem(element).label), ['json', 'sneaky']);
-        await until('the open file checked again', () => calls(dir).length === 1);
         await rigsEnded();
     });
 });
 
-// rig get and rig remove write the lock, which the watcher then reports, a
-// moment after the action has checked the open files again. The view is
-// read again, but the files aren't checked a second time for a lock as the
-// action left it: only for a change after that.
-check('the lock as an action left it doesn\'t check the open files again', async () => {
-    const view = librariesView();
-    // How many times the open files were all checked again.
-    let rechecks = 0;
-    const refreshAll = view.live.refreshAll.bind(view.live);
-    view.live.refreshAll = () => {
-        rechecks++;
-        refreshAll();
-    };
-    try {
-        await withActions(async (dir) => {
-            const lock = path.join(dir, 'rig.lock');
-            fs.writeFileSync(lock, ACTIONS_LOCK);
-            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
-            const changed = () => fire('watch:change:**/rig.lock', fileUri(lock));
-            // The change reported before the action ends, as it may be,
-            // and after: neither checks the files again.
-            const withProgress = vscodeStub.window.withProgress;
-            vscodeStub.window.withProgress = (options, task) =>
-                withProgress(options, task).then((result) => {
-                    changed();
-                    return result;
-                });
-            try {
-                stub.inputs = ['file://x@v1', ''];
-                await addLibrary();
-            } finally {
-                vscodeStub.window.withProgress = withProgress;
-            }
-            assert.strictEqual(rechecks, 1);
-            changed();
-            await sleep(400);
-            assert.strictEqual(rechecks, 1, 'the open files were checked again for the lock the action left');
-            // Changed after: checked again, and so when it's back as the
-            // action left it, since they were checked against the other.
-            fs.writeFileSync(lock, 'rig.lock 1\n');
-            changed();
-            await until('the open files checked again', () => rechecks === 2);
-            fs.writeFileSync(lock, ACTIONS_LOCK);
-            changed();
-            await until('the open files checked once more', () => rechecks === 3);
-
-            // Another project's lock, changed to the text the action left
-            // in this one, as a terminal's rig remove might: a change, and
-            // so checked again.
-            stub.inputs = ['file://x@v1', ''];
-            await addLibrary();
-            assert.strictEqual(rechecks, 4);
-            const other = path.join(dir, 'other', 'rig.lock');
-            fs.mkdirSync(path.dirname(other));
-            fs.writeFileSync(other, ACTIONS_LOCK);
-            fire('watch:change:**/rig.lock', fileUri(other));
-            await until('the open files checked again for another lock', () => rechecks === 5);
-            await rigsEnded();
-        });
-    } finally {
-        delete view.live.refreshAll;
-    }
+// rig get and rig remove change the lock, and rig fetch the cache, which
+// rig lsp can't see: after each action, the extension tells it the
+// project's rig.lock changed, as its file watcher would, and the server
+// checks again every program under the lock's directory. It's told
+// nothing else: the open files aren't otherwise checked again.
+check('a Libraries action tells rig lsp the project\'s rig.lock changed', async () => {
+    await withActions(async (dir, view) => {
+        const lock = path.join(dir, 'rig.lock');
+        fs.writeFileSync(lock, ACTIONS_LOCK);
+        view.refresh();
+        // rig lsp runs, Node standing in for rig.
+        fire('configuration', settingsChanged('rig.compilerPath'));
+        await view.server.start();
+        const client = view.server.client;
+        assert.ok(client && client.started, 'rig lsp isn\'t running');
+        const sent = client.notifications.length;
+        await fetchLibraries();
+        await view.server.start();
+        assert.deepStrictEqual(actions(dir), [['fetch']]);
+        assert.deepStrictEqual(client.notifications.slice(sent), [
+            {
+                method: 'workspace/didChangeWatchedFiles',
+                params: { changes: [{ uri: vscodeStub.Uri.file(lock).toString(), type: 2 }] },
+            },
+        ]);
+        await rigsEnded();
+    });
 });
 
 check('one action at a time', async () => {
@@ -7366,15 +6112,15 @@ check('one action at a time', async () => {
 });
 
 // Disposing of the view, with the extension, ends an action's rig, and the
-// action then says and starts nothing: no error, no refresh, no check of
-// the open files, and none of what rig printed last goes to the output
-// channel, which is disposed of first, and so would throw. An action asked
-// for before, whose input box is answered after, starts no rig either. A
-// second activation, on a context of its own, runs a slow Add, and is
-// disposed of while its rig runs, and another Add's input box is open.
+// action then says and starts nothing: no error, no refresh, no word to
+// rig lsp, which has stopped, and none of what rig printed last goes to
+// the output channel, which is disposed of first, and so would throw. An
+// action asked for before, whose input box is answered after, starts no
+// rig either. A second activation, on a context of its own, runs a slow
+// Add, and is disposed of while its rig runs, and another Add's input box
+// is open.
 check('disposing of the view ends an action\'s rig, and nothing follows', async () => {
     const { activate } = loadExtension();
-    const collection = activated.collections.rig;
     const firstView = activated.treeViews.rigLibraries;
     const channel = activated.channels.Rig;
     const commands = { ...stub.registered };
@@ -7384,8 +6130,6 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
         const first = activated.watchers.length;
         try {
             activate(context);
-            // An open file, which a check after the action would check.
-            stub.documents = [fakeDocument(path.join(dir, 'a.rig'), 'main :: () {}\n')];
             // An Add whose first input box is held open.
             let answer;
             const answered = new Promise((resolve) => (answer = resolve));
@@ -7417,11 +6161,14 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
             assert.ok(!stub.output.includes('partial'), 'rig\'s last line was written after the view was disposed of');
             assert.deepStrictEqual(stub.errors, []);
             assert.strictEqual(stub.contexts['rig.libraries.state'], undefined, 'the view was refreshed');
+            // This activation's rig lsp, stopped with it, heard nothing.
+            assert.strictEqual(stub.clients.length, 1);
+            assert.ok(stub.clients[0].stopped, 'rig lsp outlives the extension');
+            assert.deepStrictEqual(stub.clients[0].notifications, []);
         } finally {
             vscodeStub.window.showInputBox = showInputBox;
-            // The first activation's collection, view, channel and commands
-            // are the ones the other checks read and run.
-            activated.collections.rig = collection;
+            // The first activation's view, channel and commands are the
+            // ones the other checks read and run.
             activated.treeViews.rigLibraries = firstView;
             activated.channels.Rig = channel;
             stub.registered = commands;
@@ -7587,15 +6334,15 @@ check('the actions work with the real rig against file:// archives, offline', as
 //
 // The `rig` debug type: its provider builds the file with the build task and
 // returns the launch configuration of Microsoft's C/C++ extension for the
-// program. As for the live check, Node stands in for rig: the extension runs
-// `node build FILE` where it builds a program to debug, the folder's
-// directory under the temporary one (debugDirectoryOf), which it makes. Node
-// doesn't get as far as looking for a script named build there: NODE_OPTIONS
-// has it load build.js first, from the check's scratch directory, a
-// stand-in for `rig build` that writes an empty "program" where rig would,
-// or fails as rig does when the file says `fail`, and then exits. The
-// stub's executeTask runs the task's terminal (stub.runTasks) and fires
-// onDidEndTaskProcess with its status.
+// program. As for the Libraries view's actions, Node stands in for rig: the
+// extension runs `node build FILE` where it builds a program to debug, the
+// folder's directory under the temporary one (debugDirectoryOf), which it
+// makes. Node doesn't get as far as looking for a script named build
+// there: NODE_OPTIONS has it load build.js first, from the check's scratch
+// directory, a stand-in for `rig build` that writes an empty "program"
+// where rig would, or fails as rig does when the file says `fail`, and then
+// exits. The stub's executeTask runs the task's terminal (stub.runTasks)
+// and fires onDidEndTaskProcess with its status.
 
 const BUILD_STAND_IN = `
 const fs = require('fs');

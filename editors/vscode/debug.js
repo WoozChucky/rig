@@ -16,7 +16,7 @@
 // the file is the one the program was built from (its option
 // requireExactSource, true by default), by the MD5 checksum the PDB holds.
 //
-// This file needs no VS Code, as diagnostics.js doesn't: extension.js does
+// This file needs no VS Code, as libraries.js doesn't: extension.js does
 // the rest (the debug type `rig`, building the file first), and
 // test/check.js tests this as it is. The platform is an argument rather
 // than process.platform, so both platforms' configurations can be checked

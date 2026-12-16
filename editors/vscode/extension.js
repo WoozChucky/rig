@@ -14,15 +14,17 @@
 // - the commands "Rig: Build Current File" and "Rig: Run Current File"
 //   (rig.buildFile, rig.runFile), which start those same tasks, so a build
 //   shows its output and errors in one place however it was started;
-// - the live check: `rig check FILE --stdin` on an open .rig file as you
-//   type, or for a file a program loads, `rig check MAIN --stdin-for FILE`
-//   with the program's main file (the setting rig.main, else one found in
-//   the workspace folder), its errors shown as squiggles and in the
-//   Problems panel without building (the setting rig.check), and a check
-//   that runs too long stopped (rig.checkTimeout). While the live check is
-//   on, the tasks use the problem matcher `$rig-runtime` instead, which
-//   takes only a program's runtime errors, so a build doesn't list the
-//   compile errors twice;
+// - the language server: `rig lsp`, Rig's own, started through Microsoft's
+//   language client (vscode-languageclient) for the window, with the
+//   compiler a build uses. It checks every program of the workspace as you
+//   type or when a file is saved (the setting rig.check), and its errors
+//   show as squiggles and in the Problems panel, every file's, open or
+//   not, without building. The extension gives it
+//   the settings rig.check, rig.checkTimeout and rig.main, and whether the
+//   workspace is trusted, and starts it again for another compiler. While
+//   rig.check is on, the tasks use the problem matcher `$rig-runtime`
+//   instead, which takes only a program's runtime errors, so a build
+//   doesn't list the compile errors twice;
 // - debugging: the debug type `rig`, which builds the file with the build
 //   task and then debugs the program with Microsoft's C/C++ extension
 //   (Visual Studio's debugger on Windows, gdb on Linux), and the command
@@ -35,18 +37,19 @@
 //   Libraries" (rig.addLibrary, rig.removeLibrary, rig.fetchLibraries),
 //   which run rig get, rig remove and rig fetch in the project's directory.
 //
-// It's CommonJS and requires only VS Code's API, Node's built-in modules and
-// four files beside it that need no VS Code: debug.js (the C/C++ extension's
-// launch configuration for a program), diagnostics.js (reading rig's
-// output), libraries.js (reading rig.lock, the project and the cache for the
-// Libraries view, and its actions' command lines and checks of what's
-// typed) and program.js (finding the program a loaded file belongs to).
-// bundle.js bundles it with them into out/extension.js, the file VS Code
+// It's CommonJS and requires VS Code's API, the language client
+// (vscode-languageclient, an npm package), Node's built-in modules and two
+// files beside it that need no VS Code: debug.js (the C/C++ extension's
+// launch configuration for a program) and libraries.js (reading rig.lock,
+// the project and the cache for the Libraries view, its actions' command
+// lines and checks of what's typed, and comparing paths). bundle.js bundles
+// it with them and the client into out/extension.js, the file VS Code
 // loads.
 
 'use strict';
 
 const vscode = require('vscode');
+const { LanguageClient, TransportKind, RevealOutputChannelOn } = require('vscode-languageclient/node');
 const child_process = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -58,12 +61,12 @@ const {
     debugConfiguration,
     launchConfiguration,
 } = require('./debug');
-const { samePath, parseDiagnostics, otherFilesError, characterOfByteColumn } = require('./diagnostics');
-const { declaresMain, pathOrder, searchable, doesntLoad, notTaken, tooOld } = require('./program');
 const {
     readLock,
     isInside,
     isFile,
+    samePath,
+    searchable,
     shownProjects,
     cacheDirectory,
     libraryTree,
@@ -101,24 +104,6 @@ function isProgram(file) {
     }
 }
 
-// `file`'s text, or undefined when it can't be read: it isn't there, say.
-function fileText(file) {
-    try {
-        return fs.readFileSync(file, 'utf8');
-    } catch {
-        return undefined;
-    }
-}
-
-// When `file` was last modified, in ms, or undefined when it can't be told.
-function modifiedTime(file) {
-    try {
-        return fs.statSync(file).mtimeMs;
-    } catch {
-        return undefined;
-    }
-}
-
 // The compiler named by a bare name ("rig"), as a shell finds it: the first
 // directory on the PATH that has it. On Windows only NAME.exe counts, since
 // Node can't start a .bat or .cmd without a shell.
@@ -150,6 +135,8 @@ function expandPath(setting, folder) {
 
 // Where the compiler is, for a build of `file` in workspace folder `folder`
 // (undefined outside one): { compiler } or { error } saying what was tried.
+// rig lsp's compiler is the first folder's, with no file (serverCompiler):
+// the setting is then read for the folder, or the window with none open.
 //
 // 1. The setting rig.compilerPath, when set. It wins: a path that isn't
 //    there is an error, rather than quietly building with another rig. A
@@ -161,20 +148,17 @@ function expandPath(setting, folder) {
 //    first: where this repository's build.bat and build.sh put it.
 // 3. rig on the PATH.
 function findCompiler(file, folder) {
-    const setting = vscode.workspace
-        .getConfiguration('rig', vscode.Uri.file(file))
-        .get('compilerPath', '')
-        .trim();
+    const scope = file !== undefined ? vscode.Uri.file(file) : folder && folder.uri;
+    const setting = vscode.workspace.getConfiguration('rig', scope).get('compilerPath', '').trim();
     if (setting) {
         // Outside a workspace folder, ${workspaceFolder} and a relative
         // path have no folder to start from. Replacing the variable with
         // nothing would turn '${workspaceFolder}/bin/rig' into '/bin/rig',
         // a real path on Linux and another rig: an error instead.
+        const outside = file !== undefined ? `${file} isn't in a workspace folder` : 'no folder is open';
         const usesFolder = /\$\{workspaceFolder\}/.test(setting);
         if (usesFolder && !folder) {
-            return {
-                error: `The setting rig.compilerPath is "${setting}", which uses \${workspaceFolder}, but ${file} isn't in a workspace folder.`,
-            };
+            return { error: `The setting rig.compilerPath is "${setting}", which uses \${workspaceFolder}, but ${outside}.` };
         }
         let wanted = expandPath(setting, folder);
         if (!/[\\/]/.test(wanted)) {
@@ -184,9 +168,7 @@ function findCompiler(file, folder) {
         }
         if (!path.isAbsolute(wanted)) {
             if (!folder) {
-                return {
-                    error: `The setting rig.compilerPath is "${setting}", a path relative to the workspace folder, but ${file} isn't in a workspace folder.`,
-                };
+                return { error: `The setting rig.compilerPath is "${setting}", a path relative to the workspace folder, but ${outside}.` };
             }
             wanted = path.join(folder.uri.fsPath, wanted);
         }
@@ -572,17 +554,16 @@ class RigTerminal {
 // gives: it's the task's execution's, not part of the definition, which
 // tasks.json can set, so a task there can't build somewhere else.
 //
-// Its problem matcher: `$rig`, every diagnostic, when the live check is off
-// (the build is the only place the compile errors come from); otherwise
-// `$rig-runtime`, a program's runtime errors alone, since the live check
-// already shows the compile errors and the Problems panel would list each
-// one twice. The setting is the task's workspace folder's. A test task's is
-// `$rig` whatever the setting: a failed check of a test is printed as a
-// compile error is, `PATH:LINE:COL: error: MESSAGE`, which no live check
-// shows, and `$rig-runtime` would miss it.
+// Its problem matcher: `$rig`, every diagnostic, when rig.check is off (the
+// build is the only place the compile errors come from); otherwise
+// `$rig-runtime`, a program's runtime errors alone, since rig lsp already
+// shows the compile errors and the Problems panel would list each one
+// twice. A test task's is `$rig` whatever the setting: a failed check of a
+// test is printed as a compile error is, `PATH:LINE:COL: error: MESSAGE`,
+// which rig lsp never shows, and `$rig-runtime` would miss it.
 function makeTask(definition, scope, name, directory) {
     const execution = new vscode.CustomExecution(async (resolved) => new RigTerminal(resolved, scope, directory));
-    const matcher = definition.command === 'test' || checkSetting(scope && scope.uri) === 'off' ? '$rig' : '$rig-runtime';
+    const matcher = definition.command === 'test' || checkSetting() === 'off' ? '$rig' : '$rig-runtime';
     const task = new vscode.Task(definition, scope, name, 'rig', execution, matcher);
     if (definition.command === 'build') task.group = vscode.TaskGroup.Build;
     // Each run starts on a clean terminal, so the output is this run's.
@@ -870,568 +851,314 @@ function debugFile(uri) {
     return vscode.debug.startDebugging(folder, config);
 }
 
-// --- The live check -----------------------------------------------------------
+// --- The language server ------------------------------------------------------
+//
+// rig lsp, Rig's language server, checks every program of the workspace,
+// and publishes the errors of every file of each, open or not. The
+// extension starts it through Microsoft's language client, which speaks
+// the protocol: it tells rig lsp of the documents as they're edited, shows
+// what it publishes (the diagnostic collection 'rig', which no problem
+// matcher owns), and turns on whatever else it announces it can do. One
+// server serves the window, every workspace folder. RigServer runs it:
+//
+// - Start. When the extension starts, rig lsp runs from the compiler the
+//   first folder's build would use (serverCompiler), in that folder, with
+//   the settings (serverSettings) as its initializationOptions.
+// - Settings. Whenever they may have changed, after a change of a setting
+//   rig lsp takes, of the workspace folders or of trust, they're worked
+//   out again, and sent as workspace/didChangeConfiguration when they're
+//   not as last sent. The client could send them itself, but it would send
+//   VS Code's raw values: ~ and ${workspaceFolder} unexpanded, paths
+//   relative to a folder rig lsp can't tell, one folder's value for every
+//   folder, and no trust.
+// - Restarts. Each such change finds the compiler again: another one stops
+//   rig lsp, and starts it anew from it.
+// - Failures. No compiler, or a rig lsp that can't start (rig can't run,
+//   or it's from before rig lsp), is said once, with the button to the
+//   setting rig.compilerPath. One that stops later is the client's to
+//   start again, and to say so when it gives up.
+//
+// Starting, the changes and stopping run one at a time, in order, each once
+// the one before is done: a change while rig lsp starts waits for it, so
+// there are never two, and one stopped is sent nothing more.
 
-// How long the live check waits after the last change before checking, so
-// it runs once at a pause in the typing rather than once per keystroke.
-const CHECK_DELAY = 400;
-
-// The setting rig.check for a document or folder (its uri; undefined for
-// none): 'onType', 'onSave' or 'off'.
-function checkSetting(uri) {
-    return vscode.workspace.getConfiguration('rig', uri).get('check', 'onType');
+// The setting rig.check, the window's: 'onType', 'onSave' or 'off', and
+// onType for whatever else settings.json may hold.
+function checkSetting() {
+    const value = vscode.workspace.getConfiguration('rig').get('check', 'onType');
+    return value === 'onSave' || value === 'off' ? value : 'onType';
 }
 
-// The longest a timer waits, in ms: Node fires a longer one at once.
-const LONGEST_TIMER = 2 ** 31 - 1;
-
-// The setting rig.checkTimeout for a document (its uri): the seconds a
-// check may run before it's stopped, 0 for no limit. A #run runs code while
-// checking (spec 7.8), and that code may never finish; rig check itself has
-// no limit. The settings editor holds the setting to a number of at least
-// 0, but settings.json may hold anything: what isn't such a number is the
-// default, 10, and a limit longer than a timer can wait (about 24 days) is
-// none.
+// The setting rig.checkTimeout of a workspace folder (its uri; undefined
+// for the window's): the seconds rig lsp lets a check run before it stops
+// it, 0 for no limit. A #run runs code while checking (spec 7.8), and that
+// code may never finish. The settings editor holds the setting to a number
+// of at least 0, but settings.json may hold anything: what isn't such a
+// number is the default, 10. One too big for a double (1e400) reads as
+// Infinity, which JSON can't send: that's no limit.
 function checkTimeout(uri) {
     const seconds = vscode.workspace.getConfiguration('rig', uri).get('checkTimeout', 10);
     if (typeof seconds !== 'number' || !(seconds >= 0)) return 10;
-    return seconds * 1000 > LONGEST_TIMER ? 0 : seconds;
+    return Number.isFinite(seconds) ? seconds : 0;
 }
 
-// The setting rig.main for `file`, in the workspace folder `folder` (the live
-// check reads it only for a file in one): {} when it's empty, { file } with
-// the main file's absolute path, normalised, or { error } saying what's wrong
-// with it. As in rig.compilerPath (findCompiler), ${workspaceFolder} is the
-// folder, a leading ~ the home directory (expandPath, which the two share),
-// and a relative path is from the folder. It must name a .rig file, in any
-// case, as rig takes one: the setting is said to be wrong for that whether
-// or not the file exists, and otherwise when there's no file there (a
-// directory, or nothing).
-function mainSetting(file, folder) {
-    const setting = vscode.workspace
-        .getConfiguration('rig', vscode.Uri.file(file))
-        .get('main', '')
-        .trim();
+// The setting rig.main of the workspace folder `folder`: {} when it's
+// empty, { file } with the main file's absolute path, normalised, or
+// { error } saying what's wrong with it. As in rig.compilerPath
+// (findCompiler), ${workspaceFolder} is the folder, a leading ~ the home
+// directory (expandPath, which the two share), and a relative path is from
+// the folder. It must name a .rig file, in any case, as rig takes one: the
+// setting is said to be wrong for that whether or not the file exists, and
+// otherwise when there's no file there (a directory, or nothing).
+function mainSetting(folder) {
+    const setting = vscode.workspace.getConfiguration('rig', folder.uri).get('main', '').trim();
     if (!setting) return {};
     // From the folder when relative; either way absolute and normalised, with
-    // one kind of slash and no `..`, as the message and rig are given it.
+    // one kind of slash and no `..`, as the message and rig lsp are given it.
     const wanted = path.resolve(folder.uri.fsPath, expandPath(setting, folder));
     if (!/\.rig$/i.test(wanted)) return { error: `The setting rig.main is "${setting}", but ${wanted} isn't a .rig file.` };
     if (!isFile(wanted)) return { error: `The setting rig.main is "${setting}", but there's no file ${wanted}.` };
     return { file: wanted };
 }
 
-// One rig diagnostic ({ line, column, severity, message }, from
-// parseDiagnostics, or otherFilesError's count of the other files' errors,
-// at line 1, column 1) as VS Code's, in `document`. rig's column counts
-// bytes, VS Code's characters, hence characterOfByteColumn. The range runs
-// from the column to the end of the word there (`putz` in `putz("x")`), or
-// is one character when there's no word (a stray `;`, or the '#' of a
-// first line's #load). The document may have changed since rig read it, so
-// the line is kept within it.
-function toDiagnostic(document, d) {
-    const line = Math.max(0, Math.min(d.line - 1, document.lineCount - 1));
-    const text = document.lineAt(line).text;
-    const character = characterOfByteColumn(text, d.column);
-    const start = new vscode.Position(line, character);
-    // A word that merely ends at the column (the position touches it) is
-    // the word before: not this diagnostic's.
-    const word = document.getWordRangeAtPosition(start);
-    const end =
-        word && word.end.character > character ? word.end : new vscode.Position(line, Math.min(character + 1, text.length));
-    const severity = d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error;
-    const diagnostic = new vscode.Diagnostic(new vscode.Range(start, end), d.message, severity);
-    diagnostic.source = 'rig';
-    return diagnostic;
+// Whether a wrong rig.main has been said, since the extension started or
+// the setting last changed: serverSettings works the settings out again on
+// every change, and once is enough.
+let toldMain = false;
+
+// The settings rig lsp takes (lsp_read_settings, src/lsp.cpp), from VS
+// Code's, as plain values:
+//
+// - runCompileTimeCode: whether the workspace is trusted. Checking runs a
+//   program's #run code, which a stranger's folder may have written;
+// - check: rig.check;
+// - checkTimeout: the longest of the workspace folders' rig.checkTimeout
+//   (the window's, with no folder open), 0, no limit, the longest of all:
+//   rig lsp has one for every folder, and so no folder's checks stop
+//   sooner than its setting says;
+// - main: each folder's rig.main, absolute, in the folders' order. A wrong
+//   one is left out, and said once, with the button to the setting;
+// - exclude: none.
+function serverSettings() {
+    const folders = vscode.workspace.workspaceFolders || [];
+    const timeouts = folders.length ? folders.map((folder) => checkTimeout(folder.uri)) : [checkTimeout(undefined)];
+    const main = [];
+    for (const folder of folders) {
+        const setting = mainSetting(folder);
+        if (setting.file) main.push(setting.file);
+        if (setting.error && !toldMain) {
+            toldMain = true;
+            settingError(`Rig: ${setting.error}`, 'rig.main');
+        }
+    }
+    return {
+        runCompileTimeCode: vscode.workspace.isTrusted,
+        check: checkSetting(),
+        checkTimeout: timeouts.includes(0) ? 0 : Math.max(...timeouts),
+        main,
+        exclude: [],
+    };
 }
 
-// Whether `document` is in the workspace folder `folder`.
-function inFolder(document, folder) {
-    const its = vscode.workspace.getWorkspaceFolder(document.uri);
-    return Boolean(its) && its.uri.toString() === folder.uri.toString();
+// The compiler rig lsp runs, as { compiler }, or { error } saying why
+// there's none: the one a build in the first workspace folder would use
+// (findCompiler), or with no folder open, the window's. In Restricted Mode
+// there's none, as rig doesn't run there, with `quiet`: nothing is wrong,
+// so that's said in the output channel Rig, not shown.
+function serverCompiler() {
+    if (!vscode.workspace.isTrusted) {
+        return { error: "rig lsp isn't started in Restricted Mode: trust the workspace to see its errors as you type.", quiet: true };
+    }
+    const folders = vscode.workspace.workspaceFolders || [];
+    return findCompiler(undefined, folders[0]);
 }
 
-// The live check: runs rig on open .rig files, with the document's text on
-// its standard input, so what's checked is what's on screen, saved or not,
-// and puts the errors in a diagnostic collection, the extension's own list
-// of problems, which VS Code shows as squiggles and in the Problems panel.
-// Each check replaces the document's list.
-//
-// A document is checked as part of its program. One that declares main is a
-// program's main file, and is checked as one: `rig check FILE --stdin`. One
-// that doesn't is most likely a file a program #loads, which checked alone
-// would show main as missing and the names of the program's other files as
-// unknown. So it's checked with the program's main file, MAIN, as
-// `rig check MAIN --stdin-for FILE`: rig reads the program from disk, except
-// FILE, whose text is the document's. MAIN is the setting rig.main when its
-// program loads FILE, else the first file of the workspace folder, in path
-// order (candidates), that declares main and whose program does.
-//
-// A document is checked alone, as a program by itself, when it declares
-// main or rig.main names it, both a main file; when it's in no workspace
-// folder; when no program of its folder loads it, or VS Code couldn't
-// search the folder; and when rig is from before --stdin-for, which can't
-// check it with its program, and is said to be too old, once.
-//
-// A program may load the document only in an #if branch not taken on this
-// system (a file for another system), which rig says instead of checking it
-// (notTaken). That ends the search, as MAIN is its program, but not here:
-// the document shows no problems, MAIN is remembered as its program, and
-// the output channel Rig says why, once while the document is open
-// (this.toldNotTaken).
-//
-// The search runs a whole check for each main file it tries, so its answer
-// is remembered for the document (this.programs), and the next check tries
-// that main file alone. What the search saw may change, though: a main file
-// added, deleted, or edited to #load the document or not. So when a .rig
-// file is created, changed, deleted or saved, the answers of the documents
-// it concerns are forgotten: those of its workspace folder, where the
-// search looks, and those with a rig.main, whose program may load files
-// anywhere (concerned). All of them are forgotten when the workspace
-// folders change, or the setting rig.main does. A document's own is
-// forgotten when it closes, or rig.check turns off for it (forget). A
-// remembered main file that's gone, or whose program no longer loads the
-// document, is forgotten too, and the search goes on without it.
-//
-// The errors rig finds in the program's other files, the main file among
-// them, aren't listed under their own names, but counted in one error on
-// the document's first line.
-//
-// One check per document at a time: a newer one ends the older's process,
-// and the older's output, if any comes, is ignored; an older one still
-// looking for the main file stops where it is. Checking writes no file, so
-// ending it halfway does no harm.
-//
-// A check runs the program's #runs (spec 7.8), whose code may never finish,
-// so one that runs longer than the setting rig.checkTimeout (checkTimeout)
-// is ended too. The document's problems stay as they were, as the stopped
-// check found nothing, and its program isn't remembered. In the search for
-// the main file, it ends the search, as a compiler that can't start does:
-// neither the next main file nor the document alone is tried. It's said
-// once, with the button to the setting, and again only once the setting
-// changes.
-class LiveCheck {
-    // `output` is the output channel Rig, where what isn't a problem of the
-    // document is said.
+// What workspace/didChangeWatchedFiles calls a file that changed (the
+// protocol's FileChangeType.Changed).
+const FILE_CHANGED = 2;
+
+// rig lsp, run through the language client (see the section's comment).
+// Each of start(), refresh(), lockChanged() and stop() queues its work
+// behind what's queued already (run), and resolves once it's done.
+class RigServer {
+    // `output` is the output channel Rig, where what isn't wrong is said.
     constructor(output) {
         this.output = output;
-        this.collection = vscode.languages.createDiagnosticCollection('rig');
-        this.timers = new Map();  // a document's uri (as a string) -> its pending onType check
-        this.running = new Map(); // a document's uri -> the rig process checking it now
-        // A document's uri -> its checks so far, counted by stop(): a check
-        // notes the count when it starts, and once it has changed, a newer
-        // check (or a close) has taken over. A count is never dropped, even
-        // when its document closes: started over, it could match a stale
-        // check's again.
-        this.generations = new Map();
-        // A document's uri -> its program's main file, as the search found
-        // it, or null when no program of its folder loads it, so it's
-        // checked alone. Only an open document's; none when not known.
-        this.programs = new Map();
-        // A document's uri -> how many times forgetPrograms forgot its
-        // program. A check notes the count when it starts, and once it has
-        // changed, what the check's search saw may be out of date: it
-        // remembers nothing. Never dropped, as a generation isn't.
-        this.forgotten = new Map();
-        // A saved .rig file's uri -> its time of modification on disk just
-        // after the save, till the file is changed otherwise (changed), or
-        // created or deleted.
-        this.savedTimes = new Map();
-        this.toldMissing = false; // said once that there's no compiler
-        this.toldMain = false;    // said once that rig.main is wrong
-        this.toldOld = false;     // said once that the compiler is too old for --stdin-for
-        this.toldTimeout = false; // said once that a check ran past rig.checkTimeout
-        // The uris of the documents whose program loads them only in an #if
-        // branch not taken, said in the output channel since they opened:
-        // each is dropped when its document closes (forget).
-        this.toldNotTaken = new Set();
+        this.client = null;       // the running LanguageClient, or null
+        this.compiler = null;     // the compiler it runs, or failed to start; null when none was found
+        this.sent = undefined;    // the settings rig lsp last got, as JSON
+        this.queue = Promise.resolve(); // the end of the work queued (run)
+        this.stopped = false;     // stop() was called: nothing starts again
+        this.toldMissing = false; // said that there's no compiler, till rig.compilerPath changes
+        this.toldQuiet = undefined; // the line said in the channel Rig of why there's none, till another
     }
 
-    // Whether a document is one to check: a .rig file on disk. An untitled
-    // one has no file name for rig to report, and isn't checked.
-    wanted(document) {
-        return document && document.languageId === 'rig' && document.uri && document.uri.scheme === 'file';
-    }
-
-    // Checks `document` CHECK_DELAY ms from now, unless it changes again
-    // before then, which starts the wait over.
-    schedule(document) {
-        const key = document.uri.toString();
-        clearTimeout(this.timers.get(key));
-        this.timers.set(
-            key,
-            setTimeout(() => {
-                this.timers.delete(key);
-                this.run(document);
-            }, CHECK_DELAY),
-        );
-    }
-
-    // Ends the check of a document, if one is running, so its output is
-    // ignored, and drops its pending one. A check still looking for the main
-    // file sees its generation has changed, and stops.
-    stop(key) {
-        clearTimeout(this.timers.get(key));
-        this.timers.delete(key);
-        this.generations.set(key, (this.generations.get(key) || 0) + 1);
-        const child = this.running.get(key);
-        if (child) {
-            this.running.delete(key);
-            endProcess(child);
-        }
-    }
-
-    // A document closed, or no longer to be checked: no check, no problems,
-    // and its program isn't remembered (it may have changed by the time
-    // the document is open again), nor that it was said to be loaded only
-    // in a branch not taken.
-    forget(document) {
-        if (!document || !document.uri) return;
-        this.stop(document.uri.toString());
-        this.programs.delete(document.uri.toString());
-        this.toldNotTaken.delete(document.uri.toString());
-        this.collection.delete(document.uri);
-    }
-
-    // The open documents to check whose program the .rig file at `uri` may
-    // be part of, a main file or a file it loads: those of its workspace
-    // folder, where the search looks, and those with a rig.main, whose
-    // program may load files of any folder, or of none (~/game/lib.rig),
-    // as well as rig.main itself. A main file of a document's folder may
-    // load a file of another folder too, through "../", but that's rare,
-    // and isn't followed: such a file concerns the document only when it
-    // has a rig.main.
-    concerned(uri) {
-        const folder = vscode.workspace.getWorkspaceFolder(uri);
-        return vscode.workspace.textDocuments.filter((document) => {
-            if (!this.wanted(document)) return false;
-            if (folder && inFolder(document, folder)) return true;
-            const its = vscode.workspace.getWorkspaceFolder(document.uri);
-            return Boolean(its && mainSetting(document.uri.fsPath, its).file);
+    // Queues `work`, which runs once everything queued before it is done,
+    // and returns what it returns. Nothing it does should throw, but what
+    // does is said in the output channel Rig, and what's queued after it
+    // runs all the same: a promise rejected here would reject every one
+    // after, and nobody awaits most of them.
+    run(work) {
+        this.queue = this.queue.then(work).catch((e) => {
+            this.output.appendLine(`rig lsp: ${e && e.message ? e.message : e}`);
         });
+        return this.queue;
     }
 
-    // A .rig file at `uri` was created, changed, deleted or saved, which
-    // may change which program loads each document it concerns: their
-    // programs are forgotten, and searched for again on their next check.
-    // A check of one that's already under way may have searched before the
-    // change, so it remembers nothing (this.forgotten). Returns those
-    // documents.
-    forgetPrograms(uri) {
-        this.savedTimes.delete(uri.toString());
-        const concerned = this.concerned(uri);
-        for (const document of concerned) {
-            const key = document.uri.toString();
-            this.programs.delete(key);
-            this.forgotten.set(key, (this.forgotten.get(key) || 0) + 1);
-        }
-        return concerned;
+    // Starts rig lsp, unless it runs already.
+    start() {
+        return this.run(() => (this.client ? undefined : this.update()));
     }
 
-    // The file system watcher saw the .rig file at `uri` change. It sees
-    // the files VS Code saves as well as those changed outside it, so this
-    // may be a save's own write, which saved() has handled already: when
-    // the file's time of modification is still the save's, nothing more is
-    // forgotten, and the programs the save's checks found are kept.
-    changed(uri) {
-        const time = this.savedTimes.get(uri.toString());
-        if (time !== undefined && time === modifiedTime(uri.fsPath)) return [];
-        return this.forgetPrograms(uri);
+    // Finds the compiler again: another one starts rig lsp anew; the same
+    // one gets the settings, if they've changed. One that couldn't start
+    // isn't tried again until there's another.
+    refresh() {
+        return this.run(() => this.update());
     }
 
-    // `document` was saved. A .rig file may be part of the program of the
-    // other open documents it concerns, so they're all checked again, with
-    // their programs searched for again, as rig reads the file from disk.
-    // Its time of modification is noted, for changed(). Resolves when the
-    // checks are done, which only test/check.js waits for.
-    saved(document) {
-        if (!this.wanted(document)) return this.run(document);
-        const key = document.uri.toString();
-        const others = this.forgetPrograms(document.uri).filter((other) => other.uri.toString() !== key);
-        const time = modifiedTime(document.uri.fsPath);
-        if (time !== undefined) this.savedTimes.set(key, time);
-        return Promise.all([document, ...others].map((d) => this.run(d)));
-    }
-
-    // Checks `document` now. Resolves when the check is done, or a newer one
-    // has taken over; nothing waits for that but test/check.js.
-    async run(document) {
-        if (!this.wanted(document)) return;
-        const key = document.uri.toString();
-        this.stop(key);
-        // Each `await` below gives a newer check of the document the chance
-        // to start (stop() counts it). A check that isn't the newest anymore
-        // returns, starting, setting, remembering and saying nothing: it
-        // asks after each await, that of through() too, and again just
-        // before each rig it starts. through() asks after its own rig, but a
-        // newer check may start in the moment between that and run() going
-        // on after `await through(...)`, to the search, the next rig or the
-        // document alone.
-        const generation = this.generations.get(key);
-        const current = () => this.generations.get(key) === generation;
-        // `main` (or null) as the document's program, unless its program has
-        // been forgotten since the check started.
-        const forgotten = this.forgotten.get(key);
-        const remember = (main) => {
-            if (this.forgotten.get(key) === forgotten) this.programs.set(key, main);
-        };
-        // Checking runs rig, so not in Restricted Mode, as building doesn't.
-        if (checkSetting(document.uri) === 'off' || !vscode.workspace.isTrusted) return;
-        const file = document.uri.fsPath;
-        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-        const found = findCompiler(file, folder);
+    async update() {
+        if (this.stopped) return;
+        const found = serverCompiler();
         if (found.error) {
-            // Said once, with the button to the setting; on every keystroke
-            // it would be in the way. The build command says it again.
-            this.collection.delete(document.uri);
-            if (!this.toldMissing) {
-                this.toldMissing = true;
-                compilerError(`Rig: ${found.error}`);
+            await this.stopClient();
+            this.compiler = null;
+            this.tell(found);
+            return;
+        }
+        this.toldQuiet = undefined;
+        if (this.compiler && samePath(this.compiler, found.compiler)) {
+            if (this.client) await this.sendSettings();
+            return;
+        }
+        await this.stopClient();
+        this.compiler = found.compiler;
+        await this.startClient(found.compiler);
+    }
+
+    // Says why there's no compiler: in Restricted Mode, a line in the
+    // output channel Rig, once till the reason changes; otherwise an error,
+    // with the button to the setting, once till rig.compilerPath changes
+    // (activate's listener), as a build says it again.
+    tell(found) {
+        if (found.quiet) {
+            if (this.toldQuiet === found.error) return;
+            this.toldQuiet = found.error;
+            this.output.appendLine(found.error);
+        } else if (!this.toldMissing) {
+            this.toldMissing = true;
+            compilerError(`Rig: ${found.error}`);
+        }
+    }
+
+    // Starts rig lsp from `compiler`, `rig lsp --stdio` (the client adds
+    // --stdio), in the first workspace folder; with none, where VS Code
+    // runs. A .rig file on disk is the server's: an untitled one, or a
+    // diff view's, isn't checked. The settings are asked for as the client
+    // starts, and again as it starts rig lsp anew after it stopped, and are
+    // what rig lsp last got then. A start that fails leaves no client.
+    async startClient(compiler) {
+        const folders = vscode.workspace.workspaceFolders || [];
+        const options = { windowsHide: true };
+        if (folders.length) options.cwd = folders[0].uri.fsPath;
+        const client = new LanguageClient(
+            'rig',
+            'Rig Language Server',
+            { command: compiler, args: ['lsp'], transport: TransportKind.stdio, options },
+            {
+                documentSelector: [{ scheme: 'file', language: 'rig' }],
+                diagnosticCollectionName: 'rig',
+                // rig lsp's log; the channel Rig stays the extension's own.
+                outputChannelName: 'Rig Language Server',
+                revealOutputChannelOn: RevealOutputChannelOn.Never,
+                initializationOptions: () => {
+                    const settings = serverSettings();
+                    this.sent = JSON.stringify(settings);
+                    return settings;
+                },
+                // A rig lsp that refuses initialize isn't asked again.
+                initializationFailedHandler: () => false,
+            },
+        );
+        try {
+            await client.start();
+        } catch (e) {
+            compilerError(`Rig: ${compilerFailure(compiler, e)}. A rig from 0.6.0 or before has no rig lsp; update it.`);
+            // The client's stop ends the process it may have started, though
+            // it refuses (throws) to stop a client that never ran.
+            try {
+                await client.stop();
+            } catch {
+                // nothing more to end
             }
             return;
         }
-
-        // rig runs where a build would, the file's workspace folder (or its
-        // directory), and gets the file's full path. The file needn't exist:
-        // with --stdin or --stdin-for the text is stdin's. With --stdin the
-        // diagnostics name the file as given, and its #loads are found from
-        // its directory; with --stdin-for they name it by the path the
-        // program's #load of it gives (from the loading file's directory),
-        // which parseDiagnostics resolves from cwd and compares with
-        // samePath.
-        const cwd = buildDirectory(file, folder);
-        // How long each rig of this check may run, in seconds; 0 for ever.
-        const seconds = checkTimeout(document.uri);
-
-        // rig's answer as the document's diagnostics: its own, then one for
-        // the errors rig found in the program's other files, if any
-        // (otherFilesError). When the compiler couldn't be started (it was
-        // deleted, or isn't a program), no problems listed, and said once,
-        // like a missing compiler. When it ran past the time limit, the
-        // problems stay as they were, and that's said once.
-        const show = (result) => {
-            if (result.timedOut) {
-                if (!this.toldTimeout) {
-                    this.toldTimeout = true;
-                    const limit = `${result.seconds} second${result.seconds === 1 ? '' : 's'}`;
-                    settingError(
-                        `Rig: a check took more than ${limit} and was stopped; a #run may never finish.`,
-                        'rig.checkTimeout',
-                    );
-                }
-                return;
-            }
-            if (result.error) {
-                this.collection.delete(document.uri);
-                if (!this.toldMissing) {
-                    this.toldMissing = true;
-                    compilerError(`Rig: ${compilerFailure(found.compiler, result.error)}`);
-                }
-                return;
-            }
-            const diagnostics = parseDiagnostics(result.output, file, cwd);
-            const elsewhere = otherFilesError(result.output, file, cwd);
-            if (elsewhere) diagnostics.push(elsewhere);
-            this.collection.set(document.uri, diagnostics.map((d) => toDiagnostic(document, d)));
-        };
-
-        // Checks the document as part of `main`'s program. Resolves 'done'
-        // when that's the document's check, now shown (or a newer check has
-        // taken over), and remembers main as its program (remember), unless
-        // rig couldn't be started or was stopped; 'elsewhere' when main's
-        // program doesn't load the document, and the next main file is to be
-        // tried; 'alone' when this rig is too old to know --stdin-for, which
-        // is said once, and the document is to be checked alone. When main
-        // loads the document only in an #if branch not taken, that's 'done'
-        // too: no problems, main remembered, and why said in the output
-        // channel, unless it was since the document opened. Each rig gets
-        // the text as it is when it starts: what's on screen.
-        const through = async (main) => {
-            if (!current()) return 'done';
-            const args = ['check', main, '--stdin-for', file];
-            const result = await this.runRig(key, found.compiler, args, cwd, document.getText(), seconds);
-            if (!current()) return 'done';
-            if (!result.error && !result.timedOut) {
-                if (doesntLoad(result.code, result.output)) return 'elsewhere';
-                if (notTaken(result.code, result.output)) {
-                    this.collection.set(document.uri, []);
-                    remember(main);
-                    if (!this.toldNotTaken.has(key)) {
-                        this.toldNotTaken.add(key);
-                        this.output.appendLine(
-                            `${file} isn't checked: ${main} loads it only in an #if branch not taken on this system.`,
-                        );
-                    }
-                    return 'done';
-                }
-                if (tooOld(result.code, result.output)) {
-                    if (!this.toldOld) {
-                        this.toldOld = true;
-                        compilerError('Rig: this rig is too old to check a loaded file as part of its program; update it.');
-                    }
-                    return 'alone';
-                }
-                remember(main);
-            }
-            show(result);
-            return 'done';
-        };
-
-        // Finds the document's program and checks the document as part of
-        // it. Resolves 'done' when that's done (or a newer check has taken
-        // over), or 'alone' when the document is to be checked alone.
-        const asPart = async () => {
-            // A document that declares main, or that rig.main names, is its
-            // own program's main file. A wrong rig.main is said once, with
-            // the button to the setting, and the search goes on as if it
-            // were empty.
-            if (!folder || declaresMain(document.getText())) return 'alone';
-            const setting = mainSetting(file, folder);
-            if (setting.error && !this.toldMain) {
-                this.toldMain = true;
-                settingError(`Rig: ${setting.error}`, 'rig.main');
-            }
-            const main = setting.file;
-            if (main && samePath(main, file)) return 'alone';
-            // A remembered main file that's gone, deleted with no event for
-            // it (where the file system watcher doesn't look, or missed it),
-            // is forgotten: rig couldn't read it.
-            let known = this.programs.get(key);
-            if (known && !isFile(known)) {
-                this.programs.delete(key);
-                known = undefined;
-            }
-            if (known === null) return 'alone';
-
-            // The remembered main file, then rig.main, before the folder is
-            // searched at all: when there's one, it's normally the answer.
-            // One whose program doesn't load the document is forgotten, and
-            // not tried again in the search.
-            const tried = [];
-            for (const first of [known, main]) {
-                if (!first || tried.some((t) => samePath(t, first))) continue;
-                const answer = await through(first);
-                if (!current()) return 'done';
-                if (answer !== 'elsewhere') return answer;
-                if (first === known) this.programs.delete(key);
-                tried.push(first);
-            }
-            const candidates = await this.candidates(folder);
-            if (!current()) return 'done';
-            for (const candidate of candidates || []) {
-                if (samePath(candidate, file) || tried.some((t) => samePath(t, candidate))) continue;
-                const answer = await through(candidate);
-                if (!current()) return 'done';
-                if (answer !== 'elsewhere') return answer;
-            }
-            // No program of the folder loads it. That's remembered too, but
-            // not when VS Code couldn't search the folder: it may next time.
-            if (candidates) remember(null);
-            return 'alone';
-        };
-        if ((await asPart()) === 'done') return;
-
-        // Alone: a main file, a file no program in its folder loads, or one
-        // this rig can't check as part of its program.
-        if (!current()) return;
-        const args = ['check', file, '--stdin'];
-        const result = await this.runRig(key, found.compiler, args, cwd, document.getText(), seconds);
-        if (current()) show(result);
+        this.client = client;
     }
 
-    // Runs rig as the check of `key`, with `args`, in `cwd`, and `text` on its
-    // standard input. this.running holds the process while it runs, so
-    // stop(key) ends it, with what it started (endProcess). Resolves
-    // { code, output } once it closes, `output` all it wrote to stderr and
-    // `code` null when it was killed, or { error } when it couldn't start:
-    // Node says so in one of two ways (see startProcess), by throwing here
-    // or with the 'error' event. With `seconds` > 0, a rig still running
-    // after that long is ended, and it resolves { timedOut: true, seconds }
-    // at once, whatever comes after.
-    runRig(key, compiler, args, cwd, text, seconds) {
-        return new Promise((resolve) => {
-            const child = startProcess(compiler, args, cwd, true);
-            if (child instanceof Error) return resolve({ error: child });
-            this.running.set(key, child);
-            let timer;
-            // The first call settles it; a later one, the 'close' of a rig
-            // ended by the timer, changes nothing.
-            const end = (result) => {
-                clearTimeout(timer);
-                if (this.running.get(key) === child) this.running.delete(key);
-                resolve(result);
-            };
-            if (seconds > 0) {
-                timer = setTimeout(() => {
-                    endProcess(child);
-                    end({ timedOut: true, seconds });
-                }, seconds * 1000);
-            }
-            let output = '';
-            child.stderr.setEncoding('utf8'); // whole UTF-8 characters, even split across reads
-            child.stderr.on('data', (chunk) => (output += chunk));
-            // rig check writes there only what a #run prints (spec 10.1),
-            // which isn't a diagnostic, but a pipe must be drained, or a run
-            // that prints much would wait on it forever.
-            child.stdout.resume();
-            child.stdin.on('error', () => {}); // rig ended (or was ended) before reading it all
-            child.stdin.end(text);
-            child.on('error', (e) => end({ error: e }));
-            child.on('close', (code) => end({ code, output }));
+    // Sends rig lsp the settings, when they're not as it last got them.
+    async sendSettings() {
+        const settings = serverSettings();
+        const json = JSON.stringify(settings);
+        if (json === this.sent) return;
+        this.sent = json;
+        await this.notify('workspace/didChangeConfiguration', { settings: { rig: settings } });
+    }
+
+    // Sends the running rig lsp a notification. The client refuses it once
+    // it has given up on a rig lsp that kept stopping, which it has said:
+    // it's dropped then.
+    async notify(method, params) {
+        try {
+            await this.client.sendNotification(method, params);
+        } catch {
+            // no server to tell
+        }
+    }
+
+    // The rig.lock at `lock` changed, though maybe not on disk: an action of
+    // the Libraries view ran rig there, and rig fetch fills the cache
+    // without writing the lock. rig lsp, which watches the locks itself, is
+    // told as its watcher would tell it, and checks again every program
+    // under the lock's directory against what the #imports find now.
+    lockChanged(lock) {
+        return this.run(async () => {
+            if (this.stopped || !this.client) return;
+            await this.notify('workspace/didChangeWatchedFiles', { changes: [{ uri: vscode.Uri.file(lock).toString(), type: FILE_CHANGED }] });
         });
     }
 
-    // The files of workspace folder `folder` that may be its program's main
-    // file, in the order the live check tries them: the .rig files, at any
-    // depth, but none under a .build directory (searchable), that declare
-    // main (declaresMain), in path order (pathOrder). They're judged by their
-    // text on disk, not an editor's, since that's what rig reads. findFiles
-    // leaves out what the setting files.exclude does. null when VS Code
-    // couldn't search the folder: then the document is checked alone.
-    async candidates(folder) {
-        let uris;
+    // Stops rig lsp for good, once what's queued before is done; what's
+    // queued after does nothing.
+    stop() {
+        this.stopped = true;
+        return this.run(() => this.stopClient());
+    }
+
+    // Stops the running rig lsp, if any. The client stops it, and whatever
+    // fails then (a rig lsp that had stopped already) leaves it stopped
+    // all the same.
+    async stopClient() {
+        const client = this.client;
+        if (!client) return;
+        this.client = null;
+        this.sent = undefined;
         try {
-            uris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.rig'));
+            await client.stop();
         } catch {
-            return null;
-        }
-        const searched = uris.filter((uri) => searchable(path.relative(folder.uri.fsPath, uri.fsPath)));
-        const decoder = new TextDecoder(); // UTF-8, as rig reads a file
-        const declared = await Promise.all(
-            searched.map(async (uri) => {
-                try {
-                    return declaresMain(decoder.decode(await vscode.workspace.fs.readFile(uri)));
-                } catch {
-                    return false; // gone since it was found, or unreadable: rig couldn't read it either
-                }
-            }),
-        );
-        const mains = searched.filter((uri, i) => declared[i]).map((uri) => uri.fsPath);
-        return pathOrder(folder.uri.fsPath, mains);
-    }
-
-    // Every open document again, when the extension starts, after the
-    // settings, the workspace's trust or the workspace folders changed,
-    // once a rig.lock has changed (LibrariesView.lockChanged), and after
-    // each of the Libraries view's actions (runLibraryAction), rig fetch's
-    // too, which fills the cache: what the #imports find may have changed.
-    // Each is checked, or with rig.check off, forgotten.
-    refreshAll() {
-        for (const document of vscode.workspace.textDocuments) {
-            if (!this.wanted(document)) continue;
-            if (checkSetting(document.uri) === 'off') this.forget(document);
-            else this.run(document);
+            // stopped either way
         }
     }
 
-    // Every check ends, a pending one or one looking for the main file too,
-    // which then starts nothing: stop() counts a generation for each.
+    // With the extension, rig lsp stops, if deactivate hasn't stopped it
+    // already.
     dispose() {
-        const keys = new Set([...this.timers.keys(), ...this.running.keys(), ...this.generations.keys()]);
-        for (const key of keys) this.stop(key);
-        this.collection.dispose();
+        this.stop();
     }
 }
+
+// The RigServer activate made, which deactivate stops.
+let activeServer = null;
 
 // --- The Libraries view -----------------------------------------------------
 
@@ -1469,7 +1196,7 @@ function cacheNote(dependency, state) {
 // Whether `uri` is under a .build directory of its workspace folder (or,
 // in none, of its path), where rig writes what it builds, and where this
 // repository's tests write projects of their own, locks and .rig files
-// among them. The search for the main file skips those too (searchable).
+// among them (searchable).
 function inBuildDirectory(uri) {
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     return !searchable(folder ? path.relative(folder.uri.fsPath, uri.fsPath) : uri.fsPath);
@@ -1508,11 +1235,11 @@ function inBuildDirectory(uri) {
 // others, below), run rig, and so need a trusted workspace.
 class LibrariesView {
     // `output` is the output channel Rig, where the actions write what rig
-    // says; `live`, the live check, which checks the open files again once
-    // a lock has changed, and after each action.
-    constructor(output, live) {
+    // says; `server`, the RigServer, which is told of a lock each action
+    // may have changed.
+    constructor(output, server) {
         this.output = output;
-        this.live = live;
+        this.server = server;
         this.changes = new vscode.EventEmitter();
         this.onDidChangeTreeData = this.changes.event;
         this.projects = [];     // what's shown: shownProjects', each with its `name` and `nodes`
@@ -1521,8 +1248,6 @@ class LibrariesView {
         this.running = undefined; // the action under way, as `rig get`, while there's one
         this.child = undefined;   // and its rig, once started
         this.disposed = false;    // whether dispose() has run, after which an action does nothing more
-        this.acted = undefined;   // the lock the last action left, { lock, text }, which the open files were checked against
-        this.recheck = false;     // whether the pending refresh of lockChanged checks the open files again
         this.failure = undefined; // what the last refresh that failed said, while refreshes fail
         // A rig.lock created, changed or deleted in any workspace folder:
         // a shown project's, or one nearer the active file than its
@@ -1542,38 +1267,20 @@ class LibrariesView {
         watcher.onDidDelete(changed);
     }
 
-    // The lock at `uri` changed on disk. Once the locks' changes have
-    // stopped for LOCK_DELAY ms, the view is refreshed, and the open .rig
-    // files are checked again, since what their #imports find may have
-    // changed with it: a rig get in a terminal, a git pull, an edit. A lock
-    // under a .build directory is left alone, but for a shown project's
-    // own, or one an open file is under: rig's tests write hundreds there
-    // in a run, none of them a lock the view or the open files use.
-    //
-    // A lock just as the last action left it (rig get and rig remove write
-    // it, and the watcher says so a moment later) is no reason to check
-    // the open files again: runLibraryAction did, against that lock. Any
-    // other change is, and once the files have been checked for it, even
-    // the action's lock as it was is a change again.
+    // The lock at `uri` changed on disk: a rig get in a terminal, a git
+    // pull, an edit. Once the locks' changes have stopped for LOCK_DELAY
+    // ms, the view is refreshed. A lock under a .build directory is left
+    // alone, but for a shown project's own: rig's tests write hundreds
+    // there in a run, none of them a lock the view shows. (rig lsp watches
+    // the locks itself, and checks again what a change concerns.)
     lockChanged(uri) {
-        const directory = path.dirname(uri.fsPath);
-        if (
-            inBuildDirectory(uri) &&
-            !this.projects.some((p) => samePath(path.join(p.directory, 'rig.lock'), uri.fsPath)) &&
-            !vscode.workspace.textDocuments.some((d) => d.uri.scheme === 'file' && isInside(d.uri.fsPath, directory))
-        ) {
+        if (inBuildDirectory(uri) && !this.projects.some((p) => samePath(path.join(p.directory, 'rig.lock'), uri.fsPath))) {
             return;
         }
-        const acted = this.acted;
-        if (!acted || !samePath(acted.lock, uri.fsPath) || fileText(uri.fsPath) !== acted.text) this.recheck = true;
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
             this.timer = undefined;
             this.refresh();
-            if (!this.recheck) return;
-            this.recheck = false;
-            this.acted = undefined;
-            this.live.refreshAll();
         }, LOCK_DELAY);
     }
 
@@ -1768,10 +1475,9 @@ class LibrariesView {
     // rig.addLibrary, rig.removeLibrary and rig.fetchLibraries. Each takes
     // the element it was given (a project's node, or a library's, from the
     // view's menus) or none (the view's title, the Command Palette, the
-    // welcome text's link). One that runs rig resolves once rig has ended,
-    // the view has been read again, and the live check has started
-    // checking the open files again; one refused, or left at a box, a list
-    // or a question, resolves with nothing run.
+    // welcome text's link). One that runs rig resolves once rig has ended
+    // and the view has been read again; one refused, or left at a box, a
+    // list or a question, resolves with nothing run.
 
     // Whether an action can't run now, having said why: in Restricted Mode,
     // as runFile says it, with a button to the trust settings; and while
@@ -1921,9 +1627,10 @@ class LibrariesView {
     // - a rig that couldn't be started is said as the other commands say
     //   it, with the button to the setting rig.compilerPath.
     //
-    // Whatever happened, the view is refreshed, and the open files checked
-    // again: rig get and rig remove change the lock, and so what #imports
-    // find, and rig fetch the cache. But once the view has been disposed
+    // Whatever happened, the view is refreshed, and rig lsp told the lock
+    // changed (RigServer.lockChanged), to check again what's under it: rig
+    // get and rig remove change the lock, and so what #imports find, and
+    // rig fetch the cache. But once the view has been disposed
     // of, with the extension, which ended rig, nothing more is said or
     // done; and an action that gets here after that, its input box or
     // question answered late, starts no rig.
@@ -1975,14 +1682,8 @@ class LibrariesView {
         } finally {
             this.running = undefined;
             if (!this.disposed) {
-                // The lock as rig left it, which the watcher's report of
-                // its change needn't check the open files against again;
-                // nor need a change reported already, which is on disk.
-                const lock = path.join(directory, 'rig.lock');
-                this.acted = { lock, text: fileText(lock) };
-                this.recheck = false;
                 this.refresh();
-                this.live.refreshAll();
+                this.server.lockChanged(path.join(directory, 'rig.lock'));
             }
         }
     }
@@ -2056,7 +1757,7 @@ class LibrariesView {
     dispose() {
         this.disposed = true;
         clearTimeout(this.timer);
-        // An action's rig ends with the extension, as the live check's do.
+        // An action's rig ends with the extension, as rig lsp does.
         if (this.child) endProcess(this.child);
         this.locks.dispose();
         for (const watcher of this.outside.values()) watcher.dispose();
@@ -2069,12 +1770,13 @@ function activate(context) {
     // Where the extension says what isn't a problem of a document's: made
     // once, and disposed of with the extension.
     const output = vscode.window.createOutputChannel('Rig');
-    const live = new LiveCheck(output);
-    // A .rig file created, changed or deleted, in VS Code or outside it,
-    // may change the program of the documents it concerns. A change may be
-    // a save's own, which forgets nothing more (changed).
+    const server = new RigServer(output);
+    activeServer = server;
+    toldMain = false;
+    // A .rig file created, in VS Code or outside it, may make the workspace
+    // a Rig one. (rig lsp watches the .rig files itself, for its programs.)
     const rigFiles = vscode.workspace.createFileSystemWatcher('**/*.rig');
-    const libraries = new LibrariesView(output, live);
+    const libraries = new LibrariesView(output, server);
     // The Libraries view is shown in a Rig workspace only (its `when` in
     // package.json): one whose folders hold a rig.lock or a .rig file, but
     // for those under .build, where rig writes, or with a Rig file open,
@@ -2097,9 +1799,6 @@ function activate(context) {
     context.subscriptions.push(
         output,
         rigFiles,
-        rigFiles.onDidCreate((uri) => live.forgetPrograms(uri)),
-        rigFiles.onDidChange((uri) => live.changed(uri)),
-        rigFiles.onDidDelete((uri) => live.forgetPrograms(uri)),
         libraries,
         vscode.window.createTreeView('rigLibraries', { treeDataProvider: libraries, showCollapseAll: true }),
         rigFiles.onDidCreate(created),
@@ -2125,71 +1824,59 @@ function activate(context) {
         vscode.commands.registerCommand('rig.removeLibrary', (element) => libraries.removeLibrary(element)),
         vscode.commands.registerCommand('rig.fetchLibraries', (element) => libraries.fetchLibraries(element)),
         vscode.debug.registerDebugConfigurationProvider('rig', debugProvider),
-        live,
-        // On open and save with onType and onSave alike; on each change,
-        // after a pause, with onType only. (A change event with no changes
-        // is the document becoming dirty or clean: nothing to check.) A save
-        // checks the other open documents it concerns too.
-        vscode.workspace.onDidOpenTextDocument((document) => live.run(document)),
-        vscode.workspace.onDidSaveTextDocument((document) => live.saved(document)),
-        vscode.workspace.onDidChangeTextDocument((event) => {
-            const document = event.document;
-            if (!event.contentChanges.length || !live.wanted(document)) return;
-            if (checkSetting(document.uri) === 'onType') live.schedule(document);
-        }),
-        vscode.workspace.onDidCloseTextDocument((document) => live.forget(document)),
-        // A setting that changes what's checked, or how, checks every open
-        // document again. A new compiler or main file may be wrong in a new
-        // way, and is said to be once more; a new main file is each loaded
-        // document's program to find again. A new time limit may let a check
-        // it stopped finish, or stop checks again, which is said once more.
-        // (rig.check doesn't cover rig.checkTimeout: a setting's section
-        // ends at a dot.)
+        server,
+        // A setting rig lsp takes, or the compiler, may have changed: the
+        // server finds the compiler again, and gets the settings if they
+        // changed (refresh). A new compiler or main file may be wrong in a
+        // new way, and is said to be once more. (rig.check doesn't cover
+        // rig.checkTimeout: a setting's section ends at a dot.)
         vscode.workspace.onDidChangeConfiguration((event) => {
-            if (event.affectsConfiguration('rig.compilerPath')) {
-                live.toldMissing = false;
-                live.toldOld = false;
-            }
-            if (event.affectsConfiguration('rig.main')) {
-                live.toldMain = false;
-                live.programs.clear();
-            }
-            if (event.affectsConfiguration('rig.checkTimeout')) live.toldTimeout = false;
+            if (event.affectsConfiguration('rig.compilerPath')) server.toldMissing = false;
+            if (event.affectsConfiguration('rig.main')) toldMain = false;
             if (
                 event.affectsConfiguration('rig.check') ||
                 event.affectsConfiguration('rig.checkTimeout') ||
                 event.affectsConfiguration('rig.compilerPath') ||
                 event.affectsConfiguration('rig.main')
             ) {
-                live.refreshAll();
+                server.refresh();
             }
         }),
+        // Trusted, rig lsp may start, and runs the programs' #run code.
         vscode.workspace.onDidGrantWorkspaceTrust(() => {
-            live.refreshAll();
+            server.refresh();
             libraries.refresh();
         }),
-        // A folder added or removed changes which folder a document is in,
-        // and so where its program is looked for: every program is found
-        // again, at once. It changes the projects the Libraries view shows
-        // too, and a folder added may make the workspace a Rig one.
+        // A folder added or removed changes the settings (each folder's
+        // main and timeout) and maybe the compiler, the first folder's;
+        // the client tells rig lsp of the folders itself. It changes the
+        // projects the Libraries view shows too, and a folder added may make
+        // the workspace a Rig one.
         vscode.workspace.onDidChangeWorkspaceFolders(() => {
-            live.programs.clear();
-            live.refreshAll();
+            server.refresh();
             libraries.refresh();
             lookForRigFiles();
         }),
     );
-    // The documents open before the extension started (the one whose
-    // opening started it, among them) had no open event for it: they're
-    // checked, and a Rig one shows the view, as it would have when opened.
-    live.refreshAll();
+    // A Rig document open before the extension started (the one whose
+    // opening started it, among them) had no open event for it: it shows
+    // the view, as it would have when opened. rig lsp is told of the open
+    // documents by the client as it starts.
     if (vscode.workspace.textDocuments.some(isRigDocument)) relevant();
     lookForRigFiles();
+    server.start();
 }
 
-function deactivate() {}
+// VS Code awaits what deactivate returns: rig lsp stopped.
+function deactivate() {
+    return activeServer ? activeServer.stop() : undefined;
+}
 
 // VS Code needs activate and deactivate. forTests is for test/check.js,
-// which loads this file with a stand-in for VS Code's API and checks the
-// helpers' behaviour.
-module.exports = { activate, deactivate, forTests: { isInside, findCompiler, mainSetting, checkTimeout, taskFile, RigTerminal } };
+// which loads this file with stand-ins for VS Code's API and the language
+// client, and checks the helpers' behaviour.
+module.exports = {
+    activate,
+    deactivate,
+    forTests: { isInside, findCompiler, mainSetting, checkTimeout, taskFile, RigTerminal, serverSettings, serverCompiler, server: () => activeServer },
+};

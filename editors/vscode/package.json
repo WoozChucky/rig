@@ -287,25 +287,25 @@
                         "off"
                     ],
                     "enumDescriptions": [
-                        "Check the file as you type (after a pause), and when it opens and is saved.",
-                        "Check the file when it opens and when it's saved.",
+                        "Check as you type (after a pause), and when a file is saved.",
+                        "Check when a file is saved.",
                         "Don't check: errors show when you build, as the build's problem matcher reads them."
                     ],
                     "default": "onType",
-                    "markdownDescription": "When to run `rig check` on an open `.rig` file and show its errors in the editor and the Problems panel, without building. While it's on, the build and run tasks list only a program's runtime errors, since the compile errors are already there."
+                    "markdownDescription": "When `rig lsp`, Rig's language server, checks the programs of the workspace and shows their errors in the editor and the Problems panel, without building: as you type (after a pause) and when a file is saved, or only when one is saved, or never. While it's on, the build and run tasks list only a program's runtime errors, since the compile errors are already there."
                 },
                 "rig.checkTimeout": {
                     "type": "number",
                     "default": 10,
                     "minimum": 0,
                     "scope": "resource",
-                    "markdownDescription": "The seconds a check (`rig.check`) may run before the extension stops it, since a `#run` runs code while checking, and that code may never finish (section 7.8 of the specification). A stopped check leaves the file's errors as they were, and is said once. `0`: no limit."
+                    "markdownDescription": "The seconds `rig lsp` lets a check run before it stops it, since a `#run` runs code while checking, and that code may never finish (section 7.8 of the specification). A stopped check is said on the program's main file, and its last errors stay. `0`: no limit. In a workspace of several folders, the longest of theirs applies."
                 },
                 "rig.main": {
                     "type": "string",
                     "default": "",
                     "scope": "resource",
-                    "markdownDescription": "The main file of this workspace folder's program, which the live check checks a loaded file as part of (`~` and `${workspaceFolder}` work; a relative path is from the workspace folder). Empty, or when that program doesn't load the file: the first `.rig` file in the folder, in path order, that declares `main` and whose program loads it."
+                    "markdownDescription": "A main file of this workspace folder's program, checked by `rig lsp` as a program whatever it holds (`~` and `${workspaceFolder}` work; a relative path is from the workspace folder). `rig lsp` finds the other programs by itself: each `.rig` file no other file loads."
                 }
             }
         },
