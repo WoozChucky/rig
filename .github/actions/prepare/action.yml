@@ -68,13 +68,22 @@ runs:
     # gdb, which checks rig.debug, and its check of the archive links and
     # runs a raylib program, with libGL and libX11. The homelab's runner
     # image has them all, so apt runs only on a runner that lacks one
-    # (apt took from 40 seconds to 10 minutes there).
+    # (apt took from 40 seconds to 10 minutes there). apt tries three times:
+    # a server of security.ubuntu.com has answered 404 for a package the
+    # index names while the others served it, and a new try usually
+    # reaches another.
     - name: System packages
       if: inputs.tests == 'true'
       shell: bash
       run: |
         packages="gdb libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev xvfb libgl1 libglx-mesa0 libgl1-mesa-dri"
-        dpkg -s $packages >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y $packages; }
+        if ! dpkg -s $packages >/dev/null 2>&1; then
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y $packages && break
+            [ "$attempt" != 3 ] || exit 1
+            sleep 15
+          done
+        fi
         gdb --version | head -1
 
     # raylib's libraries, which get_raylib.sh builds from raylib's source
