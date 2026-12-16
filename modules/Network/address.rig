@@ -26,6 +26,9 @@
 // address_to_string and endpoint_to_string take their memory from the
 // allocator they are given, the context's unless another is, and the caller
 // frees it. They build the text on the stack first, so they allocate once.
+// When the allocator has no memory to give, they give the zeroed string,
+// count 0 and data null, as Basic's string procedures do: an address's
+// text is never empty otherwise, so a caller can tell.
 
 // Which kind of address an Address is.
 Address_Family :: enum { IPV4; IPV6; }
@@ -86,7 +89,8 @@ parse_address :: (text: string) -> Address, bool {
 }
 
 // Address as text (the forms are in the header), in memory from allocator,
-// which the caller frees: with free(s.data, allocator).
+// which the caller frees: with free(s.data, allocator). The zeroed string
+// when the allocator has no memory to give.
 address_to_string :: (address: Address, allocator: Allocator = context.allocator) -> string {
     text: Text_Buffer;
     put_address(*text, address);
@@ -94,7 +98,8 @@ address_to_string :: (address: Address, allocator: Allocator = context.allocator
 }
 
 // Endpoint as text: "127.0.0.1:80", or "[::1]:80" for IPv6. In memory from
-// allocator, which the caller frees.
+// allocator, which the caller frees. The zeroed string when the allocator
+// has no memory to give.
 endpoint_to_string :: (endpoint: Endpoint, allocator: Allocator = context.allocator) -> string {
     text: Text_Buffer;
     if endpoint.address.family == .IPV6 { put_byte(*text, "["[0]); }
@@ -163,13 +168,27 @@ hex_digit :: (value: int) -> u8 {
     return cast(u8) (value - 10) + "a"[0];
 }
 
-// A copy of text's bytes as a string, from allocator.
+// A copy of text's bytes as a string, from allocator: the zeroed string
+// when it has no memory to give.
 text_copy :: (text: *Text_Buffer, allocator: Allocator) -> string {
     result: string;
-    result.data = cast(*u8) alloc(text.count, allocator);
+    data := cast(*u8) alloc(text.count, allocator);
+    if data == null { return result; }
+    copy_memory(data, *text.bytes[0], text.count);
+    result.data = data;
     result.count = text.count;
-    copy_memory(result.data, *text.bytes[0], text.count);
     return result;
+}
+
+// Whether address is its family's any address, 0.0.0.0 or ::, whatever its
+// scope id: one that means no host as a destination.
+is_unspecified :: (address: Address) -> bool {
+    last := 3;
+    if address.family == .IPV6 { last = 15; }
+    for i: 0..last {
+        if address.bytes[i] != 0 { return false; }
+    }
+    return true;
 }
 
 // Adds the four bytes at bytes as dotted decimal.

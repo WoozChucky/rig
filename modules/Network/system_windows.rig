@@ -17,7 +17,14 @@
 // design's names. A code that has no name of its own is OTHER, and is kept for
 // net_last_system_error. Writing to a connection the peer has closed gives
 // WSAECONNABORTED or WSAECONNRESET according to a timing a program can't
-// see; both are RESET here, as on Linux.
+// see; both are RESET here, as on Linux, and so are they for a read.
+// WSAESHUTDOWN, a call in a direction the program shut down itself, is
+// RESET for a write, as Linux's EPIPE is, and the end (0 bytes, NONE) for a
+// read, as Linux gives. A pending connection the peer reset before it was
+// accepted is ABORTED, as Linux's ECONNABORTED is, not RESET. Binding a
+// port another socket holds on another address gives WSAEACCES under
+// SO_EXCLUSIVEADDRUSE: it is ADDRESS_IN_USE here, as Linux says, Windows
+// having no ports kept for the privileged.
 //
 // Reuse-address is SO_EXCLUSIVEADDRUSE on Windows: SO_REUSEADDR there lets
 // another program take the port a server is listening on, which Linux's
@@ -192,7 +199,7 @@
         if code == 10040 { return .MESSAGE_TOO_LONG; }        // WSAEMSGSIZE
         if code == 10013 { return .ACCESS_DENIED; }           // WSAEACCES
         if code == 10024 || code == 10055 || code == 8 { return .NO_RESOURCES; }   // WSAEMFILE, WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY
-        if code == 10009 || code == 10022 || code == 10038 || code == 10014 || code == 10043 || code == 10056 || code == 10093 { return .INVALID; }   // WSAEBADF, WSAEINVAL, WSAENOTSOCK, WSAEFAULT, WSAEDESTADDRREQ, WSAEPROTONOSUPPORT, WSAEISCONN, WSANOTINITIALISED
+        if code == 10009 || code == 10022 || code == 10038 || code == 10014 || code == 10043 || code == 10056 || code == 10093 { return .INVALID; }   // WSAEBADF, WSAEINVAL, WSAENOTSOCK, WSAEFAULT, WSAEPROTONOSUPPORT, WSAEISCONN, WSANOTINITIALISED
         last_other_error = code;
         return .OTHER;
     }
@@ -235,9 +242,15 @@
         os_closesocket(handle);
     }
 
-    // Binds to the sockaddr at address, length bytes long.
+    // Binds to the sockaddr at address, length bytes long. A port another
+    // socket holds on another address is ADDRESS_IN_USE, as on Linux, not
+    // the WSAEACCES SO_EXCLUSIVEADDRUSE gives (see the header).
     sys_bind :: (handle: SYSTEM_SOCKET, address: *void, length: s32) -> Net_Error {
-        if os_bind(handle, address, length) != 0 { return last_error(); }
+        if os_bind(handle, address, length) != 0 {
+            code := system_error();
+            if code == 10013 { return .ADDRESS_IN_USE; }   // WSAEACCES
+            return map_system_error(code);
+        }
         return .NONE;
     }
 
@@ -250,7 +263,9 @@
     // Takes the next connection, writing the peer's sockaddr to address,
     // whose length is at length (its room on the way in, its size on the
     // way out). Interrupted, it tries again. With wait false, on a blocking
-    // socket, it doesn't wait: WOULD_BLOCK when no connection is there.
+    // socket, it doesn't wait: WOULD_BLOCK when no connection is there. A
+    // connection the peer reset before it was taken is ABORTED, as on Linux
+    // (see the header).
     sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, wait: bool = true) -> SYSTEM_SOCKET, Net_Error {
         stopped := stop_waiting(handle, wait);
         if stopped != .NONE { return INVALID_SYSTEM_SOCKET, stopped; }
@@ -258,8 +273,10 @@
         while true {
             accepted := os_accept(handle, address, length);
             if accepted != INVALID_SYSTEM_SOCKET { return accepted, .NONE; }
-            if is_interrupt(system_error()) { continue; }
-            return INVALID_SYSTEM_SOCKET, last_error();
+            code := system_error();
+            if is_interrupt(code) { continue; }
+            if code == 10054 { return INVALID_SYSTEM_SOCKET, .ABORTED; }   // WSAECONNRESET
+            return INVALID_SYSTEM_SOCKET, map_system_error(code);
         }
         return INVALID_SYSTEM_SOCKET, .OTHER;
     }
@@ -277,9 +294,11 @@
     }
 
     // Sends up to count bytes of data: how many went, which may be fewer.
-    // A connection the peer has closed gives RESET. A count over what the
-    // system takes at once is cut to it. With wait false, on a blocking
-    // socket, it doesn't wait: WOULD_BLOCK when the system takes nothing.
+    // A connection the peer has closed gives RESET, and so does one whose
+    // writing this side shut down (WSAESHUTDOWN, see the header). A count
+    // over what the system takes at once is cut to it. With wait false, on
+    // a blocking socket, it doesn't wait: WOULD_BLOCK when the system takes
+    // nothing.
     sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int, wait: bool = true) -> int, Net_Error {
         want := count;
         if want > 0x40000000 { want = 0x40000000; }
@@ -291,16 +310,17 @@
             if sent >= 0 { return cast(int) sent, .NONE; }
             code := system_error();
             if is_interrupt(code) { continue; }
-            error := map_system_error(code);
-            if error == .ABORTED { error = .RESET; }
-            return 0, error;
+            if code == 10053 || code == 10058 { return 0, .RESET; }   // WSAECONNABORTED, WSAESHUTDOWN
+            return 0, map_system_error(code);
         }
         return 0, .OTHER;
     }
 
     // Receives up to count bytes into buffer: how many came, 0 when the peer
-    // has finished sending. With wait false, on a blocking socket, it
-    // doesn't wait: WOULD_BLOCK when nothing has come.
+    // has finished sending, or when this side shut its reading down
+    // (WSAESHUTDOWN). A connection the system aborted (WSAECONNABORTED) is
+    // RESET, as a write's is (see the header). With wait false, on a
+    // blocking socket, it doesn't wait: WOULD_BLOCK when nothing has come.
     sys_receive :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, wait: bool = true) -> int, Net_Error {
         want := count;
         if want > 0x40000000 { want = 0x40000000; }
@@ -312,6 +332,8 @@
             if got >= 0 { return cast(int) got, .NONE; }
             code := system_error();
             if is_interrupt(code) { continue; }
+            if code == 10058 { return 0, .NONE; }    // WSAESHUTDOWN
+            if code == 10053 { return 0, .RESET; }   // WSAECONNABORTED
             return 0, map_system_error(code);
         }
         return 0, .OTHER;
@@ -340,9 +362,10 @@
     // Sends up to count bytes of data as one datagram to the sockaddr at
     // address (null on a connected socket), length bytes long: how many went.
     // A connected socket whose peer's port was unreachable gives REFUSED
-    // (WSAECONNRESET), as Linux's ECONNREFUSED does. The caller keeps count
-    // to what a datagram holds. With wait false, on a blocking socket, it
-    // doesn't wait.
+    // (WSAECONNRESET), as Linux's ECONNREFUSED does; WSAECONNABORTED and
+    // WSAESHUTDOWN are RESET, as sys_send's. The caller keeps count to what
+    // a datagram holds. With wait false, on a blocking socket, it doesn't
+    // wait.
     sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32, wait: bool = true) -> int, Net_Error {
         want := count;
         stopped := stop_waiting(handle, wait);
@@ -354,6 +377,7 @@
             code := system_error();
             if is_interrupt(code) { continue; }
             if code == 10054 { return 0, .REFUSED; }
+            if code == 10053 || code == 10058 { return 0, .RESET; }   // WSAECONNABORTED, WSAESHUTDOWN
             return 0, map_system_error(code);
         }
         return 0, .OTHER;
@@ -362,7 +386,8 @@
     // Receives one datagram of up to count bytes into buffer, writing the
     // sender's sockaddr to address, whose room is at length: how many bytes
     // it kept. A datagram longer than count is cut, and the call says
-    // MESSAGE_TOO_LONG, with the count it kept (WSAEMSGSIZE). With wait
+    // MESSAGE_TOO_LONG, with the count it kept (WSAEMSGSIZE). WSAESHUTDOWN
+    // is 0 and NONE, WSAECONNABORTED RESET, as sys_receive's. With wait
     // false, on a blocking socket, it doesn't wait.
     sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32, wait: bool = true) -> int, Net_Error {
         want := count;
@@ -379,6 +404,8 @@
             if is_interrupt(code) { continue; }
             if code == 10040 { return want, .MESSAGE_TOO_LONG; }
             if code == 10054 { return 0, .REFUSED; }
+            if code == 10058 { return 0, .NONE; }    // WSAESHUTDOWN
+            if code == 10053 { return 0, .RESET; }   // WSAECONNABORTED
             return 0, map_system_error(code);
         }
         return 0, .OTHER;
@@ -512,10 +539,10 @@
 
     // Name lookup (resolve.rig): GetAddrInfoW asked for stream addresses of
     // either family, so each address comes once, and for no service, the
-    // port being the caller's. The name goes in UTF-16, as Basic makes it
-    // (to_wide_string), so a name with letters outside ASCII is read as the
-    // system reads it; a copy that is not valid UTF-8 is INVALID. The copy is
-    // freed before this returns. host is 1 to 255 bytes with no zero byte. On
+    // port being the caller's. The name goes in UTF-16, widened byte by byte
+    // into the stack: host is 1 to 255 bytes of ASCII with no zero byte
+    // (resolve.rig makes sure), so it fits with its end and needs no
+    // allocation. On
     // NONE, head is the system's list, which sys_lookup_free gives back; on
     // an error head is null. GetAddrInfoW gives Winsock's own code as its
     // result, and the codes for a name that is not there are NOT_FOUND here,
@@ -523,16 +550,16 @@
     sys_lookup :: (host: string, head: **void) -> Net_Error {
         head.* = null;
         if !ensure_started() { return .NO_RESOURCES; }
-        wide := to_wide_string(host, context.allocator);
-        if wide == null { return .INVALID; }
+        wide: [256]u16;
+        for i: 0..host.count - 1 { wide[i] = cast(u16) host.data[i]; }
+        wide[host.count] = 0;
         // ADDRINFOW: ai_flags AI_DISABLE_IDN_ENCODING, ai_family 0, ai_socktype SOCK_STREAM,
         // ai_protocol 0, the rest 0.
         hints: [6]u64;
         hints[0] = 0x80000;   // AI_DISABLE_IDN_ENCODING: resolve gives ASCII names only
         hints[1] = SOCK_STREAM;
         list: *void = null;
-        code := os_get_addr_info(wide, null, *hints[0], *list);
-        free(wide, context.allocator);
+        code := os_get_addr_info(*wide[0], null, *hints[0], *list);
         if code != 0 {
             if code == 11001 || code == 11004 || code == 10109 { return .NOT_FOUND; }   // WSAHOST_NOT_FOUND, WSANO_DATA, WSATYPE_NOT_FOUND
             if code == 11002 { return .UNREACHABLE; }             // WSATRY_AGAIN: the resolver can't be reached for now

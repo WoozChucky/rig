@@ -1,7 +1,9 @@
 // Network's TCP over the loopback interface: listening, connecting,
 // accepting, reading and writing, the peer closing, the errors the two
-// systems must give alike, a zeroed handle, and the options. IPv6 cases skip
-// where the machine has no ::1.
+// systems must give alike (the any address as a destination, a port held on
+// another address, a direction shut down), what is left to each system after
+// a reset, a zeroed handle, and the options. IPv6 cases skip where the
+// machine has no ::1.
 #import "Basic";
 #import "Network";
 #import "Testing";
@@ -49,7 +51,12 @@ connect_pair :: (t: *Test_State, address: Address, listener: *Tcp_Listener, clie
     if !expect_equal(t, error, Net_Error.NONE) { return false; }
     accepted_from: Endpoint;
     server.*, accepted_from, error = tcp_accept(listener.*);
-    return expect_equal(t, error, Net_Error.NONE);
+    if !expect_equal(t, error, Net_Error.NONE) { return false; }
+    // What tcp_accept says the peer is, is where the client is.
+    client_at, error2 := local_endpoint(client.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, accepted_from, client_at);
+    return true;
 }
 
 // Reads from stream until buffer is full or the peer ends: the count read.
@@ -152,6 +159,129 @@ test_write_after_peer_closed :: (t: *Test_State) #test {
         sleep_milliseconds(5);
     }
     expect_equal(t, error, Net_Error.RESET);
+}
+
+// The any address is no host to connect to: ADDRESS_NOT_AVAILABLE on both
+// systems, where Linux would take it for this machine and connect.
+connect_to_any :: (t: *Test_State, any: Address, loopback: Address) {
+    probe, ok := listen_on(t, loopback);
+    if !ok { return; }
+    tcp_listener_close(*probe);
+    listener, error := tcp_listen(endpoint(any, 0));
+    defer tcp_listener_close(*listener);
+    if !expect_equal(t, error, Net_Error.NONE) { return; }
+    where, error2 := local_endpoint(listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, where.address, any);
+    stream, error3 := tcp_connect(where);
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+    stream, error3 = tcp_connect_start(where);
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+}
+
+test_connect_to_any_ipv4 :: (t: *Test_State) #test {
+    connect_to_any(t, IPV4_ANY, IPV4_LOOPBACK);
+}
+
+test_connect_to_any_ipv6 :: (t: *Test_State) #test {
+    connect_to_any(t, IPV6_ANY, IPV6_LOOPBACK);
+}
+
+// A port a listener holds on the any address is in use on the loopback
+// address too: ADDRESS_IN_USE on both (Windows' own word is ACCESS_DENIED).
+test_port_held_on_another_address :: (t: *Test_State) #test {
+    first, error := tcp_listen(endpoint(IPV4_ANY, 0));
+    defer tcp_listener_close(*first);
+    if !expect_equal(t, error, Net_Error.NONE) { return; }
+    where, _ := local_endpoint(first.socket);
+    second, error2 := tcp_listen(endpoint(IPV4_LOOPBACK, where.port));
+    expect_equal(t, error2, Net_Error.ADDRESS_IN_USE);
+    expect_equal(t, second.socket.stored, cast(u64) 0);
+    tcp_listener_close(*second);
+}
+
+// A write after this side shut its writing down is RESET, on both systems.
+test_write_after_shutdown :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    n, error := stream_write(client, bytes_of("late"));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.RESET);
+    expect_equal(t, stream_write_all(client, bytes_of("late")), Net_Error.RESET);
+}
+
+// A read that waits, after this side shut its reading down, is the end: 0
+// and NONE, on both systems, at once.
+test_read_after_shutdown :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    expect_equal(t, stream_shutdown(client, Shutdown.READ), Net_Error.NONE);
+    buffer: [4]u8;
+    n, error := stream_read(client, view_of(*buffer[0], 4));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.NONE);
+    // The writing side still works.
+    expect_equal(t, stream_write_all(client, bytes_of("ok")), Net_Error.NONE);
+    got, error2 := read_all(server, view_of(*buffer[0], 2));
+    expect_equal(t, got, 2);
+    expect_equal(t, error2, Net_Error.NONE);
+}
+
+// The peer closes, this side writes (which the peer's system answers with a
+// reset) and then reads. Linux had the peer's end first, and gives it: 0 and
+// NONE. Windows drops it for the reset that came after: RESET, as a write's
+// would be (never ABORTED). This is a difference Network leaves to the
+// systems, as reading the socket's error on every end could turn a graceful
+// close into an error; the test says what each gives, so it is checked to
+// stay so, and is one of the few that branch on the system.
+test_read_after_writing_to_closed_peer :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    stream_close(*server);
+
+    // The peer's end has come.
+    items: [1]Poll_Item;
+    items[0].socket = client.socket;
+    items[0].wants = .READ;
+    view: []Poll_Item;
+    view.data = *items[0];
+    view.count = 1;
+    ready, error := net_poll(view, 5000);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, ready, 1);
+    expect_equal(t, items[0].ready, Poll_Events.READ | .HANG_UP);
+
+    n, error2 := stream_write(client, bytes_of("0123456789"));
+    expect_equal(t, n, 10);
+    expect_equal(t, error2, Net_Error.NONE);
+    // The reset the write met comes back over the loopback.
+    sleep_milliseconds(200);
+
+    buffer: [16]u8;
+    got, error3 := stream_read(client, view_of(*buffer[0], 16));
+    expect_equal(t, got, 0);
+    #if OS == .WINDOWS {
+        expect_equal(t, error3, Net_Error.RESET);
+    } else {
+        expect_equal(t, error3, Net_Error.NONE);
+    }
 }
 
 test_zeroed_handle :: (t: *Test_State) #test {

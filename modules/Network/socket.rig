@@ -66,7 +66,11 @@ socket_system_handle :: (socket: Socket) -> SYSTEM_SOCKET {
 }
 
 // A Socket holding the system's own handle, which the Socket then owns:
-// closing it closes the handle.
+// closing it closes the handle. Timeouts are kept by handle (see the
+// header): a handle that was a Network socket's and was closed some other
+// way, then made again by the system, may come with that socket's
+// timeouts. Close through Network, or set both timeouts (-1 for none) on
+// the Socket this gives.
 socket_from_system :: (handle: SYSTEM_SOCKET) -> Socket {
     socket: Socket;
     socket.stored = cast,trunc(u64) handle + 1;

@@ -2,7 +2,8 @@
 // connected socket, a datagram longer than the buffer, what Windows would
 // make of an unreachable port, the broadcast option, a zeroed handle and
 // the argument sizes that must not end the program, the address families
-// that don't match and a connected socket's port that is closed. IPv6 cases skip where
+// that don't match, the any address as a destination and a connected
+// socket's port that is closed. IPv6 cases skip where
 // the machine has no ::1.
 #import "Basic";
 #import "Network";
@@ -323,6 +324,38 @@ test_family_mismatch :: (t: *Test_State) #test {
     expect_equal(t, error3, Net_Error.NOT_CONNECTED);
     sent, error3 = udp_send(six, bytes_of("x"));
     expect_equal(t, error3, Net_Error.NOT_CONNECTED);
+}
+
+// The any address is no host to send to: ADDRESS_NOT_AVAILABLE from a
+// send_to and a connect, on both systems, where Linux would take it for this
+// machine. The receiver is bound to the any address, so its own endpoint is
+// the one a program would be tempted to send to.
+send_to_any :: (t: *Test_State, any: Address, loopback: Address) {
+    probe, ok := bind_on(t, loopback);
+    if !ok { return; }
+    udp_close(*probe);
+    receiver, error := udp_bind(endpoint(any, 0));
+    defer udp_close(*receiver);
+    if !expect_equal(t, error, Net_Error.NONE) { return; }
+    where := where_is(t, receiver);
+    expect_equal(t, where.address, any);
+    sender, error2 := udp_open(any.family);
+    defer udp_close(*sender);
+    expect_equal(t, error2, Net_Error.NONE);
+    sent, error3 := udp_send_to(sender, bytes_of("x"), where);
+    expect_equal(t, sent, 0);
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, udp_connect(sender, where), Net_Error.ADDRESS_NOT_AVAILABLE);
+    sent, error3 = udp_send(sender, bytes_of("x"));
+    expect_equal(t, error3, Net_Error.NOT_CONNECTED);
+}
+
+test_send_to_any_ipv4 :: (t: *Test_State) #test {
+    send_to_any(t, IPV4_ANY, IPV4_LOOPBACK);
+}
+
+test_send_to_any_ipv6 :: (t: *Test_State) #test {
+    send_to_any(t, IPV6_ANY, IPV6_LOOPBACK);
 }
 
 // A connected socket whose peer's port is closed gets REFUSED from a later

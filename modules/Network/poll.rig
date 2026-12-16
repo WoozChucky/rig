@@ -23,12 +23,13 @@
 //   why. The program's own writing side is untouched by HANG_UP.
 // - An error the system holds for a socket is not a flag of its own: it is
 //   given by the next call, which a ready flag already leads to. With a
-//   peer's end, it is HANG_UP's (READ, and the read gives it); a UDP
-//   socket's (a connected one's unreachable port) is READ, when READ is
-//   wanted, and the receive gives REFUSED. Linux reports such an error as
-//   POLLERR, but Windows as readable for UDP, and Linux's POLLERR goes once
-//   the error is taken, Windows' stays; so a flag of its own couldn't be
-//   the same on both.
+//   peer's end, it is HANG_UP's (READ, and the read gives it); otherwise it
+//   is READ, WRITE or both, whichever is wanted, so a wait for either ends
+//   and the call after gives it. A UDP socket's (a connected one's
+//   unreachable port) is READ, when READ is wanted, and the receive gives
+//   REFUSED. Linux reports such an error as POLLERR, but Windows as
+//   readable for UDP, and Linux's POLLERR goes once the error is taken,
+//   Windows' stays; so a flag of its own couldn't be the same on both.
 // - ERROR: the socket can't be waited on, as the system doesn't know the
 //   handle (POLLNVAL): it was closed some other way than through Network.
 //   It comes whether wanted or not, at once.
@@ -57,7 +58,7 @@ Poll_Events :: enum_flags { READ; WRITE; ERROR; HANG_UP; }
 Poll_Item :: struct {
     socket: Socket;
     wants: Poll_Events;    // READ, WRITE
-    ready: Poll_Events;    // set by net_poll; ERROR and HANG_UP even when not wanted
+    ready: Poll_Events;    // set by net_poll; HANG_UP (with READ) and ERROR (an unknown handle) even when not wanted
 }
 
 // The longest timeout, in milliseconds: an s32's largest, about 24.8 days,
@@ -184,7 +185,7 @@ events_of :: (returned: s16, wants: Poll_Events) -> Poll_Events {
     ready: Poll_Events = 0;
     if (found & (POLL_HANG_UP | POLL_PEER_CLOSED)) != 0 { ready |= .HANG_UP | .READ; }
     if (wants & .READ) != 0 && (found & (POLL_READ | POLL_ERROR)) != 0 { ready |= .READ; }
-    if (wants & .WRITE) != 0 && (found & POLL_WRITE) != 0 { ready |= .WRITE; }
+    if (wants & .WRITE) != 0 && (found & (POLL_WRITE | POLL_ERROR)) != 0 { ready |= .WRITE; }
     if (found & POLL_INVALID) != 0 { ready |= .ERROR; }
     return ready;
 }

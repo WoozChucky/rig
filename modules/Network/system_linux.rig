@@ -11,8 +11,11 @@
 // the codes onto the design's names. A code that has no name of its own is
 // OTHER, and is kept for net_last_system_error. A send never raises SIGPIPE
 // (MSG_NOSIGNAL), so a write to a connection the peer closed is RESET and
-// the program goes on, as on Windows. An IPv6 socket is made IPv6 only
-// (Linux's default is both).
+// the program goes on, as on Windows; a write after the program shut its
+// own writing down is EPIPE too, so RESET. A pending connection the peer
+// reset before it was accepted is ECONNABORTED, ABORTED, which Windows'
+// layer gives as well. An IPv6 socket is made IPv6 only (Linux's default
+// is both).
 //
 // Reuse-address is SO_REUSEADDR here, so a server restarted at once can bind
 // the port again; Windows has its own form of it (system_windows.rig).
@@ -162,7 +165,7 @@
         if code == 90 { return .MESSAGE_TOO_LONG; }           // EMSGSIZE
         if code == 13 || code == 1 { return .ACCESS_DENIED; } // EACCES, EPERM
         if code == 24 || code == 23 || code == 105 || code == 12 { return .NO_RESOURCES; }   // EMFILE, ENFILE, ENOBUFS, ENOMEM
-        if code == 9 || code == 22 || code == 88 || code == 14 || code == 93 || code == 106 { return .INVALID; }   // EBADF, EINVAL, ENOTSOCK, EFAULT, EDESTADDRREQ, EPROTONOSUPPORT, EISCONN
+        if code == 9 || code == 22 || code == 88 || code == 14 || code == 93 || code == 106 { return .INVALID; }   // EBADF, EINVAL, ENOTSOCK, EFAULT, EPROTONOSUPPORT, EISCONN
         last_other_error = code;
         return .OTHER;
     }

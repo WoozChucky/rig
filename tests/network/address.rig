@@ -170,4 +170,27 @@ test_error_strings :: (t: *Test_State) #test {
     expect_equal(t, cast(int) Net_Error.OTHER, 15);
 }
 
+// An allocator that never has memory to give.
+no_memory_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_memory: *void, data: *void) -> *void {
+    return null;
+}
+
+// An allocator with no memory: the text is the zeroed string, and the
+// program goes on.
+test_text_without_memory :: (t: *Test_State) #test {
+    none := Allocator.{no_memory_proc, null};
+    s := address_to_string(IPV4_LOOPBACK, none);
+    expect_equal(t, s.count, 0);
+    expect(t, s.data == null, "no memory, no data");
+    s = address_to_string(IPV6_LOOPBACK, none);
+    expect_equal(t, s.count, 0);
+    expect(t, s.data == null, "no memory, no data");
+    s = endpoint_to_string(endpoint(IPV4_LOOPBACK, 80), none);
+    expect_equal(t, s.count, 0);
+    expect(t, s.data == null, "no memory, no data");
+    s = endpoint_to_string(endpoint(IPV6_LOOPBACK, 80), none);
+    expect_equal(t, s.count, 0);
+    expect(t, s.data == null, "no memory, no data");
+}
+
 main :: () {}
