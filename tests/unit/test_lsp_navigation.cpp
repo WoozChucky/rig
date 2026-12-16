@@ -194,6 +194,14 @@ TEST(lsp_index_at_names) {
     CHECK_EQ(h.start, nav_offset(NAV_MAIN, 8, 0));
     CHECK_EQ(h.end, nav_offset(NAV_MAIN, 8, 4));
 
+    // Inside `length` in `length(v)`: the name before the call's type
+    // around it, the procedure, not float32.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 20, 10), false);
+    CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
+    CHECK_EQ(h.declaration, nav_declaration(x, "length"));
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 20, 9));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 20, 15));
+
     // The #load's string, its quotes included, naming world.rig.
     h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 1, 8), false);
     CHECK_EQ(h.kind, LSP_HIT_STRING);
@@ -315,8 +323,9 @@ TEST(lsp_type_definitions) {
     }
 
     // A named import's module: the string in its range names module.rig. A
-    // module whose range holds no string (the index's own doing) has none,
-    // and a string in another file at the same offsets isn't its.
+    // module whose range holds no string (the index's own doing) has none:
+    // not one before it, one that starts in it and ends past it, or one
+    // after it. A string in another file at the same offsets isn't its.
     x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/main.rig\",\"project\":true,\"hash\":\"0000000000000001\"},"
                          "{\"path\":\"/m/json/module.rig\",\"project\":false,\"hash\":\"0000000000000002\"}],"
                          "\"declarations\":["
@@ -326,7 +335,7 @@ TEST(lsp_type_definitions) {
                          "\"visibility\":\"file\",\"display\":\"K :: #import \\\"x\\\"\"},"
                          "{\"name\":\"L\",\"kind\":\"module\",\"file\":1,\"at\":0,\"range\":[0,18],"
                          "\"display\":\"L :: #import \\\"y\\\"\"}],"
-                         "\"strings\":[[0,12,6,1]]}"));
+                         "\"strings\":[[0,12,6,1],[0,26,6,1],[0,34,7,1]]}"));
     if (x) {
         CHECK_EQ(lsp_module_target(x, 0), 1);
         CHECK_EQ(lsp_module_target(x, 1), -1);
