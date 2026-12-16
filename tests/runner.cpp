@@ -239,7 +239,12 @@
 // stopped once it runs, whose test program must end too
 // (rig_test_stopped_test); on Windows one whose test program handles a
 // Ctrl+Break sent to rig and to it (rig_test_break_test); and `rig test
-// modules/Testing`, Testing's own tests (testing_own_tests_test).
+// modules/Testing`, Testing's own tests (testing_own_tests_test); then
+// each tests/network/NAME.rig, the Network module's tests, run as `rig test
+// tests/network/NAME.rig` from the root: it passes when rig test exits with
+// 0 and writes nothing to stderr, and is reported as tests/network/NAME. Its
+// output isn't compared, since a test's skips differ from one system to the
+// other (network_tests).
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -7978,6 +7983,38 @@ static String testing_own_tests_test(Arena *a, String rig) {
                           "2 passed, 0 failed, 0 skipped\n");
     if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
     return {};
+}
+
+// Every tests/network/NAME.rig, the Network module's tests, run as `rig test
+// tests/network/NAME.rig` from the repository's root and reported as
+// tests/network/NAME. Each passes when rig test exits with 0 and writes
+// nothing to stderr. What it prints isn't compared: a test skips where its
+// system can't do what it checks, so the report differs from one system to
+// the other.
+static void network_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("tests/network"), &names)) {
+        report("tests/network", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        return;
+    }
+    for (s64 i = 0; i < names.count; i++) {
+        if (!ends_with(names[i], ".rig")) continue;
+        String name = string_slice(names[i], 0, names[i].count - 4);
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("test"));
+        array_add(&argv, string_printf(a, "tests/network/" STR_FMT ".rig", STR_ARG(name)));
+        Process_Result ran = {};
+        String why = {};
+        bool started = run(a, argv, {}, &ran, &why);
+        array_free(&argv);
+        if (started && (ran.exit_code != 0 || ran.err.count)) {
+            why = with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
+                              ran.err);
+        }
+        report(string_cstr(a, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name))), why, passed, failed);
+    }
+    array_free(&names);
 }
 
 // A test that writes its program's process id to pid.txt, a line, and then
@@ -16156,6 +16193,7 @@ int main(int argc, char **argv) {
     report("rig test leaves Ctrl+Break to its test program", rig_test_break_test(&a, rig), &passed, &failed);
 #endif
     report("rig test modules/Testing runs Testing's own tests", testing_own_tests_test(&a, rig), &passed, &failed);
+    network_tests(&a, rig, &passed, &failed);
     project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
     bindings_case_tests(&a, rig, &passed, &failed, &skipped);

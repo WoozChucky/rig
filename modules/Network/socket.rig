@@ -1,0 +1,342 @@
+// Network's Socket: the handle every typed handle (Tcp_Listener, Tcp_Stream,
+// Udp_Socket) holds, the system's own handle reached by name, the endpoint
+// a socket is at, the buffer sizes, non-blocking mode and the read and
+// write timeouts, and the module's own helpers the TCP and UDP parts share:
+// the sockaddr's layout, opening and closing a socket by handle, and the
+// timeouts kept for each socket.
+//
+// A Socket stores the system's handle plus one, and 0 is no socket, on both
+// systems. Rig has no field defaults, so a handle declared and never
+// opened is all zero bytes; on Linux 0 is standard input's descriptor, so if
+// the field held the descriptor itself, closing a handle that never was open
+// would close standard input. The system's own value is reached through
+// socket_system_handle and made with socket_from_system, never through the
+// field. A call on a zeroed or closed handle gives INVALID.
+//
+// The system's calls are the module's own (system_windows.rig and
+// system_linux.rig, #scope_module); this file calls them through the names
+// both files give alike. A sockaddr is built here, as bytes, one layout for
+// both systems: sockaddr_in is 16 bytes, a 2-byte family (the system's own
+// number), the port in network order at 2, the address at 4 and 8 zero
+// bytes; sockaddr_in6 is 28, the family, the port at 2, 4 zero bytes of flow
+// information, the address at 8 and the scope id, in the host's order, at
+// 24. These are the two systems' layouts, which agree but for the family's
+// number.
+//
+// A timeout is kept by Network, not by the system: Windows' own
+// (SO_RCVTIMEO, SO_SNDTIMEO) leave a socket in a state Winsock doesn't
+// define once they fire, so a stream couldn't be used after TIMED_OUT. A
+// call on a socket with a timeout waits for it with net_poll's wait, up to
+// the timeout, and then makes the system call without waiting (poll.rig),
+// so TIMED_OUT is Network's own, the same on both systems, and the socket is
+// as it was. The timeouts are kept in a table at the module's scope, an
+// entry for each socket that has one, found by the socket's handle: a fixed
+// table of MAX_TIMED_SOCKETS entries, so keeping them allocates nothing,
+// and a socket whose timeout would be one more is NO_RESOURCES. A program
+// with that many sockets to serve waits on them with net_poll instead. An
+// entry goes when both timeouts are -1, when the socket is made
+// non-blocking, and when it is closed through Network; a socket the system
+// makes (open, accept) starts with none, in case its handle's last owner
+// was closed some other way.
+//
+// A timeout is for a blocking socket: a non-blocking one never waits. So
+// making a socket non-blocking drops its timeouts, and setting a timeout of
+// 0 or more makes it blocking. Each socket is so one of three: blocking,
+// blocking with a limit, or non-blocking, and the system's mode never has
+// to be asked, which Windows can't do.
+
+// The system's own handle for a socket: SOCKET on Windows, the descriptor
+// on Linux.
+#if OS == .WINDOWS {
+    SYSTEM_SOCKET :: u64;
+} else {
+    SYSTEM_SOCKET :: s32;
+}
+
+// A socket: the system's handle plus one, 0 for none (see the header).
+Socket :: struct {
+    stored: u64;
+}
+
+// The system's own handle of socket: SOCKET on Windows, the descriptor on
+// Linux. Meaningless for a socket that is none (stored 0), which gives the
+// system's invalid handle.
+socket_system_handle :: (socket: Socket) -> SYSTEM_SOCKET {
+    return cast,trunc(SYSTEM_SOCKET) (socket.stored - 1);
+}
+
+// A Socket holding the system's own handle, which the Socket then owns:
+// closing it closes the handle. Timeouts are kept by handle (see the
+// header): a handle that was a Network socket's and was closed some other
+// way, then made again by the system, may come with that socket's
+// timeouts. Close through Network, or set both timeouts (-1 for none) on
+// the Socket this gives.
+socket_from_system :: (handle: SYSTEM_SOCKET) -> Socket {
+    socket: Socket;
+    socket.stored = cast,trunc(u64) handle + 1;
+    return socket;
+}
+
+// Where socket is, on this machine: its address and port. For a listener
+// bound to port 0, the port the system chose. INVALID for a socket that is
+// none.
+local_endpoint :: (socket: Socket) -> Endpoint, Net_Error {
+    result, error := endpoint_of(socket, false);
+    return result, error;
+}
+
+// How much the system holds of what is received for socket, in bytes. The
+// system may round it, and Linux doubles it.
+set_receive_buffer :: (socket: Socket, bytes: int) -> Net_Error {
+    return set_int_option(socket, LEVEL_SOCKET, OPTION_RECEIVE_BUFFER, bytes);
+}
+
+// How much the system holds of what is sent from socket, in bytes. The
+// system may round it, and Linux doubles it.
+set_send_buffer :: (socket: Socket, bytes: int) -> Net_Error {
+    return set_int_option(socket, LEVEL_SOCKET, OPTION_SEND_BUFFER, bytes);
+}
+
+// Makes socket non-blocking (on), so a call that would wait gives
+// WOULD_BLOCK at once, or blocking again (off). Making it non-blocking drops
+// its read and write timeouts (see the header). A stream tcp_connect_start
+// gives is non-blocking; one tcp_accept gives is blocking, whatever the
+// listener's mode.
+set_non_blocking :: (socket: Socket, on: bool) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    error := sys_set_blocking(handle, !on);
+    if error != .NONE { return error; }
+    if on { forget_timeouts(socket); }
+    return .NONE;
+}
+
+// The longest a read on socket waits, in milliseconds: stream_read,
+// tcp_accept, udp_receive and udp_receive_from give TIMED_OUT when nothing
+// came in that time, and the socket goes on working. -1: no limit, the
+// default. 0 doesn't wait. A timeout longer than MAX_TIMEOUT_MS (about 24.8
+// days) is that long; one below -1 is INVALID. A timeout of 0 or more makes
+// the socket blocking (see the header). NO_RESOURCES when MAX_TIMED_SOCKETS
+// sockets have timeouts already.
+set_read_timeout :: (socket: Socket, ms: int) -> Net_Error {
+    return set_timeout(socket, ms, true);
+}
+
+// The longest a write on socket waits for the system to take more, in
+// milliseconds: stream_write, udp_send and udp_send_to give TIMED_OUT when
+// it took nothing in that time, and stream_write_all when one of its waits
+// runs out, having written part. The socket goes on working. As
+// set_read_timeout for the values.
+set_write_timeout :: (socket: Socket, ms: int) -> Net_Error {
+    return set_timeout(socket, ms, false);
+}
+
+// The most sockets that have a read or write timeout at one time (see the
+// header).
+MAX_TIMED_SOCKETS :: 1024;
+
+// The system's own code (errno, or WSAGetLastError's) of the last failure
+// that was given as OTHER, for a program that wants to say more. 0 before
+// there was one.
+net_last_system_error :: () -> s32 {
+    return last_other_error;
+}
+
+// The module's own from here on (spec 2.14).
+#scope_module
+
+// Room for any sockaddr: the system's largest is 128 bytes, held in words
+// so it is 8-aligned.
+Sockaddr :: struct {
+    words: [16]u64;
+}
+
+// sockaddr_in's size, and sockaddr_in6's (see the header).
+SOCKADDR_IN_SIZE :: 16;
+SOCKADDR_IN6_SIZE :: 28;
+
+// Whether socket is open, and if so its system handle in handle.
+handle_of :: (socket: Socket, handle: *SYSTEM_SOCKET) -> bool {
+    if socket.stored == 0 { return false; }
+    handle.* = socket_system_handle(socket);
+    return true;
+}
+
+// Writes endpoint as a sockaddr to storage (all of it zeroed first): the
+// sockaddr's length in bytes.
+write_sockaddr :: (endpoint: Endpoint, storage: *Sockaddr) -> s32 {
+    zero: Sockaddr;
+    storage.* = zero;
+    bytes := cast(*u8) *storage.words[0];
+    address := endpoint.address;
+    bytes[2] = cast(u8) (endpoint.port >> 8);
+    bytes[3] = cast(u8) (endpoint.port & 255);
+    if address.family == .IPV4 {
+        bytes[0] = cast(u8) AF_INET;
+        copy_memory(*bytes[4], *address.bytes[0], 4);
+        return SOCKADDR_IN_SIZE;
+    }
+    bytes[0] = cast(u8) AF_INET6;
+    copy_memory(*bytes[8], *address.bytes[0], 16);
+    scope := address.scope_id;
+    bytes[24] = cast(u8) (scope & 255);
+    bytes[25] = cast(u8) ((scope >> 8) & 255);
+    bytes[26] = cast(u8) ((scope >> 16) & 255);
+    bytes[27] = cast(u8) ((scope >> 24) & 255);
+    return SOCKADDR_IN6_SIZE;
+}
+
+// Reads a sockaddr the system wrote into storage as an endpoint: false for
+// a family that isn't IPv4 or IPv6.
+read_sockaddr :: (storage: *Sockaddr, endpoint: *Endpoint) -> bool {
+    bytes := cast(*u8) *storage.words[0];
+    family := cast(int) bytes[0] | (cast(int) bytes[1] << 8);
+    result: Endpoint;
+    result.port = (cast(u16) bytes[2] << 8) | cast(u16) bytes[3];
+    if family == AF_INET {
+        result.address.family = .IPV4;
+        copy_memory(*result.address.bytes[0], *bytes[4], 4);
+    } else if family == AF_INET6 {
+        result.address.family = .IPV6;
+        copy_memory(*result.address.bytes[0], *bytes[8], 16);
+        result.address.scope_id = cast(u32) bytes[24] | (cast(u32) bytes[25] << 8) | (cast(u32) bytes[26] << 16) | (cast(u32) bytes[27] << 24);
+    } else {
+        return false;
+    }
+    endpoint.* = result;
+    return true;
+}
+
+// The system's number for an address family.
+system_family :: (family: Address_Family) -> s32 {
+    if family == .IPV6 { return AF_INET6; }
+    return AF_INET;
+}
+
+// A new socket of family and kind (SOCK_STREAM or SOCK_DGRAM), or a zeroed
+// one and why not.
+open_socket :: (family: Address_Family, kind: s32) -> Socket, Net_Error {
+    handle, error := sys_socket(system_family(family), kind);
+    if error != .NONE {
+        none: Socket;
+        return none, error;
+    }
+    socket := socket_from_system(handle);
+    forget_timeouts(socket);
+    return socket, .NONE;
+}
+
+// Closes socket if it is open, and makes it none, so closing twice does
+// nothing. Its timeouts go with it.
+close_socket :: (socket: *Socket) {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket.*, *handle) { return; }
+    forget_timeouts(socket.*);
+    sys_close(handle);
+    socket.stored = 0;
+}
+
+// Binds socket to endpoint. An IPv4-mapped address is none of an IPv6
+// socket's, which is IPv6 only: ADDRESS_NOT_AVAILABLE, with no call to the
+// system, which says it its own way (Linux INVALID).
+bind_endpoint :: (socket: Socket, endpoint: Endpoint) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    if is_ipv4_mapped(endpoint.address) { return .ADDRESS_NOT_AVAILABLE; }
+    storage: Sockaddr;
+    length := write_sockaddr(endpoint, *storage);
+    return sys_bind(handle, *storage, length);
+}
+
+// Where socket is (peer false) or what it is connected to (peer true).
+endpoint_of :: (socket: Socket, peer: bool) -> Endpoint, Net_Error {
+    result: Endpoint;
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return result, .INVALID; }
+    storage: Sockaddr;
+    length: s32 = 128;
+    error := sys_name(handle, *storage, *length, peer);
+    if error != .NONE { return result, error; }
+    if !read_sockaddr(*storage, *result) { return result, .OTHER; }
+    return result, .NONE;
+}
+
+// Sets an integer option of socket. A value that is not an s32 is INVALID.
+set_int_option :: (socket: Socket, level: s32, name: s32, value: int) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    if value < -2147483648 || value > 2147483647 { return .INVALID; }
+    return sys_set_option(handle, level, name, cast(s32) value);
+}
+
+// 1 for true, 0 for false: an option's integer.
+flag :: (on: bool) -> int {
+    if on { return 1; }
+    return 0;
+}
+
+// A socket's timeouts, in milliseconds, -1 for none: an entry of the table
+// (see the header), found by the socket's stored value.
+Timeouts :: struct {
+    stored: u64;
+    read_ms: int;
+    write_ms: int;
+}
+
+// The table of timeouts: its first timed_count entries are in use.
+timed: [MAX_TIMED_SOCKETS]Timeouts;
+timed_count := 0;
+
+// Where socket's entry is in the table, or -1.
+find_timeouts :: (socket: Socket) -> int {
+    for i: 0..timed_count - 1 {
+        if timed[i].stored == socket.stored { return i; }
+    }
+    return -1;
+}
+
+// Takes socket's entry out of the table, if it has one.
+forget_timeouts :: (socket: Socket) {
+    index := find_timeouts(socket);
+    if index < 0 { return; }
+    timed_count -= 1;
+    timed[index] = timed[timed_count];
+}
+
+// socket's read timeout (read true) or write timeout, -1 for none.
+timeout_of :: (socket: Socket, read: bool) -> int {
+    if timed_count == 0 { return -1; }
+    index := find_timeouts(socket);
+    if index < 0 { return -1; }
+    if read { return timed[index].read_ms; }
+    return timed[index].write_ms;
+}
+
+// Sets socket's read timeout (read true) or write timeout to ms, as
+// set_read_timeout says.
+set_timeout :: (socket: Socket, ms: int, read: bool) -> Net_Error {
+    handle: SYSTEM_SOCKET;
+    if !handle_of(socket, *handle) { return .INVALID; }
+    if ms < -1 { return .INVALID; }
+    limit := ms;
+    if limit > MAX_TIMEOUT_MS { limit = MAX_TIMEOUT_MS; }
+    index := find_timeouts(socket);
+    if limit == -1 {
+        if index < 0 { return .NONE; }
+        if read { timed[index].read_ms = -1; } else { timed[index].write_ms = -1; }
+        if timed[index].read_ms == -1 && timed[index].write_ms == -1 { forget_timeouts(socket); }
+        return .NONE;
+    }
+    if index < 0 && timed_count == MAX_TIMED_SOCKETS { return .NO_RESOURCES; }
+    error := sys_set_blocking(handle, true);
+    if error != .NONE { return error; }
+    if index < 0 {
+        index = timed_count;
+        timed_count += 1;
+        timed[index].stored = socket.stored;
+        timed[index].read_ms = -1;
+        timed[index].write_ms = -1;
+    }
+    if read { timed[index].read_ms = limit; } else { timed[index].write_ms = limit; }
+    return .NONE;
+}
