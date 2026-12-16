@@ -33,7 +33,7 @@
     "capabilities": {
         "untrustedWorkspaces": {
             "supported": "limited",
-            "description": "Building, running, debugging, checking as you type and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. The grammar, the snippets and the Libraries view's list work everywhere.",
+            "description": "Building, running, debugging and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. Errors as you type are shown everywhere, but in Restricted Mode with a rig from outside the workspace and without running the program's #run code. The grammar, the snippets and the Libraries view's list work everywhere.",
             "restrictedConfigurations": [
                 "rig.compilerPath"
             ]

@@ -122,6 +122,17 @@ set RIG_LINK=
 if "%1"=="release" set "RIG_LINK=-Wl,/PDBALTPATH:%%_PDB%%"
 
 if not exist bin mkdir bin
+rem An editor's rig lsp (Rig's VS Code extension) runs bin\rig.exe while
+rem Rig is built with its folder open, and Windows can't write over a
+rem running program, though it can rename one: the rig.exe there is moved
+rem aside to .build\old, under a name of its own, and the link writes a
+rem new one, which the editor then starts. The copies an earlier build
+rem moved there are deleted when they can be: one still running can't be,
+rem and stays till a later build (del names it on stdout, and says why on
+rem stderr: neither is shown).
+if not exist .build\old mkdir .build\old
+del /q .build\old\rig-*.exe >nul 2>nul
+if exist bin\rig.exe move /y bin\rig.exe .build\old\rig-%RANDOM%%RANDOM%.exe >nul || exit /b 1
 "%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% %RIG_LINK% -o bin\rig.exe || exit /b 1
 rem The unit tests: the whole compiler again, with the tests and their own main.
 "%CXX%" %FLAGS% tests\unit\unit.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\unit-tests.exe || exit /b 1

@@ -21,10 +21,12 @@
 //   rig.check), and its errors show as squiggles and in the Problems
 //   panel, every file's, open or not, without building. The extension gives
 //   it the settings rig.check, rig.checkTimeout and rig.main, and whether the
-//   workspace is trusted, and starts it again for another compiler. While
-//   rig.check is on, the tasks use the problem matcher `$rig-runtime`
-//   instead, which takes only a program's runtime errors, so a build
-//   doesn't list the compile errors twice;
+//   workspace is trusted: in Restricted Mode it runs no #run code, and only
+//   a rig from outside the workspace. It starts it again for another
+//   compiler, or the same one rebuilt. While rig.check is on, the tasks use
+//   the problem matcher `$rig-runtime` instead, which takes only a
+//   program's runtime errors, so a build doesn't list the compile errors
+//   twice;
 // - debugging: the debug type `rig`, which builds the file with the build
 //   task and then debugs the program with Microsoft's C/C++ extension
 //   (Visual Studio's debugger on Windows, gdb on Linux), and the command
@@ -157,9 +159,11 @@ function pathSetting(key, scope) {
 //    looked for on the PATH. On Windows a path may leave off the .exe, as
 //    a shell lets you.
 // 2. bin/rig.exe (Windows) or bin/rig in a workspace folder, the file's
-//    first: where this repository's build.bat and build.sh put it.
+//    first: where this repository's build.bat and build.sh put it. With
+//    `inFolders` false, not: rig lsp in Restricted Mode runs no rig of the
+//    workspace's (serverCompiler).
 // 3. rig on the PATH.
-function findCompiler(file, folder) {
+function findCompiler(file, folder, { inFolders = true } = {}) {
     const scope = file !== undefined ? vscode.Uri.file(file) : folder && folder.uri;
     const { setting, error } = pathSetting('compilerPath', scope);
     if (error) return { error };
@@ -196,7 +200,7 @@ function findCompiler(file, folder) {
     }
 
     const tried = [];
-    const folders = (vscode.workspace.workspaceFolders || []).slice();
+    const folders = inFolders ? (vscode.workspace.workspaceFolders || []).slice() : [];
     if (folder) folders.sort((a, b) => (a === folder ? -1 : b === folder ? 1 : 0));
     for (const f of folders) {
         const candidate = path.join(f.uri.fsPath, 'bin', windows ? 'rig.exe' : 'rig');
@@ -880,6 +884,13 @@ function debugFile(uri) {
 //   settings (serverSettings) as its initializationOptions. The extension
 //   starts in other windows too (to create a launch.json, say), where
 //   nothing runs and nothing is said.
+// - Restricted Mode. rig lsp runs there too, so a stranger's folder shows
+//   its errors, but without running a program's #run code (the setting
+//   runCompileTimeCode false), and only from a rig outside the workspace
+//   (serverCompiler): none is a line in the output channel Rig, not an
+//   error. Trust granted, the settings say so, and rig lsp checks every
+//   program again, its #run code run; or the folder's own bin/rig, allowed
+//   now, is another compiler, which restarts it.
 // - Settings. Whenever they may have changed, after a change of a setting
 //   rig lsp takes, of the workspace folders or of trust, they're worked
 //   out again, and sent as workspace/didChangeConfiguration when they're
@@ -889,7 +900,8 @@ function debugFile(uri) {
 //   unexpanded, paths relative to a folder rig lsp can't tell, one
 //   folder's value for every folder, and no trust.
 // - Restarts. Each such change finds the compiler again: another one stops
-//   rig lsp, and starts it anew from it.
+//   rig lsp, and starts it anew from it. So does the same one rebuilt,
+//   once a build is done writing its file (RigServer.watchCompiler).
 // - Failures. No compiler, or a rig lsp that can't start (rig can't run,
 //   or it's from before rig lsp), is said once, with the button to the
 //   setting rig.compilerPath, by the extension alone: the client neither
@@ -993,17 +1005,54 @@ function serverSettings() {
     };
 }
 
+// `file`'s real path, links followed and, on Windows, short names (8.3)
+// made long, as the system names it; `file` resolved, as it is, when it
+// can't be followed (it's gone).
+function realPath(file) {
+    try {
+        return fs.realpathSync.native(file);
+    } catch {
+        return path.resolve(file);
+    }
+}
+
 // The compiler rig lsp runs, as { compiler }, or { error } saying why
 // there's none: the one a build in the first workspace folder would use
-// (findCompiler), or with no folder open, the window's. In Restricted Mode
-// there's none, as rig doesn't run there, with `quiet`: nothing is wrong,
-// so that's said in the output channel Rig, not shown.
+// (findCompiler), or with no folder open, the window's.
+//
+// In Restricted Mode rig lsp runs too, but runs no program's #run code
+// (serverSettings), and rig itself mustn't come from the workspace, which
+// may be a stranger's: findCompiler doesn't look in the folders' bin, and
+// a compiler it finds whose real path is in a workspace folder's is
+// refused. That's a PATH entry into a folder, or a link into one; or the
+// user's rig.compilerPath with ${workspaceFolder} or a relative path, the
+// only one VS Code gives then (rig.compilerPath is a restricted setting,
+// package.json). None, or one refused, is { error, quiet: true }: nothing
+// is wrong, so it's said in the output channel Rig, not shown.
 function serverCompiler() {
-    if (!vscode.workspace.isTrusted) {
-        return { error: "rig lsp isn't started in Restricted Mode: trust the workspace to see its errors as you type.", quiet: true };
-    }
     const folders = vscode.workspace.workspaceFolders || [];
-    return findCompiler(undefined, folders[0]);
+    if (vscode.workspace.isTrusted) return findCompiler(undefined, folders[0]);
+    const found = findCompiler(undefined, folders[0], { inFolders: false });
+    if (found.error) {
+        // A wrong setting is said as it is; with none, that the PATH holds no
+        // rig, rather than findCompiler's list of what it tried.
+        const { setting, error } = pathSetting('compilerPath', folders[0] && folders[0].uri);
+        const why =
+            setting || error
+                ? `. ${found.error}`
+                : ": there's no rig outside the workspace (on the PATH or in your user settings' rig.compilerPath).";
+        return { error: `rig lsp isn't started in Restricted Mode${why}`, quiet: true };
+    }
+    const real = realPath(found.compiler);
+    if (folders.some((folder) => isInside(real, realPath(folder.uri.fsPath)))) {
+        return {
+            error:
+                `rig lsp isn't started in Restricted Mode with ${found.compiler}, which is in the workspace: ` +
+                "trust the workspace, or put rig on the PATH or in your user settings' rig.compilerPath.",
+            quiet: true,
+        };
+    }
+    return found;
 }
 
 // What workspace/didChangeWatchedFiles calls a file that changed (the
@@ -1043,9 +1092,9 @@ class RigClient extends LanguageClient {
 }
 
 // rig lsp, run through the language client (see the section's comment).
-// Each of start(), refresh(), rigFilesChanged(), lockChanged() and stop()
-// queues its work behind what's queued already (run), and resolves once
-// it's done.
+// Each of start(), refresh(), restart(), rigFilesChanged(), lockChanged()
+// and stop() queues its work behind what's queued already (run), and
+// resolves once it's done.
 class RigServer {
     // `output` is the output channel Rig, where what isn't wrong is said.
     constructor(output) {
@@ -1059,6 +1108,9 @@ class RigServer {
         this.toldMissing = false; // said that there's no compiler, till rig.compilerPath changes
         this.toldQuiet = undefined; // the line said in the channel Rig of why there's none, till another
         this.timer = undefined;   // binChanged's wait for a build to be done
+        this.watcher = null;      // the watcher of the compiler's file (watchCompiler), or null
+        this.watched = null;      // the compiler it watches
+        this.rebuilt = undefined; // its wait for a build to be done writing the compiler
     }
 
     // Queues `work`, which runs once everything queued before it is done,
@@ -1093,6 +1145,7 @@ class RigServer {
         if (found.error) {
             await this.stopClient();
             this.compiler = null;
+            this.watchCompiler(null);
             this.tell(found);
             return;
         }
@@ -1103,7 +1156,49 @@ class RigServer {
         }
         await this.stopClient();
         this.compiler = found.compiler;
+        this.watchCompiler(found.compiler);
         await this.startClient(found.compiler);
+    }
+
+    // Watches the file of `compiler` (null: none), the one rig lsp runs or
+    // failed to start, for a build writing it: building Rig with its own
+    // repository open writes the bin/rig the server runs (build.bat moves
+    // a running rig.exe aside first, which Windows lets it do, where it
+    // can't write over one). Once the file has stopped changing for
+    // COMPILER_DELAY, the build is done with it, and rig lsp is started
+    // anew from it (restart). A delete does nothing: the build's create
+    // follows. The compiler watched already keeps its watcher.
+    watchCompiler(compiler) {
+        if (compiler && this.watched && samePath(compiler, this.watched)) return;
+        clearTimeout(this.rebuilt);
+        if (this.watcher) this.watcher.dispose();
+        this.watcher = null;
+        this.watched = compiler;
+        if (!compiler) return;
+        // A pattern of its directory, for the one name: a compiler outside
+        // the workspace (on the PATH, say) is watched as well as one in it.
+        const watcher = vscode.workspace.createFileSystemWatcher(
+            new vscode.RelativePattern(vscode.Uri.file(path.dirname(compiler)), path.basename(compiler)),
+        );
+        const written = () => {
+            clearTimeout(this.rebuilt);
+            this.rebuilt = setTimeout(() => this.restart(), COMPILER_DELAY);
+        };
+        watcher.onDidCreate(written);
+        watcher.onDidChange(written);
+        this.watcher = watcher;
+    }
+
+    // Starts rig lsp anew from its compiler, rebuilt: as for another one, the
+    // running rig lsp stops first, and one that failed to start is tried
+    // again. The compiler is looked for again too, and may be another by now.
+    restart() {
+        return this.run(async () => {
+            if (this.stopped || !this.compiler) return;
+            await this.stopClient();
+            this.compiler = null;
+            await this.update();
+        });
     }
 
     // Says why there's no compiler: in Restricted Mode, a line in the
@@ -1229,6 +1324,7 @@ class RigServer {
     stop() {
         this.stopped = true;
         clearTimeout(this.timer);
+        this.watchCompiler(null);
         return this.run(() => this.stopClient());
     }
 
@@ -1958,7 +2054,10 @@ function activate(context) {
                 server.refresh();
             }
         }),
-        // Trusted, rig lsp may start, and runs the programs' #run code.
+        // Trusted, rig lsp runs the programs' #run code: the same compiler
+        // gets runCompileTimeCode true, and checks every program again; the
+        // folder's bin/rig, which Restricted Mode passed over, is another,
+        // and restarts it (refresh). One may start now, if none could.
         vscode.workspace.onDidGrantWorkspaceTrust(() => {
             server.refresh();
             libraries.refresh();

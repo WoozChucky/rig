@@ -3128,10 +3128,17 @@ check('package.json says the extension is limited in an untrusted workspace', ()
     // Without this, VS Code may turn the whole extension off in Restricted
     // Mode, grammar and snippets included. With it, only what runs code is
     // held back: the tasks (VS Code's own rule), the commands (extension.js
-    // checks), and a workspace's rig.compilerPath (VS Code ignores it).
+    // checks), rig lsp's #run code (runCompileTimeCode), and a workspace's
+    // rig.compilerPath (VS Code ignores it). The description says what
+    // still works, and how.
     const trust = ((readJson('package.json').capabilities || {}).untrustedWorkspaces) || {};
     assert.strictEqual(trust.supported, 'limited');
-    assert.ok(trust.description, 'untrustedWorkspaces has no description');
+    assert.strictEqual(
+        trust.description,
+        'Building, running, debugging and adding, removing or fetching libraries need a trusted workspace: they run rig and the program it builds. ' +
+            'Errors as you type are shown everywhere, but in Restricted Mode with a rig from outside the workspace and without running the program\'s #run code. ' +
+            'The grammar, the snippets and the Libraries view\'s list work everywhere.',
+    );
     assert.deepStrictEqual(trust.restrictedConfigurations, ['rig.compilerPath']);
 });
 
@@ -4946,6 +4953,247 @@ check('a rig lsp the client is starting again is stopped once that start is over
     });
 });
 
+// Runs `fn` with the PATH `dirs`, its directories, and puts the PATH back.
+async function withSearchPath(dirs, fn) {
+    const searched = process.env.PATH;
+    process.env.PATH = dirs.join(path.delimiter);
+    try {
+        return await fn();
+    } finally {
+        process.env.PATH = searched;
+    }
+}
+
+// The compiler's file name: rig.exe on Windows, rig elsewhere.
+const RIG_FILE = process.platform === 'win32' ? 'rig.exe' : 'rig';
+
+// What the output channel Rig says when rig lsp doesn't start in Restricted
+// Mode: there's no rig outside the workspace, or the one found (`rig`) is in
+// it.
+const NO_OUTSIDE_RIG =
+    "rig lsp isn't started in Restricted Mode: there's no rig outside the workspace (on the PATH or in your user settings' rig.compilerPath).";
+const inWorkspace = (rig) =>
+    `rig lsp isn't started in Restricted Mode with ${rig}, which is in the workspace: ` +
+    "trust the workspace, or put rig on the PATH or in your user settings' rig.compilerPath.";
+
+// In Restricted Mode rig lsp still checks, without running a program's #run
+// code: runCompileTimeCode is false from the very first initialize. rig
+// itself mustn't come from the folder, which may be a stranger's: the
+// folder's bin/rig, which a build in a trusted one would run, is passed
+// over for the PATH's, outside it. Nothing is wrong, so nothing is said.
+check('in Restricted Mode rig lsp runs no #run, with a rig from outside the workspace', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const folder = path.join(dir, 'ws');
+        fakeRig(folder);
+        const outside = fakeRig(dir, path.join('path', RIG_FILE));
+        stub.folders = [fakeFolder(folder)];
+        stub.trusted = false;
+        await withSearchPath([path.dirname(outside)], () =>
+            withActivation(async (server) => {
+                assert.strictEqual(stub.clients.length, 1);
+                const [client] = stub.clients;
+                assert.strictEqual(server.client, client);
+                assert.ok(client.started);
+                assert.strictEqual(client.serverOptions.command, outside);
+                assert.deepStrictEqual(client.initialized, { ...DEFAULT_SETTINGS, runCompileTimeCode: false });
+                assert.strictEqual(client.clientOptions.initializationOptions().runCompileTimeCode, false);
+                assert.deepStrictEqual([stub.errors, stub.output], [[], []]);
+            }),
+        );
+    });
+});
+
+// Every way to a compiler in the workspace is refused in Restricted Mode:
+// a user rig.compilerPath with ${workspaceFolder} or a relative path (a
+// workspace's own isn't given, VS Code's rule), a PATH entry into the
+// folder, and one that's a link into it, as its real path shows. That's no
+// error: one line in the output channel Rig, once, however often the
+// server looks again; and so is there being no rig outside at all, or a
+// user rig.compilerPath naming none.
+check('in Restricted Mode a rig inside the workspace isn\'t run, and that\'s said once, quietly', async () => {
+    await withAsyncScratch(async (dir) => {
+        const folder = path.join(dir, 'ws');
+        const rig = fakeRig(folder);
+        const link = path.join(dir, 'link');
+        fs.symlinkSync(path.dirname(rig), link, 'junction');
+        const nothere = path.join(dir, 'nothere', RIG_FILE);
+        const cases = [
+            ['no rig outside', '', [], NO_OUTSIDE_RIG],
+            [
+                'a rig.compilerPath that isn\'t there',
+                nothere,
+                [],
+                `rig lsp isn't started in Restricted Mode. The setting rig.compilerPath is "${nothere}", but ${nothere} isn't a program.`,
+            ],
+            ['${workspaceFolder}', '${workspaceFolder}/bin/rig', [], inWorkspace(rig)],
+            ['a relative rig.compilerPath', 'bin/rig', [], inWorkspace(rig)],
+            ['a PATH entry in the folder', '', [path.dirname(rig)], inWorkspace(rig)],
+            ['a PATH entry linked into it', '', [link], inWorkspace(path.join(link, RIG_FILE))],
+        ];
+        for (const [what, setting, searched, line] of cases) {
+            reset();
+            stub.folders = [fakeFolder(folder)];
+            stub.trusted = false;
+            stub.compilerPath = setting;
+            await withSearchPath(searched, () =>
+                withActivation(async (server) => {
+                    assert.deepStrictEqual([stub.clients.length, server.client], [0, null], what);
+                    assert.deepStrictEqual(stub.errors, [], what);
+                    assert.deepStrictEqual(stub.output, [line], what);
+                    await server.refresh();
+                    fire('configuration', settingsChanged('rig.check'));
+                    fire('folders', { added: [], removed: [] });
+                    await server.start();
+                    assert.deepStrictEqual(stub.output, [line], `${what}: said again`);
+                    assert.strictEqual(stub.clients.length, 0, what);
+                }),
+            );
+        }
+    });
+});
+
+// Trust granted, rig lsp runs #run code: the same compiler gets the settings
+// again, runCompileTimeCode true, and checks every program again. The
+// folder's bin/rig, allowed now, is another compiler, and restarts it; with
+// none running before, it starts it.
+check('granting trust checks again with #run, or restarts with the folder\'s rig', async () => {
+    await withAsyncScratch(async (dir) => {
+        const folder = path.join(dir, 'ws');
+        fs.mkdirSync(folder);
+        const outside = fakeRig(dir, path.join('path', RIG_FILE));
+        const sent = (settings) => ({ method: 'workspace/didChangeConfiguration', params: { settings: { rig: settings } } });
+        const untrusted = { ...DEFAULT_SETTINGS, runCompileTimeCode: false };
+
+        // The PATH's rig the only one: the same rig lsp, told.
+        reset();
+        stub.folders = [fakeFolder(folder)];
+        stub.trusted = false;
+        await withSearchPath([path.dirname(outside)], () =>
+            withActivation(async (server) => {
+                const [client] = stub.clients;
+                assert.deepStrictEqual(client.initialized, untrusted);
+                stub.trusted = true;
+                fire('trust');
+                await server.start();
+                assert.strictEqual(stub.clients.length, 1, 'restarted for the same compiler');
+                assert.deepStrictEqual(client.notifications, [sent(DEFAULT_SETTINGS)]);
+                assert.deepStrictEqual(stub.errors, []);
+            }),
+        );
+
+        // The folder's bin/rig there too: rig lsp starts anew from it.
+        const rig = fakeRig(folder);
+        reset();
+        stub.folders = [fakeFolder(folder)];
+        stub.trusted = false;
+        await withSearchPath([path.dirname(outside)], () =>
+            withActivation(async (server) => {
+                stub.trusted = true;
+                fire('trust');
+                await server.start();
+                assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0', 'start 1', 'started 1']);
+                assert.deepStrictEqual(stub.clients.map((c) => c.serverOptions.command), [outside, rig]);
+                assert.deepStrictEqual(stub.clients.map((c) => c.initialized), [untrusted, DEFAULT_SETTINGS]);
+                assert.strictEqual(server.client, stub.clients[1]);
+                assert.deepStrictEqual(stub.clients[0].notifications, [], 'the stopped rig lsp was told');
+            }),
+        );
+
+        // No rig outside: none ran, and the folder's starts it.
+        reset();
+        stub.folders = [fakeFolder(folder)];
+        stub.trusted = false;
+        await withSearchPath([], () =>
+            withActivation(async (server) => {
+                assert.deepStrictEqual([stub.clients.length, stub.output], [0, [NO_OUTSIDE_RIG]]);
+                stub.trusted = true;
+                fire('trust');
+                await server.start();
+                assert.strictEqual(stub.clients.length, 1);
+                assert.strictEqual(server.client, stub.clients[0]);
+                assert.strictEqual(stub.clients[0].serverOptions.command, rig);
+                assert.deepStrictEqual(stub.clients[0].initialized, DEFAULT_SETTINGS);
+                assert.deepStrictEqual(stub.errors, []);
+            }),
+        );
+    });
+});
+
+// A build writes the compiler rig lsp runs (building Rig, with its own
+// repository open): it restarts, from the new one, once the file has
+// stopped changing for a second, so a rig half written never starts. A
+// delete does nothing, since the build's create follows (build.bat moves the
+// running rig.exe aside first). One that couldn't start is tried again once
+// rebuilt. Another compiler is watched instead; none is watched once the
+// extension stops.
+check('a rebuilt compiler restarts rig lsp, once its file has stopped changing', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        loadExtension();
+        const first = activated.watchers.length;
+        const name = `${path.dirname(rig)}|${path.basename(rig)}`;
+        const watchers = () => activated.watchers.slice(first).filter((w) => w.name === name);
+        await withActivation(async (server) => {
+            assert.strictEqual(watchers().length, 1, "no watcher of the compiler's file");
+            const [watcher] = watchers();
+            assert.ok(watcher.pattern instanceof RelativePattern);
+            assert.strictEqual(watcher.pattern.base.fsPath, path.dirname(rig));
+            assert.strictEqual(watcher.pattern.pattern, path.basename(rig));
+            for (let i = 0; i < 3; i++) {
+                if (i) await sleep(300);
+                fire(`watch:change:${name}`, fileUri(rig));
+            }
+            await sleep(700);
+            assert.strictEqual(stub.clients.length, 1, 'restarted while the build still wrote it');
+            await until('the restart', () => stub.clients.length === 2);
+            await server.start();
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'started 0', 'stop 0', 'start 1', 'started 1']);
+            assert.strictEqual(server.client, stub.clients[1]);
+            assert.strictEqual(stub.clients[1].serverOptions.command, rig);
+            assert.deepStrictEqual(watchers().filter((w) => !w.disposed), [watcher], 'the compiler is watched twice');
+
+            fire(`watch:delete:${name}`, fileUri(rig));
+            await sleep(1300);
+            assert.strictEqual(stub.clients.length, 2, 'a delete restarted rig lsp');
+
+            // A rebuilt rig that can't start is said, and the next build's
+            // tried.
+            stub.clientStart = new Error('spawn EINVAL');
+            fire(`watch:create:${name}`, fileUri(rig));
+            await until('the failed restart', () => stub.clients.length === 3);
+            await server.start();
+            assert.strictEqual(server.client, null);
+            assert.deepStrictEqual(stub.errors, [`Rig: couldn't run ${rig}: spawn EINVAL. A rig from 0.6.0 or before has no rig lsp; update it.`]);
+            stub.clientStart = undefined;
+            fire(`watch:change:${name}`, fileUri(rig));
+            await until('the next restart', () => stub.clients.length === 4);
+            await server.start();
+            assert.strictEqual(server.client, stub.clients[3]);
+            assert.ok(stub.clients[3].started);
+
+            // Another compiler: the first is no longer watched, and its
+            // changes restart nothing.
+            const other = fakeRig(dir, path.join('other', RIG_FILE));
+            stub.compilerPath = other;
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            await server.start();
+            assert.strictEqual(stub.clients.length, 5);
+            assert.ok(watcher.disposed, 'the old compiler is still watched');
+            const otherName = `${path.dirname(other)}|${path.basename(other)}`;
+            const otherWatchers = activated.watchers.slice(first).filter((w) => w.name === otherName);
+            assert.strictEqual(otherWatchers.length, 1, 'the new compiler isn\'t watched');
+            fire(`watch:change:${name}`, fileUri(rig));
+            await sleep(1300);
+            assert.strictEqual(stub.clients.length, 5, 'the old compiler restarted rig lsp');
+            await loadExtension().deactivate();
+            assert.ok(otherWatchers[0].disposed, 'the compiler is watched after the extension stopped');
+        });
+    });
+});
+
 // deactivate, which VS Code awaits, stops rig lsp and resolves once it has
 // stopped; nothing starts it again after.
 check('deactivate stops rig lsp', async () => {
@@ -5260,6 +5508,29 @@ check('rig lsp, started as the extension starts it, shows a program\'s errors in
         assert.deepStrictEqual(shownDiagnostics(first.get(file('tests/t.rig'))), [[0, 13, 0, 17, "unknown identifier 'nope'"]], where);
         for (const name of ['main.rig', 'world.rig', 'run.rig', 'tests/t.rig']) {
             assert.deepStrictEqual(cleared.get(file(name)), [], `${name}'s errors weren't cleared${where}`);
+        }
+        assert.strictEqual(status, 0, where);
+    });
+});
+
+// In Restricted Mode, with a rig from outside the folder (this repository's,
+// as a user's rig.compilerPath), rig lsp checks without running #run code:
+// run.rig's #run doesn't end the check, and its own error is found.
+check('in Restricted Mode rig lsp, started as the extension starts it, runs no #run code', async () => {
+    const rig = realRig();
+    await withAsyncScratch(async (dir) => {
+        const file = serverFolder(dir);
+        reset();
+        stub.compilerPath = rig;
+        stub.folders = [fakeFolder(dir)];
+        stub.trusted = false;
+        const { phases, status, log } = await runServer(dir);
+        const [first] = phases;
+        const where = `\nrig lsp's log:\n${log}`;
+        assert.deepStrictEqual(shownDiagnostics(first.get(file('run.rig'))), [[3, 18, 3, 24, "unknown identifier 'nosuch'"]], where);
+        assert.deepStrictEqual(shownDiagnostics(first.get(file('main.rig'))), [[3, 20, 3, 26, "unknown identifier 'nosuch'"]], where);
+        for (const [name, diagnostics] of first) {
+            for (const d of diagnostics) assert.doesNotMatch(d.message, /exit status 3/, `${name}${where}`);
         }
         assert.strictEqual(status, 0, where);
     });
