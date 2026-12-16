@@ -14,7 +14,7 @@
 // them, one a line (spec 7.11, Diagnostic.context).
 //
 // Errors are collected, not printed at once: the compiler keeps going after
-// one (an editor's live check needs that: rig check --stdin or
+// one (an editor needs that: rig lsp-check, or rig check --stdin or
 // --stdin-for, spec 10.1) and prints them all at the end, sorted by file
 // (in load order), then line and column (diag_sort).
 

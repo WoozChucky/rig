@@ -193,7 +193,7 @@ If none is there, an error says what was tried, with a button that opens the set
 
 The setting `rig.main` (File > Preferences > Settings, search "rig") names a main file of a workspace folder's program, which `rig lsp` checks as a program whatever it holds. It's read for each workspace folder, so each can have its own: in its `.vscode/settings.json`, or in the folder's settings of a workspace of several folders. It's a path to the file, relative to the folder unless it's absolute; `${workspaceFolder}` and a leading `~` work, as in `rig.compilerPath`. The extension gives `rig lsp` each folder's, absolute, in the folders' order. When it's empty, the default, `rig lsp` finds the folder's programs by itself (above).
 
-So it's needed only for a program `rig lsp` wouldn't find: one whose main file another file of the folder loads too. A setting that doesn't name a `.rig` file, or names one that isn't there, is said once, with a button that opens the setting, and is left out; changing the setting says it again if the new one is wrong too, and a file created where it points is checked once it's there.
+So it's needed only for a program `rig lsp` wouldn't find by itself: one whose main file another file of the folder loads too, or one outside the workspace folders, under a directory whose name starts with `.`, or left out by `rig.exclude`. A setting that doesn't name a `.rig` file, or names one that isn't there, is said once, with a button that opens the setting, and is left out; changing the setting says it again if the new one is wrong too, and a file created where it points is checked once it's there.
 
 ## Inlay hints: `rig.inlayHints`
 

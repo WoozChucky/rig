@@ -190,7 +190,7 @@ int lsp_loop(Lsp_Server *server);
 // doesn't touch until the run is posted. The child's side:
 // - Its command line is setup.checker, nothing added. Its directory is the
 //   workspace folder holding the program's main file, else that file's own
-//   directory, as the editor's live check runs rig.
+//   directory.
 // - Its stdin, closed once written, is one JSON object, keys in this order
 //   (check_input): {"main":PATH,"mode":MODE,"run_compile_time_code":BOOL,
 //   "overlays":{PATH:TEXT,...}}, each PATH absolute with the host's
