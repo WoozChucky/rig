@@ -15,12 +15,12 @@
 //   (rig.buildFile, rig.runFile), which start those same tasks, so a build
 //   shows its output and errors in one place however it was started;
 // - the language server: `rig lsp`, Rig's own, started through Microsoft's
-//   language client (vscode-languageclient) for the window, with the
-//   compiler a build uses. It checks every program of the workspace as you
-//   type or when a file is saved (the setting rig.check), and its errors
-//   show as squiggles and in the Problems panel, every file's, open or
-//   not, without building. The extension gives it
-//   the settings rig.check, rig.checkTimeout and rig.main, and whether the
+//   language client (vscode-languageclient) for the window, in a Rig
+//   workspace, with the compiler a build uses. It checks every program of
+//   the workspace as you type or when a file is saved (the setting
+//   rig.check), and its errors show as squiggles and in the Problems
+//   panel, every file's, open or not, without building. The extension gives
+//   it the settings rig.check, rig.checkTimeout and rig.main, and whether the
 //   workspace is trusted, and starts it again for another compiler. While
 //   rig.check is on, the tasks use the problem matcher `$rig-runtime`
 //   instead, which takes only a program's runtime errors, so a build
@@ -49,7 +49,7 @@
 'use strict';
 
 const vscode = require('vscode');
-const { LanguageClient, TransportKind, RevealOutputChannelOn } = require('vscode-languageclient/node');
+const { LanguageClient, TransportKind, RevealOutputChannelOn, State, ErrorAction, CloseAction } = require('vscode-languageclient/node');
 const child_process = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -861,9 +861,12 @@ function debugFile(uri) {
 // matcher owns), and turns on whatever else it announces it can do. One
 // server serves the window, every workspace folder. RigServer runs it:
 //
-// - Start. When the extension starts, rig lsp runs from the compiler the
-//   first folder's build would use (serverCompiler), in that folder, with
-//   the settings (serverSettings) as its initializationOptions.
+// - Start. Once the workspace is a Rig one (as the Libraries view shows it:
+//   activate's `relevant`), rig lsp runs from the compiler the first
+//   folder's build would use (serverCompiler), in that folder, with the
+//   settings (serverSettings) as its initializationOptions. The extension
+//   starts in other windows too (to create a launch.json, say), where
+//   nothing runs and nothing is said.
 // - Settings. Whenever they may have changed, after a change of a setting
 //   rig lsp takes, of the workspace folders or of trust, they're worked
 //   out again, and sent as workspace/didChangeConfiguration when they're
@@ -875,12 +878,15 @@ function debugFile(uri) {
 //   rig lsp, and starts it anew from it.
 // - Failures. No compiler, or a rig lsp that can't start (rig can't run,
 //   or it's from before rig lsp), is said once, with the button to the
-//   setting rig.compilerPath. One that stops later is the client's to
-//   start again, and to say so when it gives up.
+//   setting rig.compilerPath, by the extension alone: the client neither
+//   says it nor starts it again (RigClient). One that stops later is the
+//   client's to start again, and to say so when it gives up.
 //
 // Starting, the changes and stopping run one at a time, in order, each once
 // the one before is done: a change while rig lsp starts waits for it, so
-// there are never two, and one stopped is sent nothing more.
+// there are never two, and one stopped is sent nothing more. A client
+// starting rig lsp again after a crash is stopped once that start is over
+// (stopClient), so it doesn't run on beside a new one.
 
 // The setting rig.check, the window's: 'onType', 'onSave' or 'off', and
 // onType for whatever else settings.json may hold.
@@ -894,12 +900,14 @@ function checkSetting() {
 // it, 0 for no limit. A #run runs code while checking (spec 7.8), and that
 // code may never finish. The settings editor holds the setting to a number
 // of at least 0, but settings.json may hold anything: what isn't such a
-// number is the default, 10. One too big for a double (1e400) reads as
-// Infinity, which JSON can't send: that's no limit.
+// number is the default, 10. rig lsp takes no limit longer than 2^63 ms,
+// and keeps its own for one that is: a limit of 2^62 ms (some 146 million
+// years) or more is sent as no limit, as is one too big for a double
+// (1e400), which reads as Infinity, which JSON can't send.
 function checkTimeout(uri) {
     const seconds = vscode.workspace.getConfiguration('rig', uri).get('checkTimeout', 10);
     if (typeof seconds !== 'number' || !(seconds >= 0)) return 10;
-    return Number.isFinite(seconds) ? seconds : 0;
+    return seconds * 1000 < 2 ** 62 ? seconds : 0;
 }
 
 // The setting rig.main of the workspace folder `folder`: {} when it's
@@ -977,6 +985,33 @@ function serverCompiler() {
 // protocol's FileChangeType.Changed).
 const FILE_CHANGED = 2;
 
+// The language client, but for what it does while the extension starts it
+// or stops it, when `running` is false. By default it starts again a rig
+// lsp that stops, even one that stops as it starts (a rig from before rig
+// lsp prints its usage and exits), four times; and it shows its own errors
+// as messages whatever revealOutputChannelOn says: that it couldn't start
+// it, each time. Until the extension's start of it is over, and once the
+// extension stops it, it starts nothing again, and what it would show
+// goes to its log alone: the extension says a start that failed itself,
+// once. In between, a rig lsp that stops is the client's to handle, as it
+// would by default.
+class RigClient extends LanguageClient {
+    constructor(id, name, serverOptions, clientOptions) {
+        // The handler's answers need the client, made by super().
+        const handler = {};
+        super(id, name, serverOptions, { ...clientOptions, errorHandler: handler });
+        this.running = false;
+        const defaults = this.createDefaultErrorHandler();
+        handler.error = (error, message, count) =>
+            this.running ? defaults.error(error, message, count) : { action: ErrorAction.Continue, handled: true };
+        handler.closed = () => (this.running ? defaults.closed() : { action: CloseAction.DoNotRestart, handled: true });
+    }
+
+    error(message, data, showNotification) {
+        super.error(message, data, this.running ? showNotification : false);
+    }
+}
+
 // rig lsp, run through the language client (see the section's comment).
 // Each of start(), refresh(), lockChanged() and stop() queues its work
 // behind what's queued already (run), and resolves once it's done.
@@ -988,6 +1023,7 @@ class RigServer {
         this.compiler = null;     // the compiler it runs, or failed to start; null when none was found
         this.sent = undefined;    // the settings rig lsp last got, as JSON
         this.queue = Promise.resolve(); // the end of the work queued (run)
+        this.wanted = false;      // start() was called: the workspace is a Rig one
         this.stopped = false;     // stop() was called: nothing starts again
         this.toldMissing = false; // said that there's no compiler, till rig.compilerPath changes
         this.toldQuiet = undefined; // the line said in the channel Rig of why there's none, till another
@@ -1005,16 +1041,18 @@ class RigServer {
         return this.queue;
     }
 
-    // Starts rig lsp, unless it runs already.
+    // Starts rig lsp, unless it runs already: the workspace is a Rig one.
     start() {
+        this.wanted = true;
         return this.run(() => (this.client ? undefined : this.update()));
     }
 
     // Finds the compiler again: another one starts rig lsp anew; the same
     // one gets the settings, if they've changed. One that couldn't start
-    // isn't tried again until there's another.
+    // isn't tried again until there's another. Before start(), in a
+    // workspace not yet a Rig one, it does nothing.
     refresh() {
-        return this.run(() => this.update());
+        return this.run(() => (this.wanted ? this.update() : undefined));
     }
 
     async update() {
@@ -1061,7 +1099,7 @@ class RigServer {
         const folders = vscode.workspace.workspaceFolders || [];
         const options = { windowsHide: true };
         if (folders.length) options.cwd = folders[0].uri.fsPath;
-        const client = new LanguageClient(
+        const client = new RigClient(
             'rig',
             'Rig Language Server',
             { command: compiler, args: ['lsp'], transport: TransportKind.stdio, options },
@@ -1083,7 +1121,10 @@ class RigServer {
         try {
             await client.start();
         } catch (e) {
-            compilerError(`Rig: ${compilerFailure(compiler, e)}. A rig from 0.6.0 or before has no rig lsp; update it.`);
+            // The client rejects with a string, not an Error, when the
+            // program can't be spawned.
+            const reason = e instanceof Error ? e : new Error(String(e));
+            compilerError(`Rig: ${compilerFailure(compiler, reason)}. A rig from 0.6.0 or before has no rig lsp; update it.`);
             // The client's stop ends the process it may have started, though
             // it refuses (throws) to stop a client that never ran.
             try {
@@ -1093,6 +1134,7 @@ class RigServer {
             }
             return;
         }
+        client.running = true;
         this.client = client;
     }
 
@@ -1137,12 +1179,17 @@ class RigServer {
 
     // Stops the running rig lsp, if any. The client stops it, and whatever
     // fails then (a rig lsp that had stopped already) leaves it stopped
-    // all the same.
+    // all the same. From here on, the client starts nothing again
+    // (RigClient). One starting rig lsp again after a crash refuses to stop
+    // until that start is over, and would run on after it, unseen: it's
+    // waited for, whatever its outcome.
     async stopClient() {
         const client = this.client;
         if (!client) return;
         this.client = null;
         this.sent = undefined;
+        client.running = false;
+        if (client.state === State.Starting) await client.start().catch(() => {});
         try {
             await client.stop();
         } catch {
@@ -1288,9 +1335,10 @@ class LibrariesView {
     // when they've changed. Nothing it reads should throw (readLock says why
     // a lock can't be read, as one of its items), but whatever does mustn't
     // stop what called it: activate, which makes the view before it
-    // registers the commands, or the lock's timer, which checks the open
-    // files again after. It's said in the output channel Rig instead, once
-    // while refreshes fail the same way, and the view stays as it was.
+    // registers the commands, or an action, which tells rig lsp of the
+    // lock after (runLibraryAction). It's said in the output channel Rig
+    // instead, once while refreshes fail the same way, and the view stays
+    // as it was.
     refresh() {
         try {
             this.update();
@@ -1783,8 +1831,12 @@ function activate(context) {
     // wherever it is. The folders' files are looked for when the extension
     // starts and when workspace folders are added, and seen when one is
     // created; a Rig file is seen when it's opened, or was open already
-    // when the extension started. Once shown, the view stays.
-    const relevant = () => vscode.commands.executeCommand('setContext', 'rig.libraries.relevant', true);
+    // when the extension started. Once shown, the view stays. rig lsp
+    // starts then too, if it hasn't (RigServer.start).
+    const relevant = () => {
+        vscode.commands.executeCommand('setContext', 'rig.libraries.relevant', true);
+        server.start();
+    };
     const created = (uri) => {
         if (!inBuildDirectory(uri)) relevant();
     };
@@ -1860,11 +1912,10 @@ function activate(context) {
     );
     // A Rig document open before the extension started (the one whose
     // opening started it, among them) had no open event for it: it shows
-    // the view, as it would have when opened. rig lsp is told of the open
-    // documents by the client as it starts.
+    // the view, and starts rig lsp, as it would have when opened. rig lsp
+    // is told of the open documents by the client as it starts.
     if (vscode.workspace.textDocuments.some(isRigDocument)) relevant();
     lookForRigFiles();
-    server.start();
 }
 
 // VS Code awaits what deactivate returns: rig lsp stopped.

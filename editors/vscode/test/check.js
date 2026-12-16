@@ -3419,7 +3419,8 @@ const stub = {};
 function reset() {
     Object.assign(stub, {
         folders: [],             // workspace folders
-        compilerPath: '',        // the setting rig.compilerPath
+        compilerPath: '',        // the setting rig.compilerPath, where compilerPaths has none
+        compilerPaths: {},       // the setting rig.compilerPath, by the path of its workspace folder
         check: 'onType',         // the setting rig.check
         checkTimeout: 10,        // the setting rig.checkTimeout, where checkTimeouts has none
         checkTimeouts: {},       // the setting rig.checkTimeout, by the path of its workspace folder
@@ -3454,7 +3455,7 @@ function reset() {
         contexts: {},            // the context keys set with setContext, by name
         clients: [],             // the language clients made (FakeClient), in order
         clientLog: [],           // what they did, in order: 'start N', 'started N' and 'stop N', N a client's index in clients
-        clientStart: undefined,  // an Error each client's start() rejects with, when set
+        clientStart: undefined,  // what each client's start() rejects with, when set: an Error, or a string as the real one's
         clientStartDelay: 0,     // how long, in ms, each client's start() takes
         inlayProviders: [],      // the inlay hint providers the clients' feature gives
     });
@@ -3595,11 +3596,16 @@ const vscodeStub = {
             return open;
         },
         getWorkspaceFolder: (uri) => stub.folders.find((f) => uri.fsPath.startsWith(f.uri.fsPath + path.sep)),
-        // rig.main and rig.checkTimeout are the scope's folder's
-        // (scopeFolder); the other settings are the same everywhere.
+        // rig.compilerPath, rig.main and rig.checkTimeout are the scope's
+        // folder's (scopeFolder); the other settings are the same
+        // everywhere.
         getConfiguration: (section, scope) => ({
             get: (key, fallback) => {
-                if (key === 'compilerPath') return stub.compilerPath;
+                if (key === 'compilerPath') {
+                    const folder = scopeFolder(scope);
+                    const own = folder && stub.compilerPaths[folder.uri.fsPath];
+                    return own !== undefined ? own : stub.compilerPath;
+                }
                 if (key === 'check') return stub.check;
                 if (key === 'checkTimeout') {
                     const folder = scopeFolder(scope);
@@ -3815,32 +3821,62 @@ const vscodeStub = {
     },
 };
 
+// The client's states (its `state`), as vscode-languageclient numbers them.
+const CLIENT_STATE = { Stopped: 1, Running: 2, Starting: 3, StartFailed: 4 };
+
 // The stand-in for vscode-languageclient's LanguageClient, which starts no
 // server: it's pushed to stub.clients, and records how it was made, whether
 // it was started and stopped (stub.clientLog has the order across clients),
-// and the notifications it was asked to send. As the real one does, its
-// start() asks for clientOptions.initializationOptions, and keeps the
-// answer as `initialized`; it resolves, after stub.clientStartDelay ms, or
-// rejects with stub.clientStart when that's an Error. getFeature gives the
-// inlay hint feature, stub.inlayProviders its providers.
+// and the notifications it was asked to send. As the real one does:
+//
+// - its start() asks for clientOptions.initializationOptions, and keeps the
+//   answer as `initialized`; it resolves, after stub.clientStartDelay ms,
+//   or fails with stub.clientStart when that's set (the real one rejects
+//   with a string when it can't spawn the server). A start that fails says
+//   so itself first, as an error shown whatever revealOutputChannelOn says
+//   (error() with 'force');
+// - its stop() refuses (throws) to stop a client that isn't running: one
+//   starting, or whose start failed;
+// - its state is one of CLIENT_STATE's.
+//
+// getFeature gives the inlay hint feature, stub.inlayProviders its
+// providers. createDefaultErrorHandler gives a handler whose answers say
+// they're the default's.
 class FakeClient {
     constructor(id, name, serverOptions, clientOptions) {
         Object.assign(this, { id, name, serverOptions, clientOptions, started: false, stopped: false, notifications: [] });
+        this.state = CLIENT_STATE.Stopped;
         this.index = stub.clients.length;
         stub.clients.push(this);
     }
     async start() {
         stub.clientLog.push(`start ${this.index}`);
+        this.state = CLIENT_STATE.Starting;
         const options = this.clientOptions.initializationOptions;
         this.initialized = typeof options === 'function' ? options() : options;
         if (stub.clientStartDelay) await sleep(stub.clientStartDelay);
-        if (stub.clientStart instanceof Error) throw stub.clientStart;
+        if (stub.clientStart !== undefined) {
+            this.state = CLIENT_STATE.StartFailed;
+            this.error(`${this.name} client: couldn't create connection to server.`, stub.clientStart, 'force');
+            throw stub.clientStart;
+        }
+        this.state = CLIENT_STATE.Running;
         this.started = true;
         stub.clientLog.push(`started ${this.index}`);
     }
     async stop() {
         stub.clientLog.push(`stop ${this.index}`);
+        if (this.state !== CLIENT_STATE.Running && this.state !== CLIENT_STATE.Stopped) {
+            throw new Error(`Client is not running and can't be stopped. It's current state is: ${this.state}`);
+        }
+        this.state = CLIENT_STATE.Stopped;
         this.stopped = true;
+    }
+    error(message, data, showNotification = true) {
+        if (showNotification === 'force') vscodeStub.window.showErrorMessage(message, 'Go to output');
+    }
+    createDefaultErrorHandler() {
+        return { error: () => ({ action: 'the default error action' }), closed: () => ({ action: 'the default close action' }) };
     }
     async sendNotification(method, params) {
         this.notifications.push({ method, params });
@@ -3850,7 +3886,14 @@ class FakeClient {
     }
 }
 
-const clientStub = { LanguageClient: FakeClient, TransportKind: { stdio: 0 }, RevealOutputChannelOn: { Never: 4 } };
+const clientStub = {
+    LanguageClient: FakeClient,
+    TransportKind: { stdio: 0 },
+    RevealOutputChannelOn: { Never: 4 },
+    State: CLIENT_STATE,
+    ErrorAction: { Continue: 1, Shutdown: 2 },
+    CloseAction: { DoNotRestart: 1, Restart: 2 },
+};
 
 // Loads extension.js with the stand-ins as 'vscode' and
 // 'vscode-languageclient/node', once, and activates it.
@@ -3874,13 +3917,16 @@ function loadExtension() {
 
 // Activates the extension again, on a context of its own, for a check of
 // its language server, with the stand-ins as they are set: `fn(server,
-// context)` gets the RigServer it made, once its first start is over. Its
-// listeners are its own: those of the first activation (loadExtension)
+// context)` gets the RigServer it made, once its first start is over. The
+// workspace is taken for a Rig one, and the server started (start()), as
+// the extension does once it finds a Rig file; with `start` false it isn't,
+// and fn gets it once the activation's own search for those files is over.
+// Its listeners are its own: those of the first activation (loadExtension)
 // hear none of the events fired meanwhile, so no other server acts on
 // them. After, it's deactivated and its context disposed of, as VS Code
 // does, and the first activation's listeners, view, channel, providers and
 // commands are put back: they're the ones the other checks read and run.
-async function withActivation(fn) {
+async function withActivation(fn, start = true) {
     const { activate, deactivate, forTests } = loadExtension();
     const kept = {
         listeners: activated.listeners,
@@ -3896,7 +3942,13 @@ async function withActivation(fn) {
     try {
         activate(context);
         const server = forTests.server();
-        await server.start();
+        if (start) {
+            await server.start();
+        } else {
+            await until('the search for Rig files', () => stub.searches.length > 0);
+            await settle();
+            await server.refresh();
+        }
         return await fn(server, context);
     } finally {
         await deactivate();
@@ -4272,8 +4324,10 @@ function settingsChanged(...names) {
 const DEFAULT_SETTINGS = { runCompileTimeCode: true, check: 'onType', checkTimeout: 10, main: [], exclude: [] };
 
 // settings.json may give rig.checkTimeout anything: what isn't a number of
-// at least 0 is the default, 10. A number too big for a double, 1e400 in
-// the file, reads as Infinity, which JSON can't send: it's no limit, 0.
+// at least 0 is the default, 10. One of 2^62 ms or more, which rig lsp
+// may not take (it takes up to 2^63 ms), is no limit, 0; so is a number
+// too big for a double, 1e400 in the file, which reads as Infinity, which
+// JSON can't send.
 check('rig.checkTimeout reads as its default when it isn\'t a number of at least 0', () => {
     const { checkTimeout } = loadExtension().forTests;
     reset();
@@ -4282,9 +4336,10 @@ check('rig.checkTimeout reads as its default when it isn\'t a number of at least
         stub.checkTimeout = value;
         return checkTimeout(uri);
     };
-    assert.deepStrictEqual([10, 0, 2.5, 1, 1e9].map(limit), [10, 0, 2.5, 1, 1e9]);
+    const longest = 2 ** 62 / 1000;
+    assert.deepStrictEqual([10, 0, 2.5, 1, 1e9, longest * 0.999].map(limit), [10, 0, 2.5, 1, 1e9, longest * 0.999]);
     assert.deepStrictEqual([undefined, null, '5', -1, NaN].map(limit), [10, 10, 10, 10, 10]);
-    assert.strictEqual(limit(Infinity), 0);
+    assert.deepStrictEqual([longest, 1e16, 1e21, Infinity].map(limit), [0, 0, 0, 0]);
     reset();
 });
 
@@ -4383,6 +4438,98 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
         await withActivation(async (server) => {
             assert.deepStrictEqual(server.client.serverOptions.options, { windowsHide: true });
         });
+        // rig.compilerPath is read for the first folder: a folder's own
+        // value, in a workspace of several, is the one that runs.
+        reset();
+        const a = path.join(dir, 'A');
+        const b = path.join(dir, 'B');
+        stub.folders = [fakeFolder(a), fakeFolder(b)];
+        stub.compilerPaths = { [a]: fakeRig(dir, path.join('a', 'rig.exe')), [b]: fakeRig(dir, path.join('b', 'rig.exe')) };
+        await withActivation(async (server) => {
+            assert.strictEqual(server.client.serverOptions.command, stub.compilerPaths[a]);
+        });
+    });
+});
+
+// The extension starts in windows that aren't Rig ones too (to create a
+// launch.json, say): rig lsp starts once the workspace is a Rig one, as the
+// Libraries view shows, a .rig file or rig.lock found in a folder, created
+// there, or opened. Till then nothing runs, nothing is said of a missing
+// compiler, and a change of a setting or the folders starts nothing.
+check('rig lsp starts once the workspace is a Rig one', async () => {
+    await withAsyncScratch(async (dir) => {
+        makeTree(dir, { plain: { 'notes.txt': '' }, game: { 'main.rig': '' } });
+        const plain = path.join(dir, 'plain');
+        const rig = process.platform === 'win32' ? 'rig.exe' : 'rig';
+        const searched = process.env.PATH;
+        process.env.PATH = '';
+        try {
+            for (const how of ['created', 'opened', 'with no compiler']) {
+                reset();
+                stub.folders = [fakeFolder(plain)];
+                if (how !== 'with no compiler') fakeRig(plain);
+                await withActivation(async (server) => {
+                    fire('configuration', settingsChanged('rig.compilerPath'));
+                    fire('folders', { added: [], removed: [] });
+                    await server.refresh();
+                    assert.deepStrictEqual([stub.clients.length, stub.errors], [0, []], how);
+                    if (how === 'opened') fire('open', fakeDocument(path.join(dir, 'game', 'main.rig'), ''));
+                    else fire('fsCreate', fileUri(path.join(plain, 'a.rig')));
+                    await server.refresh();
+                    if (how === 'with no compiler') {
+                        assert.strictEqual(stub.clients.length, 0);
+                        assert.match(stub.errors.join('\n'), new RegExp(`^Rig: Can't find the Rig compiler\\. Tried: .*${rig} on the PATH`));
+                    } else {
+                        assert.strictEqual(stub.clients.length, 1, how);
+                        assert.ok(stub.clients[0].started, how);
+                    }
+                }, false);
+                fs.rmSync(path.join(plain, 'bin'), { recursive: true, force: true });
+            }
+            // A folder that holds a .rig file starts it as the extension
+            // starts.
+            reset();
+            stub.folders = [fakeFolder(path.join(dir, 'game'))];
+            fakeRig(path.join(dir, 'game'));
+            await withActivation(async () => {
+                assert.strictEqual(stub.clients.length, 1);
+                assert.ok(stub.clients[0].started);
+            }, false);
+        } finally {
+            process.env.PATH = searched;
+        }
+    });
+});
+
+// The client restarts a rig lsp that stops, and says so, whatever
+// revealOutputChannelOn says, but not while the extension starts it: a
+// start that fails is the extension's to say (see the next checks), and
+// one that stops as it starts isn't started again. Once it's running, the
+// client handles it as it would by default.
+check('a rig lsp that stops as it starts isn\'t restarted, and only the extension says so', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        fakeRig(dir);
+        stub.clientStartDelay = 100;
+        await withActivation(async (server) => {
+            const starting = server.start();
+            await until('the start', () => stub.clients.length === 1);
+            const [client] = stub.clients;
+            const handler = client.clientOptions.errorHandler;
+            assert.ok(handler, 'no error handler');
+            const quiet = { action: clientStub.CloseAction.DoNotRestart, handled: true };
+            assert.deepStrictEqual(handler.closed(), quiet);
+            assert.deepStrictEqual(handler.error(new Error('broken pipe'), undefined, 1), { action: clientStub.ErrorAction.Continue, handled: true });
+            client.error('a forced error', undefined, 'force');
+            assert.deepStrictEqual(stub.errors, [], 'the client showed an error while starting');
+            await starting;
+            assert.strictEqual(server.client, client);
+            assert.deepStrictEqual(handler.closed(), { action: 'the default close action' });
+            assert.deepStrictEqual(handler.error(new Error('broken pipe'), undefined, 1), { action: 'the default error action' });
+            client.error('a forced error', undefined, 'force');
+            assert.deepStrictEqual(stub.errors, ['a forced error']);
+        }, false);
     });
 });
 
@@ -4390,8 +4537,8 @@ check('activate starts rig lsp from the compiler a build uses, for .rig files on
 // three values; the longest of the folders' rig.checkTimeout, 0 (no limit)
 // the longest of all; each folder's rig.main, in the folders' order,
 // absolute, and a wrong one left out and said once, with the button to the
-// setting; and whether the workspace is trusted, which lets rig lsp run a
-// program's #run code.
+// setting, till rig.main changes; and whether the workspace is trusted,
+// which lets rig lsp run a program's #run code.
 check('the settings reach rig lsp: check, the longest checkTimeout, each folder\'s main, and trust', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
@@ -4413,6 +4560,13 @@ check('the settings reach rig lsp: check, the longest checkTimeout, each folder\
             assert.deepStrictEqual(settings(), expected);
             assert.deepStrictEqual(stub.errors, [`Rig: The setting rig.main is "nothere.rig", but there's no file ${path.join(b, 'nothere.rig')}.`]);
             assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
+            // Changed, and wrong again: said again, once.
+            stub.mains[b] = 'gone.rig';
+            fire('configuration', settingsChanged('rig.main'));
+            await server.start();
+            assert.deepStrictEqual(stub.errors.slice(1), [`Rig: The setting rig.main is "gone.rig", but there's no file ${path.join(b, 'gone.rig')}.`]);
+            assert.deepStrictEqual(stub.errorButtons.slice(1), [['Open Settings']]);
+            stub.mains[b] = 'nothere.rig';
             stub.checkTimeouts[b] = 0;
             assert.strictEqual(settings().checkTimeout, 0);
             stub.checkTimeouts = { [a]: 'x', [b]: 'x' };
@@ -4421,7 +4575,7 @@ check('the settings reach rig lsp: check, the longest checkTimeout, each folder\
             assert.strictEqual(settings().check, 'onType');
             stub.trusted = false;
             assert.strictEqual(settings().runCompileTimeCode, false);
-            assert.strictEqual(stub.errors.length, 1, 'the wrong rig.main was said again');
+            assert.strictEqual(stub.errors.length, 2, 'the wrong rig.main was said again');
             // The folders in their order: B's main first, once B is first.
             fs.writeFileSync(path.join(b, 'nothere.rig'), 'main :: () {}\n');
             stub.folders.reverse();
@@ -4442,6 +4596,12 @@ check('a setting change sends the settings again, once, and only when they chang
         await withActivation(async (server) => {
             const client = server.client;
             const sent = (settings) => ({ method: 'workspace/didChangeConfiguration', params: { settings: { rig: settings } } });
+            // rig lsp got the settings as it started: as they are, they
+            // aren't sent again.
+            fire('configuration', settingsChanged('rig.compilerPath'));
+            fire('folders', { added: [], removed: [] });
+            await server.start();
+            assert.deepStrictEqual(client.notifications, [], 'the settings rig lsp started with were sent again');
             stub.check = 'off';
             fire('configuration', settingsChanged('rig.check'));
             await server.start();
@@ -4555,6 +4715,14 @@ check('with no compiler, it\'s said once, and rig lsp starts once there is one',
                 assert.strictEqual(server.client, null);
                 assert.strictEqual(stub.errors.length, 2);
                 assert.match(stub.errors[1], /^Rig: The setting rig\.compilerPath is ".*", but .* isn't a program\.$/);
+                // Put back, the compiler that ran before starts rig lsp
+                // again.
+                stub.compilerPath = stub.clients[0].serverOptions.command;
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await server.start();
+                assert.strictEqual(stub.clients.length, 2);
+                assert.ok(stub.clients[1].started);
+                assert.strictEqual(server.client, stub.clients[1]);
             });
         } finally {
             process.env.PATH = searched;
@@ -4563,19 +4731,30 @@ check('with no compiler, it\'s said once, and rig lsp starts once there is one',
 });
 
 // The client's start() fails when rig can't be run, or when it's a rig
-// from before rig lsp, which prints its usage and exits: said once, with
-// the button to rig.compilerPath, and not tried again until the compiler
-// changes.
+// from before rig lsp, which prints its usage and exits: said once, by the
+// extension alone, with the button to rig.compilerPath, and not tried
+// again until the compiler changes. The client is stopped, which ends the
+// process it may have started. The real client rejects with a string when
+// it can't spawn the program, which is said as an Error's message is.
 check('a rig lsp that can\'t start is said once, with what it needs', async () => {
     await withAsyncScratch(async (dir) => {
         reset();
         const rig = fakeRig(dir);
+        stub.folders = [fakeFolder(dir)];
+        stub.clientStart = `Launching server using command ${rig} failed. Error: spawn ${rig} ENOENT`;
+        await withActivation(async () => {
+            assert.deepStrictEqual(stub.errors, [
+                `Rig: couldn't run ${rig}: Launching server using command ${rig} failed. Error: spawn ${rig} ENOENT. A rig from 0.6.0 or before has no rig lsp; update it.`,
+            ]);
+        });
+        reset();
         stub.folders = [fakeFolder(dir)];
         stub.clientStart = new Error('spawn EINVAL');
         await withActivation(async (server) => {
             assert.deepStrictEqual(stub.errors, [`Rig: couldn't run ${rig}: spawn EINVAL. A rig from 0.6.0 or before has no rig lsp; update it.`]);
             assert.deepStrictEqual(stub.errorButtons, [['Open Settings']]);
             assert.strictEqual(server.client, null);
+            assert.deepStrictEqual(stub.clientLog, ['start 0', 'stop 0']);
             await server.refresh();
             fire('configuration', settingsChanged('rig.check'));
             await server.start();
@@ -4589,6 +4768,46 @@ check('a rig lsp that can\'t start is said once, with what it needs', async () =
             assert.strictEqual(stub.clients.length, 2);
             assert.strictEqual(server.client, stub.clients[1]);
             assert.ok(stub.clients[1].started);
+        });
+    });
+});
+
+// A rig lsp that stopped is started again by the client, which then
+// refuses to stop it until that start has settled: a new compiler, or
+// deactivate, meanwhile waits for it, and stops it after, so it doesn't
+// run on beside the new one, or after the extension.
+check('a rig lsp the client is starting again is stopped once that start is over', async () => {
+    await withAsyncScratch(async (dir) => {
+        reset();
+        stub.folders = [fakeFolder(dir)];
+        stub.compilerPath = fakeRig(dir, path.join('one', 'rig.exe'));
+        await withActivation(async (server) => {
+            for (const done of ['started', 'failed']) {
+                const client = server.client;
+                let settle;
+                const restart = new Promise((resolve, reject) => (settle = done === 'started' ? resolve : reject));
+                client.state = CLIENT_STATE.Starting;
+                client.start = () =>
+                    restart.then(
+                        () => (client.state = CLIENT_STATE.Running),
+                        (e) => {
+                            client.state = CLIENT_STATE.StartFailed;
+                            throw e;
+                        },
+                    );
+                const before = stub.clientLog.length;
+                stub.compilerPath = fakeRig(dir, path.join(done, 'rig.exe'));
+                fire('configuration', settingsChanged('rig.compilerPath'));
+                await sleep(50);
+                assert.deepStrictEqual(stub.clientLog.slice(before), [], `${done}: stopped while starting`);
+                settle(new Error('spawn ENOENT'));
+                await server.start();
+                const index = stub.clients.indexOf(client);
+                assert.deepStrictEqual(stub.clientLog.slice(before, before + 2), [`stop ${index}`, `start ${index + 1}`], done);
+                assert.strictEqual(client.stopped, done === 'started', `${done}: the restarted rig lsp runs on`);
+                assert.strictEqual(server.client, stub.clients[index + 1]);
+            }
+            assert.deepStrictEqual(stub.errors, []);
         });
     });
 });
@@ -4611,6 +4830,124 @@ check('deactivate stops rig lsp', async () => {
             await server.refresh();
             assert.strictEqual(stub.clients.length, 1, 'rig lsp started after deactivate');
         });
+    });
+});
+
+// --- The language server, with the real client -------------------------------
+//
+// FakeClient does what the checks above need of the client. These run the
+// real one, vscode-languageclient, as the bundle holds it, against a rig
+// lsp that can't start, to see what the user would: how often it runs,
+// and every message shown.
+
+// Run as a Node of its own (-e), with the bundle's path, a workspace
+// folder, the compiler (rig.compilerPath), how it fails (`gone`: removed
+// between findCompiler and the spawn, as a build may do; else as it is)
+// and CLIENT_CLASSES as JSON: activates the bundle with a stand-in vscode,
+// the folder a Rig one, waits for rig lsp's start and 3 s more, for the
+// client's restarts, if any, and deactivates it. It prints, as its last
+// line, RESULT and the messages shown, as JSON. The stand-in has what the
+// extension reads and the client loads with; whatever else of VS Code's it
+// touches is `anything`, which can be called, made, or read further, and
+// does nothing.
+async function realClientChild() {
+    const [bundle, folder, compiler, how, classes] = process.argv.slice(1);
+    const Module = require('module');
+    const path = require('path');
+    const resolve = Module._resolveFilename;
+    Module._resolveFilename = function (request, ...rest) {
+        return request === 'vscode' ? 'vscode' : resolve.call(this, request, ...rest);
+    };
+    if (how === 'gone') {
+        const child_process = require('child_process');
+        const spawn = child_process.spawn;
+        child_process.spawn = (command, ...rest) => spawn(`${command}.gone`, ...rest);
+    }
+    const anything = () =>
+        new Proxy(function () {}, {
+            get: (target, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => '' : anything()),
+            apply: () => anything(),
+            construct: () => anything(),
+        });
+    const withRest = (known) => new Proxy(known, { get: (target, key) => (key in target ? target[key] : anything()) });
+    const shown = [];
+    const show = (message) => {
+        shown.push(message);
+        return Promise.resolve(undefined);
+    };
+    const uri = (p) => ({ scheme: 'file', fsPath: p, path: p, toString: () => `file://${p}` });
+    class EventEmitter {
+        constructor() {
+            this.event = () => ({ dispose() {} });
+        }
+        fire() {}
+        dispose() {}
+    }
+    const vscode = withRest({
+        version: '1.91.0',
+        EventEmitter,
+        Uri: withRest({ file: uri }),
+        workspace: withRest({
+            workspaceFolders: [{ uri: uri(folder), name: path.basename(folder), index: 0 }],
+            isTrusted: true,
+            textDocuments: [],
+            getConfiguration: () => ({ get: (key, fallback) => (key === 'compilerPath' ? compiler : fallback) }),
+            findFiles: async () => [uri(path.join(folder, 'main.rig'))],
+        }),
+        window: withRest({ showErrorMessage: show, showWarningMessage: show, showInformationMessage: show }),
+        commands: withRest({ executeCommand: async () => undefined }),
+    });
+    for (const name of JSON.parse(classes)) vscode[name] = class {};
+    require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscode };
+    const extension = require(bundle);
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+    extension.activate({ subscriptions: [] });
+    await sleep(500);
+    await extension.forTests.server().start();
+    await sleep(3000);
+    await extension.deactivate();
+    console.log(`RESULT ${JSON.stringify(shown)}`);
+    process.exit(0);
+}
+
+// A rig from before rig lsp prints its usage and exits as rig lsp starts:
+// the client would start it again, four times, and show its own errors,
+// each time, whatever revealOutputChannelOn says. It runs once, and the
+// extension's error is the one message. The same for a rig the client
+// can't spawn, which it rejects with a string, not an Error. Node stands
+// in for the old rig: `node lsp --stdio` runs the folder's lsp.js, which
+// notes it ran.
+check('the real client runs a rig lsp that can\'t start once, and only the extension says so', () => {
+    withBundle((out) => {
+        const dir = path.join(out, 'folder');
+        fs.mkdirSync(dir);
+        makeTree(dir, {
+            'main.rig': 'main :: () {}\n',
+            'lsp.js':
+                "require('fs').appendFileSync(require('path').join(__dirname, 'ran.log'), 'ran\\n');\n" +
+                "process.stderr.write('usage: rig build [FILE.rig]\\n');\n" +
+                'process.exit(2);\n',
+        });
+        const run = (how) => {
+            const result = require('child_process').spawnSync(
+                process.execPath,
+                ['-e', `(${realClientChild})()`, path.join(out, 'extension.js'), dir, process.execPath, how, JSON.stringify(CLIENT_CLASSES)],
+                { encoding: 'utf8', timeout: 60000 },
+            );
+            const last = result.stdout.trim().split('\n').pop();
+            assert.ok(last.startsWith('RESULT '), `the real client's run failed (${result.status}): ${result.stdout}${result.stderr}`);
+            return JSON.parse(last.slice('RESULT '.length));
+        };
+        const node = process.execPath;
+        const ending = '. A rig from 0.6.0 or before has no rig lsp; update it.';
+        const old = run('old');
+        assert.strictEqual(fs.readFileSync(path.join(dir, 'ran.log'), 'utf8'), 'ran\n', 'the old rig ran more than once');
+        assert.strictEqual(old.length, 1, old.join('\n---\n'));
+        assert.ok(old[0].startsWith(`Rig: couldn't run ${node}: `) && old[0].endsWith(ending), old[0]);
+        const gone = run('gone');
+        assert.strictEqual(gone.length, 1, gone.join('\n---\n'));
+        assert.ok(gone[0].startsWith(`Rig: couldn't run ${node}: `) && gone[0].endsWith(ending), gone[0]);
+        assert.ok(gone[0].includes('ENOENT') && !gone[0].includes('undefined'), gone[0]);
     });
 });
 
@@ -4786,7 +5123,7 @@ check('rig lsp, started as the extension starts it, shows a program\'s errors in
             [[0, 0, 0, 0, 'rig lsp-check stopped without an answer (exit status 3)']],
             where,
         );
-        assert.ok(shownDiagnostics(first.get(file('tests/t.rig'))).some((d) => /'nope'/.test(d[4])), `tests/t.rig has no error${where}`);
+        assert.deepStrictEqual(shownDiagnostics(first.get(file('tests/t.rig'))), [[0, 13, 0, 17, "unknown identifier 'nope'"]], where);
         for (const name of ['main.rig', 'world.rig', 'run.rig', 'tests/t.rig']) {
             assert.deepStrictEqual(cleared.get(file(name)), [], `${name}'s errors weren't cleared${where}`);
         }
@@ -5953,9 +6290,15 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
         // Add reads nothing before rig runs, so the lock written meanwhile
         // is seen only after.
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
+        // rig lsp runs, Node standing in for rig, and is told of the lock
+        // after a failed action too: a rig fetch may have fetched some.
+        fire('configuration', settingsChanged('rig.compilerPath'));
+        await view.server.start();
         stub.inputs = ['file://../nothere@v1', ''];
         stub.answers = ['Show Output'];
         await addLibrary({ project: view.projects[0] });
+        await view.server.start();
+        assert.deepStrictEqual(view.server.client.notifications.slice(-1), [lockChangedNotification(path.join(dir, 'rig.lock'))]);
         assert.deepStrictEqual(stub.errors, ["Rig: 'nothere' (v1): cannot read 'X': no such file"]);
         assert.deepStrictEqual(stub.errorButtons, [['Show Output']]);
         await settle();
@@ -6015,6 +6358,10 @@ check('a failing action shows rig\'s error, and Show Output', async () => {
 
 check('cancelling an action ends rig', async () => {
     await withActions(async (dir, view) => {
+        // rig lsp runs, and is told of the lock after a cancelled action
+        // too: rig may have written it before it was ended.
+        fire('configuration', settingsChanged('rig.compilerPath'));
+        await view.server.start();
         stub.inputs = ['file://../slow@v1', ''];
         const adding = addLibrary();
         await until('rig started', () => actions(dir).length === 1);
@@ -6022,6 +6369,8 @@ check('cancelling an action ends rig', async () => {
         fs.writeFileSync(path.join(dir, 'rig.lock'), ACTIONS_LOCK);
         stub.progress[0].cancel();
         await adding;
+        await view.server.start();
+        assert.deepStrictEqual(view.server.client.notifications.slice(-1), [lockChangedNotification(path.join(dir, 'rig.lock'))]);
         assert.ok(stub.rigs[0].ended, 'the action ended before rig did');
         assert.deepStrictEqual(actions(dir, 'actions-answered.log'), []);
         assert.strictEqual(stub.output[stub.output.length - 1], 'rig get was stopped');
@@ -6050,15 +6399,17 @@ check('a Libraries action tells rig lsp the project\'s rig.lock changed', async 
         await fetchLibraries();
         await view.server.start();
         assert.deepStrictEqual(actions(dir), [['fetch']]);
-        assert.deepStrictEqual(client.notifications.slice(sent), [
-            {
-                method: 'workspace/didChangeWatchedFiles',
-                params: { changes: [{ uri: vscodeStub.Uri.file(lock).toString(), type: 2 }] },
-            },
-        ]);
+        assert.deepStrictEqual(client.notifications.slice(sent), [lockChangedNotification(lock)]);
         await rigsEnded();
     });
 });
+
+// What the extension sends rig lsp when the rig.lock at `lock` changed, as
+// its file watcher would: workspace/didChangeWatchedFiles, the lock
+// changed (type 2).
+function lockChangedNotification(lock) {
+    return { method: 'workspace/didChangeWatchedFiles', params: { changes: [{ uri: vscodeStub.Uri.file(lock).toString(), type: 2 }] } };
+}
 
 check('one action at a time', async () => {
     await withActions(async (dir) => {
@@ -6130,6 +6481,8 @@ check('disposing of the view ends an action\'s rig, and nothing follows', async 
         const first = activated.watchers.length;
         try {
             activate(context);
+            // Its rig lsp runs, as it does in a Rig workspace.
+            await loadExtension().forTests.server().start();
             // An Add whose first input box is held open.
             let answer;
             const answered = new Promise((resolve) => (answer = resolve));
