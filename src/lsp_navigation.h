@@ -1,11 +1,12 @@
 // lsp_navigation.h: what rig lsp's questions about the code read in one
 // program's index (issue #313): hover, go to definition and type
 // definition, references, document highlights, and document and workspace
-// symbols. Each question names a place, a file and an offset in its text;
-// the answer is what the program's last check (lsp_index.h) knows of it: a
-// name's declaration, its comment, its type, the file a string names, the
-// other places that name it. Nothing here knows of the server: an
-// Lsp_Index, offsets and texts come in, entries and JSON go out, and
+// symbols. Each question but the symbols names a place, a file and an
+// offset in its text (a file's symbols name the file, the workspace's a
+// query); the answer is what the program's last check (lsp_index.h) knows
+// of it: a name's declaration, its comment, its type, the file a string
+// names, the other places that name it. Nothing here knows of the server:
+// an Lsp_Index, offsets and texts come in, entries and JSON go out, and
 // lsp.cpp, which has the programs' answers and the open documents, asks.
 //
 // What is at a place (lsp_index_at) is the first of: a name, a reference
@@ -14,8 +15,10 @@
 // offset, so a keyboard cursor just past a name means it (a hover's place
 // is the character under the mouse, so hover asks without it); and the
 // smallest expression the index has a type for (a call, a member) around
-// the offset. A keyword, a built-in name (`int`, `size_of`, which link
-// nothing) and white space are nothing.
+// the offset. Outside every such expression, a keyword, a built-in name
+// (`int`, `size_of`, which link nothing) and white space are nothing;
+// inside one, they are that expression: `array_pop` in `array_pop(*a)`,
+// or the space after a call's comma, is the call.
 //
 // The index's offsets are in the texts its check read, and the editor may
 // have typed since. lsp.cpp maps each one through the edits (lsp_text.h's
@@ -94,8 +97,9 @@ s32 lsp_module_target(const Lsp_Index *x, s32 declaration);
 // lsp_edits_map carries it: an insert at its start or its end, or an edit
 // that ends at its start or starts at its end, leaves it untouched (and
 // moves it, or not); an edit that replaces any byte of it, or inserts
-// between two of them, touches it. An empty range has no byte inside, but
-// an edit that replaces bytes on both sides of it touches it: it is gone.
+// between two of them, touches it. An empty range is carried as its start,
+// the byte after it: an insert at it or an edit that ends at it moves it,
+// and an edit that replaces that byte touches it, it is gone.
 bool lsp_edits_untouched(const Lsp_Edit *edits, s64 count, s64 start, s64 end);
 
 // Whether [start, end) of `text` is still a whole name as written: 0 <=

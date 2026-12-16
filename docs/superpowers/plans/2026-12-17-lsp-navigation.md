@@ -250,7 +250,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - **The comment** is read from the declaration's file's text now, at its comment range mapped forward, by `names_comment_text`. A file whose text is stale, or a range an edit cut into, shows no comment.
    - **The contents.** With `markdown` in `capabilities.textDocument.hover.contentFormat`, `{"kind":"markdown","value":"```rig\nDISPLAY\n```\n\nCOMMENT"}`, the comment as written: Basic's comments read well as Markdown, and none uses backticks. Otherwise `{"kind":"plaintext","value":"DISPLAY\n\nCOMMENT"}`. Without a comment, the block or the display alone.
    - **The answer:** `{"contents":C,"range":R}`, R the name's or the expression's range now.
-   - **Nothing else:** a string, a keyword, a built-in name, white space: `null`.
+   - **Nothing else:** a string, and, outside every call and member the index has a type for, a keyword, a built-in name, white space: `null`. Inside one, they are that expression (Decision 4), so hover shows its type: on `array_pop` in `array_pop(*a)`, or the space after a call's comma, the call's.
    - **Generics.** A dependent name's hover is its first instance's declaration, as the design settles.
 7. **Definition:** one `Location` (`{"uri":U,"range":R}`) or `null`.
    - **A reference or a declaration's own name:** the declaration's name. VS Code, at a definition that is where it is, offers the references.

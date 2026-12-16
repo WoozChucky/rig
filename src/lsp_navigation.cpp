@@ -108,8 +108,10 @@ bool lsp_edits_untouched(const Lsp_Edit *edits, s64 count, s64 start, s64 end) {
     for (s64 i = 0; i < count; i++) {
         const Lsp_Edit *e = &edits[i];
         // Replaced bytes that overlap the range's, or an insert between two
-        // of its bytes.
-        bool inside = e->end > e->start ? (e->start < end && e->end > start) : (start < e->start && e->start < end);
+        // of its bytes. An empty range stands for the byte after it, as
+        // lsp_edits_map carries it as its start: replaced, it is gone.
+        s64 last = end > start ? end : start + 1;
+        bool inside = e->end > e->start ? (e->start < last && e->end > start) : (start < e->start && e->start < last);
         if (inside) return false;
         // Past it (at its end or after), the edit leaves it where it is;
         // before it (ending at its start or before), it moves it.

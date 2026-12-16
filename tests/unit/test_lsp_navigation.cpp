@@ -183,6 +183,17 @@ TEST(lsp_index_at_names) {
     CHECK_EQ(h.start, nav_offset(NAV_MAIN, 8, 0));
     CHECK_EQ(h.end, nav_offset(NAV_MAIN, 8, 4));
 
+    // Just past it, on the space: nothing for a hover, the declaration for
+    // a cursor.
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 8, 4), false);
+    CHECK_EQ(h.kind, LSP_HIT_NONE);
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 8, 4), true);
+    CHECK_EQ(h.kind, LSP_HIT_DECLARATION);
+    CHECK_EQ(h.entry, vec2);
+    CHECK_EQ(h.declaration, vec2);
+    CHECK_EQ(h.start, nav_offset(NAV_MAIN, 8, 0));
+    CHECK_EQ(h.end, nav_offset(NAV_MAIN, 8, 4));
+
     // The #load's string, its quotes included, naming world.rig.
     h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 1, 8), false);
     CHECK_EQ(h.kind, LSP_HIT_STRING);
@@ -218,27 +229,40 @@ TEST(lsp_index_at_names) {
     h = lsp_index_at(x, 1, nav_offset(NAV_WORLD, 3, 43), false);
     CHECK_EQ(h.kind, LSP_HIT_REFERENCE);
     CHECK_EQ(h.declaration, nav_declaration(x, "size"));
+    CHECK_EQ(lsp_index_at(x, 0, nav_offset(NAV_WORLD, 3, 43), false).kind, LSP_HIT_NONE);  // a comment
+    // make_world's name in world.rig is a comment's byte in main.rig; World
+    // in world.rig's `-> World` is RED's name in main.rig; and main.rig's
+    // #load string is `struct` in world.rig.
+    CHECK_EQ(lsp_index_at(x, 0, nav_offset(NAV_WORLD, 3, 1), false).kind, LSP_HIT_NONE);
+    CHECK_EQ(nav_offset(NAV_WORLD, 3, 20), nav_offset(NAV_MAIN, 4, 16));
+    h = lsp_index_at(x, 0, nav_offset(NAV_MAIN, 4, 16), false);
+    CHECK_EQ(h.kind, LSP_HIT_DECLARATION);
+    CHECK_EQ(h.declaration, nav_declaration(x, "RED"));
+    CHECK_EQ(lsp_index_at(x, 1, nav_offset(NAV_MAIN, 1, 8), false).kind, LSP_HIT_NONE);
     lsp_index_free(x);
     arena_free(&a);
 }
 
 TEST(lsp_index_at_innermost_type) {
     Arena a = arena_make();
-    Lsp_Index *x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"project\":true,\"hash\":\"0000000000000001\"}],"
-                                    "\"types\":[[0,10,30,\"A\"],[0,12,20,\"B\"]]}"));
+    Lsp_Index *x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"project\":true,\"hash\":\"0000000000000001\"},"
+                                    "{\"path\":\"/p/b.rig\",\"project\":true,\"hash\":\"0000000000000002\"}],"
+                                    "\"types\":[[0,10,30,\"A\"],[0,12,20,\"B\"],[0,12,20,\"C\"]]}"));
     if (!x) {
         arena_free(&a);
         return;
     }
+    // The inner one, the first of the two the same size.
     Lsp_Hit h = lsp_index_at(x, 0, 15, false);
     CHECK_EQ(h.kind, LSP_HIT_TYPE);
     CHECK_EQ(h.entry, 1);
     CHECK_EQ(h.start, 12);
     CHECK_EQ(h.end, 20);
-    // Outside the inner one, the outer; past both, nothing. A type's end
-    // is no name's: `touching` doesn't make it one.
+    // Outside the inner ones, the outer; past all, nothing. A type's end
+    // is no name's: `touching` doesn't make it one. Another file has none.
     CHECK_EQ(lsp_index_at(x, 0, 25, false).entry, 0);
     CHECK_EQ(lsp_index_at(x, 0, 30, true).kind, LSP_HIT_NONE);
+    CHECK_EQ(lsp_index_at(x, 1, 15, false).kind, LSP_HIT_NONE);
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -258,14 +282,37 @@ TEST(lsp_type_definitions) {
     CHECK_EQ(lsp_enum_of(x, nav_declaration(x, "GREEN")), color);
     CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "GREEN")), color);
     CHECK_EQ(lsp_enum_of(x, vec2), -1);
-    // A local's is its type's declaration: w, a World; n, a float32, has none.
+    // A local's or a parameter's is its type's declaration: w, a World;
+    // length's v, a Vec2; n and the field x, float32s, have none.
     CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "w")), world);
+    CHECK_EQ(nav_declaration(x, "v"), 7);
+    CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "v")), vec2);
     CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "n")), -1);
     CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "x")), -1);
     // A procedure has none.
     CHECK_EQ(lsp_type_definition(x, nav_declaration(x, "length")), -1);
     CHECK_EQ(lsp_module_target(x, nav_declaration(x, "length")), -1);
     lsp_index_free(x);
+
+    // A union is its own; a field's, a global's and a constant's is the
+    // struct or union their type is.
+    x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"project\":true,\"hash\":\"0000000000000001\"}],"
+                         "\"declarations\":["
+                         "{\"name\":\"U\",\"kind\":\"union\",\"file\":0,\"at\":0,\"range\":[0,8],\"display\":\"U\"},"
+                         "{\"name\":\"S\",\"kind\":\"struct\",\"file\":0,\"at\":10,\"range\":[10,18],\"display\":\"S\"},"
+                         "{\"name\":\"f\",\"kind\":\"field\",\"file\":0,\"at\":12,\"range\":[12,16],\"display\":\"f: U\","
+                         "\"type_declaration\":0},"
+                         "{\"name\":\"g\",\"kind\":\"global\",\"file\":0,\"at\":20,\"range\":[20,28],\"display\":\"g: S\","
+                         "\"type_declaration\":1},"
+                         "{\"name\":\"k\",\"kind\":\"constant\",\"file\":0,\"at\":30,\"range\":[30,38],"
+                         "\"display\":\"k: U\",\"type_declaration\":0}]}"));
+    if (x) {
+        CHECK_EQ(lsp_type_definition(x, 0), 0);
+        CHECK_EQ(lsp_type_definition(x, 2), 0);
+        CHECK_EQ(lsp_type_definition(x, 3), 1);
+        CHECK_EQ(lsp_type_definition(x, 4), 0);
+        lsp_index_free(x);
+    }
 
     // A named import's module: the string in its range names module.rig. A
     // module whose range holds no string (the index's own doing) has none,
@@ -341,13 +388,24 @@ TEST(lsp_edits_untouched) {
     // past its end, now [0, 10).
     Lsp_Edit removed[] = {{0, 10, 0}, {15, 15, 1}};
     CHECK(lsp_edits_untouched(removed, 2, 10, 20));
-    // No edits: untouched. An empty range: an insert at it isn't inside,
-    // but bytes replaced on both sides of it take it away.
+    // No edits: untouched. An empty range is carried as its start, the
+    // byte after it, as lsp_edits_map has it: an insert at it or an edit
+    // that ends at it moves it, but bytes replaced from it on take it away.
     CHECK(lsp_edits_untouched(nullptr, 0, 10, 20));
     Lsp_Edit at[] = {{10, 10, 4}};
     CHECK(lsp_edits_untouched(at, 1, 10, 10));
+    Lsp_Edit ending[] = {{5, 10, 0}};
+    CHECK(lsp_edits_untouched(ending, 1, 10, 10));
     Lsp_Edit around[] = {{8, 12, 0}};
     CHECK(!lsp_edits_untouched(around, 1, 10, 10));
+    Lsp_Edit from[] = {{10, 15, 0}};
+    CHECK(!lsp_edits_untouched(from, 1, 10, 10));
+    // ... the same answers lsp_edits_map gives.
+    const Lsp_Edit *edits[] = {at, ending, around, from};
+    for (s64 i = 0; i < 4; i++) {
+        s64 s = 10, t = 10;
+        CHECK_EQ(lsp_edits_map(edits[i], 1, &s, &t), lsp_edits_untouched(edits[i], 1, 10, 10));
+    }
 }
 
 TEST(lsp_whole_name) {
