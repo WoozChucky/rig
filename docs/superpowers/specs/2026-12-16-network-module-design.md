@@ -99,7 +99,7 @@ Through the system's `getaddrinfo`, both families, in the order the system gives
 Decided during the build, so that both systems answer alike:
 - `"invalid"` and any name ending in `".invalid"` (any case, an optional dot at the end) give `NOT_FOUND` with no lookup, after the checks below: RFC 6761 (6.4) keeps that domain from existing and asks that it be answered locally, so no query for it leaves the machine.
 - ASCII names only. Any byte >= 0x80 gives `INVALID`; a program that wants an internationalised name passes its Punycode `xn--` form. (This replaces the design's `GetAddrInfoW` for non-ASCII names, in the builder's list below.)
-- Dotted decimal is the only numeric form. What C's `inet_aton` also reads (hexadecimal, octal, fewer than four parts) gives `NOT_FOUND` without a lookup, since one system reads those and the other doesn't.
+- Dotted decimal is the only numeric form. What C's `inet_aton` also reads (hexadecimal, octal, fewer than four parts), and any of these forms with a dot at the end (`1.2.3.4.`, which glibc reads as an address; decided in review), gives `NOT_FOUND` without a lookup, since one system reads those and the other doesn't.
 - A temporary resolver failure (`EAI_AGAIN`, `WSATRY_AGAIN`) gives `UNREACHABLE`.
 
 ### Errors
@@ -111,7 +111,7 @@ Net_Error :: enum {
     TIMED_OUT;
     REFUSED;                // nothing listening there
     RESET;                  // the peer reset the connection
-    ABORTED;                // decided during the build: a pending connection reset before it was accepted
+    ABORTED;                // decided during the build: accept found a pending connection the system dropped (rare)
     NOT_CONNECTED;
     ADDRESS_IN_USE;
     ADDRESS_NOT_AVAILABLE;  // not an address of this machine
@@ -178,10 +178,10 @@ peer_endpoint  :: (stream: Tcp_Stream) -> Endpoint, Net_Error;
 - Endpoints are IPv4 or IPv6. Listening on the IPv6 any address listens on IPv6 only, on both systems (`IPV6_V6ONLY` set; the two systems' defaults differ). A server for both listens twice.
 
 Decided during the build (after the final review), so that both systems answer alike:
-- The any address (`0.0.0.0`, `::`) as a destination gives `ADDRESS_NOT_AVAILABLE` from `tcp_connect_start` (so `tcp_connect`), `udp_connect` and `udp_send_to`, before any system call. Linux would take it for this machine; Windows refuses. It is not mapped to the loopback: explicit beats magic.
+- The any address (`0.0.0.0`, `::`) as a destination gives `ADDRESS_NOT_AVAILABLE` from `tcp_connect_start` (so `tcp_connect`), `udp_connect` and `udp_send_to`, before any system call. Linux would take it for this machine; Windows refuses. It is not mapped to the loopback: explicit beats magic. So do an IPv4-mapped address (an IPv6 socket is IPv6 only; Linux says `UNREACHABLE`) and port 0 (Linux refuses a connect and fails a send as `INVALID`, Windows sends), and binding an IPv4-mapped address (Linux says `INVALID`): decided in review.
 - A port a listener holds on another address of the machine is `ADDRESS_IN_USE` on both (Windows says `WSAEACCES` under `SO_EXCLUSIVEADDRUSE`, and keeps no ports for the privileged, so its `WSAEACCES` from a bind is always this).
 - A write after the program shut its own writing down is `RESET` on both (Windows' `WSAESHUTDOWN`, Linux's `EPIPE`); a read after it shut its reading down, that waits, gives 0 and `NONE` on both. Windows' `WSAECONNABORTED` is `RESET` for a read as for a write.
-- A pending connection the peer reset before it was accepted is `ABORTED` from `tcp_accept` on both (Linux's `ECONNABORTED`; Windows' `WSAECONNRESET`).
+- A connection the peer reset while it waited to be accepted is accepted on both, and its first read is `RESET` (found in review; the build had expected `ABORTED`). `ABORTED` is for an accept the system fails for a pending connection it dropped (Linux's `ECONNABORTED`; Windows' `WSAECONNRESET` from `accept`), which both give rarely.
 
 Left to the systems, and documented (the README's "What it doesn't hide"):
 - A refused connect takes Windows about 2 s, as it tries the SYN again; Linux says `REFUSED` at once. A connect timeout under about 2 s can't tell refused from timed out on Windows (`TIMED_OUT`). Not hideable cheaply.

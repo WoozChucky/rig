@@ -89,6 +89,13 @@ test_not_found :: (t: *Test_State) #test {
     expect_failure(t, "0x7f000001", .NOT_FOUND);
     expect_failure(t, "0X7F.0.0.1", .NOT_FOUND);
     expect_failure(t, "0177.0.0.1", .NOT_FOUND);
+    // With a dot at the end, as a name may have, they are no address either,
+    // nor is a dotted decimal one (glibc would read "1.2.3.4." as 1.2.3.4,
+    // Windows would look it up as a name).
+    expect_failure(t, "1.2.3.4.", .NOT_FOUND);
+    expect_failure(t, "127.0.0.1.", .NOT_FOUND);
+    expect_failure(t, "127.1.", .NOT_FOUND);
+    expect_failure(t, "0x7f000001.", .NOT_FOUND);
 }
 
 test_invalid_names :: (t: *Test_State) #test {

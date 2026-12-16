@@ -2,9 +2,10 @@
 // connected socket, a datagram longer than the buffer, what Windows would
 // make of an unreachable port, the broadcast option, a zeroed handle and
 // the argument sizes that must not end the program, the address families
-// that don't match, the any address as a destination and a connected
-// socket's port that is closed. IPv6 cases skip where
-// the machine has no ::1.
+// that don't match, what is no destination (the any address, an IPv4-mapped
+// address, port 0) and a connected socket's port that is closed. IPv6
+// cases skip where the machine has no ::1. No test binds the any address,
+// which may make Windows' firewall ask the user about the test program.
 #import "Basic";
 #import "Network";
 #import "Testing";
@@ -221,10 +222,23 @@ test_no_reset_after_unreachable :: (t: *Test_State) #test {
     expect_equal(t, got, 2);
 }
 
+// Sending to the broadcast address without the option is ACCESS_DENIED, on
+// both systems, and nothing is sent. (With it, a datagram would leave the
+// machine, so the test doesn't send one.) A machine with no route for a
+// broadcast says UNREACHABLE first, and the test skips there.
 test_broadcast_option :: (t: *Test_State) #test {
     u, error := udp_open(Address_Family.IPV4);
     defer udp_close(*u);
     expect_equal(t, error, Net_Error.NONE);
+    everyone, parsed := parse_address("255.255.255.255");
+    expect(t, parsed, "255.255.255.255 parses");
+    sent, error2 := udp_send_to(u, bytes_of("x"), endpoint(everyone, 9));
+    if error2 == .UNREACHABLE {
+        skip(t, "no route for a broadcast here");
+        return;
+    }
+    expect_equal(t, error2, Net_Error.ACCESS_DENIED);
+    expect_equal(t, sent, 0);
     expect_equal(t, set_broadcast(u, true), Net_Error.NONE);
     expect_equal(t, set_broadcast(u, false), Net_Error.NONE);
 }
@@ -328,17 +342,12 @@ test_family_mismatch :: (t: *Test_State) #test {
 
 // The any address is no host to send to: ADDRESS_NOT_AVAILABLE from a
 // send_to and a connect, on both systems, where Linux would take it for this
-// machine. The receiver is bound to the any address, so its own endpoint is
-// the one a program would be tempted to send to.
+// machine and send to the loopback's receiver at that port.
 send_to_any :: (t: *Test_State, any: Address, loopback: Address) {
-    probe, ok := bind_on(t, loopback);
-    if !ok { return; }
-    udp_close(*probe);
-    receiver, error := udp_bind(endpoint(any, 0));
+    receiver, ok := bind_on(t, loopback);
     defer udp_close(*receiver);
-    if !expect_equal(t, error, Net_Error.NONE) { return; }
-    where := where_is(t, receiver);
-    expect_equal(t, where.address, any);
+    if !ok { return; }
+    where := endpoint(any, where_is(t, receiver).port);
     sender, error2 := udp_open(any.family);
     defer udp_close(*sender);
     expect_equal(t, error2, Net_Error.NONE);
@@ -356,6 +365,49 @@ test_send_to_any_ipv4 :: (t: *Test_State) #test {
 
 test_send_to_any_ipv6 :: (t: *Test_State) #test {
     send_to_any(t, IPV6_ANY, IPV6_LOOPBACK);
+}
+
+// What is no destination is ADDRESS_NOT_AVAILABLE from udp_send_to and
+// udp_connect, on both systems, with no call to the system: port 0 (Linux
+// would fail the send as INVALID, Windows would send it, and both would
+// connect), and an IPv4-mapped address, which an IPv6 socket (IPv6 only)
+// can't reach, though an IPv4 receiver is at that address and port (Linux
+// would say UNREACHABLE). Binding an IPv4-mapped address is
+// ADDRESS_NOT_AVAILABLE too (Linux would say INVALID).
+test_no_destination :: (t: *Test_State) #test {
+    receiver, ok := bind_on(t, IPV4_LOOPBACK);
+    defer udp_close(*receiver);
+    if !ok { return; }
+    where := where_is(t, receiver);
+    four, error := udp_open(Address_Family.IPV4);
+    defer udp_close(*four);
+    expect_equal(t, error, Net_Error.NONE);
+
+    sent, error2 := udp_send_to(four, bytes_of("x"), endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, udp_connect(four, endpoint(IPV4_LOOPBACK, 0)), Net_Error.ADDRESS_NOT_AVAILABLE);
+    sent, error2 = udp_send(four, bytes_of("x"));
+    expect_equal(t, error2, Net_Error.NOT_CONNECTED);
+
+    mapped, parsed := parse_address("::ffff:127.0.0.1");
+    expect(t, parsed, "::ffff:127.0.0.1 parses");
+    bad, error3 := udp_bind(endpoint(mapped, 0));
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, bad.socket.stored, cast(u64) 0);
+    six, error4 := udp_open(Address_Family.IPV6);
+    defer udp_close(*six);
+    if error4 == .ADDRESS_NOT_AVAILABLE {
+        skip(t, "no IPv6");
+        return;
+    }
+    expect_equal(t, error4, Net_Error.NONE);
+    sent, error2 = udp_send_to(six, bytes_of("x"), endpoint(mapped, where.port));
+    expect_equal(t, sent, 0);
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, udp_connect(six, endpoint(mapped, where.port)), Net_Error.ADDRESS_NOT_AVAILABLE);
+    sent, error2 = udp_send_to(six, bytes_of("x"), endpoint(IPV6_LOOPBACK, 0));
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
 }
 
 // A connected socket whose peer's port is closed gets REFUSED from a later

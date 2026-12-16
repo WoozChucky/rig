@@ -9,6 +9,15 @@
 #import "Network";
 #import "Testing";
 
+// send, for MSG_OOB, which Network doesn't send: out-of-band data.
+#if OS == .WINDOWS {
+    winsock :: #system_library "ws2_32";
+    test_send :: (socket: u64, data: *void, count: s32, flags: s32) -> s32 #foreign winsock "send";
+} else {
+    test_send :: (socket: s32, data: *void, count: u64, flags: s32) -> s64 #foreign libc "send";
+}
+TEST_MSG_OOB :: 1;
+
 // text's bytes as a view, for stream_write.
 bytes_of :: (text: string) -> []u8 {
     view: []u8;
@@ -74,12 +83,39 @@ connect_pair :: (t: *Test_State, listener: *Tcp_Listener, client: *Tcp_Stream, s
     return expect_equal(t, error, Net_Error.NONE);
 }
 
-// A port on the loopback that nothing listens on: one the system gave a
-// listener that is closed again.
-closed_port :: (t: *Test_State) -> Endpoint {
-    listener, where := listen_here(t);
-    tcp_listener_close(*listener);
-    return where;
+// A port of the loopback that nothing listens on, held so that no other
+// socket is given it while a test uses it: a connected client's own port,
+// which the system keeps for the client, so a program that binds port 0
+// meanwhile isn't given it (as it could be a port a closed listener left).
+// A connect to it is refused. release_port closes the three sockets.
+Held_Port :: struct {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    where: Endpoint;
+}
+
+hold_port :: (t: *Test_State) -> Held_Port {
+    held: Held_Port;
+    error: Net_Error;
+    held.listener, error = tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    at, error2 := local_endpoint(held.listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    held.client, error = tcp_connect(at);
+    expect_equal(t, error, Net_Error.NONE);
+    from: Endpoint;
+    held.server, from, error = tcp_accept(held.listener);
+    expect_equal(t, error, Net_Error.NONE);
+    held.where, error = local_endpoint(held.client.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    return held;
+}
+
+release_port :: (held: *Held_Port) {
+    stream_close(*held.server);
+    stream_close(*held.client);
+    tcp_listener_close(*held.listener);
 }
 
 test_listener_readable :: (t: *Test_State) #test {
@@ -210,8 +246,9 @@ test_connect_start_finish :: (t: *Test_State) #test {
     // To a closed port: the poll says the connect is over (Windows tries
     // the refused SYN again for about 2 s, hence the long limit), and
     // finishing says why.
-    dead := closed_port(t);
-    failed, error4 := tcp_connect_start(dead);
+    held := hold_port(t);
+    defer release_port(*held);
+    failed, error4 := tcp_connect_start(held.where);
     defer stream_close(*failed);
     expect_equal(t, error4, Net_Error.WOULD_BLOCK);
     expect_equal(t, poll_one(t, failed.socket, .WRITE, 10000, 1), Poll_Events.READ | .WRITE | .HANG_UP);
@@ -222,14 +259,16 @@ test_connect_start_finish :: (t: *Test_State) #test {
 }
 
 // tcp_connect_finish before the connect is over gives WOULD_BLOCK. A
-// connect stays in progress over the loopback on Windows to a closed port,
-// whose refusal it takes about 2 s to accept, and on Linux to a listener
-// whose queue is full, whose SYN Linux drops.
+// connect stays in progress over the loopback on Windows to a port nothing
+// listens on, whose refusal it takes about 2 s to accept, and on Linux to a
+// listener whose queue is full, whose SYN Linux drops.
 test_finish_in_progress :: (t: *Test_State) #test {
     listener, where := listen_here(t);
     defer tcp_listener_close(*listener);
+    held := hold_port(t);
+    defer release_port(*held);
     #if OS == .WINDOWS {
-        tcp_listener_close(*listener);
+        where = held.where;
     } else {
         // A queue of 1, filled until a connect waits.
         tcp_listener_close(*listener);
@@ -572,6 +611,66 @@ test_udp_readable :: (t: *Test_State) #test {
     expect_equal(t, set_non_blocking(receiver.socket, true), Net_Error.NONE);
     got, error5 = udp_receive(receiver, view_of(*buffer[0], 8));
     expect_equal(t, error5, Net_Error.WOULD_BLOCK);
+}
+
+// Out-of-band data the peer sends is nothing net_poll reports: not a
+// failed connect (Windows' check for one, select's exceptfds, says it too),
+// not READ. The stream waits to write, its buffers full.
+test_out_of_band_data :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    expect_equal(t, set_send_buffer(client.socket, 8192), Net_Error.NONE);
+    expect_equal(t, set_receive_buffer(server.socket, 8192), Net_Error.NONE);
+    expect_equal(t, set_non_blocking(client.socket, true), Net_Error.NONE);
+    data: [65536]u8;
+    error := Net_Error.NONE;
+    tries := 0;
+    while error == .NONE && tries < 1000 {
+        sent := 0;
+        sent, error = stream_write(client, view_of(*data[0], 65536));
+        tries += 1;
+    }
+    expect_equal(t, error, Net_Error.WOULD_BLOCK);
+    expect_equal(t, poll_one(t, client.socket, .WRITE, 0, 0), cast(Poll_Events) 0);
+
+    urgent: u8 = 33;
+    expect_equal(t, cast(int) test_send(socket_system_handle(server.socket), *urgent, 1, TEST_MSG_OOB), 1);
+    sleep_milliseconds(50);
+    expect_equal(t, poll_one(t, client.socket, .WRITE, 200, 0), cast(Poll_Events) 0);
+    expect_equal(t, poll_one(t, client.socket, .READ | .WRITE, 200, 0), cast(Poll_Events) 0);
+    expect_equal(t, tcp_connect_finish(client), Net_Error.NONE);
+}
+
+// An item that wants neither READ nor WRITE isn't told of its socket's
+// error (a connected UDP socket's closed port), and the wait goes on to its
+// end, on both systems (Linux's poll reports the error to it anyway); one
+// that wants READ is told at once, and the receive gives REFUSED.
+test_error_wanting_nothing :: (t: *Test_State) #test {
+    closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    dead, error2 := local_endpoint(closed.socket);
+    udp_close(*closed);
+    udp, error3 := udp_open(Address_Family.IPV4);
+    defer udp_close(*udp);
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, udp_connect(udp, dead), Net_Error.NONE);
+    sent, error4 := udp_send(udp, bytes_of("anyone"));
+    expect_equal(t, error4, Net_Error.NONE);
+    // The ICMP message comes back over the loopback at once.
+    sleep_milliseconds(100);
+
+    timer := timer_start();
+    expect_equal(t, poll_one(t, udp.socket, 0, 300, 0), cast(Poll_Events) 0);
+    expect(t, timer_elapsed_ns(timer) >= 250 * 1000000, "it waited to the end");
+    expect_equal(t, poll_one(t, udp.socket, .READ, 1000, 1), Poll_Events.READ);
+    buffer: [8]u8;
+    got, error5 := udp_receive(udp, view_of(*buffer[0], 8));
+    expect_equal(t, error5, Net_Error.REFUSED);
 }
 
 main :: () {}

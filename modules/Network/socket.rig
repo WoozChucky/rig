@@ -236,10 +236,13 @@ close_socket :: (socket: *Socket) {
     socket.stored = 0;
 }
 
-// Binds socket to endpoint.
+// Binds socket to endpoint. An IPv4-mapped address is none of an IPv6
+// socket's, which is IPv6 only: ADDRESS_NOT_AVAILABLE, with no call to the
+// system, which says it its own way (Linux INVALID).
 bind_endpoint :: (socket: Socket, endpoint: Endpoint) -> Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(socket, *handle) { return .INVALID; }
+    if is_ipv4_mapped(endpoint.address) { return .ADDRESS_NOT_AVAILABLE; }
     storage: Sockaddr;
     length := write_sockaddr(endpoint, *storage);
     return sys_bind(handle, *storage, length);

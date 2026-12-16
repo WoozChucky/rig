@@ -191,6 +191,30 @@ is_unspecified :: (address: Address) -> bool {
     return true;
 }
 
+// Whether address is an IPv4-mapped IPv6 address, ::ffff:a.b.c.d: ten zero
+// bytes, then ff ff, then an IPv4 address. An IPv6 socket of Network's is
+// IPv6 only, so such an address is none of its.
+is_ipv4_mapped :: (address: Address) -> bool {
+    if address.family != .IPV6 { return false; }
+    if address.bytes[10] != 255 || address.bytes[11] != 255 { return false; }
+    for 0..9 {
+        if address.bytes[it] != 0 { return false; }
+    }
+    return true;
+}
+
+// Whether endpoint is no place to connect or send to, which Network says
+// with ADDRESS_NOT_AVAILABLE before any call to the system, as the systems
+// say it differently, or not at all: the any address (0.0.0.0 or ::), which
+// is no host (Linux takes it for this machine, Windows refuses it); an
+// IPv4-mapped address, which an IPv6-only socket can't reach (Linux says
+// UNREACHABLE, Windows ADDRESS_NOT_AVAILABLE); and port 0, which is no port
+// (Linux refuses a connect to it and fails a send, Windows says
+// ADDRESS_NOT_AVAILABLE for a connect and sends).
+is_no_destination :: (endpoint: Endpoint) -> bool {
+    return is_unspecified(endpoint.address) || is_ipv4_mapped(endpoint.address) || endpoint.port == 0;
+}
+
 // Adds the four bytes at bytes as dotted decimal.
 put_dotted :: (text: *Text_Buffer, bytes: *u8) {
     for 0..3 {
@@ -206,12 +230,7 @@ put_address :: (text: *Text_Buffer, value: Address) {
         put_dotted(text, *address.bytes[0]);
         return;
     }
-    // ::ffff:a.b.c.d: ten zero bytes, then ff ff, then an IPv4 address.
-    mapped := address.bytes[10] == 255 && address.bytes[11] == 255;
-    for 0..9 {
-        if address.bytes[it] != 0 { mapped = false; }
-    }
-    if mapped {
+    if is_ipv4_mapped(address) {
         put_byte(text, ":"[0]);
         put_byte(text, ":"[0]);
         put_hex(text, 65535);

@@ -43,7 +43,8 @@ Tcp_Stream :: struct {
 // port may be taken again at once after a server that held it ended
 // (SO_REUSEADDR, or Windows' exclusive form of it). Gives a zeroed listener
 // and why not on failure: ADDRESS_IN_USE when a listener has the port,
-// ADDRESS_NOT_AVAILABLE for an address that isn't this machine's, and
+// ADDRESS_NOT_AVAILABLE for an address that isn't this machine's (an
+// IPv4-mapped one among them: an IPv6 listener is IPv6 only), and
 // ACCESS_DENIED for a port the program may not take.
 tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Error {
     listener: Tcp_Listener;
@@ -73,7 +74,10 @@ tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Erro
 // blocking and with no timeouts, and the peer's endpoint. The listener's
 // read timeout is the longest it waits (TIMED_OUT); a non-blocking listener
 // with no connection waiting gives WOULD_BLOCK. A connection the peer reset
-// before it was taken is ABORTED, on both systems; the listener goes on.
+// while it waited is taken all the same, on both systems, and its first
+// read gives RESET. ABORTED is for a connection the system itself dropped
+// before it could be taken (Linux's ECONNABORTED, Windows' WSAECONNRESET
+// from accept), which the systems give rarely; the listener goes on.
 tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
     stream: Tcp_Stream;
     from: Endpoint;
@@ -160,12 +164,12 @@ tcp_connect :: (endpoint: Endpoint, timeout_ms: int = -1) -> Tcp_Stream, Net_Err
 // in progress. Then net_poll says WRITE when it is over, either way, and
 // tcp_connect_finish says how. set_non_blocking(stream.socket, false) makes
 // the stream blocking. On failure, a zeroed stream and why. The any
-// address (0.0.0.0 or ::) is no host to connect to: ADDRESS_NOT_AVAILABLE,
-// with no call to the system, as Windows says and Linux wouldn't (it takes
-// it for this machine).
+// address (0.0.0.0 or ::), an IPv4-mapped address (an IPv6 socket is IPv6
+// only) and port 0 are nowhere to connect to: ADDRESS_NOT_AVAILABLE, with
+// no call to the system, on both systems (is_no_destination, address.rig).
 tcp_connect_start :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error {
     stream: Tcp_Stream;
-    if is_unspecified(endpoint.address) { return stream, .ADDRESS_NOT_AVAILABLE; }
+    if is_no_destination(endpoint) { return stream, .ADDRESS_NOT_AVAILABLE; }
     socket, error := open_socket(endpoint.address.family, SOCK_STREAM);
     if error != .NONE { return stream, error; }
     handle: SYSTEM_SOCKET;

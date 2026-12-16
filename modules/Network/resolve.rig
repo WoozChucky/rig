@@ -14,8 +14,10 @@
 // internationalised name passes its Punycode form ("xn--mnchen-3ya.de").
 // A name that C's inet_aton would read as an IPv4 address in one of its old
 // forms ("127.1", "0x7f000001", "0177.0.0.1": one to four parts, each
-// digits or 0x and hex digits) but that parse_address refused is NOT_FOUND,
-// with no lookup, since one system reads those and the other doesn't. The
+// digits or 0x and hex digits), with or without a dot at the end
+// ("1.2.3.4.", which glibc reads as 1.2.3.4), but that parse_address
+// refused is NOT_FOUND, with no lookup, since one system reads those and
+// the other doesn't: dotted decimal, exactly, is the one numeric form. The
 // name "invalid", and any name ending in ".invalid", in any case and with or
 // without a dot at the end, is NOT_FOUND with no lookup: RFC 6761 (6.4)
 // keeps that domain from ever existing, and asks that it be answered so
@@ -99,15 +101,18 @@ resolve :: (host: string, port: u16, allocator: Allocator = context.allocator) -
 
 // Whether text is an IPv4 address in a form inet_aton reads: one to four
 // parts split by dots, each decimal or octal digits, or 0x or 0X and hex
-// digits (as many as none).
+// digits (as many as none), with one dot at the end or none, as a name may
+// have (glibc's getaddrinfo reads "1.2.3.4." as 1.2.3.4).
 is_number_form :: (text: string) -> bool {
+    end := text.count;
+    if end > 0 && text.data[end - 1] == "."[0] { end -= 1; }
     parts := 1;
     start := 0;
-    for i: 0..text.count {
-        if i < text.count && text.data[i] != "."[0] { continue; }
+    for i: 0..end {
+        if i < end && text.data[i] != "."[0] { continue; }
         if i == start { return false; }   // an empty part
         if !is_number_part(text, start, i) { return false; }
-        if i < text.count { parts += 1; }
+        if i < end { parts += 1; }
         start = i + 1;
     }
     return parts <= 4;

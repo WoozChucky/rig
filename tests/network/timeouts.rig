@@ -8,6 +8,47 @@
 #import "Network";
 #import "Testing";
 
+// setsockopt, for the system's own SO_RCVTIMEO, which Network never sets
+// but a test does, to see whether a socket is blocking (waits_to_read); and
+// on Linux getrlimit and setrlimit, to let a test have more descriptors.
+#if OS == .WINDOWS {
+    winsock :: #system_library "ws2_32";
+    test_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign winsock "setsockopt";
+} else {
+    test_setsockopt :: (socket: s32, level: s32, name: s32, value: *void, length: u32) -> s32 #foreign libc "setsockopt";
+    // struct rlimit: the soft limit and the hard one.
+    Test_Limit :: struct {
+        soft: u64;
+        hard: u64;
+    }
+    test_getrlimit :: (resource: s32, limit: *Test_Limit) -> s32 #foreign libc "getrlimit";
+    test_setrlimit :: (resource: s32, limit: *Test_Limit) -> s32 #foreign libc "setrlimit";
+    TEST_RLIMIT_NOFILE :: 7;
+}
+
+// Whether a read on stream with nothing to read waits, as a blocking
+// stream's does, rather than giving WOULD_BLOCK at once, as a non-blocking
+// one's would. The system's own receive timeout (SO_RCVTIMEO, 300 ms) ends
+// the wait, so the test can't hang; it leaves the stream for closing
+// (Windows says its state is undefined after it).
+waits_to_read :: (t: *Test_State, stream: Tcp_Stream) -> bool {
+    handle := socket_system_handle(stream.socket);
+    #if OS == .WINDOWS {
+        ms: u32 = 300;
+        expect_equal(t, test_setsockopt(handle, 0xffff, 0x1006, *ms, 4), 0);
+    } else {
+        // struct timeval: seconds and microseconds.
+        time: [2]s64;
+        time[1] = 300000;
+        expect_equal(t, test_setsockopt(handle, 1, 20, *time[0], 16), 0);
+    }
+    buffer: [8]u8;
+    timer := timer_start();
+    n, error := stream_read(stream, view_of(*buffer[0], 8));
+    expect(t, error != .NONE, "nothing came to read");
+    return elapsed_ms(timer) >= 200;
+}
+
 // text's bytes as a view, for stream_write.
 bytes_of :: (text: string) -> []u8 {
     view: []u8;
@@ -314,14 +355,156 @@ test_connect_timeout :: (t: *Test_State) #test {
 // A refused connect is REFUSED, before its timeout runs out, not
 // TIMED_OUT. Windows takes about 2 s to say so (it tries the refused SYN
 // again), so the limit is well past that.
+// A port of the loopback that nothing listens on, held so that no other
+// socket is given it while a test uses it: a connected client's own port,
+// which the system keeps for the client, so a program that binds port 0
+// meanwhile isn't given it (as it could be a port a closed listener left).
+// A connect to it is refused. release_port closes the three sockets.
+Held_Port :: struct {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    where: Endpoint;
+}
+
+hold_port :: (t: *Test_State) -> Held_Port {
+    held: Held_Port;
+    error: Net_Error;
+    held.listener, error = tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+    expect_equal(t, error, Net_Error.NONE);
+    at, error2 := local_endpoint(held.listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    held.client, error = tcp_connect(at);
+    expect_equal(t, error, Net_Error.NONE);
+    from: Endpoint;
+    held.server, from, error = tcp_accept(held.listener);
+    expect_equal(t, error, Net_Error.NONE);
+    held.where, error = local_endpoint(held.client.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    return held;
+}
+
+release_port :: (held: *Held_Port) {
+    stream_close(*held.server);
+    stream_close(*held.client);
+    tcp_listener_close(*held.listener);
+}
+
 test_connect_timeout_refused :: (t: *Test_State) #test {
-    listener, where := listen_here(t);
-    tcp_listener_close(*listener);
+    held := hold_port(t);
+    defer release_port(*held);
     timer := timer_start();
-    stream, error := tcp_connect(where, 8000);
+    stream, error := tcp_connect(held.where, 8000);
     expect_equal(t, error, Net_Error.REFUSED);
     expect_equal(t, stream.socket.stored, cast(u64) 0);
     expect(t, elapsed_ms(timer) < 6000, "refused before the timeout");
+}
+
+// A stream tcp_accept gives is blocking, whatever the listener's mode:
+// one with a read timeout (whose accept makes the listener non-blocking
+// for a moment, and Windows' accepted sockets take the listener's mode) and
+// a non-blocking one.
+test_accepted_streams_block :: (t: *Test_State) #test {
+    listener, where := listen_here(t);
+    defer tcp_listener_close(*listener);
+    expect_equal(t, set_read_timeout(listener.socket, 5000), Net_Error.NONE);
+    client, error := tcp_connect(where);
+    defer stream_close(*client);
+    expect_equal(t, error, Net_Error.NONE);
+    server, from, error2 := tcp_accept(listener);
+    defer stream_close(*server);
+    if expect_equal(t, error2, Net_Error.NONE) {
+        expect(t, waits_to_read(t, server), "a stream accepted with a timeout blocks");
+    }
+
+    expect_equal(t, set_non_blocking(listener.socket, true), Net_Error.NONE);
+    client2, error3 := tcp_connect(where);
+    defer stream_close(*client2);
+    expect_equal(t, error3, Net_Error.NONE);
+    // The connection may not be queued yet: the listener is non-blocking.
+    items: [1]Poll_Item;
+    items[0].socket = listener.socket;
+    items[0].wants = .READ;
+    view: []Poll_Item;
+    view.data = *items[0];
+    view.count = 1;
+    count, error4 := net_poll(view, 5000);
+    expect_equal(t, count, 1);
+    server2, from2, error5 := tcp_accept(listener);
+    defer stream_close(*server2);
+    if expect_equal(t, error5, Net_Error.NONE) {
+        expect(t, waits_to_read(t, server2), "a stream accepted from a non-blocking listener blocks");
+    }
+}
+
+// A timeout of 0 or more makes a non-blocking socket blocking, and it stays
+// blocking when the timeout is taken away again (-1), read or write.
+test_timeout_makes_blocking :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    expect_equal(t, set_non_blocking(server.socket, true), Net_Error.NONE);
+    expect_equal(t, set_read_timeout(server.socket, 50), Net_Error.NONE);
+    expect_equal(t, set_read_timeout(server.socket, -1), Net_Error.NONE);
+    expect(t, waits_to_read(t, server), "a read timeout made the stream blocking");
+
+    expect_equal(t, set_non_blocking(client.socket, true), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(client.socket, 50), Net_Error.NONE);
+    expect_equal(t, set_write_timeout(client.socket, -1), Net_Error.NONE);
+    expect(t, waits_to_read(t, client), "a write timeout made the stream blocking");
+}
+
+// MAX_TIMED_SOCKETS sockets may have timeouts at once; one more is
+// NO_RESOURCES, and goes on working without; a socket that has an entry
+// may change it; closing one gives its entry back. On Linux the test raises
+// the program's limit of descriptors to its hard limit if it must, and
+// skips where the system can't give it the sockets.
+test_timed_sockets_limit :: (t: *Test_State) #test {
+    #if OS != .WINDOWS {
+        limit: Test_Limit;
+        if test_getrlimit(TEST_RLIMIT_NOFILE, *limit) == 0 && limit.soft < MAX_TIMED_SOCKETS + 64 {
+            limit.soft = MAX_TIMED_SOCKETS + 64;
+            if limit.soft > limit.hard { limit.soft = limit.hard; }
+            test_setrlimit(TEST_RLIMIT_NOFILE, *limit);
+        }
+    }
+    sockets: [MAX_TIMED_SOCKETS + 1]Udp_Socket;
+    opened := 0;
+    defer for i: 0..opened - 1 { udp_close(*sockets[i]); }
+    while opened <= MAX_TIMED_SOCKETS {
+        udp, error := udp_open(Address_Family.IPV4);
+        if error != .NONE {
+            skip(t, "the system gives fewer sockets than the test needs");
+            return;
+        }
+        sockets[opened] = udp;
+        opened += 1;
+    }
+    failed := 0;
+    for i: 0..MAX_TIMED_SOCKETS - 1 {
+        if set_read_timeout(sockets[i].socket, 1000) != .NONE { failed += 1; }
+    }
+    expect_equal(t, failed, 0);
+    last := sockets[MAX_TIMED_SOCKETS];
+    expect_equal(t, set_read_timeout(last.socket, 1000), Net_Error.NO_RESOURCES);
+    expect_equal(t, set_write_timeout(last.socket, 1000), Net_Error.NO_RESOURCES);
+    // No timeout is nothing to keep.
+    expect_equal(t, set_read_timeout(last.socket, -1), Net_Error.NONE);
+    // A socket that has an entry changes it.
+    expect_equal(t, set_write_timeout(sockets[0].socket, 5), Net_Error.NONE);
+    // Closing a socket gives its entry back, and so does taking both its
+    // timeouts away.
+    udp_close(*sockets[0]);
+    expect_equal(t, set_read_timeout(last.socket, 1000), Net_Error.NONE);
+    expect_equal(t, set_read_timeout(sockets[1].socket, -1), Net_Error.NONE);
+    other, error2 := udp_open(Address_Family.IPV4);
+    defer udp_close(*other);
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, set_write_timeout(other.socket, 1000), Net_Error.NONE);
 }
 
 main :: () {}

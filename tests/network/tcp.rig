@@ -1,12 +1,45 @@
 // Network's TCP over the loopback interface: listening, connecting,
 // accepting, reading and writing, the peer closing, the errors the two
-// systems must give alike (the any address as a destination, a port held on
-// another address, a direction shut down), what is left to each system after
-// a reset, a zeroed handle, and the options. IPv6 cases skip where the
-// machine has no ::1.
+// systems must give alike (no destination: the any address, an IPv4-mapped
+// address or port 0; a port held on another address, a direction shut
+// down, a connection reset before it was accepted), what is left to each
+// system after a reset, a zeroed handle, and the options. IPv6 cases skip
+// where the machine has no ::1. Only the tests that need the any address
+// listen on it, as a listener there may make Windows' firewall ask the
+// user about the test program.
 #import "Basic";
 #import "Network";
 #import "Testing";
+
+// setsockopt, for SO_LINGER, which Network doesn't set: a reset close.
+#if OS == .WINDOWS {
+    winsock :: #system_library "ws2_32";
+    test_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign winsock "setsockopt";
+    TEST_SOL_SOCKET :: 0xffff;
+    TEST_SO_LINGER :: 0x80;
+} else {
+    test_setsockopt :: (socket: s32, level: s32, name: s32, value: *void, length: u32) -> s32 #foreign libc "setsockopt";
+    TEST_SOL_SOCKET :: 1;
+    TEST_SO_LINGER :: 13;
+}
+
+// Closes stream with a reset (SO_LINGER on, with no time to linger), as a
+// peer that aborts does.
+reset_close :: (t: *Test_State, stream: *Tcp_Stream) {
+    handle := socket_system_handle(stream.socket);
+    #if OS == .WINDOWS {
+        // struct linger: two u_shorts, on and the seconds.
+        linger: [2]u16;
+        linger[0] = 1;
+        expect_equal(t, test_setsockopt(handle, TEST_SOL_SOCKET, TEST_SO_LINGER, *linger[0], 4), 0);
+    } else {
+        // struct linger: two ints.
+        linger: [2]s32;
+        linger[0] = 1;
+        expect_equal(t, test_setsockopt(handle, TEST_SOL_SOCKET, TEST_SO_LINGER, *linger[0], 8), 0);
+    }
+    stream_close(stream);
+}
 
 // text's bytes as a view, for stream_write.
 bytes_of :: (text: string) -> []u8 {
@@ -120,12 +153,45 @@ test_echo_ipv6 :: (t: *Test_State) #test {
     echo(t, IPV6_LOOPBACK);
 }
 
-test_refused :: (t: *Test_State) #test {
-    listener, error := tcp_listen(endpoint(IPV4_LOOPBACK, 0));
+// A port of the loopback that nothing listens on, held so that no other
+// socket is given it while a test uses it: a connected client's own port,
+// which the system keeps for the client, so a program that binds port 0
+// meanwhile isn't given it (as it could be a port a closed listener left).
+// A connect to it is refused. release_port closes the three sockets.
+Held_Port :: struct {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    where: Endpoint;
+}
+
+hold_port :: (t: *Test_State) -> Held_Port {
+    held: Held_Port;
+    error: Net_Error;
+    held.listener, error = tcp_listen(endpoint(IPV4_LOOPBACK, 0));
     expect_equal(t, error, Net_Error.NONE);
-    where, _ := local_endpoint(listener.socket);
-    tcp_listener_close(*listener);
-    stream, error2 := tcp_connect(where);
+    at, error2 := local_endpoint(held.listener.socket);
+    expect_equal(t, error2, Net_Error.NONE);
+    held.client, error = tcp_connect(at);
+    expect_equal(t, error, Net_Error.NONE);
+    from: Endpoint;
+    held.server, from, error = tcp_accept(held.listener);
+    expect_equal(t, error, Net_Error.NONE);
+    held.where, error = local_endpoint(held.client.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    return held;
+}
+
+release_port :: (held: *Held_Port) {
+    stream_close(*held.server);
+    stream_close(*held.client);
+    tcp_listener_close(*held.listener);
+}
+
+test_refused :: (t: *Test_State) #test {
+    held := hold_port(t);
+    defer release_port(*held);
+    stream, error2 := tcp_connect(held.where);
     expect_equal(t, error2, Net_Error.REFUSED);
     expect_equal(t, stream.socket.stored, cast(u64) 0);
 }
@@ -162,17 +228,15 @@ test_write_after_peer_closed :: (t: *Test_State) #test {
 }
 
 // The any address is no host to connect to: ADDRESS_NOT_AVAILABLE on both
-// systems, where Linux would take it for this machine and connect.
+// systems, where Linux would take it for this machine and connect to the
+// loopback's listener at that port.
 connect_to_any :: (t: *Test_State, any: Address, loopback: Address) {
-    probe, ok := listen_on(t, loopback);
-    if !ok { return; }
-    tcp_listener_close(*probe);
-    listener, error := tcp_listen(endpoint(any, 0));
+    listener, ok := listen_on(t, loopback);
     defer tcp_listener_close(*listener);
-    if !expect_equal(t, error, Net_Error.NONE) { return; }
-    where, error2 := local_endpoint(listener.socket);
+    if !ok { return; }
+    at, error2 := local_endpoint(listener.socket);
     expect_equal(t, error2, Net_Error.NONE);
-    expect_equal(t, where.address, any);
+    where := endpoint(any, at.port);
     stream, error3 := tcp_connect(where);
     expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
     expect_equal(t, stream.socket.stored, cast(u64) 0);
@@ -191,6 +255,7 @@ test_connect_to_any_ipv6 :: (t: *Test_State) #test {
 
 // A port a listener holds on the any address is in use on the loopback
 // address too: ADDRESS_IN_USE on both (Windows' own word is ACCESS_DENIED).
+// It is about the any address, so it listens there.
 test_port_held_on_another_address :: (t: *Test_State) #test {
     first, error := tcp_listen(endpoint(IPV4_ANY, 0));
     defer tcp_listener_close(*first);
@@ -348,6 +413,9 @@ test_listen_restart :: (t: *Test_State) #test {
     tcp_listener_close(*again);
 }
 
+// An IPv6 listener on the any address takes no IPv4 connection. It is about
+// the any address (a listener on ::1 would take none either way), so it
+// listens there.
 test_ipv6_only :: (t: *Test_State) #test {
     probe, ok := listen_on(t, IPV6_LOOPBACK);
     if !ok { return; }
@@ -389,6 +457,73 @@ test_out_of_range_arguments :: (t: *Test_State) #test {
     small, error2 := tcp_listen(endpoint(IPV4_LOOPBACK, 0), -5);
     expect_equal(t, error2, Net_Error.NONE);
     tcp_listener_close(*small);
+}
+
+// A connection the peer reset while it waited to be accepted is accepted,
+// on both systems, and its first read is RESET; the listener goes on.
+test_reset_before_accept :: (t: *Test_State) #test {
+    listener, ok := listen_on(t, IPV4_LOOPBACK);
+    defer tcp_listener_close(*listener);
+    if !ok { return; }
+    where, error := local_endpoint(listener.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    client, error2 := tcp_connect(where);
+    if !expect_equal(t, error2, Net_Error.NONE) { return; }
+    reset_close(t, *client);
+    // The reset comes over the loopback at once; the wait is for a slow
+    // machine.
+    sleep_milliseconds(100);
+
+    expect_equal(t, set_read_timeout(listener.socket, 5000), Net_Error.NONE);
+    server, from, error3 := tcp_accept(listener);
+    defer stream_close(*server);
+    if !expect_equal(t, error3, Net_Error.NONE) { return; }
+    buffer: [8]u8;
+    n, error4 := stream_read(server, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error4, Net_Error.RESET);
+
+    // The listener goes on.
+    again, error5 := tcp_connect(where);
+    defer stream_close(*again);
+    expect_equal(t, error5, Net_Error.NONE);
+    next, from2, error6 := tcp_accept(listener);
+    defer stream_close(*next);
+    expect_equal(t, error6, Net_Error.NONE);
+}
+
+// What is no destination is ADDRESS_NOT_AVAILABLE, on both systems, with no
+// call to the system: an IPv4-mapped address, which an IPv6 socket (IPv6
+// only) can't reach, though an IPv4 listener is at that address and port
+// (Linux would say UNREACHABLE); and port 0 (Linux would say REFUSED).
+// Listening on an IPv4-mapped address is ADDRESS_NOT_AVAILABLE too (Linux
+// would say INVALID).
+test_no_destination :: (t: *Test_State) #test {
+    listener, ok := listen_on(t, IPV4_LOOPBACK);
+    defer tcp_listener_close(*listener);
+    if !ok { return; }
+    where, error := local_endpoint(listener.socket);
+    expect_equal(t, error, Net_Error.NONE);
+    mapped, parsed := parse_address("::ffff:127.0.0.1");
+    expect(t, parsed, "::ffff:127.0.0.1 parses");
+
+    stream, error2 := tcp_connect(endpoint(mapped, where.port), 5000);
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+    stream, error2 = tcp_connect_start(endpoint(mapped, where.port));
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+
+    stream, error2 = tcp_connect(endpoint(IPV4_LOOPBACK, 0), 5000);
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+    stream, error2 = tcp_connect_start(endpoint(IPV6_LOOPBACK, 0));
+    expect_equal(t, error2, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, stream.socket.stored, cast(u64) 0);
+
+    bad, error3 := tcp_listen(endpoint(mapped, 0));
+    expect_equal(t, error3, Net_Error.ADDRESS_NOT_AVAILABLE);
+    expect_equal(t, bad.socket.stored, cast(u64) 0);
 }
 
 main :: () {}

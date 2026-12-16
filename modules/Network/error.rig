@@ -11,10 +11,10 @@ Net_Error :: enum {
     TIMED_OUT;
     REFUSED;                // nothing listening there
     RESET;                  // the peer reset the connection
-    ABORTED;                // a pending connection reset before it was accepted
+    ABORTED;                // accept: a pending connection the system dropped (rare)
     NOT_CONNECTED;
     ADDRESS_IN_USE;
-    ADDRESS_NOT_AVAILABLE;  // not an address of this machine, or the any address as a destination
+    ADDRESS_NOT_AVAILABLE;  // not an address of this machine, or no destination (the any address, IPv4-mapped, port 0)
     UNREACHABLE;            // host or network
     NOT_FOUND;              // name lookup: no such host
     MESSAGE_TOO_LONG;       // UDP

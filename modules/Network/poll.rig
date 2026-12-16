@@ -29,7 +29,11 @@
 //   unreachable port) is READ, when READ is wanted, and the receive gives
 //   REFUSED. Linux reports such an error as POLLERR, but Windows as
 //   readable for UDP, and Linux's POLLERR goes once the error is taken,
-//   Windows' stays; so a flag of its own couldn't be the same on both.
+//   Windows' stays; so a flag of its own couldn't be the same on both. An
+//   item that wants neither READ nor WRITE is not told of such an error,
+//   on either system, and the wait goes on: Linux's poll, which reports
+//   POLLERR whatever was asked, is looked at again every HANG_UP_SLEEP_MS
+//   while it says nothing else.
 // - ERROR: the socket can't be waited on, as the system doesn't know the
 //   handle (POLLNVAL): it was closed some other way than through Network.
 //   It comes whether wanted or not, at once.
@@ -190,22 +194,43 @@ events_of :: (returned: s16, wants: Poll_Events) -> Poll_Events {
     return ready;
 }
 
-// Waits until an entry of the count at entries finds something, or
-// deadline: NONE either way (every returned 0 when the time ran out), or
-// why it couldn't wait. A wait that ends with nothing found before the
-// deadline (a signal, or a system that wakes early) goes on for the time
-// left. writing says some entry wants WRITE, when the wait is cut into
-// pieces of CONNECT_CHECK_MS on a system that needs it (system_windows.rig).
+// What an entry asks the system for, as the item's wants.
+wants_of :: (events: s16) -> Poll_Events {
+    asked := cast(int) events;
+    wants: Poll_Events = 0;
+    if (asked & POLL_READ) != 0 { wants |= .READ; }
+    if (asked & POLL_WRITE) != 0 { wants |= .WRITE; }
+    return wants;
+}
+
+// Waits until an entry of the count at entries finds something its item is
+// told of (events_of), or deadline: NONE either way (nothing an item is
+// told of when the time ran out), or why it couldn't wait. A wait that ends
+// with nothing found before the deadline (a signal, or a system that wakes
+// early) goes on for the time left; so does one that found only what no
+// item is told of (an error, for an item that wants nothing: see the
+// header), in sleeps of HANG_UP_SLEEP_MS, since the system reports it
+// again at once. writing says some entry wants WRITE, when the wait is cut
+// into pieces of CONNECT_CHECK_MS on a system that needs it
+// (system_windows.rig).
 poll_until :: (entries: *System_Poll, count: int, deadline: Deadline, writing: bool) -> Net_Error {
     while true {
         wait := milliseconds_left(deadline);
         if writing && CONNECT_CHECK_MS > 0 && (wait < 0 || wait > CONNECT_CHECK_MS) { wait = CONNECT_CHECK_MS; }
         error := sys_poll(entries, count, wait);
         if error != .NONE { return error; }
+        unwanted := false;
         for i: 0..count - 1 {
-            if entries[i].returned != 0 { return .NONE; }
+            if entries[i].returned == 0 { continue; }
+            if events_of(entries[i].returned, wants_of(entries[i].events)) != 0 { return .NONE; }
+            unwanted = true;
         }
-        if milliseconds_left(deadline) == 0 { return .NONE; }
+        left := milliseconds_left(deadline);
+        if left == 0 { return .NONE; }
+        if unwanted {
+            if left < 0 || left > HANG_UP_SLEEP_MS { left = HANG_UP_SLEEP_MS; }
+            sleep_milliseconds(left);
+        }
     }
     return .NONE;
 }
@@ -221,7 +246,8 @@ poll_handle :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -
 }
 
 // The sleep a wait to write takes at a time while the peer's end is all
-// there is (see wait_for).
+// there is (see wait_for), and a wait while the system reports only what no
+// item is told of (poll_until).
 HANG_UP_SLEEP_MS :: 10;
 
 // Waits on handle for wants until deadline: NONE when it is ready (or its

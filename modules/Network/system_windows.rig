@@ -20,8 +20,15 @@
 // see; both are RESET here, as on Linux, and so are they for a read.
 // WSAESHUTDOWN, a call in a direction the program shut down itself, is
 // RESET for a write, as Linux's EPIPE is, and the end (0 bytes, NONE) for a
-// read, as Linux gives. A pending connection the peer reset before it was
-// accepted is ABORTED, as Linux's ECONNABORTED is, not RESET. Binding a
+// read, as Linux gives. An accept that fails for a pending connection the
+// system dropped (WSAECONNRESET, which Windows rarely gives: a connection
+// the peer reset while it waited is accepted, and its first read is RESET,
+// as on Linux) is ABORTED, as Linux's ECONNABORTED is, not RESET.
+// WSAENETRESET, which Windows' documentation gives for a stream that
+// keep-alive found broken, is TIMED_OUT, as Linux's ETIMEDOUT for it is
+// (what a probe found Windows give is WSAETIMEDOUT, the same), and for a
+// datagram, an ICMP time-exceeded, UNREACHABLE, as Linux's EHOSTUNREACH
+// for it is. Binding a
 // port another socket holds on another address gives WSAEACCES under
 // SO_EXCLUSIVEADDRUSE: it is ADDRESS_IN_USE here, as Linux says, Windows
 // having no ports kept for the privileged.
@@ -188,7 +195,7 @@
     // and is kept for net_last_system_error.
     map_system_error :: (code: s32) -> Net_Error {
         if code == 10035 || code == 10036 || code == 10037 { return .WOULD_BLOCK; }   // WSAEWOULDBLOCK, WSAEINPROGRESS, WSAEALREADY
-        if code == 10060 { return .TIMED_OUT; }               // WSAETIMEDOUT
+        if code == 10060 || code == 10052 { return .TIMED_OUT; }   // WSAETIMEDOUT, WSAENETRESET (keep-alive, see the header)
         if code == 10061 { return .REFUSED; }                 // WSAECONNREFUSED
         if code == 10054 { return .RESET; }                   // WSAECONNRESET
         if code == 10053 { return .ABORTED; }                 // WSAECONNABORTED
@@ -264,7 +271,8 @@
     // whose length is at length (its room on the way in, its size on the
     // way out). Interrupted, it tries again. With wait false, on a blocking
     // socket, it doesn't wait: WOULD_BLOCK when no connection is there. A
-    // connection the peer reset before it was taken is ABORTED, as on Linux
+    // pending connection the system dropped before it was taken
+    // (WSAECONNRESET from accept) is ABORTED, as Linux's ECONNABORTED is
     // (see the header).
     sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, wait: bool = true) -> SYSTEM_SOCKET, Net_Error {
         stopped := stop_waiting(handle, wait);
@@ -377,6 +385,7 @@
             code := system_error();
             if is_interrupt(code) { continue; }
             if code == 10054 { return 0, .REFUSED; }
+            if code == 10052 { return 0, .UNREACHABLE; }   // WSAENETRESET: a datagram's time-exceeded (see the header)
             if code == 10053 || code == 10058 { return 0, .RESET; }   // WSAECONNABORTED, WSAESHUTDOWN
             return 0, map_system_error(code);
         }
@@ -404,6 +413,7 @@
             if is_interrupt(code) { continue; }
             if code == 10040 { return want, .MESSAGE_TOO_LONG; }
             if code == 10054 { return 0, .REFUSED; }
+            if code == 10052 { return 0, .UNREACHABLE; }   // WSAENETRESET: a datagram's time-exceeded (see the header)
             if code == 10058 { return 0, .NONE; }    // WSAESHUTDOWN
             if code == 10053 { return 0, .RESET; }   // WSAECONNABORTED
             return 0, map_system_error(code);
@@ -515,13 +525,17 @@
     // Whether a non-blocking connect the socket started has failed, as
     // select's exceptfds says, at once and without taking the socket's
     // error from it. The fd_set is a u_int count, 4 bytes of padding, and
-    // the sockets; the timeval two longs, zero.
+    // the sockets; the timeval two longs, zero. exceptfds also says a
+    // connected stream has out-of-band data, which is no failure: a socket
+    // that is connected (SO_CONNECT_TIME) is not one whose connect failed.
     connect_failed :: (handle: SYSTEM_SOCKET) -> bool {
         set: [2]u64;
         set[0] = 1;
         set[1] = handle;
         no_wait: [2]s32;
-        return os_select(0, null, null, *set[0], *no_wait[0]) > 0;
+        if os_select(0, null, null, *set[0], *no_wait[0]) <= 0 { return false; }
+        connected, error := sys_is_connected(handle);
+        return error == .NONE && !connected;
     }
 
     // The steady clock, in nanoseconds from some point: it only goes up,
