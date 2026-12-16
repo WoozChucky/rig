@@ -1,0 +1,20 @@
+// Answers from the last check through the edits made since, with check
+// onSave, so no edit is checked. main.rig opened with the disk's text,
+// which its program read already, then two lines put before everything:
+// Vec2's hover and length's definition move with them, and the place in
+// the lines typed since has no answer. Then an x typed just past length in
+// n := length(v): lengthx is no name the check saw, so it goes nowhere,
+// while Vec2 on the line above still does.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{},"initializationOptions":{"check":"onSave"}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","languageId":"rig","version":1,"text":"#import \"Basic\";\n#load \"world.rig\";\n\n// A colour.\nColor :: enum { RED; GREEN; }\n\n// A point\n// in space.\nVec2 :: struct {\n    x: float32;\n    y: float32;\n}\n\nlength :: (v: Vec2) -> float32 {\n    return v.x + v.y;\n}\n\nmain :: () {\n    v := Vec2.{x = 1, y = 2};\n    c: Color = .GREEN;\n    n := length(v);\n    w := make_world();\n    print(\"% % %\\n\", w.size, n, c);\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"\n\n"}]}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":10}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":0,"character":0}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":22,"character":12}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","version":3},"contentChanges":[{"range":{"start":{"line":22,"character":15},"end":{"line":22,"character":15}},"text":"x"}]}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":22,"character":12}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/definition","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":20,"character":10}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

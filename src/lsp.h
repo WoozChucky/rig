@@ -29,9 +29,12 @@
 // file's text now, worked out again as each check ends and sent when they
 // differ from what the editor has. An error in a read-only file is shown
 // where the project reaches it, and a check that gives no index, or a
-// program that can't be loaded, is said on the program's main file. It
-// answers no question about the code yet: those read the answers too
-// (issues #313-#315).
+// program that can't be loaded, is said on the program's main file. From
+// the answers too it answers questions about the code (lsp_navigation.h):
+// hover, go to definition and go to type definition, at once, never
+// waiting for a check, each from the first of the file's programs whose
+// index knows the place, through the edits made since its check (lsp.cpp's
+// header). Completion and rename are to come (issues #314, #315).
 
 #pragma once
 

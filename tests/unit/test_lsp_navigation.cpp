@@ -8,7 +8,13 @@
 // in the text now; the workspace's subsequence match; the protocol's
 // symbol kinds; hover's text, as Markdown and as plain text; places joined,
 // sorted and each once; and the answers' JSON, document symbols nested and
-// flat.
+// flat. Then the requests through the server (src/lsp.cpp), with
+// test_lsp_checks.cpp's stand-in child answering the indexes the tests
+// write: the first of a file's programs whose index still maps it answers;
+// places move with the edits since, and a name edited since has no answer;
+// a read-only file's places come from its text on the disk, while that is
+// the text its index read; a request before any check has answered isn't
+// held for one; and params that aren't a place.
 
 #include "test.h"
 
@@ -622,4 +628,255 @@ TEST(lsp_symbols_written) {
     CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
     array_free(&ss);
     arena_free(&a);
+}
+
+// ---------------------------------------------------------------------------
+// The requests, through the server (lsp.cpp's lsp_hover, lsp_definition),
+// with test_lsp_checks.cpp's stand-in child in mode index, which answers the
+// indexes the tests write
+
+// A request textDocument/METHOD, `id`, at the editor's (line, character) of
+// the file at `path`.
+static String nav_request(Arena *a, s64 id, const char *method, String path, s64 line, s64 character) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/%s\",\"params\":{\"textDocument\":"
+                         "{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld}}}",
+                         (long long)id, method, STR_ARG(lsp_uri_from_path(a, path)), (long long)line,
+                         (long long)character);
+}
+
+// What the server writes when it handles `message` now, a body a line, as
+// a C string: whatever it wrote before is dropped first.
+static const char *nav_ask(Checks_Test *t, String message) {
+    checks_bodies(t);
+    lsp_handle(t->server, message, lsp_milliseconds());
+    return string_cstr(&t->arena, checks_bodies(t));
+}
+
+// The answer to request `id`, its result `result` (JSON), its line break
+// included.
+static const char *nav_answer(Checks_Test *t, s64 id, String result) {
+    return string_cstr(&t->arena, string_printf(&t->arena, "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"result\":" STR_FMT "}\n",
+                                                (long long)id, STR_ARG(result)));
+}
+
+// A plain-text Hover of `value` at (l1,c1)-(l2,c2), as a result: the
+// server's tests' client takes no Markdown.
+static String nav_hover(Checks_Test *t, const char *value, s64 l1, s64 c1, s64 l2, s64 c2) {
+    Json_Writer w = {};
+    lsp_write_hover(&w, str(value), false, {l1, c1}, {l2, c2});
+    return json_take(&t->arena, &w);
+}
+
+// A Location in the file at `path`, (l1,c1)-(l2,c2), as a result.
+static String nav_location(Checks_Test *t, String path, s64 l1, s64 c1, s64 l2, s64 c2) {
+    Json_Writer w = {};
+    Lsp_Location l = {{}, lsp_uri_from_path(&t->arena, path), {l1, c1}, {l2, c2}};
+    lsp_write_location(&w, &l);
+    return json_take(&t->arena, &w);
+}
+
+// w.rig, which two programs load: g declared at 0, and called at 21.
+static const char *const NAV_W = "g :: () {}\nf :: () { g(); }\n";
+
+// A program's index of `main` (with `main_text`) and w.rig, at `w_path`,
+// read with the text `w_read`: NAV_W's g, its display `display`, and its
+// call.
+static String nav_w_index(Checks_Test *t, String main, const char *main_text, String w_path, const char *w_read,
+                          const char *display) {
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"g\","
+                         "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,10],\"visibility\":\"module\","
+                         "\"display\":\"%s\"}],\"references\":[[1,21,1,0]]}",
+                         STR_ARG(checks_index_file(&t->arena, main, main_text)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)), display);
+}
+
+TEST(lsp_navigation_first_program_that_maps) {
+    // a.rig and b.rig both load w.rig, which declares g and calls it. a's
+    // index read another text of w.rig than the disk's: stale there, so b,
+    // w.rig's next program, answers, from its own index.
+    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_first_program_that_maps", "index");
+    programs_write(&t.arena, t.folder, "a.rig", loads);
+    programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "w.rig", NAV_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    CHECK_EQ(nav_offset(NAV_W, 1, 10), 21);
+    checks_write_index(&t, "a", nav_w_index(&t, a_path, loads, w_path, "g :: () {}\n", "a's g"));
+    checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, NAV_W, "b's g"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", w_path, 1, 10)),
+              nav_answer(&t, 3, nav_hover(&t, "b's g", 1, 10, 1, 11)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "definition", w_path, 1, 10)),
+              nav_answer(&t, 4, nav_location(&t, w_path, 0, 0, 0, 1)));
+    // b's index read another text too: none answers.
+    checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, "g :: () {}\n", "b's g"));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "hover", w_path, 1, 10)), nav_answer(&t, 5, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "definition", w_path, 1, 10)), nav_answer(&t, 6, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_through_edits) {
+    // main.rig calls greet, which world.rig declares. Its program is
+    // checked while main.rig is closed (the index read the disk's text),
+    // then again: main.rig is opened with that text after the second check
+    // began, and a line is put before the call. The answer maps through
+    // every edit since the opening: the call moved a line down. Then an x
+    // typed at the name's start: xgreet is no name the check saw.
+    s64 call = nav_offset(CHECKS_MAIN_EDITED, 1, 13);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_through_edits", "index", nullptr, "300");
+    programs_write(&t.arena, t.folder, "main.rig", CHECKS_MAIN_EDITED);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
+                                     "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,14],\"visibility\":"
+                                     "\"module\",\"display\":\"greet :: ()\"}],\"references\":[[0,%lld,5,0]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN_EDITED)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, CHECKS_WORLD)), (long long)call));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    // Closed: from the disk.
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", t.main, 1, 15)),
+              nav_answer(&t, 3, nav_hover(&t, "greet :: ()", 1, 13, 1, 18)));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, checks_save(&t.arena, t.main), now);
+    lsp_run_checks(t.server, now);
+    CHECK_EQ(t.server->runs.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN_EDITED), now);
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 1, 0, 1, 0, "// a\n"), now);
+    // While it runs, and once it has answered: the name moved.
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "hover", t.main, 2, 15)),
+              nav_answer(&t, 4, nav_hover(&t, "greet :: ()", 2, 13, 2, 18)));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "hover", t.main, 2, 15)),
+              nav_answer(&t, 5, nav_hover(&t, "greet :: ()", 2, 13, 2, 18)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "definition", t.main, 2, 18)),
+              nav_answer(&t, 6, nav_location(&t, t.world, 0, 0, 0, 5)));
+    // The line typed since has no answer.
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "hover", t.main, 1, 1)), nav_answer(&t, 7, str("null")));
+    // An insert at the name's start: the name is no longer there.
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 3, 2, 13, 2, 13, "x"), now);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 8, "hover", t.main, 2, 15)), nav_answer(&t, 8, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 9, "definition", t.main, 2, 19)), nav_answer(&t, 9, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_read_only) {
+    // greet is declared in lib/x.rig, a read-only file (a library's), with
+    // a comment; main.rig calls it. Its place, and its comment, come from
+    // the disk's text, read once each request, with main.rig's; once the
+    // disk holds another text than the index read, the place is gone, and
+    // the hover shows no comment.
+    const char *x_text = "// Says hello.\ngreet :: () {}\n";
+    s64 call = nav_offset(CHECKS_MAIN_EDITED, 1, 13);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_read_only", "index");
+    programs_write(&t.arena, t.folder, "main.rig", CHECKS_MAIN_EDITED);
+    programs_write(&t.arena, t.folder, "lib/x.rig", x_text);
+    String x_path = programs_path(&t.arena, t.folder, "lib/x.rig");
+    Json_Writer w = {};
+    json_write_string(&w, x_path);
+    String x_json = json_take(&t.arena, &w);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT ",{\"path\":" STR_FMT ",\"project\":false,\"hash\":\""
+                                     STR_FMT "\"}],\"declarations\":[{\"name\":\"greet\",\"kind\":\"procedure\","
+                                     "\"file\":1,\"at\":15,\"range\":[15,29],\"visibility\":\"module\",\"display\":"
+                                     "\"greet :: ()\",\"comment\":[0,14]}],\"references\":[[0,%lld,5,0]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN_EDITED)), STR_ARG(x_json),
+                                     STR_ARG(checks_hash(&t.arena, x_text)), (long long)call));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    s64 reads = t.server->disk_reads;
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "definition", t.main, 1, 14)),
+              nav_answer(&t, 3, nav_location(&t, x_path, 1, 0, 1, 5)));
+    CHECK_EQ(t.server->disk_reads, reads + 2);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "hover", t.main, 1, 14)),
+              nav_answer(&t, 4, nav_hover(&t, "greet :: ()\n\nSays hello.", 1, 13, 1, 18)));
+    CHECK_EQ(t.server->disk_reads, reads + 4);
+    programs_write(&t.arena, t.folder, "lib/x.rig", "greet :: () {}\n");
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 14)), nav_answer(&t, 5, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "hover", t.main, 1, 14)),
+              nav_answer(&t, 6, nav_hover(&t, "greet :: ()", 1, 13, 1, 18)));
+    checks_end(&t);
+}
+
+// Waits, at most `milliseconds`, until the server has written `needle`.
+static bool nav_wait_for_written(Checks_Test *t, const char *needle, s64 milliseconds) {
+    s64 until = lsp_milliseconds() + milliseconds;
+    lsp_lock(t->lock);
+    bool found = contains(String{t->written.data, t->written.count}, needle);
+    for (s64 now = lsp_milliseconds(); !found && now < until; now = lsp_milliseconds()) {
+        lsp_wait(t->lock, 10);  // a write doesn't wake the test: it looks again
+        found = contains(String{t->written.data, t->written.count}, needle);
+    }
+    lsp_unlock(t->lock);
+    return found;
+}
+
+TEST(lsp_navigation_before_any_answer) {
+    // The program's check takes 2 seconds. A hover once it has begun is
+    // answered at once, null, as nothing has answered yet: a query never
+    // waits for a check.
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_before_any_answer", "sleep", "2000");
+    checks_loop_start(&t);
+    checks_initialize(&t, "");
+    checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
+    programs_post(t.server, nav_request(&t.arena, 3, "hover", t.main, 1, 1));
+    CHECK(nav_wait_for_written(&t, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null}", 1500));
+    lsp_lock(t.lock);
+    CHECK_EQ(t.seen.count, 0);  // the check hasn't ended
+    lsp_unlock(t.lock);
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK(checks_loop_wait(&t, 10000));
+    CHECK_EQ(t.status, 0);
+    checks_test_free(&t);
+}
+
+TEST(lsp_navigation_params) {
+    // A request with no place is refused; one on a document that is no
+    // file, or on a file that is nowhere, has no answer.
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_params", "index");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String no_position = string_printf(&t.arena,
+                                       "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":"
+                                       "{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                                       STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, no_position),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"textDocument/hover's params need "
+              "a textDocument with a uri and a position\"}}\n");
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\"}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"textDocument/definition's params "
+              "need a textDocument with a uri and a position\"}}\n");
+    String half = string_printf(&t.arena,
+                                "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/typeDefinition\",\"params\":"
+                                "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":0,\"character\":"
+                                "\"one\"}}}",
+                                STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, half),
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"textDocument/typeDefinition's "
+              "params need a textDocument with a uri and a position\"}}\n");
+    String untitled = str("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/hover\",\"params\":"
+                          "{\"textDocument\":{\"uri\":\"untitled:x\"},\"position\":{\"line\":0,\"character\":0}}}");
+    CHECK_STR(nav_ask(&t, untitled), nav_answer(&t, 6, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "definition", path_join(&t.arena, t.folder, str("none.rig")), 0, 0)),
+              nav_answer(&t, 7, str("null")));
+    checks_end(&t);
 }

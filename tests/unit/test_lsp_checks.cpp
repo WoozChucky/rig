@@ -1944,13 +1944,13 @@ TEST(lsp_idle_holds_the_quit) {
     checks_begin(&t, "lsp_idle_holds_the_quit", "sleep", "400");
     checks_initialize(&t, "");
     programs_post(t.server, str(CHECKS_IDLE));
-    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{}}"));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/frob\",\"params\":{}}"));
     lsp_post(t.server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
     CHECK_EQ(lsp_loop(t.server), 0);
     String expected = string_printf(&t.arena,
                                     STR_FMT "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
                                             "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,"
-                                            "\"message\":\"unknown method 'textDocument/hover'\"}}\n",
+                                            "\"message\":\"unknown method 'textDocument/frob'\"}}\n",
                                     STR_ARG(checks_initialize_answer(&t)));
     CHECK_STR(checks_bodies(&t), string_cstr(&t.arena, expected));
     checks_end(&t);

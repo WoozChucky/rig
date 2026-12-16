@@ -711,8 +711,8 @@
 // answer with the messages whose bodies are NAME.out's lines, then exit
 // with NAME.exit's status (0 without one), reported as `lsp session
 // tests/lsp/session/NAME` (@SESSIONS@ in both stands for the file: URI of
-// tests/lsp/session, whose folders hold the sessions' Rig files, and a
-// session waits for rig lsp's checks with rig/idle, which rig lsp answers
+// tests/lsp/session, whose folders hold the sessions' Rig files, and
+// @MODULES@ for rig's own modules', and a session waits for rig lsp's checks with rig/idle, which rig lsp answers
 // once nothing is left to check); then the framing's own cases, input no
 // .in can hold, a header that isn't right among them (LSP_FRAME_CASES), and a
 // message bigger than rig lsp reads at a time (lsp_big_message_test) and,
@@ -6126,7 +6126,9 @@ static String version_test(Arena *a, String rig, bool verbose) {
 // the bodies of the messages it must write, one a line, in order; NAME.exit,
 // its exit status, when it isn't 0. In a .out @VERSION@ stands for the
 // VERSION file's line, and in both @SESSIONS@ for the file: URI of
-// tests/lsp/session, absolute, and @WORKSPACE@ for @SESSIONS@/workspace's.
+// tests/lsp/session, absolute, @WORKSPACE@ for @SESSIONS@/workspace's, and
+// @MODULES@ for the file: URI of rig_modules, rig's own modules, where a
+// go to definition into Basic lands.
 // A session with Rig files of its own keeps them in a folder beside its
 // .in, @SESSIONS@/FOLDER, which holds the files of that session (or of the
 // few that share them) alone, so adding a session changes no other. Since
@@ -6280,12 +6282,15 @@ static String lsp_session_test(Arena *a, String rig, String name) {
     String folder = path_absolute(a, os_current_directory(a), str("tests/lsp/session"), HOST_IS_WINDOWS);
     String sessions = lsp_file_uri(a, folder);
     String workspace = string_printf(a, STR_FMT "/workspace", STR_ARG(sessions));
+    String modules = lsp_file_uri(a, rig_modules);
     in = replace_all(a, in, "@WORKSPACE@", workspace);
     in = replace_all(a, in, "@SESSIONS@", sessions);
+    in = replace_all(a, in, "@MODULES@", modules);
     expected = without_carriage_returns(a, expected);
     expected = replace_all(a, expected, "@VERSION@", version_file_line(a));
     expected = replace_all(a, expected, "@WORKSPACE@", workspace);
     expected = replace_all(a, expected, "@SESSIONS@", sessions);
+    expected = replace_all(a, expected, "@MODULES@", modules);
     return lsp_run_test(a, rig, nullptr, lsp_frames(a, in), expected, expected_exit);
 }
 
@@ -6312,9 +6317,10 @@ static void lsp_session_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
 #define LSP_INITIALIZE \
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null," \
     "\"capabilities\":{}}}"
-#define LSP_INITIALIZE_RESULT                                                                                       \
-    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-16\","                  \
-    "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},\"workspace\":"        \
+#define LSP_INITIALIZE_RESULT                                                                                         \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-16\","                    \
+    "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},"                        \
+    "\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"workspace\":"               \
     "{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":{\"name\":\"rig lsp\"," \
     "\"version\":\"@VERSION@\"}}}"
 #define LSP_SHUTDOWN "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"
