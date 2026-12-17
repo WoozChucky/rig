@@ -1,5 +1,21 @@
 # CI runs on Linux only; Windows is checked locally before each push
 # (spec section 9).
+#
+# The checks run as parallel jobs, each on its own runner: the debug
+# build's tests, the same tests without libc6-dev, the release build
+# packed and tested, the VS Code extension, and the installers. Each job
+# builds what it tests (a build takes seconds with LLVM cached, by
+# .github/actions/prepare), so a run takes about as long as its longest
+# job, not the sum of them.
+#
+# Every Linux job runs on vars.CI_RUNNER, an image whose glibc makes
+# libraylib.so need no newer glibc than rig does: libraylib.so is linked
+# against the runner's glibc, and package_linux.sh, which the release job
+# runs, refuses to pack it when it needs a newer one. That is noble
+# (24.04) today, where both need 2.38. On the fallback, ubuntu-26.04,
+# libraylib.so needs glibc 2.43 and rig 2.38, so the Pack step fails
+# there. release.yml's Linux jobs run on the same image. Each job's
+# timeout stops a hang rather than GitHub's six hours.
 name: ci
 
 on:
@@ -8,36 +24,17 @@ on:
   pull_request:
 
 jobs:
+  # The debug build and its tests, with gdb, the network cases and the
+  # raylib programs required.
   linux:
-    # The image must be one whose glibc makes libraylib.so need no newer
-    # glibc than rig does: libraylib.so is linked against the runner's
-    # glibc, and package_linux.sh, which the Pack step below runs, refuses
-    # to pack it when it needs a newer one. vars.CI_RUNNER names such an
-    # image, noble (24.04) today, where both need 2.38. On the fallback,
-    # ubuntu-26.04, libraylib.so needs glibc 2.43 and rig 2.38, so the Pack
-    # step fails there. release.yml's Linux jobs run on the same image.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
-    # A whole run takes minutes (less with LLVM cached); a hang stops here
-    # rather than at GitHub's six hours.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      # The LLVM archive is 2 GB; what get_llvm.sh keeps of it is cached:
-      # LLVM's headers, libraries and lld, the clang that builds Rig and its
-      # runtime (build.sh uses it, not a clang of the image), and libclang,
-      # which build.sh puts beside rig for rig bindings. The key hashes the
-      # script, so a change to what it keeps fetches the archive again.
-      - name: Cache LLVM
-        id: llvm
-        uses: actions/cache@v6
+      - uses: ./.github/actions/prepare
         with:
-          path: deps/llvm-linux
-          key: llvm-23.1.5-linux-${{ hashFiles('scripts/get_llvm.sh') }}
-
-      - name: Get LLVM
-        if: steps.llvm.outputs.cache-hit != 'true'
-        run: scripts/get_llvm.sh
+          tests: 'true'
 
       - name: Build
         run: ./build.sh
@@ -47,51 +44,6 @@ jobs:
 
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
-
-      # What the tests need of the system that GitHub's Ubuntu image hasn't:
-      # gdb, for the debugger tests (tests/debug), required, so a gdb that
-      # can't start fails the run rather than skipping them; X11's
-      # development headers, which get_raylib.sh compiles GLFW against;
-      # and, for the raylib programs (tests/raylib), libGL and libX11, which
-      # they link, Xvfb, the X server the window test opens its window on,
-      # and Mesa's GLX and drivers, whose llvmpipe draws it. Pack (release),
-      # below, needs some of them too: package_linux.sh refuses to pack
-      # without gdb, which checks rig.debug, and its check of the archive
-      # links and runs a raylib program, with libGL and libX11.
-      - name: System packages
-        run: >-
-          sudo apt-get update && sudo apt-get install -y gdb
-          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
-          xvfb libgl1 libglx-mesa0 libgl1-mesa-dri
-          && gdb --version | head -1
-
-      # The runner's glibc, for raylib's cache key: libraylib.so needs the
-      # glibc it was linked against, so one built on another image must not
-      # be restored here (getconf prints "glibc 2.39"; the key takes 2.39).
-      - name: glibc
-        id: glibc
-        run: echo "version=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-
-      # raylib's libraries, which get_raylib.sh builds from raylib's source
-      # with the pinned clang into modules/raylib/lib (git-ignored); cached,
-      # keyed by the version, the runner's glibc, the script, LLVM's script,
-      # which pins the clang that compiles them, and the committed raylib.h
-      # and LICENSE, so that an edit to either misses and Get raylib checks
-      # them. After System packages, since the build needs X11's headers.
-      - name: Cache raylib
-        id: raylib
-        uses: actions/cache@v6
-        with:
-          path: modules/raylib/lib
-          key: raylib-6.2-linux-glibc${{ steps.glibc.outputs.version }}-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
-
-      # The script also copies the release's raylib.h and LICENSE into
-      # modules/raylib, where both are committed: git diff fails if they
-      # aren't the pinned release's, byte for byte. A cache hit skips it,
-      # but only while both are as they were when it last ran (the key).
-      - name: Get raylib
-        if: steps.raylib.outputs.cache-hit != 'true'
-        run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
 
       # The network cases (lock_tests' network_*) fetch from github.com,
       # and run only when RIG_NETWORK_TESTS is required: otherwise each is
@@ -105,8 +57,22 @@ jobs:
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
-      # The same build's tests on a system with glibc's shared libraries
-      # alone: debian:stable-slim has no development files, no crt1.o and
+  # The same build's tests on a system with glibc's shared libraries
+  # alone, beside the job above.
+  without-libc6-dev:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          tests: 'true'
+
+      - name: Build
+        run: ./build.sh
+
+      # debian:stable-slim has no development files, no crt1.o and
       # no libc.so (the test commands check), so every program they link
       # shows that rig needs nothing installed besides itself (spec 10.6).
       # Run as the runner's user, so what the tests write in the checkout
@@ -118,16 +84,28 @@ jobs:
       # header that includes them needs them, spec 10.10); and, without
       # libX11 and libGL and with RIG_RAYLIB_TESTS not passed in, so do the
       # raylib programs, while the check of the raylib module's bindings
-      # still runs; all ran above.
+      # still runs; all run in the linux job.
       - name: End-to-end tests without libc6-dev
         run: >-
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/rig" -w /rig debian:stable-slim
           sh -c 'test ! -e /usr/lib/x86_64-linux-gnu/crt1.o && test ! -e /usr/lib/x86_64-linux-gnu/libc.so && bin/unit-tests && bin/run-tests'
 
+  # The release compiler (-O2), built, packed and tested, beside the jobs
+  # above.
+  release:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          tests: 'true'
+
       # The release compiler (-O2), built, packed and checked as release.yml
-      # does it: package_linux.sh builds it (./build.sh release, replacing
-      # the debug build's bin/), packs it with rig.debug in the debug
-      # archive, and tries the archive's rig. A broken strip, a missing
+      # does it: package_linux.sh builds it (./build.sh release, into
+      # bin/), packs it with rig.debug in the debug archive, and tries the
+      # archive's rig. A broken strip, a missing
       # notice or an archive that doesn't work then fails the pull request,
       # not the release. It also refuses a libraylib.so that needs a newer
       # glibc than the release rig does, so that raylib never raises the
@@ -143,8 +121,8 @@ jobs:
       - name: The packed files in bin/
         run: scripts/packed_into_bin.sh
 
-      # The same tests again, of the release build, the end-to-end ones
-      # with the packed rig, ld.lld and libclang (above).
+      # The linux job's tests again, of the release build, the end-to-end
+      # ones with the packed rig, ld.lld and libclang (above).
       - name: Unit tests (release)
         run: bin/unit-tests --self-test && bin/unit-tests
 
@@ -154,6 +132,19 @@ jobs:
           RIG_NETWORK_TESTS: required
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
+
+  # The VS Code extension, with the debug build's rig, beside the jobs
+  # above.
+  vscode:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+
+      - name: Build
+        run: ./build.sh
 
       # The VS Code extension's checks (editors/vscode/test/check.js): not
       # the compiler's, and needing the extension's packages, Node and the
