@@ -920,15 +920,20 @@
 // tests/errors, which write nothing, the rig check and rig lsp-check
 // sweeps of both, each holding object:NAME, each untrusted lsp-check
 // needing its program's trusted one, tests/debug's programs, each
-// holding object:NAME, the projects' programs, each holding its keys as
-// tests/run's do, each project's fetch needing the fetch before it and its
-// programs needing its fetch, and the tests that run rig in a directory of
-// their own, which hold no key: the spec's examples, tests/build,
-// tests/test, tests/libraries and tests/bindings, the lock cases but the
-// network ones, each needing the archives' job, and the lsp sessions and
-// indexes, which write nothing; and tests/network's tests, each holding
+// holding object:NAME, the projects' programs, each build and run,
+// interpreted run and errors' build holding its keys as tests/run's do,
+// each rig check and debugger run object:NAME, a debugger run needing its
+// program's compiled run, each project's fetch needing the fetch before it
+// and its programs needing its fetch, and the tests that run rig in a
+// directory of their own, which hold no key: the spec's examples, one
+// whose rig.lock names a file:// URL needing the projects' last fetch,
+// tests/build, tests/test, tests/libraries and tests/bindings, the lock
+// cases but the network ones, each needing the archives' job, and the lsp
+// sessions and indexes, which write nothing; and tests/network's tests,
+// each holding
 // object:NAME-test and, on Windows, root-libraries, and, with the network
-// lock cases, tests/network, so one runs at a time. Each job runs in an
+// lock cases, tests/network, so one runs at a time. On Windows two keys
+// that differ in case alone are one (job_hold). Each job runs in an
 // arena of its own, freed once its lines are printed; what one leaves for
 // later jobs (lsp_index_trusted, bad_archives, the memoised builds of
 // fltused_object and gs_program) is copied into runner_arena, under
@@ -9829,6 +9834,10 @@ static String project_debug_test(Arena *a, const Program_Dir *place, String name
 // gdb (or cdb), or skipped, and counted, without the debugger. In the pool,
 // each holding object:P, as P's other jobs do, and needing P's compiled
 // run, among the jobs from `built` on, which builds the program it runs.
+// An errors/P of the same project, whose test removes that program first,
+// holds object:P too, and comes after it in the list: when P's compiled
+// run ends both are ready, and the scheduler starts the lower one first
+// (jobs.h), so the debugger runs the program before it's removed.
 static void add_project_debug_tests(Job_List *list, const Program_Dir *place, s64 built) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -16592,9 +16601,10 @@ int main(int argc, char **argv) {
     // given no environment of its own, or one made from the process's, so
     // it gets the process's, which _putenv_s changes as well as the C
     // runtime's copy; on Linux posix_spawnp is given environ, or an envp
-    // made from it, which setenv changes. _putenv_s with "" deletes a variable instead of setting it to
-    // "", so on Windows the empty one is set in the process's environment
-    // directly, where Basic's GetEnvironmentVariableW finds it, set to "".
+    // made from it, which setenv changes. _putenv_s with "" deletes a
+    // variable instead of setting it to "", so on Windows the empty one is
+    // set in the process's environment directly, where Basic's
+    // GetEnvironmentVariableW finds it, set to "".
     // _putenv_s takes a name and a value in the ANSI code page, which may
     // not hold 日本 (code page 1252 doesn't), so the two outside ASCII are
     // set there directly too, in UTF-16; on Linux they are UTF-8 bytes, as
