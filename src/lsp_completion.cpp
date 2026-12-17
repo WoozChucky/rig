@@ -705,8 +705,13 @@ bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Typ
         return true;
     }
     case LSP_DECL_CONSTANT: {
-        // "NAME :: VALUE": a value of its type, or, when the value is the
-        // type's own name (`Boat :: Ship`, `Raft :: J.Ship`), the type.
+        // "NAME :: VALUE", VALUE starting with the type's name, alone or
+        // after a named import's (`Ship`, `J.Ship`): the type itself when
+        // that is all (`Boat :: Ship`, `Raft :: J.Ship`), a value of it when
+        // a struct literal (`Ship.{...}`) or a member (`Mode.FAST`) follows.
+        // Any other value says no type: its type_declaration is what its
+        // type peels to, which an array's (`Ship.[...]`, spec 5.17), a
+        // pointer type's alias (`PS :: *Ship`) or a #run's may only hold.
         if (d->type_declaration < 0) return false;
         String type = x->declarations[d->type_declaration].name;
         String value = {};
@@ -714,15 +719,17 @@ bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Typ
         if (d->display.count > skip && memcmp(d->display.data + d->name.count, " :: ", 4) == 0) {
             value = string_slice(d->display, skip, d->display.count - skip);
         }
-        // An array's value (`[2]Ship.{...}`) is no value of the struct its
-        // type peels to, and a pointer type's alias (`PS :: *Ship`) no
-        // name of it.
-        if (lsp_has_prefix(value, "[") || lsp_has_prefix(value, "*")) return false;
-        bool alias = string_eq(value, type);
-        if (!alias && value.count > type.count && value.data[value.count - type.count - 1] == '.') {
-            String tail = string_slice(value, value.count - type.count, type.count);
-            alias = string_eq(tail, type);
-            for (s64 i = 0; alias && i < value.count - type.count - 1; i++) alias = lsp_name_byte(value.data[i]);
+        s64 end = lsp_name_end(value, 0);
+        if (!string_eq(string_slice(value, 0, end), type)) {
+            if (end == 0 || end == value.count || value.data[end] != '.') return false;
+            s64 start = end + 1;
+            end = lsp_name_end(value, start);
+            if (!string_eq(string_slice(value, start, end - start), type)) return false;
+        }
+        bool alias = end == value.count;
+        if (!alias) {
+            if (value.data[end] != '.' || end + 1 == value.count) return false;
+            if (value.data[end + 1] != '{' && lsp_name_end(value, end + 1) != value.count) return false;
         }
         *out = {type, d->type_declaration, -1, alias};
         return true;
@@ -787,8 +794,10 @@ static bool lsp_through_pointer(String text, String *out) {
 }
 
 // The declaration member `name` of what *f is names: a module's public
-// declaration; a struct's or a union's member, through one pointer, using
-// fields' too. -1 for none, and for a member that is no declaration.
+// declaration; a struct's or an untagged union's member, through one
+// pointer, using fields' too (a tagged union's are read in a switch, never
+// by `.`, spec 5.12). -1 for none, and for a member that is no
+// declaration.
 static s32 lsp_member_declaration(const Lsp_Index *x, const Lsp_Follow *f, String name) {
     if (f->procedure >= 0) return -1;
     const Lsp_Type *t = &f->type;
@@ -803,8 +812,8 @@ static s32 lsp_member_declaration(const Lsp_Index *x, const Lsp_Follow *f, Strin
     }
     String text = {};
     if (t->names_type || t->declaration < 0 || !lsp_through_pointer(t->text, &text) || lsp_sequence(text)) return -1;
-    Lsp_Declaration_Kind kind = x->declarations[t->declaration].kind;
-    if (kind != LSP_DECL_STRUCT && kind != LSP_DECL_UNION) return -1;
+    const Lsp_Index_Declaration *d = &x->declarations[t->declaration];
+    if ((d->kind != LSP_DECL_STRUCT && d->kind != LSP_DECL_UNION) || lsp_tagged(d)) return -1;
     Array<Lsp_Member> members = {};
     lsp_struct_members(x, &t->declaration, 1, &members);
     s32 found = -1;
@@ -817,10 +826,11 @@ static s32 lsp_member_declaration(const Lsp_Index *x, const Lsp_Follow *f, Strin
 
 // The type a built-in member `name` of a value of type `t` has, into *out:
 // an array's, a view's or a string's count and data, a resizable array's
-// allocated and allocator, through one pointer. False for any other.
+// allocated and allocator, never through a pointer (spec 5.12). False for
+// any other.
 static bool lsp_built_in_member(Arena *a, const Lsp_Index *x, const Lsp_Type *t, String name, Lsp_Type *out) {
-    String text = {};
-    if (t->names_type || t->module >= 0 || !lsp_through_pointer(t->text, &text) || !lsp_sequence(text)) return false;
+    String text = t->text;
+    if (t->names_type || t->module >= 0 || !lsp_sequence(text)) return false;
     bool resizable = lsp_has_prefix(text, "[..]");
     if (string_eq(name, str("count")) || (resizable && string_eq(name, str("allocated")))) {
         *out = {str("int"), -1, -1, false};
@@ -1070,12 +1080,11 @@ void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind 
         lsp_values_of(x, type.declaration, expected == LSP_EXPECT_CASE, out);
         return;
     }
-    // A value's members, after its `.`.
-    String text = {};
-    if (!lsp_through_pointer(type.text, &text)) return;
-    if (lsp_sequence(text)) {
+    // A value's members, after its `.`: a sequence's built-in ones, not
+    // through a pointer; a struct's or an untagged union's, through one.
+    if (lsp_sequence(type.text)) {
         const char *const names[] = {"count", "data", "allocated", "allocator"};
-        s32 known = lsp_has_prefix(text, "[..]") ? 4 : 2;
+        s32 known = lsp_has_prefix(type.text, "[..]") ? 4 : 2;
         for (s32 i = 0; i < known; i++) {
             Lsp_Type member = {};
             lsp_built_in_member(a, x, &type, str(names[i]), &member);
@@ -1084,9 +1093,12 @@ void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind 
         }
         return;
     }
-    if (type.declaration < 0) return;
-    Lsp_Declaration_Kind kind = x->declarations[type.declaration].kind;
-    if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) lsp_struct_members(x, &type.declaration, 1, out);
+    String text = {};
+    if (!lsp_through_pointer(type.text, &text) || lsp_sequence(text) || type.declaration < 0) return;
+    const Lsp_Index_Declaration *d = &x->declarations[type.declaration];
+    if ((d->kind == LSP_DECL_STRUCT || d->kind == LSP_DECL_UNION) && !lsp_tagged(d)) {
+        lsp_struct_members(x, &type.declaration, 1, out);
+    }
 }
 
 s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument) {

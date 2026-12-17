@@ -323,16 +323,17 @@ struct Lsp_Type {
 // - a global, a local, a parameter or a field: its display's type, the
 //   text after "NAME: ", and its type_declaration; a `..T` parameter's is
 //   `[]T`;
-// - a constant: a value of its type_declaration's type, or, when its
-//   value is that declaration's name (`Alias :: Ship`, `A :: J.Ship`), a
-//   type alias, which names it; one whose value starts with '[' or '*', an
-//   array's value or an array's or a pointer's type, none;
+// - a constant whose value is its type_declaration's name, alone or after
+//   a named import's (`Alias :: Ship`, `A :: J.Ship`): a type alias, which
+//   names it; one whose value is that name's struct literal or member
+//   (`Ship.{...}`, `Mode.FAST`): a value of it; one of any other value (an
+//   array's, `Ship.[...]`, a pointer type's alias, `*Ship`, a #run), none;
 // - a struct, a union or an enum: itself, names_type;
 // - an enum member: a value of its enum;
 // - a named import: its module.
 // False for any other (a procedure, a library), and for a declaration
 // whose type isn't said (a display with no type, a constant with no
-// type_declaration, or one of those '[' or '*' values). A text made, a
+// type_declaration, or one of those other values). A text made, a
 // `..T` parameter's, is in `a`.
 bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Type *out);
 
@@ -354,12 +355,14 @@ bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Typ
 //   Context: the struct named Context among the top-level declarations of
 //   the files of the index's Preload module.
 // - `.NAME`: on a module, its public declaration NAME (lsp_members', a
-//   `__` one too, when it is written); on a value of a struct or a union,
-//   through one pointer, its member NAME, its own first, then those its
-//   `using` fields bring, depth by depth (spec 5.12); on an array, a view,
-//   a resizable array or a string, through one pointer, a built-in member
-//   (lsp_members'); on an enum's name, a value of it, when it has a member
-//   NAME, and on a tagged union's, when that member holds nothing.
+//   `__` one too, when it is written); on a value of a struct or an
+//   untagged union, through one pointer, its member NAME, its own first,
+//   then those its `using` fields bring, depth by depth (spec 5.12); on an
+//   array, a view, a resizable array or a string, never through a pointer
+//   (spec 5.12), a built-in member (lsp_members'); on an enum's name, a
+//   value of it, when it has a member NAME, and on a tagged union's, when
+//   that member holds nothing. A tagged union's value has none: a switch
+//   reads its members, never `.` (spec 5.12).
 // - `[...]`: one leading `[N]`, `[]`, `[..]` or `*` taken off the text; a
 //   string's element is a u8.
 // - `(...)`: a procedure's result and result_declaration.
@@ -401,12 +404,14 @@ struct Lsp_Member {
 // - a type's name (names_type) with no `expected`, after `Mode.`: an
 //   enum's members, Operating_System's, and a tagged union's members that
 //   hold nothing (`: void`), the values its name makes (spec 3.20);
-// - a value with no `expected`, after `x.`, through one pointer (none
-//   through two): a struct's or a union's members, its own first, then
-//   those its `using` fields bring, depth by depth, each name once, the
-//   nearer hiding the farther (spec 5.12); an array's, a view's or a
-//   string's count and data, and a resizable array's allocated and
-//   allocator too (Preload's Allocator);
+// - a value with no `expected`, after `x.`: through one pointer (none
+//   through two), a struct's or an untagged union's members, its own
+//   first, then those its `using` fields bring, depth by depth, each name
+//   once, the nearer hiding the farther (spec 5.12); never through a
+//   pointer (spec 5.12), an array's, a view's or a string's count and
+//   data, and a resizable array's allocated and allocator too (Preload's
+//   Allocator); a tagged union's none, which a switch reads, never `.`
+//   (spec 5.12);
 // - a bare `.`'s type (`expected` not LSP_EXPECT_NONE, the type or a value
 //   of it, with no pointer or array): an enum's members, Operating_System's,
 //   a tagged union's members in a `case` (LSP_EXPECT_CASE) and only those

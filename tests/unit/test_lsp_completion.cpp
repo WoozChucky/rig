@@ -1133,8 +1133,9 @@ TEST(lsp_declaration_types) {
     CHECK(!lsp_declaration_type(&a, x, 26, &t));
     lsp_index_free(x);
 
-    // A constant whose value is its type's name is a type alias; one of
-    // any other value is a value of its type.
+    // A constant whose value is its type's name is a type alias; one whose
+    // value is its type's struct literal or member is a value of it; any
+    // other has no type said.
     x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true}],"
                          "\"declarations\":["
                          "{\"name\":\"Ship\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,10],"
@@ -1154,7 +1155,15 @@ TEST(lsp_declaration_types) {
                          "{\"name\":\"DEFAULT\",\"kind\":\"constant\",\"file\":0,\"at\":150,\"range\":[150,170],"
                          "\"display\":\"DEFAULT :: Mode.FAST\",\"type_declaration\":6},"
                          "{\"name\":\"FIRST\",\"kind\":\"constant\",\"file\":0,\"at\":180,\"range\":[180,198],"
-                         "\"display\":\"FIRST :: f().Ship\",\"type_declaration\":0}]}"));
+                         "\"display\":\"FIRST :: f().Ship\",\"type_declaration\":0},"
+                         "{\"name\":\"Ships\",\"kind\":\"constant\",\"file\":0,\"at\":200,\"range\":[200,216],"
+                         "\"display\":\"Ships :: [4]Ship\",\"type_declaration\":0},"
+                         "{\"name\":\"SHIPS\",\"kind\":\"constant\",\"file\":0,\"at\":220,\"range\":[220,244],"
+                         "\"display\":\"SHIPS :: Ship.[.{}, .{}]\",\"type_declaration\":0},"
+                         "{\"name\":\"LIMIT\",\"kind\":\"constant\",\"file\":0,\"at\":250,\"range\":[250,270],"
+                         "\"display\":\"LIMIT :: #run make()\",\"type_declaration\":0},"
+                         "{\"name\":\"NEAR\",\"kind\":\"constant\",\"file\":0,\"at\":280,\"range\":[280,297],"
+                         "\"display\":\"NEAR :: J.Ship.{}\",\"type_declaration\":0}]}"));
     if (x) {
         CHECK(lsp_declaration_type(&a, x, 1, &t));
         check_type(t, "Ship", 0, -1, true);
@@ -1166,12 +1175,19 @@ TEST(lsp_declaration_types) {
         CHECK(!lsp_declaration_type(&a, x, 4, &t));
         // A pointer type's alias names no struct, and has no value.
         CHECK(!lsp_declaration_type(&a, x, 5, &t));
-        // A value whose text after its last '.' isn't its type's name, or
-        // before it is no name: a value of its type.
+        // An enum's member, and a struct literal of a named import's type:
+        // values of their types.
         CHECK(lsp_declaration_type(&a, x, 7, &t));
         check_type(t, "Mode", 6, -1, false);
-        CHECK(lsp_declaration_type(&a, x, 8, &t));
+        CHECK(lsp_declaration_type(&a, x, 12, &t));
         check_type(t, "Ship", 0, -1, false);
+        // A field of a call's result, an array type's alias, an array's
+        // value (`Ship.[...]`, spec 5.17) and a #run's: no value of the
+        // type their type_declaration peels to.
+        CHECK(!lsp_declaration_type(&a, x, 8, &t));
+        CHECK(!lsp_declaration_type(&a, x, 9, &t));
+        CHECK(!lsp_declaration_type(&a, x, 10, &t));
+        CHECK(!lsp_declaration_type(&a, x, 11, &t));
         lsp_index_free(x);
     }
     arena_free(&a);
@@ -1258,6 +1274,8 @@ TEST(lsp_chain_types) {
     check_chain_type(x, 21, 4, "OS.", "Operating_System");
     check_chain_type(x, 21, 4, "Operating_System.", "Operating_System", -1, true);
     check_chain_type(x, 21, 4, "Operating_System.LINUX.", "Operating_System");
+    check_chain_type(x, 21, 4, "Operating_System.MACOS.", nullptr);
+    check_chain_type(x, 21, 4, "OS.LINUX.", nullptr);
     // context, a value of Preload's Context (the plan's Settled 2).
     check_chain_type(x, 21, 4, "context.", "Context", 29);
     check_chain_type(x, 21, 4, "context.allocator.", "Allocator", 28);
@@ -1275,6 +1293,16 @@ TEST(lsp_chain_types) {
     check_chain_type(x, 21, 4, "array_add(x).", nullptr);
     // A name out of its scope: steer's s, in main.
     check_chain_type(x, 21, 4, "s.", nullptr);
+    // A tagged union's members are read in a switch, never by `.` (spec
+    // 5.12).
+    check_chain_type(x, 23, 4, "shape.", "Shape", 10);
+    check_chain_type(x, 23, 4, "shape.circle.", nullptr);
+    check_chain_type(x, 23, 4, "shape.empty.", nullptr);
+    // A view, split's modes: count and data, no resizable array's
+    // allocated and allocator.
+    check_chain_type(x, 33, 4, "modes.count.", "int");
+    check_chain_type(x, 33, 4, "modes.allocated.", nullptr);
+    check_chain_type(x, 33, 4, "modes.allocator.", nullptr);
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1301,16 +1329,18 @@ TEST(lsp_chain_types_through) {
         arena_free(&a);
         return;
     }
-    // `.` reaches through one pointer, not two: a member, or a built-in
-    // one.
+    // `.` reaches a member through one pointer, not two; a built-in one
+    // through none (spec 5.12).
     check_chain_type_at(x, 50, "pp.next.", nullptr);
     check_chain_type_at(x, 50, "pp.*.", "*Ship", 0);
     check_chain_type_at(x, 50, "pp.*.next.", "*Ship", 0);
     check_chain_type_at(x, 50, "pa.count.", nullptr);
-    check_chain_type_at(x, 50, "pa.*.count.", "int");
+    check_chain_type_at(x, 50, "pa.*.count.", nullptr);
+    check_chain_type_at(x, 50, "pa.*.*.count.", "int");
     // A string's element is a u8, which has no members.
     check_chain_type_at(x, 50, "name[0].", "u8");
     check_chain_type_at(x, 50, "name.count.", "int");
+    check_chain_type_at(x, 50, "name.allocated.", nullptr);
     Array<Lsp_Member> m = {};
     CHECK_STR(comp_members(&a, x, {str("u8"), -1, -1, false}, LSP_EXPECT_NONE, &m), "");
     array_free(&m);
@@ -1320,7 +1350,8 @@ TEST(lsp_chain_types_through) {
 
 TEST(lsp_chain_evidence) {
     // make, a generic, its result unknown by its name; the check's type
-    // of make(int) at [10, 19), and its field n linked at 20; a global b
+    // of make(int) at [10, 19), Box(int), which peels to Box, and its
+    // field n linked at 20; a global b
     // and a procedure hidden, which no tier lists, their names linked at
     // 30 and 40.
     Arena a = arena_make();
@@ -1339,7 +1370,7 @@ TEST(lsp_chain_evidence) {
                 "{\"name\":\"n\",\"kind\":\"field\",\"file\":0,\"at\":53,\"range\":[53,59],"
                 "\"display\":\"n: int\"}],"
                 "\"references\":[[0,20,1,4],[0,30,1,2],[0,40,6,3]],"
-                "\"types\":[[0,10,19,\"Box(int)\"]]}"));
+                "\"types\":[[0,10,19,\"Box(int)\",1]]}"));
     if (!x) {
         arena_free(&a);
         return;
@@ -1355,7 +1386,7 @@ TEST(lsp_chain_evidence) {
     lsp_before(&a, text, text.count, &b);
     CHECK(lsp_chain(&b, (s32)b.tokens.count - 2, &steps));
     CHECK(lsp_chain_type(&a, x, 0, names, nullptr, 0, steps, &t));
-    check_type(t, "Box(int)", -1, -1, false);
+    check_type(t, "Box(int)", 1, -1, false);
     // An edit inside it: by its names, and a generic's call has no result.
     Lsp_Edit inside = {12, 13, 1};
     CHECK(!lsp_chain_type(&a, x, 0, names, &inside, 1, steps, &t));
@@ -1367,7 +1398,7 @@ TEST(lsp_chain_evidence) {
     CHECK(lsp_chain(&b, (s32)b.tokens.count - 2, &steps));
     Lsp_Edit typed = {2, 2, 3};
     CHECK(lsp_chain_type(&a, x, 0, names, &typed, 1, steps, &t));
-    check_type(t, "Box(int)", -1, -1, false);
+    check_type(t, "Box(int)", 1, -1, false);
     lsp_before_free(&b);
 
     // A name the check linked: its declaration's type; touched, by its
@@ -1450,7 +1481,9 @@ TEST(lsp_members_of) {
     check_member(m, 1, "data: *Ship", -1, 1, false);
     check_member(m, 2, "allocated: int", -1, 2, false);
     check_member(m, 3, "allocator: Allocator", -1, 3, false);
-    CHECK_STR(comp_members(&a, x, {str("*[..]Ship"), 6, -1, false}, NONE, &m), "count,data,allocated,allocator");
+    // Never through a pointer (spec 5.12).
+    CHECK_STR(comp_members(&a, x, {str("*[..]Ship"), 6, -1, false}, NONE, &m), "");
+    CHECK_STR(comp_members(&a, x, {str("*string"), -1, -1, false}, NONE, &m), "");
     CHECK_STR(comp_members(&a, x, {str("[3]int"), -1, -1, false}, NONE, &m), "count,data");
     check_member(m, 1, "data: *int", -1, 1, false);
     CHECK_STR(comp_members(&a, x, {str("[]Mode"), 1, -1, false}, NONE, &m), "count,data");
@@ -1480,8 +1513,10 @@ TEST(lsp_members_of) {
     check_member(m, 0, "empty: void", 12, 1, false);
     CHECK_STR(comp_members(&a, x, {str("Shape"), 10, -1, false}, LSP_EXPECT_CASE, &m), "circle,empty");
     CHECK_STR(comp_members(&a, x, {str("Shape"), 10, -1, false}, LSP_EXPECT_VALUE, &m), "empty");
-    // A value's `.` reads its fields.
-    CHECK_STR(comp_members(&a, x, {str("Shape"), 10, -1, false}, NONE, &m), "circle,empty");
+    // A value's `.` reads none of them, nor through a pointer: a switch
+    // does (spec 5.12).
+    CHECK_STR(comp_members(&a, x, {str("Shape"), 10, -1, false}, NONE, &m), "");
+    CHECK_STR(comp_members(&a, x, {str("*Shape"), 10, -1, false}, NONE, &m), "");
 
     // Operating_System, built in, after its name and at a bare `.`.
     CHECK_STR(comp_members(&a, x, {str("Operating_System"), -1, -1, true}, NONE, &m), "WINDOWS,LINUX");
@@ -1586,6 +1621,8 @@ TEST(lsp_chain_callees) {
     CHECK_EQ(comp_callee(x, 21, 4, "unknown("), -1);
     CHECK_EQ(comp_callee(x, 21, 4, "array_add("), -1);
     CHECK_EQ(comp_callee(x, 21, 4, "steer(x)("), -1);
+    // A module's `__` member, written.
+    CHECK_EQ(comp_callee(x, 21, 4, "S.__internal("), 37);
     lsp_index_free(x);
 
     // A procedure value, its display's type a procedure's, and a named
