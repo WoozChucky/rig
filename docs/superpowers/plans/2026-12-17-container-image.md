@@ -120,6 +120,6 @@ git commit -m "ci(image): build, test and publish the slim image of each release
 git push
 ```
 
-### After merge (owner, once)
+### After merge (a maintainer, once)
 
 Run the workflow by hand with `version: 0.6.0`; then in GitHub, Packages → `rig` → Package settings, set the visibility to Public.

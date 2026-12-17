@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   slim:
-    # GitHub's runner, not the homelab's: this job holds a token that can push
+    # A fresh GitHub-hosted runner: this job holds a token that can push
     # packages, and Docker is already there.
     runs-on: ubuntu-latest
     timeout-minutes: 20

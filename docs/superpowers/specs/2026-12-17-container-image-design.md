@@ -56,8 +56,8 @@ A leaner `ld.lld` (x86-64 only, about 100 MB less) is the next step, as its own 
     and the program it wrote runs in the same image and prints `Hello, World!`;
   - `rig bindings` fails with Rig's own error that libclang is missing, not a crash.
   If one fails, nothing is pushed.
-- **Runner:** GitHub's hosted `ubuntu-latest` (Docker preinstalled, free for this public repository), not the
-  homelab's runners: the job holds a token that can push packages, and needs no docker-in-docker.
+- **Runner:** GitHub's hosted `ubuntu-latest` (Docker preinstalled, free for this public repository), a fresh machine
+  each run: the job holds a token that can push packages, and needs no docker-in-docker.
 - **Permissions:** `contents: read`, `packages: write`, for this workflow only.
 - **Documentation:** a "Container image" section on the website's Install page: how to build with it, that the
   mounted directory must be writable by the user it runs as (`--user "$(id -u)"`), and that `rig bindings` needs the
@@ -70,5 +70,5 @@ A full image with `rig bindings`; a leaner `ld.lld`; arm64, Windows or musl imag
 ## Left to the builder
 
 The exact Dockerfile and workflow steps; the hello-world source (the one the Install page uses); how the
-`rig bindings` test asserts the message. After the first push, the owner makes the GHCR package public once (package
+`rig bindings` test asserts the message. After the first push, a maintainer makes the GHCR package public once (package
 settings), unless it already is.
