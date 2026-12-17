@@ -15,9 +15,10 @@
 // cursor just past a name means it after an edit there, and a name edited
 // since, or typed since, has no answer; a read-only file's places come
 // from its text on the disk, while that is the text its index read; a
-// named import's definition is its module's file; positions are UTF-16,
-// past a byte-order mark a file on the disk has; a request before any
-// check has answered isn't held for one; and params that aren't a place.
+// named import's definition is its module's file; positions are UTF-16, or
+// UTF-8 when the client takes it, past a byte-order mark a file on the disk
+// has; a request before any check has answered isn't held for one; and
+// params that aren't a place.
 // References join every program's index, each place once, a dependent one
 // too, each program's through its own edits since, a stale one adding
 // nothing, and read each closed file once; highlights are one file's. A
@@ -1025,31 +1026,40 @@ TEST(lsp_navigation_named_import) {
     checks_end(&t);
 }
 
-TEST(lsp_navigation_positions) {
-    // Both files start with a byte-order mark, which a file read from the
-    // disk has as no character, and have an é (two bytes, one UTF-16 unit)
-    // before a name on a line: the positions are the editor's, UTF-16 by
-    // default. main.rig is closed: its #import's string at (0,6), past the
-    // mark, goes to world.rig; its call of greet, after the é, is at
-    // (1,18); and greet's declaration in world.rig, past the mark and an
-    // é, at (0,11).
-    const char *main_text = "\xEF\xBB\xBF#load \"world.rig\";\nmain :: () { \"\xC3\xA9\"; greet(); }\n";
-    const char *world_text = "\xEF\xBB\xBF" "caf\xC3\xA9 :: 1; greet :: () {}\n";
-    Checks_Test t;
-    checks_begin(&t, "lsp_navigation_positions", "index");
-    programs_write(&t.arena, t.folder, "main.rig", main_text);
-    programs_write(&t.arena, t.folder, "world.rig", world_text);
-    CHECK_EQ(nav_offset(main_text, 0, 6), 9);
-    CHECK_EQ(nav_offset(world_text, 0, 12), 15);
-    checks_write_index(&t, "main",
-                       string_printf(&t.arena,
+// A program's main.rig and world.rig that both start with a byte-order
+// mark, which a file read from the disk has as no character, and have an é
+// (two bytes, one UTF-16 unit) before a name on a line: main.rig's #load's
+// string, at 9, names world.rig; main.rig calls greet, at (1,19) in bytes,
+// declared in world.rig at 15, (0,12) in bytes past the mark.
+static const char *const NAV_MARKED_MAIN = "\xEF\xBB\xBF#load \"world.rig\";\nmain :: () { \"\xC3\xA9\"; greet(); }\n";
+static const char *const NAV_MARKED_WORLD = "\xEF\xBB\xBF" "caf\xC3\xA9 :: 1; greet :: () {}\n";
+
+// Begins test `name` with NAV_MARKED_MAIN and NAV_MARKED_WORLD on the disk,
+// and their program's index written.
+static void nav_marked_begin(Checks_Test *t, const char *name) {
+    checks_begin(t, name, "index");
+    programs_write(&t->arena, t->folder, "main.rig", NAV_MARKED_MAIN);
+    programs_write(&t->arena, t->folder, "world.rig", NAV_MARKED_WORLD);
+    CHECK_EQ(nav_offset(NAV_MARKED_MAIN, 0, 6), 9);
+    CHECK_EQ(nav_offset(NAV_MARKED_WORLD, 0, 12), 15);
+    checks_write_index(t, "main",
+                       string_printf(&t->arena,
                                      "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
                                      "\"kind\":\"procedure\",\"file\":1,\"at\":15,\"range\":[15,29],\"visibility\":"
                                      "\"module\",\"display\":\"greet :: ()\"}],\"references\":[[0,%lld,5,0]],"
                                      "\"strings\":[[0,9,11,1]]}",
-                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text)),
-                                     STR_ARG(checks_index_file(&t.arena, t.world, world_text)),
-                                     (long long)nav_offset(main_text, 1, 19)));
+                                     STR_ARG(checks_index_file(&t->arena, t->main, NAV_MARKED_MAIN)),
+                                     STR_ARG(checks_index_file(&t->arena, t->world, NAV_MARKED_WORLD)),
+                                     (long long)nav_offset(NAV_MARKED_MAIN, 1, 19)));
+}
+
+TEST(lsp_navigation_positions) {
+    // The positions are the editor's, UTF-16 by default. main.rig is
+    // closed: its #load's string at (0,6), past the mark, goes to
+    // world.rig; its call of greet, after the é, is at (1,18); and greet's
+    // declaration in world.rig, past the mark and an é, at (0,11).
+    Checks_Test t;
+    nav_marked_begin(&t, "lsp_navigation_positions");
     checks_initialize(&t, "");
     programs_run(t.server);
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "definition", t.main, 0, 6)),
@@ -1058,6 +1068,32 @@ TEST(lsp_navigation_positions) {
               nav_answer(&t, 4, nav_hover(&t, "greet :: ()", 1, 18, 1, 23)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 18)),
               nav_answer(&t, 5, nav_location(&t, t.world, 0, 11, 0, 16)));
+    checks_end(&t);
+}
+
+TEST(lsp_navigation_positions_utf8) {
+    // The same files, with a client that takes UTF-8: the positions count
+    // bytes, past the mark still. In main.rig, greet's call is at
+    // (1,19)-(1,24), so (1,23), its t, is on it, and (1,18) isn't; greet's
+    // declaration in world.rig is at (0,12)-(0,17), on the first line, so
+    // hover's range there leaves the mark out too.
+    Checks_Test t;
+    nav_marked_begin(&t, "lsp_navigation_positions_utf8");
+    programs_post(t.server,
+                  string_printf(&t.arena,
+                                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":{\"general\":"
+                                "{\"positionEncodings\":[\"utf-8\"]}},\"initializationOptions\":{\"checkDelay\":10}}}",
+                                STR_ARG(t.uri)));
+    programs_post(t.server, str(PROGRAMS_INITIALIZED));
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", t.main, 1, 23)),
+              nav_answer(&t, 3, nav_hover(&t, "greet :: ()", 1, 19, 1, 24)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "hover", t.main, 1, 18)), nav_answer(&t, 4, str("null")));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 19)),
+              nav_answer(&t, 5, nav_location(&t, t.world, 0, 12, 0, 17)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "hover", t.world, 0, 12)),
+              nav_answer(&t, 6, nav_hover(&t, "greet :: ()", 0, 12, 0, 17)));
     checks_end(&t);
 }
 
