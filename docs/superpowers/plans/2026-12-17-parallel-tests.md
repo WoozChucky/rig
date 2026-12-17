@@ -7,22 +7,22 @@
 **Architecture:**
 - **Process runners safe on threads** (Task 1, `src/os_windows.cpp`, `src/os_linux.cpp`). Today `os_run_*` are safe one at a time only, as `lsp_os.h:17-31` says. They take `lsp_run_child`'s two fixes: on Windows a child inherits only its own three handles (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`); on Linux SIGPIPE is blocked on the writing thread alone and every child starts with SIGPIPE's default action. `os_last_error` becomes per thread. A Windows child run with a time limit also gets `SEM_NOGPFAULTERRORBOX` from its job, whatever the runner's own error mode has become (Fact 9).
 - **Jobs** (Task 2, new `tests/jobs.h`, `tests/jobs.cpp`, shared by both runners). A `Job` is a test: its reported name, its group, a function, whether it runs *alone*, the *keys* it holds while it runs, and the earlier jobs it *needs*. `run_jobs` runs a list with N worker threads. It starts the lowest-numbered job that is ready, and prints each job's text whole, in list order, once it and every job before it have ended. An alone job waits until nothing runs, and nothing starts until it ends. With `-j 1` every job runs on the main thread, in order, as today.
-- **The runner's tests as jobs** (Task 3). `main`'s 169 `report` calls and the group functions' loops become `add_*` functions that fill one `Job_List`. Each job gets an arena of its own, freed once its text is printed. Every job is still alone, so the output is byte for byte today's at any `-j`.
+- **The runner's tests as jobs** (Task 3). `main`'s 111 `report` calls and the group functions' loops become `add_*` functions that fill one `Job_List`. Each job gets an arena of its own, freed once its text is printed. Every job is still alone, so the output is byte for byte today's at any `-j`.
 - **Into the pool, a few groups at a time** (Tasks 4-7):
   - tests/run compiled, interpreted and names, and tests/errors (Task 4);
   - the `rig check` and `rig lsp-check` sweeps and tests/debug (Task 5);
   - the spec's examples, the lsp sessions and indexes, tests/build, tests/test, tests/libraries, tests/bindings and tests/projects (Task 6);
   - the lock cases, with a per-job environment for the programs they start, and tests/network (Task 7).
-  - The rest, about 300 one-off tests in `main` (Fact 12), stay alone.
+  - The rest, about 260 one-off tests in `main` (Fact 12), stay alone.
 - **`bin/unit-tests -j`** (Task 8). Each test file's chosen tests run in a process of their own, `bin/unit-tests --in-file FILE [FILTER]`, `-j` at a time. Their output is printed whole, in the files' registration order, and the counts are summed. `-j 1` runs in process, as today. The compiler's state is global, so threads inside one process are out (Fact 14).
 - **Docs, timings, ten runs** (Task 9): CONTRIBUTING, `.vscode/tasks.json`, the PR's before-and-after times, ten consecutive CI runs.
 - **Nine tasks**, each a commit run on both systems.
 
-**Tech Stack:** C++ (unity builds), `lsp_os.h`'s `Lsp_Lock`, `lsp_thread_start` and `lsp_processor_count` (already in `src/all.cpp`; the runner includes `lsp_os_windows.cpp` or `lsp_os_linux.cpp`), unit tests (`tests/unit/test_os.cpp`, new `tests/unit/test_jobs.cpp`), Markdown docs.
+**Tech Stack:** C++ (unity builds), `lsp_os.h`'s `Lsp_Lock`, `lsp_thread_start` and `lsp_processor_count` (already in `src/all.cpp`, so in `bin/unit-tests`; the runner doesn't include them yet: Task 3 adds `lsp_os_windows.cpp` or `lsp_os_linux.cpp` to its includes), unit tests (`tests/unit/test_os.cpp`, new `tests/unit/test_jobs.cpp`), Markdown docs.
 
 **Spec:**
 - GitHub issue #334 (`gh issue view 334 </dev/null`), and #332 for the job list's shape (`gh issue view 332 </dev/null`).
-- `CONTRIBUTING.md` "Tests" (`:95-130`), `tests/runner.cpp`'s header comment (`:1-898`), `tests/unit/unit.cpp`'s (`:1-25`).
+- `CONTRIBUTING.md` "Tests" (`:96-129`), `tests/runner.cpp`'s header comment (`:1-898`), `tests/unit/unit.cpp`'s (`:1-25`).
 - `src/lsp_os.h:9-31`, which explains the two hazards of `os_run_*` that Task 1 removes.
 
 ## Global Constraints
@@ -46,7 +46,7 @@
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:VCToolsInstallDir = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025\'; cmd /c C:\dev\rig-wt\334\build.bat
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-334"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; .\bin\unit-tests.exe -j 1; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe; .\bin\run-tests.exe -j 1
     ```
-    While working on a task, run its own unit tests first: `.\bin\unit-tests.exe jobs` (`unit.cpp:767`'s filter).
+    While working on a task, run its own unit tests first: `.\bin\unit-tests.exe jobs` (`unit.cpp:768`'s filter).
   - **Linux** (WSL, `~/rig-wt/334`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/334 issue/334-parallel-tests`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
@@ -76,11 +76,11 @@
 The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on both systems. A prototype in that copy (not on the branch) ran every `run_directory` sweep and tests/debug on a pool of threads, the rest one at a time as today. It used Task 1's three fixes and Decision 4's arena rule. A small Python script ran each suite and sampled, every 200 ms, the summed working sets (Windows, the processes of a job object around the run) or resident sets (Linux, the processes of the run's session).
 
 1. **How the runner runs today.**
-   - `main` (`runner.cpp:16059-16399`) calls 169 `report`s and 15 group functions in one fixed order, all on the main thread, with one arena, `a`, freed at the end.
+   - `main` (`runner.cpp:16059-16399`) calls 111 `report`s and 15 group functions in one fixed order (169 is the whole file's count of lines with `report(`, its declaration, definition and the group functions' calls included), all on the main thread, with one arena, `a`, freed at the end.
    - `report` (`:7904-7913`) prints `PASS NAME`, or `FAIL NAME` and the reason indented on the next line, counts it, and flushes stdout.
-   - `run_directory` (`:7919-7937`) is the sweep of a directory of programs: tests/run compiled, interpreted and names, tests/errors and its names, and the six `rig check` and `rig lsp-check` sweeps (`check_tests`, `:9346-9378`).
+   - `run_directory` (`:7919-7936`) is the sweep of a directory of programs: tests/run compiled, interpreted and names, tests/errors and its names, and the six `rig check` and `rig lsp-check` sweeps (`check_tests`, `:9346-9378`).
    - Seven places print a `SKIP` line themselves, bumping `*skipped`: `:9493`, `:10142`, `:10342`, `:10985`, `:11477`, `:15371`, `:16049`. One test can print a `SKIP` line and then its `PASS` line: a library case, or a raylib program, whose debugger is missing (`:10138-10145`, `:11473-11480`).
-   - Its only argument is the `rig` to test (`:16097`). `bin/unit-tests` is always `bin/unit-tests` beside it (`:16100`).
+   - Its only argument is the `rig` to test (`:16098`). `bin/unit-tests` is always `bin/unit-tests` (`:16101`), from the root, whatever the `rig`.
 2. **Where the time goes** (serial, debug builds, from the timed runs):
 
    | Group | Tests | Windows s | WSL s |
@@ -101,23 +101,24 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
    | **all** | 3681 / 3661 | **235.3** | **91.3** |
 
    The `run_directory` sweeps and tests/debug are 139.8 s of Windows' 235 s (59%) and 64.7 s of WSL's 91 s (71%). The slowest single tests: `interpreted tests/run/loop_aggregates` (7.2 s Windows), `tests/network/tcp` and `timeouts` (4.7 s, 4.6 s), `get_no_connection` (4.1 s, a connection refused on Windows).
-3. **Windows' process runner leaks handles between threads.** `run_process` (`os_windows.cpp:761-920`) makes its pipes inheritable (`:777`) and starts the child with `bInheritHandles` TRUE and no handle list (`:836`). CreateProcessW then gives the child every inheritable handle of the process: another thread's pipe ends among them. That other child's output doesn't end until this one exits. `lsp_os_windows.cpp:225-275` already does it right: pipes made not inheritable, only the child's three ends made inheritable and listed in `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. `lsp_child_eight_at_once` (`test_lsp_os.cpp:469-498`) is its test.
+3. **Windows' process runner leaks handles between threads.** `run_process` (`os_windows.cpp:761-918`) makes its pipes inheritable (`:777`) and starts the child with `bInheritHandles` TRUE and no handle list (`:836`). CreateProcessW then gives the child every inheritable handle of the process: another thread's pipe ends among them. That other child's output doesn't end until this one exits. `lsp_os_windows.cpp:225-310` already does it right: pipes made not inheritable, only the child's three ends made inheritable and listed in `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. `lsp_child_eight_at_once` (`test_lsp_os.cpp:469-498`) is its test.
    - The runner starts three children itself, with `bInheritHandles` TRUE and no list: `fast_fail_code` (`runner.cpp:2878`), `rig_test_stopped_test` (`:8092`) and `rig_test_break_test` (`:8261`). Each also opens inheritable handles of its own (`NUL`, `out.txt`, `err.txt`). They stay alone (Decision 3), so no other thread's handles exist while they start.
-4. **Linux's process runner changes SIGPIPE for the whole process.** `run_process` (`os_linux.cpp:507-685`) makes its pipes `O_CLOEXEC` (`:534-555`), which is right. But with input it ignores SIGPIPE for the whole process while writing and puts it back after (`:586-594`, `:649`), and its comment says "os_run_with_input shouldn't run in two threads at once" (`:589`). Two threads would each put back what the other set. `lsp_os_linux.cpp:299-320` blocks SIGPIPE on the writing thread alone and takes a pending one with `sigtimedwait`. `lsp_os_linux.cpp:268-283` starts each child with SIGPIPE's default action (`POSIX_SPAWN_SETSIGDEF`) and no signal blocked (`POSIX_SPAWN_SETSIGMASK`). `os_linux.cpp:559-566` does neither, so a child inherits an ignored SIGPIPE.
+4. **Linux's process runner changes SIGPIPE for the whole process.** `run_process` (`os_linux.cpp:507-680`) makes its pipes `O_CLOEXEC` (`:534-555`), which is right. But with input it ignores SIGPIPE for the whole process while writing and puts it back after (`:586-594`, `:649`), and its comment says "os_run_with_input shouldn't run in two threads at once" (`:589`). Two threads would each put back what the other set. `lsp_os_linux.cpp:299-320` blocks SIGPIPE on the writing thread alone and takes a pending one with `sigtimedwait`. `lsp_os_linux.cpp:268-283` starts each child with SIGPIPE's default action (`POSIX_SPAWN_SETSIGDEF`) and no signal blocked (`POSIX_SPAWN_SETSIGMASK`). `os_linux.cpp:559-566` does neither, so a child inherits an ignored SIGPIPE.
 5. **`os_last_error` is one for the process** (`os_windows.cpp:16`, `os_linux.cpp:23`), behind `os_error_message`. A thread's message can be another thread's reason (`lsp_os.h:30-31`).
 6. **What the tests share on disk.**
    - **rig writes in the directory it runs in.** `rig build X/NAME.rig` writes `.build/NAME.obj` or `.o` there (`driver.cpp:42-45`, `:854-858`). `driver.cpp:112-116` says "at the same time, one could link the other's object". Dynamic libraries' import libraries go to `.build/imports/I-STEM.lib` (`link_windows.cpp:51`) and Linux's copies to `.build/libs/K` (`link.h:107-112`), numbered by the library's place on the line. `rig test X/NAME.rig` writes `.build/NAME-test` (`driver.cpp:2021`).
-   - **The sweeps run rig from the root.** tests/run compiled (`run_test`, `:1632-1665`) builds `tests/run/NAME.rig -o .build/tests/NAME[.exe]`, writing `.build/NAME.obj` in the root. tests/errors (`error_test`, `:3923-3955`) removes `.build/tests/NAME[.exe]` and `.build/NAME.obj` first and fails if either is there after (`:3929-3931`, `:3950-3951`). The check sweeps remove `.build/NAME.obj` and fail if it, or `NAME[.exe]` in the root, appears (`check_both_ways`, `:8463-8487`; `check_wrote`, `:8445-8451`; `lsp_index_check`, `:8644-8658`). tests/debug builds into `.build/tests/NAME[.exe]` (`:16026`), the same path as tests/run's program of that name.
+   - **The sweeps run rig from the root.** tests/run compiled (`run_test`, `:1632-1663`) builds `tests/run/NAME.rig -o .build/tests/NAME[.exe]`, writing `.build/NAME.obj` in the root. tests/errors (`error_test`, `:3923-3958`) removes `.build/tests/NAME[.exe]` and `.build/NAME.obj` first and fails if either is there after (`:3929-3931`, `:3950-3951`). The check sweeps remove `.build/NAME.obj` and fail if it, or `NAME[.exe]` in the root, appears (`check_both_ways`, `:8463-8487`; `check_wrote`, `:8445-8451`; `lsp_index_check`, `:8644-8658`). tests/debug builds into `.build/tests/NAME[.exe]` (`:16026`), the same path as tests/run's program of that name.
    - **Names in common:** 26 names are in two of tests/run (303), tests/errors (220) and tests/debug (31). Examples: `defer`, `enums` and `switch` in run and debug; `basic_table_keys` and `modify_structs` in run and errors.
    - **Per-test directories, rig run inside:** tests/build (`.build/tests/build/NAME`, `:4264-4290`), tests/test (`.build/tests/test/NAME`, `:4363-4380`), tests/libraries (`.build/tests/libraries/NAME`, `:10068`), tests/bindings (`.build/tests/bindings/NAME`, `:10211-10221`), the spec's examples (`.build/tests/spec/LINE`, `:15657-15695`), the lock cases (`.build/tests/lock/CASE`, `lock_case_start`, `:12515-12526`).
-   - **The interpreted run's C** goes to `.build/tests/NAME_c_library.obj` and `NAME_c.dll` or `libNAME_c.so`, the compiled run's to `NAME_c.obj` (`build_test_c`, `:1553-1580`): distinct.
+   - **The interpreted run's C** goes to `.build/tests/NAME_c_library.obj` and `NAME_c.dll` or `libNAME_c.so`, the compiled run's to `NAME_c.obj` (`build_test_c`, `:1549-1575`): distinct.
+   - **The programs write files themselves.** tests/run programs run from the root, compiled and interpreted alike, and several write fixed paths under `.build/tests/` (none in a `#run`): `basic_file` (`basic_file_*.txt`, `basic_file_empty_dir`), `basic_file_utf8` (`café_日本/`), `basic_directory` (`basic_directory_dir/`), `basic_libc` (`basic_libc.bin`), `basic_command_output` (`basic_command_output.txt`, `basic_command_日本.txt`). The compiled and interpreted runs of one program write the same files, so they mustn't overlap (Decision 5).
    - **Shared by a group:** build programs of tests/errors (`build_*.rig`) all empty `tests/errors/.build` and fail if it appears (`:3932-3935`, `:3952-3954`). `tests/run/system_library.rig` links `#system_library`s from the root, so writes `.build/imports` there, as every `tests/network` program does on Windows (`modules/Network/system_windows.rig:62`, `ws2_32`).
    - **tests/projects' programs** are built from the root as tests/run's are (`project_tests`, `:9509-9545`): `.build/NAME.obj` with NAME the program's file name, `main` or others, shared across projects and with tests/run's names.
 7. **Ordering dependencies.**
    - `pack_test_archives` (`:12442`) must come before the lock cases, the projects with a `fetch.out`, and any spec example whose lock names the archives (`main`'s comment, `:16121-16122`). It also fills `bad_archives` (`:12286`, `:12301`), which `fetch_refuses_bad_archives_test` reads (`:12729-12743`).
    - A project's `rig fetch` test (`project_fetch_test`) comes before its programs (`:9524-9527`).
    - `lsp_index_untrusted_test` reads what the trusted test of the same program put in `lsp_index_trusted` (`:8525`, `:8671`, `:8715`), or runs the trusted check again when it isn't there.
-   - Two memoised builds are kept in function statics for the whole run: `fltused_object` (`:1470-1488`, every interpreted run with C on Windows) and `gs_program` (`:2173-2186`). Their strings are in the first caller's arena.
+   - Two memoised builds are kept in function statics for the whole run: `fltused_object` (`:1469-1487`, every interpreted run with C on Windows) and `gs_program` (`:2173-2186`). Their strings are in the first caller's arena.
    - The library cache (`src/cache.h:27-37`) is safe for rigs fetching at once: a tree is written into its own temporary directory and renamed into place, and a rename that finds the tree there already counts as done.
 8. **The environment.** At its start `main` sets the `RIG_BASIC_TEST*` variables and, on Linux, `LIBC_FATAL_STDERR_` (`:16080-16095`), and `RIG_CACHE` (`:16117`). These are before any test, and every program inherits them. Then tests change it while they run, through `variable_set` (`:1213-1223`) or `SetEnvironmentVariableW`:
    - `gs_program`: `CL` and `_CL_` unset around clang-cl (`:2813-2821`);
@@ -137,9 +138,10 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 10. **Other state the runner shares across tests.**
     - `lsp_index_trusted` (`:8525`), a `Table` written and read by the lsp-check sweeps.
     - `setrlimit(RLIMIT_CORE)`, the process's own, lowered and put back around a run in `c_stack_cookie_test` (`:3512-3520`) and `c_stack_overflow_test` (`:3689-3697`).
-    - `lsp_editor_gone_test` (`:6442-6510`, Linux): `pipe()` without `O_CLOEXEC` and `fork`, and SIGPIPE ignored for the whole process around its write (`:6475-6483`).
-    - `rig_test_stopped_test` (`:8068-8178`) ends rig, and on failure the test program, by process id (`end_all`, `:8099-8106` and `:8131-8136`), and polls `os_process_alive(program)` (`:8161-8162`). Windows reuses ids quickly, so under load another test's process could take the number.
-    - `rig_test_break_test` (`:8223-8287`, Windows) runs rig in a console of its own (`CREATE_NEW_CONSOLE`, `:8261`); the Ctrl+Break it sends reaches only that console.
+    - `lsp_editor_gone_test` (`:6442-6518`, Linux): `pipe()` without `O_CLOEXEC` and `fork`, and SIGPIPE ignored for the whole process around its write (`:6475-6483`). Its child sets SIGPIPE's default itself (`signal(SIGPIPE, SIG_DFL)`) before `execl`.
+    - On Linux `rig_test_stopped_test` starts rig itself with `posix_spawn` (`:8108-8120`), with `POSIX_SPAWN_SETPGROUP` alone: rig inherits the runner's SIGPIPE action and signal mask.
+    - `rig_test_stopped_test` (`:8068-8184`) ends rig, and on failure the test program, by process id (`end_all`, `:8099-8106` and `:8131-8136`), and polls `os_process_alive(program)` (`:8161-8162`). Windows reuses ids quickly, so under load another test's process could take the number.
+    - `rig_test_break_test` (`:8223-8290`, Windows) runs rig in a console of its own (`CREATE_NEW_CONSOLE`, `:8261`); the Ctrl+Break it sends reaches only that console.
     - `interrupted_read_test` (Linux) raises SIGALRM in its own program only.
     - tests/network (`:8003-8027`) binds ports 0 on the loopback (`tests/network/poll.rig:79-86`), so no fixed port. They check times: at least 50-450 ms waited, and at most 1-6 s (`timeouts.rig:216-400`, `poll.rig:342-719`).
     - The raylib window opens on the one X display `xvfb-run` gives CI.
@@ -157,10 +159,10 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
     Every run passed every test. The Windows runs at `-j 2`, 4 and 24 have Fact 9's fix; without it they took 212.6 s, 185.6 s and 160.8 s. Moving the remaining groups (Tasks 6-7) takes the most from Windows' default run: the lock cases' 17.6 s and the spec's 15.2 s are still serial in it.
 
     "Peak" is the most memory the run's processes held at once, sampled every 200 ms: the sum of their working sets on Windows, of their resident sets in WSL, which counts the pages they share (LLVM's code in each rig) once per process, so overstates. Windows' peak *committed* memory is 5-8 GB at every `-j`, `-j 1` included: one test reserves and commits a large region, which costs no RAM. The most processes alive at once were 6 at `-j 1` and 48 at 24.
-12. **The one-off tests.** About 260 `report` calls in `main` and in `check_tests`' tail, `raylib_tests` and others. Many build from the root files whose names collide with the sweeps' (`hello_report_test` builds `tests/run/hello.rig`, `:7676`, as `run_test` does), change the environment (Fact 8), or use process-wide state (Fact 10). Auditing each costs more than it gives: they take 18.6 s on Windows and 4.5 s in WSL, alone.
+12. **The one-off tests.** About 260 `report` calls in `main` and in `check_tests`' tail, `raylib_tests` and others. Many build from the root files whose names collide with the sweeps' (`hello_report_test` builds `tests/run/hello.rig` by way of `report_test`, `:7675-7676`, as `run_test` does), change the environment (Fact 8), or use process-wide state (Fact 10). Auditing each costs more than it gives: they take 18.6 s on Windows and 4.5 s in WSL, alone.
 13. **The unit-test runner** (`tests/unit/unit.cpp`):
     - Tests register by `TEST` (`test.h:31-34`) in a static array (`unit.cpp:38-51`), in the order the files are included (`:870-917`), each with its `__FILE__`.
-    - `run_tests` (`:763-780`) runs every test whose name or file contains the filter, on the compiler's stack (`os_run_on_stack`, `:848`). It prints `SKIP NAME: WHY` and `FAIL NAME` on stdout. A failing check's text goes to stderr as it fails (`test_fail`, `:54-57`).
+    - `run_tests` (`:764-781`) runs every test whose name or file contains the filter, on the compiler's stack (`os_run_on_stack`, `:848`). It prints `SKIP NAME: WHY` and `FAIL NAME` on stdout. A failing check's text goes to stderr as it fails (`test_fail`, `:54-57`).
     - The harness's state is global: `current_test_failed`, `current_test_skip` (`:46-47`).
     - Its 1999 tests on Windows (1975 on Linux) in 40 files took 79.7 s here on Windows, the one process holding up to 2673 MiB, and 39.0 s in WSL (2113 MiB); CI's `linux` job 49-51 s.
 14. **The compiler's state is global, so unit tests can't share a process.** `test_net.cpp`'s gate must still be closed when `network_refused_unless_permitted` runs (`unit.cpp:874-876`). `test_os.cpp` saves and restores environment variables (`variable_save`). The interpreter, the checker and LLVM keep statics. Tests that start children use the same `os_run_*` as the runner.
@@ -201,7 +203,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
    - Alone stay: the one-off tests (Fact 12), raylib (one display, Mesa's variables), `rig test, stopped` and Ctrl+Break, the stack-cookie and `setrlimit` tests, `lsp_editor_gone_test`, the lsp framing cases, `tests/names`, and `tests/archives` (a setup job).
 4. **Arenas.** Each job runs in an arena of its own, freed once its text is printed, so a run's memory doesn't grow with its tests as today's one arena does. What a job leaves for others is copied into the runner's arena, `runner_arena`, under `runner_lock`: `lsp_index_trusted`'s entries, `fltused_object`'s and `gs_program`'s results (each built once, under the lock), and `bad_archives`. The prototype crashed (0xC0000005) when `lsp_index_trusted` held strings of a freed job arena.
 5. **Keys** for what rig writes in the root (Fact 6):
-   - `object:NAME`, NAME the main file's name without `.rig`: held by every job that runs rig on a file named NAME from the root, or uses `.build/tests/NAME`. That is tests/run compiled, tests/errors, tests/debug, `rig check`, `rig lsp-check` and tests/projects' programs. Interpreted and names runs write nothing there and hold none.
+   - `object:NAME`, NAME the main file's name without `.rig`: held by every job that runs rig on a file named NAME from the root, uses `.build/tests/NAME`, or runs tests/run's program NAME. That is tests/run compiled and interpreted, tests/errors, tests/debug, `rig check`, `rig lsp-check` and tests/projects' programs. The interpreted run builds nothing there, but the program it runs writes what the compiled run's writes (Fact 6, "The programs write files themselves"). Names runs write nothing and hold none.
    - `object:NAME-test` for `rig test` of NAME from the root: tests/network.
    - `root-libraries`: a job that links a dynamic library from the root: `tests/run/system_library`, and tests/network on Windows.
    - `tests/errors/.build`: tests/errors' `build_*` programs.
@@ -214,7 +216,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
    - **Linux:** `run_process` starts the child with SIGPIPE's default and no signal blocked (`POSIX_SPAWN_SETSIGDEF`, `POSIX_SPAWN_SETSIGMASK`). It blocks SIGPIPE on the calling thread while it writes input, takes a pending one with `sigtimedwait`, and puts the mask back, as `lsp_run_child` does. The whole-process `sigaction` goes.
    - **Both:** `os_last_error` is `thread_local`.
    - **Comments.** `os.h`'s runners' comment says they may run on several threads at once. `lsp_os.h:9-31` keeps why `lsp_run_child` exists (a stop, a capped stderr) and drops the two hazards, now gone.
-7. **The runner's own Linux children.** `lsp_editor_gone_test` uses `pipe2(..., O_CLOEXEC)` (its child's `dup2`s clear the flag on its own copies). The runner ignores SIGPIPE for the whole process from `main`'s start, before any thread, so that test's write and any other in the runner fail with EPIPE. Its save and restore go. Every child still starts with the default (Decision 6).
+7. **The runner's own Linux children.** `lsp_editor_gone_test` uses `pipe2(..., O_CLOEXEC)` (its child's `dup2`s clear the flag on its own copies). The runner ignores SIGPIPE for the whole process from `main`'s start, before any thread, so that test's write and any other in the runner fail with EPIPE. Its save and restore go. Every child still starts with the default: `os_run_*`'s by Decision 6, `lsp_editor_gone_test`'s by its own `signal(SIGPIPE, SIG_DFL)`, and `rig_test_stopped_test`'s `posix_spawn` (`:8108-8120`, Fact 10) gains `POSIX_SPAWN_SETSIGDEF` for SIGPIPE and `POSIX_SPAWN_SETSIGMASK` with no signal, as `lsp_run_child` has, or rig would start with SIGPIPE ignored.
 8. **Debugger tests in the pool.** They passed at `-j 2`, 4 and 24 in the prototype on Windows. They run in the pool with their `object:NAME` keys. Task 9's ten runs, and twenty at twice the processors (`-j 48`) in WSL with gdb, check that they stay stable. If one fails there, tests/debug takes the key `debugger` too, one at a time, and the plan's Fact 11 table gains the cost.
 9. **tests/network in the pool, one at a time.** They time waits with bounds of 1-6 s. Holding the `tests/network` key, one runs at a time beside the rest of the pool, which keeps them from competing with each other for the loopback. The network lock cases (`network_*`, github.com) hold it too.
 10. **The default `-j`** is `lsp_processor_count()`: 4 on CI's runners, 24 here.
@@ -282,20 +284,21 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 - `void job_in_pool(Job_List *, s64 job);`, `void job_hold(Job_List *, s64 job, String key);` (asserts at most four), `void job_need(Job_List *, s64 job, s64 needed);` (asserts `needed < job`).
 - `void job_print(Job *job, const char *format, ...);` appends to `text`.
 - `struct Job_Counts { s64 passed, failed, skipped; };`
-- `Job_Counts run_jobs(Job_List *list, s32 workers, void (*before_alone)(void *context), void (*printed)(const Job *job, void *context), void *context);`
-  - `printed` is called on the main thread, in list order, after the job's text is written to stdout and flushed. `before_alone` (may be null) is called on the thread that runs an alone job, before it, with nothing else running.
+- `Job_Counts run_jobs(Job_List *list, s32 workers, FILE *out, void (*before_alone)(void *context), void (*printed)(const Job *job, void *context), void *context);`
+  - `out` is where each job's text is written and flushed: `stdout` for both runners; null writes nothing (the unit tests, which read each job's text in `printed`, so `bin/unit-tests`' own output stays its `SKIP`/`FAIL` lines and summary).
+  - `printed` is called on the main thread, in list order, after the job's text is written to `out` and flushed, before the job's text and arena are freed. `before_alone` (may be null) is called on the thread that runs an alone job, before it, with nothing else running.
 - `const Job *job_running();`: the job on this thread, or null (thread-local).
-- `bool jobs_option(Array<String> args, s64 *i, s32 *jobs, String *why);`: at `args[*i]`, `-j N` or `--jobs N`. True and `*i` past it when it is one, with `*why` set when N is wrong (Decision 10's message).
+- `bool jobs_option(Arena *a, Array<String> args, s64 *i, s32 *jobs, String *why);`: at `args[*i]`, `-j N` or `--jobs N`. True and `*i` past it when it is one, with `*why` set, in `a`, when N is wrong: Decision 10's message without the program's name (`-j needs a number from 1 to 1024, not 'X'`, or `--jobs`), which the caller puts after `bin/run-tests: ` or `bin/unit-tests: `. False, `*why` empty, when `args[*i]` is neither.
 - `void job_list_free(Job_List *);`
 
-- [ ] **Step 1: Write the failing tests** (`test_jobs.cpp`). Each job records, under a lock of the test's, its start and end (`lsp_milliseconds`) and how many jobs ran at its start. Jobs sleep with `pause_for` (`test_lsp_os.cpp:39`, moved to `helpers.cpp`). The checks run on the test's thread after `run_jobs` returns:
-  - `jobs_print_in_order`: 8 pool jobs, job k sleeping `(8 - k) * 30` ms and printing `k\n`, 4 workers. `printed` sees 0 to 7 in order; the stdout text written is `0\n1\n...7\n`; at some moment more than one ran, never more than 4.
+- [ ] **Step 1: Write the failing tests** (`test_jobs.cpp`). Each job records, under a lock of the test's, its start and end (`lsp_milliseconds`) and how many jobs ran at its start. Jobs sleep with `pause_for` (`test_lsp_os.cpp:38-46`, moved to `helpers.cpp`, which `unit.cpp` includes before `test_lsp_os.cpp` and `test_lsp_checks.cpp`, its other users). Each runs `run_jobs` with `out` null. The checks run on the test's thread after `run_jobs` returns:
+  - `jobs_print_in_order`: 8 pool jobs, job k sleeping `(8 - k) * 30` ms and printing `k\n`, 4 workers. `printed` sees 0 to 7 in order, and their texts, joined in that order, are `0\n1\n...7\n`; at some moment more than one ran, never more than 4.
   - `jobs_one_worker_is_serial`: the same with 1 worker: starts in list order, never two at once, every job on the main thread (`job_running()` checked in it).
   - `jobs_alone_runs_alone`: `[p, p, A, p, p]`, A alone, 4 workers: A starts after both earlier ones end, nothing overlaps A, both later ones start after A ends. `before_alone` ran once, on A's thread, just before it.
   - `jobs_keys_exclude`: 4 pool jobs of 100 ms, jobs 0 and 2 holding `object:x`, 1 and 3 `object:y`, 4 workers: 0 and 2 never overlap, 1 and 3 never overlap, 0 and 1 overlap.
   - `jobs_need_waits`: job 0 of 200 ms, jobs 1-3 of 20 ms, job 3 needing 0, 4 workers: 3 starts after 0 ends; 1 and 2 end before 0 does.
   - `jobs_counts_summed`: a pass, a fail, a skip and a job printing a skip then a pass: counts 2, 1, 2.
-  - `jobs_option`: `-j 4` → 4; `--jobs 1` → 1; `-j 0`, `-j x`, `-j 1025` and `-j` last → false with the message; `-x` → not an option.
+  - `jobs_option`: `-j 4` → 4; `--jobs 1` → 1, each true with `*i` past N and no `*why`; `-j 0`, `-j x`, `-j 1025` and `-j` last → true with the message in `*why`; `-x` and a filter word → false, `*i` and `*why` untouched.
 - [ ] **Step 2: Run them to see them fail** (`bin/unit-tests jobs`: they don't compile).
 - [ ] **Step 3: Write `tests/jobs.*`** (Decision 2). The workers wait on `Lsp_Lock` for a ready job or the end; the main thread waits for the next job to print.
 - [ ] **Step 4: Both hosts' full commands.** Commit `Add a job list that runs tests at once and prints them in order`, push, Linux.
@@ -306,9 +309,9 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 
 **Files:**
 - Modify `tests/runner.cpp`:
-  - includes (`:900-917`): `lsp_os_windows.cpp` or `lsp_os_linux.cpp`, then `../tests/jobs.cpp` (the runner is `tests/runner.cpp`: `"jobs.cpp"`);
+  - includes (`:900-917`): `../src/lsp_os_windows.cpp` or `../src/lsp_os_linux.cpp` (each after its `os_*.cpp`, whose static helpers it calls), then `"jobs.cpp"` (beside `runner.cpp` in `tests/`);
   - `report` (`:7904-7913`) becomes `job_report(Job *, String why)`, writing the same lines into the job; the seven `SKIP` printfs (Fact 1) become `job_skip`;
-  - `run_directory` (`:7919-7937`), each group function (`:6300`, `:7460`, `:7940`, `:7958`, `:8003`, `:8838`, `:9346`, `:9509`, `:10158`, `:10331`, `:11437`, `:15285`, `:15766`, `:16037`) and `main`'s list (`:16123-16394`) become `add_*` functions filling one `Job_List`, in today's order; a directory that can't be listed becomes one job failing with today's `can't list it` text;
+  - `run_directory` (`:7919-7936`), each group function (`:6300`, `:7460`, `:7940`, `:7958`, `:8003`, `:8838`, `:9346`, `:9509`, `:10158`, `:10331`, `:11437`, `:15285`, `:15766`, `:16037`) and `main`'s list (`:16123-16394`) become `add_*` functions filling one `Job_List`, in today's order; a directory that can't be listed becomes one job failing with today's `can't list it` text;
   - setup a group does before its loop (`os_make_directory(".build/tests/build")`, `:7947`; `.build/tests/test`, `:7964`; `CHECK_DIR`, `:9347-9351`; `.build/tests/projects`, `:9516`; `.build/tests/lock`, `:15362`; `SPEC_DIR`, `:15778`) is done by the `add_*` function, before any job runs, as now before the group's first test;
   - `runner_arena` and `runner_lock`; `lsp_index_trusted`, `bad_archives`, `fltused_object` and `gs_program` per Decision 4;
   - `variable_set` (`:1213`): `RIG_ASSERT(!job_running() || job_running()->alone)`;
@@ -316,7 +319,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
   - the header comment: a paragraph on jobs, `-j`, alone, keys and needs.
 - Modify `CONTRIBUTING.md` only in Task 9.
 
-- [ ] **Step 1: The conversion.** Each `report(NAME, TEST(&a, rig, ARGS), ...)` becomes `add_test(list, NAME, GROUP, thunk, data, number)`. A thunk is a captureless lambda calling the test with `runner_rig`, `runner_unit_tests` and the job's `data` and `number`. Loops over case tables (`COMMAND_CASES`, `NAMES_LINE_CASES`, `LSP_FRAME_CASES`, `CHECK_CASES`, the smash scenarios, `directory_outputs`, the lock cases) pass the case's address as `data`. `archives`' job is index 0 and every job that fetches from the archives needs it (`job_need`), alone or not, for #332.
+- [ ] **Step 1: The conversion.** Each `report(NAME, TEST(&a, rig, ARGS), ...)` becomes `add_test(list, NAME, GROUP, thunk, data, number)`, the runner's own wrapper of `job_add` (its thunk's job reports the test's `String` with `job_report`). A thunk is a captureless lambda calling the test with `runner_rig` (`:1410`), `runner_unit_tests` (new, beside it, set in `main` from `:16101`) and the job's `data` and `number`. Loops over case tables (`COMMAND_CASES`, `NAMES_LINE_CASES`, `LSP_FRAME_CASES`, `CHECK_CASES`, the smash scenarios, `directory_outputs`, the lock cases) pass the case's address as `data`. `archives`' job is index 0 and every job that fetches from the archives needs it (`job_need`), alone or not, for #332.
 - [ ] **Step 2: Same output.** On both systems, `bin/run-tests`, `bin/run-tests -j 1` and `main`'s runner, with the same three variables: the outputs are byte for byte the same (Global Constraints). Wall time within 2% of `-j 1`'s (everything is alone).
 - [ ] **Step 3: Both hosts' full commands.** Commit `Run the end-to-end tests as a list of jobs, still one at a time`, push, Linux.
 
@@ -325,9 +328,9 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 ### Task 4: tests/run, interpreted, names and tests/errors into the pool
 
 **Files:**
-- Modify `tests/runner.cpp`: the `add_*` of tests/run compiled, interpreted, names of tests/run and tests/errors, and tests/errors (`main`'s `:16124-16127` and `:16213`).
+- Modify `tests/runner.cpp`: the `add_*` of tests/run compiled, interpreted, names of tests/run and tests/errors, and tests/errors (`main`'s `:16124-16127` and `:16197`).
 
-- [ ] **Step 1: Move them** with `job_in_pool` and Decision 5's keys: tests/run compiled and tests/errors `object:NAME`; tests/errors' `build_*` also `tests/errors/.build`; `tests/run/system_library` also `root-libraries`. Interpreted and names hold no key. The interpreted runs with C build `fltused_object` once, under the lock (Decision 4).
+- [ ] **Step 1: Move them** with `job_in_pool` and Decision 5's keys: tests/run compiled, interpreted and tests/errors `object:NAME`; tests/errors' `build_*` also `tests/errors/.build`; `tests/run/system_library` also `root-libraries`. Names hold no key. The interpreted runs with C build `fltused_object` once, under the lock (Decision 4).
 - [ ] **Step 2: Same output, and time.** Default and `-j 1` byte for byte the same as Task 3's, on both systems. Record each run's wall time; the default's must be under `-j 1`'s.
 - [ ] **Step 3: Both hosts' full commands.** Commit `Run tests/run, its interpreted and names runs and tests/errors at once`, push, Linux.
 
@@ -348,7 +351,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 ### Task 6: The spec's examples, lsp, tests/build, tests/test, libraries, bindings and projects
 
 **Files:**
-- Modify `tests/runner.cpp`: `spec_tests` (`:15766-15815`), `lsp_session_tests` (`:6300-6314`), `lsp_index_tests` (`:7460`), `build_directory_tests` (`:7940-7955`), `rig_test_cases` (`:7958-7972`), `library_case_tests` (`:10158`), `bindings_case_tests` (`:10331`), `project_tests` (`:9509-9545`) and `project_debug_tests` (`:9482-9501`).
+- Modify `tests/runner.cpp`: `spec_tests` (`:15766-15811`), `lsp_session_tests` (`:6300-6314`), `lsp_index_tests` (`:7460`), `build_directory_tests` (`:7940-7954`), `rig_test_cases` (`:7958-7970`), `library_case_tests` (`:10158`), `bindings_case_tests` (`:10331`), `project_tests` (`:9509-9541`) and `project_debug_tests` (`:9482-9501`).
 
 - [ ] **Step 1: Audit each** against Fact 6 before moving it, and write what was found in the task's commit body: a case that runs rig from the root gets its `object:` key; one that writes outside its own directory stays alone.
   - The spec's examples, tests/build, tests/test, libraries and bindings run in their own directories (Fact 6). An example whose files hold a `rig.lock` naming the archives needs the archives' job.
@@ -363,7 +366,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 
 **Files:**
 - Modify `src/os.h`, `src/os_windows.cpp`, `src/os_linux.cpp`: the environment of the children a thread starts.
-- Modify `tests/runner.cpp`: `variable_set` (`:1213`), `lock_tests` (`:15285-15382`), `network_tests` (`:8003-8027`).
+- Modify `tests/runner.cpp`: `variable_set` (`:1213`), `lock_tests` (`:15285-15380`), `network_tests` (`:8003-8027`), `raylib_tests` (`:11437-11442`).
 - Modify `tests/unit/test_os.cpp`.
 
 **Interfaces** (`src/os.h`, beside the runners):
@@ -374,7 +377,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
   - `os_child_environment_is_the_threads`: with `RIG_TEST_CHILD=one` set on one thread for its children and unset on another, each thread's `unit-tests --print-variable RIG_TEST_CHILD` (new helper mode, prints the value or `(unset)`) prints its own; this process's own environment is unchanged (`os_environment`).
   - `os_child_environment_unsets`: `PATH`-like: a variable this process has, unset for the child, prints `(unset)`; its value outside ASCII (`日本`) comes through whole on Windows.
 - [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Write it,** then make `variable_set` change the running job's list (in its arena) and call `os_child_environment`, rather than the process's. `run_jobs`' worker calls `os_child_environment(nullptr, 0)` before each job. The assert of Task 3 goes. `os_environment` reads in the tests (saves before a change) still read the process's, which no test changes now; putting a saved value back sets it for the job's children, which is the same.
+- [ ] **Step 3: Write it,** then make `variable_set` change the running job's list (in its arena) and call `os_child_environment`, rather than the process's. `run_jobs`' worker calls `os_child_environment(nullptr, 0)` before each job. The assert of Task 3 goes. Outside any job (`job_running()` null: `main`'s setup, `set_rig_cache` at `:16117`, before any thread), `variable_set` still sets the process's environment. A job's changes end with it, so a group that sets variables once for its later jobs sets them in each job instead: `raylib_tests`' four Mesa variables (`:11438-11442`, set once today and never put back) are set by each raylib job that starts a program. `os_environment` reads in the tests (saves before a change) still read the process's, which no test changes now; putting a saved value back sets it for the job's children, which is the same.
 - [ ] **Step 4: Move them.** The lock cases into the pool, each in its own directory with its own cache, needing the archives' job; `fetch_refuses_bad_archives` reads `bad_archives`, in `runner_arena`. The network lock cases and tests/network hold `tests/network` (Decision 9); tests/network also `object:NAME-test` and, on Windows, `root-libraries`.
 - [ ] **Step 5: Same output, and time** (as Task 4), with `RIG_NETWORK_TESTS=required`.
 - [ ] **Step 6: Both hosts' full commands.** Commit `Run the lock cases and tests/network at once, each with its environment`, push, Linux.
@@ -384,7 +387,7 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 ### Task 8: bin/unit-tests -j
 
 **Files:**
-- Modify `tests/unit/unit.cpp`: `Test_Run` and `run_tests` (`:758-780`), `main` (`:801-857`), the header comment (`:1-25`).
+- Modify `tests/unit/unit.cpp`: `Test_Run` and `run_tests` (`:757-781`), `main` (`:801-858`), the header comment (`:1-25`).
 - Modify `tests/unit/test_harness.cpp`: the in-file mode's tests.
 
 **Interfaces** (Decision 11):
@@ -392,8 +395,8 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 - `bin/unit-tests [-j N | --jobs N] [FILTER]`; `bin/unit-tests --in-file FILE [FILTER]` (for the parent: ends with `in-file: P passed, F failed, S skipped`).
 
 - [ ] **Step 1: Write the failing tests** (`test_harness.cpp`):
-  - `harness_in_file_runs_one_file`: `os_run_merged` of `unit-tests --in-file FILE harness_passes` (FILE `test_harness.cpp`'s `__FILE__`, `harness_passes` a test there) prints only that test's lines and ends with `in-file: 1 passed, 0 failed, 0 skipped`.
-  - `harness_parallel_counts_as_serial`: `unit-tests -j 4 harness_` and `unit-tests -j 1 harness_` print the same summary, `2 passed, 0 failed` (the `_deliberately` ones are left out as today).
+  - `harness_in_file_runs_one_file`: `os_run_merged` of `unit-tests --in-file FILE harness_checks_pass` (FILE `test_harness.cpp`'s `__FILE__`, `harness_checks_pass` the test there that passes, `:8`) prints only that test's lines (none: it passes) and ends with `in-file: 1 passed, 0 failed, 0 skipped`.
+  - `harness_parallel_counts_as_serial`: `unit-tests -j 4 stray_tokens` and `unit-tests -j 1 stray_tokens` print the same output, ending `2 passed, 0 failed`. The filter matches one test in each of two files (`stray_tokens_before_a_name_are_skipped` in `test_parser.cpp`, `a_declaration_after_stray_tokens_is_checked` in `test_checker.cpp`), so `-j 4` takes the two-process path (one file chosen runs in process), and not this test's own name, which would start itself again. (`harness_` would do neither: its tests are all in `test_harness.cpp`, this one among them.)
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Write it.** One job per file with chosen tests, in the pool, none alone. The parent reads the chosen tests itself, so a file with none starts no process; with one file chosen, it runs in process.
 - [ ] **Step 4: Same output, and time.** On both systems, `bin/unit-tests` and `-j 1`: the same `SKIP`/`FAIL` lines in the same order and the same summary; `--self-test` unchanged. Record both wall times.
@@ -404,13 +407,13 @@ The probes used a copy of the tree at `ce84a7a1` without `.git`, built debug on 
 ### Task 9: Docs, timings and the ten runs
 
 **Files:**
-- Modify `CONTRIBUTING.md` "Tests" (`:95-130`), `.vscode/tasks.json` (`:42-51`), `tests/runner.cpp`'s header comment (finished).
+- Modify `CONTRIBUTING.md` "Tests" (`:96-129`), `.vscode/tasks.json` (`:42-51`), `tests/runner.cpp`'s header comment (finished).
 
 - [ ] **Step 1: CONTRIBUTING.** In "Tests":
   - `-j N` / `--jobs N` for both programs, the default, and `-j 1` for a failure that needs one test at a time.
   - **A new end-to-end test stays safe in parallel** when it is added as a job (`add_test` and its group's `add_*`), and:
     - it writes only under `.build/tests/<its own name>` and the files its commands write there;
-    - when it runs rig from the root on a file NAME.rig, it holds `object:NAME` (rig writes `.build/NAME.obj` in the root), and `root-libraries` when the program links a dynamic library;
+    - when it runs rig from the root on a file NAME.rig, or runs tests/run's program NAME, compiled or interpreted, it holds `object:NAME` (rig writes `.build/NAME.obj` in the root; the program may write its own files under `.build/tests`), and `root-libraries` when the program links a dynamic library;
     - it doesn't change the environment, process limits or the error mode, or start a process itself rather than through `os_run_*`;
     - it says what it needs from an earlier job (`job_need`), the archives above all;
     - otherwise it stays alone, the default.
