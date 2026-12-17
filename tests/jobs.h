@@ -2,9 +2,12 @@
 // (runner.cpp) and bin/unit-tests (unit.cpp), and the scheduler that runs
 // several of them at once (issue #334).
 //
-// A job is one test as the runner reports it: the name its PASS or FAIL
-// line shows, the group it belongs to, and the function that runs it,
-// which prints into the job's own text and adds to the job's own counts.
+// A job is a part of the run as the runner reports it: for bin/run-tests
+// one test, for bin/unit-tests one test file, its chosen tests run in a
+// process of their own (run_files). It has a name (the test's, its PASS or
+// FAIL line shows; the file's), the group it belongs to, and the function
+// that runs it, which prints into the job's own text and adds to the job's
+// own counts.
 // The runner fills a list in the order the tests are reported, and
 // run_jobs runs it with `workers` threads, printing each job's text whole,
 // in the list's order, whatever the order the jobs end in. So the output

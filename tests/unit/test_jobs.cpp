@@ -476,3 +476,10 @@ TEST(jobs_environment_is_the_jobs) {
     variable_restore(&a, saved);
     arena_free(&a);
 }
+
+// Passes, unless RIG_UNIT_TESTS_ASK is set: test_harness.cpp's
+// harness_parallel_prints_as_serial sets it to see bin/unit-tests -j print
+// a failure from this file, after a SKIP line from its own.
+TEST(jobs_fail_when_asked) {
+    CHECK(getenv("RIG_UNIT_TESTS_ASK") == nullptr);
+}

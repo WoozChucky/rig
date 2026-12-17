@@ -48,6 +48,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <sys/prctl.h>     // prctl, for --in-file's death signal
 #include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
 #endif
 
@@ -883,29 +884,12 @@ static String exit_status_text(Arena *a, s32 code) {
     return string_printf(a, "%d", code);
 }
 
-// A file's job: its tests in a process of their own, the process's stdout
-// and stderr one pipe (os_run_merged), so a failing check's text, which
-// goes to stderr, comes just before its FAIL line, as a terminal shows a
-// run in one process. The job prints what the process printed, but for
-// its last line, the counts (--in-file's), which it adds to its own. A
-// process that ends otherwise, by a crash, say, or the time limit, fails
-// its file: what it printed, whole, then FAIL FILE and why.
-static void file_job(Job *job, Arena *a) {
-    const char *file = (const char *)job->data;
-    Array<String> argv = {};
-    array_add(&argv, file_jobs_self);
-    array_add(&argv, str("--in-file"));
-    array_add(&argv, str(file));
-    if (file_jobs_filter[0]) array_add(&argv, str(file_jobs_filter));
-    Process_Result result = {};
-    bool ran = os_run_merged(a, argv, {}, IN_FILE_SECONDS, &result);
-    array_free(&argv);
-    if (!ran) {
-        job_print(job, "FAIL %s: bin/unit-tests --in-file couldn't start: " STR_FMT "\n", file,
-                  STR_ARG(os_error_message(a)));
-        job->failed++;
-        return;
-    }
+// What FILE's process (file_job) gave, read into its job: the job prints
+// what the process printed, but for its last line, the counts
+// (--in-file's), which it adds to its own. A process that ends otherwise,
+// by a crash, say, or the time limit, fails its file: what it printed,
+// whole, then FAIL FILE and why.
+static void file_job_result(Job *job, Arena *a, const char *file, Process_Result result) {
     String out = result.out;
 #ifdef _WIN32
     // The process's stdout and stderr are in text mode, so each \n came
@@ -951,6 +935,29 @@ static void file_job(Job *job, Arena *a) {
     job->failed++;
 }
 
+// A file's job: its tests in a process of their own, the process's stdout
+// and stderr one pipe (os_run_merged), so a failing check's text, which
+// goes to stderr, comes just before its FAIL line, as a terminal shows a
+// run in one process; then what it gave (file_job_result).
+static void file_job(Job *job, Arena *a) {
+    const char *file = (const char *)job->data;
+    Array<String> argv = {};
+    array_add(&argv, file_jobs_self);
+    array_add(&argv, str("--in-file"));
+    array_add(&argv, str(file));
+    if (file_jobs_filter[0]) array_add(&argv, str(file_jobs_filter));
+    Process_Result result = {};
+    bool ran = os_run_merged(a, argv, {}, IN_FILE_SECONDS, &result);
+    array_free(&argv);
+    if (!ran) {
+        job_print(job, "FAIL %s: bin/unit-tests --in-file couldn't start: " STR_FMT "\n", file,
+                  STR_ARG(os_error_message(a)));
+        job->failed++;
+        return;
+    }
+    file_job_result(job, a, file, result);
+}
+
 // bin/unit-tests -j N: runs the chosen tests of `files` (two or more), a
 // file's in a process of its own, bin/unit-tests --in-file FILE [FILTER],
 // a job each (tests/jobs.h), N of them at once, and prints what a run in
@@ -967,6 +974,15 @@ static int run_files(Arena *a, Array<const char *> files, const char *filter, s3
         return 1;
     }
     file_jobs_filter = filter;
+#ifndef _WIN32
+    // The parent the files' processes must have, for them to end with it
+    // (--in-file, in main): with a time limit each is in a process group of
+    // its own, which a Ctrl-C in the terminal doesn't reach. On Windows it
+    // does, every process on the console getting it.
+    char pid[32];
+    snprintf(pid, sizeof pid, "%lld", (long long)getpid());
+    setenv("RIG_UNIT_TESTS_PARENT", pid, 1);
+#endif
     Job_List list = {};
     for (s64 i = 0; i < files.count; i++) {
         s64 job = job_add(&list, str(files[i]), "unit tests", file_job, files[i]);
@@ -1045,6 +1061,19 @@ int main(int argc, char **argv) {
             fprintf(stderr, "usage: unit-tests --in-file FILE [FILTER]\n");
             return 2;
         }
+#ifndef _WIN32
+        // It ends when its parent does, however that ends (a Ctrl-C, a
+        // SIGKILL), rather than run its file to the end with nobody to read
+        // it: the parent's pid is RIG_UNIT_TESTS_PARENT (run_files; else the
+        // one it has now), and one it no longer has is gone already. The
+        // variable is taken away at once, so an --in-file run a test starts
+        // (test_harness.cpp's) doesn't take this process's parent for its
+        // own.
+        const char *named = getenv("RIG_UNIT_TESTS_PARENT");
+        pid_t parent = named && *named ? (pid_t)strtoll(named, nullptr, 10) : getppid();
+        unsetenv("RIG_UNIT_TESTS_PARENT");
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) return 1;
+#endif
         setvbuf(stdout, nullptr, _IONBF, 0);
         Test_Run run = {argc >= 4 ? argv[3] : "", argv[2], 0, 0, 0};
         if (!run_tests_here(&run)) return 1;
