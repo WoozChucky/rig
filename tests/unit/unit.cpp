@@ -13,7 +13,10 @@
 //                               many as the machine has processors by
 //                               default; their lines printed whole, in the
 //                               files' order, and the counts summed, so the
-//                               output is what one process prints. -j 1, or
+//                               output is what one process prints, but that
+//                               a failed check's text comes on stdout, and a
+//                               file whose process crashes or hangs is a FAIL
+//                               of that file (CONTRIBUTING.md). -j 1, or
 //                               a filter that chooses one file's tests, runs
 //                               them in this process, one at a time
 //                               (run_files says why not threads)
@@ -898,11 +901,12 @@ static String exit_status_text(Arena *a, s32 code) {
 }
 
 // What FILE's process (file_job) gave, read into its job: the job prints
-// what the process printed, but for its last line, the counts
-// (--in-file's), which it adds to its own. A process that ends otherwise,
-// by a crash, say, or the time limit, fails its file: what it printed,
-// whole, then FAIL FILE and why.
-static void file_job_result(Job *job, Arena *a, const char *file, Process_Result result) {
+// what the process printed, but for its counts, its last line's end
+// (--in-file's), which it adds to its own, `chosen` tests counted in all,
+// the tests of FILE this run chose. A process that ends otherwise, by a
+// crash, say, or the time limit, or that counts other than `chosen` tests,
+// fails its file: what it printed, whole, then FAIL FILE and why.
+static void file_job_result(Job *job, Arena *a, const char *file, s64 chosen, Process_Result result) {
     String out = result.out;
 #ifdef _WIN32
     // The process's stdout and stderr are in text mode, so each \n came
@@ -918,18 +922,29 @@ static void file_job_result(Job *job, Arena *a, const char *file, Process_Result
 #endif
 
     // The last line, which --in-file ends with: in-file: P passed, F
-    // failed, S skipped.
+    // failed, S skipped. What the tests printed last without a \n comes
+    // on that line before them, and is the file's text, as one process
+    // would print it: from the last "in-file: " of the line on.
     s64 end = out.count;
     if (end > 0 && out.data[end - 1] == '\n') end--;
     s64 start = end;
     while (start > 0 && out.data[start - 1] != '\n') start--;
+    String marker = str("in-file: ");
+    for (s64 i = end - marker.count; i > start; i--) {
+        if (memcmp(out.data + i, marker.data, (size_t)marker.count) == 0) {
+            start = i;
+            break;
+        }
+    }
     const char *last = string_cstr(a, {out.data + start, end - start});
     long long passed = 0, failed = 0, skipped = 0;
     int length = 0;
     bool counted = sscanf(last, "in-file: %lld passed, %lld failed, %lld skipped%n", &passed, &failed, &skipped,
                           &length) == 3 &&
                    length == end - start;
-    if (counted && !result.timed_out && result.exit_code == (failed ? 1 : 0)) {
+    bool exit_agrees = !result.timed_out && result.exit_code == (failed ? 1 : 0);
+    bool all_counted = passed + failed + skipped == chosen;
+    if (counted && exit_agrees && all_counted) {
         lsp_append(&job->text, out.data, start);
         job->passed += passed;
         job->failed += failed;
@@ -941,6 +956,9 @@ static void file_job_result(Job *job, Arena *a, const char *file, Process_Result
     if (out.count && out.data[out.count - 1] != '\n') job_print(job, "\n");
     if (result.timed_out) {
         job_print(job, "FAIL %s: bin/unit-tests --in-file took longer than %d seconds\n", file, IN_FILE_SECONDS);
+    } else if (counted && exit_agrees) {
+        job_print(job, "FAIL %s: bin/unit-tests --in-file counted %lld tests, not the %lld chosen\n", file,
+                  passed + failed + skipped, (long long)chosen);
     } else {
         job_print(job, "FAIL %s: bin/unit-tests --in-file exited with " STR_FMT "%s\n", file,
                   STR_ARG(exit_status_text(a, result.exit_code)), counted ? "" : ", without its counts");
@@ -968,20 +986,21 @@ static void file_job(Job *job, Arena *a) {
         job->failed++;
         return;
     }
-    file_job_result(job, a, file, result);
+    file_job_result(job, a, file, job->number, result);
 }
 
-// bin/unit-tests -j N: runs the chosen tests of `files` (two or more), a
-// file's in a process of its own, bin/unit-tests --in-file FILE [FILTER],
-// a job each (tests/jobs.h), N of them at once, and prints what a run in
-// one process prints: each file's SKIP and FAIL lines whole, in the files'
-// registration order, then the summary. Gives the run's exit status. Not
+// bin/unit-tests -j N: runs the chosen tests of `files` (two or more),
+// `chosen` of each, a file's in a process of its own, bin/unit-tests
+// --in-file FILE [FILTER], a job each (tests/jobs.h), N of them at once,
+// and prints what a run in one process prints: each file's SKIP and FAIL
+// lines whole, in the files' registration order, then the summary. Gives
+// the run's exit status. Not
 // threads in this process: the compiler keeps its state in globals (the
 // interpreter's, the checker's, LLVM's, net.cpp's network gate), and
 // so does the harness (current_test_failed), so two tests can't run in
 // one process at once. A file's tests never count on another file's
 // having run first.
-static int run_files(Arena *a, Array<const char *> files, const char *filter, s32 workers) {
+static int run_files(Arena *a, Array<const char *> files, Array<s64> chosen, const char *filter, s32 workers) {
     if (!lsp_executable_path(a, &file_jobs_self)) {
         fprintf(stderr, "unit-tests: can't find its own executable: " STR_FMT "\n", STR_ARG(os_error_message(a)));
         return 1;
@@ -993,14 +1012,17 @@ static int run_files(Arena *a, Array<const char *> files, const char *filter, s3
     // its own, which a Ctrl-C in the terminal doesn't reach. On Windows it
     // does, every process on the console getting it, and a killed parent
     // ends them too, the time limit's job killing what is in it when its
-    // handle closes (os_run_for).
+    // handle closes (os_run_for), so what they started too. On Linux a
+    // program a file's process started with a time limit is in a process
+    // group of its own, which the file's process's end doesn't reach: it
+    // runs on, to its own end or its time limit.
     char pid[32];
     snprintf(pid, sizeof pid, "%lld", (long long)getpid());
     setenv("RIG_UNIT_TESTS_PARENT", pid, 1);
 #endif
     Job_List list = {};
     for (s64 i = 0; i < files.count; i++) {
-        s64 job = job_add(&list, str(files[i]), "unit tests", file_job, files[i]);
+        s64 job = job_add(&list, str(files[i]), "unit tests", file_job, files[i], chosen[i]);
         job_in_pool(&list, job);
     }
     Job_Counts counts = run_jobs(&list, workers, stdout, nullptr, nullptr, nullptr);
@@ -1126,23 +1148,33 @@ int main(int argc, char **argv) {
     array_free(&args);
     if (!filter) filter = "";
 
-    // The files with chosen tests, in the order their tests registered.
+    // The files with chosen tests, in the order their tests registered,
+    // and how many each has.
     Array<const char *> files = {};
+    Array<s64> chosen = {};
     for (int i = 0; i < test_case_count; i++) {
         if (!test_chosen(&test_cases[i], filter)) continue;
-        bool listed = false;
-        for (s64 f = 0; f < files.count && !listed; f++) listed = strcmp(files[f], test_cases[i].file) == 0;
-        if (!listed) array_add(&files, test_cases[i].file);
+        s64 listed = -1;
+        for (s64 f = 0; f < files.count && listed < 0; f++) {
+            if (strcmp(files[f], test_cases[i].file) == 0) listed = f;
+        }
+        if (listed < 0) {
+            array_add(&files, test_cases[i].file);
+            array_add(&chosen, (s64)0);
+            listed = files.count - 1;
+        }
+        chosen[listed]++;
     }
     int status = 0;
     if (workers > 1 && files.count > 1) {
-        status = run_files(&a, files, filter, workers);
+        status = run_files(&a, files, chosen, filter, workers);
     } else {
         // -j 1, or a file or none chosen: in this process, as before -j.
         Test_Run run = {filter, nullptr, 0, 0, 0};
         status = run_tests_here(&run) ? print_summary(run.passed, run.failed, run.skipped) : 1;
     }
     array_free(&files);
+    array_free(&chosen);
     arena_free(&a);
     return status;
 }

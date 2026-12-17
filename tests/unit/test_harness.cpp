@@ -222,11 +222,12 @@ struct Harness_Read {
     s64 passed, failed, skipped;
 };
 
-// `out` as the process wrote it, in text mode, so on Windows with \r\n.
-static Harness_Read harness_read(Arena *a, s32 exit_code, const char *out, bool timed_out) {
+// `out` as the process wrote it, in text mode, so on Windows with \r\n;
+// `chosen` the tests of the file the run chose, 4 unless said.
+static Harness_Read harness_read(Arena *a, s32 exit_code, const char *out, bool timed_out, s64 chosen = 4) {
     Job job = {};
     Process_Result result = {exit_code, str(out), {}, timed_out};
-    file_job_result(&job, a, "x.cpp", result);
+    file_job_result(&job, a, "x.cpp", chosen, result);
     Harness_Read read = {string_copy(a, {job.text.data, job.text.count}), job.passed, job.failed, job.skipped};
     array_free(&job.text);
     return read;
@@ -281,6 +282,26 @@ TEST(harness_reads_a_files_result) {
     read = harness_read(&a, 1, "in-file: 1 pass", false);
     CHECK_STR(read.text, "in-file: 1 pass\nFAIL x.cpp: bin/unit-tests --in-file exited with 1, without its counts\n");
     CHECK_EQ(read.failed, 1);
+
+    // Text a test printed last, without a \n, before the counts on their
+    // line: the file's text, as one process would print it, the counts
+    // still read.
+    read = harness_read(&a, 0,
+                        HARNESS_LINE("SKIP a: why") "no line end" HARNESS_LINE("in-file: 1 passed, 0 failed, 1 skipped"),
+                        false, 2);
+    CHECK_STR(read.text, "SKIP a: why\nno line end");
+    CHECK_EQ(read.passed, 1);
+    CHECK_EQ(read.failed, 0);
+    CHECK_EQ(read.skipped, 1);
+
+    // Counts of other than the tests chosen: the file fails, the counts
+    // printed, not added.
+    read = harness_read(&a, 0, HARNESS_LINE("in-file: 1 passed, 0 failed, 0 skipped"), false, 2);
+    CHECK_STR(read.text, "in-file: 1 passed, 0 failed, 0 skipped\nFAIL x.cpp: bin/unit-tests --in-file counted 1 "
+                         "tests, not the 2 chosen\n");
+    CHECK_EQ(read.passed, 0);
+    CHECK_EQ(read.failed, 1);
+    CHECK_EQ(read.skipped, 0);
 
     // The time limit, even with the counts printed.
     read = harness_read(&a, 1, HARNESS_LINE("SKIP a: why") HARNESS_LINE("in-file: 0 passed, 0 failed, 1 skipped"), true);
