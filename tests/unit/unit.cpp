@@ -964,7 +964,7 @@ static void file_job(Job *job, Arena *a) {
 // one process prints: each file's SKIP and FAIL lines whole, in the files'
 // registration order, then the summary. Gives the run's exit status. Not
 // threads in this process: the compiler keeps its state in globals (the
-// interpreter's, the checker's, LLVM's, test_net.cpp's network gate), and
+// interpreter's, the checker's, LLVM's, net.cpp's network gate), and
 // so does the harness (current_test_failed), so two tests can't run in
 // one process at once. A file's tests never count on another file's
 // having run first.

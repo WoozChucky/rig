@@ -477,9 +477,15 @@ TEST(jobs_environment_is_the_jobs) {
     arena_free(&a);
 }
 
-// Passes, unless RIG_UNIT_TESTS_ASK is set: test_harness.cpp's
+// Pass, unless RIG_UNIT_TESTS_ASK is set: test_harness.cpp's
 // harness_parallel_prints_as_serial sets it to see bin/unit-tests -j print
-// a failure from this file, after a SKIP line from its own.
+// a SKIP line and then a failure from this file, after a SKIP line from
+// its own. The two in that order show this file's process writes its
+// lines when it prints them, a check's text between them.
+TEST(jobs_skip_when_asked) {
+    if (getenv("RIG_UNIT_TESTS_ASK")) test_skip("asked to");
+}
+
 TEST(jobs_fail_when_asked) {
     CHECK(getenv("RIG_UNIT_TESTS_ASK") == nullptr);
 }

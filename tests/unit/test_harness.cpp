@@ -129,13 +129,15 @@ static bool harness_ends_with(String s, const char *suffix) {
 }
 
 TEST(harness_parallel_prints_as_serial) {
-    // when_asked names a test in each of two files, harness_skips_when_asked
-    // here and jobs_fail_when_asked in test_jobs.cpp, which pass unless
-    // RIG_UNIT_TESTS_ASK is set, here for the run this test starts and so
-    // for the processes that run starts. With "skip" the first skips and
-    // the second fails: -j 4 prints the first file's SKIP line, then the
-    // failing check's text and the second's FAIL line, then the counts
-    // summed, and exits with 1, as -j 1 does in one process.
+    // when_asked names tests in two files, harness_skips_when_asked here
+    // and jobs_skip_when_asked and jobs_fail_when_asked in test_jobs.cpp,
+    // which pass unless RIG_UNIT_TESTS_ASK is set, here for the run this
+    // test starts and so for the processes that run starts. With "skip"
+    // the first two skip and the third fails: -j 4 prints the two SKIP
+    // lines, then the failing check's text and its FAIL line, then the
+    // counts summed, and exits with 1, as -j 1 does in one process.
+    // test_jobs.cpp's process prints its SKIP line before the check's text
+    // only because its stdout, like its stderr, is unbuffered (--in-file).
     Arena a = arena_make();
     Os_Variable ask = {str("RIG_UNIT_TESTS_ASK"), str("skip"), false};
     os_child_environment(&ask, 1);
@@ -149,13 +151,15 @@ TEST(harness_parallel_prints_as_serial) {
     CHECK_EQ(parallel.exit_code, 1);
     CHECK_EQ(serial.exit_code, 1);
     const char *skip = HARNESS_LINE("SKIP harness_skips_when_asked: asked to");
+    const char *jobs_skip = HARNESS_LINE("SKIP jobs_skip_when_asked: asked to");
     const char *fail = HARNESS_LINE("FAIL jobs_fail_when_asked");
-    const char *counts = HARNESS_LINE("0 passed, 1 failed, 1 skipped");
+    const char *counts = HARNESS_LINE("0 passed, 1 failed, 2 skipped");
     // The check's text, a line between the SKIP and the FAIL lines, which
     // names test_jobs.cpp's path and line as __FILE__ and __LINE__ gave them.
     String out = parallel.out;
-    s64 skip_count = (s64)strlen(skip), end_count = (s64)strlen(fail) + (s64)strlen(counts);
-    bool framed = out.count > skip_count + end_count && memcmp(out.data, skip, (size_t)skip_count) == 0 &&
+    const char *skips = string_cstr(&a, string_printf(&a, "%s%s", skip, jobs_skip));
+    s64 skip_count = (s64)strlen(skips), end_count = (s64)strlen(fail) + (s64)strlen(counts);
+    bool framed = out.count > skip_count + end_count && memcmp(out.data, skips, (size_t)skip_count) == 0 &&
                   harness_ends_with(out, string_cstr(&a, string_printf(&a, "%s%s", fail, counts)));
     CHECK(framed);
     String check = framed ? string_slice(out, skip_count, out.count - skip_count - end_count) : str("");
@@ -163,9 +167,20 @@ TEST(harness_parallel_prints_as_serial) {
     CHECK(check.count && memchr(check.data, '\n', (size_t)check.count) == check.data + check.count - 1);
     // In one process, writing to a pipe, stdout is buffered to the end, so
     // the check's text, on stderr, comes first there: the same lines.
-    CHECK_STR(serial.out, string_cstr(&a, string_printf(&a, STR_FMT "%s%s%s", STR_ARG(check), skip, fail, counts)));
+    CHECK_STR(serial.out,
+              string_cstr(&a, string_printf(&a, STR_FMT "%s%s%s%s", STR_ARG(check), skip, jobs_skip, fail, counts)));
     array_free(&parallel_argv);
     array_free(&serial_argv);
+
+    // Without -j, as many processes at once as the machine has processors:
+    // -j 4's output where that is two or more, -j 1's where it is one.
+    const char *default_words[] = {"when_asked"};
+    Array<String> argv = harness_command(&a, default_words, 1);
+    Process_Result result = {};
+    CHECK(os_run_merged(&a, argv, {}, 120, &result));
+    CHECK_EQ(result.exit_code, 1);
+    CHECK_STR(result.out, string_cstr(&a, lsp_processor_count() > 1 ? parallel.out : serial.out));
+    array_free(&argv);
 
     // With "exit" the first file's process ends early, with status 3: that
     // file fails, after what its process printed (nothing), and the other
@@ -174,15 +189,23 @@ TEST(harness_parallel_prints_as_serial) {
     os_child_environment(&ask, 1);
     parallel_argv = harness_command(&a, parallel_words, 3);
     CHECK(os_run_merged(&a, parallel_argv, {}, 120, &parallel));
+    // A filter that chooses one file's tests runs them in this process, -j
+    // or not: the test's exit(3) ends the run, before it prints a line.
+    const char *one_file_words[] = {"-j", "4", "harness_skips_when_asked"};
+    argv = harness_command(&a, one_file_words, 3);
+    CHECK(os_run_merged(&a, argv, {}, 120, &result));
     os_child_environment(nullptr, 0);
     CHECK_EQ(parallel.exit_code, 1);
     CHECK_STR(parallel.out, string_cstr(&a, string_printf(&a,
                                                           HARNESS_LINE("FAIL " __FILE__
                                                                        ": bin/unit-tests --in-file exited "
-                                                                       "with 3, without its counts")
-                                                              STR_FMT "%s" HARNESS_LINE("0 passed, 2 failed"),
-                                                          STR_ARG(check), fail)));
+                                                                       "with 3, without its counts") "%s" STR_FMT
+                                                              "%s" HARNESS_LINE("0 passed, 2 failed, 1 skipped"),
+                                                          jobs_skip, STR_ARG(check), fail)));
+    CHECK_EQ(result.exit_code, 3);
+    CHECK_STR(result.out, "");
     array_free(&parallel_argv);
+    array_free(&argv);
     arena_free(&a);
 }
 
@@ -286,6 +309,25 @@ TEST(harness_in_file_ends_with_its_parent) {
     CHECK(os_run_merged(&a, argv, {}, 30, &result));
     CHECK(!result.timed_out);
     CHECK_EQ(result.exit_code, 128 + SIGKILL);
+    CHECK_STR(result.out, "");
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(harness_in_file_runs_nothing_when_its_parent_is_gone) {
+    // A file's process whose parent ended before it could ask to end with
+    // it has another parent already, not the one RIG_UNIT_TESTS_PARENT
+    // names (here pid 1 names it, never this process): it runs nothing,
+    // prints nothing, and exits with 1.
+    Arena a = arena_make();
+    Os_Variable parent = {str("RIG_UNIT_TESTS_PARENT"), str("1"), false};
+    os_child_environment(&parent, 1);
+    const char *words[] = {"--in-file", __FILE__, "harness_checks_pass"};
+    Array<String> argv = harness_command(&a, words, 3);
+    Process_Result result = {};
+    CHECK(os_run_merged(&a, argv, {}, 60, &result));
+    os_child_environment(nullptr, 0);
+    CHECK_EQ(result.exit_code, 1);
     CHECK_STR(result.out, "");
     array_free(&argv);
     arena_free(&a);
