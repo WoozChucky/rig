@@ -94,12 +94,11 @@ jobs:
           fi
 
       - name: Summary
-        if: always()
         run: |
           size=$(docker image inspect -f '{{.Size}}' "$IMAGE:$VERSION-slim" 2> /dev/null || echo 0)
           {
             echo "### Rig ${VERSION:-?} slim image"
             echo "- \`$IMAGE:${VERSION:-?}-slim\`$([ -n "${NEWEST:-}" ] && echo ", \`$IMAGE:slim\`")"
-            echo "- $((size / 1000000)) MB unpacked"
-            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then echo "- not pushed (pull request)"; fi
+            echo "- $((size / 1000000)) MB, as \`docker image inspect\` reports it"
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then echo "- tested, not pushed (pull request)"; fi
           } >> "$GITHUB_STEP_SUMMARY"
