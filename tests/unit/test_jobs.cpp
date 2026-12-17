@@ -3,16 +3,20 @@
 // end in, at most `workers` at once; one worker running them in order on
 // the calling thread; an alone job running with nothing else, after every
 // job before it and before every job after it, with before_alone called
-// just before it on its thread; keys keeping their jobs apart; a need
-// waiting for its job; the counts summed; and the -j option.
+// just before it on its thread; keys keeping their jobs apart and a need
+// waiting for its job, with a later job that is ready starting past them;
+// each job printed, its arena freed, as soon as it and those before it
+// have ended; the counts summed; and the -j option.
 //
 // The jobs pause (pause_for, helpers.cpp) and record, under the test's
 // lock, their start and end as numbers in one sequence of events, so
 // whether two overlapped is exact, not a matter of milliseconds. The
 // checks are made on the test's thread once run_jobs has returned, since
-// the harness's aren't made for other threads. The pauses only make an
-// overlap likely where one is checked for; the orders checked hold
-// whatever the threads' speed.
+// the harness's aren't made for other threads. The pauses only make likely
+// what is checked for that hangs on the threads' speed: two jobs
+// overlapping, a later job ending before an earlier one, or a job printed
+// before a later one ends; the scheduler's own orders (a start after an
+// end, the printed order) hold whatever the threads' speed.
 
 #include "test.h"
 
@@ -29,9 +33,13 @@ struct Jobs_Test {
     s64 pause[JOBS_TEST_MAX];
     s64 start[JOBS_TEST_MAX], end[JOBS_TEST_MAX];
     bool on_test_thread[JOBS_TEST_MAX];      // it ran on the test's thread
-    bool knew_itself[JOBS_TEST_MAX];         // job_running() was the job
+    bool knew_itself[JOBS_TEST_MAX];         // job_running() was the job, at its start and after its pause
     bool after_before_alone[JOBS_TEST_MAX];  // before_alone ran on its thread right before it
     s64 before_alone_count, before_alone_event;
+    // The events before it was printed: it was printed before event e
+    // when printed_at <= e.
+    s64 printed_at[JOBS_TEST_MAX];
+    bool arena_held[JOBS_TEST_MAX];  // its arena held memory still when printed
     Array<s64> printed;    // the jobs printed, in that order
     Array<u8> texts;       // their texts, joined in that order
     bool printed_elsewhere;  // printed was called on another thread than the test's
@@ -75,6 +83,9 @@ static void timed_job(Job *job, Arena *a) {
     job_print(job, "%lld\n", (long long)k);
     job->passed++;
     lsp_lock(t->lock);
+    // Still the job after the pause, though other threads' jobs started
+    // and ended meanwhile: job_running() is this thread's.
+    t->knew_itself[k] = t->knew_itself[k] && job_running() == job;
     t->running--;
     t->end[k] = t->events++;
     lsp_unlock(t->lock);
@@ -91,6 +102,10 @@ static void note_before_alone(void *context) {
 
 static void note_printed(const Job *job, void *context) {
     Jobs_Test *t = (Jobs_Test *)context;
+    lsp_lock(t->lock);
+    t->printed_at[job->number] = t->events;
+    lsp_unlock(t->lock);
+    t->arena_held[job->number] = arena_reserved((Arena *)&job->arena) > 0;
     array_add(&t->printed, job->number);
     lsp_append(&t->texts, job->text.data, job->text.count);
     if (!jobs_test_thread) t->printed_elsewhere = true;
@@ -161,17 +176,23 @@ TEST(jobs_print_in_order) {
 }
 
 TEST(jobs_one_worker_is_serial) {
+    // Job 2 is alone: before_alone is called before it, and it alone. Each
+    // job is printed as it ends, before the next starts.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
-    for (s64 k = 0; k < 8; k++) add_timed(&list, &t, (8 - k) * 30, true);
+    for (s64 k = 0; k < 8; k++) add_timed(&list, &t, (8 - k) * 30, k != 2);
     Job_Counts counts = jobs_run(&list, &t, 1);
     check_printed_in_order(&t, 8);
     CHECK_EQ(t.most, 1);
+    CHECK_EQ(t.before_alone_count, 1);
+    CHECK_EQ(t.before_alone_event + 1, t.start[2]);
     for (s64 k = 0; k < 8; k++) {
         if (k > 0) CHECK(t.start[k] > t.end[k - 1]);
+        if (k < 7) CHECK(t.printed_at[k] <= t.start[k + 1]);
         CHECK(t.on_test_thread[k]);
         CHECK(t.knew_itself[k]);
+        CHECK_EQ(t.after_before_alone[k], k == 2);
     }
     CHECK_EQ(counts.passed, 8);
     CHECK(job_running() == nullptr);
@@ -199,40 +220,58 @@ TEST(jobs_alone_runs_alone) {
     CHECK_EQ(t.before_alone_count, 1);
     CHECK_EQ(t.before_alone_event + 1, t.start[2]);
     for (s64 k = 0; k < 5; k++) CHECK_EQ(t.after_before_alone[k], k == 2);
+    // Jobs 0 and 1 printed as they ended, while A and the jobs after it
+    // ran, not once the run was over.
+    CHECK(t.printed_at[1] <= t.end[4]);
     CHECK_EQ(counts.passed, 5);
     jobs_end(&t, &list);
 }
 
 TEST(jobs_keys_exclude) {
+    // Jobs 0 and 2 share object:x, though neither holds it first, and 1
+    // and 3 share object:y. Job 4 holds none, so it starts while 2 and 3
+    // wait for their keys, past them.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
-    for (s64 k = 0; k < 4; k++) {
-        s64 job = add_timed(&list, &t, 100, true);
-        job_hold(&list, job, str(k % 2 == 0 ? "object:x" : "object:y"));
-    }
+    s64 job = add_timed(&list, &t, 100, true);
+    job_hold(&list, job, str("object:a"));
+    job_hold(&list, job, str("root-libraries"));
+    job_hold(&list, job, str("tests/network"));
+    job_hold(&list, job, str("object:x"));
+    job = add_timed(&list, &t, 100, true);
+    job_hold(&list, job, str("object:y"));
+    job = add_timed(&list, &t, 100, true);
+    job_hold(&list, job, str("object:b"));
+    job_hold(&list, job, str("object:x"));
+    job = add_timed(&list, &t, 100, true);
+    job_hold(&list, job, str("object:y"));
+    add_timed(&list, &t, 100, true);
     jobs_run(&list, &t, 4);
-    check_printed_in_order(&t, 4);
+    check_printed_in_order(&t, 5);
     CHECK(!jobs_overlap(&t, 0, 2));
     CHECK(!jobs_overlap(&t, 1, 3));
     CHECK(jobs_overlap(&t, 0, 1));
+    CHECK(jobs_overlap(&t, 0, 4));
     jobs_end(&t, &list);
 }
 
 TEST(jobs_need_waits) {
+    // Job 1 needs job 0; 2 and 3 need nothing, so they start past 1 and
+    // end before 0 does.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
     add_timed(&list, &t, 200, true);
+    s64 waiting = add_timed(&list, &t, 20, true);
+    job_need(&list, waiting, 0);
     add_timed(&list, &t, 20, true);
     add_timed(&list, &t, 20, true);
-    s64 last = add_timed(&list, &t, 20, true);
-    job_need(&list, last, 0);
     jobs_run(&list, &t, 4);
     check_printed_in_order(&t, 4);
-    CHECK(t.start[3] > t.end[0]);
-    CHECK(t.end[1] < t.end[0]);
+    CHECK(t.start[1] > t.end[0]);
     CHECK(t.end[2] < t.end[0]);
+    CHECK(t.end[3] < t.end[0]);
     jobs_end(&t, &list);
 }
 
@@ -272,6 +311,10 @@ TEST(jobs_counts_summed) {
     CHECK_EQ(counts.skipped, 2);
     CHECK_STR(jobs_texts(&t),
               "PASS passes\nFAIL fails\n  exited with 3\nSKIP skips: no debugger\nSKIP both: no debugger\nPASS both\n");
+    // Job 1's arena, which its reason was made in, held memory still when
+    // printed, and was freed then, not left for job_list_free.
+    CHECK(t.arena_held[1]);
+    CHECK_EQ(arena_reserved(&list.jobs[1].arena), 0);
     jobs_end(&t, &list);
 }
 
