@@ -297,6 +297,77 @@ bool jobs_option(Arena *a, Array<String> args, s64 *i, s32 *jobs, String *why) {
     return true;
 }
 
+bool only_option(Array<String> args, s64 *i, Array<String> *only, String *why) {
+    if (!string_eq(args[*i], str("--only"))) return false;
+    if (*i + 1 >= args.count || args[*i + 1].count == 0) {
+        *i += *i + 1 >= args.count ? 1 : 2;
+        *why = str("--only needs a text");
+        return true;
+    }
+    array_add(only, args[*i + 1]);
+    *i += 2;
+    *why = {};
+    return true;
+}
+
+// A byte of a job's name or an --only text as job_name_has compares it: on
+// Windows a '\' is a '/'.
+static u8 job_name_byte(u8 c) {
+    return HOST_IS_WINDOWS && c == '\\' ? '/' : c;
+}
+
+bool job_name_has(String name, String text) {
+    for (s64 start = 0; start + text.count <= name.count; start++) {
+        s64 k = 0;
+        while (k < text.count && job_name_byte(name.data[start + k]) == job_name_byte(text.data[k])) k++;
+        if (k == text.count) return true;
+    }
+    return false;
+}
+
+s64 job_list_only(Job_List *list, Array<String> only, Array<bool> *matched) {
+    Array<Job> *jobs = &list->jobs;
+    s64 first = matched->count;
+    for (s64 t = 0; t < only.count; t++) array_add(matched, false);
+    // Which jobs are kept, from the last to the first: one whose name has a
+    // text, every text it has matched; and every job a kept one needs.
+    // Needs point at earlier jobs only, so a job's every keeper is behind
+    // it in this pass, and one pass is the whole closure.
+    Array<bool> keep = {};
+    for (s64 i = 0; i < jobs->count; i++) array_add(&keep, false);
+    for (s64 i = jobs->count - 1; i >= 0; i--) {
+        Job *job = &(*jobs)[i];
+        for (s64 t = 0; t < only.count; t++) {
+            if (!job_name_has(job->name, only[t])) continue;
+            keep[i] = true;
+            (*matched)[first + t] = true;
+        }
+        if (!keep[i]) continue;
+        for (s64 n = 0; n < job->needs.count; n++) keep[job->needs[n]] = true;
+    }
+    // Then forward: each kept job moved to the next free index, which is
+    // recorded as its place, and its needs renumbered through the places,
+    // a need being earlier and so already placed.
+    Array<s64> place = {};
+    s64 kept = 0;
+    for (s64 i = 0; i < jobs->count; i++) {
+        Job *job = &(*jobs)[i];
+        if (!keep[i]) {
+            array_free(&job->needs);
+            array_add(&place, -1);
+            continue;
+        }
+        for (s64 n = 0; n < job->needs.count; n++) job->needs[n] = place[job->needs[n]];
+        array_add(&place, kept);
+        (*jobs)[kept++] = *job;
+    }
+    s64 dropped = jobs->count - kept;
+    jobs->count = kept;
+    array_free(&keep);
+    array_free(&place);
+    return dropped;
+}
+
 void job_list_free(Job_List *list) {
     for (s64 i = 0; i < list->jobs.count; i++) {
         Job *job = &list->jobs[i];

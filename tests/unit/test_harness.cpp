@@ -131,6 +131,24 @@ TEST(harness_parallel_counts_as_serial) {
     CHECK_EQ(result.exit_code, 2);
     CHECK_STR(result.out, HARNESS_LINE("bin/unit-tests: -j needs a number from 1 to 1024, not '0'"));
     array_free(&argv);
+
+    // So is a filter that chooses no test, likelier a typo than a run of
+    // nothing to pass, and nothing runs.
+    const char *none_words[] = {"-j", "4", "no_test_has_this_name"};
+    argv = harness_command(&a, none_words, 3);
+    CHECK(os_run_merged(&a, argv, {}, 60, &result));
+    CHECK_EQ(result.exit_code, 2);
+    CHECK_STR(result.out, HARNESS_LINE("bin/unit-tests: no test's name or file contains 'no_test_has_this_name'"));
+    array_free(&argv);
+
+    // And one only --self-test's deliberate failures have in their names,
+    // which no other run chooses: said so, not that no test has it.
+    const char *deliberate_words[] = {"-j", "4", "deliberately"};
+    argv = harness_command(&a, deliberate_words, 3);
+    CHECK(os_run_merged(&a, argv, {}, 60, &result));
+    CHECK_EQ(result.exit_code, 2);
+    CHECK_STR(result.out, HARNESS_LINE("bin/unit-tests: only --self-test's deliberate failures have 'deliberately' in their names"));
+    array_free(&argv);
     arena_free(&a);
 }
 

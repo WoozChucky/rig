@@ -25,6 +25,9 @@
 //   jobs hold the same key (job_hold).
 // - A job needs earlier jobs: they must have ended before it starts, a
 //   setup job's archives before the tests that read them (job_need).
+// Before it runs, a list can be cut to the jobs whose names contain some
+// texts, bin/run-tests --only's (issue #332), and the jobs they need,
+// in the same order (job_list_only).
 //
 // The scheduler, under one Lsp_Lock (lsp_os.h): each worker takes the
 // lowest-numbered job not started that is ready, runs it with the lock let
@@ -137,6 +140,35 @@ bool job_variable(Arena *a, String name, String *value);
 // ("bin/run-tests: -j needs a number from 1 to 1024, not 'x'"). False when
 // args[*i] is neither, with *i and *why untouched.
 bool jobs_option(Arena *a, Array<String> args, s64 *i, s32 *jobs, String *why);
+
+// Reads --only TEXT at args[*i]: a text the tests to run must have in
+// their names (job_list_only). The word after --only is its text, whatever
+// it is, as -j takes its word. True when args[*i] is --only, with *i past
+// what was read: with a text, the text added to *only and *why empty; with
+// none (--only last) or an empty one, which would choose every test,
+// *only untouched and "--only needs a text" in *why, a constant, without
+// the program's name. False when args[*i] is anything else, with nothing
+// touched.
+bool only_option(Array<String> args, s64 *i, Array<String> *only, String *why);
+
+// Whether job name `name` contains `text`, byte for byte, so case and all,
+// as bin/unit-tests' filter matches. On Windows a '\' in either is read as
+// '/', so a path typed with '\' finds a name written with '/', and the
+// names that hold a '\' are found with either; on Linux a '\' is an
+// ordinary character, as in a file's name there. Every name contains the
+// empty text.
+bool job_name_has(String name, String text);
+
+// Cuts the list to the jobs whose names contain one of `only`'s texts
+// (job_name_has) and every job a kept job needs, its needs' needs too, so
+// what a kept job reads is made before it runs. The kept jobs stay in the
+// list's order with their names, keys, alone flags, data and numbers;
+// their needs are renumbered to the kept jobs' new indexes, still earlier
+// ones. The dropped jobs' needs are freed; their names and data are the
+// caller's, as ever. Adds only.count entries to *matched, entry k whether
+// some job's name contains text k, and gives how many jobs it dropped.
+// Only before run_jobs, while every job's text and arena are empty.
+s64 job_list_only(Job_List *list, Array<String> only, Array<bool> *matched);
 
 // Frees the list's jobs, their needs, texts and environments; the list is
 // empty again.
