@@ -691,8 +691,9 @@ TEST(lsp_notifications_wait_for_initialize) {
 }
 
 TEST(lsp_hover_formats) {
-    // A hover is Markdown when the client lists it among its hover's
-    // formats, in any place; else plain text.
+    // A hover is Markdown when the client prefers it: of markdown and
+    // plaintext, the first its hover's formats list, which are in its
+    // order of preference, any other format passed over. Else plain text.
     struct Case {
         const char *capabilities;
         bool markdown;
@@ -700,7 +701,10 @@ TEST(lsp_hover_formats) {
     const Case cases[] = {
         {"{}", false},
         {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]}}}", true},
-        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\",\"markdown\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\",\"markdown\"]}}}", false},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\",\"markdown\",\"plaintext\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\",7,\"markdown\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\"]}}}", false},
         {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\"]}}}", false},
         {"{\"textDocument\":{\"hover\":{\"contentFormat\":[]}}}", false},
     };

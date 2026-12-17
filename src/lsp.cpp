@@ -420,7 +420,7 @@ struct Lsp_Server {
     // that shows some (lsp_publish_files).
     bool related_information;
     Array<Lsp_Published> published;
-    // The questions about the code: whether the client takes a hover's
+    // The questions about the code: whether the client prefers a hover's
     // text as Markdown (capabilities.textDocument.hover.contentFormat), and
     // a file's symbols as a tree (capabilities.textDocument.documentSymbol.
     // hierarchicalDocumentSymbolSupport); and how many closed files their
@@ -2947,13 +2947,19 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "publishDiagnostics"), "relatedInformation"),
               &related);
     s->related_information = related;
-    // A hover as Markdown when the client lists it among the formats it
-    // takes, in any place; else plain text, which every client takes.
+    // A hover as Markdown when the client prefers it: the formats it takes
+    // are in its order of preference, so the first of markdown and
+    // plaintext it lists decides, any other it lists aside. Else plain
+    // text, which every client takes.
     s->hover_markdown = false;
     const Json *formats = json_get(json_get(json_get(capabilities, "textDocument"), "hover"), "contentFormat");
     for (s64 i = 0; formats && formats->kind == JSON_ARRAY && i < formats->count; i++) {
         String name = {};
-        if (json_string(formats->items[i], &name) && string_eq(name, str("markdown"))) s->hover_markdown = true;
+        if (!json_string(formats->items[i], &name)) continue;
+        if (string_eq(name, str("markdown")) || string_eq(name, str("plaintext"))) {
+            s->hover_markdown = string_eq(name, str("markdown"));
+            break;
+        }
     }
     // A file's symbols as a tree when the client takes one; else a list.
     bool hierarchical = false;
