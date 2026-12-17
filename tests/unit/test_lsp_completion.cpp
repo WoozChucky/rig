@@ -34,7 +34,9 @@
 // for every argument from it on; the SignatureHelp's JSON, its parameters'
 // offsets in UTF-16 and UTF-8; and through the server, a call typed since
 // the check, a module's procedure, a field of a procedure type, the units
-// the client agreed, and the places with no call to show.
+// the client agreed, the places with no call to show (a string, a comment
+// or a block in a call, and no index), the check's call while its callee
+// and `(` are untouched, and a `__` procedure called by its full name.
 
 #include "test.h"
 
@@ -2728,10 +2730,9 @@ TEST(lsp_signature_help_value) {
 }
 
 TEST(lsp_signature_help_params) {
-    // Its params need a place, as every request about a place does; in a
-    // string, a comment or a block, or with no index, there is no call to
-    // show.
-    const char *main_text = "main :: () { print(\"f(\n// f(\n}\n";
+    // Its params need a place, as every request about a place does; with
+    // no index, no program answers: no call to show.
+    const char *main_text = "main :: () { f(\n}\n";
     Checks_Test t;
     checks_begin(&t, "lsp_signature_help_params", "index");
     programs_write(&t.arena, t.folder, "main.rig", main_text);
@@ -2744,8 +2745,100 @@ TEST(lsp_signature_help_params) {
     CHECK_STR(nav_ask(&t, no_position),
               "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"textDocument/signatureHelp's "
               "params need a textDocument with a uri and a position\"}}\n");
-    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 0, 22)), nav_answer(&t, 4, str("null")));
-    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 5, t.main, 1, 5)), nav_answer(&t, 5, str("null")));
-    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 6, t.main, 0, 13)), nav_answer(&t, 6, str("null")));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 0, 15)), nav_answer(&t, 4, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_signature_help_inside) {
+    // Calls of f in main's body, each cut short. After `f(1, `, f at its
+    // second argument; in a string or a comment that is an argument of f,
+    // and in a literal's block that is one, there is no call to show.
+    const char *main_text =
+        "f :: (n: int, s: string) {}\nmain :: () {\n    f(1, \n    f(1, \"a, \n    f(1, // c\n    f(.{a, \n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_inside", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    long long main_at = (long long)nav_offset(main_text, 1, 0), end = (long long)strlen(main_text) - 1;
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]}],\"declarations\":["
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,27],"
+                                     "\"visibility\":\"module\",\"display\":\"f :: (n: int, s: string)\"},"
+                                     "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,"
+                                     "\"range\":[%lld,%lld],\"visibility\":\"module\",\"display\":\"main :: ()\"}]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)), main_at,
+                                     main_at, end));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 2, 9)),
+              nav_answer(&t, 3, sig_help(&t, "f :: (n: int, s: string)", "", 1)));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 3, 13)), nav_answer(&t, 4, str("null")));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 5, t.main, 4, 13)), nav_answer(&t, 5, str("null")));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 6, t.main, 5, 11)), nav_answer(&t, 6, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_signature_help_calls) {
+    // The check's calls at the `(` of g's two calls name f (as no check
+    // would: so that it tells which answers). Untouched, the call answers;
+    // with its callee's name retyped, g's name does. A line edited above a
+    // call moves it, untouched: its call answers at its new place.
+    const char *main_text = "f :: (a: int, b: int) {}\ng :: (n: int) {}\nmain :: () {\n    g(1, 2);\n    g(3, 4);\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_calls", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    auto at = [&](s32 line, s32 col) { return (long long)nav_offset(main_text, line, col); };
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]}],\"declarations\":["
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,24],"
+                                     "\"visibility\":\"module\",\"display\":\"f :: (a: int, b: int)\"},"
+                                     "{\"name\":\"g\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,"
+                                     "\"range\":[%lld,%lld],\"visibility\":\"module\",\"display\":\"g :: (n: int)\"},"
+                                     "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,"
+                                     "\"range\":[%lld,%lld],\"visibility\":\"module\",\"display\":\"main :: ()\"}],"
+                                     "\"calls\":[[0,%lld,%lld,0,[]],[0,%lld,%lld,0,[]]]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)), at(1, 0),
+                                     at(1, 0), at(1, 16), at(2, 0), at(2, 0), at(5, 1), at(3, 5), at(3, 11), at(4, 5),
+                                     at(4, 11)));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
+    String f = sig_help(&t, "f :: (a: int, b: int)", "", 1);
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 3, 9)), nav_answer(&t, 3, f));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 3, 4, 3, 5, "g"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 3, 9)),
+              nav_answer(&t, 4, sig_help(&t, "g :: (n: int)", "", 1)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 3, 3, 12, 3, 12, " "), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 5, t.main, 4, 9)), nav_answer(&t, 5, f));
+    checks_end(&t);
+}
+
+TEST(lsp_signature_help_underscores) {
+    // __f, a `__` name Preload exports, called by its name typed in full:
+    // its signature, though completion leaves such a name out until `__`
+    // is typed.
+    const char *main_text = "main :: () { __f( }\n";
+    const char *preload_text = "__f :: (n: int) {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_underscores", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    programs_write(&t.arena, t.folder, "lib/Preload/module.rig", preload_text);
+    String preload = programs_path(&t.arena, t.folder, "lib/Preload/module.rig");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]},{\"name\":\"Preload\",\"file\":1,\"imports\":[]}],"
+                                     "\"preload\":1,\"declarations\":["
+                                     "{\"name\":\"__f\",\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,18],"
+                                     "\"visibility\":\"export\",\"display\":\"__f :: (n: int)\"}]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)),
+                                     STR_ARG(comp_index_file(&t.arena, preload, preload_text, false, 1))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 0, 17)),
+              nav_answer(&t, 3, sig_help(&t, "__f :: (n: int)", "", 0)));
     checks_end(&t);
 }

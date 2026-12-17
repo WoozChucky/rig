@@ -102,8 +102,9 @@
 // fields and enum members, its strings and every reference to a
 // declaration kept, its own included, so going to a definition works
 // inside a library too; but no locals or parameters, no scopes, types,
-// calls or unchecked ranges. (A procedure's declaration holds its
-// parameters' display texts, which is what signature help needs of them.)
+// calls or unchecked ranges. (A procedure's declaration holds its display,
+// which signature help splits into its parameters, and its parameters'
+// display texts, which give completion an argument's type.)
 // Nothing of module mode's made main file is in them, nor rig test's made
 // main, which declares no name (names.h), nor any declaration whose name
 // isn't written at its place: a for's implicit it and it_index, a tagged
