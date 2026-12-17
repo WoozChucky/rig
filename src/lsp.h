@@ -42,7 +42,9 @@
 // the cursor read as it is now, the names it means read in the first
 // program's index that holds the file, at the place mapped back nearest;
 // and resolves an item's documentation in whichever index knows its
-// declaration then. Rename is to come (issue #315).
+// declaration then. It shows the signature of the call the cursor is in,
+// found the same way, with the parameter being written. Rename is to come
+// (issue #315).
 
 #pragma once
 

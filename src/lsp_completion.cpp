@@ -1270,3 +1270,123 @@ void lsp_write_completion_list(Json_Writer *w, bool incomplete, Array<Lsp_Comple
     json_end_array(w);
     json_end_object(w);
 }
+
+// ---------------------------------------------------------------------------
+// Signature help
+
+// Past the string that starts at text's byte `i`, its '"': past its
+// closing '"', the byte after a backslash skipped; the text's end for one
+// not closed. A display holds a string as it is written (lsp_check.cpp's
+// one_line), escapes and all.
+static s64 lsp_past_string(String text, s64 i) {
+    for (i++; i < text.count; i++) {
+        if (text.data[i] == '\\') {
+            i++;
+        } else if (text.data[i] == '"') {
+            return i + 1;
+        }
+    }
+    return text.count;
+}
+
+void lsp_signature_parameters(String label, Array<Lsp_Span> *out) {
+    out->count = 0;
+    // The list: right after the first ':', the name's, and a second one, a
+    // procedure's `::`. A name has no ':' in it.
+    s64 i = 0;
+    while (i < label.count && label.data[i] != ':') i++;
+    if (i < label.count) i++;
+    if (i < label.count && label.data[i] == ':') i++;
+    while (i < label.count && label.data[i] == ' ') i++;
+    if (i >= label.count || label.data[i] != '(') return;
+    s64 start = ++i;
+    s32 depth = 0;
+    for (;;) {
+        bool end = i >= label.count || (depth == 0 && label.data[i] == ')');
+        if (end || (depth == 0 && label.data[i] == ',')) {
+            s64 from = start, to = i < label.count ? i : label.count;
+            while (from < to && label.data[from] == ' ') from++;
+            while (to > from && label.data[to - 1] == ' ') to--;
+            if (from < to) array_add(out, Lsp_Span{from, to});
+            if (end) return;
+            start = ++i;
+            continue;
+        }
+        u8 c = label.data[i];
+        if (c == '"') {
+            i = lsp_past_string(label, i);
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            depth++;
+        } else if ((c == ')' || c == ']' || c == '}') && depth > 0) {
+            depth--;
+        }
+        i++;
+    }
+}
+
+s32 lsp_active_parameter(String label, Array<Lsp_Span> spans, s32 argument) {
+    for (s64 i = 0; i < spans.count && i < argument; i++) {
+        // `..`, a C variadic's, or a parameter whose type is a ..T.
+        String p = string_slice(label, spans[i].start, spans[i].end - spans[i].start);
+        if (lsp_has_prefix(p, "..") || lsp_has_prefix(lsp_display_type(p), "..")) return (s32)i;
+    }
+    return argument;
+}
+
+// The units of text's bytes [0, end) in `e`, as the editor's positions
+// count them (lsp_text.h): UTF-8's, its bytes; UTF-16's, one a character,
+// two for one past U+FFFF; a byte that is no part of valid UTF-8 one.
+static s64 lsp_units(String text, s64 end, Lsp_Encoding e) {
+    if (e == LSP_UTF8) return end;
+    s64 units = 0;
+    for (s64 at = 0; at < end;) {
+        int n = utf8_length(text, at);
+        units += n == 4 ? 2 : 1;
+        at += n ? n : 1;
+    }
+    return units;
+}
+
+void lsp_write_signature_help(Json_Writer *w, String label, String documentation, bool markdown,
+                              Array<Lsp_Span> spans, bool offsets, Lsp_Encoding e, s32 active) {
+    json_begin_object(w);
+    json_write_key(w, str("signatures"));
+    json_begin_array(w);
+    json_begin_object(w);
+    json_write_key(w, str("label"));
+    json_write_string(w, label);
+    if (documentation.count) {
+        json_write_key(w, str("documentation"));
+        json_begin_object(w);
+        json_write_key(w, str("kind"));
+        json_write_string(w, str(markdown ? "markdown" : "plaintext"));
+        json_write_key(w, str("value"));
+        json_write_string(w, documentation);
+        json_end_object(w);
+    }
+    json_write_key(w, str("parameters"));
+    json_begin_array(w);
+    for (s64 i = 0; i < spans.count; i++) {
+        json_begin_object(w);
+        json_write_key(w, str("label"));
+        if (offsets) {
+            json_begin_array(w);
+            json_write_s64(w, lsp_units(label, spans[i].start, e));
+            json_write_s64(w, lsp_units(label, spans[i].end, e));
+            json_end_array(w);
+        } else {
+            json_write_string(w, string_slice(label, spans[i].start, spans[i].end - spans[i].start));
+        }
+        json_end_object(w);
+    }
+    json_end_array(w);
+    json_end_object(w);
+    json_end_array(w);
+    json_write_key(w, str("activeSignature"));
+    json_write_s64(w, 0);
+    json_write_key(w, str("activeParameter"));
+    json_write_s64(w, active);
+    json_end_object(w);
+}

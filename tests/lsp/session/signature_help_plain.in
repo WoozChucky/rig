@@ -1,0 +1,8 @@
+// Signature help for a client that says nothing of it: steer's comment as
+// plain text, and its parameters as their texts, with no label offsets.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{},"initializationOptions":{"check":"onSave"}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":23,"character":28}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

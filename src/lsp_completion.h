@@ -45,6 +45,11 @@
 // CompletionList's JSON. lsp.cpp makes the items of the names and members
 // found here, each with what the server alone knows, its declaration's
 // URI and its name's place in the text now.
+//
+// And signature help's: the parameters of a procedure's display, each one's
+// bytes in it, the one an argument fills, and the SignatureHelp's JSON, its
+// parameters' offsets in the editor's units. The call and its procedure
+// are lsp_call_at's and lsp_callee's, as above.
 
 #pragma once
 
@@ -534,3 +539,40 @@ String lsp_member_sort(Arena *a, bool through_using, s32 order);
 // it is, plain text, no snippet: a procedure's name alone, as it suits
 // every place a name goes, a call, a procedure value, an #run.
 void lsp_write_completion_list(Json_Writer *w, bool incomplete, Array<Lsp_Completion_Item> items);
+
+// ---------------------------------------------------------------------------
+// Signature help
+
+// A parameter's bytes in a signature's label, [start, end).
+struct Lsp_Span {
+    s64 start, end;
+};
+
+// The parameters of `label` into *out (cleared first), each one's bytes in
+// it: `label` is a procedure's display, `steer :: (using s: *Ship, steps:
+// int = 2) -> *Ship`, its parameters the list right after its `::`, or a
+// procedure value's, `op: (int) -> int`, its parameters the list its type
+// starts with, right after its `:`. The list is split at the commas of its
+// own depth outside strings (a default's `"a, (b"`, a procedure type's
+// `(int, int)`), each parameter trimmed, as written: `using s: *Ship`,
+// `steps: int = 2`, a C variadic's `..`, a generic's `$T: Type`. One cut
+// short, with no `)`, ends at the label's end. None for a label with no
+// such list: `main :: ()`, a value of another type, a name alone.
+void lsp_signature_parameters(String label, Array<Lsp_Span> *out);
+
+// The index of the parameter argument `argument` (from 0) fills, of
+// `label`'s parameters `spans` (lsp_signature_parameters'): its own, or a
+// variadic one's before it, `..` or a `..T` one's (`rest: ..int`), which
+// takes every argument from its own on. Past the last of a procedure with
+// neither, the argument's index as it is, which shows no parameter active.
+s32 lsp_active_parameter(String label, Array<Lsp_Span> spans, s32 argument);
+
+// A SignatureHelp, written into `w` as the value of the caller's "result"
+// key: {"signatures":[{"label":L,"documentation":{"kind":K,"value":D},
+// "parameters":[...]}],"activeSignature":0,"activeParameter":N}, one
+// signature, as Rig has no overloading. Its "documentation" only with one,
+// Markdown or plain text. Each parameter's label is [start, end], its
+// span's bytes made `e`'s units in `label`, with `offsets` (a client that
+// takes them: labelOffsetSupport), else its text.
+void lsp_write_signature_help(Json_Writer *w, String label, String documentation, bool markdown,
+                              Array<Lsp_Span> spans, bool offsets, Lsp_Encoding e, s32 active);

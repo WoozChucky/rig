@@ -167,7 +167,11 @@
 // listed only then, so the editor asks again as the word grows. Each item
 // that is a declaration carries its file's URI and its name's place in the
 // text now, by which completionItem/resolve finds it in whichever index
-// knows it then, and gives its comment.
+// knows it then, and gives its comment. Signature help reads its place the
+// same way: the call around the cursor and the argument it is at, from
+// the tokens before it, and the procedure called, from the same program's
+// index: the check's call at that `(` while the callee and its `(` are
+// untouched since, else by the callee's names.
 
 #include "lsp.h"
 
@@ -460,6 +464,13 @@ struct Lsp_Server {
     // (capabilities.textDocument.completion.completionItem.
     // documentationFormat), as a hover's.
     bool completion_markdown;
+    // Signature help's: whether the client prefers a signature's
+    // documentation as Markdown (capabilities.textDocument.signatureHelp.
+    // signatureInformation.documentationFormat), and takes a parameter's
+    // label as offsets into the signature's (signatureInformation.
+    // parameterInformation.labelOffsetSupport).
+    bool signature_markdown;
+    bool label_offsets;
     s64 disk_reads;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
@@ -2245,8 +2256,8 @@ static void lsp_run_checks(Lsp_Server *s, s64 now) {
 }
 
 // ---------------------------------------------------------------------------
-// Questions about the code, and completion (the header's last two
-// paragraphs)
+// Questions about the code, completion and signature help (the header's
+// last two paragraphs)
 
 // Answers the request `id` with null: nothing to say of that place.
 static void lsp_send_null(Lsp_Server *s, const Json *id) {
@@ -3456,6 +3467,64 @@ static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *pa
     lsp_send_writer(s, &w);
 }
 
+// textDocument/signatureHelp (design, section 5). The call the cursor is in
+// is read in the text now, as completion reads what is typed (lsp_before,
+// lsp_call_at): the innermost `(` not closed before the cursor that comes
+// right after a chain, a `[` passed and a `{`, a block's or a literal's,
+// ending the search; the argument, by the commas at that `(`'s depth
+// before the cursor. The procedure it calls is read in completion's
+// program (lsp_completion_answer), at the place mapped back nearest: the
+// index's call at that `(`, while the callee and its `(` are untouched
+// since the check, else the procedure, or the value of a procedure type,
+// the callee chain names there (lsp_callee). Its one signature, as Rig
+// has no overloading: its display as the label, default values and a
+// generic's $Ts as written; its parameters split from it
+// (lsp_signature_parameters), as offsets into it in the editor's units
+// when the client takes them, else as their texts; the one the argument
+// fills (lsp_active_parameter); and its comment, read in the text now
+// (lsp_comment_now), Markdown when the client prefers it. Null in a
+// comment or a string, outside a call, with no program that answers, and
+// for a callee that names no procedure: a built-in one (array_add,
+// size_of) has no declaration to show.
+static void lsp_signature_help(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    if (lsp_request_place(s, str("textDocument/signatureHelp"), id, params, &l, &place)) {
+        Arena *a = &s->scratch;
+        Lsp_Before b = {};
+        lsp_before(a, place.text, place.offset, &b);
+        Lsp_Call_At call = {};
+        Lsp_Completion_Place at = {};
+        s32 callee = -1;
+        if (b.inside == LSP_IN_CODE && lsp_call_at(&b, &call) && lsp_completion_answer(s, &l, &place, &at)) {
+            // Every name the callee may start with, `__` ones too: it is
+            // typed in full.
+            Array<Lsp_Name> names = {};
+            lsp_visible_names(at.answer->index, at.file, at.offset, true, &names);
+            callee = lsp_callee(a, at.answer->index, at.file, names, at.map.edits, at.map.count, &b, call.callee_last,
+                                call.open);
+            array_free(&names);
+        }
+        if (callee < 0) {
+            lsp_send_null(s, id);
+        } else {
+            String label = at.answer->index->declarations[callee].display;
+            Array<Lsp_Span> spans = {};
+            lsp_signature_parameters(label, &spans);
+            Json_Writer w = {};
+            lsp_begin_answer(&w, id);
+            json_write_key(&w, str("result"));
+            lsp_write_signature_help(&w, label, lsp_comment_now(s, &l, at.answer, callee), s->signature_markdown, spans,
+                                     s->label_offsets, s->encoding, lsp_active_parameter(label, spans, call.argument));
+            json_end_object(&w);
+            lsp_send_writer(s, &w);
+            array_free(&spans);
+        }
+        lsp_before_free(&b);
+    }
+    lsp_lookups_free(&l);
+}
+
 // ---------------------------------------------------------------------------
 // Requests and notifications
 
@@ -3511,6 +3580,13 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     s->hover_markdown = lsp_prefers_markdown(json_get(json_get(text_document, "hover"), "contentFormat"));
     s->completion_markdown = lsp_prefers_markdown(
         json_get(json_get(json_get(text_document, "completion"), "completionItem"), "documentationFormat"));
+    // A signature's documentation the same way; its parameters as offsets
+    // into its label when the client takes them, else as their texts.
+    const Json *signature = json_get(json_get(text_document, "signatureHelp"), "signatureInformation");
+    s->signature_markdown = lsp_prefers_markdown(json_get(signature, "documentationFormat"));
+    bool offsets = false;
+    json_bool(json_get(json_get(signature, "parameterInformation"), "labelOffsetSupport"), &offsets);
+    s->label_offsets = offsets;
     // A file's symbols as a tree when the client takes one; else a list.
     bool hierarchical = false;
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "documentSymbol"),
@@ -3594,6 +3670,20 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_key(&w, str("resolveProvider"));
     json_write_bool(&w, true);
     json_end_object(&w);
+    // Signature help, asked as a call's '(' or a ',' is typed, and asked
+    // again, while it shows, as a ')' is, which may close the call.
+    json_write_key(&w, str("signatureHelpProvider"));
+    json_begin_object(&w);
+    json_write_key(&w, str("triggerCharacters"));
+    json_begin_array(&w);
+    json_write_string(&w, str("("));
+    json_write_string(&w, str(","));
+    json_end_array(&w);
+    json_write_key(&w, str("retriggerCharacters"));
+    json_begin_array(&w);
+    json_write_string(&w, str(")"));
+    json_end_array(&w);
+    json_end_object(&w);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -3669,6 +3759,8 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         lsp_completion(s, id, params);
     } else if (string_eq(method, str("completionItem/resolve"))) {
         lsp_completion_resolve(s, id, params);
+    } else if (string_eq(method, str("textDocument/signatureHelp"))) {
+        lsp_signature_help(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));

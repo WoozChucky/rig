@@ -29,7 +29,12 @@
 // module's names; Preload's Context after `context.`; nothing in a string
 // or a comment; an item resolved by its declaration's place now, after a
 // newer check too, and one with nothing to add; the params refused; and
-// plain text for a client that prefers it.
+// plain text for a client that prefers it. Last, signature help: a label's
+// parameters, split as written, and the one an argument fills, a ..T one's
+// for every argument from it on; the SignatureHelp's JSON, its parameters'
+// offsets in UTF-16 and UTF-8; and through the server, a call typed since
+// the check, a module's procedure, a field of a procedure type, the units
+// the client agreed, and the places with no call to show.
 
 #include "test.h"
 
@@ -2420,5 +2425,327 @@ TEST(lsp_completion_plaintext) {
               nav_answer(&t, 3, string_printf(&t.arena, STR_FMT ",\"documentation\":{\"kind\":\"plaintext\","
                                                         "\"value\":\"Says hello.\"}}",
                                               STR_ARG(string_slice(item, 0, item.count - 1)))));
+    checks_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// Signature help
+
+// Checks that lsp_signature_parameters splits `label` into the `count`
+// parameters `expected`, each one's span its text in the label.
+static void check_parameters(const char *label, const char *const *expected, s64 count) {
+    Array<Lsp_Span> spans = {};
+    lsp_signature_parameters(str(label), &spans);
+    CHECK_EQ(spans.count, count);
+    for (s64 i = 0; i < spans.count && i < count; i++) {
+        CHECK_STR(string_slice(str(label), spans[i].start, spans[i].end - spans[i].start), expected[i]);
+    }
+    array_free(&spans);
+}
+
+TEST(lsp_signature_parameters_split) {
+    // A procedure's parameters are the list after its `::`, a procedure
+    // value's the list its type starts with, after its `: `; split at the
+    // commas of the list's own depth outside strings, each trimmed, a
+    // using's, a default's and a $T's as written.
+    const char *steer = "steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship";
+    Array<Lsp_Span> spans = {};
+    lsp_signature_parameters(str(steer), &spans);
+    CHECK_EQ(spans.count, 3);
+    const s64 ends[][2] = {{10, 24}, {26, 36}, {38, 52}};
+    for (s64 i = 0; i < spans.count && i < 3; i++) {
+        CHECK_EQ(spans[i].start, ends[i][0]);
+        CHECK_EQ(spans[i].end, ends[i][1]);
+    }
+    array_free(&spans);
+    const char *printf_parameters[] = {"format: *u8", ".."};
+    check_parameters("printf :: (format: *u8, ..) -> s32 #foreign libc", printf_parameters, 2);
+    const char *apply[] = {"f: (int) -> int", "n: int"};
+    check_parameters("apply :: (f: (int) -> int, n: int) -> int", apply, 2);
+    const char *log[] = {"s: string = \"a, (b\"", "n: int"};
+    check_parameters("log :: (s: string = \"a, (b\", n: int)", log, 2);
+    const char *escaped[] = {"s: string = \"\\\", (\"", "n: int"};
+    check_parameters("log :: (s: string = \"\\\", (\", n: int)", escaped, 2);
+    const char *make[] = {"$T: Type", "n: int"};
+    check_parameters("make :: ($T: Type, n: int) -> int", make, 2);
+    const char *pair[] = {"a: [2]int = .[1, 2]", "v: Vec2 = .{x = 1, y = 2}"};
+    check_parameters("pair :: (a: [2]int = .[1, 2], v: Vec2 = .{x = 1, y = 2})", pair, 2);
+    const char *op[] = {"int", "int"};
+    check_parameters("op: (int, int) -> int", op, 2);
+    // No parameters: an empty list, a value of no procedure type, a name
+    // alone (a procedure's display the parser couldn't read).
+    check_parameters("main :: ()", nullptr, 0);
+    check_parameters("count: int", nullptr, 0);
+    check_parameters("broken", nullptr, 0);
+    // A list cut short ends at the label's end.
+    const char *cut[] = {"a: int", "b"};
+    check_parameters("f :: (a: int, b", cut, 2);
+}
+
+TEST(lsp_active_parameters) {
+    // The argument's own parameter, up to a ..T one's, or a C variadic's
+    // `..`, which take every argument from theirs on; past the last of a
+    // procedure with neither, the argument's index as it is, no parameter.
+    struct Case {
+        const char *label;
+        s32 argument, active;
+    };
+    const Case cases[] = {
+        {"sum :: (first: int, rest: ..int)", 0, 0},
+        {"sum :: (first: int, rest: ..int)", 1, 1},
+        {"sum :: (first: int, rest: ..int)", 5, 1},
+        {"steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship", 1, 1},
+        {"steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship", 3, 3},
+        {"printf :: (format: *u8, ..) -> s32 #foreign libc", 4, 1},
+        {"f: (int, ..int) -> int", 3, 1},
+        {"g :: (f: (a: ..int) -> int, n: int)", 1, 1},
+        {"main :: ()", 0, 0},
+    };
+    for (const Case &c : cases) {
+        Array<Lsp_Span> spans = {};
+        lsp_signature_parameters(str(c.label), &spans);
+        CHECK_EQ(lsp_active_parameter(str(c.label), spans, c.argument), c.active);
+        array_free(&spans);
+    }
+}
+
+TEST(lsp_signature_help_written) {
+    // The SignatureHelp: one signature, its documentation only with a
+    // comment, Markdown or plain; its parameters as offsets into the label,
+    // in the agreed units, or as their texts.
+    Arena a = arena_make();
+    String label = str("f :: (s: string = \"\xc3\xa9\", n: int)");
+    Array<Lsp_Span> spans = {};
+    lsp_signature_parameters(label, &spans);
+    Json_Writer w = {};
+    lsp_write_signature_help(&w, label, str("Says f."), true, spans, true, LSP_UTF16, 1);
+    CHECK_STR(json_take(&a, &w),
+              "{\"signatures\":[{\"label\":\"f :: (s: string = \\\"\xc3\xa9\\\", n: int)\",\"documentation\":"
+              "{\"kind\":\"markdown\",\"value\":\"Says f.\"},\"parameters\":[{\"label\":[6,21]},{\"label\":[23,29]}]}],"
+              "\"activeSignature\":0,\"activeParameter\":1}");
+    lsp_write_signature_help(&w, label, {}, false, spans, true, LSP_UTF8, 0);
+    CHECK_STR(json_take(&a, &w),
+              "{\"signatures\":[{\"label\":\"f :: (s: string = \\\"\xc3\xa9\\\", n: int)\",\"parameters\":"
+              "[{\"label\":[6,22]},{\"label\":[24,30]}]}],\"activeSignature\":0,\"activeParameter\":0}");
+    lsp_write_signature_help(&w, label, str("Says f."), false, spans, false, LSP_UTF16, 2);
+    CHECK_STR(json_take(&a, &w),
+              "{\"signatures\":[{\"label\":\"f :: (s: string = \\\"\xc3\xa9\\\", n: int)\",\"documentation\":"
+              "{\"kind\":\"plaintext\",\"value\":\"Says f.\"},\"parameters\":[{\"label\":\"s: string = \\\"\xc3\xa9\\\"\"},"
+              "{\"label\":\"n: int\"}]}],\"activeSignature\":0,\"activeParameter\":2}");
+    // A character past U+FFFF is two UTF-16 units, four UTF-8 ones.
+    String wide = str("f :: (s: string = \"\xf0\x9f\x9a\x80\", n: int)");
+    lsp_signature_parameters(wide, &spans);
+    lsp_write_signature_help(&w, wide, {}, false, spans, true, LSP_UTF16, 0);
+    CHECK(contains(json_take(&a, &w), "\"parameters\":[{\"label\":[6,22]},{\"label\":[24,30]}]"));
+    array_free(&spans);
+    arena_free(&a);
+}
+
+// A request textDocument/signatureHelp, `id`, at the editor's (line,
+// character) of the file at `path`.
+static String sig_request(Arena *a, s64 id, String path, s64 line, s64 character) {
+    return nav_request(a, id, "signatureHelp", path, line, character);
+}
+
+// Posts initialize, with the client's `capabilities` (JSON) and check
+// `check`, and initialized.
+static void sig_initialize(Checks_Test *t, const char *capabilities, const char *check) {
+    programs_post(t->server, string_printf(&t->arena,
+                                           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                                           "{\"processId\":null,\"rootUri\":\"" STR_FMT "\",\"capabilities\":%s,"
+                                           "\"initializationOptions\":{\"checkDelay\":10,\"check\":\"%s\"}}}",
+                                           STR_ARG(t->uri), capabilities, check));
+    programs_post(t->server, str(PROGRAMS_INITIALIZED));
+}
+
+// A SignatureHelp of `label` (its parameters' texts, as a client with no
+// label offsets gets them), `documentation` plain text or none, as a
+// result.
+static String sig_help(Checks_Test *t, const char *label, const char *documentation, s32 active) {
+    Array<Lsp_Span> spans = {};
+    lsp_signature_parameters(str(label), &spans);
+    Json_Writer w = {};
+    lsp_write_signature_help(&w, str(label), str(documentation), false, spans, false, LSP_UTF16, active);
+    array_free(&spans);
+    return json_take(&t->arena, &w);
+}
+
+TEST(lsp_signature_help_typed_since) {
+    // main.rig opened, a call of greet typed on a new line in main's body
+    // since the check (onSave: never checked): no call of the index is
+    // there, and greet's name, among the names visible where the line was
+    // typed, says which procedure, with its comment. Once its `)` is typed,
+    // the cursor after it is in no call.
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_typed_since", "index");
+    programs_write(&t.arena, t.folder, "main.rig", COMP_GREET_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", COMP_GREET_WORLD);
+    checks_write_index(&t, "main", comp_greet_index(&t, COMP_GREET_WORLD, false));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, COMP_GREET_MAIN), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 1, 12, 1, 12, "\n    greet("), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 2, 10)),
+              nav_answer(&t, 3, sig_help(&t, "greet :: ()", "Says hello.", 0)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 3, 2, 10, 2, 10, ");"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 2, 11)), nav_answer(&t, 4, str("null")));
+    // gr, retyped as an unknown name and called: no procedure, null.
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 4, 2, 12, 2, 12, " gr("), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 5, t.main, 2, 16)), nav_answer(&t, 5, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_signature_help_module) {
+    // J names the module shapes (its string at 13 targets file 1): in
+    // `J.f(1, `, f is J's exported f, with no comment, at its second
+    // argument; a call of no chain's, `(J.f)(`, has no callee to name.
+    const char *main_text = "J :: #import \"shapes\";\nmain :: () { J.f(1, }\ng :: () { (J.f)( }\n";
+    const char *shapes_text = "f :: (n: int, m: int) {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_module", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    programs_write(&t.arena, t.folder, "lib/shapes/module.rig", shapes_text);
+    String shapes_path = programs_path(&t.arena, t.folder, "lib/shapes/module.rig");
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]},{\"name\":\"shapes\",\"file\":1,\"imports\":[]}],"
+                                     "\"declarations\":["
+                                     "{\"name\":\"J\",\"kind\":\"module\",\"file\":0,\"at\":0,\"range\":[0,21],"
+                                     "\"visibility\":\"file\",\"display\":\"J :: #import \\\"shapes\\\"\"},"
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,24],"
+                                     "\"visibility\":\"export\",\"display\":\"f :: (n: int, m: int)\"}],"
+                                     "\"strings\":[[0,13,8,1]]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)),
+                                     STR_ARG(comp_index_file(&t.arena, shapes_path, shapes_text, false, 1))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 1, 20)),
+              nav_answer(&t, 3, sig_help(&t, "f :: (n: int, m: int)", "", 1)));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 2, 16)), nav_answer(&t, 4, str("null")));
+    checks_end(&t);
+}
+
+// main.rig's text for lsp_signature_help_encodings: f, whose default holds
+// an é, two bytes in UTF-8 and one unit in UTF-16, and a call of it in
+// main's body at (1,15), just past its `(`.
+static const char *const SIG_ENCODED = "f :: (s: string = \"\xc3\xa9\", n: int) {}\nmain :: () { f( }\n";
+
+// Asks for the signature in SIG_ENCODED's call of a server whose client has
+// `capabilities`: what it answers, as a result, in `a`.
+static String sig_encoded(Arena *a, const char *name, const char *capabilities) {
+    Checks_Test t;
+    checks_begin(&t, name, "index");
+    programs_write(&t.arena, t.folder, "main.rig", SIG_ENCODED);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]}],\"declarations\":["
+                                     "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,34],"
+                                     "\"visibility\":\"module\",\"display\":\"f :: (s: string = \\\"\xc3\xa9\\\", "
+                                     "n: int)\"},"
+                                     "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":35,"
+                                     "\"range\":[35,52],\"visibility\":\"module\",\"display\":\"main :: ()\"}]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, SIG_ENCODED, true, 0))));
+    sig_initialize(&t, capabilities, "onSave");
+    programs_run(t.server);
+    const char *answer = nav_ask(&t, sig_request(&t.arena, 3, t.main, 1, 15));
+    String head = str("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":");
+    String result = {};
+    if (starts_with(answer, string_cstr(&t.arena, head))) {
+        result = string_slice(str(answer), head.count, (s64)strlen(answer) - head.count - 2);  // its } and \n
+    }
+    // Copied out of the test's arena, which checks_end frees.
+    String copy = string_copy(a, result);
+    checks_end(&t);
+    return copy;
+}
+
+TEST(lsp_signature_help_encodings) {
+    // The parameters' offsets into the label, in the units agreed: UTF-16's
+    // by default, where é is one; UTF-8's when the client offers them, where
+    // it is two. A client with no label offsets gets the texts.
+    const char *offsets = "{\"textDocument\":{\"signatureHelp\":{\"signatureInformation\":{\"parameterInformation\":"
+                          "{\"labelOffsetSupport\":true}}}}}";
+    const char *utf8 = "{\"general\":{\"positionEncodings\":[\"utf-8\"]},\"textDocument\":{\"signatureHelp\":"
+                       "{\"signatureInformation\":{\"parameterInformation\":{\"labelOffsetSupport\":true}}}}}";
+    const char *label = "\"label\":\"f :: (s: string = \\\"\xc3\xa9\\\", n: int)\"";
+    Arena a = arena_make();
+    String expected = string_printf(&a,
+                                    "{\"signatures\":[{%s,\"parameters\":[{\"label\":[6,21]},{\"label\":[23,29]}]}],"
+                                    "\"activeSignature\":0,\"activeParameter\":0}",
+                                    label);
+    CHECK_STR(sig_encoded(&a, "lsp_signature_help_utf16", offsets), string_cstr(&a, expected));
+    expected = string_printf(&a,
+                             "{\"signatures\":[{%s,\"parameters\":[{\"label\":[6,22]},{\"label\":[24,30]}]}],"
+                             "\"activeSignature\":0,\"activeParameter\":0}",
+                             label);
+    CHECK_STR(sig_encoded(&a, "lsp_signature_help_utf8", utf8), string_cstr(&a, expected));
+    expected = string_printf(&a,
+                             "{\"signatures\":[{%s,\"parameters\":[{\"label\":\"s: string = \\\"\xc3\xa9\\\"\"},"
+                             "{\"label\":\"n: int\"}]}],\"activeSignature\":0,\"activeParameter\":0}",
+                             label);
+    CHECK_STR(sig_encoded(&a, "lsp_signature_help_texts", "{}"), string_cstr(&a, expected));
+    arena_free(&a);
+}
+
+TEST(lsp_signature_help_value) {
+    // A field of a procedure type, op, called through a local of its
+    // struct, `s.op(`: the field's display is the label, its type's list
+    // the parameters. A field of no procedure type, n, has no signature.
+    const char *main_text = "S :: struct { op: (int) -> int; n: int; }\nmain :: () {\n    s: S;\n    s.op(\n"
+                            "    s.n(\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_value", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    auto at = [&](s32 line, s32 col) { return (long long)nav_offset(main_text, line, col); };
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
+                                     "\"imports\":[]}],\"declarations\":["
+                                     "{\"name\":\"S\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,41],"
+                                     "\"visibility\":\"module\",\"display\":\"S :: struct { op: (int) -> int; "
+                                     "n: int; }\",\"members\":[1,2]},"
+                                     "{\"name\":\"op\",\"kind\":\"field\",\"file\":0,\"at\":14,\"range\":[14,30],"
+                                     "\"display\":\"op: (int) -> int\"},"
+                                     "{\"name\":\"n\",\"kind\":\"field\",\"file\":0,\"at\":32,\"range\":[32,38],"
+                                     "\"display\":\"n: int\"},"
+                                     "{\"name\":\"main\",\"kind\":\"procedure\",\"file\":0,\"at\":%lld,"
+                                     "\"range\":[%lld,%lld],\"visibility\":\"module\",\"display\":\"main :: ()\"},"
+                                     "{\"name\":\"s\",\"kind\":\"local\",\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],"
+                                     "\"scope\":0,\"display\":\"s: S\",\"type_declaration\":0}],"
+                                     "\"scopes\":[{\"file\":0,\"range\":[%lld,%lld],\"parent\":-1,"
+                                     "\"names\":[[4,%lld]]}]}",
+                                     STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)), at(1, 0),
+                                     at(1, 0), at(5, 1), at(2, 4), at(2, 4), at(2, 8), at(1, 11), at(5, 1), at(2, 9)));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 3, 9)),
+              nav_answer(&t, 3, sig_help(&t, "op: (int) -> int", "", 0)));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 4, 8)), nav_answer(&t, 4, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_signature_help_params) {
+    // Its params need a place, as every request about a place does; in a
+    // string, a comment or a block, or with no index, there is no call to
+    // show.
+    const char *main_text = "main :: () { print(\"f(\n// f(\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_signature_help_params", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String no_position = string_printf(&t.arena,
+                                       "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/signatureHelp\","
+                                       "\"params\":{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                                       STR_ARG(lsp_uri_from_path(&t.arena, t.main)));
+    CHECK_STR(nav_ask(&t, no_position),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"textDocument/signatureHelp's "
+              "params need a textDocument with a uri and a position\"}}\n");
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 4, t.main, 0, 22)), nav_answer(&t, 4, str("null")));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 5, t.main, 1, 5)), nav_answer(&t, 5, str("null")));
+    CHECK_STR(nav_ask(&t, sig_request(&t.arena, 6, t.main, 0, 13)), nav_answer(&t, 6, str("null")));
     checks_end(&t);
 }
