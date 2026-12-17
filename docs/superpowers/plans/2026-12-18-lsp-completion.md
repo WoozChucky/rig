@@ -605,3 +605,4 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
 ## Settled by the maintainer
 
 1. **Picking a procedure inserts its name alone** (option a). Typing `(` then brings signature help (Task 5), and the item suits every place a procedure's name goes: a call, a procedure value (`f := repeat;`), `#run f()`. No snippets.
+2. **`context.` lists the members of Preload's `Context`** (`allocator`, `temporary_storage`, `allocation_location`). The keyword `context` (spec 7.10) is taken as the head of a chain whose type is `Context`, so `context.allocator.` and longer chains work too. Task 2's context reading treats `context` before a `.` as a chain head, not a bare `.`; Task 3's `lsp_chain_type` gives it Preload's `Context`; Task 4 adds a unit test and a session probe for `context.`.
