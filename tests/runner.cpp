@@ -16647,9 +16647,12 @@ int main(int argc, char **argv) {
     // machine has processors by default; --only TEXT, as many as wanted,
     // the tests to run by their names (job_list_only, below); and the rig
     // to test, the one argument that isn't an option, bin/rig by default.
-    // A second such word is refused, and so is a rig that isn't there, both
-    // before anything runs: either is likelier a test's name typed without
-    // --only than a rig, and run as one every test would fail.
+    // An empty word is skipped, as it always was, so a script's
+    // `bin/run-tests "$RIG"` with RIG unset tests the default. A second
+    // such word is refused, and so is a rig that isn't a file (a directory
+    // isn't), both before anything runs: either is likelier a test's name
+    // or directory typed without --only than a rig, and run as one every
+    // test would fail.
     Array<String> args = os_arguments(a, argc, argv);
     s32 workers = lsp_processor_count();
     Array<String> only = {};
@@ -16668,6 +16671,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "bin/run-tests: unknown option '" STR_FMT "'\n", STR_ARG(args[i]));
             return 2;
         }
+        if (!args[i].count) {
+            i++;
+            continue;
+        }
         if (rig_given) {
             fprintf(stderr, "bin/run-tests: one rig only, not '" STR_FMT "' and '" STR_FMT "'\n", STR_ARG(rig),
                     STR_ARG(args[i]));
@@ -16678,12 +16685,13 @@ int main(int argc, char **argv) {
         i++;
     }
     array_free(&args);
-    // On Windows RIG.exe too: CreateProcessW adds .exe to a bare name it
-    // searches for, so bin/run-tests rig, say, may start rig.exe. A guard
-    // against a test's name given as the rig, not a test of whether it
-    // starts: the default isn't checked, and fails as it always has.
-    if (rig_given && !os_file_exists(rig) &&
-        !(HOST_IS_WINDOWS && os_file_exists(string_printf(a, STR_FMT ".exe", STR_ARG(rig))))) {
+    // A file, a link to one passing; on Windows RIG.exe too: CreateProcessW
+    // adds .exe to a bare name it searches for, so bin/run-tests rig, say,
+    // may start rig.exe. A guard against a test's name given as the rig,
+    // not a test of whether it starts: the default isn't checked, and fails
+    // as it always has.
+    if (rig_given && !os_is_file(rig) &&
+        !(HOST_IS_WINDOWS && os_is_file(string_printf(a, STR_FMT ".exe", STR_ARG(rig))))) {
         fprintf(stderr, "bin/run-tests: no rig at '" STR_FMT "' (to choose tests: --only " STR_FMT ")\n",
                 STR_ARG(rig), STR_ARG(rig));
         return 2;
