@@ -167,11 +167,19 @@ static bool lsp_chain_end(const Lsp_Before *b, s32 i) {
 }
 
 // Whether token `i` of b is `;`, `{` or `}`, after which a statement or a
-// declaration starts; or there is no token, i < 0.
+// declaration starts; or there is no token, i < 0. A scope directive is
+// one too, written alone with no `;` before the next declaration (spec
+// 2.14), and so is `else`, followed by a keyword's `if`, an `#if` or a
+// block.
 static bool lsp_statement_after(const Lsp_Before *b, s32 i) {
     if (i < 0) return true;
-    Token_Kind k = b->tokens.data[i].kind;
-    return k == TOKEN_SEMICOLON || k == TOKEN_LBRACE || k == TOKEN_RBRACE;
+    const Lsp_Token *t = &b->tokens.data[i];
+    if (t->kind == TOKEN_DIRECTIVE) {
+        return string_eq(t->text, str("#scope_module")) || string_eq(t->text, str("#scope_file")) ||
+               string_eq(t->text, str("#scope_export"));
+    }
+    return t->kind == TOKEN_SEMICOLON || t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE ||
+           t->kind == TOKEN_ELSE;
 }
 
 Lsp_Completion_At lsp_completion_at(const Lsp_Before *b) {
@@ -307,6 +315,10 @@ static bool lsp_call_before(const Lsp_Before *b, s32 end, Lsp_Call_At *out) {
         Token_Kind k = b->tokens.data[open].kind;
         if (k == TOKEN_LBRACE) return false;
         if (k == TOKEN_LPAREN && lsp_chain_end(b, open - 1)) {
+            // The `(` after a cast's type, `cast(s32) (n % `, is a group's,
+            // passed as one after a keyword is.
+            const Lsp_Token *p = &b->tokens.data[open - 1];
+            if (p->kind == TOKEN_RPAREN && p->match > 0 && b->tokens.data[p->match - 1].kind == TOKEN_CAST) continue;
             // A call of something that is no chain, `(f)(x, `, has no
             // callee to name: the calls around it are no answer either.
             if (lsp_chain_head(b, open - 1) < 0) return false;

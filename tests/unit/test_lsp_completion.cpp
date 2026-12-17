@@ -63,12 +63,13 @@ TEST(lsp_before_inside) {
     // code, and a comment there is a comment.
     check_inside("x := \"ab\n y|", LSP_IN_CODE);
     check_inside("x := \"ab\n // y|", LSP_IN_COMMENT);
-    // A `//` inside a closed block comment starts nothing; a '#' in a
-    // comment or a string is no directive's.
+    // A `//` inside a closed block comment starts nothing.
     check_inside("/* // */ x|", LSP_IN_CODE);
     // Nor one inside a nested comment's outer one, closed after it.
     check_inside("/* a /* b */ // c */ x|", LSP_IN_CODE);
     check_inside("y; /* /* */ // */ x|", LSP_IN_CODE);
+    // A '#' in a comment or a string leaves the cursor there, where
+    // nothing is completed (lsp_completion_kinds).
     check_inside("// #lo|", LSP_IN_COMMENT);
     check_inside("print(\"#lo|", LSP_IN_STRING);
     // A string with a bad escape, closed, is a TOKEN_ERROR too, but the
@@ -221,6 +222,13 @@ TEST(lsp_completion_kinds) {
     check_completion_kind("x := 1; sh|", LSP_COMPLETE_STATEMENT);
     check_completion_kind("|", LSP_COMPLETE_STATEMENT);
     check_completion_kind("f :: () {}\n|", LSP_COMPLETE_STATEMENT);
+    // A scope directive is written alone, with no `;`: a declaration, an
+    // operator's too, starts after it. After `else` comes an `if`.
+    check_completion_kind("#scope_file\noper|", LSP_COMPLETE_STATEMENT);
+    check_completion_kind("#scope_module\n|", LSP_COMPLETE_STATEMENT);
+    check_completion_kind("if x {} else i|", LSP_COMPLETE_STATEMENT);
+    // Any other directive goes on with what it is in.
+    check_completion_kind("x := #run f|", LSP_COMPLETE_NAMES);
 
     check_completion_kind("x := sh|", LSP_COMPLETE_NAMES);
     check_completion_kind("for 0..n|", LSP_COMPLETE_NAMES);
@@ -250,6 +258,8 @@ TEST(lsp_completion_kinds) {
 
     check_completion_kind("#lo|", LSP_COMPLETE_STARTING_DIRECTIVES);
     check_completion_kind("x := 1;\n#|", LSP_COMPLETE_STARTING_DIRECTIVES);
+    check_completion_kind("#scope_export\n#lo|", LSP_COMPLETE_STARTING_DIRECTIVES);
+    check_completion_kind("#if A {} else #|", LSP_COMPLETE_STARTING_DIRECTIVES);
     check_completion_kind("f :: () #fo|", LSP_COMPLETE_DIRECTIVES);
     check_completion_kind("// #lo|", LSP_COMPLETE_NOTHING);
 }
@@ -410,6 +420,9 @@ TEST(lsp_calls_at) {
     check_call("if (|", nullptr);
     // A group inside a call is passed; a parameter list is no call.
     check_call("f(a, (b + |", "f", 1);
+    // So is the one a cast's type is followed by.
+    check_call("putchar(cast(s32) (n % |", "putchar", 0);
+    check_call("f(a, cast(int) (b + |", "f", 1);
     check_call("f :: (a: int, |", nullptr);
     // A call is closed by its ): the one around it answers.
     check_call("f(g(1), x|", "f", 1);

@@ -115,12 +115,13 @@ struct Lsp_Completion_At {
 // What is completed at b's word, by the last token before it:
 // - in a comment or a string, or a word that is a number's: NOTHING;
 // - a directive's word: STARTING_DIRECTIVES where a statement starts (no
-//   token before the '#', or `;`, `{` or `}`), else DIRECTIVES;
+//   token before the '#', or `;`, `{`, `}`, `else` or a scope directive,
+//   `#scope_file`, written with no `;`), else DIRECTIVES;
 // - `.` after a name, `)`, `]`, the `*` of `.*` or the keyword `context`:
 //   MEMBERS; after an integer or a float (`1.`): NOTHING; after anything
 //   else: EXPECTED, a bare `.` (`.FAST`). `..`, a range's or a spread's,
 //   is no `.`: NAMES;
-// - no token, `;`, `{` or `}`: STATEMENT;
+// - no token, `;`, `{`, `}`, `else` or a scope directive: STATEMENT;
 // - anything else: NAMES.
 Lsp_Completion_At lsp_completion_at(const Lsp_Before *b);
 
@@ -203,8 +204,9 @@ struct Lsp_Call_At {
 // before the word, outward, a `[` is passed (`f(a[|`), a `{` ends the
 // search (a block or a literal: no call), a `(` after a name, `)`, `]`,
 // the `*` of `.*` or `context` is the call (false when no chain ends
-// there), and a `(` after anything else (a keyword, an operator, `::`) is
-// a group or a parameter list, passed. False with no call.
+// there), and a `(` after anything else (a keyword, an operator, `::`, a
+// cast's `cast(T)`) is a group or a parameter list, passed. False with no
+// call.
 bool lsp_call_at(const Lsp_Before *b, Lsp_Call_At *out);
 
 // Rig's directives (spec 2.7), with their '#', in the spec's order.

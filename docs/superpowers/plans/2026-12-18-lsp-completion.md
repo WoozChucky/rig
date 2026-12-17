@@ -155,7 +155,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
    - `..` (a spread, a range): **names**.
    - any other `.`: a **bare `.`**, the expected type's members (Decision 7).
    - `#` before the word: **directives** (Decision 9).
-   - none, `;`, `{` or `}` before the word: a **statement's start**, names and every keyword.
+   - none, `;`, `{`, `}`, `else` (an `if`, an `#if` or a block follows) or a scope directive (`#scope_file`, written alone with no `;`, spec 2.14) before the word: a **statement's start**, names and every keyword.
    - anything else: **names**, and the keywords that are values (`true`, `false`, `null`, `cast`, `context`).
 4. **The program that answers** (design section 4; #313's Decision 2 without a hit):
    - In `lsp_programs_of`'s order, the first answer whose index lists the file and holds its text now (`lsp_lookup_map`).
@@ -197,7 +197,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
     - **No commit characters:** an item is taken only as the editor's own keys take it.
     - **Answer:** `{"isIncomplete":B,"items":[...]}`; `null` in a comment or a string, or for a URI that isn't a file.
 11. **Signature help** (`lsp_call_at`, `lsp_signature_parameters`):
-    - **The call:** the innermost unclosed bracket before the cursor, outward: a `[` is passed; a `{` ends the search (`null`: a block or a literal); a `(` right after a chain is the call; a `(` after anything else (a keyword, an operator) is a group, passed.
+    - **The call:** the innermost unclosed bracket before the cursor, outward: a `[` is passed; a `{` ends the search (`null`: a block or a literal); a `(` right after a chain is the call; a `(` after anything else (a keyword, an operator, a cast's `cast(T)`) is a group, passed.
     - **The active argument:** the commas at the `(`'s own depth between it and the cursor.
     - **The procedure:** when the `(` is untouched since the check and a `calls` entry has it as `open_paren`, that entry's procedure; else the callee chain's (Decision 5): a procedure, or a value whose display's type starts with `(` (a procedure value: its type is the label). Built-ins have no declaration: `null`.
     - **The label:** the procedure's display (Fact 1), default values included; a generic's own, `$T`s as written (design: "for a generic, its declaration's signature").
