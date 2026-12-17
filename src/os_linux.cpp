@@ -19,8 +19,9 @@
 
 extern char **environ;
 
-// errno of the last failing os_ function.
-static int os_last_error;
+// errno of the last failing os_ function on this thread: one thread's
+// failure can't become another's reason.
+static thread_local int os_last_error;
 
 static bool os_fail() {
     os_last_error = errno;
@@ -500,6 +501,49 @@ bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Pro
     return os_run_with_input(a, argv, directory, seconds, {}, result);
 }
 
+// The changes os_child_environment gave this thread, for run_process.
+static thread_local const Os_Variable *child_changes;
+static thread_local s64 child_change_count;
+
+void os_child_environment(const Os_Variable *changes, s64 count) {
+    RIG_ASSERT(count >= 0 && (changes || !count));
+    child_changes = changes;
+    child_change_count = count;
+}
+
+// The environment of the programs this thread starts, as posix_spawnp's
+// envp, in the arena: this process's variables (environ's own strings),
+// but those a change names, then each change that sets one (the last
+// change to a name alone). environ itself when this thread has no
+// changes.
+static char **child_environment(Arena *a) {
+    if (!child_change_count) return environ;
+    s64 process_count = 0;
+    while (environ[process_count]) process_count++;
+    char **envp = arena_new_array<char *>(a, process_count + child_change_count + 1);
+    s64 n = 0;
+    for (s64 e = 0; e < process_count; e++) {
+        String variable = str(environ[e]);
+        s64 name_length = 0;
+        while (name_length < variable.count && variable.data[name_length] != '=') name_length++;
+        String name = string_slice(variable, 0, name_length);
+        bool changed = false;
+        for (s64 i = 0; i < child_change_count && !changed; i++) changed = string_eq(child_changes[i].name, name);
+        if (!changed) envp[n++] = environ[e];
+    }
+    for (s64 i = 0; i < child_change_count; i++) {
+        bool later = false;
+        for (s64 j = i + 1; j < child_change_count && !later; j++) {
+            later = string_eq(child_changes[i].name, child_changes[j].name);
+        }
+        if (later || child_changes[i].unset) continue;
+        envp[n++] = (char *)string_cstr(
+            a, string_printf(a, STR_FMT "=" STR_FMT, STR_ARG(child_changes[i].name), STR_ARG(child_changes[i].value)));
+    }
+    envp[n] = nullptr;
+    return envp;
+}
+
 // os_run_with_input, and with `merge` os_run_merged: the program's stderr
 // is then its stdout's pipe too. With `hold_stdin`, os_run_with_stdin_open:
 // the input pipe is made, but nothing is written to it, and the parent's
@@ -555,15 +599,28 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // With a timeout the program gets a process group of its own, whose
     // number is its pid, so kill(-pid) ends it and whatever it started (a
     // child it gave its stdout to would keep the pipe open). Without one it
-    // stays in ours, so Ctrl-C in the terminal reaches it too.
+    // stays in ours, so Ctrl-C in the terminal reaches it too. It starts
+    // with no signal blocked, whatever this thread's mask (a thread starts
+    // with its creator's, and the caller may block signals), and with
+    // SIGPIPE's default action, which a program expects, whatever this
+    // process's: a caller that ignores SIGPIPE, so that a write to a closed
+    // pipe fails rather than ends it, would pass that on otherwise.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    if (seconds) {
-        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
-        posix_spawnattr_setpgroup(&attributes, 0);
-    }
+    posix_spawnattr_setflags(&attributes,
+                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (seconds ? POSIX_SPAWN_SETPGROUP : 0));
+    if (seconds) posix_spawnattr_setpgroup(&attributes, 0);
+    sigset_t none, pipe_signal;
+    sigemptyset(&none);
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setsigdefault(&attributes, &pipe_signal);
     pid_t pid;
-    int spawn_error = posix_spawnp(&pid, cargv[0], &actions, &attributes, cargv, environ);
+    // This process's environment, or this thread's changes to it
+    // (os_child_environment). posix_spawnp searches this process's PATH
+    // for a bare argv[0], whatever the program's own PATH.
+    int spawn_error = posix_spawnp(&pid, cargv[0], &actions, &attributes, cargv, child_environment(a));
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     // The parent's copies of the child's ends close: the read ends would
@@ -581,16 +638,22 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     }
 
     // Writing to a pipe whose reader has gone (a program that ended without
-    // reading all its input) raises SIGPIPE, which would end this process.
-    // While the input is written it's ignored, so write() fails with EPIPE
-    // instead, and put back afterwards. It's changed only after the spawn:
-    // the program inherits an ignored signal, and must start with SIGPIPE
-    // as it was. (This affects the whole process, so os_run_with_input
-    // shouldn't run in two threads at once; Rig's callers don't.)
-    struct sigaction ignore = {}, old_sigpipe = {};
+    // reading all its input) raises SIGPIPE, which would end this process
+    // unless it ignores the signal. Ignoring it for the whole process while
+    // the input is written would do, but only one thread at a time: two
+    // would each put back what the other had set, and the process's other
+    // threads would lose their own SIGPIPE meanwhile. So it's blocked in
+    // this thread alone, for the loop below, as lsp_run_child blocks it:
+    // write() then fails with EPIPE, and the signal, which went to this
+    // thread, waits blocked, and is taken (sigtimedwait) before the mask is
+    // put back, so it's never delivered. It's raised and waits so even when
+    // the process ignores SIGPIPE: a blocked signal is kept, since its
+    // action could change before it's unblocked.
+    sigset_t mask_before;
+    sigemptyset(&mask_before);
+    bool broken_pipe = false;
     if (input.count) {
-        ignore.sa_handler = SIG_IGN;
-        sigaction(SIGPIPE, &ignore, &old_sigpipe);
+        pthread_sigmask(SIG_BLOCK, &pipe_signal, &mask_before);
         // A write mustn't block when the pipe is full, so the loop below
         // goes on reading the program's output meanwhile.
         fcntl(in_pipe[1], F_SETFL, fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
@@ -635,8 +698,10 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         }
         if (fds[2].fd >= 0 && (fds[2].revents & (POLLOUT | POLLHUP | POLLERR))) {
             ssize_t n = write(fds[2].fd, input.data + written, (size_t)(input.count - written));
+            int error = n < 0 ? errno : 0;
             if (n > 0) written += n;
-            bool failed = n < 0 && errno != EINTR && errno != EAGAIN;  // EPIPE: the program has gone
+            if (error == EPIPE) broken_pipe = true;  // the program has gone
+            bool failed = error && error != EINTR && error != EAGAIN;
             if (failed || written == input.count) {
                 close(fds[2].fd);
                 fds[2].fd = -1;
@@ -646,7 +711,13 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // The output ended before the input was all written (the program
     // closed its stdout and stderr, or ended): the rest is dropped.
     if (fds[2].fd >= 0) close(fds[2].fd);
-    if (input.count) sigaction(SIGPIPE, &old_sigpipe, nullptr);
+    if (input.count) {
+        if (broken_pipe) {
+            struct timespec now = {0, 0};
+            sigtimedwait(&pipe_signal, nullptr, &now);
+        }
+        pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+    }
 
     // The pipes can end before the program does: it may close its stdout
     // and stderr and run on. Within the time left, check every 10 ms

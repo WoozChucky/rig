@@ -204,6 +204,18 @@ struct Process_Result {
 // for the program and captures its output; its stdin is empty (but see
 // os_run_with_input). False only when the program couldn't be started; a
 // program that runs and fails gives true and its exit code.
+//
+// os_run and the runners below it (os_run_in, os_run_for,
+// os_run_with_input, os_run_with_stdin_open, os_run_merged) may run on
+// several threads at once, as bin/run-tests runs its tests (issue #334):
+// on Windows a program inherits only its own pipes, never those of a
+// program another thread runs, which would keep that one's output from
+// ending until this one did; on Linux a write to a program that has gone
+// fails with EPIPE, its SIGPIPE blocked on the writing thread alone, never
+// ignored for the whole process. On Linux every program starts with
+// SIGPIPE's default action and no signal blocked, whatever the caller's.
+// Every program gets this process's environment, with the changes
+// os_child_environment gave the thread that starts it.
 bool os_run(Arena *a, Array<String> argv, Process_Result *result);
 
 // Runs argv[0] with the other arguments exactly as given (as os_run), in the
@@ -272,7 +284,14 @@ bool os_run_in(Arena *a, Array<String> argv, String directory, Process_Result *r
 // hasn't ended, or something it started still holds its stdout or stderr,
 // the program and everything it started are killed and timed_out is set.
 // What it wrote until then is in out and err. directory may be {}: the
-// caller's.
+// caller's. On Windows, with a time limit, the program and what it starts
+// end at once when they crash, without Windows Error Reporting (each
+// process in the job that holds them ends at once on an unhandled
+// exception, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, as
+// SEM_NOGPFAULTERRORBOX would make it), whatever the caller's error mode;
+// and whatever is still running in that job is killed when the program has
+// ended, and when this process ends, however it ends
+// (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
 bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result);
 
 // os_run_for, with `input` on the program's stdin instead of nothing: the
@@ -294,7 +313,38 @@ bool os_run_with_stdin_open(Arena *a, Array<String> argv, String directory, s32 
 // output and its error messages come out in.
 bool os_run_merged(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result);
 
-// Why the last failing os_ function failed, as a sentence from the system.
+// A change to the environment a program is started with
+// (os_child_environment): `name` set to `value`, or, with `unset`, taken
+// away. UTF-8, as os_environment gives a value.
+struct Os_Variable {
+    String name;
+    String value;
+    bool unset;
+};
+
+// Gives the programs this thread starts from now with os_run and the
+// runners below it this process's environment with `changes` made to it,
+// `count` of them in order (a later change to a name wins), until it's
+// called again; 0 changes (`changes` may then be null) gives them this
+// process's environment as it is, as every thread's start does. The
+// process's own environment isn't changed, so threads that each give
+// their own changes, at once, don't see each other's: for bin/run-tests,
+// whose tests run on several threads and each set variables for their own
+// programs (issue #334). rig never calls it. The caller keeps `changes`
+// alive until the next call. The environment is read as each program
+// starts, so it's the process's of that moment. Windows: an environment
+// block in UTF-16 (CREATE_UNICODE_ENVIRONMENT), its names compared without
+// regard to case, as Windows compares them, and sorted, as Windows wants a
+// block sorted, by name without regard to case (CompareStringOrdinal); a
+// bare argv[0] is still searched for in this process's PATH. Linux: an
+// envp for posix_spawnp, its names compared byte for byte, which also
+// still searches this process's PATH. os_run_attached, which only rig
+// uses, takes this process's environment as it is.
+void os_child_environment(const Os_Variable *changes, s64 count);
+
+// Why the last failing os_ function on this thread failed, as a sentence
+// from the system: each thread has its own, so another thread's failure
+// meanwhile doesn't change it.
 String os_error_message(Arena *a);
 
 // Nanoseconds on a clock that only goes forward, from some fixed point (the

@@ -125,8 +125,8 @@ void lsp_stop_free(Lsp_Stop *stop) {
 }
 
 // The system's sentence for `code`, as os_error_message gives
-// os_last_error's: a worker's reason is its own thread's GetLastError(),
-// which os_last_error, the process's one, could have changed under it.
+// os_last_error's: lsp_run_child gives its reason with its result, the
+// worker's own GetLastError() made a sentence on the worker's thread.
 static String child_error_reason(Arena *a, DWORD code) {
     wchar_t *message = nullptr;
     DWORD n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |

@@ -1,5 +1,6 @@
 // helpers.cpp: test helpers shared by the parser's, loader's, checker's,
-// IR's, LLVM backend's, linker's and interpreter's tests.
+// IR's, LLVM backend's, linker's and interpreter's tests, and a pause for
+// the tests of threads (pause_for, at the end).
 //
 // Two ways to get tokens. src() lexes real source text, the way rig build
 // does; milestone 2's tests use it, since the lexer is complete and source
@@ -13,6 +14,8 @@
 // with a space between, and an EOF token is added at the end.
 
 #include "test.h"
+
+#include "../../src/lsp_os.h"
 
 struct Token_List {
     Arena arena;
@@ -542,4 +545,16 @@ static Process_Result run_module(Arena *a, Ir_Module *m, const char *name, Array
     CHECK(!result.timed_out);
     array_free(&argv);
     return result;
+}
+
+// Waits `milliseconds` on a lock nothing wakes (lsp_os.h's): a pause, the
+// same on both systems, for the tests of threads (test_lsp_os.cpp,
+// test_lsp_checks.cpp, test_jobs.cpp).
+static void pause_for(s64 milliseconds) {
+    Lsp_Lock *lock = lsp_lock_make();
+    s64 until = lsp_milliseconds() + milliseconds;
+    lsp_lock(lock);
+    for (s64 now = lsp_milliseconds(); now < until; now = lsp_milliseconds()) lsp_wait(lock, until - now);
+    lsp_unlock(lock);
+    lsp_lock_free(lock);
 }

@@ -12,8 +12,9 @@
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
 
-// GetLastError() of the last failing os_ function.
-static DWORD os_last_error;
+// GetLastError() of the last failing os_ function on this thread: one
+// thread's failure can't become another's reason.
+static thread_local DWORD os_last_error;
 
 static bool os_fail() {
     os_last_error = GetLastError();
@@ -754,6 +755,100 @@ bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Pro
     return os_run_with_input(a, argv, directory, seconds, {}, result);
 }
 
+// The changes os_child_environment gave this thread, for run_process.
+static thread_local const Os_Variable *child_changes;
+static thread_local s64 child_change_count;
+
+void os_child_environment(const Os_Variable *changes, s64 count) {
+    RIG_ASSERT(count >= 0 && (changes || !count));
+    child_changes = changes;
+    child_change_count = count;
+}
+
+// One variable of an environment block: its text, NAME=VALUE, and the
+// lengths of that and of NAME.
+struct Block_Variable {
+    const wchar_t *text;
+    int length;
+    int name_length;
+};
+
+// NAME's length in NAME=VALUE: up to the first '=' past the first
+// character, as the variables that hold the drives' current directories
+// are named =C: and the like.
+static int block_name_length(const wchar_t *text, int length) {
+    for (int i = 1; i < length; i++) {
+        if (text[i] == L'=') return i;
+    }
+    return length;
+}
+
+// Whether two names name the same variable: without regard to case, as
+// Windows compares them.
+static bool block_names_equal(const wchar_t *x, int x_length, const wchar_t *y, int y_length) {
+    return CompareStringOrdinal(x, x_length, y, y_length, TRUE) == CSTR_EQUAL;
+}
+
+// qsort's order of a block's variables: by name, without regard to case.
+static int compare_block_variables(const void *x, const void *y) {
+    const Block_Variable *v = (const Block_Variable *)x;
+    const Block_Variable *w = (const Block_Variable *)y;
+    return CompareStringOrdinal(v->text, v->name_length, w->text, w->name_length, TRUE) - CSTR_EQUAL;
+}
+
+// The environment block of the programs this thread starts, in the arena:
+// this process's variables, but those a change names, then each change
+// that sets one (the last change to a name alone), sorted, each ended by
+// a zero and the block by another. Null when this thread has no changes,
+// for CreateProcessW to give the program this process's own.
+static wchar_t *child_environment_block(Arena *a) {
+    if (!child_change_count) return nullptr;
+    Array<Block_Variable> variables = {};
+    // The changes' names, in UTF-16.
+    wchar_t **names = arena_new_array<wchar_t *>(a, child_change_count);
+    int *name_lengths = arena_new_array<int>(a, child_change_count);
+    for (s64 i = 0; i < child_change_count; i++) {
+        names[i] = to_wide(a, child_changes[i].name);
+        name_lengths[i] = (int)wcslen(names[i]);
+    }
+    wchar_t *process = GetEnvironmentStringsW();
+    for (const wchar_t *p = process; p && *p;) {
+        int length = (int)wcslen(p);
+        int name_length = block_name_length(p, length);
+        bool changed = false;
+        for (s64 i = 0; i < child_change_count && !changed; i++) {
+            changed = block_names_equal(p, name_length, names[i], name_lengths[i]);
+        }
+        if (!changed) array_add(&variables, Block_Variable{p, length, name_length});
+        p += length + 1;
+    }
+    for (s64 i = 0; i < child_change_count; i++) {
+        bool later = false;
+        for (s64 j = i + 1; j < child_change_count && !later; j++) {
+            later = block_names_equal(names[i], name_lengths[i], names[j], name_lengths[j]);
+        }
+        if (later || child_changes[i].unset) continue;
+        wchar_t *text = to_wide(
+            a, string_printf(a, STR_FMT "=" STR_FMT, STR_ARG(child_changes[i].name), STR_ARG(child_changes[i].value)));
+        array_add(&variables, Block_Variable{text, (int)wcslen(text), name_lengths[i]});
+    }
+    qsort(variables.data, (size_t)variables.count, sizeof(Block_Variable), compare_block_variables);
+    // Each variable and its zero, then the block's zero (an empty block is
+    // two zeros). The arena's memory comes zeroed, so only the texts are
+    // copied.
+    s64 total = 1;
+    for (s64 i = 0; i < variables.count; i++) total += variables[i].length + 1;
+    wchar_t *block = arena_new_array<wchar_t>(a, total < 2 ? 2 : total);
+    s64 at = 0;
+    for (s64 i = 0; i < variables.count; i++) {
+        memcpy(block + at, variables[i].text, (size_t)variables[i].length * sizeof(wchar_t));
+        at += variables[i].length + 1;
+    }
+    if (process) FreeEnvironmentStringsW(process);
+    array_free(&variables);
+    return block;
+}
+
 // os_run_with_input, and with `merge` os_run_merged: the program's stderr
 // is then its stdout's pipe too. With `hold_stdin`, os_run_with_stdin_open:
 // the input pipe is made, but nothing is written to it, and the parent's
@@ -770,50 +865,59 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     wchar_t *command_line = to_wide(a, {line.data, line.count});
     array_free(&line);
 
-    // Pipes for stdout and stderr: the child inherits the write ends, the
-    // parent keeps the read ends (not inheritable). stdin is NUL, or with
-    // input (or held open) a third pipe the other way round: the child
-    // inherits its read end, and the parent keeps the write end.
-    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
-    HANDLE out_read, out_write, err_read, err_write;
-    if (!CreatePipe(&out_read, &out_write, &inherit, 0)) return os_fail();
-    if (!CreatePipe(&err_read, &err_write, &inherit, 0)) {
-        os_fail();
-        CloseHandle(out_read);
-        CloseHandle(out_write);
-        return false;
-    }
-    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
-    HANDLE child_input = INVALID_HANDLE_VALUE, in_write = nullptr;
-    if (input.count || hold_stdin) {
-        if (!CreatePipe(&child_input, &in_write, &inherit, 0)) {
-            os_fail();
-            CloseHandle(out_read);
-            CloseHandle(out_write);
-            CloseHandle(err_read);
-            CloseHandle(err_write);
-            return false;
-        }
-        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+    // Pipes for stdout and stderr: the child gets the write ends, the parent
+    // keeps the read ends. stdin is NUL, or with input (or held open) a
+    // third pipe the other way round: the child gets its read end, and the
+    // parent keeps the write end. They're all made not inheritable, and
+    // only the child's ends are then made inheritable, so this process's
+    // own ends never are, even for a moment. Those are named in the child's
+    // handle list (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), and CreateProcessW
+    // gives the child those and nothing else: without the list, it would
+    // give every inheritable handle of the process, so a child started
+    // while another thread's child ran would hold that one's pipes, and
+    // that one's output, or its input's end, wouldn't come until this
+    // child exited (lsp_run_child's children are started so too). Merged,
+    // stdout and stderr are both the stdout pipe's write end, and the
+    // stderr pipe's isn't the child's at all: it has no writer once the
+    // parent's copy closes (below), and its reader ends at once, with
+    // nothing. Should NUL not open, the child starts with no stdin at all.
+    HANDLE out_read = nullptr, out_write = nullptr, err_read = nullptr, err_write = nullptr;
+    HANDLE child_input = nullptr, in_write = nullptr;
+    DWORD error = 0;
+    if (!CreatePipe(&out_read, &out_write, nullptr, 0) || !CreatePipe(&err_read, &err_write, nullptr, 0)) {
+        error = GetLastError();
+    } else if (input.count || hold_stdin) {
+        if (!CreatePipe(&child_input, &in_write, nullptr, 0)) error = GetLastError();
     } else {
-        child_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                  OPEN_EXISTING, 0, nullptr);
+        child_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                                  nullptr);
+        if (child_input == INVALID_HANDLE_VALUE) child_input = nullptr;
+    }
+    HANDLE inherited[3] = {};
+    DWORD inherited_count = 0;
+    if (child_input) inherited[inherited_count++] = child_input;
+    inherited[inherited_count++] = out_write;
+    if (!merge) inherited[inherited_count++] = err_write;
+    for (DWORD i = 0; i < inherited_count && !error; i++) {
+        if (!SetHandleInformation(inherited[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) error = GetLastError();
+    }
+    SIZE_T list_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)arena_alloc(a, list_size, 16);
+    bool list_made = !error && InitializeProcThreadAttributeList(list, 1, 0, &list_size);
+    if (!error && !list_made) error = GetLastError();
+    if (!error && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                             inherited_count * sizeof(HANDLE), nullptr, nullptr)) {
+        error = GetLastError();
     }
 
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof startup;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = child_input;
-    startup.hStdOutput = out_write;
-    // Merged, both are the stdout pipe's write end. The stderr pipe's write
-    // end must then not be inherited either: CreateProcessW, told to inherit
-    // handles, gives the child every inheritable one, not only those named
-    // here, so the child would hold it until it exits. Not inheritable, the
-    // stderr pipe has no writer once the parent's copy closes (below), and
-    // its reader ends at once, with nothing.
-    startup.hStdError = merge ? out_write : err_write;
-    if (merge) SetHandleInformation(err_write, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOEXW startup = {};
+    startup.StartupInfo.cb = sizeof startup;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = child_input;
+    startup.StartupInfo.hStdOutput = out_write;
+    startup.StartupInfo.hStdError = merge ? out_write : err_write;
+    startup.lpAttributeList = list;
     PROCESS_INFORMATION process = {};
     // A bare name has no application name: Windows takes the program from
     // the command line and searches the PATH for it, adding .exe, as a shell
@@ -832,10 +936,39 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // the pipe open). It starts suspended and joins the job before it runs,
     // so nothing it starts escapes. If it can't join (Windows before 8 has
     // no jobs within jobs), the timeout still ends the program itself.
-    HANDLE job = seconds ? CreateJobObjectW(nullptr, nullptr) : nullptr;
-    BOOL started = CreateProcessW(application, command_line, nullptr, nullptr, TRUE, job ? CREATE_SUSPENDED : 0,
-                                  nullptr, child_directory, &startup, &process);
-    if (!started) os_fail();
+    // Only tests give a timeout, and their programs may crash on purpose:
+    // the job's JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION ends a process
+    // in it that crashes at once, as SEM_NOGPFAULTERRORBOX in its error mode
+    // would, not after Windows Error Reporting has had it for seconds,
+    // whatever that mode is (GetErrorMode still gives the one it
+    // inherited). That mode is this process's, which bin/run-tests sets to
+    // SEM_NOGPFAULTERRORBOX; but some calls inside Windows change the
+    // process's mode for a moment and put it back, and two threads in such
+    // calls at once can each put back the other's moment, leaving it
+    // changed for good. Without the limit (a job that refuses it), the
+    // program still runs, with the mode it inherits. The job also ends
+    // what is in it when its one handle, ours and not inheritable, closes
+    // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): below, once the program has
+    // ended, and when this process ends, however it ends, TerminateProcess
+    // included. So a test runner that is killed (bin/unit-tests -j's file
+    // processes, bin/run-tests' programs) leaves nothing running on, as a
+    // timeout would leave nothing.
+    HANDLE job = !error && seconds ? CreateJobObjectW(nullptr, nullptr) : nullptr;
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+    }
+    // This process's environment, or this thread's changes to it
+    // (os_child_environment), in UTF-16.
+    wchar_t *environment = error ? nullptr : child_environment_block(a);
+    DWORD flags = (job ? CREATE_SUSPENDED : 0) | EXTENDED_STARTUPINFO_PRESENT |
+                  (environment ? CREATE_UNICODE_ENVIRONMENT : 0);
+    BOOL started = !error && CreateProcessW(application, command_line, nullptr, nullptr, TRUE, flags, environment,
+                                            child_directory, &startup.StartupInfo, &process);
+    if (!error && !started) error = GetLastError();
+    if (list_made) DeleteProcThreadAttributeList(list);
     if (started && job) {
         if (!AssignProcessToJobObject(job, process.hProcess)) {
             CloseHandle(job);
@@ -844,7 +977,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         // Left suspended, the program would never run: it's ended, and
         // couldn't be started.
         if (ResumeThread(process.hThread) == (DWORD)-1) {
-            os_fail();
+            error = GetLastError();
             TerminateProcess(process.hProcess, 1);
             CloseHandle(process.hProcess);
             CloseHandle(process.hThread);
@@ -854,15 +987,17 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // The parent's copies of the write ends must close, or the read ends
     // never see the end of the stream. Likewise its copy of the stdin
     // pipe's read end: once the program has gone, writing must fail rather
-    // than fill a pipe nobody reads.
-    CloseHandle(out_write);
-    CloseHandle(err_write);
-    if (child_input != INVALID_HANDLE_VALUE) CloseHandle(child_input);
+    // than fill a pipe nobody reads. Not started, its own ends close too.
+    HANDLE child_ends[3] = {out_write, err_write, child_input};
+    for (HANDLE end : child_ends) {
+        if (end) CloseHandle(end);
+    }
     if (!started) {
-        CloseHandle(out_read);
-        CloseHandle(err_read);
-        if (in_write) CloseHandle(in_write);
-        if (job) CloseHandle(job);
+        HANDLE own[4] = {out_read, err_read, in_write, job};
+        for (HANDLE handle : own) {
+            if (handle) CloseHandle(handle);
+        }
+        os_last_error = error;
         return false;
     }
 

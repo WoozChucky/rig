@@ -2,10 +2,15 @@
 // this same program, bin/unit-tests, with the helper flags of unit.cpp
 // (--echo-args, --echo-crt-args, --echo-stdin, --cwd, --fail-with,
 // --interleave, --spam, --sleep, --close-and-sleep, --spawn-sleeper,
-// --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors;
-// test_interp.cpp runs --console-capture).
+// --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors,
+// --error-mode, --print-variable, and --lsp-child's signals; test_interp.cpp runs
+// --console-capture). The runners and os_error_message are tested on
+// several threads at once too (issue #334), with lsp_os.h's threads and
+// lock.
 
 #include "test.h"
+
+#include "../../src/lsp_os.h"
 
 #include <time.h>  // time(), for the timeouts
 #ifndef _WIN32
@@ -530,6 +535,339 @@ TEST(os_run_reports_missing_program) {
     Process_Result result = {};
     CHECK(!os_run(&a, argv, &result));
     array_free(&argv);
+    arena_free(&a);
+}
+
+// unit-tests FLAG [ARG], in the arena.
+static Array<String> helper_argv(Arena *a, const char *flag, const char *arg = nullptr) {
+    Array<String> argv = {};
+    array_add(&argv, unit_tests_path(a));
+    array_add(&argv, str(flag));
+    if (arg) array_add(&argv, str(arg));
+    return argv;
+}
+
+// One of the runs os_run_at_once starts, on a thread of its own: what it
+// runs, with `input` on its stdin (none: os_run_for's empty stdin), and
+// `change_count` changes to its environment, which its thread gives
+// os_child_environment (none: this process's), and what came back, in its
+// own arena. The checks are the test's, on its own thread, once every run
+// has ended, since the harness's aren't made for other threads.
+struct Os_Run {
+    Array<String> argv;
+    String input;
+    const Os_Variable *changes;
+    s64 change_count;
+    Lsp_Lock *lock;
+    s32 *finished;
+    Arena arena;
+    bool ran;  // os_run_with_input gave true
+    Process_Result result;
+    s64 took;  // milliseconds
+    // (Linux) after the run, whether SIGPIPE was left blocked on this
+    // thread, or waiting on it: the run blocks it while it writes the
+    // input, and must give the thread its mask back with none pending.
+    bool pipe_blocked;
+    bool pipe_pending;
+};
+
+static void os_run_on_thread(void *data) {
+    Os_Run *run = (Os_Run *)data;
+    s64 start = lsp_milliseconds();
+    os_child_environment(run->changes, run->change_count);
+    run->ran = os_run_with_input(&run->arena, run->argv, {}, 30, run->input, &run->result);
+    os_child_environment(nullptr, 0);
+    run->took = lsp_milliseconds() - start;
+#ifndef _WIN32
+    sigset_t blocked, pending;
+    pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+    sigpending(&pending);
+    run->pipe_blocked = sigismember(&blocked, SIGPIPE);
+    run->pipe_pending = sigismember(&pending, SIGPIPE);
+#endif
+    lsp_lock(run->lock);
+    (*run->finished)++;
+    lsp_wake(run->lock);
+    lsp_unlock(run->lock);
+}
+
+// Starts each of `runs` on a thread of its own, one after the other with
+// nothing in between, so they run at once, and waits until every one has
+// ended. Each run's arena is made here; the caller frees it.
+static void os_run_at_once(Os_Run *runs, s32 count) {
+    Lsp_Lock *lock = lsp_lock_make();
+    s32 finished = 0, started = 0;
+    for (s32 i = 0; i < count; i++) {
+        runs[i].lock = lock;
+        runs[i].finished = &finished;
+        runs[i].arena = arena_make();
+    }
+    for (s32 i = 0; i < count; i++) {
+        bool running = lsp_thread_start(os_run_on_thread, &runs[i]);
+        CHECK(running);
+        if (running) started++;
+    }
+    // In steps, as lsp_child_eight_at_once waits.
+    lsp_lock(lock);
+    while (finished < started) lsp_wait(lock, 100);
+    lsp_unlock(lock);
+    lsp_lock_free(lock);
+}
+
+TEST(os_run_eight_at_once) {
+    // Started together, each program must hold only its own pipes: the
+    // sleeper, started while another run's pipes were open, would hold
+    // them too, and that run's output (or its input's end) wouldn't come
+    // until the sleeper's 3 seconds were up. Five rounds, so a leak shows
+    // even when one round's threads happen to start apart.
+    Arena a = arena_make();
+    for (s32 round = 0; round < 5; round++) {
+        Os_Run runs[8] = {};
+        for (s32 i = 0; i < 8; i++) {
+            runs[i].argv = i == 0 ? helper_argv(&a, "--sleep", "3") : helper_argv(&a, "--echo-stdin");
+            runs[i].input = i == 0 ? String{} : str("hello");
+        }
+        os_run_at_once(runs, 8);
+        CHECK(runs[0].ran);
+        CHECK(!runs[0].result.timed_out);
+        CHECK_EQ(runs[0].result.exit_code, 0);
+        for (s32 i = 1; i < 8; i++) {
+            CHECK(runs[i].ran);
+            CHECK_EQ(runs[i].result.exit_code, 0);
+            CHECK_STR(runs[i].result.out, "hello");
+            CHECK(runs[i].took < 2000);
+            if (runs[i].took >= 2000) {
+                fprintf(stderr, "  round %d, run %d took %lld ms\n", round, i, (long long)runs[i].took);
+            }
+        }
+        for (Os_Run &run : runs) {
+            array_free(&run.argv);
+            arena_free(&run.arena);
+        }
+    }
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+TEST(os_run_with_input_on_threads) {
+    // Four threads write 8 MiB each to a program that never reads it, at
+    // once, in a process where SIGPIPE has its default action, which would
+    // end it: each write fails with EPIPE instead, the process lives, and
+    // each run ends as its program did, its thread given back its signal
+    // mask, SIGPIPE unblocked and not pending. Were SIGPIPE ignored for
+    // the whole process while one thread wrote, another could put its
+    // default back meanwhile, so twenty rounds. The action is put back for
+    // the other tests.
+    struct sigaction default_action = {}, action_before = {};
+    default_action.sa_handler = SIG_DFL;
+    sigaction(SIGPIPE, &default_action, &action_before);
+    Arena a = arena_make();
+    String input = big_input(&a, 8 * 1024 * 1024);
+    for (s32 round = 0; round < 20; round++) {
+        Os_Run runs[4] = {};
+        for (Os_Run &run : runs) {
+            run.argv = helper_argv(&a, "--fail-with", "3");
+            run.input = input;
+        }
+        os_run_at_once(runs, 4);
+        for (Os_Run &run : runs) {
+            CHECK(run.ran);
+            CHECK(!run.result.timed_out);
+            CHECK_EQ(run.result.exit_code, 3);
+            CHECK_STR(run.result.err, "oops\n");
+            CHECK(!run.pipe_blocked);
+            CHECK(!run.pipe_pending);
+            array_free(&run.argv);
+            arena_free(&run.arena);
+        }
+    }
+    sigaction(SIGPIPE, &action_before, nullptr);
+    arena_free(&a);
+}
+
+TEST(os_run_gives_sigpipe_back) {
+    // The caller may ignore SIGPIPE (bin/run-tests does), and its thread
+    // may have it blocked; the program starts with neither, so one that
+    // writes to a closed pipe ends as it would anywhere else. Both are put
+    // back for the other tests.
+    struct sigaction ignore = {}, action_before = {};
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore, &action_before);
+    sigset_t pipe_signal, mask_before;
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_signal, &mask_before);
+    Arena a = arena_make();
+    Array<String> argv = helper_argv(&a, "--lsp-child", "signals");
+    Process_Result result = {};
+    bool ran = os_run_for(&a, argv, {}, 30, &result);
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+    sigaction(SIGPIPE, &action_before, nullptr);
+    CHECK(ran);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "SIGPIPE not blocked, default\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
+
+// os_error_message_is_the_threads_own's other thread: it fails, then waits
+// for the test's thread to fail too (step 2), and only then reads its own
+// reason, in its own arena.
+struct Failing_Thread {
+    Lsp_Lock *lock;
+    s32 step;  // 1: it failed; 2: the test's thread failed; 3: it read its reason
+    Arena arena;
+    bool failed;
+    String message;
+};
+
+static void fail_and_wait(void *data) {
+    Failing_Thread *thread = (Failing_Thread *)data;
+    String text = {};
+    thread->failed = !os_read_file(&thread->arena, str(".build/tests/no-such-dir/x"), &text);
+    lsp_lock(thread->lock);
+    thread->step = 1;
+    lsp_wake(thread->lock);
+    while (thread->step < 2) lsp_wait(thread->lock, 100);
+    lsp_unlock(thread->lock);
+    String message = os_error_message(&thread->arena);
+    lsp_lock(thread->lock);
+    thread->message = message;
+    thread->step = 3;
+    lsp_wake(thread->lock);
+    lsp_unlock(thread->lock);
+}
+
+TEST(os_error_message_is_the_threads_own) {
+    // Two threads fail, one after the other, for different reasons: each
+    // one's os_error_message is its own failure's, not the last one in the
+    // process. The other thread's file is missing, with its directory; the
+    // test's directory is a file already.
+#ifdef _WIN32
+    const u32 MISSING = ERROR_PATH_NOT_FOUND, NOT_A_DIRECTORY = ERROR_DIRECTORY;
+#else
+    const u32 MISSING = ENOENT, NOT_A_DIRECTORY = ENOTDIR;
+#endif
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
+    CHECK(os_make_directory(str(".build/tests/thread_error")));
+    CHECK(os_write_file(str(".build/tests/thread_error/file"), str("not a directory\n")));
+    Failing_Thread thread = {lsp_lock_make(), 0, arena_make(), false, {}};
+    bool running = lsp_thread_start(fail_and_wait, &thread);
+    CHECK(running);
+    if (running) {
+        lsp_lock(thread.lock);
+        while (thread.step < 1) lsp_wait(thread.lock, 100);
+        lsp_unlock(thread.lock);
+        CHECK(!os_make_directory(str(".build/tests/thread_error/file")));
+        lsp_lock(thread.lock);
+        thread.step = 2;
+        lsp_wake(thread.lock);
+        while (thread.step < 3) lsp_wait(thread.lock, 100);
+        lsp_unlock(thread.lock);
+        CHECK(thread.failed);
+        CHECK_STR(thread.message, reason(&a, MISSING));
+        CHECK_STR(os_error_message(&a), reason(&a, NOT_A_DIRECTORY));
+    }
+    lsp_lock_free(thread.lock);
+    arena_free(&thread.arena);
+    arena_free(&a);
+}
+
+#ifdef _WIN32
+TEST(os_run_for_child_has_no_error_reporting) {
+    // A program run with a time limit that crashes ends at once, with no
+    // Windows Error Reporting, whatever this process's error mode is when
+    // it starts, which it inherits: here none (0x0), put back after. Its
+    // job has JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, which the mode
+    // doesn't show.
+    Arena a = arena_make();
+    Array<String> argv = helper_argv(&a, "--error-mode");
+    Process_Result result = {};
+    UINT mode_before = SetErrorMode(0);
+    bool ran = os_run_for(&a, argv, {}, 30, &result);
+    SetErrorMode(mode_before);
+    CHECK(ran);
+    CHECK_EQ(result.exit_code, 0);
+    CHECK_STR(result.out, "0x0, dies on an unhandled exception\n");
+    array_free(&argv);
+    arena_free(&a);
+}
+#endif
+
+TEST(os_child_environment_is_the_threads) {
+    // Three threads run a program at once, each with its own changes to
+    // its programs' environment: RIG_TEST_CHILD is "process" in this
+    // process, "one" for the first thread's program, unset for the
+    // second's, and as it is for the third's, which gives none. Each sees
+    // its own thread's, never another's, and this process's own stays as
+    // it was. Five rounds, so the threads overlap.
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
+    variable_set(&a, "RIG_TEST_CHILD", "process");
+    Os_Variable one = {str("RIG_TEST_CHILD"), str("one"), false};
+    Os_Variable unset = {str("RIG_TEST_CHILD"), {}, true};
+    for (s32 round = 0; round < 5; round++) {
+        Os_Run runs[3] = {};
+        for (Os_Run &run : runs) run.argv = helper_argv(&a, "--print-variable", "RIG_TEST_CHILD");
+        runs[0].changes = &one;
+        runs[0].change_count = 1;
+        runs[1].changes = &unset;
+        runs[1].change_count = 1;
+        os_run_at_once(runs, 3);
+        const char *expected[3] = {"one\n", "(unset)\n", "process\n"};
+        for (s32 i = 0; i < 3; i++) {
+            CHECK(runs[i].ran);
+            CHECK_EQ(runs[i].result.exit_code, 0);
+            CHECK_STR(runs[i].result.out, expected[i]);
+            array_free(&runs[i].argv);
+            arena_free(&runs[i].arena);
+        }
+    }
+    String value = {};
+    CHECK(os_environment(&a, str("RIG_TEST_CHILD"), &value));
+    CHECK_STR(value, "process");
+    variable_restore(&a, saved);
+    arena_free(&a);
+}
+
+TEST(os_child_environment_unsets) {
+    // A variable this process has, unset for the program, as a test takes
+    // PATH away from rig: on Windows named in other letters' case, which
+    // names the same variable there. Beside it one set to a value outside
+    // ASCII, 日本, which comes through whole: on Windows the block is
+    // UTF-16. Once the changes are taken back, the next program gets this
+    // process's environment as it is.
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
+    Saved_Variable saved_utf8 = variable_save(&a, "RIG_TEST_CHILD_UTF8");
+    variable_set(&a, "RIG_TEST_CHILD", "process");
+    variable_set(&a, "RIG_TEST_CHILD_UTF8", nullptr);
+#ifdef _WIN32
+    String unset_name = str("rig_test_child");
+#else
+    String unset_name = str("RIG_TEST_CHILD");
+#endif
+    Os_Variable changes[2] = {{unset_name, {}, true},
+                              {str("RIG_TEST_CHILD_UTF8"), str("\xE6\x97\xA5\xE6\x9C\xAC"), false}};  // 日本
+    Array<String> argv = helper_argv(&a, "--print-variable", "RIG_TEST_CHILD");
+    array_add(&argv, str("RIG_TEST_CHILD_UTF8"));
+    Process_Result changed = {}, unchanged = {};
+    os_child_environment(changes, 2);
+    bool ran_changed = os_run_for(&a, argv, {}, 30, &changed);
+    os_child_environment(nullptr, 0);
+    bool ran_unchanged = os_run_for(&a, argv, {}, 30, &unchanged);
+    CHECK(ran_changed);
+    CHECK_EQ(changed.exit_code, 0);
+    CHECK_STR(changed.out, "(unset)\n\xE6\x97\xA5\xE6\x9C\xAC\n");
+    CHECK(ran_unchanged);
+    CHECK_EQ(unchanged.exit_code, 0);
+    CHECK_STR(unchanged.out, "process\n(unset)\n");
+    array_free(&argv);
+    variable_restore(&a, saved);
+    variable_restore(&a, saved_utf8);
     arena_free(&a);
 }
 

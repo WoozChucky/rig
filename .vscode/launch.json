@@ -5,7 +5,9 @@
     // The last debugs a Rig program instead: the open .rig file, built with
     // bin/rig by Rig's own extension (editors/vscode, which must be
     // installed for it), on either system. It's last so that F5's default,
-    // the first, works without the extension.
+    // the first, works without the extension. The unit tests run with -j 1,
+    // in the process debugged: with more, each test file's tests would run
+    // in a process of their own, which the debugger doesn't follow.
     "version": "0.2.0",
     "configurations": [
         {
@@ -13,7 +15,7 @@
             "type": "cppvsdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/unit-tests.exe",
-            "args": ["${input:testFilter}"],
+            "args": ["-j", "1", "${input:testFilter}"],
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "preLaunchTask": "build"
@@ -43,7 +45,7 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${workspaceFolder}/bin/unit-tests",
-            "args": ["${input:testFilter}"],
+            "args": ["-j", "1", "${input:testFilter}"],
             "cwd": "${workspaceFolder}",
             "MIMode": "gdb",
             "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],

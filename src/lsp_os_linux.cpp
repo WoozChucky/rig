@@ -150,9 +150,9 @@ void lsp_stop_free(Lsp_Stop *stop) {
 }
 
 // strerror's sentence for `code`, in the "C" locale's words, as
-// os_error_message gives os_last_error's: a worker's reason is its own
-// thread's errno, which os_last_error, the process's one, could have
-// changed under it. strerror_l is safe on any thread.
+// os_error_message gives os_last_error's: lsp_run_child gives its reason
+// with its result, the worker's own errno made a sentence on the worker's
+// thread. strerror_l is safe on any thread.
 static String child_error_reason(Arena *a, int code) {
     locale_t c_locale = os_compiler_c_locale();
     const char *message = c_locale ? strerror_l(code, c_locale) : strerror(code);
@@ -299,12 +299,11 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
 
     // Writing to a pipe whose reader has gone (a child that ended without
     // reading all its input) raises SIGPIPE, which would end this process
-    // unless it ignores the signal.
-    // os_run_with_input ignores it for the whole process while it writes,
-    // which is fine for its callers, one at a time, but not here: several
-    // workers write at once, each would put back what another had set, and
-    // the server's other threads (or the tests') would lose their own
-    // SIGPIPE meanwhile. So it's blocked in this thread alone, for the
+    // unless it ignores the signal. Ignoring it for the whole process while
+    // writing isn't safe here: several workers write at once, each would
+    // put back what another had set, and the server's other threads (or
+    // the tests') would lose their own SIGPIPE meanwhile. So, as
+    // os_run_with_input does, it's blocked in this thread alone, for the
     // run: write() then fails with EPIPE, and the signal, which went to
     // this thread, waits blocked, and is taken (sigtimedwait) before the
     // mask is put back, so it's never delivered. It's raised and waits so

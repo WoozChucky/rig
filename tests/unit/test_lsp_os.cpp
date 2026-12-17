@@ -13,12 +13,12 @@
 // once, a child that never reads its input, an empty input, the input
 // after the output has ended, a limit past 32 bits, SIGPIPE's default in
 // the child (Linux), the child and its grandchild killed with the process
-// that runs it, the stdout it sets aside not inherited, nor setting it
-// aside stopping a debugger (Windows), the server's pid it's given, by
-// rig lsp's own code too (--lsp-server, Linux), a directory, a relative
-// path, a program that isn't there, and no handle or descriptor left open
-// by any of them; then the lock's waits and wakes. Time limits are
-// generous, for a slow CI.
+// that runs it (on Windows with os_run_merged's time limit too), the
+// stdout it sets aside not inherited, nor setting it aside stopping a
+// debugger (Windows), the server's pid it's given, by rig lsp's own code
+// too (--lsp-server, Linux), a directory, a relative path, a program that
+// isn't there, and no handle or descriptor left open by any of them; then
+// the lock's waits and wakes. Time limits are generous, for a slow CI.
 
 #include "test.h"
 
@@ -33,17 +33,6 @@ static Array<String> child_argv(Arena *a, const char *mode, const char *arg = nu
     if (arg) array_add(&argv, str(arg));
     if (arg && arg2) array_add(&argv, str(arg2));
     return argv;
-}
-
-// Waits `milliseconds` on a lock nothing wakes: a pause, the same on both
-// systems.
-static void pause_for(s64 milliseconds) {
-    Lsp_Lock *lock = lsp_lock_make();
-    s64 until = lsp_milliseconds() + milliseconds;
-    lsp_lock(lock);
-    for (s64 now = lsp_milliseconds(); now < until; now = lsp_milliseconds()) lsp_wait(lock, until - now);
-    lsp_unlock(lock);
-    lsp_lock_free(lock);
 }
 
 // Whether `s` ends with `suffix`.
@@ -549,25 +538,19 @@ TEST(lsp_child_gets_sigpipe_back) {
 }
 #endif
 
-TEST(lsp_child_dies_with_the_server) {
-    // The server killed while a check runs, as an editor may kill rig lsp,
-    // and with it the child and what the child started. The server here is
-    // unit-tests --run-child-and-wait, whose child, --lsp-child tell, sets
-    // its stdout aside as rig lsp-check does (lsp_check_stdio), starts a
-    // grandchild that sleeps for 30 seconds, writes both pids to a file,
-    // then sleeps for 30 seconds itself. On Windows the job's one handle
-    // closes with the server, and Windows then kills the job, both of them
-    // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
-    // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
-    // the child's process group, both of them.
+// unit-tests --run-child-and-wait FILE [HOW] started, its child's pid and
+// its grandchild's awaited in FILE (under .build/tests, named NAME.pid), then
+// the process killed: both must be gone within 5 seconds.
+static void check_child_dies_with_its_runner(const char *name, const char *how) {
     Arena a = arena_make();
     os_make_directory(str(".build"));
-    String file = path_absolute(&a, os_current_directory(&a), str(".build/lsp_child_dies_with_the_server.pid"),
-                                HOST_IS_WINDOWS);
+    os_make_directory(str(".build/tests"));
+    String file =
+        path_absolute(&a, os_current_directory(&a), string_printf(&a, ".build/tests/%s.pid", name), HOST_IS_WINDOWS);
     CHECK(os_remove_tree(file));
 #ifdef _WIN32
-    String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\"", STR_ARG(unit_tests_path(&a)),
-                                STR_ARG(file));
+    String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\" %s",
+                                STR_ARG(unit_tests_path(&a)), STR_ARG(file), how ? how : "");
     STARTUPINFOW startup = {};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION server = {};
@@ -576,7 +559,9 @@ TEST(lsp_child_dies_with_the_server) {
     if (started) CloseHandle(server.hThread);
 #else
     const char *program = string_cstr(&a, unit_tests_path(&a));
-    char *argv[] = {(char *)program, (char *)"--run-child-and-wait", (char *)string_cstr(&a, file), nullptr};
+    // Without HOW, its null ends the list.
+    char *argv[] = {(char *)program, (char *)"--run-child-and-wait", (char *)string_cstr(&a, file), (char *)how,
+                    nullptr};
     pid_t server = 0;
     bool started = posix_spawn(&server, program, nullptr, nullptr, argv, environ) == 0;
 #endif
@@ -616,6 +601,34 @@ TEST(lsp_child_dies_with_the_server) {
     os_remove_tree(file);
     arena_free(&a);
 }
+
+TEST(lsp_child_dies_with_the_server) {
+    // The server killed while a check runs, as an editor may kill rig lsp,
+    // and with it the child and what the child started. The server here is
+    // unit-tests --run-child-and-wait, whose child, --lsp-child tell, sets
+    // its stdout aside as rig lsp-check does (lsp_check_stdio), starts a
+    // grandchild that sleeps for 30 seconds, writes both pids to a file,
+    // then sleeps for 30 seconds itself. On Windows the job's one handle
+    // closes with the server, and Windows then kills the job, both of them
+    // (lsp_run_child's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). On Linux the
+    // server's death is the child's SIGTERM (PR_SET_PDEATHSIG), which kills
+    // the child's process group, both of them.
+    check_child_dies_with_its_runner("lsp_child_dies_with_the_server", nullptr);
+}
+
+#ifdef _WIN32
+TEST(timed_child_dies_with_its_runner) {
+    // The same child run with a time limit (os_run_merged's, as bin/unit-tests
+    // -j runs a file's process), and its runner killed, as a CI's timeout or
+    // Task Manager may kill bin/unit-tests: the time limit's job has one
+    // handle too, which closes with the runner, and Windows then kills the
+    // job, both of them (run_process's JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE),
+    // rather than leave them running on for nobody, writing where the next
+    // run's tests write. (On Linux bin/unit-tests --in-file ends with its
+    // parent itself: test_harness.cpp's harness_in_file_ends_with_its_parent.)
+    check_child_dies_with_its_runner("timed_child_dies_with_its_runner", "timed");
+}
+#endif
 
 TEST(lsp_child_kept_stdout_not_inherited) {
     // The stdout rig lsp-check sets aside isn't one a program a #run starts
