@@ -261,6 +261,24 @@ static int helper_mode(int argc, char **argv) {
         fprintf(stderr, "oops\n");
         return atoi(argv[2]);
     }
+#ifdef _WIN32
+    if (strcmp(argv[1], "--error-mode") == 0) {
+        // What decides whether a crash ends it at once or goes to Windows
+        // Error Reporting first: its error mode as it starts
+        // (GetErrorMode), as 0x%x, where SEM_NOGPFAULTERRORBOX (2) skips
+        // the reporting, then ", dies on an unhandled exception" when its
+        // job has JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, which skips
+        // it too, though the mode doesn't show it. QueryInformationJobObject
+        // of no job is this process's own job's, and fails outside one. For
+        // test_os.cpp, which runs it with and without a time limit.
+        JOBOBJECT_BASIC_LIMIT_INFORMATION limits = {};
+        bool in_job = QueryInformationJobObject(nullptr, JobObjectBasicLimitInformation, &limits, sizeof limits,
+                                                nullptr) != 0;
+        bool dies = in_job && (limits.LimitFlags & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION);
+        printf("0x%x%s\n", GetErrorMode(), dies ? ", dies on an unhandled exception" : "");
+        return 0;
+    }
+#endif
     if (strcmp(argv[1], "--spam") == 0) {
         // Alternates between the two streams, so a parent that reads one
         // pipe to the end before the other deadlocks.
@@ -300,7 +318,8 @@ static int helper_mode(int argc, char **argv) {
         //             setting it aside left that in its environment;
         //             exit 0;
         //   signals   (Linux) whether SIGPIPE is blocked and ignored in it,
-        //             on stdout, exit 0;
+        //             on stdout, exit 0 (test_os.cpp's os_run_for runs it
+        //             too);
         //   index DIR [MS]  the index the test wrote for the program: MS
         //             milliseconds (none without it), then DIR/NAME.json
         //             on stdout and DIR/NAME.err, when there is one, on

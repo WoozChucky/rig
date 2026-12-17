@@ -14,22 +14,12 @@
 // input's writer (write_pipe) and Thread_Start, the readers being its own,
 // which cap stderr; on Linux only the clock, Thread_Start and the error
 // reporting, the pipe loop being its own, since it caps stderr and watches
-// the stop. Two things os.h's runners don't need to care about, because
-// Rig runs them one at a time, matter here, where up to four children
-// start and end at once:
-// - On Windows a child must inherit only its own pipes: CreateProcessW
-//   gives a child every inheritable handle of the process, so one started
-//   while another's pipes were open would hold them, and that other's
-//   output wouldn't end until it did.
-// - On Linux a child that exits without reading its input makes the
-//   writing thread's write() raise SIGPIPE, which ends a process that
-//   doesn't ignore it (the unit tests, any other caller); ignoring it for
-//   the whole process while writing, as os_run_with_input does, isn't safe
-//   with several workers writing at once.
+// the stop. Up to four children start and end at once, as os.h's runners'
+// may: each inherits only its own pipes (Windows), and SIGPIPE is blocked
+// on the writing thread alone (Linux), as there.
 //
-// os_last_error, behind os_error_message, is one for the process; the
-// functions here that fail on a worker (lsp_run_child) give their own
-// reason, from the thread's own error code, rather than set it.
+// lsp_run_child, which fails on a worker, gives its reason with its result,
+// from the thread's own error code, rather than through os_error_message.
 
 #pragma once
 

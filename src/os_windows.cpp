@@ -12,8 +12,9 @@
 #include <signal.h>           // signal and SIGABRT, for os_flush_streams_on_crash
 #include <stdlib.h>           // __p___argc, __p___wargv; _set_invalid_parameter_handler, for os_flush_streams_on_crash
 
-// GetLastError() of the last failing os_ function.
-static DWORD os_last_error;
+// GetLastError() of the last failing os_ function on this thread: one
+// thread's failure can't become another's reason.
+static thread_local DWORD os_last_error;
 
 static bool os_fail() {
     os_last_error = GetLastError();
@@ -770,50 +771,59 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     wchar_t *command_line = to_wide(a, {line.data, line.count});
     array_free(&line);
 
-    // Pipes for stdout and stderr: the child inherits the write ends, the
-    // parent keeps the read ends (not inheritable). stdin is NUL, or with
-    // input (or held open) a third pipe the other way round: the child
-    // inherits its read end, and the parent keeps the write end.
-    SECURITY_ATTRIBUTES inherit = {sizeof inherit, nullptr, TRUE};
-    HANDLE out_read, out_write, err_read, err_write;
-    if (!CreatePipe(&out_read, &out_write, &inherit, 0)) return os_fail();
-    if (!CreatePipe(&err_read, &err_write, &inherit, 0)) {
-        os_fail();
-        CloseHandle(out_read);
-        CloseHandle(out_write);
-        return false;
-    }
-    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
-    HANDLE child_input = INVALID_HANDLE_VALUE, in_write = nullptr;
-    if (input.count || hold_stdin) {
-        if (!CreatePipe(&child_input, &in_write, &inherit, 0)) {
-            os_fail();
-            CloseHandle(out_read);
-            CloseHandle(out_write);
-            CloseHandle(err_read);
-            CloseHandle(err_write);
-            return false;
-        }
-        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+    // Pipes for stdout and stderr: the child gets the write ends, the parent
+    // keeps the read ends. stdin is NUL, or with input (or held open) a
+    // third pipe the other way round: the child gets its read end, and the
+    // parent keeps the write end. They're all made not inheritable, and
+    // only the child's ends are then made inheritable, so this process's
+    // own ends never are, even for a moment. Those are named in the child's
+    // handle list (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), and CreateProcessW
+    // gives the child those and nothing else: without the list, it would
+    // give every inheritable handle of the process, so a child started
+    // while another thread's child ran would hold that one's pipes, and
+    // that one's output, or its input's end, wouldn't come until this
+    // child exited (lsp_run_child's children are started so too). Merged,
+    // stdout and stderr are both the stdout pipe's write end, and the
+    // stderr pipe's isn't the child's at all: it has no writer once the
+    // parent's copy closes (below), and its reader ends at once, with
+    // nothing. Should NUL not open, the child starts with no stdin at all.
+    HANDLE out_read = nullptr, out_write = nullptr, err_read = nullptr, err_write = nullptr;
+    HANDLE child_input = nullptr, in_write = nullptr;
+    DWORD error = 0;
+    if (!CreatePipe(&out_read, &out_write, nullptr, 0) || !CreatePipe(&err_read, &err_write, nullptr, 0)) {
+        error = GetLastError();
+    } else if (input.count || hold_stdin) {
+        if (!CreatePipe(&child_input, &in_write, nullptr, 0)) error = GetLastError();
     } else {
-        child_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                  OPEN_EXISTING, 0, nullptr);
+        child_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0,
+                                  nullptr);
+        if (child_input == INVALID_HANDLE_VALUE) child_input = nullptr;
+    }
+    HANDLE inherited[3] = {};
+    DWORD inherited_count = 0;
+    if (child_input) inherited[inherited_count++] = child_input;
+    inherited[inherited_count++] = out_write;
+    if (!merge) inherited[inherited_count++] = err_write;
+    for (DWORD i = 0; i < inherited_count && !error; i++) {
+        if (!SetHandleInformation(inherited[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) error = GetLastError();
+    }
+    SIZE_T list_size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)arena_alloc(a, list_size, 16);
+    bool list_made = !error && InitializeProcThreadAttributeList(list, 1, 0, &list_size);
+    if (!error && !list_made) error = GetLastError();
+    if (!error && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                             inherited_count * sizeof(HANDLE), nullptr, nullptr)) {
+        error = GetLastError();
     }
 
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof startup;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = child_input;
-    startup.hStdOutput = out_write;
-    // Merged, both are the stdout pipe's write end. The stderr pipe's write
-    // end must then not be inherited either: CreateProcessW, told to inherit
-    // handles, gives the child every inheritable one, not only those named
-    // here, so the child would hold it until it exits. Not inheritable, the
-    // stderr pipe has no writer once the parent's copy closes (below), and
-    // its reader ends at once, with nothing.
-    startup.hStdError = merge ? out_write : err_write;
-    if (merge) SetHandleInformation(err_write, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOEXW startup = {};
+    startup.StartupInfo.cb = sizeof startup;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = child_input;
+    startup.StartupInfo.hStdOutput = out_write;
+    startup.StartupInfo.hStdError = merge ? out_write : err_write;
+    startup.lpAttributeList = list;
     PROCESS_INFORMATION process = {};
     // A bare name has no application name: Windows takes the program from
     // the command line and searches the PATH for it, adding .exe, as a shell
@@ -832,10 +842,28 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // the pipe open). It starts suspended and joins the job before it runs,
     // so nothing it starts escapes. If it can't join (Windows before 8 has
     // no jobs within jobs), the timeout still ends the program itself.
-    HANDLE job = seconds ? CreateJobObjectW(nullptr, nullptr) : nullptr;
-    BOOL started = CreateProcessW(application, command_line, nullptr, nullptr, TRUE, job ? CREATE_SUSPENDED : 0,
-                                  nullptr, child_directory, &startup, &process);
-    if (!started) os_fail();
+    // Only tests give a timeout, and their programs may crash on purpose:
+    // the job's JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION ends a process
+    // in it that crashes at once, as SEM_NOGPFAULTERRORBOX in its error mode
+    // would, not after Windows Error Reporting has had it for seconds,
+    // whatever that mode is (GetErrorMode still gives the one it
+    // inherited). That mode is this process's, which bin/run-tests sets to
+    // SEM_NOGPFAULTERRORBOX; but some calls inside Windows change the
+    // process's mode for a moment and put it back, and two threads in such
+    // calls at once can each put back the other's moment, leaving it
+    // changed for good. Without the limit (a job that refuses it), the
+    // program still runs, with the mode it inherits.
+    HANDLE job = !error && seconds ? CreateJobObjectW(nullptr, nullptr) : nullptr;
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+    }
+    BOOL started = !error && CreateProcessW(application, command_line, nullptr, nullptr, TRUE,
+                                            (job ? CREATE_SUSPENDED : 0) | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                                            child_directory, &startup.StartupInfo, &process);
+    if (!error && !started) error = GetLastError();
+    if (list_made) DeleteProcThreadAttributeList(list);
     if (started && job) {
         if (!AssignProcessToJobObject(job, process.hProcess)) {
             CloseHandle(job);
@@ -844,7 +872,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         // Left suspended, the program would never run: it's ended, and
         // couldn't be started.
         if (ResumeThread(process.hThread) == (DWORD)-1) {
-            os_fail();
+            error = GetLastError();
             TerminateProcess(process.hProcess, 1);
             CloseHandle(process.hProcess);
             CloseHandle(process.hThread);
@@ -854,15 +882,17 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // The parent's copies of the write ends must close, or the read ends
     // never see the end of the stream. Likewise its copy of the stdin
     // pipe's read end: once the program has gone, writing must fail rather
-    // than fill a pipe nobody reads.
-    CloseHandle(out_write);
-    CloseHandle(err_write);
-    if (child_input != INVALID_HANDLE_VALUE) CloseHandle(child_input);
+    // than fill a pipe nobody reads. Not started, its own ends close too.
+    HANDLE child_ends[3] = {out_write, err_write, child_input};
+    for (HANDLE end : child_ends) {
+        if (end) CloseHandle(end);
+    }
     if (!started) {
-        CloseHandle(out_read);
-        CloseHandle(err_read);
-        if (in_write) CloseHandle(in_write);
-        if (job) CloseHandle(job);
+        HANDLE own[4] = {out_read, err_read, in_write, job};
+        for (HANDLE handle : own) {
+            if (handle) CloseHandle(handle);
+        }
+        os_last_error = error;
         return false;
     }
 
