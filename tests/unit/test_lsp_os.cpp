@@ -906,15 +906,16 @@ TEST(lsp_child_not_started) {
     arena_free(&a);
 }
 
-// How many handles (Windows) or descriptors (Linux, the entries of
-// /proc/self/fd, less the one reading it) this process has open.
+// How many handles (Windows) or descriptors (the entries of /proc/self/fd
+// on Linux, of /dev/fd on macOS, less the one reading it) this process has
+// open.
 static s64 open_handle_count() {
 #ifdef _WIN32
     DWORD count = 0;
     GetProcessHandleCount(GetCurrentProcess(), &count);
     return (s64)count;
 #else
-    DIR *dir = opendir("/proc/self/fd");
+    DIR *dir = opendir(HOST_IS_MACOS ? "/dev/fd" : "/proc/self/fd");
     if (!dir) return -1;
     s64 count = 0;
     while (struct dirent *entry = readdir(dir)) {

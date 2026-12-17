@@ -57,7 +57,6 @@ unit linux_programs_need_only_libc_and_libm
 unit linux_pthread_atfork_handlers_run
 unit load_same_file_by_identity
 unit load_stdin_for_another_spelling
-unit lsp_child_leaves_nothing_open
 unit os_loads_a_library
 unit os_reserve_inaccessible_gives_untouchable_addresses
 unit panic_program_exits_101_with_its_message

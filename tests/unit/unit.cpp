@@ -51,6 +51,8 @@
 // tests.
 #include "../jobs.cpp"
 
+#include <limits.h>  // INT_MAX, for test_sprintf
+
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
