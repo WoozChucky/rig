@@ -72,6 +72,14 @@ struct Lsp_Hit {
 // first of equal ones; else LSP_HIT_NONE.
 Lsp_Hit lsp_index_at(const Lsp_Index *x, s32 file, s64 offset, bool touching);
 
+// Whether `offset` of file `file` of `x` is in an #if branch its check
+// didn't take (an "if" unchecked range, start <= offset < end): the index
+// declares the branch's names but knows nothing of what they mean, so
+// another program that took the branch answers first. A generic's body
+// with no instance is no such branch: the index links its names, as every
+// program that reads it does.
+bool lsp_unchecked_at(const Lsp_Index *x, s32 file, s64 offset);
+
 // The declaration whose name is at `at` in file `file` of `x`, or -1: how a
 // declaration is known across indexes (no two declarations of an index
 // share a place).

@@ -33,12 +33,12 @@
 // the answers too it answers questions about the code (lsp_navigation.h):
 // hover, go to definition and go to type definition, at once, never
 // waiting for a check, each from the first of the file's programs whose
-// index knows the place, through the edits made since its check (lsp.cpp's
-// header); find references from every program that reads the
-// declaration's file, each place once, and document highlights from the
-// first; a file's symbols from the first that holds its text now, and the
-// workspace's from every program, each once. Completion and rename are to
-// come (issues #314, #315).
+// index knows the place and its target, through the edits made since its
+// check (lsp.cpp's header); find references from every program that reads
+// the declaration's file, each place once, and document highlights, in
+// one file, from every program of that file; a file's symbols from the
+// first that holds its text now, and the workspace's from every program,
+// each once. Completion and rename are to come (issues #314, #315).
 
 #pragma once
 

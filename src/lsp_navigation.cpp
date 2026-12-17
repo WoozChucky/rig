@@ -53,6 +53,14 @@ Lsp_Hit lsp_index_at(const Lsp_Index *x, s32 file, s64 offset, bool touching) {
     return hit;
 }
 
+bool lsp_unchecked_at(const Lsp_Index *x, s32 file, s64 offset) {
+    for (s64 i = 0; i < x->unchecked.count; i++) {
+        const Lsp_Index_Unchecked *u = &x->unchecked[i];
+        if (!u->generic && u->file == file && u->start <= offset && offset < u->end) return true;
+    }
+    return false;
+}
+
 s32 lsp_declaration_named(const Lsp_Index *x, s32 file, s64 at) {
     for (s64 i = 0; i < x->declarations.count; i++) {
         const Lsp_Index_Declaration *d = &x->declarations[i];

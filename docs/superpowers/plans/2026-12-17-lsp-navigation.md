@@ -227,6 +227,8 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - and whose entry is still there in the text now (Decision 5).
 
    Going on to the next program when one has nothing there lets a file two programs read differently answer: an `#if` branch one takes and the other doesn't, or one program checked since an edit and the other not. With no such program the answer is `null`, also before any check has answered: queries never wait (design section 4).
+
+   *Changed in review:* a program whose entry is in an `#if` branch its check didn't take (an `"if"` unchecked range, `lsp_unchecked_at`) declares the branch's names but knows nothing of what they mean: it comes after every other (`Lsp_Finder`, `lsp_find_next`). And a request takes the first program whose answer it can give whole: one whose target (a declaration's name, a file) isn't still there in its own index gives way to the next. Hover falls back to the first program's display, without a comment, when none's declaration is there.
 3. **Each request reads each file once** (Fact 7). `Lsp_Lookups`, made per request and freed at its end:
    - **Disk texts:** each closed file's text by key, read and hashed once, or remembered as unreadable.
    - **File maps:** each answer's file maps, looked up once, `lsp_mapped`'s way.
@@ -243,12 +245,12 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - and, for a name, the bytes just before and after it in the text now aren't ASCII letters, digits or `_` (`lsp_whole_name`), so `length` typed on into `lengthx` is no longer `length`;
    - and, for a string, its first and last bytes now are `"`.
 
-   This holds for the entry a request lands on (Decision 2) and for every location answered. A location that fails is left out, until the next check, which that edit asked for. The comment and a document symbol's whole range only need to map, `lsp_edits_map`'s way: an edit inside a procedure grows its range.
+   This holds for the entry a request lands on (Decision 2) and for every location answered. A location that fails is left out, until the next check, which that edit asked for. A document symbol's whole range only needs to map, `lsp_edits_map`'s way: an edit inside a procedure grows its range. (*Changed in review:* the comment is read from the text now, Decision 6.)
 6. **Hover.**
    - **On a name:** the declaration's display, then its comment.
    - **On an expression:** its type alone (an answer of hover is short: type definition goes to the declaration).
-   - **The comment** is read from the declaration's file's text now, at its comment range mapped forward, by `names_comment_text`. A file whose text is stale, or a range an edit cut into, shows no comment.
-   - **The contents.** With `markdown` in `capabilities.textDocument.hover.contentFormat`, `{"kind":"markdown","value":"```rig\nDISPLAY\n```\n\nCOMMENT"}`, the comment as written: Basic's comments read well as Markdown, and none uses backticks. Otherwise `{"kind":"plaintext","value":"DISPLAY\n\nCOMMENT"}`. Without a comment, the block or the display alone.
+   - **The comment** is read from the declaration's file's text now, by the check's own rule (`names_comment`: the `//` lines right above the line the declaration starts, its start mapped forward). A file whose text is stale, or a declaration whose start an edit cut into, shows no comment. (*Changed in review:* it was the index's comment range mapped forward, which showed a line of code typed among the comment's lines as part of it.)
+   - **The contents.** With `markdown` the first of `markdown` and `plaintext` in `capabilities.textDocument.hover.contentFormat`, which is in the client's order of preference (*changed in review*: it was `markdown` anywhere in it), `{"kind":"markdown","value":"```rig\nDISPLAY\n```\n\nCOMMENT"}`, the comment as written: Basic's comments read well as Markdown, and none uses backticks. Otherwise `{"kind":"plaintext","value":"DISPLAY\n\nCOMMENT"}`. Without a comment, the block or the display alone.
    - **The answer:** `{"contents":C,"range":R}`, R the name's or the expression's range now.
    - **Nothing else:** a string, and, outside every call and member the index has a type for, a keyword, a built-in name, white space: `null`. Inside one, they are that expression (Decision 4), so hover shows its type: on `array_pop` in `array_pop(*a)`, or the space after a call's comma, the call's.
    - **Generics.** A dependent name's hover is its first instance's declaration, as the design settles.
@@ -261,7 +263,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
 8. **Type definition** (`lsp_type_definition(x, declaration)`):
    - a struct, a union or an enum: itself;
    - an enum member: its enum (`lsp_enum_of`, the enum whose `members` hold it);
-   - another declaration: its `type_declaration`, else `null`;
+   - another declaration: its `type_declaration`, else `null`; a type alias's is the struct, union or enum the type it names is, pointers, arrays and views peeled off (*added in review*);
    - an expression (`types`): its declaration, else `null`;
    - a string, a module or a procedure: `null`.
 9. **References across programs** (design section 4: "references and rename join every program's index").
@@ -274,7 +276,7 @@ The probes used `rig.exe` built at `70a8c320`, copied with `modules/` into a scr
    - **The answer** is the array, `[]` when every one was stale.
    - **Known limit.** A name in a generic that depends on `T` is found only from its first instance's declaration (Fact 2).
    - **A string or an expression:** `null`.
-10. **Highlights:** within the answering program's index alone (one file, one program).
+10. **Highlights:** within one file. (*Changed in review:* from every program of the file, as references join them, so a branch of an `#if` the first program doesn't take is in another's; from the answering program's index alone only when no program's declaration's name is still there.)
     - **Which:** the declaration's name, when it is in this file, and every reference to it in this file.
     - **Each** is `{"range":R}`, with no kind: the index doesn't tell a read from a write.
     - **Order:** sorted by start, repeats dropped.
