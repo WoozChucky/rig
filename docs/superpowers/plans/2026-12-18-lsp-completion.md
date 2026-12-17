@@ -18,7 +18,7 @@ Completion is asked while the text is typed, so its place is almost always in te
 - **One index and one text, pure** (Tasks 2-3, new `src/lsp_completion.h`, `src/lsp_completion.cpp`). Nothing there knows the server:
   - the text before the cursor, lexed (`lsp_before`): inside a comment or a string, the word typed, the tokens before it with their brackets matched;
   - what is completed there (`lsp_completion_at`), the postfix chain before a `.` (`lsp_chain`), the expected type's place before a bare `.` (`lsp_expected_at`), the call around the cursor (`lsp_call_at`);
-  - the names visible at an offset of an index (`lsp_visible_names`), a chain's type (`lsp_chain_type`), a type's members (`lsp_members`), a parameter's type (`lsp_parameter_type`), a signature's parameters (`lsp_signature_parameters`);
+  - the names visible at an offset of an index (`lsp_visible_names`), a chain's type (`lsp_chain_type`), the procedure a callee chain names (`lsp_chain_callee`), a type's members (`lsp_members`), a parameter's type (`lsp_parameter_type`), a signature's parameters (`lsp_signature_parameters`);
   - the built-in names, keywords and directives, from the compiler's own tables;
   - the answers' JSON.
 - **The requests** (Tasks 4-6, `src/lsp.cpp`), on the main thread, answered at once:
@@ -73,7 +73,7 @@ Completion is asked while the text is typed, so its place is almost always in te
     $env:RIG_LLVM_DIR = 'C:\dev\rig\deps\llvm-windows'; $env:RIG_CACHE = "$env:TEMP\rig-cache-314"; .\bin\unit-tests.exe --self-test; .\bin\unit-tests.exe; $env:RIG_DEBUGGER_TESTS = 'required'; $env:RIG_NETWORK_TESTS = 'required'; $env:RIG_RAYLIB_TESTS = 'required'; .\bin\run-tests.exe
     $env:RIG_VSCODE_RIG_TESTS = 'required'; node editors\vscode\test\check.js
     ```
-    While working on a task, run its own tests first: `.\bin\unit-tests.exe FILTER` runs the tests whose name or file holds FILTER, and `.\bin\run-tests.exe --only TEXT` the tests whose name holds TEXT (`--only "lsp index tests/lsp/index/completion"`, `--only "lsp tests/lsp/session/completion"`). The full suites run at each task's end.
+    While working on a task, run its own tests first: `.\bin\unit-tests.exe FILTER` runs the tests whose name or file holds FILTER, and `.\bin\run-tests.exe --only TEXT` the tests whose name holds TEXT (`--only "lsp index tests/lsp/index/completion"`, `--only "lsp session tests/lsp/session/completion"`). The full suites run at each task's end.
   - **Linux** (WSL, `~/rig-wt/314`; never `/mnt/c`). If the worktree is missing, first run `git -C ~/rig fetch origin && git -C ~/rig worktree add ~/rig-wt/314 issue/314-lsp-completion`. Then, from Git Bash:
     ```bash
     MSYS_NO_PATHCONV=1 wsl --cd '~' -e bash -s <<'EOF'
@@ -102,8 +102,8 @@ Completion is asked while the text is typed, so its place is almost always in te
 The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` into a scratch folder, with a copy of rig-json and of Rig's `tests/run`, on Windows. Task 1's additions were prototyped there (some 60 lines in `lsp_check.cpp`) to measure them. Nothing of it is in the repository.
 
 1. **What the index has for completion** (`src/lsp_check.h:115-230`, `src/lsp_index.h:118-170`):
-   - **Scopes:** the project files' only (read-only files are lean). Each `[start, end)`, its parent (-1 for a body's outermost scope, which sits in the top level, and for an enum's), and `names`: `[declaration, from]`, a statement's declarations visible from the statement's end, a parameter, a `for`'s named iterator and a `$T` from the scope's start (`names.h:118-147`).
-   - **The top level:** each top-level declaration's `visibility` (`export`, `module`, `file`), each file's `module` and `imports`, each module's `imports`, `preload`. `lsp_check.h:126-133` says how they make `check_visible_names`' tiers (`src/checker.cpp:6158-6199`): the file's `#scope_file` names, its module's, the imported modules' `export` ones, then Preload's, a nearer tier's name hiding a farther's. An `#if` branch not taken declares its top-level names too (`visibility` set, `lsp_check.h:126-128`), inside an `"if"` unchecked range.
+   - **Scopes:** the project files' only (read-only files are lean). Each `[start, end)`, its parent (-1 for a body's outermost scope, which sits in the top level, and for an enum's), and `names`: `[declaration, from]`, a statement's declarations visible from the statement's end, a parameter, a `for`'s named iterator and a `$T` from the scope's start (`names.h:118-145`).
+   - **The top level:** each top-level declaration's `visibility` (`export`, `module`, `file`), each file's `module` and `imports`, each module's `imports`, `preload`. `lsp_check.h:127-133` says how they make `check_visible_names`' tiers (`src/checker.cpp:6158-6199`): the file's `#scope_file` names, its module's, the imported modules' `export` ones, then Preload's, a nearer tier's name hiding a farther's. An `#if` branch not taken declares its top-level names too (`visibility` set, `lsp_check.h:127-128`), inside an `"if"` unchecked range.
    - **Declarations:** `display` is `NAME: TYPE` for a global, local, parameter or field, the checked type's name (`type_name`), `NAME: ..T` for a `..T` parameter (`lsp_check.cpp:451-472`); a procedure's display is its text from its name to its body's `{`, default values included (`steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship`); an enum member's `ENUM.NAME`. `type_declaration` is the struct, union or enum the type peels to (pointers, arrays, views, resizable arrays), a generic struct instance's generic (`lsp_check.cpp:628-642`). `inferred` is a `:=` variable's type's name (`lsp_check.cpp:647-652`, `:722-725`). `members`: a struct's or union's fields (an anonymous member's in its place) or an enum's members, in order. `parameters`: the procedure's parameters' display texts.
    - **Types:** `[file, start, end, type, declaration?]` for the project files' calls and members. **Calls:** `[file, open_paren, end, procedure, arguments]`, each argument `[start, end, parameter]`, -1 past the fixed parameters; a generic's baked `$T: Type` counted (`lsp_check.h:203-216`).
    - **Type names are unqualified** (`Json_Value`, `*Test_State`, `[..]Json_Value`): a type's shape (pointer, array, view, resizable array, string) reads from its text's first characters.
@@ -111,7 +111,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
    - **`using`:** a `using` field's display is `entity: Entity`, a `using` parameter's `s: *Ship`. Only the field's range, which starts at `using`, and the struct's display (`using entity: Entity;`) tell it.
    - **A procedure's result:** no key. `foo().` typed since the check has no type; nor has `return .`.
    - **A parameter's type declaration:** only a project procedure's parameters are declarations (with `type_declaration`); Basic's and a library's are display texts alone, so `f(x, .` can't know an enum parameter of theirs.
-   - **Implicit names:** a `for`'s implicit `it` and `it_index` and a tagged case's `it` are left out with every reference to them (`lsp_check.h:110-114`, `index_keeps` at `lsp_check.cpp:388-394`): `it.` has nothing. rig-json writes `it` 128 times.
+   - **Implicit names:** a `for`'s implicit `it` and `it_index` and a tagged case's `it` are left out with every reference to them (`lsp_check.h:107-110`, `:178-180`, `index_keeps` at `lsp_check.cpp:388-394`): `it.` has nothing. rig-json writes `it` 128 times.
 3. **Body recovery leaves little where the user types.** `main :: () {\n v: Vec2;\n w := v.\n k := 1;\n print("%\n", v.x, \n}`: the parser reads `v.k` (the next line's name) as the member, then `expected ';', found ':='`; `w` is declared with no type, `k` is, and the `print(` statement is dropped. Neither `v` nor `print` is a reference there. So the index rarely has evidence at the place being typed: names resolve from the scopes, by their text.
 4. **Task 1's additions, prototyped** (`using`, `result`, `result_declaration`, `parameter_types` written only when one of them is a declaration, scopes' `implicit` as `[name, type, declaration]`):
    - **rig-json's test program:** 7 `using`s, 270 results (26 with a declaration), 251 `parameter_types`, 72 scopes with implicit names. Its index 562,074 → 577,956 bytes (+2.8%); its module's 408,914 → 421,555 (+3.1%).
@@ -206,7 +206,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
     - **Label offsets:** `[start, end]` in the positions' units (UTF-16 or UTF-8, as agreed) when the client sets `signatureHelp.signatureInformation.parameterInformation.labelOffsetSupport`; else the parameter's text.
     - **Documentation:** the procedure's comment now (`lsp_comment_now`), Markdown or plain by `signatureHelp.signatureInformation.documentationFormat`'s first of the two, as hover reads `contentFormat`; none without a comment.
     - **Answer:** `{"signatures":[{"label":L,["documentation":D,]"parameters":[...]}],"activeSignature":0,"activeParameter":N}`; `null` outside a call, in a comment or a string, or with no procedure. Rig has no overloading (only operators, never called by name) and no named arguments (`lsp_check.h:214`): one signature.
-12. **`completionItem/resolve`:** the item as given, every key in its order, then `"documentation"`: the comment of the declaration `data` names, found in the programs of its file (`lsp_programs_of`, `lsp_declaration_in`), read now (`lsp_comment_now`), Markdown or plain by `completion.completionItem.documentationFormat`. An item with no `data`, a declaration no longer there, or one with no comment: as given. Params that aren't an object: `-32602` `completionItem/resolve's params must be a completion item`.
+12. **`completionItem/resolve`:** the item as given, every key in its order, then `"documentation"`: the comment of the declaration `data` names, found in the programs of its file (`lsp_programs_of`, `lsp_declaration_in`, its `Lsp_Declaration_Now` made of `data`'s file, `data`'s `at` and the item's `label` as its name), read now (`lsp_comment_now`), Markdown or plain by `completion.completionItem.documentationFormat`. An item with no `data`, a declaration no longer there, or one with no comment: as given. Params that aren't an object: `-32602` `completionItem/resolve's params must be a completion item`.
 13. **Inlay hints** (design section 5: "`: TYPE` after the name of each `x := value` declaration in the requested range"):
     - **Which:** in every program of the file (`lsp_programs_of`) whose index holds its text now, each declaration of the file with `inferred` whose whole range is untouched since the check (`lsp_edits_untouched`) and whose name is still there; each place once, the first program's.
     - **Each:** `{"position":P,"label":": TYPE","kind":1}`, P just past the name now, kept when `range.start <= P <= range.end`; sorted by P.
@@ -222,7 +222,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
 15. **Where the code goes.**
     - **`src/lsp_completion.*` (pure).** The text before the cursor, the contexts, names and types in one index, members, parameters, the built-in lists, and every answer's JSON. Unit tests reach all of it with no server.
     - **`lsp_text.*`:** `lsp_edits_unmap_near`.
-    - **`checker.cpp`:** `OPERATING_SYSTEM_MEMBERS`, the table `declare_predeclared`'s two lines (`:5625-5626`) become a loop over, which completion reads.
+    - **`checker.cpp`:** `OPERATING_SYSTEM_MEMBERS`, the table `operating_system`'s two lines (`:5625-5626`, the enum `declare_predeclared` declares) become a loop over, which completion reads.
     - **`lsp.cpp`:** the program that answers, the request handlers, the refresh.
 
 ## Review Focus
@@ -241,17 +241,17 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
 **Files:**
 - Modify `src/lsp_check.cpp`:
   - `write_declaration` (`:670-750`): `using`, `result`, `result_declaration`, `parameter_types` (Decision 1), after `parameters`;
-  - `write_names`' scopes (`:792-826`): a scope's `implicit`, after `names`, from the names `index_keeps` leaves out that are an `Ast_Var` with `is_iterator` or `is_case_member` and a known type.
-- Modify `src/lsp_check.h`: the header's declarations (`:115-180`) and scopes (`:189-192`) paragraphs say the new keys.
+  - `write_names`' scopes (`:792-819`): a scope's `implicit`, after `names`, from the names `index_keeps` leaves out that are an `Ast_Var` with `is_iterator` or `is_case_member` and a known type.
+- Modify `src/lsp_check.h`: the header's declarations (`:112-174`) and scopes (`:189-192`) paragraphs say the new keys.
 - Modify `src/lsp_index.h`:
   - `Lsp_Index_Declaration` (`:118-132`) gains `bool is_using; String result; s32 result_declaration; Lsp_Slice<s32> parameter_types;` (`result_declaration` -1 and `parameter_types` empty when not written);
   - `struct Lsp_Index_Implicit { String name; String type; s32 declaration; };` and `Lsp_Index_Scope` (`:154-159`) gains `Lsp_Slice<Lsp_Index_Implicit> implicit;`;
-  - the refusals' list in `lsp_index_read`'s comment gains `declarations[0].parameter_types must have one per parameter`, `declarations[0].result_declaration names declaration 9 of 3`, `scopes[0].implicit[0] must be [name, type, declaration]`.
-- Modify `src/lsp_index.cpp`: decode and check them (`:330-380` declarations, `:425-445` scopes).
-- Modify `tests/runner.cpp`'s `lsp_index_dump`:
+  - the refusals' list in `lsp_index_read`'s comment gains `declarations[0].parameter_types must have one per parameter`, `declarations[0].parameter_types[0] names declaration 7 of 3`, `scopes[0].implicit[0] must be [name, type, declaration]`. (`result_declaration` is read with `decode_id`, as `type_declaration` is: `declarations[0].result_declaration must name one of the 3 declarations`, the list's "and so on for each field".)
+- Modify `src/lsp_index.cpp`: decode and check them (`:336-378` declarations, `:427-467` scopes).
+- Modify `tests/runner.cpp`'s dump, `lsp_index_names` (`:6890`, which `lsp_index_dump` calls):
   - declarations (`:6960-7030`), after `parameters`: ` using`, ` result "T"`, ` result type PLACE`, ` parameter types P,-,P` (each a declaration's place or `-`);
   - scopes (`:7083-7120`), after the names: ` implicit NAME "TYPE"[ PLACE], ...`;
-  - the header's index paragraph (`:731-748`) unchanged; the dump's comment (`:6685-6690`) says the new words.
+  - the header's index paragraph (`:731-748`) unchanged; `lsp_index_dump`'s comment, which lists the dump's words (`:7230-7280`, its `declaration` and `scope` lines `:7244-7254`), says the new words.
 - Modify the 8 index tests' `.out` files of Fact 10.
 - Create `tests/lsp/index/completion.in` (`{"main": "completion/main.rig", "mode": "program", "run_compile_time_code": true, "overlays": {}}`), `completion/main.rig`, `completion.out`.
 - Modify `tests/unit/test_lsp_index.cpp`.
@@ -299,7 +299,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
     - `scope completion/main.rig:25:9-25:40 parent 20:12 implicit it "float32"`
   - `test_lsp_index.cpp`:
     - `lsp_index_reads_completion_keys`: a declaration with `"using":true`, `"result":"*Ship"`, `"result_declaration":0`, `"parameter_types":[0,-1]` beside two `parameters`, and a scope with `"implicit":[["it","*Ship",0],["it_index","int",-1]]` read into those fields; a declaration without them: `is_using` false, `result` empty, `result_declaration` -1, `parameter_types.count` 0, a scope's `implicit.count` 0.
-    - `lsp_index_refuses_completion_keys`: `"parameter_types":[0]` beside two parameters → `declarations[0].parameter_types must have one per parameter`; `"parameter_types":[7,-1]` with 3 declarations → `declarations[0].parameter_types[0] names declaration 7 of 3`; `"result_declaration":9` → `declarations[0].result_declaration names declaration 9 of 3`; `"implicit":[["it"]]` → `scopes[0].implicit[0] must be [name, type, declaration]`.
+    - `lsp_index_refuses_completion_keys`: `"parameter_types":[0]` beside two parameters → `declarations[0].parameter_types must have one per parameter`; `"parameter_types":[7,-1]` with 3 declarations → `declarations[0].parameter_types[0] names declaration 7 of 3`; `"result_declaration":9` → `declarations[0].result_declaration must name one of the 3 declarations`; `"implicit":[["it"]]` → `scopes[0].implicit[0] must be [name, type, declaration]`.
 - [ ] **Step 2: Run them to see them fail:** `.\bin\unit-tests.exe lsp_index`, `.\bin\run-tests.exe --only "lsp index tests/lsp/index/completion"`.
 - [ ] **Step 3: Write it** (Decision 1). Then rewrite the 8 `.out` files of Fact 10 from the runner's output and read each diff: only ` using`, ` result ...`, ` parameter types ...` and ` implicit ...` are added.
 - [ ] **Step 4: Measure** (release build, Windows): `rig lsp-check` on rig-json's test program and module, sizes and the median of 15 runs, against Fact 4's. Record them in the PR body.
@@ -312,7 +312,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
 **Files:**
 - Create `src/lsp_completion.h`, `src/lsp_completion.cpp`; `src/all.cpp`: `#include "lsp_completion.cpp"` after `lsp_navigation.cpp` (`:88`), and the comment above (`:68-76`) names it.
 - Modify `src/lsp_text.h`/`.cpp`: `lsp_edits_unmap_near`, after `lsp_edits_unmap_end` (`:212`), its comment saying Decision 4's rule.
-- Modify `src/checker.cpp`: `OPERATING_SYSTEM_MEMBERS` (`{"WINDOWS", SYSTEM_WINDOWS}, {"LINUX", SYSTEM_LINUX}`) beside `OPERATING_SYSTEM` (`:5496`); `:5625-5626` loop over it.
+- Modify `src/checker.cpp`: `OPERATING_SYSTEM_MEMBERS` (`{"WINDOWS", SYSTEM_WINDOWS}, {"LINUX", SYSTEM_LINUX}`) beside `OPERATING_SYSTEM` (`:5496`); `operating_system`'s `:5625-5626` loop over it.
 - Create `tests/unit/test_lsp_completion.cpp`; `tests/unit/unit.cpp`: after `test_lsp_navigation.cpp` (`:1263`).
 
 **Interfaces** (`src/lsp_completion.h`, its header saying what completion, signature help and inlay hints read and that nothing here knows the server):
@@ -368,6 +368,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
 - `void lsp_visible_names(Arena *a, const Lsp_Index *x, s32 file, s64 offset, bool with_double_underscore, Array<Lsp_Name> *out);` (Decision 6), nearest first, each name once; `const Lsp_Name *lsp_find_name(Array<Lsp_Name> names, String name);`.
 - `struct Lsp_Type { String text; s32 declaration; s32 module; bool names_type; };`; `bool lsp_declaration_type(const Lsp_Index *x, s32 declaration, Lsp_Type *out);`.
 - `bool lsp_chain_type(const Lsp_Index *x, s32 file, Array<Lsp_Name> names, String text, const Lsp_Edit *edits, s64 count, Array<Lsp_Step> steps, Lsp_Type *out);` (Decision 5; `text` the text now, `edits` the file's since the check).
+- `s32 lsp_chain_callee(const Lsp_Index *x, s32 file, Array<Lsp_Name> names, String text, const Lsp_Edit *edits, s64 count, Array<Lsp_Step> steps);`: the declaration a callee chain (the chain before a call's `(`, its last step a NAME or a MEMBER) names, the steps before its last followed as `lsp_chain_type` follows them: a procedure, or a value whose display's type starts with `(` (a procedure value); -1 for anything else. The callee a bare `.`'s argument place (Decision 7) and signature help (Decision 11) read when no `calls` entry answers.
 - `struct Lsp_Member { String name; s32 declaration; String detail; s32 order; bool through_using; };` and `void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected, Array<Lsp_Member> *out);`: a value's or a type's members (Decisions 5, 7, 8), `expected` telling a `case` from `==` for a tagged union.
 - `s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument);` (Decision 7).
 - `s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset);`: the top-level procedure whose range holds `offset`, -1 (for `return .`).
@@ -376,7 +377,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
   - `lsp_visible_names_scopes`:
     - at the offset of `main`'s `for` line, before `for`: `ships` (from its `;`), no `shape` (declared below), `main`, `steer`, `Ship` ...;
     - inside the `for` body: `it` (implicit, `*Ship`, Ship) and `it_index` first, then `ships`;
-    - inside `steer`'s body: `s`, `mode`, `steps`, then `entity` and `id` (brought by `using s`), tier 0;
+    - inside `steer`'s body: `s`, `mode`, `steps`, then `entity`, `next` and `id` (brought by `using s`; Ship's field `mode` is hidden by the parameter, spec 3.21), tier 0;
     - a local `Mode` declared in a body hides the top-level `Mode`: one `Mode`, the local.
   - `lsp_visible_names_top_level`: from `main.rig`'s top level: tier 1 its own names; tier 2 `Circle`, not `Hidden` (module visibility), not `__internal`; tier 3 `Allocator`, not `__malloc`; tier 4 `int`, `array_add`, `size_of`, `OS`, `Operating_System`. With `with_double_underscore`, `__internal` and `__malloc` too. A file name declared in tier 1 and tier 3 comes once, tier 1's.
   - `lsp_visible_names_untaken_branch`: a top-level `f` inside an `"if"` unchecked range is left out at an offset outside it, and listed at one inside it.
@@ -386,10 +387,11 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
   - `lsp_members_of`:
     - `Ship` value → `entity` (order 0), `mode` (1), `next` (2), then `id` (`through_using`); `*Ship` → the same; `**Ship` → none;
     - `[..]Ship` → `count: int`, `data: *Ship`, `allocated: int`, `allocator: Allocator`; `[3]int` and `string` → `count`, `data`;
-    - `Mode` (names a type) → `FAST`, `SLOW`; a `Mode` value → none;
+    - `Mode` (names a type) → `FAST`, `SLOW`; a `Mode` value with `expected` NONE (a `.` after it) → none, with `expected` VALUE (a bare `.`'s) → `FAST`, `SLOW`;
     - `Shape` names a type → `empty` alone; a `Shape` value in a `case` → `circle`, `empty`; after `==` → `empty`;
     - `Operating_System` → `WINDOWS`, `LINUX`;
     - the module `shapes` → `Circle`.
+  - `lsp_chain_callees`: `steer` → `steer`; `ships[0].next` → -1 (a field, no procedure); `unknown` → -1.
   - `lsp_parameter_types`: `steer`'s argument 1 → `Mode`; 2 → -1; 7 → -1; a `sum :: (first: int, rest: ..Mode)` argument 4 → `Mode`.
   - `lsp_procedures_at`: an offset in `steer`'s body → `steer`; on a blank line between declarations → -1.
 - [ ] **Step 2: Run them to see them fail.**
@@ -406,9 +408,9 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
   - `Lsp_Server` (`:359-445`) gains `bool completion_markdown;`, read in `lsp_initialize` (`:3101-3141`); the capability (Decision 14) after `workspaceSymbolProvider` (`:3203-3204`);
   - `lsp_request` (`:3231-3287`): `textDocument/completion`, `completionItem/resolve`;
   - `static bool lsp_completion_answer(...)` (Decision 4), `static void lsp_completion(...)`, `static void lsp_completion_resolve(...)`;
-  - the header's questions paragraph (`:1-96`) and the section at `:2223` say how completion finds its place.
+  - the header's questions paragraph (`:98-150`) and the section at `:2223` say how completion finds its place.
 - Modify `src/lsp.h` (`:36-41`): completion is answered.
-- Modify every `.out` holding `initialize`'s answer and `tests/runner.cpp`'s `LSP_INITIALIZE_RESULT` (Fact 9), in one pass (`sed -i` over `git grep -l`): `"workspaceSymbolProvider":true,` becomes `"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},`.
+- Modify every `.out` holding `initialize`'s answer and `tests/runner.cpp`'s `LSP_INITIALIZE_RESULT` (Fact 9): the `.out` files in one pass (`sed -i` over `git grep -l '"workspaceSymbolProvider":true,' -- 'tests/lsp/session/*.out'`; a `git grep` over the whole tree also lists the plans, which stay as they are), the runner's macro by hand (its quotes are escaped, `\"`): `"workspaceSymbolProvider":true,` becomes `"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},`.
 - Create `tests/lsp/session/completion/main.rig` and the sessions below.
 - Modify `tests/unit/test_lsp_completion.cpp`.
 
@@ -490,7 +492,7 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
 - [ ] **Step 3: Write it** (Decisions 4-6, 8-10, 12, 14).
 - [ ] **Step 4: Both hosts' quick suites:** `bin/unit-tests lsp` and `bin/run-tests --only lsp`.
 - [ ] **Step 5: Measure** (Review Focus 6), release build, Windows. A short script (Python, outside the repository) drives `rig lsp` over its stdin as #313's Task 3 Step 4 did: initialize with a folder, initialized, `rig/idle`, didOpen, then each request 20 times, timing request to answer:
-  - **rig-json** (a copy): in `tests/main.rig`'s first procedure, a names completion with an empty word after typing a new line (all of Fact 5's 465 names), one with `pa`, and `v.` on a `Json_Value` local; resolve of one item; and the same three in `src/parse.rig`, its largest file, for the lexing's cost. Each under 50 ms.
+  - **rig-json** (a copy): in `tests/main.rig`'s first procedure, a names completion with an empty word after typing a new line (all of Fact 5's 465 names), one with `pa`, and `v.` on a `Json_Value` local; resolve of one item; and the same three in `src/tests.rig`, its largest file (38.9 KB; `src/parse.rig` is 22.5 KB), for the lexing's cost. Each under 50 ms.
   - **`tests/raylib/window.rig`** (a copy of Rig's repository): an empty-word completion (Fact 5's 1,067 names). Record its size and time; over 50 ms, say so in the PR body.
   - Record the medians and the answers' sizes in the PR body.
 - [ ] **Step 6: Both hosts' full commands.** Commit `Complete names, members and directives in rig lsp`, push, Linux.
@@ -502,7 +504,7 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
 **Files:**
 - Modify `src/lsp_completion.h`/`.cpp`: the parameters and the JSON.
 - Modify `src/lsp.cpp`: `Lsp_Server` gains `bool signature_markdown; bool label_offsets;`, read in `lsp_initialize`; the capability after `completionProvider`; `textDocument/signatureHelp`, `static void lsp_signature_help(...)`.
-- Modify every `.out` with `initialize`'s answer and `LSP_INITIALIZE_RESULT`: `"resolveProvider":true},` becomes `"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},`.
+- Modify every `.out` with `initialize`'s answer and `LSP_INITIALIZE_RESULT`, as Task 4 does (the `.out` files by `sed -i` over `tests/lsp/session/*.out`, the macro by hand): `"resolveProvider":true},` becomes `"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},`.
 - Create the sessions below; modify `tests/unit/test_lsp_completion.cpp`.
 
 **Interfaces:**
@@ -532,7 +534,7 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
     - `lsp_signature_help_value`: a field `op: (int) -> int` called as `s.op(` → label `op: (int) -> int`, one parameter `int`.
 - [ ] **Step 2: Run them to see them fail.**
 - [ ] **Step 3: Write it** (Decisions 11, 14).
-- [ ] **Step 4: Measure** as Task 4 Step 5: signature help inside a call in rig-json's `src/parse.rig`, under 10 ms.
+- [ ] **Step 4: Measure** as Task 4 Step 5: signature help inside a call in rig-json's `src/tests.rig` (its largest file), under 10 ms.
 - [ ] **Step 5: Both hosts' full commands.** Commit `Show a call's signature and active parameter in rig lsp`, push, Linux.
 
 ---
@@ -546,8 +548,8 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
   - `static bool lsp_request_range(...)`, as `lsp_request_place` for a `range` (`textDocument/inlayHint's params need a textDocument with a uri and a range`);
   - `textDocument/inlayHint`, `static void lsp_inlay_hints(...)`;
   - `lsp_checked` (`:2122-2150`): the refresh (Decision 13) after `lsp_publish_files`, when `changed`;
-  - the header's paragraph on the server's own requests names `workspace/inlayHint/refresh`.
-- Modify every `.out` with `initialize`'s answer and `LSP_INITIALIZE_RESULT`: `"retriggerCharacters":[")"]},` becomes `"retriggerCharacters":[")"]},"inlayHintProvider":true,`. Then `R16` is exactly:
+  - the comments that say the server's own requests name `workspace/inlayHint/refresh`: `lsp_checked`'s (`:2118-2121`) and `lsp_response`'s (`:3661-3664`, "registerCapability's answer changes nothing"). The header has no paragraph on them.
+- Modify every `.out` with `initialize`'s answer and `LSP_INITIALIZE_RESULT`, as Task 4 does: `"retriggerCharacters":[")"]},` becomes `"retriggerCharacters":[")"]},"inlayHintProvider":true,`. Then `R16` is exactly:
   ```
   {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"inlayHintProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
   ```
@@ -576,14 +578,14 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
 - Modify `docs/rig-spec.md` 10.1, `rig lsp`'s paragraph (`:5976`).
 - Modify `README.md:177`, `site/features.md:101`, `site/install.md:238`, `editors/vscode/README.md:9`: "hover, definitions, references and outline" gains "completion, signature help and inlay hints" (each line's own phrasing).
 - Modify `editors/vscode/README.md:200`: "Today's `rig lsp` gives no hints yet: the setting is there for the one that will." becomes "Other editors get the hints whenever they ask `rig lsp` for them." Its check list (`:209`) gains "completion with its resolve, signature help and inlay hints" among what `rig lsp` announces.
-- Modify `editors/vscode/test/check.js` (`:6233-6256`).
+- Modify `editors/vscode/test/check.js` (`:6233-6256`, and its comment, `:6228-6232`).
 
 - [ ] **Step 1: The VS Code check** (Windows; skipped without a built rig, as its neighbours): renamed `rig lsp, started as the extension starts it, offers hover, definitions, references, symbols, completion, signature help and inlay hints`. Beside the seven `true` providers: `capabilities.completionProvider` deep-equals `{triggerCharacters: ['.', '#'], resolveProvider: true}`, `signatureHelpProvider` `{triggerCharacters: ['(', ','], retriggerCharacters: [')']}`, `inlayHintProvider` `true`. The setting and the middleware are #312's checks (`:2857`, `:4927`, `:5976`), unchanged.
-- [ ] **Step 2: The spec.** After "... the workspace's symbols are the project's top-level declarations whose names hold the query's letters in order, in any case." in `:5976`, add:
+- [ ] **Step 2: The spec.** In `:5976`, after "... their top-level declarations, fields and enum members, and the uses of these, are." (the sentences after the workspace's symbols, from "A name in a generic's body ...", qualify what the questions about the code know, and stay with them), before "After `shutdown` and then `exit` ...", add:
   > Completion lists, after a `.`, the members of the value before it: a struct's or a union's fields, an anonymous member's and those its `using` fields reach included, through one pointer; an array's, a view's, a resizable array's and a string's `count` and `data`, and a resizable array's `allocated` and `allocator`; after an enum's name its members, after a tagged union's name its members that hold nothing, and after a named import's name its module's public names. After a `.` with nothing before it, it lists the members of the enum the value must be, where that is known: a declaration's written type, the other side of an assignment, `==` or `!=`, a switch's subject in a `case` (a tagged union's members there), a call's argument, a `return`. Elsewhere it lists the names visible at the place, nearest first: the locals declared above it, the parameters, a loop's or a case's `it`, the fields a `using` parameter brings, the file's and its module's top-level names, the public names of the modules it imports and Preload's (those starting with `__` only when the word typed does), the built-in types and procedures, `OS`, and, where a statement or a declaration can start, the keywords; after `#`, the directives, only those that start one where one starts. Each name shows its declaration, and its comment once picked. It reads the text as it is now, and the names a check hasn't seen yet are known after the next one. Signature help, inside a call's parentheses, shows the procedure's declaration, as written, with the parameter the argument at the place fills marked, by the commas before it (a `..` parameter for every argument from it on), and the procedure's comment. Inlay hints show the type of each `x := value` declaration after its name, `: int`, where the declaration is as the last check read it; after each check it asks the editor, when it can be asked, to show them again.
 - [ ] **Step 3: Both hosts' full commands.** Commit `Describe rig lsp's completion and hints in the spec and docs`, push, Linux.
-- [ ] **Step 4: By hand,** on both systems, with a release build. Open the rig-json checkout as the workspace, in VS Code on Windows (`rig.inlayHints` on) and with Task 4 Step 5's script on Linux. In `tests/parse.rig`'s first test:
-  - type `t.` on a `*Test_State` (members), `json.` (the module's names), a new `x := json.parse(` (signature help, then its argument), `.` after `==` on a `Json_Kind` value (its members);
+- [ ] **Step 4: By hand,** on both systems, with a release build. Open a copy of the rig-json checkout as the workspace (`C:\dev\rig-json` is read-only), in VS Code on Windows (`rig.inlayHints` on, a scratch `--user-data-dir` and `--extensions-dir`) and with Task 4 Step 5's script on Linux. In `tests/parse.rig`'s first test (rig-json's tests import json unnamed, `#import "json";`, and its procedures are `json_*`):
+  - type `t.` on a `*Test_State` (members); `J :: #import "json";` at the file's top level, then, once a check has seen it, `J.` in the test (the module's names); a new `x := json_parse(` (signature help, then its argument); `.` after `==` on a `Json_Value` (a tagged union: its members that hold nothing, `none`);
   - type a word fast and check the list keeps up (`isIncomplete`), then pause and check a new local appears once the check lands;
   - check the hints on `:=` declarations, gone with `rig.inlayHints` off.
 
