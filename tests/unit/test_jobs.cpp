@@ -805,8 +805,12 @@ TEST(run_tests_only_runs_its_tests) {
     result = run_tests_with(&a, two, 6);
     variable_restore(&a, network);
     CHECK_EQ(result.exit_code, 0);
+    s64 first_not_run = not_run;
     not_run = not_run_after(result.out, str("(--only network_missing_tag --only fetch_fills_the_cache; "));
-    CHECK(not_run > 3000);
+    // Every run cuts the same full list, so the tests a run runs and the
+    // tests it doesn't add up to the same count in each: the first run's 2
+    // and this one's 3.
+    CHECK_EQ(first_not_run + 2, not_run + 3);
     expected = string_printf(&a,
                              "PASS tests/archives, packed into .build/tests/archives" STR_FMT
                              "PASS fetch_fills_the_cache" STR_FMT
@@ -825,7 +829,7 @@ TEST(run_tests_only_runs_its_tests) {
     result = run_tests_with(&a, bare, 3);
     CHECK_EQ(result.exit_code, 0);
     not_run = not_run_after(result.out, str("(--only tests/archives; "));
-    CHECK(not_run > 3000);
+    CHECK_EQ(first_not_run + 2, not_run + 1);
     expected = string_printf(&a,
                              "PASS tests/archives, packed into .build/tests/archives" STR_FMT
                              "1 passed, 0 failed (--only tests/archives; %lld not run)" STR_FMT,
