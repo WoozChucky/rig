@@ -26,3 +26,13 @@ main :: () {
         case;
     }
 }
+
+// A named iterator is a declaration, no implicit name; a ..T parameter's
+// arguments are T's; a call's result is its first.
+split :: (s: *Ship, steps: int, modes: ..Mode) -> (*Ship, int) {
+    for m: modes { s.mode = m; }
+    return s, steps;
+}
+
+// A generic nothing calls isn't checked: its for's it has no type.
+each :: (xs: []$T) { for xs { } }

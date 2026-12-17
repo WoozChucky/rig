@@ -7023,8 +7023,13 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> 
                 text = string_printf(a, STR_FMT "%s\"" STR_FMT "\"", STR_ARG(text), p ? ", " : "", STR_ARG(parameter));
             }
         }
-        bool is_using = false;
-        if (json_bool(json_get(d, "using"), &is_using) && is_using) {
+        // "using" and "parameter_types" are written only where they hold.
+        if (json_get(d, "using")) {
+            bool is_using = false;
+            if (!json_bool(json_get(d, "using"), &is_using) || !is_using) {
+                why = string_printf(a, "declarations[%lld]'s using isn't true", (long long)i);
+                break;
+            }
             text = string_printf(a, STR_FMT " using", STR_ARG(text));
         }
         String result = {};
@@ -7039,7 +7044,17 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> 
             text = string_printf(a, STR_FMT " result type " STR_FMT, STR_ARG(text), STR_ARG(declared[type].shown));
         }
         const Json *parameter_types = json_get(d, "parameter_types");
-        if (parameter_types && parameter_types->kind == JSON_ARRAY && parameter_types->count) {
+        if (parameter_types) {
+            bool any = false;
+            for (s64 p = 0; parameter_types->kind == JSON_ARRAY && p < parameter_types->count && !any; p++) {
+                s64 parameter_type = -1;
+                any = json_s64(parameter_types->items[p], &parameter_type) && parameter_type >= 0;
+            }
+            if (!any) {
+                why = string_printf(a, "declarations[%lld]'s parameter_types isn't a list with one declaration",
+                                    (long long)i);
+                break;
+            }
             text = string_printf(a, STR_FMT " parameter types ", STR_ARG(text));
             for (s64 p = 0; p < parameter_types->count && !why.count; p++) {
                 s64 parameter_type = -1;
