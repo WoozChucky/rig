@@ -1734,7 +1734,8 @@ TEST(lsp_procedures_at) {
 TEST(lsp_callees) {
     // g and f, procedures; the check's call at 13, g's `(`, calls f (as no
     // check would: so that it tells which answers). Untouched, the call
-    // answers; with an edit inside its `(`, or typed since, g's name does.
+    // answers; with an edit inside its `(` or its callee's name, or the `(`
+    // typed since, g's name does.
     Arena a = arena_make();
     Lsp_Index *x = nav_read(
         &a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0}],"
@@ -1759,6 +1760,9 @@ TEST(lsp_callees) {
     CHECK_EQ(lsp_callee(&a, x, 0, names, nullptr, 0, &b, call.callee_last, call.open), 0);
     Lsp_Edit inside = {13, 14, 1};
     CHECK_EQ(lsp_callee(&a, x, 0, names, &inside, 1, &b, call.callee_last, call.open), 1);
+    // The name retyped, the `(` untouched: the name now there says.
+    Lsp_Edit retyped = {12, 13, 1};
+    CHECK_EQ(lsp_callee(&a, x, 0, names, &retyped, 1, &b, call.callee_last, call.open), 1);
     // Three bytes typed before it: it moved, untouched.
     Lsp_Edit before = {2, 2, 3};
     lsp_before_free(&b);
@@ -2017,11 +2021,14 @@ TEST(lsp_completion_first_program_that_holds) {
 }
 
 TEST(lsp_completion_untaken_branch_last) {
-    // a.rig and b.rig load w.rig. a's check didn't take the #if branch the
-    // place is in (an "if" unchecked range around it), b's did: though a
-    // comes first, b's scopes answer, its zebra. A generic's body with no
-    // instance is no such branch: a answers, its zebu, with no data, as
-    // the text holds zebra at zebu's place: no place now is zebu's.
+    // a.rig, b.rig and c.rig load w.rig. a's and c's checks didn't take
+    // the #if branch the place is in (an "if" unchecked range around it),
+    // b's did: though a comes first, b's scopes answer, its zebra. A
+    // generic's body with no instance is no such branch: a answers, its
+    // zebu, with no data, as the text holds zebra at zebu's place: no place
+    // now is zebu's. Once a's check leaves the branch out again and b's
+    // index is stale, a and c are all there is: the first of them, a,
+    // answers still, its zebu, not c's zebc.
     const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
     const char *branch = "{\"file\":1,\"range\":[8,35],\"why\":\"if\"}";
     const char *generic = "{\"file\":1,\"range\":[8,35],\"why\":\"generic\"}";
@@ -2029,31 +2036,42 @@ TEST(lsp_completion_untaken_branch_last) {
     checks_begin(&t, "lsp_completion_untaken_branch_last", "index");
     programs_write(&t.arena, t.folder, "a.rig", loads);
     programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "c.rig", loads);
     programs_write(&t.arena, t.folder, "w.rig", COMP_W);
     String a_path = path_join(&t.arena, t.folder, str("a.rig"));
     String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String c_path = path_join(&t.arena, t.folder, str("c.rig"));
     String w_path = path_join(&t.arena, t.folder, str("w.rig"));
     checks_write_index(&t, "a", comp_w_index(&t, a_path, loads, w_path, COMP_W, "zebu", branch));
     checks_write_index(&t, "b", comp_w_index(&t, b_path, loads, w_path, COMP_W, "zebra", ""));
+    checks_write_index(&t, "c", comp_w_index(&t, c_path, loads, w_path, COMP_W, "zebc", branch));
     checks_initialize(&t, "\"check\":\"onSave\"");
     programs_run(t.server);
-    CHECK_EQ(t.seen.count, 3);
+    CHECK_EQ(t.seen.count, 4);
     Lsp_Completion_Item zebra = comp_item(&t, "zebra", LSP_ITEM_VARIABLE, "zebra: int", "0zebra", 2, 4, 7, w_path, 14);
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, w_path, 2, 7)), nav_answer(&t, 3, comp_list(&t, false, &zebra, 1)));
     checks_write_index(&t, "a", comp_w_index(&t, a_path, loads, w_path, COMP_W, "zebu", generic));
     programs_post(t.server, programs_watched(&t.arena, a_path, 2));
     programs_run(t.server);
-    CHECK_EQ(t.seen.count, 4);
+    CHECK_EQ(t.seen.count, 5);
     Lsp_Completion_Item zebu = comp_item(&t, "zebu", LSP_ITEM_VARIABLE, "zebu: int", "0zebu", 2, 4, 7);
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 4, w_path, 2, 7)), nav_answer(&t, 4, comp_list(&t, false, &zebu, 1)));
+    checks_write_index(&t, "a", comp_w_index(&t, a_path, loads, w_path, COMP_W, "zebu", branch));
+    checks_write_index(&t, "b", comp_w_index(&t, b_path, loads, w_path, "f :: () {}\n", "zebra", ""));
+    programs_post(t.server, programs_watched(&t.arena, a_path, 2));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 7);
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 5, w_path, 2, 7)), nav_answer(&t, 5, comp_list(&t, false, &zebu, 1)));
     checks_end(&t);
 }
 
 TEST(lsp_completion_module) {
     // J names the module shapes, lib/shapes/module.rig, a read-only file
     // (its string at 13 targets it): after `J.`, its public names, Circle,
-    // not Hidden, #scope_module there; complete, as the index read main.rig
-    // as it is.
+    // not Hidden, #scope_module there; incomplete, though the index read
+    // main.rig as it is: the word, empty, may still grow into `__`, and
+    // the module's `__` names are left out until it does.
     const char *main_text = "J :: #import \"shapes\";\nmain :: () { J. }\n";
     const char *shapes_text = "Circle :: struct { r: int; }\n#scope_module\nHidden :: struct { x: int; }\n";
     Checks_Test t;
@@ -2080,33 +2098,38 @@ TEST(lsp_completion_module) {
     programs_run(t.server);
     Lsp_Completion_Item circle = comp_item(&t, "Circle", LSP_ITEM_STRUCT, "Circle :: struct { r: int; }", "00000", 1,
                                            15, 15, shapes_path, 0);
-    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 15)), nav_answer(&t, 3, comp_list(&t, false, &circle, 1)));
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 15)), nav_answer(&t, 3, comp_list(&t, true, &circle, 1)));
     checks_end(&t);
 }
 
 // Preload's module.rig as the server's tests have it: Allocator and
 // Context, with their fields, Preload's own (COMP_PRELOAD's first six
-// lines).
+// lines), and __state, an exported global whose name is the runtime's.
 static const char *const COMP_PRELOAD_FILE =
     "Allocator :: struct { proc: int; data: *void; }\n"
     "Context :: struct {\n"
     "    allocator: Allocator;\n"
     "    temporary_storage: *Temporary_Storage;\n"
     "    allocation_location: Source_Code_Location;\n"
-    "}\n";
+    "}\n"
+    "__state: Allocator;\n";
 
 TEST(lsp_completion_context) {
     // The keyword context, a value of Preload's Context (lib/Preload/
     // module.rig here, the index's preload module): after `context.` in a
     // body, Context's fields, in their order; after `context.allocator.`,
-    // Allocator's. Complete: the index read main.rig as it is.
-    const char *main_text = "main :: () {\n    context.\n    context.allocator.\n}\n";
+    // Allocator's. Complete: the index read main.rig as it is. The chain
+    // `__state.`, a `__` name typed in full, has Allocator's fields too,
+    // though the word after the `.` doesn't start with `__`.
+    const char *main_text = "main :: () {\n    context.\n    context.allocator.;\n    __state.;\n    al;\n    _;\n"
+                            "    OS;\n    flo;\n}\nalloc :: 1;\n";
     Checks_Test t;
     checks_begin(&t, "lsp_completion_context", "index");
     programs_write(&t.arena, t.folder, "main.rig", main_text);
     programs_write(&t.arena, t.folder, "lib/Preload/module.rig", COMP_PRELOAD_FILE);
     String preload = programs_path(&t.arena, t.folder, "lib/Preload/module.rig");
     auto p = [&](s32 line, s32 col) { return (long long)nav_offset(COMP_PRELOAD_FILE, line, col); };
+    long long alloc_at = (long long)nav_offset(main_text, 9, 0);
     checks_write_index(
         &t, "main",
         string_printf(&t.arena,
@@ -2128,11 +2151,16 @@ TEST(lsp_completion_context) {
                       "{\"name\":\"temporary_storage\",\"kind\":\"field\",\"file\":1,\"at\":%lld,"
                       "\"range\":[%lld,%lld],\"display\":\"temporary_storage: *Temporary_Storage\"},"
                       "{\"name\":\"allocation_location\",\"kind\":\"field\",\"file\":1,\"at\":%lld,"
-                      "\"range\":[%lld,%lld],\"display\":\"allocation_location: Source_Code_Location\"}]}",
+                      "\"range\":[%lld,%lld],\"display\":\"allocation_location: Source_Code_Location\"},"
+                      "{\"name\":\"__state\",\"kind\":\"global\",\"file\":1,\"at\":%lld,\"range\":[%lld,%lld],"
+                      "\"visibility\":\"export\",\"display\":\"__state: Allocator\",\"type_declaration\":0},"
+                      "{\"name\":\"alloc\",\"kind\":\"constant\",\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],"
+                      "\"visibility\":\"module\",\"display\":\"alloc :: 1\"}]}",
                       STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)),
                       STR_ARG(comp_index_file(&t.arena, preload, COMP_PRELOAD_FILE, false, 1)), p(0, 22), p(0, 22),
                       p(0, 31), p(0, 33), p(0, 33), p(0, 44), p(1, 0), p(1, 0), p(5, 1), p(2, 4), p(2, 4), p(2, 24),
-                      p(3, 4), p(3, 4), p(3, 41), p(4, 4), p(4, 4), p(4, 45)));
+                      p(3, 4), p(3, 4), p(3, 41), p(4, 4), p(4, 4), p(4, 45), p(6, 0), p(6, 0), p(6, 18), alloc_at,
+                      alloc_at, alloc_at + 10));
     checks_initialize(&t, "");
     programs_run(t.server);
     Lsp_Completion_Item fields[] = {
@@ -2149,6 +2177,49 @@ TEST(lsp_completion_context) {
     };
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 4, t.main, 2, 22)),
               nav_answer(&t, 4, comp_list(&t, false, allocator, 2)));
+    Lsp_Completion_Item state[] = {
+        comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000", 3, 12, 12, preload, p(0, 22)),
+        comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00001", 3, 12, 12, preload, p(0, 33)),
+    };
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 5, t.main, 3, 12)), nav_answer(&t, 5, comp_list(&t, false, state, 2)));
+
+    // `al`: main.rig's alloc and Preload's Allocator in one list, each
+    // item's data its own file's URI; then the keyword false.
+    Lsp_Completion_Item al[] = {
+        comp_item(&t, "alloc", LSP_ITEM_CONSTANT, "alloc :: 1", "1alloc", 4, 4, 6, t.main, alloc_at),
+        comp_item(&t, "Allocator", LSP_ITEM_STRUCT, "Allocator :: struct { proc: int; data: *void; }", "3Allocator",
+                  4, 4, 6, preload, 0),
+        comp_item(&t, "false", LSP_ITEM_KEYWORD, "", "5false", 4, 4, 6),
+    };
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 6, t.main, 4, 6)), nav_answer(&t, 6, comp_list(&t, false, al, 3)));
+    // The word `_` lists no `__` name, and may still grow into `__`:
+    // incomplete. At `__`, typed where __state is, __state, then the
+    // built-in procedures with two `_`, each with what it is; complete.
+    const char *underscore = nav_ask(&t, comp_request(&t.arena, 7, t.main, 5, 5));
+    CHECK(starts_with(underscore, "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"isIncomplete\":true,"));
+    CHECK(contains(str(underscore), "\"label\":\"size_of\""));
+    CHECK(!contains(str(underscore), "__state"));
+    const char *built_in = "built into the language, for resizable arrays";
+    Lsp_Completion_Item two[] = {
+        comp_item(&t, "__state", LSP_ITEM_VARIABLE, "__state: Allocator", "3__state", 3, 4, 6, preload, p(6, 0)),
+        comp_item(&t, "array_remove_ordered", LSP_ITEM_FUNCTION, built_in, "4array_remove_ordered", 3, 4, 6),
+        comp_item(&t, "array_remove_unordered", LSP_ITEM_FUNCTION, built_in, "4array_remove_unordered", 3, 4, 6),
+    };
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 8, t.main, 3, 6)), nav_answer(&t, 8, comp_list(&t, false, two, 3)));
+    // OS, a constant, and Operating_System, an enum, with what they are;
+    // the built-in types, with nothing more.
+    Lsp_Completion_Item os[] = {
+        comp_item(&t, "OS", LSP_ITEM_CONSTANT, "the system the program is built for", "4OS", 6, 4, 6),
+        comp_item(&t, "Operating_System", LSP_ITEM_ENUM, "the systems a program can be built for",
+                  "4Operating_System", 6, 4, 6),
+    };
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 9, t.main, 6, 6)), nav_answer(&t, 9, comp_list(&t, false, os, 2)));
+    Lsp_Completion_Item flo[] = {
+        comp_item(&t, "float", LSP_ITEM_STRUCT, "", "4float", 7, 4, 7),
+        comp_item(&t, "float32", LSP_ITEM_STRUCT, "", "4float32", 7, 4, 7),
+        comp_item(&t, "float64", LSP_ITEM_STRUCT, "", "4float64", 7, 4, 7),
+    };
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 10, t.main, 7, 7)), nav_answer(&t, 10, comp_list(&t, false, flo, 3)));
     checks_end(&t);
 }
 
@@ -2198,7 +2269,8 @@ TEST(lsp_completion_resolve_after_a_check) {
     // other. Then world.rig is saved and checked again: the newer index
     // has greet at 23 in its own text, under another id. Resolve finds it
     // there still. An item with no data, or whose declaration isn't at its
-    // place, or one with no comment, is answered as it is.
+    // place, or one with no comment, is answered as it is, and one resolved
+    // before has the comment's documentation in place of its own.
     Checks_Test t;
     checks_begin(&t, "lsp_completion_resolve_after_a_check", "index");
     programs_write(&t.arena, t.folder, "main.rig", COMP_GREET_MAIN);
@@ -2233,6 +2305,17 @@ TEST(lsp_completion_resolve_after_a_check) {
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 7, nowhere)), nav_answer(&t, 7, nowhere));
     String keyword = str("{\"label\":\"push_context\",\"kind\":14}");
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 8, keyword)), nav_answer(&t, 8, keyword));
+
+    // An item resolved before: the client's documentation gives way to the
+    // comment's, once, after data. And an offset no name can be at, so
+    // large that the name's end would overflow, or negative: as it is.
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 9, documented)), nav_answer(&t, 9, documented));
+    const s64 offsets[] = {INT64_MAX, INT64_MAX - 2, -1};
+    for (s64 i = 0; i < 3; i++) {
+        greet.at = offsets[i];
+        String nameless = comp_item_json(&t, greet);
+        CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 10 + i, nameless)), nav_answer(&t, 10 + i, nameless));
+    }
     checks_end(&t);
 }
 

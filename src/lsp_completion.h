@@ -305,7 +305,8 @@ struct Lsp_Name {
 //   too, where its names come first in their tier.
 // - The `__` names of LSP_TIER_IMPORTED and LSP_TIER_PRELOAD, the
 //   runtime's own (Preload's __malloc), only `with_double_underscore`:
-//   when the word typed starts with `__`.
+//   when the word typed starts with `__`, or for the names a chain typed
+//   in full may start with.
 // - The built-in names (LSP_TIER_BUILT_IN): the types the checker names
 //   (types.cpp's NAMED_TYPES), the built-in procedures (checker.cpp's
 //   BUILTIN_PROCEDURES, size_of and type_info), OS and Operating_System.
@@ -439,12 +440,13 @@ s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument);
 s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset);
 
 // The procedure the call whose `(` is b's token `open` calls, `callee_last`
-// the callee chain's last token (lsp_call_at's): when the `(` is untouched
-// since the check (it maps back through the file's `count` edits, and none
-// is inside it), the procedure of the index's "calls" entry whose
-// open_paren is there, which knows a generic's instance and a callee no
-// name says; else the declaration the callee chain names
-// (lsp_chain_callee), -1 for none.
+// the callee chain's last token (lsp_call_at's): when the callee and its
+// `(` are untouched since the check (the range from the chain's head to
+// the `(` maps back through the file's `count` edits, and none is inside
+// it, so a name retyped just before the `(` isn't), the procedure of the
+// index's "calls" entry whose open_paren is there, which knows a
+// generic's instance and a callee no name says; else the declaration the
+// callee chain names (lsp_chain_callee), -1 for none.
 s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits, s64 count,
                const Lsp_Before *b, s32 callee_last, s32 open);
 

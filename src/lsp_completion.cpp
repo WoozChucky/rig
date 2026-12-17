@@ -1125,11 +1125,15 @@ s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset) {
 
 s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits, s64 count,
                const Lsp_Before *b, s32 callee_last, s32 open) {
-    s64 start = b->tokens.data[open].start, end = b->tokens.data[open].end;
-    if (lsp_edits_unmap(edits, count, &start, &end) && lsp_edits_untouched(edits, count, start, end)) {
+    // The callee and its `(`, from the chain's head: a name retyped just
+    // before an untouched `(` names another procedure than the check's.
+    s32 head = lsp_chain_head(b, callee_last);
+    s64 start = head >= 0 ? b->tokens.data[head].start : 0, end = b->tokens.data[open].end;
+    if (head >= 0 && lsp_edits_unmap(edits, count, &start, &end) && lsp_edits_untouched(edits, count, start, end)) {
+        // The `(`, untouched, is still the range's last byte.
         for (s64 i = 0; i < x->calls.count; i++) {
             const Lsp_Index_Call *c = &x->calls[i];
-            if (c->file == file && c->open_paren == start) return c->procedure;
+            if (c->file == file && c->open_paren == end - 1) return c->procedure;
         }
     }
     Array<Lsp_Step> steps = {};

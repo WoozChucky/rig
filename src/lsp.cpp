@@ -162,11 +162,12 @@
 // where the chain is untouched since. An #if branch the program didn't
 // take sends it after the others, as for the questions. With no such
 // program, the keywords, the built-in names and the directives alone are
-// listed; the list says it is incomplete then, or when the index is of an
-// older text, so the editor asks again as the word grows. Each item that
-// is a declaration carries its file's URI and its name's place in the text
-// now, by which completionItem/resolve finds it in whichever index knows
-// it then, and gives its comment.
+// listed; the list says it is incomplete then, when the index is of an
+// older text, or while the word may still grow into `__`, whose names are
+// listed only then, so the editor asks again as the word grows. Each item
+// that is a declaration carries its file's URI and its name's place in the
+// text now, by which completionItem/resolve finds it in whichever index
+// knows it then, and gives its comment.
 
 #include "lsp.h"
 
@@ -3199,11 +3200,12 @@ static void lsp_add_item(Lsp_Completion *c, String label, s32 kind, String detai
 
 // Adds the names of `names` (lsp_visible_names') that the word matches,
 // each sorted by its tier, then its name: a declaration with its display,
-// an implicit name with its type (`it: *Ship`), a built-in procedure, OS
-// and Operating_System with what they are (checker.cpp's
-// predeclared_meaning), a built-in type alone. Then the keywords the word
-// matches, after every name: all of them at a statement's start, else
-// those that are values.
+// an implicit name with its type (`it: *Ship`), OS, Operating_System and
+// the built-in procedures of checker.cpp's table with what they are
+// (predeclared_meaning), size_of and type_info, which the parser reads,
+// and a built-in type alone. Then the keywords the word matches, after
+// every name: all of them at a statement's start, else those that are
+// values.
 static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool statement) {
     Arena *a = &c->s->scratch;
     const Lsp_Index *x = c->at ? c->at->answer->index : nullptr;
@@ -3211,8 +3213,11 @@ static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool stateme
         const Lsp_Name *n = &names[i];
         if (!lsp_matches(n->name, c->word)) continue;
         String sort = string_printf(a, "%d" STR_FMT, (int)n->tier, STR_ARG(n->name));
-        const char *meaning = predeclared_meaning(n->name);
-        String what = meaning ? str(meaning) : String{};
+        String what = {};
+        if (n->kind == LSP_NAME_BUILT_IN_PROCEDURE || n->kind == LSP_NAME_OS || n->kind == LSP_NAME_OPERATING_SYSTEM) {
+            const char *meaning = predeclared_meaning(n->name);
+            if (meaning) what = str(meaning);
+        }
         switch (n->kind) {
         case LSP_NAME_DECLARATION: {
             const Lsp_Index_Declaration *d = &x->declarations[n->declaration];
@@ -3241,7 +3246,9 @@ static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool stateme
 // matches, each sorted by its place: a struct's own, 0 and its order, four
 // digits, then those using fields bring, 1 and theirs, so that the
 // struct's order shows. One with no declaration is an Operating_System
-// member, or an array's, a view's or a string's (count, data).
+// member, or an array's, a view's, a resizable array's or a string's
+// built-in member (count, data; a resizable array's allocated and
+// allocator too).
 static void lsp_add_members(Lsp_Completion *c, Lsp_Type type, Array<Lsp_Member> members) {
     const Lsp_Index *x = c->at->answer->index;
     for (s64 i = 0; i < members.count; i++) {
@@ -3278,7 +3285,9 @@ static void lsp_add_members(Lsp_Completion *c, Lsp_Type type, Array<Lsp_Member> 
 // the directives, and a member's place has none. The list is incomplete,
 // asked for again as the word grows, when no program answered or its index
 // is of an older text of the file than this one: the answer improves once
-// the check of the edits lands. Complete otherwise: it holds every item
+// the check of the edits lands. It is incomplete too where the `__` names
+// were left out and the word, empty or `_`, may still grow into `__`: a
+// list of names, or of a module's. Complete otherwise: it holds every item
 // that matches the word, so a client's own filtering of what is typed next
 // is right.
 static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
@@ -3310,7 +3319,12 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
             const Lsp_Edit *edits = answered ? at.map.edits : nullptr;
             s64 count = answered ? at.map.count : 0;
             s32 file = answered ? at.file : -1;
+            // The `__` names are listed only for a word that starts with
+            // `__`. Without them, a list is incomplete while the word,
+            // empty or `_`, may still grow into one that does.
             bool double_underscore = c.word.count >= 2 && c.word.data[0] == '_' && c.word.data[1] == '_';
+            bool may_grow = c.word.count == 0 || (c.word.count == 1 && c.word.data[0] == '_');
+            bool underscores_left_out = false;
             Array<Lsp_Name> names = {};
             Array<Lsp_Member> members = {};
             Lsp_Type type = {};
@@ -3320,11 +3334,14 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
             case LSP_COMPLETE_STATEMENT:
                 lsp_visible_names(x, file, at.offset, double_underscore, &names);
                 lsp_add_names(&c, names, what.kind == LSP_COMPLETE_STATEMENT);
+                underscores_left_out = may_grow;
                 break;
             case LSP_COMPLETE_MEMBERS:
             case LSP_COMPLETE_EXPECTED: {
                 if (!answered) break;
-                lsp_visible_names(x, file, at.offset, double_underscore, &names);
+                // Every name the chain may start with, `__` ones too: it is
+                // typed in full, and the word is the member's.
+                lsp_visible_names(x, file, at.offset, true, &names);
                 Array<Lsp_Step> steps = {};
                 Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1, false};
                 bool known = false;
@@ -3338,6 +3355,7 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
                 if (known) {
                     lsp_members(a, x, type, e.kind, double_underscore, &members);
                     lsp_add_members(&c, type, members);
+                    underscores_left_out = type.module >= 0 && may_grow;
                 }
                 array_free(&steps);
                 break;
@@ -3356,7 +3374,7 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
             Json_Writer w = {};
             lsp_begin_answer(&w, id);
             json_write_key(&w, str("result"));
-            lsp_write_completion_list(&w, !answered || count > 0, c.items);
+            lsp_write_completion_list(&w, !answered || count > 0 || underscores_left_out, c.items);
             json_end_object(&w);
             lsp_send_writer(s, &w);
             array_free(&names);
@@ -3377,9 +3395,10 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
 // as references find a declaration in each index), its comment read in
 // the text now (lsp_comment_now). So the item resolves after a newer check
 // too, whose index has ids of its own. Markdown when the client prefers it
-// for an item's documentation, else plain text. An item with no data, one
-// whose declaration is no longer there, or one with no comment comes back
-// as it is. Its params must be an object:
+// for an item's documentation, else plain text. An item with no data (or
+// data whose offset no name can be at), one whose declaration is no longer
+// there, or one with no comment comes back as it is. Its params must be an
+// object:
 //
 //   completionItem/resolve's params must be a completion item
 static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *params) {
@@ -3390,8 +3409,11 @@ static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *pa
     String label = {}, uri = {}, path = {}, comment = {};
     s64 at = 0;
     const Json *data = json_get(params, "data");
+    // An offset no name can be at, negative or so large that the name's
+    // end would overflow, is no data.
     if (json_string(json_get(params, "label"), &label) && json_string(json_get(data, "uri"), &uri) &&
-        json_s64(json_get(data, "at"), &at) && lsp_path_from_uri(&s->scratch, uri, &path)) {
+        json_s64(json_get(data, "at"), &at) && at >= 0 && at <= INT64_MAX - label.count &&
+        lsp_path_from_uri(&s->scratch, uri, &path)) {
         Lsp_Lookups l = {};
         Lsp_Declaration_Now now = {os_fold_case(&s->scratch, path), path, label, at};
         Array<s64> ids = {};

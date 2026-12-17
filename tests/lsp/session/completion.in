@@ -10,6 +10,12 @@
 // h; a case's bare . the tagged union's members, all of them; context. the
 // fields of Preload's Context, data in Preload's module.rig; #lo the
 // directive that starts a declaration there. Inside a comment, nothing.
+// Then, #lo taken out again: it_ind in the for's body, the implicit
+// it_index, with its type; ships. the built-in members of a resizable
+// array; Operating_System. its members; x := cas, a value's place, the
+// keyword cast, a value, not case; steer(#ca the directives that match,
+// not only those that start a statement; and sh after a string with an
+// é, its range in UTF-16 units, the é one.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{"textDocument":{"completion":{"completionItem":{"documentationFormat":["markdown","plaintext"]}}}},"initializationOptions":{"check":"onSave"}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
@@ -35,5 +41,24 @@
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":13},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"#lo\n"}]}}
 {"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":0,"character":3}}}
 {"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":1,"character":5}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":14},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":0}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":15},"contentChanges":[{"range":{"start":{"line":23,"character":35},"end":{"line":23,"character":35}},"text":" it_ind"}]}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":23,"character":42}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":16},"contentChanges":[{"range":{"start":{"line":23,"character":35},"end":{"line":23,"character":42}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":17},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    ships."}]}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":10}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":18},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":10}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":19},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    Operating_System."}]}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":21}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":20},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":21}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":21},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    x := cas"}]}}
+{"jsonrpc":"2.0","id":15,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":12}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":22},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":12}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":23},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    steer(#ca"}]}}
+{"jsonrpc":"2.0","id":16,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":13}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":24},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":13}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":25},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    x := \"\u00e9\"; sh"}]}}
+{"jsonrpc":"2.0","id":17,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":16}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":26},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":16}},"text":""}]}}
 {"jsonrpc":"2.0","id":99,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}
