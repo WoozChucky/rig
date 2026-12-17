@@ -492,7 +492,11 @@ static int helper_mode(int argc, char **argv) {
         // lsp_run_child, with no time limit and no stop, as rig lsp runs a
         // check, and waits for it: test_lsp_os.cpp kills this process
         // meanwhile, as an editor may kill rig lsp, and the child must die
-        // with it, and the grandchild it started.
+        // with it, and the grandchild it started. --run-child-and-wait FILE
+        // timed runs it through os_run_merged instead, with a time limit,
+        // as bin/unit-tests -j runs a file's process: on Windows that must
+        // die with this process too (on Linux --in-file sees to it).
+        bool timed = argc >= 4 && strcmp(argv[3], "timed") == 0;
         Arena a = arena_make();
         Array<String> child = {};
         String self = {};
@@ -503,10 +507,11 @@ static int helper_mode(int argc, char **argv) {
         array_add(&child, str(argv[2]));
         Process_Result result = {};
         String why = {};
-        Child_End end = lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why);
+        bool ran = timed ? os_run_merged(&a, child, {}, 60, &result)
+                         : lsp_run_child(&a, child, {}, {}, 0, nullptr, &result, &why) == CHILD_EXITED;
         array_free(&child);
         arena_free(&a);
-        return end == CHILD_EXITED ? 0 : 1;
+        return ran ? 0 : 1;
     }
 #ifndef _WIN32
     if (strcmp(argv[1], "--run-kept-as-server") == 0 && argc >= 3) {
@@ -869,6 +874,14 @@ static int print_summary(s64 passed, s64 failed, s64 skipped) {
 static String file_jobs_self;
 static const char *file_jobs_filter;
 
+#ifndef _WIN32
+// The parent RIG_UNIT_TESTS_PARENT named when this process started as a
+// file's (--in-file, in main), 0 for none: test_harness.cpp's
+// harness_skips_when_asked says whether it was the real one, so a run
+// through run_files is seen to name it.
+static long long in_file_named_parent;
+#endif
+
 // The time a file's process is given: far more than the slowest file
 // takes (test_lsp_os.cpp, about 13 seconds), so one that hangs fails its
 // file rather than keeping the run from ending.
@@ -978,7 +991,9 @@ static int run_files(Arena *a, Array<const char *> files, const char *filter, s3
     // The parent the files' processes must have, for them to end with it
     // (--in-file, in main): with a time limit each is in a process group of
     // its own, which a Ctrl-C in the terminal doesn't reach. On Windows it
-    // does, every process on the console getting it.
+    // does, every process on the console getting it, and a killed parent
+    // ends them too, the time limit's job killing what is in it when its
+    // handle closes (os_run_for).
     char pid[32];
     snprintf(pid, sizeof pid, "%lld", (long long)getpid());
     setenv("RIG_UNIT_TESTS_PARENT", pid, 1);
@@ -1071,6 +1086,7 @@ int main(int argc, char **argv) {
         // own.
         const char *named = getenv("RIG_UNIT_TESTS_PARENT");
         pid_t parent = named && *named ? (pid_t)strtoll(named, nullptr, 10) : getppid();
+        in_file_named_parent = named && *named ? strtoll(named, nullptr, 10) : 0;
         unsetenv("RIG_UNIT_TESTS_PARENT");
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) return 1;
 #endif

@@ -26,13 +26,19 @@ TEST(harness_skip_keeps_failure_deliberately) {
 
 // Passes, unless RIG_UNIT_TESTS_ASK, set for the processes the tests
 // below start, asks it otherwise: "skip" skips it, "exit" ends its process
-// with exit status 3, and "wait" (Linux) waits two minutes first.
+// with exit status 3, "wait" (Linux) waits two minutes first, and "parent"
+// (Linux) skips it saying whether RIG_UNIT_TESTS_PARENT named its
+// process's parent as its process started (--in-file).
 TEST(harness_skips_when_asked) {
     const char *asked = getenv("RIG_UNIT_TESTS_ASK");
     if (!asked) return;
     if (strcmp(asked, "exit") == 0) exit(3);
 #ifndef _WIN32
     if (strcmp(asked, "wait") == 0) sleep(120);
+    if (strcmp(asked, "parent") == 0) {
+        test_skip(in_file_named_parent == (long long)getppid() ? "its parent named" : "its parent not named");
+        return;
+    }
 #endif
     test_skip("asked to");
 }
@@ -329,6 +335,27 @@ TEST(harness_in_file_runs_nothing_when_its_parent_is_gone) {
     os_child_environment(nullptr, 0);
     CHECK_EQ(result.exit_code, 1);
     CHECK_STR(result.out, "");
+    array_free(&argv);
+    arena_free(&a);
+}
+
+TEST(harness_parallel_names_the_parent) {
+    // bin/unit-tests -j names itself to its files' processes in
+    // RIG_UNIT_TESTS_PARENT (run_files): without it, a file's process
+    // whose parent died before it asked to end with it would take its new
+    // parent for its own and run on. Asked "parent", harness_skips_when_asked
+    // says whether the variable named its process's parent; when_asked
+    // chooses tests in two files, so each runs in a process of its own.
+    Arena a = arena_make();
+    Os_Variable ask = {str("RIG_UNIT_TESTS_ASK"), str("parent"), false};
+    os_child_environment(&ask, 1);
+    const char *words[] = {"-j", "4", "when_asked"};
+    Array<String> argv = harness_command(&a, words, 3);
+    Process_Result result = {};
+    CHECK(os_run_merged(&a, argv, {}, 120, &result));
+    os_child_environment(nullptr, 0);
+    const char *named = "SKIP harness_skips_when_asked: its parent named\n";
+    CHECK(result.out.count >= (s64)strlen(named) && memcmp(result.out.data, named, strlen(named)) == 0);
     array_free(&argv);
     arena_free(&a);
 }

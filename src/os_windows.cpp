@@ -946,11 +946,18 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     // process's mode for a moment and put it back, and two threads in such
     // calls at once can each put back the other's moment, leaving it
     // changed for good. Without the limit (a job that refuses it), the
-    // program still runs, with the mode it inherits.
+    // program still runs, with the mode it inherits. The job also ends
+    // what is in it when its one handle, ours and not inheritable, closes
+    // (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): below, once the program has
+    // ended, and when this process ends, however it ends, TerminateProcess
+    // included. So a test runner that is killed (bin/unit-tests -j's file
+    // processes, bin/run-tests' programs) leaves nothing running on, as a
+    // timeout would leave nothing.
     HANDLE job = !error && seconds ? CreateJobObjectW(nullptr, nullptr) : nullptr;
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
     }
     // This process's environment, or this thread's changes to it

@@ -396,6 +396,36 @@ TEST(jobs_option) {
     arena_free(&a);
 }
 
+TEST(jobs_option_refused_by_run_tests) {
+    // bin/run-tests, beside this program, given a wrong -j or an option it
+    // doesn't know: it says so on stderr, after its name, runs nothing, and
+    // ends with status 2. A word starting with '-' is never the rig to test.
+    Arena a = arena_make();
+    String run_tests = path_join(&a, os_executable_directory(&a), str(HOST_IS_WINDOWS ? "run-tests.exe" : "run-tests"));
+    struct Refused {
+        const char *word0, *word1;
+        const char *said;
+    };
+    const Refused cases[] = {
+        {"-j", "0", HARNESS_LINE("bin/run-tests: -j needs a number from 1 to 1024, not '0'")},
+        {"--jobs", nullptr, HARNESS_LINE("bin/run-tests: --jobs needs a number from 1 to 1024")},
+        {"-x", nullptr, HARNESS_LINE("bin/run-tests: unknown option '-x'")},
+    };
+    for (const Refused &c : cases) {
+        Array<String> argv = {};
+        array_add(&argv, run_tests);
+        array_add(&argv, str(c.word0));
+        if (c.word1) array_add(&argv, str(c.word1));
+        Process_Result result = {};
+        CHECK(os_run_for(&a, argv, {}, 60, &result));
+        CHECK_EQ(result.exit_code, 2);
+        CHECK_STR(result.err, c.said);
+        CHECK_STR(result.out, "");
+        array_free(&argv);
+    }
+    arena_free(&a);
+}
+
 // A job of jobs_environment_is_the_jobs: by its number, sets
 // RIG_TEST_CHILD to "zero" for its programs, unsets it, leaves it, sets it
 // twice, the second ("again") winning, then changes another variable after

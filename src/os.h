@@ -288,7 +288,10 @@ bool os_run_in(Arena *a, Array<String> argv, String directory, Process_Result *r
 // end at once when they crash, without Windows Error Reporting (each
 // process in the job that holds them ends at once on an unhandled
 // exception, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, as
-// SEM_NOGPFAULTERRORBOX would make it), whatever the caller's error mode.
+// SEM_NOGPFAULTERRORBOX would make it), whatever the caller's error mode;
+// and whatever is still running in that job is killed when the program has
+// ended, and when this process ends, however it ends
+// (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
 bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result);
 
 // os_run_for, with `input` on the program's stdin instead of nothing: the
