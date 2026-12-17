@@ -35,17 +35,6 @@ static Array<String> child_argv(Arena *a, const char *mode, const char *arg = nu
     return argv;
 }
 
-// Waits `milliseconds` on a lock nothing wakes: a pause, the same on both
-// systems.
-static void pause_for(s64 milliseconds) {
-    Lsp_Lock *lock = lsp_lock_make();
-    s64 until = lsp_milliseconds() + milliseconds;
-    lsp_lock(lock);
-    for (s64 now = lsp_milliseconds(); now < until; now = lsp_milliseconds()) lsp_wait(lock, until - now);
-    lsp_unlock(lock);
-    lsp_lock_free(lock);
-}
-
 // Whether `s` ends with `suffix`.
 static bool ends_in(String s, const char *suffix) {
     s64 n = (s64)strlen(suffix);

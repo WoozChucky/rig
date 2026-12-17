@@ -1,8 +1,9 @@
 // unit.cpp: the unit test program, bin/unit-tests. A unity build like rig:
-// the whole compiler (src/all.cpp), the harness, the --interpret and
-// --names modes (interpret_mode.cpp, names_mode.cpp), the archive writer
-// the tests use (tests/archive_writer.cpp), then every test file. A new
-// test file is added to the list at the end, unless it must come earlier.
+// the whole compiler (src/all.cpp), the harness, the job list it shares
+// with bin/run-tests (tests/jobs.cpp), the --interpret and --names modes
+// (interpret_mode.cpp, names_mode.cpp), the archive writer the tests use
+// (tests/archive_writer.cpp), then every test file. A new test file is
+// added to the list at the end, unless it must come earlier.
 //
 //   bin/unit-tests              every test; one its host can't run is a SKIP,
 //                               counted in the summary (test_skip, test.h)
@@ -25,6 +26,9 @@
 
 #include "../../src/all.cpp"
 #include "test.h"
+// The job list both test runners share (tests/jobs.h), which test_jobs.cpp
+// tests.
+#include "../jobs.cpp"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -935,3 +939,4 @@ int main(int argc, char **argv) {
 #include "test_lsp_diagnostics.cpp"
 #include "test_lsp_navigation.cpp"
 #include "test_lsp_check.cpp"
+#include "test_jobs.cpp"
