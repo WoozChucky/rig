@@ -3638,11 +3638,13 @@ static s64 lsp_declared_end(const Lsp_Index *x, s32 d) {
 // now (lsp_lookup_map), each declaration of the file the index has a type
 // for ("inferred") that no edit has touched since the check from its start
 // to the end of what it declares (lsp_edits_untouched, lsp_declared_end),
-// its value included, so the type is still the one the check said, and
-// whose name is still there (lsp_still_there): a name typed on is another,
-// whose type the next check says. A file two programs read differently, an
-// #if's branch one takes and the other doesn't, has the hints of both; a
-// place both have shows once, the first program's type. Sorted by place.
+// its value included, so its type is the one the check gave that text
+// (what the value names may have changed elsewhere since: the next check,
+// and its refresh, tells), and whose name is still there
+// (lsp_still_there): a name typed on is another, whose type the next check
+// says. A file two programs read differently, an #if's branch one takes
+// and the other doesn't, has the hints of both; a place both have shows
+// once, the first program's type. Sorted by place.
 // Null when no program holds the file's text now, before any check has
 // answered too, and for a URI that names no file. The server always
 // answers: whether hints are shown is the editor's setting (VS Code's

@@ -2893,24 +2893,46 @@ static String hint_list(Checks_Test *t, const Lsp_Inlay_Hint *hints, s64 count) 
 // at (1,25), then x, at (2,4).
 static const char *const HINT_W = "f :: () {\n    #if OS == .WINDOWS { y := 2; }\n    x := 1;\n}\n";
 
-// A program's index of `main` (with `main_text`) and w.rig, at `w_path`:
-// f, and its locals y, of type `y_type` (none when empty, as for a branch
-// the check didn't take), and x, of type `x_type`, in their order in the
-// file; `unchecked` the JSON of its "unchecked" list.
-static String hint_w_index(Checks_Test *t, String main, const char *main_text, String w_path, const char *x_type,
+// a.rig and b.rig, which load w.rig: main's body declares m, at (2,4), and
+// uses it at (3,9), where w.rig has x: a hint of w.rig's x taken for this
+// file would show on that whole name.
+static const char *const HINT_LOADS = "#load \"w.rig\";\nmain :: () {\n    m := 1;\n    m += m;\n}\n";
+
+// A program's index of `main` (with HINT_LOADS) and w.rig, at `w_path`, as
+// the check read it, `w_text` (HINT_W, or another text, of its length):
+// main's local m, of type int, then f, and its locals y, of type `y_type`
+// (none when empty, as for a branch the check didn't take), and x, of type
+// `x_type`, in their order in w.rig; `unchecked` the JSON of its
+// "unchecked" list.
+static String hint_w_index(Checks_Test *t, String main, String w_path, const char *w_text, const char *x_type,
                            const char *y_type, const char *unchecked) {
+    long long m = (long long)nav_offset(HINT_LOADS, 2, 4);
     long long x = (long long)nav_offset(HINT_W, 2, 4), y = (long long)nav_offset(HINT_W, 1, 25);
     String y_inferred = *y_type ? string_printf(&t->arena, ",\"inferred\":\"%s\"", y_type) : String{};
     return string_printf(&t->arena,
-                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"f\",\"kind\":"
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"m\",\"kind\":"
+                         "\"local\",\"file\":0,\"at\":%lld,\"range\":[%lld,%lld],\"display\":\"m: int\","
+                         "\"inferred\":\"int\"},{\"name\":\"f\",\"kind\":"
                          "\"procedure\",\"file\":1,\"at\":0,\"range\":[0,%lld],\"visibility\":\"module\","
                          "\"display\":\"f :: ()\"},{\"name\":\"y\",\"kind\":\"local\",\"file\":1,\"at\":%lld,"
                          "\"range\":[%lld,%lld],\"display\":\"y\"" STR_FMT "},{\"name\":\"x\",\"kind\":\"local\","
                          "\"file\":1,\"at\":%lld,\"range\":[%lld,%lld],\"display\":\"x: %s\",\"inferred\":\"%s\"}],"
                          "\"unchecked\":[%s]}",
-                         STR_ARG(checks_index_file(&t->arena, main, main_text)),
-                         STR_ARG(checks_index_file(&t->arena, w_path, HINT_W)), (long long)strlen(HINT_W) - 1, y, y,
-                         y + 7, STR_ARG(y_inferred), x, x, x + 7, x_type, x_type, unchecked);
+                         STR_ARG(checks_index_file(&t->arena, main, HINT_LOADS)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_text)), m, m, m + 7,
+                         (long long)strlen(HINT_W) - 1, y, y, y + 7, STR_ARG(y_inferred), x, x, x + 7, x_type, x_type,
+                         unchecked);
+}
+
+// The folder of a test of a.rig and b.rig, each a program that loads
+// w.rig (HINT_LOADS, HINT_W); their paths in *a_path, *b_path, *w_path.
+static void hint_w_write(Checks_Test *t, String *a_path, String *b_path, String *w_path) {
+    programs_write(&t->arena, t->folder, "a.rig", HINT_LOADS);
+    programs_write(&t->arena, t->folder, "b.rig", HINT_LOADS);
+    programs_write(&t->arena, t->folder, "w.rig", HINT_W);
+    *a_path = path_join(&t->arena, t->folder, str("a.rig"));
+    *b_path = path_join(&t->arena, t->folder, str("b.rig"));
+    *w_path = path_join(&t->arena, t->folder, str("w.rig"));
 }
 
 TEST(lsp_inlay_hints_every_program) {
@@ -2920,20 +2942,18 @@ TEST(lsp_inlay_hints_every_program) {
     // (as no check would: so that it tells which answers). Found program
     // by program, a's x, then b's y and x: each place shows once, the
     // first program's that has a type for it, x's a's and y's b's, sorted
-    // by place, y's first.
-    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    // by place, y's first. a.rig's own m, of the same index, is a.rig's
+    // hint alone: none of w.rig's declarations is a.rig's, and m is none
+    // of w.rig's.
     Checks_Test t;
     checks_begin(&t, "lsp_inlay_hints_every_program", "index");
-    programs_write(&t.arena, t.folder, "a.rig", loads);
-    programs_write(&t.arena, t.folder, "b.rig", loads);
-    programs_write(&t.arena, t.folder, "w.rig", HINT_W);
-    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
-    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
-    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    String a_path, b_path, w_path;
+    hint_w_write(&t, &a_path, &b_path, &w_path);
+    CHECK_EQ(nav_offset(HINT_LOADS, 3, 9), nav_offset(HINT_W, 2, 4));
     String branch = string_printf(&t.arena, "{\"file\":1,\"range\":[%lld,%lld],\"why\":\"if\"}",
                                   (long long)nav_offset(HINT_W, 1, 23), (long long)nav_offset(HINT_W, 1, 34));
-    checks_write_index(&t, "a", hint_w_index(&t, a_path, loads, w_path, "int", "", string_cstr(&t.arena, branch)));
-    checks_write_index(&t, "b", hint_w_index(&t, b_path, loads, w_path, "s64", "int", ""));
+    checks_write_index(&t, "a", hint_w_index(&t, a_path, w_path, HINT_W, "int", "", string_cstr(&t.arena, branch)));
+    checks_write_index(&t, "b", hint_w_index(&t, b_path, w_path, HINT_W, "s64", "int", ""));
     checks_initialize(&t, "\"check\":\"onSave\"");
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
@@ -2943,6 +2963,27 @@ TEST(lsp_inlay_hints_every_program) {
     CHECK_STR(nav_ask(&t, hint_request(&t.arena, 4, w_path, 1, 0, 2, 0)), nav_answer(&t, 4, hint_list(&t, both, 1)));
     CHECK_STR(nav_ask(&t, hint_request(&t.arena, 5, w_path, 2, 0, 3, 0)),
               nav_answer(&t, 5, hint_list(&t, both + 1, 1)));
+    Lsp_Inlay_Hint m = {{2, 5}, str("int")};
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 6, a_path, 0, 0, 5, 0)), nav_answer(&t, 6, hint_list(&t, &m, 1)));
+    checks_end(&t);
+}
+
+TEST(lsp_inlay_hints_stale_program) {
+    // a's index read another text of w.rig than the disk's, b's the disk's:
+    // a, first, is passed over, not the end of the search, and the hints
+    // are b's (x's type s64, where a's said u8).
+    const char *w_before = "f :: () {\n    #if OS == .WINDOWS { y := 2; }\n    x := 3;\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_stale_program", "index");
+    String a_path, b_path, w_path;
+    hint_w_write(&t, &a_path, &b_path, &w_path);
+    CHECK_EQ((s64)strlen(w_before), (s64)strlen(HINT_W));
+    checks_write_index(&t, "a", hint_w_index(&t, a_path, w_path, w_before, "u8", "u8", ""));
+    checks_write_index(&t, "b", hint_w_index(&t, b_path, w_path, HINT_W, "s64", "int", ""));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    Lsp_Inlay_Hint b[] = {{{1, 26}, str("int")}, {{2, 5}, str("s64")}};
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 3, w_path, 0, 0, 4, 0)), nav_answer(&t, 3, hint_list(&t, b, 2)));
     checks_end(&t);
 }
 
@@ -3006,11 +3047,11 @@ TEST(lsp_inlay_hints_name_typed_on) {
     hint_typed_at(4);
 }
 
-TEST(lsp_inlay_hints_multiple_variables) {
-    // `q, r := f();`'s variables' ranges are their names alone (parser.cpp's
-    // parse_multi_var), their scope's "from" the statement's end: the call
-    // changed makes their types unknown, so their hints go, as a single
-    // declaration's do when its value changes. n's, untouched, stays.
+// main.rig, `q, r := f();` then `n := q;` in its body, opened as the check
+// read it, then the editor's range (l1,c1)-(l2,c2) replaced by `text`: q's,
+// r's and n's hints before, `after[0..count)` after.
+static void hint_multiple_edited(s64 l1, s64 c1, s64 l2, s64 c2, const char *text, const Lsp_Inlay_Hint *after,
+                                 s64 count) {
     const char *main_text = "main :: () {\n    q, r := f();\n    n := q;\n}\n";
     Checks_Test t;
     checks_begin(&t, "lsp_inlay_hints_multiple_variables", "index");
@@ -3032,10 +3073,23 @@ TEST(lsp_inlay_hints_multiple_variables) {
     lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
     Lsp_Inlay_Hint all[] = {{{1, 5}, str("int")}, {{1, 8}, str("int")}, {{2, 5}, str("int")}};
     CHECK_STR(nav_ask(&t, hint_request(&t.arena, 3, t.main, 0, 0, 4, 0)), nav_answer(&t, 3, hint_list(&t, all, 3)));
-    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 1, 12, 1, 13, "g"), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, l1, c1, l2, c2, text), lsp_milliseconds());
     CHECK_STR(nav_ask(&t, hint_request(&t.arena, 4, t.main, 0, 0, 4, 0)),
-              nav_answer(&t, 4, hint_list(&t, all + 2, 1)));
+              nav_answer(&t, 4, hint_list(&t, after, count)));
     checks_end(&t);
+}
+
+TEST(lsp_inlay_hints_multiple_variables) {
+    // `q, r := f();`'s variables' ranges are their names alone (parser.cpp's
+    // parse_multi_var), their scope's "from" the statement's end: the call
+    // changed makes their types unknown, so their hints go, as a single
+    // declaration's do when its value changes. n's, untouched, stays. n's
+    // value changed, past the statement's end, takes n's alone: q's and r's
+    // end at their own "from", not at their scope's last name's.
+    Lsp_Inlay_Hint n = {{2, 5}, str("int")};
+    hint_multiple_edited(1, 12, 1, 13, "g", &n, 1);
+    Lsp_Inlay_Hint q_r[] = {{{1, 5}, str("int")}, {{1, 8}, str("int")}};
+    hint_multiple_edited(2, 9, 2, 10, "r", q_r, 2);
 }
 
 TEST(lsp_inlay_hints_encodings) {
