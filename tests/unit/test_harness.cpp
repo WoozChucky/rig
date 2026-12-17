@@ -26,7 +26,8 @@ TEST(harness_skip_keeps_failure_deliberately) {
 
 // Passes, unless RIG_UNIT_TESTS_ASK, set for the processes the tests
 // below start, asks it otherwise: "skip" skips it, "exit" ends its process
-// with exit status 3, "wait" (Linux) waits two minutes first, and "parent"
+// with exit status 3, "wait" (Linux) waits two minutes first, having made
+// the file RIG_UNIT_TESTS_READY names, when it's set, and "parent"
 // (Linux) skips it saying whether RIG_UNIT_TESTS_PARENT named its
 // process's parent as its process started (--in-file).
 TEST(harness_skips_when_asked) {
@@ -34,7 +35,12 @@ TEST(harness_skips_when_asked) {
     if (!asked) return;
     if (strcmp(asked, "exit") == 0) exit(3);
 #ifndef _WIN32
-    if (strcmp(asked, "wait") == 0) sleep(120);
+    if (strcmp(asked, "wait") == 0) {
+        const char *ready = getenv("RIG_UNIT_TESTS_READY");
+        FILE *made = ready ? fopen(ready, "w") : nullptr;
+        if (made) fclose(made);
+        sleep(120);
+    }
     if (strcmp(asked, "parent") == 0) {
         test_skip(in_file_named_parent == (long long)getppid() ? "its parent named" : "its parent not named");
         return;
@@ -319,24 +325,32 @@ TEST(harness_in_file_ends_with_its_parent) {
     // its files' processes being in process groups of their own (they have
     // a time limit), and a SIGKILL reaches nothing else. Here sh is that
     // process: it starts this program with --in-file, its test waiting two
-    // minutes, and is killed a second later. The file's process, which
-    // holds the pipe sh's output goes to, ends too, so the pipe ends long
-    // before the time limit.
+    // minutes, and is killed once that test has started, its process having
+    // asked to end with its parent (in main) before any test runs: sh waits
+    // for the file the test makes first, for up to 20 seconds. The file's
+    // process, which holds the pipe sh's output goes to, ends too, so the
+    // pipe ends long before the time limit.
     Arena a = arena_make();
+    CHECK(os_make_directories(str(".build/tests/harness")));
+    String ready = str(".build/tests/harness/in_file_ends_with_its_parent");
     Array<String> argv = {};
     array_add(&argv, str("sh"));
     array_add(&argv, str("-c"));
-    array_add(&argv, str("RIG_UNIT_TESTS_ASK=wait RIG_UNIT_TESTS_PARENT=$$ \"$0\" --in-file \"$1\" "
-                         "harness_skips_when_asked & sleep 1; kill -9 $$"));
+    array_add(&argv, str("rm -f \"$2\"; RIG_UNIT_TESTS_ASK=wait RIG_UNIT_TESTS_READY=\"$2\" RIG_UNIT_TESTS_PARENT=$$ "
+                         "\"$0\" --in-file \"$1\" harness_skips_when_asked & i=0; "
+                         "while [ ! -e \"$2\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done; kill -9 $$"));
     String self = {};
     CHECK(lsp_executable_path(&a, &self));
     array_add(&argv, self);
     array_add(&argv, str(__FILE__));
+    array_add(&argv, ready);
     Process_Result result = {};
     CHECK(os_run_merged(&a, argv, {}, 30, &result));
     CHECK(!result.timed_out);
     CHECK_EQ(result.exit_code, 128 + SIGKILL);
     CHECK_STR(result.out, "");
+    // The test started, so its process ended by its parent's end alone.
+    CHECK(os_file_exists(ready));
     array_free(&argv);
     arena_free(&a);
 }
