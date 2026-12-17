@@ -73,6 +73,22 @@ s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e, bool from_disk) {
     return at;
 }
 
+// The character, in `e`'s units, of `offset` on the line that starts at
+// `start` and ends at `end` (its \r or \n, or the text's end): the units
+// of the characters before it, up to the line's end.
+static s64 lsp_line_character(String text, s64 start, s64 end, s64 offset, Lsp_Encoding e) {
+    s64 character = 0;
+    s64 at = start;
+    while (at < end) {
+        s64 u = 0;
+        s64 n = lsp_character_bytes(text, at, e, &u);
+        if (at + n > offset) break;  // the offset is at or inside this character
+        character += u;
+        at += n;
+    }
+    return character;
+}
+
 Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_disk) {
     if (offset > text.count) offset = text.count;
     Lsp_Position p = {0, 0};
@@ -84,19 +100,47 @@ Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_dis
         // end. One before `start` (inside a byte-order mark, or negative)
         // is the first line's start.
         if (end == text.count || offset < lsp_next_line(text, end)) {
-            s64 at = start;
-            while (at < end) {
-                s64 u = 0;
-                s64 n = lsp_character_bytes(text, at, e, &u);
-                if (at + n > offset) break;  // the offset is at or inside this character
-                p.character += u;
-                at += n;
-            }
+            p.character = lsp_line_character(text, start, end, offset, e);
             return p;
         }
         p.line++;
         start = lsp_next_line(text, end);
     }
+}
+
+void lsp_lines_make(Lsp_Lines *lines, String text, bool from_disk) {
+    lines->starts.count = 0;
+    s64 start = lsp_first_line_start(text, from_disk);
+    array_add(&lines->starts, start);
+    for (;;) {
+        s64 end = lsp_line_end(text, start);
+        if (end == text.count) return;
+        start = lsp_next_line(text, end);
+        array_add(&lines->starts, start);
+    }
+}
+
+void lsp_lines_free(Lsp_Lines *lines) {
+    array_free(&lines->starts);
+}
+
+Lsp_Position lsp_lines_position(const Lsp_Lines *lines, String text, s64 offset, Lsp_Encoding e) {
+    if (offset > text.count) offset = text.count;
+    // The last line that starts at or before the offset; the first for
+    // one before its start (inside a byte-order mark, or negative), as
+    // lsp_position has it. An offset inside a line's \r\n is before the
+    // next line's start, so on the line it ends.
+    s64 low = 0, high = lines->starts.count - 1;
+    while (low < high) {
+        s64 middle = low + (high - low + 1) / 2;
+        if (lines->starts.data[middle] <= offset) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    s64 start = lines->starts.data[low];
+    return Lsp_Position{low, lsp_line_character(text, start, lsp_line_end(text, start), offset, e)};
 }
 
 s64 rig_offset(String text, s32 line, s32 col) {

@@ -96,6 +96,26 @@ s64 lsp_offset(String text, Lsp_Position p, Lsp_Encoding e, bool from_disk);
 // character's; one past the end, the end's; a negative one the start's.
 Lsp_Position lsp_position(String text, s64 offset, Lsp_Encoding e, bool from_disk);
 
+// The editor's lines of a text, for many positions in it: where each line
+// starts, the first after a byte-order mark when the text is the disk's,
+// as lsp_position counts them. lsp_position walks the text from its start
+// for each offset; a request that answers with thousands of places in one
+// file (a name's references, a file's symbols) finds each one's line
+// here, by a binary search, and walks that line alone.
+struct Lsp_Lines {
+    Array<s64> starts;
+};
+
+// The lines of `text`, read from the disk or not as for lsp_position, in
+// *lines, which lsp_lines_free frees.
+void lsp_lines_make(Lsp_Lines *lines, String text, bool from_disk);
+void lsp_lines_free(Lsp_Lines *lines);
+
+// lsp_position(text, offset, e, from_disk), `lines` being lsp_lines_make's
+// of that text: the same position, in the time of a binary search and a
+// walk along the offset's line.
+Lsp_Position lsp_lines_position(const Lsp_Lines *lines, String text, s64 offset, Lsp_Encoding e);
+
 // The byte offset in `text` of Rig's line `line` and column `col`, both
 // 1-based, columns counting bytes and, on line 1, starting after a
 // byte-order mark (spec 2.2): from 0 to text.count. A column past the
@@ -186,7 +206,9 @@ bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
 // range moves as its start: text typed at it, or bytes deleted just after
 // it, leave it where it is, so a cursor just past a name is still that
 // name's end in the text before. False, with *offset unchanged, when it
-// falls in bytes an edit inserted, past their start.
+// is past the start of bytes an edit inserted, up to and including their
+// end: a cursor just past text typed since ends that text, which the text
+// before doesn't have.
 bool lsp_edits_unmap_end(const Lsp_Edit *edits, s64 count, s64 *offset);
 
 // The local path a file URI names, by this host's rules, in the arena:
