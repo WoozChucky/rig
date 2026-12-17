@@ -914,12 +914,14 @@
 // earlier jobs whose work it reads: the test archives' job, the first,
 // before every job that fetches from them. In the pool are tests/run's
 // programs, compiled and interpreted, and tests/errors', each holding its
-// program's keys (hold_program_keys), and the names tests of tests/run and
-// tests/errors, which write nothing. Each job runs in an arena of
-// its own, freed once its lines are printed; what one leaves for later
-// jobs (lsp_index_trusted, bad_archives, the memoised builds of
-// fltused_object and gs_program) is copied into runner_arena, under
-// runner_lock.
+// program's keys (hold_program_keys), the names tests of tests/run and
+// tests/errors, which write nothing, the rig check and rig lsp-check
+// sweeps of both, each holding object:NAME, each untrusted lsp-check
+// needing its program's trusted one, and tests/debug's programs, each
+// holding object:NAME. Each job runs in an arena of its own, freed once
+// its lines are printed; what one leaves for later jobs
+// (lsp_index_trusted, bad_archives, the memoised builds of fltused_object
+// and gs_program) is copied into runner_arena, under runner_lock.
 //
 // A unity build of its own: just the parts of the compiler it needs (the
 // containers, the operating system layer with its threads and locks, and
@@ -8057,6 +8059,14 @@ enum Directory_Jobs {
     // test that builds the program from the root, or runs it, compiled or
     // interpreted.
     DIRECTORY_PROGRAMS,
+    // In the pool, each holding object:NAME only: a check of the program
+    // from the root (rig check, rig lsp-check), which writes nothing but
+    // removes .build/NAME.obj first and fails if it, or NAME[.exe], is
+    // there after (check_wrote), as a build of a program named NAME would
+    // leave them. It runs no more than the program's expression #runs,
+    // which write no file (a build program's may make a workspace, which
+    // nothing builds), never the program itself, and links nothing.
+    DIRECTORY_CHECKS,
 };
 
 // The programs that link a dynamic library from the root, DIR/NAME: on
@@ -8117,6 +8127,7 @@ static void add_directory(Job_List *list, String program, const char *how, const
                            directory_test(program, place, test, name));
         if (jobs != DIRECTORY_ALONE) job_in_pool(list, job);
         if (jobs == DIRECTORY_PROGRAMS) hold_program_keys(list, job, place, name);
+        if (jobs == DIRECTORY_CHECKS) job_hold(list, job, string_printf(a, "object:" STR_FMT, STR_ARG(name)));
     }
     array_free(&names);
 }
@@ -8731,7 +8742,8 @@ struct Lsp_Index_Said {
 };
 
 // The trusted answers so far, by program file, for the untrusted test of
-// the same program, which runs after it (add_check_tests), to compare with.
+// the same program, which starts once it has ended (need_trusted_checks), to
+// compare with.
 // Read and written under runner_lock, its keys and heads in runner_arena.
 static Table<Lsp_Index_Said> lsp_index_trusted;
 
@@ -9565,8 +9577,38 @@ static const Command_Case CHECK_CASES[] = {
     {"rig build with -o --stdin-for", {"build", "tests/run/hello.rig", "-o", "--stdin-for"}, 2, "usage: "},
 };
 
+// Each untrusted rig lsp-check job, from `untrusted` to the list's end,
+// "rig lsp-check untrusted DIR/NAME", needs the trusted one of the same
+// program, "rig lsp-check DIR/NAME", among the jobs from `trusted` to
+// `untrusted`: lsp_index_untrusted_test compares with what that one keeps in
+// lsp_index_trusted, as when one ran after the other. One whose trusted job
+// isn't there (its directory couldn't be listed the first time) needs none:
+// its test checks trusted itself.
+static void need_trusted_checks(Job_List *list, s64 trusted, s64 untrusted) {
+    const char *trusted_how = "rig lsp-check ";
+    const char *untrusted_how = "rig lsp-check untrusted ";
+    // The trusted jobs by DIR/NAME, their names less trusted_how.
+    Table<s64> by_program = {};
+    for (s64 t = trusted; t < untrusted; t++) {
+        String name = list->jobs[t].name;
+        if (!starts_with(name, trusted_how)) continue;
+        s64 how = (s64)strlen(trusted_how);
+        table_put(&by_program, string_slice(name, how, name.count - how), t);
+    }
+    for (s64 j = untrusted; j < list->jobs.count; j++) {
+        String name = list->jobs[j].name;
+        if (!starts_with(name, untrusted_how)) continue;
+        s64 how = (s64)strlen(untrusted_how);
+        s64 *t = table_get(&by_program, string_slice(name, how, name.count - how));
+        if (t) job_need(list, j, *t);
+    }
+    table_free(&by_program);
+}
+
 // Every rig check test, in this order. The last run's CHECK_DIR/.build goes
-// before any test runs.
+// before any test runs. The sweeps run in the pool, each untrusted
+// lsp-check after its program's trusted one (need_trusted_checks); the rest
+// alone.
 static void add_check_tests(Job_List *list) {
     Arena *a = &runner_arena;
     String rig = runner_rig;
@@ -9576,14 +9618,18 @@ static void add_check_tests(Job_List *list) {
                     str("couldn't remove the last run's .build/tests/check/.build"));
         return;
     }
-    add_directory(list, rig, "rig check ", &RUN_PROGRAMS, check_run_test, "rig check", DIRECTORY_ALONE);
-    add_directory(list, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, "rig check", DIRECTORY_ALONE);
-    add_directory(list, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, "rig lsp-check", DIRECTORY_ALONE);
-    add_directory(list, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, "rig lsp-check", DIRECTORY_ALONE);
+    add_directory(list, rig, "rig check ", &RUN_PROGRAMS, check_run_test, "rig check", DIRECTORY_CHECKS);
+    add_directory(list, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, "rig check", DIRECTORY_CHECKS);
+    s64 trusted = list->jobs.count;
+    add_directory(list, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, "rig lsp-check", DIRECTORY_CHECKS);
+    add_directory(list, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, "rig lsp-check",
+                  DIRECTORY_CHECKS);
+    s64 untrusted = list->jobs.count;
     add_directory(list, rig, "rig lsp-check untrusted ", &RUN_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check",
-                  DIRECTORY_ALONE);
+                  DIRECTORY_CHECKS);
     add_directory(list, rig, "rig lsp-check untrusted ", &ERROR_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check",
-                  DIRECTORY_ALONE);
+                  DIRECTORY_CHECKS);
+    need_trusted_checks(list, trusted, untrusted);
     add_test(list, "rig check --stdin of another text than the file's", "rig check", [](Job *job, Arena *a) {
         job_report(job, check_stdin_of_another_text_test(a, runner_rig));
     });
@@ -16365,7 +16411,10 @@ static String debug_test(Arena *a, String rig, String name, bool *skipped) {
                               path_absolute(a, here, program, HOST_IS_WINDOWS), expected, {}, skipped);
 }
 
-// Every program of tests/debug.
+// Every program of tests/debug, in the pool, each holding object:NAME: rig
+// builds tests/debug/NAME.rig from the root, writing .build/NAME.obj there,
+// into .build/tests/NAME[.exe], where tests/run's program of that name
+// goes too (defer, enums, switch). Each debugger runs a program of its own.
 static void add_debug_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -16377,18 +16426,21 @@ static void add_debug_tests(Job_List *list) {
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        add_test(list, string_printf(a, "tests/debug/" STR_FMT, STR_ARG(name)), "tests/debug",
-                 [](Job *job, Arena *a) {
-                     String name = *(const String *)job->data;
-                     bool skip = false;
-                     String why = debug_test(a, runner_rig, name, &skip);
-                     if (skip) {
-                         job_skip(job, string_printf(a, "debug " STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(why)));
-                     } else {
-                         job_report(job, why);
-                     }
-                 },
-                 kept_string(name));
+        s64 job = add_test(list, string_printf(a, "tests/debug/" STR_FMT, STR_ARG(name)), "tests/debug",
+                           [](Job *job, Arena *a) {
+                               String name = *(const String *)job->data;
+                               bool skip = false;
+                               String why = debug_test(a, runner_rig, name, &skip);
+                               if (skip) {
+                                   job_skip(job,
+                                            string_printf(a, "debug " STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(why)));
+                               } else {
+                                   job_report(job, why);
+                               }
+                           },
+                           kept_string(name));
+        job_in_pool(list, job);
+        job_hold(list, job, string_printf(a, "object:" STR_FMT, STR_ARG(name)));
     }
     array_free(&names);
 }
