@@ -3243,8 +3243,8 @@ static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool stateme
 }
 
 // Adds the members of `members` (lsp_members' of `type`) that the word
-// matches, each sorted by its place: a struct's own, 0 and its order, four
-// digits, then those using fields bring, 1 and theirs, so that the
+// matches, each sorted by its place (lsp_member_sort): a struct's own, 0
+// and its order, then those using fields bring, 1 and theirs, so that the
 // struct's order shows. One with no declaration is an Operating_System
 // member, or an array's, a view's, a resizable array's or a string's
 // built-in member (count, data; a resizable array's allocated and
@@ -3254,7 +3254,7 @@ static void lsp_add_members(Lsp_Completion *c, Lsp_Type type, Array<Lsp_Member> 
     for (s64 i = 0; i < members.count; i++) {
         const Lsp_Member *m = &members[i];
         if (!lsp_matches(m->name, c->word)) continue;
-        String sort = string_printf(&c->s->scratch, "%d%04d", m->through_using ? 1 : 0, (int)m->order);
+        String sort = lsp_member_sort(&c->s->scratch, m->through_using, m->order);
         s32 kind = m->declaration >= 0                         ? lsp_completion_kind(x->declarations[m->declaration].kind)
                    : string_eq(type.text, str(OPERATING_SYSTEM)) ? LSP_ITEM_ENUM_MEMBER
                                                                  : LSP_ITEM_FIELD;

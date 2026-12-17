@@ -5,8 +5,8 @@
 // own in order and then the one its using field brings; next. the same,
 // through the pointer; steer(ships[0], . the enum steer's second
 // parameter is, by steer's name; sh at a statement's start, the names
-// visible where the line was typed (count, declared below, isn't), by
-// their tiers, and push_context, the one keyword that holds an s then an
+// visible where the line was typed, by their tiers, and push_context,
+// the one keyword that holds an s then an
 // h; a case's bare . the tagged union's members, all of them; context. the
 // fields of Preload's Context, data in Preload's module.rig; #lo the
 // directive that starts a declaration there. Inside a comment, nothing.
@@ -14,8 +14,10 @@
 // it_index, with its type; ships. the built-in members of a resizable
 // array; Operating_System. its members; x := cas, a value's place, the
 // keyword cast, a value, not case; steer(#ca the directives that match,
-// not only those that start a statement; and sh after a string with an
-// é, its range in UTF-16 units, the é one.
+// not only those that start a statement; sh after a string with an é,
+// its range in UTF-16 units, the é one; and coun typed on a line before
+// count's statement, nothing, as count is declared below it, and on a
+// line after it, count.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{"textDocument":{"completion":{"completionItem":{"documentationFormat":["markdown","plaintext"]}}}},"initializationOptions":{"check":"onSave"}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
@@ -60,5 +62,11 @@
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":25},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    x := \"\u00e9\"; sh"}]}}
 {"jsonrpc":"2.0","id":17,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":16}}}
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":26},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":16}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":27},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    coun"}]}}
+{"jsonrpc":"2.0","id":18,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":8}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":28},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":8}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":29},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":25,"character":25}},"text":"\n    coun"}]}}
+{"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":26,"character":8}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":30},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":26,"character":8}},"text":""}]}}
 {"jsonrpc":"2.0","id":99,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

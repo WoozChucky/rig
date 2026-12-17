@@ -462,7 +462,8 @@ s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, co
 // - ARGUMENT: the type of the parameter of the callee (lsp_callee) the
 //   argument fills, as written, `Mode`, a ..T parameter's T for every
 //   argument from it on (lsp_parameter_type), so that a pointer's or an
-//   array's, which lsp_members gives none of, has none.
+//   array's, which lsp_members gives none of, has none; Operating_System,
+//   which no declaration of the index is, with declaration -1.
 // False for NONE, and where the type isn't known. A text made is in `a`.
 bool lsp_expected_type(Arena *a, const Lsp_Index *x, s32 file, s64 offset, Array<Lsp_Name> names,
                        const Lsp_Edit *edits, s64 count, const Lsp_Before *b, Lsp_Expected e, Lsp_Type *out);
@@ -518,6 +519,12 @@ struct Lsp_Completion_Item {
 // shorter text before a longer one it starts: the order the editor shows
 // them in when nothing is typed.
 void lsp_sort_items(Array<Lsp_Completion_Item> *items);
+
+// The sort text of a member (an Lsp_Member) in a members list, in `a`: 0
+// for a struct's own, 1 for one its `using` fields bring, then its order,
+// ten digits, as wide as any s32's, so that sorted as text the list keeps
+// its order, a module's of thousands of names too.
+String lsp_member_sort(Arena *a, bool through_using, s32 order);
 
 // A CompletionList, written into `w` as the value of the caller's "result"
 // key: {"isIncomplete":B,"items":[...]}, each item, in the array's order,

@@ -1163,14 +1163,21 @@ bool lsp_expected_type(Arena *a, const Lsp_Index *x, s32 file, s64 offset, Array
     }
     case LSP_EXPECT_ARGUMENT: {
         s32 callee = lsp_callee(a, x, file, names, edits, count, b, e.last, e.last + 1);
-        s32 d = lsp_parameter_type(x, callee, e.argument);
-        if (d < 0) return false;
-        // lsp_parameter_type gave one, so the callee has parameters, and
-        // an argument past the last is its ..T one's.
+        if (callee < 0 || callee >= x->declarations.count || e.argument < 0) return false;
         const Lsp_Index_Declaration *p = &x->declarations[callee];
-        s64 k = e.argument < p->parameters.count ? e.argument : p->parameters.count - 1;
+        s64 n = p->parameters.count;
+        if (n == 0) return false;
+        // An argument past the last parameter is its ..T one's, if it is
+        // one.
+        s64 k = e.argument < n ? e.argument : n - 1;
         String type = lsp_display_type(p->parameters[k]);
-        if (lsp_has_prefix(type, "..")) type = string_slice(type, 2, type.count - 2);
+        bool variadic = lsp_has_prefix(type, "..");
+        if (e.argument >= n && !variadic) return false;
+        if (variadic) type = string_slice(type, 2, type.count - 2);
+        // Operating_System, predeclared, is no declaration of the index:
+        // its parameter_types entry is -1, as a result of it is (RETURN).
+        s32 d = lsp_parameter_type(x, callee, e.argument);
+        if (d < 0 && !string_eq(type, str(OPERATING_SYSTEM))) return false;
         *out = {type, d, -1, false};
         return true;
     }
@@ -1217,6 +1224,10 @@ static int lsp_compare_items(const void *a, const void *b) {
 
 void lsp_sort_items(Array<Lsp_Completion_Item> *items) {
     if (items->count > 1) qsort(items->data, (size_t)items->count, sizeof(Lsp_Completion_Item), lsp_compare_items);
+}
+
+String lsp_member_sort(Arena *a, bool through_using, s32 order) {
+    return string_printf(a, "%d%010d", through_using ? 1 : 0, (int)order);
 }
 
 void lsp_write_completion_list(Json_Writer *w, bool incomplete, Array<Lsp_Completion_Item> items) {

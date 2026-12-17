@@ -1829,6 +1829,33 @@ TEST(lsp_expected_types) {
     CHECK(!comp_expected(&a, x, in_main, "unknown(.", &t));
     CHECK(!comp_expected(&a, x, in_main, "x := .", &t));
     lsp_index_free(x);
+
+    // An Operating_System parameter, which no declaration of the index is,
+    // as a `return .`'s result of it: pick's os, with no parameter_types
+    // at all, and two's, -1 beside m's Mode. An argument past them has
+    // none still.
+    x = nav_read(
+        &a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0}],"
+                "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
+                "\"declarations\":["
+                "{\"name\":\"Mode\",\"kind\":\"enum\",\"file\":0,\"at\":0,\"range\":[0,20],"
+                "\"visibility\":\"export\",\"display\":\"Mode :: enum { FAST; }\"},"
+                "{\"name\":\"pick\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,60],"
+                "\"visibility\":\"export\",\"display\":\"pick :: (os: Operating_System)\","
+                "\"parameters\":[\"os: Operating_System\"]},"
+                "{\"name\":\"two\",\"kind\":\"procedure\",\"file\":0,\"at\":70,\"range\":[70,110],"
+                "\"visibility\":\"export\",\"display\":\"two :: (m: Mode, os: Operating_System)\","
+                "\"parameters\":[\"m: Mode\",\"os: Operating_System\"],\"parameter_types\":[0,-1]}]}"));
+    if (x) {
+        CHECK(comp_expected(&a, x, 0, "pick(.", &t));
+        check_type(t, "Operating_System", -1, -1, false);
+        CHECK(comp_expected(&a, x, 0, "two(.FAST, .", &t));
+        check_type(t, "Operating_System", -1, -1, false);
+        CHECK(comp_expected(&a, x, 0, "two(.", &t));
+        check_type(t, "Mode", 0, -1, false);
+        CHECK(!comp_expected(&a, x, 0, "pick(.WINDOWS, .", &t));
+        lsp_index_free(x);
+    }
     arena_free(&a);
 }
 
@@ -1868,6 +1895,15 @@ TEST(lsp_completion_items_written) {
     CHECK_EQ(items.count, 6);
     for (s64 i = 0; i < items.count && i < 6; i++) CHECK_STR(items[i].label, sorted[i]);
     array_free(&items);
+
+    // A member's sort text: its order as wide as any, so that a module of
+    // thousands of names keeps it, 10000 after 9999, not after 1000; a
+    // struct's own before those its using fields bring.
+    CHECK_STR(lsp_member_sort(&a, false, 2), "00000000002");
+    CHECK_STR(lsp_member_sort(&a, true, 0), "10000000000");
+    CHECK(lsp_compare_strings(lsp_member_sort(&a, false, 1001), lsp_member_sort(&a, false, 10000)) < 0);
+    CHECK(lsp_compare_strings(lsp_member_sort(&a, false, 9999), lsp_member_sort(&a, false, 10000)) < 0);
+    CHECK(lsp_compare_strings(lsp_member_sort(&a, false, 2147483647), lsp_member_sort(&a, true, 0)) < 0);
 
     // The kinds, and the keywords that are values.
     CHECK_EQ(lsp_completion_kind(LSP_DECL_PROCEDURE), 3);
@@ -1946,17 +1982,22 @@ TEST(lsp_completion_before_any_answer) {
     // is answered at once, from what needs no index: at a statement's start
     // in main's body, `sh`, the keywords and built-in names that hold an s
     // then an h, push_context alone; incomplete, as the check's answer will
-    // know more.
+    // know more. A member's place has none, though Operating_System, a
+    // built-in name, needs no index: an empty list, incomplete.
     Checks_Test t;
     checks_begin(&t, "lsp_completion_before_any_answer", "sleep", "2000");
-    programs_write(&t.arena, t.folder, "main.rig", "main :: () { sh }\n");
+    programs_write(&t.arena, t.folder, "main.rig", "main :: () { sh }\nf :: () { Operating_System. }\n");
     checks_loop_start(&t);
     checks_initialize(&t, "");
     checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
     programs_post(t.server, comp_request(&t.arena, 3, t.main, 0, 15));
+    programs_post(t.server, comp_request(&t.arena, 4, t.main, 1, 27));
     Lsp_Completion_Item push = comp_item(&t, "push_context", LSP_ITEM_KEYWORD, "", "5push_context", 0, 13, 15);
     String answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":" STR_FMT "}",
                                   STR_ARG(comp_list(&t, true, &push, 1)));
+    CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
+    answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":" STR_FMT "}",
+                           STR_ARG(comp_list(&t, true, nullptr, 0)));
     CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
     lsp_lock(t.lock);
     CHECK_EQ(t.seen.count, 0);  // the check hasn't ended
@@ -2069,17 +2110,20 @@ TEST(lsp_completion_untaken_branch_last) {
 TEST(lsp_completion_module) {
     // J names the module shapes, lib/shapes/module.rig, a read-only file
     // (its string at 13 targets it): after `J.`, its public names, Circle,
-    // not Hidden, #scope_module there; incomplete, though the index read
-    // main.rig as it is: the word, empty, may still grow into `__`, and
-    // the module's `__` names are left out until it does.
-    const char *main_text = "J :: #import \"shapes\";\nmain :: () { J. }\n";
-    const char *shapes_text = "Circle :: struct { r: int; }\n#scope_module\nHidden :: struct { x: int; }\n";
+    // not Hidden, #scope_module there, nor __internal, a `__` name;
+    // incomplete, though the index read main.rig as it is: the word, empty,
+    // may still grow into `__`, and the module's `__` names are left out
+    // until it does. After `J.__`, __internal, complete.
+    const char *main_text = "J :: #import \"shapes\";\nmain :: () { J. }\nf :: () { J.__ }\n";
+    const char *shapes_text =
+        "Circle :: struct { r: int; }\n__internal :: () {}\n#scope_module\nHidden :: struct { x: int; }\n";
     Checks_Test t;
     checks_begin(&t, "lsp_completion_module", "index");
     programs_write(&t.arena, t.folder, "main.rig", main_text);
     programs_write(&t.arena, t.folder, "lib/shapes/module.rig", shapes_text);
     String shapes_path = programs_path(&t.arena, t.folder, "lib/shapes/module.rig");
-    CHECK_EQ(nav_offset(shapes_text, 2, 0), 43);
+    CHECK_EQ(nav_offset(shapes_text, 1, 0), 29);
+    CHECK_EQ(nav_offset(shapes_text, 3, 0), 63);
     checks_write_index(&t, "main",
                        string_printf(&t.arena,
                                      "{\"files\":[" STR_FMT "," STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,"
@@ -2089,16 +2133,22 @@ TEST(lsp_completion_module) {
                                      "\"visibility\":\"file\",\"display\":\"J :: #import \\\"shapes\\\"\"},"
                                      "{\"name\":\"Circle\",\"kind\":\"struct\",\"file\":1,\"at\":0,\"range\":[0,28],"
                                      "\"visibility\":\"export\",\"display\":\"Circle :: struct { r: int; }\"},"
-                                     "{\"name\":\"Hidden\",\"kind\":\"struct\",\"file\":1,\"at\":43,\"range\":[43,71],"
+                                     "{\"name\":\"__internal\",\"kind\":\"procedure\",\"file\":1,\"at\":29,"
+                                     "\"range\":[29,48],\"visibility\":\"export\",\"display\":\"__internal :: ()\"},"
+                                     "{\"name\":\"Hidden\",\"kind\":\"struct\",\"file\":1,\"at\":63,\"range\":[63,91],"
                                      "\"visibility\":\"module\",\"display\":\"Hidden :: struct { x: int; }\"}],"
                                      "\"strings\":[[0,13,8,1]]}",
                                      STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)),
                                      STR_ARG(comp_index_file(&t.arena, shapes_path, shapes_text, false, 1))));
     checks_initialize(&t, "");
     programs_run(t.server);
-    Lsp_Completion_Item circle = comp_item(&t, "Circle", LSP_ITEM_STRUCT, "Circle :: struct { r: int; }", "00000", 1,
-                                           15, 15, shapes_path, 0);
+    Lsp_Completion_Item circle = comp_item(&t, "Circle", LSP_ITEM_STRUCT, "Circle :: struct { r: int; }",
+                                           "00000000000", 1, 15, 15, shapes_path, 0);
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 15)), nav_answer(&t, 3, comp_list(&t, true, &circle, 1)));
+    Lsp_Completion_Item internal = comp_item(&t, "__internal", LSP_ITEM_FUNCTION, "__internal :: ()", "00000000001",
+                                             2, 12, 14, shapes_path, 29);
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 4, t.main, 2, 14)),
+              nav_answer(&t, 4, comp_list(&t, false, &internal, 1)));
     checks_end(&t);
 }
 
@@ -2164,22 +2214,23 @@ TEST(lsp_completion_context) {
     checks_initialize(&t, "");
     programs_run(t.server);
     Lsp_Completion_Item fields[] = {
-        comp_item(&t, "allocator", LSP_ITEM_FIELD, "allocator: Allocator", "00000", 1, 12, 12, preload, p(2, 4)),
-        comp_item(&t, "temporary_storage", LSP_ITEM_FIELD, "temporary_storage: *Temporary_Storage", "00001", 1, 12,
-                  12, preload, p(3, 4)),
-        comp_item(&t, "allocation_location", LSP_ITEM_FIELD, "allocation_location: Source_Code_Location", "00002",
+        comp_item(&t, "allocator", LSP_ITEM_FIELD, "allocator: Allocator", "00000000000", 1, 12, 12, preload,
+                  p(2, 4)),
+        comp_item(&t, "temporary_storage", LSP_ITEM_FIELD, "temporary_storage: *Temporary_Storage", "00000000001", 1,
+                  12, 12, preload, p(3, 4)),
+        comp_item(&t, "allocation_location", LSP_ITEM_FIELD, "allocation_location: Source_Code_Location", "00000000002",
                   1, 12, 12, preload, p(4, 4)),
     };
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 12)), nav_answer(&t, 3, comp_list(&t, false, fields, 3)));
     Lsp_Completion_Item allocator[] = {
-        comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000", 2, 22, 22, preload, p(0, 22)),
-        comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00001", 2, 22, 22, preload, p(0, 33)),
+        comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000000000", 2, 22, 22, preload, p(0, 22)),
+        comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00000000001", 2, 22, 22, preload, p(0, 33)),
     };
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 4, t.main, 2, 22)),
               nav_answer(&t, 4, comp_list(&t, false, allocator, 2)));
     Lsp_Completion_Item state[] = {
-        comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000", 3, 12, 12, preload, p(0, 22)),
-        comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00001", 3, 12, 12, preload, p(0, 33)),
+        comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000000000", 3, 12, 12, preload, p(0, 22)),
+        comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00000000001", 3, 12, 12, preload, p(0, 33)),
     };
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 5, t.main, 3, 12)), nav_answer(&t, 5, comp_list(&t, false, state, 2)));
 
