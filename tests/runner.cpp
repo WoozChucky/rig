@@ -437,8 +437,8 @@
 // NAME.gdb.expect or NAME.cdb.expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which the
-// section asks for from its start for every program the runner starts
+// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which each
+// tests/raylib program's job asks for, for its own programs alone
 // (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
 // OpenGL whatever the X server's is; and on both
@@ -15374,9 +15374,10 @@ static String vendor_cannot_write_test(Arena *a, String rig) {
 // vendor_without_a_cache_directory: with RIG_CACHE and the host's variables
 // unset (cache_variables_unset), and put back after, rig vendor in a project
 // whose copies are all there needs no cache, as a fresh clone that commits
-// modules/ has none: 0, each said vendored already. Once rig get adds chess,
-// a line to copy, it's cache_directory's reason, exit 1, with modules/ as
-// it was.
+// modules/ has none: 0, each said vendored already. Then rig get adds chess,
+// a line to copy, into the case's own cache, which RIG_CACHE names again
+// once the variables are put back. With them unset again, rig vendor gives
+// cache_directory's reason, exit 1, with modules/ as it was.
 static String vendor_without_a_cache_directory_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "vendor-no-cache");
     String app = {};
@@ -15395,6 +15396,8 @@ static String vendor_without_a_cache_directory_test(Arena *a, String rig) {
     if (why.count) return why;
     if (!rig_get(a, rig, app, &r, &why, "chess", "v1.1.0")) return why;
     if (r.exit_code != 0) return with_stderr(a, str("rig get of chess v1.1.0 failed"), r.err);
+    why = expect_cache(a, c.cache, json_trees(a, CHESS_V110));
+    if (why.count) return why;
     cache_variables_unset(a, saved);
     started = run_rig_in(a, rig, app, &r, &why, "vendor");
     cache_variables_restore(a, saved);
@@ -15722,11 +15725,12 @@ struct Lock_Test {
 // programs it builds and writes all it writes, so holding no key for
 // them; every variable it changes (RIG_CACHE, the cache_variables_unset
 // cases' and SSL_CERT_FILE) is changed for its own programs alone
-// (variable_set). Each needs the test archives' job, `archives`, which the
-// cases fetch from, and which fills bad_archives for
-// fetch_refuses_bad_archives. The network cases hold tests/network, as
-// tests/network's tests do (add_network_tests), so they fetch from
-// github.com one at a time, never beside those tests' timed waits.
+// (variable_set). Each case but the network ones needs the test archives'
+// job, `archives`, which they fetch from, and which fills bad_archives for
+// fetch_refuses_bad_archives. The network cases need nothing, but hold
+// tests/network, as tests/network's tests do (add_network_tests), so they
+// fetch from github.com one at a time, never beside those tests' timed
+// waits.
 static void add_lock_tests(Job_List *list, s64 archives) {
     static const Lock_Test cases[] = {
         {"fetch_fills_the_cache", fetch_fills_the_cache_test},

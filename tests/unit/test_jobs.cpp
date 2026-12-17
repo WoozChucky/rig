@@ -397,10 +397,14 @@ TEST(jobs_option) {
 }
 
 // A job of jobs_environment_is_the_jobs: by its number, sets
-// RIG_TEST_CHILD to "zero" for its programs, unsets it, leaves it, or sets
-// it twice, the second ("again") winning; pauses, so that with several
-// workers the jobs overlap; then prints its number, the value job_variable
-// gives, and the value its program, unit-tests --print-variable, saw.
+// RIG_TEST_CHILD to "zero" for its programs, unsets it, leaves it, sets it
+// twice, the second ("again") winning, then changes another variable after
+// it, sets it then unsets it, or unsets it then sets it ("five"): the last
+// change to a name wins, as the runner's cases rely on when they put a
+// variable back. Pauses, so that with several workers the jobs overlap;
+// then prints its number, the value job_variable gives, and the value its
+// program, unit-tests --print-variable, saw. On Windows job_variable is
+// asked in other letters' case, which names the same variable there.
 static void environment_job(Job *job, Arena *a) {
     String name = str("RIG_TEST_CHILD");
     switch (job->number) {
@@ -413,13 +417,23 @@ static void environment_job(Job *job, Arena *a) {
     case 3:
         job_variable_set(name, str("three"), false);
         job_variable_set(name, str("again"), false);
+        job_variable_set(str("RIG_TEST_CHILD_UTF8"), str("other"), false);
+        break;
+    case 4:
+        job_variable_set(name, str("four"), false);
+        job_variable_set(name, {}, true);
+        break;
+    case 5:
+        job_variable_set(name, {}, true);
+        job_variable_set(name, str("five"), false);
         break;
     default:
         break;
     }
     pause_for(50);
+    String asked = str(HOST_IS_WINDOWS ? "rig_test_child" : "RIG_TEST_CHILD");
     String value = {};
-    if (!job_variable(a, name, &value)) value = str("(unset)");
+    if (!job_variable(a, asked, &value)) value = str("(unset)");
     Array<String> argv = helper_argv(a, "--print-variable", "RIG_TEST_CHILD");
     Process_Result r = {};
     bool ran = os_run_for(a, argv, {}, 30, &r);
@@ -431,24 +445,31 @@ static void environment_job(Job *job, Arena *a) {
 TEST(jobs_environment_is_the_jobs) {
     // Each job's changes reach its own programs alone, and end with it:
     // with one worker the jobs run one after the other on this thread, so
-    // job 2, after two that changed RIG_TEST_CHILD, gets this process's;
-    // with four they run at once. This process's own environment is never
-    // changed, and outside a job job_variable reads it.
+    // job 2, after two that changed RIG_TEST_CHILD, gets this process's,
+    // and once the last has ended, so does the next program this thread
+    // starts; with four they run at once. This process's own environment
+    // is never changed, and outside a job job_variable reads it.
     Jobs_Test t;
     Arena a = arena_make();
     Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
     variable_set(&a, "RIG_TEST_CHILD", "process");
+    Array<String> argv = helper_argv(&a, "--print-variable", "RIG_TEST_CHILD");
     s32 workers[2] = {1, 4};
     for (s32 w : workers) {
         jobs_begin(&t);
         Job_List list = {};
-        for (s64 k = 0; k < 4; k++) {
+        for (s64 k = 0; k < 6; k++) {
             job_in_pool(&list, job_add(&list, str("environment"), "test", environment_job, nullptr, k));
         }
         run_jobs(&list, w, nullptr, nullptr, note_printed, &t);
-        CHECK_STR(jobs_texts(&t), "0: zero zero\n1: (unset) (unset)\n2: process process\n3: again again\n");
+        CHECK_STR(jobs_texts(&t), "0: zero zero\n1: (unset) (unset)\n2: process process\n3: again again\n"
+                                  "4: (unset) (unset)\n5: five five\n");
         jobs_end(&t, &list);
+        Process_Result r = {};
+        CHECK(os_run_for(&a, argv, {}, 30, &r));
+        CHECK_STR(r.out, "process\n");
     }
+    array_free(&argv);
     String value = {};
     CHECK(job_variable(&a, str("RIG_TEST_CHILD"), &value));
     CHECK_STR(value, "process");
