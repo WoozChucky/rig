@@ -994,12 +994,11 @@ static void file_job(Job *job, Arena *a) {
 // --in-file FILE [FILTER], a job each (tests/jobs.h), N of them at once,
 // and prints what a run in one process prints: each file's SKIP and FAIL
 // lines whole, in the files' registration order, then the summary. Gives
-// the run's exit status. Not
-// threads in this process: the compiler keeps its state in globals (the
-// interpreter's, the checker's, LLVM's, net.cpp's network gate), and
-// so does the harness (current_test_failed), so two tests can't run in
-// one process at once. A file's tests never count on another file's
-// having run first.
+// the run's exit status. Not threads in this process: the compiler keeps
+// its state in globals (the interpreter's, the checker's, LLVM's,
+// net.cpp's network gate), and so does the harness (current_test_failed),
+// so two tests can't run in one process at once. A file's tests never
+// count on another file's having run first.
 static int run_files(Arena *a, Array<const char *> files, Array<s64> chosen, const char *filter, s32 workers) {
     if (!lsp_executable_path(a, &file_jobs_self)) {
         fprintf(stderr, "unit-tests: can't find its own executable: " STR_FMT "\n", STR_ARG(os_error_message(a)));
@@ -1015,7 +1014,8 @@ static int run_files(Arena *a, Array<const char *> files, Array<s64> chosen, con
     // handle closes (os_run_for), so what they started too. On Linux a
     // program a file's process started with a time limit is in a process
     // group of its own, which the file's process's end doesn't reach: it
-    // runs on, to its own end or its time limit.
+    // runs on to its own end, its time limit gone with the file's process,
+    // which kept it (os_run_for).
     char pid[32];
     snprintf(pid, sizeof pid, "%lld", (long long)getpid());
     setenv("RIG_UNIT_TESTS_PARENT", pid, 1);
