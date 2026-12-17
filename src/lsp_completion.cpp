@@ -465,19 +465,23 @@ static s32 lsp_branch_at(const Lsp_Index *x, s32 file, s64 offset) {
     return -1;
 }
 
-// Whether a module's declaration `d` is public, as the files that import
-// the module see it (checker.cpp's public_name): `export`, and no named
-// import, which a module never shares; a `__` name, the runtime's, only
-// `with_double_underscore`; and none in an #if branch not taken.
-static bool lsp_public(const Lsp_Index *x, const Lsp_Index_Declaration *d, bool with_double_underscore) {
-    if (d->visibility != LSP_VISIBILITY_EXPORT || d->kind == LSP_DECL_MODULE) return false;
-    if (!with_double_underscore && lsp_has_prefix(d->name, "__")) return false;
-    return lsp_branch_at(x, d->file, d->at) < 0;
-}
-
 // The module of the files declaration `d` of `x` is in, or -1.
 static s32 lsp_module_of(const Lsp_Index *x, const Lsp_Index_Declaration *d) {
     return x->files[d->file].module;
+}
+
+// Whether a module's declaration `d` is public, as the files that import
+// the module see it (checker.cpp's public_name): `export`, or
+// `#scope_module` in the program's own module, 0, where it means
+// `#scope_export` (spec 2.14, public_in), and no named import, which a
+// module never shares; a `__` name, the runtime's, only
+// `with_double_underscore`; and none in an #if branch not taken.
+static bool lsp_public(const Lsp_Index *x, const Lsp_Index_Declaration *d, bool with_double_underscore) {
+    bool exported = d->visibility == LSP_VISIBILITY_EXPORT ||
+                    (d->visibility == LSP_VISIBILITY_MODULE && lsp_module_of(x, d) == 0);
+    if (!exported || d->kind == LSP_DECL_MODULE) return false;
+    if (!with_double_underscore && lsp_has_prefix(d->name, "__")) return false;
+    return lsp_branch_at(x, d->file, d->at) < 0;
 }
 
 // The struct named `name` among the top-level declarations of the files of
@@ -494,16 +498,27 @@ static s32 lsp_preload_struct(const Lsp_Index *x, const char *name) {
     return -1;
 }
 
-// The members of struct or union `declaration` (lsp_members' order),
-// added to *out: its own, `order` from 0; then, depth by depth, the
-// members of the structs and unions its `using` fields are (spec 5.12),
-// `through_using`, `order` from 0 again; each name once, the first, and
-// each struct once, so a using that comes back to one ends there.
-static void lsp_struct_members(const Lsp_Index *x, s32 declaration, Array<Lsp_Member> *out) {
+// Adds struct or union `s` to *level, unless *reached holds it already:
+// each struct is walked once.
+static void lsp_reach(Array<s32> *reached, Array<s32> *level, s32 s) {
+    for (s64 r = 0; r < reached->count; r++) {
+        if ((*reached)[r] == s) return;
+    }
+    array_add(reached, s);
+    array_add(level, s);
+}
+
+// The members of the `count` structs and unions at `first`, together
+// (lsp_members' order, one struct's; a scope's using parameters', in
+// parameter order, spec 3.21), added to *out: their own, `order` from 0;
+// then, depth by depth, the members of the structs and unions their
+// `using` fields are (spec 5.12), `through_using`, `order` from 0 again;
+// each name once, the first, and each struct once, so a using that comes
+// back to one ends there.
+static void lsp_struct_members(const Lsp_Index *x, const s32 *first, s64 count, Array<Lsp_Member> *out) {
     Table<bool> seen = {};
     Array<s32> level = {}, next = {}, reached = {};
-    array_add(&level, declaration);
-    array_add(&reached, declaration);
+    for (s64 i = 0; i < count; i++) lsp_reach(&reached, &level, first[i]);
     bool own = true;
     s32 order = 0;
     while (level.count > 0) {
@@ -520,12 +535,7 @@ static void lsp_struct_members(const Lsp_Index *x, s32 declaration, Array<Lsp_Me
                 s32 inner = m->type_declaration;
                 if (!m->is_using || inner < 0) continue;
                 Lsp_Declaration_Kind kind = x->declarations[inner].kind;
-                if (kind != LSP_DECL_STRUCT && kind != LSP_DECL_UNION) continue;
-                bool again = false;
-                for (s64 r = 0; r < reached.count && !again; r++) again = reached[r] == inner;
-                if (again) continue;
-                array_add(&reached, inner);
-                array_add(&next, inner);
+                if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) lsp_reach(&reached, &next, inner);
             }
         }
         // Those using fields bring are numbered apart, on from one depth to
@@ -592,6 +602,7 @@ void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_doubl
     // and two that hold one offset nest, so from the last entry back they
     // come innermost first.
     Array<Lsp_Member> brought = {};
+    Array<s32> structs = {};
     for (s64 i = x->scopes.count - 1; i >= 0; i--) {
         const Lsp_Index_Scope *s = &x->scopes[i];
         if (s->file != file || offset < s->start || offset >= s->end) continue;
@@ -602,19 +613,22 @@ void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_doubl
             const Lsp_Index_Implicit *m = &s->implicit[k];
             lsp_add_name(&v, Lsp_Name{m->name, LSP_NAME_IMPLICIT, -1, LSP_TIER_SCOPE, m->type, m->declaration});
         }
-        // A using parameter's struct's members (spec 3.21), after the
-        // scope's own names, which hide them.
+        // The members the using parameters' structs bring (spec 3.21),
+        // after the scope's own names, which hide them: those structs
+        // together, depth by depth, in parameter order.
+        structs.count = 0;
         for (s64 k = 0; k < s->names.count; k++) {
             const Lsp_Index_Declaration *d = &x->declarations[s->names[k].declaration];
             if (d->kind != LSP_DECL_PARAMETER || !d->is_using || d->type_declaration < 0) continue;
             Lsp_Declaration_Kind kind = x->declarations[d->type_declaration].kind;
-            if (kind != LSP_DECL_STRUCT && kind != LSP_DECL_UNION) continue;
-            brought.count = 0;
-            lsp_struct_members(x, d->type_declaration, &brought);
-            for (s64 m = 0; m < brought.count; m++) lsp_add_declaration(&v, x, brought[m].declaration, LSP_TIER_SCOPE);
+            if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) array_add(&structs, d->type_declaration);
         }
+        brought.count = 0;
+        lsp_struct_members(x, structs.data, structs.count, &brought);
+        for (s64 m = 0; m < brought.count; m++) lsp_add_declaration(&v, x, brought[m].declaration, LSP_TIER_SCOPE);
     }
     array_free(&brought);
+    array_free(&structs);
 
     // The top level, by check_visible_names' tiers.
     s32 module = file >= 0 && file < x->files.count ? x->files[file].module : -1;
@@ -701,8 +715,9 @@ bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Typ
             value = string_slice(d->display, skip, d->display.count - skip);
         }
         // An array's value (`[2]Ship.{...}`) is no value of the struct its
-        // type peels to.
-        if (lsp_has_prefix(value, "[")) return false;
+        // type peels to, and a pointer type's alias (`PS :: *Ship`) no
+        // name of it.
+        if (lsp_has_prefix(value, "[") || lsp_has_prefix(value, "*")) return false;
         bool alias = string_eq(value, type);
         if (!alias && value.count > type.count && value.data[value.count - type.count - 1] == '.') {
             String tail = string_slice(value, value.count - type.count, type.count);
@@ -791,7 +806,7 @@ static s32 lsp_member_declaration(const Lsp_Index *x, const Lsp_Follow *f, Strin
     Lsp_Declaration_Kind kind = x->declarations[t->declaration].kind;
     if (kind != LSP_DECL_STRUCT && kind != LSP_DECL_UNION) return -1;
     Array<Lsp_Member> members = {};
-    lsp_struct_members(x, t->declaration, &members);
+    lsp_struct_members(x, &t->declaration, 1, &members);
     s32 found = -1;
     for (s64 i = 0; i < members.count && found < 0; i++) {
         if (string_eq(members[i].name, name)) found = members[i].declaration;
@@ -976,12 +991,15 @@ bool lsp_chain_type(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> name
 }
 
 // Whether declaration `id` is something to call: a procedure, or a value
-// whose display's type is a procedure's, `f: (int) -> int`.
+// whose display's type is a procedure's, `f: (int) -> int`. A constant is
+// neither: a procedure is declared only at the top level, and a constant
+// whose value starts with '(' is a procedure type's alias, `CB :: (int) ->
+// int`, or a value, `SIZE :: (4 * 1024)`.
 static bool lsp_callable(const Lsp_Index *x, s32 id) {
     const Lsp_Index_Declaration *d = &x->declarations[id];
     if (d->kind == LSP_DECL_PROCEDURE) return true;
     if (d->kind != LSP_DECL_GLOBAL && d->kind != LSP_DECL_LOCAL && d->kind != LSP_DECL_PARAMETER &&
-        d->kind != LSP_DECL_FIELD && d->kind != LSP_DECL_CONSTANT) {
+        d->kind != LSP_DECL_FIELD) {
         return false;
     }
     return lsp_has_prefix(lsp_display_type(d->display), "(");
@@ -1023,14 +1041,15 @@ static void lsp_values_of(const Lsp_Index *x, s32 declaration, bool all, Array<L
     }
 }
 
-void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected, Array<Lsp_Member> *out) {
+void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected, bool with_double_underscore,
+                 Array<Lsp_Member> *out) {
     out->count = 0;
     if (type.module >= 0) {
         if (expected != LSP_EXPECT_NONE) return;
         s32 order = 0;
         for (s64 i = 0; i < x->declarations.count; i++) {
             const Lsp_Index_Declaration *d = &x->declarations[i];
-            if (lsp_module_of(x, d) != type.module || !lsp_public(x, d, false)) continue;
+            if (lsp_module_of(x, d) != type.module || !lsp_public(x, d, with_double_underscore)) continue;
             array_add(out, Lsp_Member{d->name, (s32)i, d->display, order++, false});
         }
         return;
@@ -1067,7 +1086,7 @@ void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind 
     }
     if (type.declaration < 0) return;
     Lsp_Declaration_Kind kind = x->declarations[type.declaration].kind;
-    if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) lsp_struct_members(x, type.declaration, out);
+    if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) lsp_struct_members(x, &type.declaration, 1, out);
 }
 
 s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument) {

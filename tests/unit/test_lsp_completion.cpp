@@ -760,6 +760,22 @@ static void check_name(Array<Lsp_Name> names, const char *name, Lsp_Tier tier, L
     CHECK_EQ(names[i].declaration, declaration);
 }
 
+// The names of `type`'s members, as lsp_members lists them into *members,
+// joined by commas, in the arena.
+static String comp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected,
+                           Array<Lsp_Member> *members, bool with_double_underscore = false) {
+    lsp_members(a, x, type, expected, with_double_underscore, members);
+    Array<u8> joined = {};
+    for (s64 i = 0; i < members->count; i++) {
+        if (i > 0) array_add(&joined, (u8)',');
+        String name = (*members)[i].name;
+        for (s64 k = 0; k < name.count; k++) array_add(&joined, name.data[k]);
+    }
+    String s = string_copy(a, String{joined.data, joined.count});
+    array_free(&joined);
+    return s;
+}
+
 TEST(lsp_visible_names_scopes) {
     Arena a = arena_make();
     Lsp_Index *x = comp_index(&a);
@@ -830,9 +846,53 @@ TEST(lsp_visible_names_scopes) {
     CHECK_EQ(comp_find(names, "n"), -1);
     // Nor are an enum's members, outside its braces.
     CHECK_EQ(comp_find(names, "FAST"), -1);
+    lsp_index_free(x);
+
+    // f :: (using a: *A, using b: *B) with A :: struct { using e: Entity; },
+    // Entity :: struct { id: int; } and B :: struct { id: string; }, its
+    // body [50, 100): the structs of both together at depth 0, so b's id,
+    // one using away, hides Entity's, two away (spec 3.21).
+    x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,"
+                         "\"module\":0}],"
+                         "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
+                         "\"declarations\":["
+                         "{\"name\":\"A\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,9],"
+                         "\"visibility\":\"export\",\"display\":\"A :: struct { using e: Entity; }\",\"members\":[1]},"
+                         "{\"name\":\"e\",\"kind\":\"field\",\"file\":0,\"at\":1,\"range\":[1,2],"
+                         "\"display\":\"e: Entity\",\"type_declaration\":2,\"using\":true},"
+                         "{\"name\":\"Entity\",\"kind\":\"struct\",\"file\":0,\"at\":10,\"range\":[10,19],"
+                         "\"visibility\":\"export\",\"display\":\"Entity :: struct { id: int; }\",\"members\":[3]},"
+                         "{\"name\":\"id\",\"kind\":\"field\",\"file\":0,\"at\":11,\"range\":[11,12],"
+                         "\"display\":\"id: int\"},"
+                         "{\"name\":\"B\",\"kind\":\"struct\",\"file\":0,\"at\":20,\"range\":[20,29],"
+                         "\"visibility\":\"export\",\"display\":\"B :: struct { id: string; }\",\"members\":[5]},"
+                         "{\"name\":\"id\",\"kind\":\"field\",\"file\":0,\"at\":21,\"range\":[21,22],"
+                         "\"display\":\"id: string\"},"
+                         "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,100],"
+                         "\"visibility\":\"export\",\"display\":\"f :: (using a: *A, using b: *B)\"},"
+                         "{\"name\":\"a\",\"kind\":\"parameter\",\"file\":0,\"at\":38,\"range\":[36,42],\"scope\":0,"
+                         "\"display\":\"a: *A\",\"type_declaration\":0,\"using\":true},"
+                         "{\"name\":\"b\",\"kind\":\"parameter\",\"file\":0,\"at\":46,\"range\":[44,50],\"scope\":0,"
+                         "\"display\":\"b: *B\",\"type_declaration\":4,\"using\":true}],"
+                         "\"scopes\":[{\"file\":0,\"range\":[50,100],\"parent\":-1,\"names\":[[7,50],[8,50]]}]}"));
+    if (x) {
+        lsp_visible_names(x, 0, 60, false, &names);
+        const char *const in_f[] = {"a", "b", "e", "id"};
+        const s32 f_ids[] = {7, 8, 1, 5};
+        CHECK(names.count > 4);
+        if (names.count > 4) {
+            for (s64 i = 0; i < 4; i++) {
+                CHECK_STR(names[i].name, in_f[i]);
+                CHECK_EQ(names[i].tier, LSP_TIER_SCOPE);
+                CHECK_EQ(names[i].declaration, f_ids[i]);
+            }
+            CHECK_EQ(names[4].tier, LSP_TIER_TOP);
+        }
+        CHECK_EQ(comp_count(names, "id"), 1);
+        lsp_index_free(x);
+    }
 
     array_free(&names);
-    lsp_index_free(x);
     arena_free(&a);
 }
 
@@ -891,6 +951,107 @@ TEST(lsp_visible_names_top_level) {
     check_name(names, "Entity", LSP_TIER_TOP, LSP_NAME_DECLARATION, 34);
     CHECK_EQ(comp_find(names, "Ship"), -1);
     CHECK_EQ(comp_find(names, "Circle"), -1);
+
+    array_free(&names);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_visible_names_modules) {
+    // The program's two files a.rig (0) and b.rig (1); Preload (module 1,
+    // file 2); the project's module shapes (module 2, file 3), with a named
+    // import J and a Gone in an #if branch the check didn't take, [40,
+    // 60); lib (module 3, file 4), which imports the program's module.
+    // a.rig imports Preload and shapes; the program's module imports
+    // shapes and lib. a.rig's #scope_file dup, b.rig's #scope_module dup,
+    // b.rig's #scope_file mine, its #scope_module shared.
+    Arena a = arena_make();
+    Lsp_Index *x = nav_read(
+        &a, str("{\"files\":["
+                "{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0,\"imports\":[1,2]},"
+                "{\"path\":\"/p/b.rig\",\"hash\":\"0000000000000002\",\"project\":true,\"module\":0,\"imports\":[]},"
+                "{\"path\":\"/rig/modules/Preload/module.rig\",\"hash\":\"0000000000000003\",\"project\":false,"
+                "\"module\":1},"
+                "{\"path\":\"/p/shapes/module.rig\",\"hash\":\"0000000000000004\",\"project\":true,\"module\":2},"
+                "{\"path\":\"/rig/modules/lib/module.rig\",\"hash\":\"0000000000000005\",\"project\":false,"
+                "\"module\":3}],"
+                "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[2,3]},"
+                "{\"name\":\"Preload\",\"file\":2,\"imports\":[]},{\"name\":\"shapes\",\"file\":3,\"imports\":[]},"
+                "{\"name\":\"lib\",\"file\":4,\"imports\":[0]}],"
+                "\"preload\":1,"
+                "\"declarations\":["
+                "{\"name\":\"dup\",\"kind\":\"global\",\"file\":0,\"at\":0,\"range\":[0,8],"
+                "\"visibility\":\"file\",\"display\":\"dup: int\"},"
+                "{\"name\":\"dup\",\"kind\":\"global\",\"file\":1,\"at\":0,\"range\":[0,8],"
+                "\"visibility\":\"module\",\"display\":\"dup: int\"},"
+                "{\"name\":\"mine\",\"kind\":\"global\",\"file\":1,\"at\":10,\"range\":[10,19],"
+                "\"visibility\":\"file\",\"display\":\"mine: int\"},"
+                "{\"name\":\"shared\",\"kind\":\"global\",\"file\":1,\"at\":20,\"range\":[20,31],"
+                "\"visibility\":\"module\",\"display\":\"shared: int\"},"
+                "{\"name\":\"Context\",\"kind\":\"struct\",\"file\":2,\"at\":0,\"range\":[0,20],"
+                "\"visibility\":\"export\",\"display\":\"Context :: struct { }\"},"
+                "{\"name\":\"Circle\",\"kind\":\"struct\",\"file\":3,\"at\":0,\"range\":[0,20],"
+                "\"visibility\":\"export\",\"display\":\"Circle :: struct { }\"},"
+                "{\"name\":\"J\",\"kind\":\"module\",\"file\":3,\"at\":21,\"range\":[21,39],"
+                "\"visibility\":\"export\",\"display\":\"J :: #import \\\"lib\\\"\"},"
+                "{\"name\":\"Gone\",\"kind\":\"struct\",\"file\":3,\"at\":50,\"range\":[50,58],"
+                "\"visibility\":\"export\",\"display\":\"Gone :: struct { }\"},"
+                "{\"name\":\"Lib_Thing\",\"kind\":\"struct\",\"file\":4,\"at\":0,\"range\":[0,20],"
+                "\"visibility\":\"export\",\"display\":\"Lib_Thing :: struct { }\"},"
+                "{\"name\":\"lib_own\",\"kind\":\"struct\",\"file\":4,\"at\":30,\"range\":[30,48],"
+                "\"visibility\":\"module\",\"display\":\"lib_own :: struct { }\"}],"
+                "\"strings\":[[3,34,5,4]],"
+                "\"unchecked\":[{\"file\":3,\"range\":[40,60],\"why\":\"if\"}]}"));
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Array<Lsp_Name> names = {};
+
+    // In a.rig: its #scope_file dup first, which hides b.rig's, then the
+    // module's; b.rig's #scope_file mine isn't a.rig's.
+    lsp_visible_names(x, 0, 100, false, &names);
+    check_name(names, "dup", LSP_TIER_TOP, LSP_NAME_DECLARATION, 0);
+    check_name(names, "shared", LSP_TIER_TOP, LSP_NAME_DECLARATION, 3);
+    CHECK(comp_find(names, "dup") < comp_find(names, "shared"));
+    CHECK_EQ(comp_find(names, "mine"), -1);
+    // Preload, imported by the file: once, an imported module's. shapes,
+    // imported by the file and the module: once. A named import is never
+    // public, nor a declaration in a branch not taken; lib's
+    // #scope_module name is lib's own.
+    check_name(names, "Context", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 4);
+    check_name(names, "Circle", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 5);
+    CHECK_EQ(comp_find(names, "J"), -1);
+    CHECK_EQ(comp_find(names, "Gone"), -1);
+    check_name(names, "Lib_Thing", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 8);
+    CHECK_EQ(comp_find(names, "lib_own"), -1);
+
+    // In b.rig: its own mine, the module's dup; the module's imports alone,
+    // and Preload, not imported, its own tier.
+    lsp_visible_names(x, 1, 100, false, &names);
+    check_name(names, "mine", LSP_TIER_TOP, LSP_NAME_DECLARATION, 2);
+    check_name(names, "dup", LSP_TIER_TOP, LSP_NAME_DECLARATION, 1);
+    check_name(names, "Circle", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 5);
+    check_name(names, "Lib_Thing", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 8);
+    check_name(names, "Context", LSP_TIER_PRELOAD, LSP_NAME_DECLARATION, 4);
+
+    // In lib, which imports the program's module: its #scope_module names
+    // are public there, as #scope_export (spec 2.14); its #scope_file ones
+    // aren't.
+    lsp_visible_names(x, 4, 100, false, &names);
+    check_name(names, "lib_own", LSP_TIER_TOP, LSP_NAME_DECLARATION, 9);
+    check_name(names, "shared", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 3);
+    check_name(names, "dup", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 1);
+    CHECK_EQ(comp_find(names, "mine"), -1);
+    CHECK_EQ(comp_find(names, "Circle"), -1);
+    check_name(names, "Context", LSP_TIER_PRELOAD, LSP_NAME_DECLARATION, 4);
+
+    // A module's names after its import's `.`, by the same rule.
+    Array<Lsp_Member> m = {};
+    CHECK_STR(comp_members(&a, x, {str("J"), -1, 2, false}, LSP_EXPECT_NONE, &m), "Circle");
+    CHECK_STR(comp_members(&a, x, {str("P"), -1, 0, false}, LSP_EXPECT_NONE, &m), "dup,shared");
+    CHECK_STR(comp_members(&a, x, {str("L"), -1, 3, false}, LSP_EXPECT_NONE, &m), "Lib_Thing");
+    array_free(&m);
 
     array_free(&names);
     lsp_index_free(x);
@@ -985,7 +1146,15 @@ TEST(lsp_declaration_types) {
                          "{\"name\":\"ORIGIN\",\"kind\":\"constant\",\"file\":0,\"at\":60,\"range\":[60,80],"
                          "\"display\":\"ORIGIN :: Ship.{}\",\"type_declaration\":0},"
                          "{\"name\":\"v\",\"kind\":\"global\",\"file\":0,\"at\":90,\"range\":[90,91],"
-                         "\"display\":\"v\"}]}"));
+                         "\"display\":\"v\"},"
+                         "{\"name\":\"PS\",\"kind\":\"constant\",\"file\":0,\"at\":100,\"range\":[100,111],"
+                         "\"display\":\"PS :: *Ship\",\"type_declaration\":0},"
+                         "{\"name\":\"Mode\",\"kind\":\"enum\",\"file\":0,\"at\":120,\"range\":[120,140],"
+                         "\"display\":\"Mode :: enum { FAST; }\"},"
+                         "{\"name\":\"DEFAULT\",\"kind\":\"constant\",\"file\":0,\"at\":150,\"range\":[150,170],"
+                         "\"display\":\"DEFAULT :: Mode.FAST\",\"type_declaration\":6},"
+                         "{\"name\":\"FIRST\",\"kind\":\"constant\",\"file\":0,\"at\":180,\"range\":[180,198],"
+                         "\"display\":\"FIRST :: f().Ship\",\"type_declaration\":0}]}"));
     if (x) {
         CHECK(lsp_declaration_type(&a, x, 1, &t));
         check_type(t, "Ship", 0, -1, true);
@@ -995,15 +1164,23 @@ TEST(lsp_declaration_types) {
         check_type(t, "Ship", 0, -1, false);
         // A global whose display has no type (an error) has none.
         CHECK(!lsp_declaration_type(&a, x, 4, &t));
+        // A pointer type's alias names no struct, and has no value.
+        CHECK(!lsp_declaration_type(&a, x, 5, &t));
+        // A value whose text after its last '.' isn't its type's name, or
+        // before it is no name: a value of its type.
+        CHECK(lsp_declaration_type(&a, x, 7, &t));
+        check_type(t, "Mode", 6, -1, false);
+        CHECK(lsp_declaration_type(&a, x, 8, &t));
+        check_type(t, "Ship", 0, -1, false);
         lsp_index_free(x);
     }
     arena_free(&a);
 }
 
 // The type of the chain before the `.` that ends `chain`, by the names
-// visible at line `line`, column `col` of COMP_MAIN, with no edits since
-// the check: false when it has none.
-static bool comp_chain_type(Arena *a, const Lsp_Index *x, s32 line, s32 col, const char *chain, Lsp_Type *out) {
+// visible at `offset` of file 0 of `x`, with no edits since the check:
+// false when it has none.
+static bool comp_chain_type(Arena *a, const Lsp_Index *x, s64 offset, const char *chain, Lsp_Type *out) {
     String text = str(chain);
     Lsp_Before b = {};
     lsp_before(a, text, text.count, &b);
@@ -1011,7 +1188,7 @@ static bool comp_chain_type(Arena *a, const Lsp_Index *x, s32 line, s32 col, con
     CHECK_EQ(at.kind, LSP_COMPLETE_MEMBERS);
     Array<Lsp_Step> steps = {};
     Array<Lsp_Name> names = {};
-    lsp_visible_names(x, 0, comp_at(line, col), false, &names);
+    lsp_visible_names(x, 0, offset, false, &names);
     *out = {};
     bool ok = at.kind == LSP_COMPLETE_MEMBERS && lsp_chain(&b, at.dot - 1, &steps) &&
               lsp_chain_type(a, x, 0, names, nullptr, 0, steps, out);
@@ -1021,18 +1198,25 @@ static bool comp_chain_type(Arena *a, const Lsp_Index *x, s32 line, s32 col, con
     return ok;
 }
 
-// Checks the type of `chain` at line, col: none when `text` is null.
-static void check_chain_type(const Lsp_Index *x, s32 line, s32 col, const char *chain, const char *text,
-                             s32 declaration = -1, bool names_type = false, s32 module = -1) {
+// Checks the type of `chain` at `offset` of file 0: none when `text` is
+// null.
+static void check_chain_type_at(const Lsp_Index *x, s64 offset, const char *chain, const char *text,
+                                s32 declaration = -1, bool names_type = false, s32 module = -1) {
     Arena a = arena_make();
     Lsp_Type t = {};
-    bool ok = comp_chain_type(&a, x, line, col, chain, &t);
+    bool ok = comp_chain_type(&a, x, offset, chain, &t);
     if (ok != (text != nullptr) || (ok && text && !string_eq(t.text, str(text)))) {
         fprintf(stderr, "  the type of %s\n", chain);
     }
     CHECK(ok == (text != nullptr));
     if (ok && text) check_type(t, text, declaration, module, names_type);
     arena_free(&a);
+}
+
+// Checks the type of `chain` at line, col of COMP_MAIN.
+static void check_chain_type(const Lsp_Index *x, s32 line, s32 col, const char *chain, const char *text,
+                             s32 declaration = -1, bool names_type = false, s32 module = -1) {
+    check_chain_type_at(x, comp_at(line, col), chain, text, declaration, names_type, module);
 }
 
 TEST(lsp_chain_types) {
@@ -1095,10 +1279,50 @@ TEST(lsp_chain_types) {
     arena_free(&a);
 }
 
+TEST(lsp_chain_types_through) {
+    // Ship :: struct { next: *Ship; }, and globals pp: **Ship, pa: **[..]Ship
+    // and name: string.
+    Arena a = arena_make();
+    Lsp_Index *x = nav_read(
+        &a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0}],"
+                "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
+                "\"declarations\":["
+                "{\"name\":\"Ship\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,9],"
+                "\"visibility\":\"export\",\"display\":\"Ship :: struct { next: *Ship; }\",\"members\":[1]},"
+                "{\"name\":\"next\",\"kind\":\"field\",\"file\":0,\"at\":1,\"range\":[1,2],"
+                "\"display\":\"next: *Ship\",\"type_declaration\":0},"
+                "{\"name\":\"pp\",\"kind\":\"global\",\"file\":0,\"at\":10,\"range\":[10,19],"
+                "\"visibility\":\"export\",\"display\":\"pp: **Ship\",\"type_declaration\":0},"
+                "{\"name\":\"pa\",\"kind\":\"global\",\"file\":0,\"at\":20,\"range\":[20,29],"
+                "\"visibility\":\"export\",\"display\":\"pa: **[..]Ship\",\"type_declaration\":0},"
+                "{\"name\":\"name\",\"kind\":\"global\",\"file\":0,\"at\":30,\"range\":[30,39],"
+                "\"visibility\":\"export\",\"display\":\"name: string\"}]}"));
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    // `.` reaches through one pointer, not two: a member, or a built-in
+    // one.
+    check_chain_type_at(x, 50, "pp.next.", nullptr);
+    check_chain_type_at(x, 50, "pp.*.", "*Ship", 0);
+    check_chain_type_at(x, 50, "pp.*.next.", "*Ship", 0);
+    check_chain_type_at(x, 50, "pa.count.", nullptr);
+    check_chain_type_at(x, 50, "pa.*.count.", "int");
+    // A string's element is a u8, which has no members.
+    check_chain_type_at(x, 50, "name[0].", "u8");
+    check_chain_type_at(x, 50, "name.count.", "int");
+    Array<Lsp_Member> m = {};
+    CHECK_STR(comp_members(&a, x, {str("u8"), -1, -1, false}, LSP_EXPECT_NONE, &m), "");
+    array_free(&m);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
 TEST(lsp_chain_evidence) {
     // make, a generic, its result unknown by its name; the check's type
-    // of make(int) at [10, 19); and a global b, which no tier lists, its
-    // name linked at 30.
+    // of make(int) at [10, 19), and its field n linked at 20; a global b
+    // and a procedure hidden, which no tier lists, their names linked at
+    // 30 and 40.
     Arena a = arena_make();
     Lsp_Index *x = nav_read(
         &a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0}],"
@@ -1107,10 +1331,14 @@ TEST(lsp_chain_evidence) {
                 "{\"name\":\"make\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,9],"
                 "\"visibility\":\"export\",\"display\":\"make :: ($T: Type) -> Box(T)\",\"parameters\":[\"$T: Type\"]},"
                 "{\"name\":\"Box\",\"kind\":\"struct\",\"file\":0,\"at\":40,\"range\":[40,60],"
-                "\"display\":\"Box :: struct ($T: Type) { x: T; }\"},"
+                "\"display\":\"Box :: struct ($T: Type) { x: T; n: int; }\"},"
                 "{\"name\":\"b\",\"kind\":\"global\",\"file\":0,\"at\":70,\"range\":[70,80],"
-                "\"display\":\"b: Box(int)\",\"type_declaration\":1}],"
-                "\"references\":[[0,30,1,2]],"
+                "\"display\":\"b: Box(int)\",\"type_declaration\":1},"
+                "{\"name\":\"hidden\",\"kind\":\"procedure\",\"file\":0,\"at\":90,\"range\":[90,100],"
+                "\"display\":\"hidden :: ()\"},"
+                "{\"name\":\"n\",\"kind\":\"field\",\"file\":0,\"at\":53,\"range\":[53,59],"
+                "\"display\":\"n: int\"}],"
+                "\"references\":[[0,20,1,4],[0,30,1,2],[0,40,6,3]],"
                 "\"types\":[[0,10,19,\"Box(int)\"]]}"));
     if (!x) {
         arena_free(&a);
@@ -1153,26 +1381,33 @@ TEST(lsp_chain_evidence) {
     CHECK(!lsp_chain_type(&a, x, 0, names, &name, 1, steps, &t));
     lsp_before_free(&b);
 
+    // A member the check linked, of a type known only by the check's:
+    // its declaration's type; touched, by its name, which Box(int) has
+    // none of here.
+    text = str("box :=    make(int).n.");
+    lsp_before(&a, text, text.count, &b);
+    CHECK(lsp_chain(&b, (s32)b.tokens.count - 2, &steps));
+    CHECK(lsp_chain_type(&a, x, 0, names, nullptr, 0, steps, &t));
+    check_type(t, "int", -1, -1, false);
+    Lsp_Edit member = {20, 21, 1};
+    CHECK(!lsp_chain_type(&a, x, 0, names, &member, 1, steps, &t));
+    lsp_before_free(&b);
+
+    // A callee the check linked, untouched; touched, by its name, which
+    // no tier has.
+    text = str("                                        hidden(");
+    lsp_before(&a, text, text.count, &b);
+    Lsp_Call_At call = {};
+    CHECK(lsp_call_at(&b, &call) && lsp_chain(&b, call.callee_last, &steps));
+    CHECK_EQ(lsp_chain_callee(&a, x, 0, names, nullptr, 0, steps), 3);
+    Lsp_Edit callee = {41, 42, 1};
+    CHECK_EQ(lsp_chain_callee(&a, x, 0, names, &callee, 1, steps), -1);
+    lsp_before_free(&b);
+
     array_free(&steps);
     array_free(&names);
     lsp_index_free(x);
     arena_free(&a);
-}
-
-// The names of `type`'s members, as lsp_members lists them into *members,
-// joined by commas, in the arena.
-static String comp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected,
-                           Array<Lsp_Member> *members) {
-    lsp_members(a, x, type, expected, members);
-    Array<u8> joined = {};
-    for (s64 i = 0; i < members->count; i++) {
-        if (i > 0) array_add(&joined, (u8)',');
-        String name = (*members)[i].name;
-        for (s64 k = 0; k < name.count; k++) array_add(&joined, name.data[k]);
-    }
-    String s = string_copy(a, String{joined.data, joined.count});
-    array_free(&joined);
-    return s;
 }
 
 // Checks member `i` of `members`: its detail, declaration, order and
@@ -1256,15 +1491,62 @@ TEST(lsp_members_of) {
               "WINDOWS,LINUX");
     CHECK_STR(comp_members(&a, x, {str("Operating_System"), -1, -1, false}, NONE, &m), "");
 
-    // A module's public names, not its #scope_module ones nor `__` ones.
+    // A module's public names, not its #scope_module ones nor `__` ones,
+    // unless the word typed starts with `__`.
     CHECK_STR(comp_members(&a, x, {str("S"), -1, 2, false}, NONE, &m), "Circle");
     check_member(m, 0, "Circle :: struct { radius: float32; }", 35, 0, false);
+    CHECK_STR(comp_members(&a, x, {str("S"), -1, 2, false}, NONE, &m, true), "Circle,__internal");
     // Preload's Context, a struct with no using.
     CHECK_STR(comp_members(&a, x, {str("Context"), 29, -1, false}, NONE, &m),
               "allocator,temporary_storage,allocation_location");
+    lsp_index_free(x);
+
+    // A :: struct { using b: B; using c: C; x: int; },
+    // B :: struct { using d: D; y: int; }, C :: struct { x: float32; z: int; }
+    // and D :: struct { w: int; using a: *A; }: A's own, then depth 1, B's
+    // and C's, C's x hidden by A's, then depth 2, D's; D's using a, back to
+    // A, ends there.
+    x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true}],"
+                         "\"declarations\":["
+                         "{\"name\":\"A\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,9],"
+                         "\"display\":\"A :: struct { using b: B; using c: C; x: int; }\",\"members\":[1,2,3]},"
+                         "{\"name\":\"b\",\"kind\":\"field\",\"file\":0,\"at\":1,\"range\":[1,2],"
+                         "\"display\":\"b: B\",\"type_declaration\":4,\"using\":true},"
+                         "{\"name\":\"c\",\"kind\":\"field\",\"file\":0,\"at\":3,\"range\":[3,4],"
+                         "\"display\":\"c: C\",\"type_declaration\":7,\"using\":true},"
+                         "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":5,\"range\":[5,6],"
+                         "\"display\":\"x: int\"},"
+                         "{\"name\":\"B\",\"kind\":\"struct\",\"file\":0,\"at\":10,\"range\":[10,19],"
+                         "\"display\":\"B :: struct { using d: D; y: int; }\",\"members\":[5,6]},"
+                         "{\"name\":\"d\",\"kind\":\"field\",\"file\":0,\"at\":11,\"range\":[11,12],"
+                         "\"display\":\"d: D\",\"type_declaration\":10,\"using\":true},"
+                         "{\"name\":\"y\",\"kind\":\"field\",\"file\":0,\"at\":13,\"range\":[13,14],"
+                         "\"display\":\"y: int\"},"
+                         "{\"name\":\"C\",\"kind\":\"struct\",\"file\":0,\"at\":20,\"range\":[20,29],"
+                         "\"display\":\"C :: struct { x: float32; z: int; }\",\"members\":[8,9]},"
+                         "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":21,\"range\":[21,22],"
+                         "\"display\":\"x: float32\"},"
+                         "{\"name\":\"z\",\"kind\":\"field\",\"file\":0,\"at\":23,\"range\":[23,24],"
+                         "\"display\":\"z: int\"},"
+                         "{\"name\":\"D\",\"kind\":\"struct\",\"file\":0,\"at\":30,\"range\":[30,39],"
+                         "\"display\":\"D :: struct { w: int; using a: *A; }\",\"members\":[11,12]},"
+                         "{\"name\":\"w\",\"kind\":\"field\",\"file\":0,\"at\":31,\"range\":[31,32],"
+                         "\"display\":\"w: int\"},"
+                         "{\"name\":\"a\",\"kind\":\"field\",\"file\":0,\"at\":33,\"range\":[33,34],"
+                         "\"display\":\"a: *A\",\"type_declaration\":0,\"using\":true}]}"));
+    if (x) {
+        CHECK_STR(comp_members(&a, x, {str("A"), 0, -1, false}, NONE, &m), "b,c,x,d,y,z,w,a");
+        const s32 ids[] = {1, 2, 3, 5, 6, 9, 11, 12};
+        const s32 orders[] = {0, 1, 2, 0, 1, 2, 3, 4};
+        for (s64 i = 0; i < 8 && i < m.count; i++) {
+            CHECK_EQ(m[i].declaration, ids[i]);
+            CHECK_EQ(m[i].order, orders[i]);
+            CHECK(m[i].through_using == (i >= 3));
+        }
+        lsp_index_free(x);
+    }
 
     array_free(&m);
-    lsp_index_free(x);
     arena_free(&a);
 }
 
@@ -1307,7 +1589,8 @@ TEST(lsp_chain_callees) {
     lsp_index_free(x);
 
     // A procedure value, its display's type a procedure's, and a named
-    // import's procedure.
+    // import's procedure; no constant, though its value starts with '(':
+    // a value, or a procedure type's alias.
     x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,"
                          "\"module\":0},{\"path\":\"/m/module.rig\",\"hash\":\"0000000000000002\",\"project\":false,"
                          "\"module\":1}],"
@@ -1319,14 +1602,20 @@ TEST(lsp_chain_callees) {
                          "{\"name\":\"M\",\"kind\":\"module\",\"file\":0,\"at\":30,\"range\":[30,50],"
                          "\"visibility\":\"export\",\"display\":\"M :: #import \\\"m\\\"\"},"
                          "{\"name\":\"g\",\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,10],"
-                         "\"visibility\":\"export\",\"display\":\"g :: ()\"}],"
+                         "\"visibility\":\"export\",\"display\":\"g :: ()\"},"
+                         "{\"name\":\"X\",\"kind\":\"constant\",\"file\":0,\"at\":60,\"range\":[60,76],"
+                         "\"visibility\":\"export\",\"display\":\"X :: (1 + 2) * 3\"},"
+                         "{\"name\":\"SIZE\",\"kind\":\"constant\",\"file\":0,\"at\":80,\"range\":[80,98],"
+                         "\"visibility\":\"export\",\"display\":\"SIZE :: (4 * 1024)\"},"
+                         "{\"name\":\"CB\",\"kind\":\"constant\",\"file\":0,\"at\":100,\"range\":[100,118],"
+                         "\"visibility\":\"export\",\"display\":\"CB :: (int) -> int\"}],"
                          "\"strings\":[[0,43,3,1]]}"));
     if (x) {
         Array<Lsp_Name> names = {};
-        lsp_visible_names(x, 0, 60, false, &names);
-        const char *const calls[] = {"f(", "M.g("};
-        const s32 callees[] = {0, 2};
-        for (s64 i = 0; i < 2; i++) {
+        lsp_visible_names(x, 0, 200, false, &names);
+        const char *const calls[] = {"f(", "M.g(", "X(", "SIZE(", "CB("};
+        const s32 callees[] = {0, 2, -1, -1, -1};
+        for (s64 i = 0; i < 5; i++) {
             String text = str(calls[i]);
             Lsp_Before b = {};
             lsp_before(&a, text, text.count, &b);
@@ -1363,6 +1652,20 @@ TEST(lsp_parameter_types) {
     CHECK_EQ(lsp_parameter_type(x, 17, 0), -1);
     CHECK_EQ(lsp_parameter_type(x, 33, 0), -1);
     lsp_index_free(x);
+
+    // pick :: (n: int, m: Mode): an argument past m, no ..T one, has none.
+    x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true}],"
+                         "\"declarations\":["
+                         "{\"name\":\"Mode\",\"kind\":\"enum\",\"file\":0,\"at\":0,\"range\":[0,20],"
+                         "\"display\":\"Mode :: enum { FAST; }\"},"
+                         "{\"name\":\"pick\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,60],"
+                         "\"display\":\"pick :: (n: int, m: Mode)\",\"parameters\":[\"n: int\",\"m: Mode\"],"
+                         "\"parameter_types\":[-1,0]}]}"));
+    if (x) {
+        CHECK_EQ(lsp_parameter_type(x, 1, 1), 0);
+        CHECK_EQ(lsp_parameter_type(x, 1, 2), -1);
+        lsp_index_free(x);
+    }
     arena_free(&a);
 }
 

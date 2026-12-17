@@ -281,19 +281,21 @@ struct Lsp_Name {
 // name once, a nearer one hiding a farther one of its name:
 // - The scopes holding the offset (start <= offset < end), innermost
 //   first: each one's names visible from the offset on (`from <=
-//   offset`), then its implicit names, then the members a `using`
-//   parameter of it brings, its struct's and those its own `using` fields
-//   reach (lsp_members' order). LSP_TIER_SCOPE. A read-only file has no
-//   scopes: its places see the top level alone.
+//   offset`), then its implicit names, then the members its `using`
+//   parameters bring, their structs' and those their own `using` fields
+//   reach, the structs of all of them together at depth 0, depth by depth,
+//   in parameter order (spec 3.21). LSP_TIER_SCOPE. A read-only file has
+//   no scopes: its places see the top level alone.
 // - The top level, by check_visible_names' tiers (checker.cpp): the file's
-//   #scope_file names, then its module's (LSP_TIER_TOP); the public
-//   (`export`) names of the modules the file and its module import, each
-//   module once (LSP_TIER_IMPORTED); Preload's public names, unless the
-//   file is in Preload or imports it (LSP_TIER_PRELOAD). A named import is
-//   never public, as the checker's public_name has it. A declaration in an
-//   #if branch the check didn't take (an "if" unchecked range) is left
-//   out, unless the offset is in that branch too, where its names come
-//   first in their tier.
+//   #scope_file names, then its module's (LSP_TIER_TOP); the public names
+//   of the modules the file and its module import, each module once
+//   (LSP_TIER_IMPORTED); Preload's public names, unless the file is in
+//   Preload or imports it (LSP_TIER_PRELOAD). Public, as the checker's
+//   public_name has it: `export`, and `#scope_module` in the program's own
+//   module, 0, where it means `#scope_export` (spec 2.14); a named import
+//   never. A declaration in an #if branch the check didn't take (an "if"
+//   unchecked range) is left out, unless the offset is in that branch
+//   too, where its names come first in their tier.
 // - The `__` names of LSP_TIER_IMPORTED and LSP_TIER_PRELOAD, the
 //   runtime's own (Preload's __malloc), only `with_double_underscore`:
 //   when the word typed starts with `__`.
@@ -323,13 +325,14 @@ struct Lsp_Type {
 //   `[]T`;
 // - a constant: a value of its type_declaration's type, or, when its
 //   value is that declaration's name (`Alias :: Ship`, `A :: J.Ship`), a
-//   type alias, which names it;
+//   type alias, which names it; one whose value starts with '[' or '*', an
+//   array's value or an array's or a pointer's type, none;
 // - a struct, a union or an enum: itself, names_type;
 // - an enum member: a value of its enum;
 // - a named import: its module.
 // False for any other (a procedure, a library), and for a declaration
 // whose type isn't said (a display with no type, a constant with no
-// type_declaration, or one whose value is an array's). A text made, a
+// type_declaration, or one of those '[' or '*' values). A text made, a
 // `..T` parameter's, is in `a`.
 bool lsp_declaration_type(Arena *a, const Lsp_Index *x, s32 declaration, Lsp_Type *out);
 
@@ -370,10 +373,11 @@ bool lsp_chain_type(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> name
 // The declaration a callee chain names (the chain before a call's `(`,
 // its last step a NAME or a MEMBER), its steps before the last followed as
 // lsp_chain_type follows them, its last found as lsp_chain_type finds a
-// name or a member: a procedure, or a value whose display's type starts
-// with '(' (a procedure value). -1 for anything else. What a bare `.`'s
-// argument place (lsp_expected_at) and signature help read when no "calls"
-// entry of the index answers.
+// name or a member: a procedure, or a global, a local, a parameter or a
+// field whose display's type starts with '(' (a procedure value). -1 for
+// anything else, a constant too. What a bare `.`'s argument place
+// (lsp_expected_at) and signature help read when no "calls" entry of the
+// index answers.
 s32 lsp_chain_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits,
                      s64 count, Array<Lsp_Step> steps);
 
@@ -391,9 +395,9 @@ struct Lsp_Member {
 };
 
 // The members of `type` into *out (cleared first), by what is completed:
-// - a module: its public declarations, those with `export` visibility in
-//   the files of the module, but named imports and `__` names, the
-//   runtime's own, in order;
+// - a module: its public declarations (lsp_visible_names' public), in
+//   order; its `__` names, the runtime's own, only
+//   `with_double_underscore`, when the word typed starts with `__`;
 // - a type's name (names_type) with no `expected`, after `Mode.`: an
 //   enum's members, Operating_System's, and a tagged union's members that
 //   hold nothing (`: void`), the values its name makes (spec 3.20);
@@ -408,7 +412,8 @@ struct Lsp_Member {
 //   a tagged union's members in a `case` (LSP_EXPECT_CASE) and only those
 //   that hold nothing elsewhere (after `==` or `=`).
 // Anything else has none. Texts made are in `a`.
-void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected, Array<Lsp_Member> *out);
+void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind expected, bool with_double_underscore,
+                 Array<Lsp_Member> *out);
 
 // The struct, union or enum the type of `procedure`'s parameter for
 // argument `argument` (from 0) peels to, or -1: its parameter_types'
