@@ -1,5 +1,7 @@
 // runner.cpp: bin/run-tests, the end-to-end tests. Run from the repository's
-// root: bin/run-tests [RIG], RIG being bin/rig by default.
+// root: bin/run-tests [-j N | --jobs N] [RIG], RIG being bin/rig by default,
+// N how many tests may run at once (below), as many as the machine has
+// processors by default.
 //
 // tests/run/NAME.rig is built with `RIG build tests/run/NAME.rig -o
 // .build/tests/NAME`, followed by the words of NAME.flags when there is one
@@ -16,7 +18,7 @@
 // the report of its phases' times (spec 10.1), which differ from one run
 // to the next, so a .build.out holds none. A program prints while
 // compiling only from its top-level #runs: rig check runs its expression
-// #runs too, and must print nothing (check_tests); it reads no NAME.args,
+// #runs too, and must print nothing (add_check_tests); it reads no NAME.args,
 // as no program runs.
 // A program with C of its own has a NAME.c, which the runner builds with
 // the pinned clang (in $RIG_LLVM_DIR/bin, or else deps/llvm-windows/bin or
@@ -97,7 +99,7 @@
 // those in its subdirectories, which the programs load, with --dump: its
 // stdout, the names written in the program and what each means, must be
 // NAME.names, \n line endings and all, its stderr empty and its exit 0
-// (names_dump_tests), reported as `names tests/names/NAME`; modules.rig
+// (add_names_dump_tests), reported as `names tests/names/NAME`; modules.rig
 // once more with --dump before it, as `names tests/names/modules (--dump
 // first)`. And --names's command line, malformed or
 // naming a file it can't check (NAMES_LINE_CASES), reported as
@@ -244,7 +246,7 @@
 // tests/network/NAME.rig` from the root: it passes when rig test exits with
 // 0 and writes nothing to stderr, and is reported as tests/network/NAME. Its
 // output isn't compared, since a test's skips differ from one system to the
-// other (network_tests).
+// other (network_test).
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -256,13 +258,13 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
+// (add_project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
 // P.cdb, each with its .expect, is also run under the host's debugger once
 // it's built, as a tests/debug program is (below), reported as
 // tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
 // without the debugger; @CACHE@ in its expectations stands for the
 // runner's cache, as @ROOT@ does for the repository's root, so a locked
-// library's frame names its file there (project_debug_tests). A project
+// library's frame names its file there (add_project_debug_tests). A project
 // with a NAME/fetch.out is fetched before its programs run: `RIG fetch`
 // runs in NAME, and must exit 0, say nothing on stderr, and print
 // NAME/fetch.out, reported as tests/projects/NAME: rig fetch
@@ -376,13 +378,14 @@
 // Each case is reported as tests/bindings/NAME. Then
 // bindings_write_failure_test: an output rig bindings can't write.
 //
-// Then raylib (raylib_tests), the module that ships with rig (spec 10.11).
-// Its two committed bindings files, modules/raylib/raylib_windows.rig and
-// raylib_linux.rig, are written again on either host, as the module's README
-// says to, each for its own system with clang's --target
-// (raylib_bindings_test): `RIG bindings RAYLIB_H -o .build/tests/raylib/FILE
-// --library raylib --options OPTIONS -- -nostdlibinc --target=TARGET`, the
-// module's raylib.h and raylib.options named by their absolute paths. rig
+// Then raylib (add_raylib_tests), the module that ships with rig (spec
+// 10.11). Its two committed bindings files,
+// modules/raylib/raylib_windows.rig and raylib_linux.rig, are written again
+// on either host, as the module's README says to, each for its own system
+// with clang's --target (raylib_bindings_test): `RIG bindings RAYLIB_H -o
+// .build/tests/raylib/FILE --library raylib --options OPTIONS --
+// -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
+// named by their absolute paths. rig
 // bindings must exit 0, print nothing, and write the committed file byte for
 // byte, but for the version on its first line, which the release commit
 // changes (same_but_bindings_version). Each is reported as
@@ -411,7 +414,7 @@
 // dri/swrast_dri.so`: it finds Mesa in .build/tests/mesa_here with both
 // files and not with either alone.
 // Then tests/raylib's programs, raylib called from the module itself, each
-// named in raylib_tests, so a new one is added there, and reported as
+// named in RAYLIB_PROGRAMS, so a new one is added there, and reported as
 // tests/raylib/NAME (raylib_program_test). The libraries get read first:
 // modules/raylib/lib/raylib.dll must import exactly gdi32, winmm, user32,
 // shell32, ucrtbase and kernel32, and libraylib.so's SONAME must be
@@ -455,15 +458,16 @@
 // unless RIG_RAYLIB_TESTS is "required", when it fails with that reason
 // (raylib_gate).
 //
-// Then the lock cases (lock_tests), each in a fresh .build/tests/lock/CASE
-// with its own cache, CASE/cache, which RIG_CACHE names while it runs (the
-// runner's again after it), each reported by its name. They write their own
-// rig.lock, most naming the test archives by absolute file:// URLs
-// (file://ARCHIVES/LIB, ARCHIVES being .build/tests/archives, absolute, with
-// '/' and a space as %20), and check rig fetch's stdout, stderr and exit
-// status exactly, and, in most, what the cache holds after it: the sha256-*
-// trees fetched, and no .partial-* directory. An archive's path in a message
-// is absolute with the host's separators, a URL as the lock writes it.
+// Then the lock cases (add_lock_tests), each in a fresh
+// .build/tests/lock/CASE with its own cache, CASE/cache, which RIG_CACHE
+// names while it runs (the runner's again after it), each reported by its
+// name. They write their own rig.lock, most naming the test archives by
+// absolute file:// URLs (file://ARCHIVES/LIB, ARCHIVES being
+// .build/tests/archives, absolute, with '/' and a space as %20), and check
+// rig fetch's stdout, stderr and exit status exactly, and, in most, what
+// the cache holds after it: the sha256-* trees fetched, and no .partial-*
+// directory. An archive's path in a message is absolute with the host's
+// separators, a URL as the lock writes it.
 // fetch_fills_the_cache: a build before rig fetch says each import's library
 // isn't in the cache; rig fetch fetches both in the lock's order; the build
 // then works, and a second rig fetch does nothing.
@@ -705,8 +709,8 @@
 // and rig version's output, by its shape (version_test: it names the commit
 // rig was built from).
 //
-// Then rig lsp, the language server, by sessions (lsp_session_tests): each
-// tests/lsp/session/NAME.in holds a client's messages, which rig lsp is
+// Then rig lsp, the language server, by sessions (add_lsp_session_tests):
+// each tests/lsp/session/NAME.in holds a client's messages, which rig lsp is
 // given on its stdin, each framed with its Content-Length header, and must
 // answer with the messages whose bodies are NAME.out's lines, then exit
 // with NAME.exit's status (0 without one), reported as `lsp session
@@ -721,7 +725,7 @@
 // reported as `lsp: CASE`.
 //
 // Then rig lsp-check, the server's checker, by its indexes
-// (lsp_index_tests): each tests/lsp/index/NAME.in is its input, a JSON
+// (add_lsp_index_tests): each tests/lsp/index/NAME.in is its input, a JSON
 // object whose main file and overlays' paths are relative to
 // tests/lsp/index, which the runner makes absolute, with the host's
 // separators, before giving it to rig lsp-check on its stdin, run in
@@ -745,7 +749,7 @@
 // doesn't load, or loads only in an #if branch not taken, is said to be so;
 // Preload's module.rig, which every program reaches, is checked within
 // tests/run/hello.rig, check_stdin_for_preload_test), and its own command
-// line (check_tests). A program of tests/run must check with nothing to
+// line (add_check_tests). A program of tests/run must check with nothing to
 // say, exit 0; one of tests/errors exit 1 and print its NAME.err, unless it
 // has a NAME.check.err: what rig check prints instead, for a program whose
 // errors only rig build finds (a top-level #run that fails, which checking
@@ -764,7 +768,7 @@
 // (lsp_index_untrusted_test). Trusted or not, like rig check, it writes
 // nothing.
 //
-// Then the specification's examples (spec_tests): every ```rig block of
+// Then the specification's examples (add_spec_tests): every ```rig block of
 // docs/rig-spec.md but a file= one (below; its section 1.4 says so too),
 // written to .build/tests/spec/LINE/example.rig, LINE being its opening
 // fence's, and built or checked in that directory, so that its messages
@@ -893,25 +897,52 @@
 // stderr, rig's own and the programs', so the runner reads "\r\n" as "\n"
 // there before comparing.
 //
+// Each test is a job (jobs.h), with the name its PASS or FAIL line shows
+// and a group (tests/run, interpreted, rig check, lock, one-off, ...). main
+// fills one list with them, in the order above, through the add_*
+// functions, which list each directory and make what its tests share
+// before any test runs; then run_jobs runs the list on -j threads and
+// prints each test's lines whole, in the list's order, whatever the order
+// the tests end in. So the output is the same at any -j, and -j 1 runs
+// every test on the main thread, one after another, as the runner always
+// did. A job is alone unless it is put in the pool: it runs with nothing
+// else running, so it may change the environment (variable_set asserts
+// it), the process's limits or its error mode, start a process with
+// inherited handles, or end one by its id. A job in the pool holds keys
+// for what it writes that another may too (object:NAME, when rig builds
+// NAME.rig from the root and writes .build/NAME.obj there), and needs the
+// earlier jobs whose work it reads: the test archives' job, the first,
+// before every job that fetches from them. Each job runs in an arena of
+// its own, freed once its lines are printed; what one leaves for later
+// jobs (lsp_index_trusted, bad_archives, the memoised builds of
+// fltused_object and gs_program) is copied into runner_arena, under
+// runner_lock.
+//
 // A unity build of its own: just the parts of the compiler it needs (the
-// containers, the operating system layer, and JSON, with archive.cpp for its
-// utf8_put), not LLVM.
+// containers, the operating system layer with its threads and locks, and
+// JSON, with archive.cpp for its utf8_put), not LLVM.
 
 #include "../src/common.cpp"
 #include "../src/base.cpp"
+// lsp_os.h's threads, locks and processor count, for the jobs (jobs.h),
+// each host's after its os_*.cpp, whose static helpers it calls.
 #ifdef _WIN32
 #include "../src/os_windows.cpp"
+#include "../src/lsp_os_windows.cpp"
 #include <direct.h>  // _rmdir
 #else
 #include "../src/os_linux.cpp"
+#include "../src/lsp_os_linux.cpp"
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
+#include "jobs.cpp"
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
-// rig lsp-check's input and index (lsp_index_tests): JSON, and archive.cpp
-// before it for its utf8_put, which writes a \u escape's character; then
-// the index read into memory as rig lsp reads it (lsp_index.h), which every
-// index the tests make must pass. All need only what is included above.
+// rig lsp-check's input and index (add_lsp_index_tests): JSON, and
+// archive.cpp before it for its utf8_put, which writes a \u escape's
+// character; then the index read into memory as rig lsp reads it
+// (lsp_index.h), which every index the tests make must pass. All need only
+// what is included above.
 #include "../src/archive.cpp"
 #include "../src/json.cpp"
 #include "../src/lsp_index.cpp"
@@ -940,7 +971,7 @@ static const s32 TIMEOUT = 60;
 // at -O2).
 static const s32 INTERPRETED_TIMEOUT = 300;
 
-// Seconds rig may take in a network case (lock_tests): a fetch from
+// Seconds rig may take in a network case (add_lock_tests): a fetch from
 // github.com takes a second or two, but a slow link or a slow host may
 // stretch it. rig's own limits (30 seconds to connect, 60 without data,
 // spec 9.4) stop one request that stalls; this is a backstop past them, as
@@ -1209,8 +1240,11 @@ struct Saved_Variable {
 
 // Sets environment variable `name` to `value` for every program the runner
 // starts from now (on Windows in UTF-16), or unsets it when `value` is
-// null.
+// null. The environment is the process's, which every running test's
+// programs inherit, so only main, before any test, or an alone job, with
+// nothing else running, may change it.
 static void variable_set(Arena *a, const char *name, const char *value) {
+    RIG_ASSERT(!job_running() || job_running()->alone);
 #ifdef _WIN32
     SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
 #else
@@ -1409,6 +1443,70 @@ static const char *LLVM_DEPS = "deps/llvm-linux";
 // whose tests are given bin/unit-tests.
 static String runner_rig;
 
+// bin/unit-tests, whatever rig is given: the interpreter and --names that
+// the interpreted and names tests run, and the helper modes of others.
+static String runner_unit_tests;
+
+// The runner's own arena, for what lives the whole run: main's setup, the
+// job list's names and data, and what a job leaves for later ones (the
+// header's), which a job allocates only under runner_lock, as other jobs
+// may be allocating at the same time. Everything else a job allocates goes
+// in its own arena, freed once its lines are printed.
+static Arena runner_arena;
+static Lsp_Lock *runner_lock;
+
+// --- Jobs --------------------------------------------------------------------
+//
+// See the header. A test is added to the list as a job (add_test), whose
+// run calls the test, with runner_rig, runner_unit_tests and the job's data
+// and number, and reports what it gives (job_report).
+
+// One test's result, into its job: PASS NAME, or FAIL NAME and the reason
+// indented on the next line, counted.
+static void job_report(Job *job, String why) {
+    if (why.count) {
+        job_print(job, "FAIL " STR_FMT "\n  " STR_FMT "\n", STR_ARG(job->name), STR_ARG(why));
+        job->failed++;
+    } else {
+        job_print(job, "PASS " STR_FMT "\n", STR_ARG(job->name));
+        job->passed++;
+    }
+}
+
+// A SKIP line, SKIP and `text` (what is skipped and why), counted.
+static void job_skip(Job *job, String text) {
+    job_print(job, "SKIP " STR_FMT "\n", STR_ARG(text));
+    job->skipped++;
+}
+
+// Adds a test to the list, reported as `name` (in runner_arena, or a
+// constant), in `group`: `run` reports it, given `data` and `number`. Alone,
+// as every job is until it is put in the pool. Gives its index.
+static s64 add_test(Job_List *list, String name, const char *group, void (*run)(Job *job, Arena *a),
+                    const void *data = nullptr, s64 number = 0) {
+    return job_add(list, name, group, run, data, number);
+}
+
+static s64 add_test(Job_List *list, const char *name, const char *group, void (*run)(Job *job, Arena *a),
+                    const void *data = nullptr, s64 number = 0) {
+    return job_add(list, str(name), group, run, data, number);
+}
+
+// A test that fails with `why`, known before any test runs: a directory
+// that can't be listed, say, reported where its tests would have been.
+static s64 add_failure(Job_List *list, String name, const char *group, String why) {
+    String *kept = arena_new<String>(&runner_arena);
+    *kept = why;
+    return add_test(list, name, group, [](Job *job, Arena *) { job_report(job, *(const String *)job->data); }, kept);
+}
+
+// `s` kept in runner_arena, for a job's data: a program's name, say.
+static const String *kept_string(String s) {
+    String *kept = arena_new<String>(&runner_arena);
+    *kept = s;
+    return kept;
+}
+
 // The pinned clang: in $RIG_LLVM_DIR/bin, where the build scripts take
 // LLVM from when it's set, or else in the repository's deps (LLVM_DEPS).
 // {} when neither has it.
@@ -1466,24 +1564,31 @@ static Array<String> c_compile_command(Arena *a, String clang, String source, co
 #ifdef _WIN32
 // .build/tests/c_fltused.obj, the DLLs' _fltused, compiled the first time
 // one is needed and then kept for the run: its path, or {} with *why set
-// (every later call says the same).
+// (every later call says the same). Built once, under runner_lock, by
+// whichever job needs it first, the others waiting for it; the reason it
+// failed is kept in runner_arena, as the job's own arena goes.
 static String fltused_object(Arena *a, String clang, String *why) {
     static String object, failure;
     static bool built = false;
+    lsp_lock(runner_lock);
     if (!built) {
         built = true;
         String source = str(".build/tests/c_fltused.c");
+        String said = {};
         if (!os_write_file(source, str("int _fltused = 0x9875;\n"))) {
-            failure = string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(source),
-                                    STR_ARG(os_error_message(a)));
+            said = string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(source),
+                                 STR_ARG(os_error_message(a)));
         } else {
             String path = str(".build/tests/c_fltused.obj");
-            failure = c_build_step(a, "clang", c_compile_command(a, clang, source, "", false, path));
-            if (!failure.count) object = path;
+            said = c_build_step(a, "clang", c_compile_command(a, clang, source, "", false, path));
+            if (!said.count) object = path;
         }
+        failure = string_copy(&runner_arena, said);
     }
     *why = failure;
-    return object;
+    String result = object;
+    lsp_unlock(runner_lock);
+    return result;
 }
 #endif
 
@@ -2169,15 +2274,9 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 // it would print "filter ran" or "outer filter ran".
 // clang-cl, as cl.exe does, adds the flags in the CL and _CL_ environment
 // variables to its command line: CL=/GS- would turn off the protector this
-// tests. So both are unset while it compiles, and put back after.
-static String gs_program(Arena *a, String rig, String *program) {
-    static String built_program, failure;
-    static bool built = false;
-    if (built) {
-        *program = built_program;
-        return failure;
-    }
-    built = true;
+// tests. So both are unset while it compiles, and put back after: only an
+// alone job may build it (variable_set).
+static String gs_program_build(Arena *a, String rig, String *program) {
     String why = {};
     String clang_cl_c =
         c_link_file(a, "gs_clang_cl.c",
@@ -2842,11 +2941,29 @@ static String gs_program(Arena *a, String rig, String *program) {
                                "--link", "gs_cl_shaped.obj", "--link", "gs_driver.obj"};
         for (const char *word : words) array_add(&argv, str(word));
         why = build_program(a, argv, str(dir), path);
-        if (!why.count) built_program = path;
+        if (!why.count) *program = path;
     }
-    failure = why;
+    return why;
+}
+
+// gs.exe, built the first time a test needs it (gs_program_build) and then
+// kept for the run, under runner_lock, its path and the reason it failed in
+// runner_arena, as the first job's own arena goes.
+static String gs_program(Arena *a, String rig, String *program) {
+    static String built_program, failure;
+    static bool built = false;
+    lsp_lock(runner_lock);
+    if (!built) {
+        built = true;
+        String path = {};
+        String why = gs_program_build(a, rig, &path);
+        built_program = string_copy(&runner_arena, path);
+        failure = string_copy(&runner_arena, why);
+    }
     *program = built_program;
-    return failure;
+    String result = failure;
+    lsp_unlock(runner_lock);
+    return result;
 }
 
 // `program` SCENARIO run as a debuggee of the runner's own
@@ -5885,10 +6002,11 @@ static const Command_Case COMMAND_CASES[] = {
      "VERSION:1:1: error: expected identifier or '('\n"
      "rig: error: clang couldn't read VERSION (above); no bindings were written\n"},
     // rig lsp takes nothing but --stdio, once (its sessions are
-    // lsp_session_tests').
+    // add_lsp_session_tests').
     {"rig lsp with a file", {"lsp", "main.rig", nullptr}, 2, WHOLE_USAGE},
     {"rig lsp --stdio twice", {"lsp", "--stdio", "--stdio", nullptr}, 2, WHOLE_USAGE},
-    // rig lsp-check takes nothing (its input is on stdin, lsp_index_tests').
+    // rig lsp-check takes nothing (its input is on stdin,
+    // add_lsp_index_tests').
     {"rig lsp-check with a word", {"lsp-check", "main.rig", nullptr}, 2, WHOLE_USAGE},
 };
 
@@ -6141,7 +6259,6 @@ static String version_test(Arena *a, String rig, bool verbose) {
 // lines end in \r\n.
 
 static String version_file_line(Arena *a);
-static void report(const char *name, String why, s64 *passed, s64 *failed);
 
 // The file: URI of `path`, an absolute path of this host's, as an editor
 // gives it: file:///C:/x/a%20b on Windows, file:///home/x/a%20b on Linux,
@@ -6297,18 +6414,22 @@ static String lsp_session_test(Arena *a, String rig, String name) {
 
 // Every session of tests/lsp/session, each reported as "lsp session
 // tests/lsp/session/NAME".
-static void lsp_session_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+static void add_lsp_session_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/lsp/session"), &names)) {
-        report("tests/lsp/session", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/lsp/session"), "lsp",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".in")) continue;
         String name = string_slice(names[i], 0, names[i].count - 3);
-        report(string_cstr(a, string_printf(a, "lsp session tests/lsp/session/" STR_FMT, STR_ARG(name))),
-               lsp_session_test(a, rig, name), passed, failed);
+        add_test(list, string_printf(a, "lsp session tests/lsp/session/" STR_FMT, STR_ARG(name)), "lsp",
+                 [](Job *job, Arena *a) {
+                     job_report(job, lsp_session_test(a, runner_rig, *(const String *)job->data));
+                 },
+                 kept_string(name));
     }
     array_free(&names);
 }
@@ -6443,8 +6564,10 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
     Array<u8> input = {};
     lsp_frame(a, &input, str(LSP_INITIALIZE));
     const char *path = string_cstr(a, rig);
+    // Each pipe closed on exec, so no other program the runner starts holds
+    // an end of it; the child's dup2s clear the flag on its own copies.
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
-    bool piped = pipe(in) == 0 && pipe(out) == 0 && pipe(err) == 0;
+    bool piped = pipe2(in, O_CLOEXEC) == 0 && pipe2(out, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0;
     if (out[0] >= 0) close(out[0]);  // before rig lsp starts, so no write of its can succeed
     pid_t pid = piped ? fork() : -1;
     if (pid == 0) {
@@ -6470,17 +6593,13 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
         array_free(&input);
         return str("couldn't start rig lsp: no pipes or no fork");
     }
-    // Its input, then its end; rig lsp may be gone already, so the runner
-    // ignores SIGPIPE meanwhile.
-    struct sigaction ignore = {}, old = {};
-    ignore.sa_handler = SIG_IGN;
-    sigaction(SIGPIPE, &ignore, &old);
+    // Its input, then its end; rig lsp may be gone already, and the write
+    // then fails with EPIPE: the runner ignores SIGPIPE (main).
     for (s64 at = 0; at < input.count;) {
         ssize_t n = write(in[1], input.data + at, (size_t)(input.count - at));
         if (n <= 0) break;
         at += n;
     }
-    sigaction(SIGPIPE, &old, nullptr);
     close(in[1]);
     array_free(&input);
     // Its stderr, to its end or until TIMEOUT.
@@ -7457,18 +7576,22 @@ static String lsp_index_test(Arena *a, String rig, String name) {
 
 // Every test of tests/lsp/index, each reported as "lsp index
 // tests/lsp/index/NAME".
-static void lsp_index_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+static void add_lsp_index_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/lsp/index"), &names)) {
-        report("tests/lsp/index", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/lsp/index"), "lsp",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".in")) continue;
         String name = string_slice(names[i], 0, names[i].count - 3);
-        report(string_cstr(a, string_printf(a, "lsp index tests/lsp/index/" STR_FMT, STR_ARG(name))),
-               lsp_index_test(a, rig, name), passed, failed);
+        add_test(list, string_printf(a, "lsp index tests/lsp/index/" STR_FMT, STR_ARG(name)), "lsp",
+                 [](Job *job, Arena *a) {
+                     job_report(job, lsp_index_test(a, runner_rig, *(const String *)job->data));
+                 },
+                 kept_string(name));
     }
     array_free(&names);
 }
@@ -7900,71 +8023,88 @@ static String exit_report_test(Arena *a, String rig) {
     return {};
 }
 
-// One test's result, counted and printed.
-static void report(const char *name, String why, s64 *passed, s64 *failed) {
-    if (why.count) {
-        printf("FAIL %s\n  " STR_FMT "\n", name, STR_ARG(why));
-        (*failed)++;
-    } else {
-        printf("PASS %s\n", name);
-        (*passed)++;
-    }
-    fflush(stdout);
+// A program of a directory of programs, for its job (add_directory): the
+// program that tests it (rig, or bin/unit-tests), its directory, the test,
+// and its name, NAME of DIR/NAME.rig.
+struct Directory_Test {
+    String program;
+    const Program_Dir *place;
+    String (*test)(Arena *a, String program, const Program_Dir *place, String name);
+    String name;
+};
+
+// A Directory_Test in runner_arena, for a job's data.
+static const Directory_Test *directory_test(String program, const Program_Dir *place,
+                                            String (*test)(Arena *, String, const Program_Dir *, String), String name) {
+    Directory_Test *t = arena_new<Directory_Test>(&runner_arena);
+    *t = {program, place, test, name};
+    return t;
 }
 
-// Runs the tests of one directory of programs, `place`'s, with `program`
-// (rig, or bin/unit-tests for the interpreted and names passes), each
-// reported as `how` (empty, "interpreted ", "names ", "rig check ", "rig
-// lsp-check " or "rig lsp-check untrusted ") and DIR/NAME.
-static void run_directory(Arena *a, String program, const char *how, const Program_Dir *place,
-                          String (*test)(Arena *, String, const Program_Dir *, String), s64 *passed,
-                          s64 *failed) {
+// Adds the tests of one directory of programs, `place`'s (in runner_arena,
+// or a global), one for each NAME.rig, run with `program` (rig, or
+// bin/unit-tests for the interpreted and names passes), each reported as
+// `how` (empty, "interpreted ", "names ", "rig check ", "rig lsp-check " or
+// "rig lsp-check untrusted ") and DIR/NAME, in `group`.
+static void add_directory(Job_List *list, String program, const char *how, const Program_Dir *place,
+                          String (*test)(Arena *, String, const Program_Dir *, String), const char *group) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, place->dir, &names)) {
-        report(string_cstr(a, string_printf(a, "%s" STR_FMT, how, STR_ARG(place->dir))),
-               string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        add_failure(list, string_printf(a, "%s" STR_FMT, how, STR_ARG(place->dir)), group,
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        String why = test(a, program, place, name);
-        report(string_cstr(a, string_printf(a, "%s" STR_FMT "/" STR_FMT, how, STR_ARG(place->dir), STR_ARG(name))),
-               why, passed, failed);
+        add_test(list, string_printf(a, "%s" STR_FMT "/" STR_FMT, how, STR_ARG(place->dir), STR_ARG(name)), group,
+                 [](Job *job, Arena *a) {
+                     const Directory_Test *t = (const Directory_Test *)job->data;
+                     job_report(job, t->test(a, t->program, t->place, t->name));
+                 },
+                 directory_test(program, place, test, name));
     }
     array_free(&names);
 }
 
 // Every case of tests/build (build_directory_test): each of its
 // subdirectories that holds a build.rig, reported as tests/build/NAME.
-static void build_directory_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+static void add_build_directory_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/build"), &names)) {
-        report("tests/build", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/build"), "tests/build",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     os_make_directory(str(".build/tests/build"));
     for (s64 i = 0; i < names.count; i++) {
         if (!os_file_exists(string_printf(a, "tests/build/" STR_FMT "/build.rig", STR_ARG(names[i])))) continue;
-        String why = build_directory_test(a, rig, names[i]);
-        report(string_cstr(a, string_printf(a, "tests/build/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+        add_test(list, string_printf(a, "tests/build/" STR_FMT, STR_ARG(names[i])), "tests/build",
+                 [](Job *job, Arena *a) {
+                     job_report(job, build_directory_test(a, runner_rig, *(const String *)job->data));
+                 },
+                 kept_string(names[i]));
     }
     array_free(&names);
 }
 
 // Every case of tests/test (rig_test_case): each of its subdirectories,
 // reported as tests/test/NAME.
-static void rig_test_cases(Arena *a, String rig, s64 *passed, s64 *failed) {
+static void add_rig_test_cases(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/test"), &names)) {
-        report("tests/test", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        add_failure(list, str("tests/test"), "tests/test",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     os_make_directory(str(".build/tests/test"));
     for (s64 i = 0; i < names.count; i++) {
-        String why = rig_test_case(a, rig, names[i]);
-        report(string_cstr(a, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+        add_test(list, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i])), "tests/test",
+                 [](Job *job, Arena *a) { job_report(job, rig_test_case(a, runner_rig, *(const String *)job->data)); },
+                 kept_string(names[i]));
     }
     array_free(&names);
 }
@@ -7994,34 +8134,43 @@ static String testing_own_tests_test(Arena *a, String rig) {
     return {};
 }
 
-// Every tests/network/NAME.rig, the Network module's tests, run as `rig test
-// tests/network/NAME.rig` from the repository's root and reported as
-// tests/network/NAME. Each passes when rig test exits with 0 and writes
+// tests/network/NAME.rig, one of the Network module's tests, run as `rig
+// test tests/network/NAME.rig` from the repository's root and reported as
+// tests/network/NAME. It passes when rig test exits with 0 and writes
 // nothing to stderr. What it prints isn't compared: a test skips where its
 // system can't do what it checks, so the report differs from one system to
-// the other.
-static void network_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// the other. {} when it passes, otherwise why not.
+static String network_test(Arena *a, String rig, String name) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, string_printf(a, "tests/network/" STR_FMT ".rig", STR_ARG(name)));
+    Process_Result ran = {};
+    String why = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (started && (ran.exit_code != 0 || ran.err.count)) {
+        why = with_stderr(
+            a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))), ran.err);
+    }
+    return why;
+}
+
+// Every tests/network/NAME.rig (network_test).
+static void add_network_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/network"), &names)) {
-        report("tests/network", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        add_failure(list, str("tests/network"), "tests/network",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        Array<String> argv = {};
-        array_add(&argv, rig);
-        array_add(&argv, str("test"));
-        array_add(&argv, string_printf(a, "tests/network/" STR_FMT ".rig", STR_ARG(name)));
-        Process_Result ran = {};
-        String why = {};
-        bool started = run(a, argv, {}, &ran, &why);
-        array_free(&argv);
-        if (started && (ran.exit_code != 0 || ran.err.count)) {
-            why = with_stderr(a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))),
-                              ran.err);
-        }
-        report(string_cstr(a, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name))), why, passed, failed);
+        add_test(list, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name)), "tests/network",
+                 [](Job *job, Arena *a) { job_report(job, network_test(a, runner_rig, *(const String *)job->data)); },
+                 kept_string(name));
     }
     array_free(&names);
 }
@@ -8110,11 +8259,19 @@ static String rig_test_stopped_test(Arena *a, String rig) {
     for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
     posix_spawn_file_actions_addchdir_np(&actions, string_cstr(a, dir));
     // A process group of rig's own, which the test program joins, so that
-    // end_all can end both.
+    // end_all can end both; and, as os_run_*'s programs do, SIGPIPE's
+    // default action, which the runner ignores (main), and no signal
+    // blocked.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
     posix_spawnattr_setpgroup(&attributes, 0);
+    sigset_t no_signals, pipe_signal;
+    sigemptyset(&no_signals);
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    posix_spawnattr_setsigmask(&attributes, &no_signals);
+    posix_spawnattr_setsigdefault(&attributes, &pipe_signal);
     const char *cargv[] = {string_cstr(a, rig_path), "test", "main.rig", nullptr};
     pid_t rig_pid = 0;
     int spawn_error = posix_spawn(&rig_pid, cargv[0], &actions, &attributes, (char **)cargv, environ);
@@ -8521,7 +8678,8 @@ struct Lsp_Index_Said {
 };
 
 // The trusted answers so far, by program file, for the untrusted test of
-// the same program, which runs after it (check_tests), to compare with.
+// the same program, which runs after it (add_check_tests), to compare with.
+// Read and written under runner_lock, its keys and heads in runner_arena.
 static Table<Lsp_Index_Said> lsp_index_trusted;
 
 // The first line of each of rig check's messages in `text`, which is what
@@ -8668,7 +8826,10 @@ static String lsp_index_held_to(Arena *a, String rig, const Program_Dir *place, 
     Process_Result r = {};
     String why = lsp_index_check(a, rig, place, name, true, &said, &r);
     if (why.count) return why;
-    table_put(&lsp_index_trusted, string_copy(a, program_file(a, place, name, ".rig")), said);
+    lsp_lock(runner_lock);
+    Lsp_Index_Said kept = {said.answered, string_copy(&runner_arena, said.heads)};
+    table_put(&lsp_index_trusted, string_copy(&runner_arena, program_file(a, place, name, ".rig")), kept);
+    lsp_unlock(runner_lock);
     if (!said.answered) return check_result(a, "rig lsp-check, with no index,", &r, exit_code, expected);
     String wanted = message_heads(a, expected);
     if (!string_eq(said.heads, wanted)) return first_difference(a, "the index's diagnostics", wanted, said.heads);
@@ -8712,10 +8873,11 @@ static String lsp_index_untrusted_test(Arena *a, String rig, const Program_Dir *
     Lsp_Index_Said trusted = {}, untrusted = {};
     Process_Result r = {};
     String why = {};
+    lsp_lock(runner_lock);
     Lsp_Index_Said *known = table_get(&lsp_index_trusted, program_file(a, place, name, ".rig"));
-    if (known) {
-        trusted = *known;
-    } else {
+    if (known) trusted = *known;
+    lsp_unlock(runner_lock);
+    if (!known) {
         why = lsp_index_check(a, rig, place, name, true, &trusted, &r);
         if (why.count) return string_printf(a, "trusted: " STR_FMT, STR_ARG(why));
     }
@@ -8835,23 +8997,31 @@ static String names_dump_test(Arena *a, String unit_tests, const Program_Dir *pl
 // names tests/names/NAME; and modules.rig with --dump before the file
 // (--names takes them in any order), reported as names tests/names/modules
 // (--dump first).
-static void names_dump_tests(Arena *a, String unit_tests, s64 *passed, s64 *failed) {
-    Program_Dir place = program_dir(a, str("tests/names"), str(".build/tests"), str("tests/names"));
+static void add_names_dump_tests(Job_List *list) {
+    Arena *a = &runner_arena;
+    Program_Dir *place = arena_new<Program_Dir>(a);
+    *place = program_dir(a, str("tests/names"), str(".build/tests"), str("tests/names"));
     Array<String> names = {};
-    if (!os_list_directory(a, place.dir, &names)) {
-        report("names tests/names", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+    if (!os_list_directory(a, place->dir, &names)) {
+        add_failure(list, str("names tests/names"), "names",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
+    // Each job's data is its Directory_Test (no test of its own: always
+    // names_dump_test), and its number whether --dump comes first.
+    auto dump = [](Job *job, Arena *a) {
+        const Directory_Test *t = (const Directory_Test *)job->data;
+        job_report(job, names_dump_test(a, t->program, t->place, t->name, job->number != 0));
+    };
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        report(string_cstr(a, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name))),
-               names_dump_test(a, unit_tests, &place, name, false), passed, failed);
+        add_test(list, string_printf(a, "names tests/names/" STR_FMT, STR_ARG(name)), "names", dump,
+                 directory_test(runner_unit_tests, place, nullptr, name), 0);
     }
     array_free(&names);
-    report("names tests/names/modules (--dump first)", names_dump_test(a, unit_tests, &place, str("modules"), true),
-           passed, failed);
+    add_test(list, "names tests/names/modules (--dump first)", "names", dump,
+             directory_test(runner_unit_tests, place, nullptr, str("modules")), 1);
 }
 
 // bin/unit-tests --names's command line, right and wrong: each case's
@@ -8900,9 +9070,9 @@ static String names_line_test(Arena *a, String unit_tests, const Names_Line_Case
     return check_result(a, "unit-tests --names", &r, c->exit_code, err);
 }
 
-// rig check, run in CHECK_DIR, where check_tests removed any .build, leaves
-// none: it never gets as far as writing an object. The --stdin checks of
-// check_stdin_without_a_file_test and the --stdin-for ones of
+// rig check, run in CHECK_DIR, where add_check_tests removed any .build,
+// leaves none: it never gets as far as writing an object. The --stdin
+// checks of check_stdin_without_a_file_test and the --stdin-for ones of
 // check_stdin_for_the_main_file_test under NOWHERE ran there before this
 // one, so this covers them too.
 static String check_writes_nothing_test(Arena *a, String rig) {
@@ -9342,36 +9512,57 @@ static const Command_Case CHECK_CASES[] = {
     {"rig build with -o --stdin-for", {"build", "tests/run/hello.rig", "-o", "--stdin-for"}, 2, "usage: "},
 };
 
-// Every rig check test, one after another.
-static void check_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// Every rig check test, in this order. The last run's CHECK_DIR/.build goes
+// before any test runs.
+static void add_check_tests(Job_List *list) {
+    Arena *a = &runner_arena;
+    String rig = runner_rig;
     os_make_directory(str(CHECK_DIR));
     if (!remove_nested_build(a, str(CHECK_DIR))) {
-        report("rig check", str("couldn't remove the last run's .build/tests/check/.build"), passed, failed);
+        add_failure(list, str("rig check"), "rig check",
+                    str("couldn't remove the last run's .build/tests/check/.build"));
         return;
     }
-    run_directory(a, rig, "rig check ", &RUN_PROGRAMS, check_run_test, passed, failed);
-    run_directory(a, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, passed, failed);
-    run_directory(a, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, passed, failed);
-    run_directory(a, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, passed, failed);
-    run_directory(a, rig, "rig lsp-check untrusted ", &RUN_PROGRAMS, lsp_index_untrusted_test, passed, failed);
-    run_directory(a, rig, "rig lsp-check untrusted ", &ERROR_PROGRAMS, lsp_index_untrusted_test, passed, failed);
-    report("rig check --stdin of another text than the file's", check_stdin_of_another_text_test(a, rig), passed,
-           failed);
-    report("rig check --stdin of a file that isn't there", check_stdin_without_a_file_test(a, rig), passed, failed);
-    report("rig check --stdin-for a loaded file", check_stdin_for_a_loaded_file_test(a, rig), passed, failed);
-    report("rig check --stdin-for a file that isn't there", check_stdin_for_a_missing_file_test(a, rig), passed,
-           failed);
-    report("rig check --stdin-for the main file", check_stdin_for_the_main_file_test(a, rig), passed, failed);
-    report("rig check --stdin-for a file the program doesn't load", check_stdin_for_a_file_not_loaded_test(a, rig),
-           passed, failed);
-    report("rig check --stdin-for a file only a branch not taken loads",
-           check_stdin_for_a_branch_not_taken_test(a, rig), passed, failed);
-    report("rig check --stdin-for reads the main file first", check_stdin_for_reads_the_main_file_first_test(a, rig),
-           passed, failed);
-    report("rig check --stdin-for Preload's module.rig", check_stdin_for_preload_test(a, rig), passed, failed);
-    report("rig check writes nothing, not even .build", check_writes_nothing_test(a, rig), passed, failed);
+    add_directory(list, rig, "rig check ", &RUN_PROGRAMS, check_run_test, "rig check");
+    add_directory(list, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, "rig check");
+    add_directory(list, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, "rig lsp-check");
+    add_directory(list, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, "rig lsp-check");
+    add_directory(list, rig, "rig lsp-check untrusted ", &RUN_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check");
+    add_directory(list, rig, "rig lsp-check untrusted ", &ERROR_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check");
+    add_test(list, "rig check --stdin of another text than the file's", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_of_another_text_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin of a file that isn't there", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_without_a_file_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for a loaded file", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_a_loaded_file_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for a file that isn't there", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_a_missing_file_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for the main file", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_the_main_file_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for a file the program doesn't load", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_a_file_not_loaded_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for a file only a branch not taken loads", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_a_branch_not_taken_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for reads the main file first", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_reads_the_main_file_first_test(a, runner_rig));
+    });
+    add_test(list, "rig check --stdin-for Preload's module.rig", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_stdin_for_preload_test(a, runner_rig));
+    });
+    add_test(list, "rig check writes nothing, not even .build", "rig check", [](Job *job, Arena *a) {
+        job_report(job, check_writes_nothing_test(a, runner_rig));
+    });
     for (const Command_Case &c : CHECK_CASES) {
-        report(string_cstr(a, string_printf(a, "rig: %s", c.what)), command_test(a, rig, &c), passed, failed);
+        add_test(list, string_printf(a, "rig: %s", c.what), "rig check", [](Job *job, Arena *a) {
+            job_report(job, command_test(a, runner_rig, (const Command_Case *)job->data));
+        }, &c);
     }
 }
 
@@ -9450,18 +9641,22 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
                                  bool *skipped);
 
-// The project program `name` of `place` (a project's tests/), built by
-// run_test, run under the host's debugger with its script, NAME.gdb or
-// NAME.cdb, what it prints held to the script's .expect, as a tests/debug
-// program's is (run_under_debugger), when it has a script; *has_script
-// says whether it has. {} when it holds, otherwise why not; with *skipped
+// Whether the program `name` of `place` (a project's tests/) has a
+// debugger script, for either host's debugger: NAME.gdb or NAME.cdb.
+static bool has_debugger_script(Arena *a, const Program_Dir *place, String name) {
+    return os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
+           os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
+}
+
+// The project program `name` of `place` (a project's tests/), which has a
+// debugger script (has_debugger_script), built by run_test, run under the
+// host's debugger with the host's script, NAME.gdb or NAME.cdb, what it
+// prints held to the script's .expect, as a tests/debug program's is
+// (run_under_debugger). {} when it holds, otherwise why not; with *skipped
 // set when the debugger can't be started and isn't required.
-static String project_debug_test(Arena *a, const Program_Dir *place, String name, bool *has_script, bool *skipped) {
+static String project_debug_test(Arena *a, const Program_Dir *place, String name, bool *skipped) {
     *skipped = false;
     String script = string_printf(a, STR_FMT "/" STR_FMT ".%s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
-    *has_script = os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
-                  os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
-    if (!*has_script) return {};
     if (!os_file_exists(script)) {
         return string_printf(a, "no " STR_FMT ": a debugger test needs a script for each host's debugger",
                              STR_ARG(script));
@@ -9478,39 +9673,47 @@ static String project_debug_test(Arena *a, const Program_Dir *place, String name
 
 // Every program of `place`, a project's tests/, that has a debugger script
 // (project_debug_test), each reported as tests/projects/NAME/tests/P under
-// gdb (or cdb), or skipped, counted in *skipped, without the debugger.
-static void project_debug_tests(Arena *a, const Program_Dir *place, s64 *passed, s64 *failed, s64 *skipped) {
+// gdb (or cdb), or skipped, and counted, without the debugger.
+static void add_project_debug_tests(Job_List *list, const Program_Dir *place) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
-    if (!os_list_directory(a, place->dir, &names)) return;  // run_directory said so
+    if (!os_list_directory(a, place->dir, &names)) return;  // add_directory said so
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        bool has_script = false, skip = false;
-        String why = project_debug_test(a, place, name, &has_script, &skip);
-        if (!has_script) continue;
-        String shown = string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER);
-        if (skip) {
-            printf("SKIP " STR_FMT ": " STR_FMT "\n", STR_ARG(shown), STR_ARG(why));
-            fflush(stdout);
-            (*skipped)++;
-            continue;
-        }
-        report(string_cstr(a, shown), why, passed, failed);
+        if (!has_debugger_script(a, place, name)) continue;
+        add_test(list, string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER),
+                 "tests/projects",
+                 [](Job *job, Arena *a) {
+                     const Directory_Test *t = (const Directory_Test *)job->data;
+                     bool skip = false;
+                     String why = project_debug_test(a, t->place, t->name, &skip);
+                     if (skip) {
+                         job_skip(job, string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(job->name), STR_ARG(why)));
+                     } else {
+                         job_report(job, why);
+                     }
+                 },
+                 directory_test({}, place, nullptr, name));
     }
     array_free(&names);
 }
 
 // Every project's programs, each reported as tests/projects/NAME/tests/P
 // (or errors/P), and as "interpreted " and "rig check " that, and a
-// program with a debugger script under the debugger (project_debug_tests).
-// A project with a fetch.out is fetched first (project_fetch_test),
-// reported as tests/projects/NAME: rig fetch; one without isn't, as its
-// lock may name a tree no archive holds on purpose (modules_before_lock).
-static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
+// program with a debugger script under the debugger
+// (add_project_debug_tests). A project with a fetch.out is fetched first
+// (project_fetch_test), reported as tests/projects/NAME: rig fetch; one
+// without isn't, as its lock may name a tree no archive holds on purpose
+// (modules_before_lock). A fetch needs the test archives' job, `archives`,
+// and the project's programs need its fetch.
+static void add_project_tests(Job_List *list, s64 archives) {
+    Arena *a = &runner_arena;
+    String rig = runner_rig;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/projects"), &names)) {
-        report("tests/projects", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/projects"), "tests/projects",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     os_make_directory(str(".build/tests/projects"));
@@ -9520,21 +9723,32 @@ static void project_tests(Arena *a, String rig, String unit_tests, s64 *passed, 
         os_make_directory(out);
         String tests = string_printf(a, STR_FMT "/tests", STR_ARG(project));
         String errors = string_printf(a, STR_FMT "/errors", STR_ARG(project));
+        s64 fetch = -1;
         if (os_file_exists(string_printf(a, STR_FMT "/fetch.out", STR_ARG(project)))) {
-            report(string_cstr(a, string_printf(a, STR_FMT ": rig fetch", STR_ARG(project))),
-                   project_fetch_test(a, rig, project), passed, failed);
+            fetch = add_test(list, string_printf(a, STR_FMT ": rig fetch", STR_ARG(project)), "tests/projects",
+                             [](Job *job, Arena *a) {
+                                 job_report(job, project_fetch_test(a, runner_rig, *(const String *)job->data));
+                             },
+                             kept_string(project));
+            job_need(list, fetch, archives);
         }
+        s64 first = list->jobs.count;
         if (os_file_exists(tests)) {
-            Program_Dir place = program_dir(a, tests, out, project);
-            run_directory(a, rig, "", &place, run_test, passed, failed);
-            project_debug_tests(a, &place, passed, failed, skipped);
-            run_directory(a, unit_tests, "interpreted ", &place, interpreted_test, passed, failed);
-            run_directory(a, rig, "rig check ", &place, check_run_test, passed, failed);
+            Program_Dir *place = arena_new<Program_Dir>(a);
+            *place = program_dir(a, tests, out, project);
+            add_directory(list, rig, "", place, run_test, "tests/projects");
+            add_project_debug_tests(list, place);
+            add_directory(list, runner_unit_tests, "interpreted ", place, interpreted_test, "tests/projects");
+            add_directory(list, rig, "rig check ", place, check_run_test, "tests/projects");
         }
         if (os_file_exists(errors)) {
-            Program_Dir place = program_dir(a, errors, out, project);
-            run_directory(a, rig, "", &place, error_test, passed, failed);
-            run_directory(a, rig, "rig check ", &place, check_error_test, passed, failed);
+            Program_Dir *place = arena_new<Program_Dir>(a);
+            *place = program_dir(a, errors, out, project);
+            add_directory(list, rig, "", place, error_test, "tests/projects");
+            add_directory(list, rig, "rig check ", place, check_error_test, "tests/projects");
+        }
+        if (fetch >= 0) {
+            for (s64 j = first; j < list->jobs.count; j++) job_need(list, j, fetch);
         }
     }
     array_free(&names);
@@ -10059,11 +10273,11 @@ static String case_interpreted_test(Arena *a, String unit_tests, String source, 
 // the host's debugger when the case has a debugger script
 // (case_debug_test); then, for a case without one that isn't a build
 // program's, its interpreted run (case_interpreted_test). {} when it all
-// holds, otherwise why not; with *debugger_skipped set when the debugger
-// can't be started and isn't required, the rest of the case being tested
-// all the same.
-static String library_case_test(Arena *a, String rig, String unit_tests, String name, bool *debugger_skipped) {
-    *debugger_skipped = false;
+// holds, otherwise why not. When the debugger can't be started and isn't
+// required, a SKIP line goes in `job`'s text, counted, and the rest of the
+// case is tested all the same.
+static String library_case_test(Arena *a, Job *job, String rig, String unit_tests, String name) {
+    bool debugger_skipped = false;
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
 
@@ -10135,12 +10349,12 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
             String program = {};
             why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, build_program,
                                   &program);
-            if (!why.count && script.count && !*debugger_skipped) {
-                why = case_debug_test(a, source, script, program, expected_debug, i, debugger_skipped);
+            if (!why.count && script.count && !debugger_skipped) {
+                why = case_debug_test(a, source, script, program, expected_debug, i, &debugger_skipped);
                 // No debugger: said once, and the case's other steps go on.
-                if (*debugger_skipped) {
-                    printf("SKIP debug tests/libraries/" STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
-                    fflush(stdout);
+                if (debugger_skipped) {
+                    job_skip(job, string_printf(a, "debug tests/libraries/" STR_FMT ": " STR_FMT, STR_ARG(name),
+                                                STR_ARG(why)));
                     why = {};
                 }
             }
@@ -10154,20 +10368,23 @@ static String library_case_test(Arena *a, String rig, String unit_tests, String 
 
 // Every case of tests/libraries, each reported as tests/libraries/NAME; a
 // case whose debugger couldn't be started (and isn't required) is also
-// counted in *skipped, as a tests/debug program is.
-static void library_case_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
+// skipped, and counted, as a tests/debug program is.
+static void add_library_case_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/libraries"), &names)) {
-        report("tests/libraries", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/libraries"), "tests/libraries",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     os_make_directories(str(".build/tests/libraries"));
     for (s64 i = 0; i < names.count; i++) {
-        bool debugger_skipped = false;
-        String why = library_case_test(a, rig, unit_tests, names[i], &debugger_skipped);
-        if (debugger_skipped) (*skipped)++;
-        report(string_cstr(a, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i]))), why, passed, failed);
+        add_test(list, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i])), "tests/libraries",
+                 [](Job *job, Arena *a) {
+                     job_report(job, library_case_test(a, job, runner_rig, runner_unit_tests,
+                                                       *(const String *)job->data));
+                 },
+                 kept_string(names[i]));
     }
     array_free(&names);
 }
@@ -10327,26 +10544,31 @@ static bool c_headers_present() {
 
 // Every case of tests/bindings, each reported as tests/bindings/NAME. A
 // case with a c_headers file reads the C library's headers, and is a SKIP,
-// counted in *skipped, on a host without them (c_headers_present).
-static void bindings_case_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skipped) {
+// counted, on a host without them (c_headers_present).
+static void add_bindings_case_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/bindings"), &names)) {
-        report("tests/bindings", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed,
-               failed);
+        add_failure(list, str("tests/bindings"), "tests/bindings",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     os_make_directories(str(".build/tests/bindings"));
-    bool c_headers = c_headers_present();
     for (s64 i = 0; i < names.count; i++) {
-        if (!c_headers && os_file_exists(string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(names[i])))) {
-            printf("SKIP tests/bindings/" STR_FMT ": the C library's headers aren't installed (no "
-                   "/usr/include/stdio.h: libc6-dev)\n",
-                   STR_ARG(names[i]));
-            (*skipped)++;
-            continue;
-        }
-        report(string_cstr(a, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i]))),
-               bindings_case_test(a, rig, names[i]), passed, failed);
+        add_test(list, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i])), "tests/bindings",
+                 [](Job *job, Arena *a) {
+                     String name = *(const String *)job->data;
+                     if (!c_headers_present() &&
+                         os_file_exists(string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(name)))) {
+                         job_skip(job, string_printf(a,
+                                                     STR_FMT ": the C library's headers aren't installed (no "
+                                                             "/usr/include/stdio.h: libc6-dev)",
+                                                     STR_ARG(job->name)));
+                         return;
+                     }
+                     job_report(job, bindings_case_test(a, runner_rig, name));
+                 },
+                 kept_string(names[i]));
     }
     array_free(&names);
 }
@@ -10864,8 +11086,8 @@ static String system_library_here_test(Arena *a) {
     return {};
 }
 
-// Why Mesa can't draw a window here with llvmpipe, as raylib_tests asks
-// it to, or {} when it can: glvnd's libGL, told to by
+// Why Mesa can't draw a window here with llvmpipe, as raylib_variables_set
+// asks it to, or {} when it can: glvnd's libGL, told to by
 // __GLX_VENDOR_LIBRARY_NAME=mesa, loads Mesa's GLX, libGLX_mesa.so.0,
 // which loads its software renderer, dri/swrast_dri.so (since Mesa 24.2 a
 // stub, llvmpipe being in the libgallium libGLX_mesa needs), each a file
@@ -10945,7 +11167,7 @@ static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 // window needs an X server, which a non-empty DISPLAY names: Xvfb's under
 // xvfb-run, as CI runs the tests, or WSLg's, which WSL sets itself, and
 // the system's Mesa, whose llvmpipe draws its OpenGL (GALLIUM_DRIVER,
-// LIBGL_ALWAYS_SOFTWARE and __GLX_VENDOR_LIBRARY_NAME, raylib_tests):
+// LIBGL_ALWAYS_SOFTWARE and __GLX_VENDOR_LIBRARY_NAME, raylib_variables_set):
 // libGLX_mesa.so.0 and dri/swrast_dri.so (mesa_unavailable); *mesa is {}.
 // On Windows it needs Mesa's two files (MESA_FILES) in RIG_MESA_DIR, or
 // else, when that's unset or empty, deps\mesa-windows, from the current
@@ -10980,17 +11202,12 @@ static String display_unavailable(Arena *a, String *mesa) {
 // otherwise said as SKIP and counted, as a network case is without
 // RIG_NETWORK_TESTS, so a checkout where get_raylib (or get_mesa) hasn't
 // run passes.
-static void raylib_gate(const char *name, String why, s64 *passed, s64 *failed, s64 *skipped) {
+static void raylib_gate(Arena *a, Job *job, const char *name, String why) {
     if (!raylib_required()) {
-        printf("SKIP tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
-        fflush(stdout);
-        (*skipped)++;
+        job_skip(job, string_printf(a, "tests/raylib/%s: " STR_FMT, name, STR_ARG(why)));
         return;
     }
-    Arena scratch = arena_make();
-    report(string_cstr(&scratch, string_printf(&scratch, "tests/raylib/%s", name)),
-           string_printf(&scratch, STR_FMT " (RIG_RAYLIB_TESTS is required)", STR_ARG(why)), passed, failed);
-    arena_free(&scratch);
+    job_report(job, string_printf(a, STR_FMT " (RIG_RAYLIB_TESTS is required)", STR_ARG(why)));
 }
 
 // Whether `name`, a library's name as a program or library names it, is
@@ -11418,8 +11635,10 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
 // couldn't be started (and isn't required) is said as SKIP and counted, the
 // rest of it reported, as a tests/libraries case is.
 //
-// Every program started from here on gets a software OpenGL, Mesa's
-// llvmpipe, so a window draws the same on any machine, a GPU or none:
+// Each tests/raylib program's job first sets, for every program started
+// from then on, a software OpenGL, Mesa's llvmpipe
+// (raylib_variables_set), so a window draws the same on any machine, a GPU
+// or none:
 // GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
 // through D3D12, on which tests/raylib/window was seen to die with
 // 0x80070057 before it printed anything, and a program that only opened
@@ -11434,52 +11653,68 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
 // compiled on disk, on Linux in the user's ~/.cache, which no test writes.
 // Only Mesa and glvnd read these, so the later sections' programs, which
 // open no window, aren't changed by them.
-static void raylib_tests(Arena *a, String rig, String unit_tests, s64 *passed, s64 *failed, s64 *skipped) {
+static void raylib_variables_set(Arena *a) {
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
     variable_set(a, "MESA_SHADER_CACHE_DISABLE", "true");
 #ifndef _WIN32
     variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
     variable_set(a, "__GLX_VENDOR_LIBRARY_NAME", "mesa");
 #endif
-    report("the bindings check passes a version alone and fails any other byte", raylib_bindings_check_test(a), passed,
-           failed);
-    report("modules/raylib/raylib_windows.rig is what rig bindings writes",
-           raylib_bindings_test(a, rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"), passed, failed);
-    report("modules/raylib/raylib_linux.rig is what rig bindings writes",
-           raylib_bindings_test(a, rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"), passed, failed);
-    report("examples/'s programs check", examples_test(a, rig), passed, failed);
-    report("raylib's system libraries are the module's own", raylib_scope_test(a, rig), passed, failed);
-    report("raylib's PI and Basic's clash, and R.PI names raylib's", raylib_basic_pi_test(a, rig), passed, failed);
-#ifndef _WIN32
-    report("a system library is a file, not a dangling link or a directory", system_library_here_test(a), passed,
-           failed);
-    report("Mesa is libGLX_mesa.so.0 and dri/swrast_dri.so", mesa_unavailable_test(a), passed, failed);
-#endif
+}
 
-    struct Raylib_Program {
-        const char *name;
-        bool window;
-    };
-    const Raylib_Program programs[] = {{"colors", false}, {"window", true}};
-    String unavailable = raylib_unavailable(a);
-    for (const Raylib_Program &program : programs) {
-        const char *name = program.name;
-        String mesa = {};
-        String why = unavailable;
-        if (!why.count && program.window) why = display_unavailable(a, &mesa);
-        if (why.count) {
-            raylib_gate(name, why, passed, failed, skipped);
-            continue;
-        }
-        bool debugger_skipped = false;
-        why = raylib_program_test(a, rig, unit_tests, name, program.window, mesa, &debugger_skipped);
-        if (debugger_skipped) {
-            printf("SKIP debug tests/raylib/%s: " STR_FMT "\n", name, STR_ARG(why));
-            fflush(stdout);
-            (*skipped)++;
-            why = {};
-        }
-        report(string_cstr(a, string_printf(a, "tests/raylib/%s", name)), why, passed, failed);
+// A program of tests/raylib, and whether it opens a window.
+struct Raylib_Program {
+    const char *name;
+    bool window;
+};
+static const Raylib_Program RAYLIB_PROGRAMS[] = {{"colors", false}, {"window", true}};
+
+// The program of tests/raylib `program` (raylib_program_test), into `job`:
+// gated (raylib_gate) when it can't be tested here, with a SKIP line first
+// when its debugger can't be started.
+static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program) {
+    raylib_variables_set(a);
+    String mesa = {};
+    String why = raylib_unavailable(a);
+    if (!why.count && program->window) why = display_unavailable(a, &mesa);
+    if (why.count) {
+        raylib_gate(a, job, program->name, why);
+        return;
+    }
+    bool debugger_skipped = false;
+    why = raylib_program_test(a, runner_rig, runner_unit_tests, program->name, program->window, mesa,
+                              &debugger_skipped);
+    if (debugger_skipped) {
+        job_skip(job, string_printf(a, "debug tests/raylib/%s: " STR_FMT, program->name, STR_ARG(why)));
+        why = {};
+    }
+    job_report(job, why);
+}
+
+static void add_raylib_tests(Job_List *list) {
+    add_test(list, "the bindings check passes a version alone and fails any other byte", "raylib",
+             [](Job *job, Arena *a) { job_report(job, raylib_bindings_check_test(a)); });
+    add_test(list, "modules/raylib/raylib_windows.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
+        job_report(job, raylib_bindings_test(a, runner_rig, "raylib_windows.rig", "x86_64-pc-windows-msvc"));
+    });
+    add_test(list, "modules/raylib/raylib_linux.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
+        job_report(job, raylib_bindings_test(a, runner_rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"));
+    });
+    add_test(list, "examples/'s programs check", "raylib",
+             [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
+    add_test(list, "raylib's system libraries are the module's own", "raylib",
+             [](Job *job, Arena *a) { job_report(job, raylib_scope_test(a, runner_rig)); });
+    add_test(list, "raylib's PI and Basic's clash, and R.PI names raylib's", "raylib",
+             [](Job *job, Arena *a) { job_report(job, raylib_basic_pi_test(a, runner_rig)); });
+#ifndef _WIN32
+    add_test(list, "a system library is a file, not a dangling link or a directory", "raylib",
+             [](Job *job, Arena *a) { job_report(job, system_library_here_test(a)); });
+    add_test(list, "Mesa is libGLX_mesa.so.0 and dri/swrast_dri.so", "raylib",
+             [](Job *job, Arena *a) { job_report(job, mesa_unavailable_test(a)); });
+#endif
+    for (const Raylib_Program &program : RAYLIB_PROGRAMS) {
+        add_test(list, string_printf(&runner_arena, "tests/raylib/%s", program.name), "raylib",
+                 [](Job *job, Arena *a) { raylib_program_job(a, job, (const Raylib_Program *)job->data); }, &program);
     }
 }
 
@@ -12298,7 +12533,11 @@ static String add_bad_archive(Arena *a, const char *tag, String bytes, String re
     if (!write_test_file(path, bytes)) {
         return string_printf(a, "can't write " STR_FMT ": " STR_FMT, STR_ARG(path), STR_ARG(os_error_message(a)));
     }
-    array_add(&bad_archives, Bad_Archive{str(tag), reason});
+    // Kept in runner_arena: the lock case that reads it runs after the
+    // archives' job, whose arena is gone by then.
+    lsp_lock(runner_lock);
+    array_add(&bad_archives, Bad_Archive{str(tag), string_copy(&runner_arena, reason)});
+    lsp_unlock(runner_lock);
     return {};
 }
 
@@ -12505,8 +12744,8 @@ static void set_rig_cache(Arena *a, String cache) {
 
 // A lock case's place: its directory under .build/tests/lock, emptied and
 // made again, and its own cache in it (cache, absolute), which RIG_CACHE
-// names while the case runs (lock_case_start; lock_tests puts the runner's
-// back after each).
+// names while the case runs (lock_case_start; the case's job, from
+// add_lock_tests, puts the runner's back after it).
 struct Lock_Case {
     String dir;    // from the repository's root
     String cache;  // absolute, with the host's separators
@@ -12725,7 +12964,9 @@ static String fetch_checksum_mismatch_test(Arena *a, String rig) {
 
 // fetch_refuses_bad_archives: a lock with a line for each bad archive, as
 // tags of file://ARCHIVES/bad: each is refused, in the lock's order, its
-// path and its reason said, and nothing is stored.
+// path and its reason said, and nothing is stored. bad_archives is read
+// without runner_lock: the lock cases need the archives' job, which filled
+// it, and ended, before they start.
 static String fetch_refuses_bad_archives_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "bad");
     String lines = {}, err = {};
@@ -15279,15 +15520,18 @@ static String network_untrusted_ca_test(Arena *a, String rig) {
 }
 #endif
 
+// A lock case: its name, which it is reported as, and its test.
+struct Lock_Test {
+    const char *name;
+    String (*test)(Arena *, String);
+};
+
 // Every lock case, each with its own cache: RIG_CACHE is the runner's
-// again after each. Then the network cases, each SKIP and counted in
-// *skipped unless RIG_NETWORK_TESTS is "required".
-static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skipped) {
-    struct Case {
-        const char *name;
-        String (*test)(Arena *, String);
-    };
-    const Case cases[] = {
+// again after each. Each needs the test archives' job, `archives`, which
+// they fetch from. Then the network cases, which fetch from github.com,
+// each SKIP and counted unless RIG_NETWORK_TESTS is "required".
+static void add_lock_tests(Job_List *list, s64 archives) {
+    static const Lock_Test cases[] = {
         {"fetch_fills_the_cache", fetch_fills_the_cache_test},
         {"fetch_from_a_subdirectory", fetch_from_a_subdirectory_test},
         {"fetch_from_a_directory_with_a_space", fetch_from_a_directory_with_a_space_test},
@@ -15351,7 +15595,7 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
         {"get_notes_vendored_copies", get_notes_vendored_copies_test},
         {"get_refuses_names_in_another_case", get_refuses_names_in_another_case_test},
     };
-    const Case network_cases[] = {
+    static const Lock_Test network_cases[] = {
         {"network_get_rig_json", network_get_rig_json_test},
         {"network_fetch_rig_json", network_fetch_rig_json_test},
         {"network_missing_tag", network_missing_tag_test},
@@ -15360,22 +15604,29 @@ static void lock_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skip
 #endif
     };
     os_make_directories(str(".build/tests/lock"));
-    for (const Case &c : cases) {
-        String why = c.test(a, rig);
-        set_rig_cache(a, runner_cache);
-        report(c.name, why, passed, failed);
+    for (const Lock_Test &c : cases) {
+        s64 job = add_test(list, c.name, "lock",
+                           [](Job *job, Arena *a) {
+                               String why = ((const Lock_Test *)job->data)->test(a, runner_rig);
+                               set_rig_cache(a, runner_cache);
+                               job_report(job, why);
+                           },
+                           &c);
+        job_need(list, job, archives);
     }
-    bool network = network_required();
-    for (const Case &c : network_cases) {
-        if (!network) {
-            printf("SKIP network %s: RIG_NETWORK_TESTS isn't required\n", c.name);
-            fflush(stdout);
-            (*skipped)++;
-            continue;
-        }
-        String why = c.test(a, rig);
-        set_rig_cache(a, runner_cache);
-        report(c.name, why, passed, failed);
+    for (const Lock_Test &c : network_cases) {
+        add_test(list, c.name, "lock",
+                 [](Job *job, Arena *a) {
+                     if (!network_required()) {
+                         job_skip(job, string_printf(a, "network " STR_FMT ": RIG_NETWORK_TESTS isn't required",
+                                                     STR_ARG(job->name)));
+                         return;
+                     }
+                     String why = ((const Lock_Test *)job->data)->test(a, runner_rig);
+                     set_rig_cache(a, runner_cache);
+                     job_report(job, why);
+                 },
+                 &c);
     }
 }
 
@@ -15533,7 +15784,7 @@ static bool has_file_word(String words) {
 // ex->bad. A block with a file= word is a file= block however wrong its
 // info string is: taken for an example, it would take the output block
 // after it, and the example after it would lose the file= blocks before it
-// (spec_tests). A wrong one is reported at its own line, and as its file
+// (add_spec_tests). A wrong one is reported at its own line, and as its file
 // isn't written, the example that #loads it fails too.
 static void read_info(Arena *a, String words, Example *ex) {
     bool file_block = has_file_word(words);
@@ -15646,8 +15897,8 @@ static void read_examples(Arena *a, String text, Array<Example> *examples) {
 
 // One example, written to SPEC_DIR/LINE/example.rig and built or checked
 // there, so its messages name it example.rig on every host, with `files`,
-// the file= blocks since the example before it (spec_tests), written beside
-// it for it to #load. {} when it passes, otherwise why not.
+// the file= blocks since the example before it (add_spec_tests), written
+// beside it for it to #load. {} when it passes, otherwise why not.
 static String spec_example_test(Arena *a, String rig, const Example *ex, Array<const Example *> files) {
     if (ex->bad.count) return ex->bad;
     if ((ex->kind == EXAMPLE_RUNTIME_ERROR || ex->kind == EXAMPLE_ERROR) && !ex->has_output) {
@@ -15762,28 +16013,42 @@ static String spec_example_test(Arena *a, String rig, const Example *ex, Array<c
     return {};
 }
 
-// Every example of the specification.
-static void spec_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
+// An example of the specification, for its job: the example, and the
+// file= blocks before it, for it to #load (spec_example_test).
+struct Spec_Test {
+    const Example *example;
+    Array<const Example *> files;
+};
+
+// Every example of the specification. The examples are read, and kept in
+// runner_arena, before any test runs; a file= block that is wrong is
+// reported where it is, as a test that fails.
+static void add_spec_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     String text = {};
     if (!os_read_file(a, str(SPEC), &text)) {
-        report(SPEC, string_printf(a, "can't read it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        add_failure(list, str(SPEC), "spec", string_printf(a, "can't read it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     // "\r\n" read as "\n" on every host: a checkout with CRLF line endings
     // holds the same examples.
     text = without_carriage_returns(a, text);
-    Array<Example> examples = {};
-    read_examples(a, text, &examples);
-    if (!examples.count) report(SPEC, str("no ```rig blocks in it"), passed, failed);
+    Array<Example> read = {};
+    read_examples(a, text, &read);
+    Example *examples = arena_new_array<Example>(a, read.count);
+    for (s64 i = 0; i < read.count; i++) examples[i] = read[i];
+    s64 count = read.count;
+    array_free(&read);
+    if (!count) add_failure(list, str(SPEC), "spec", str("no ```rig blocks in it"));
     os_make_directory(str(SPEC_DIR));
     // The file= blocks since the last example, for the next one. A file=
     // block is no test of its own: the example that #loads it is. It's
     // reported only when it's wrong: its info string, a name given twice
     // to one example, or no example after it.
     Array<const Example *> files = {};
-    for (s64 i = 0; i < examples.count; i++) {
+    for (s64 i = 0; i < count; i++) {
         const Example *ex = &examples[i];
-        const char *where = string_cstr(a, string_printf(a, "%s:%lld", SPEC, (long long)ex->line));
+        String where = string_printf(a, "%s:%lld", SPEC, (long long)ex->line);
         if (ex->kind == EXAMPLE_FILE) {
             String why = ex->bad;
             for (s64 k = 0; k < files.count && !why.count; k++) {
@@ -15793,21 +16058,32 @@ static void spec_tests(Arena *a, String rig, s64 *passed, s64 *failed) {
                 }
             }
             if (why.count) {
-                report(where, why, passed, failed);
+                add_failure(list, where, "spec", why);
             } else {
                 array_add(&files, ex);
             }
             continue;
         }
-        report(where, spec_example_test(a, rig, ex, files), passed, failed);
+        // The job's own copy of the file= blocks, in runner_arena, which
+        // spec_example_test only reads.
+        Spec_Test *t = arena_new<Spec_Test>(a);
+        t->example = ex;
+        t->files.data = arena_new_array<const Example *>(a, files.count);
+        for (s64 k = 0; k < files.count; k++) t->files.data[k] = files[k];
+        t->files.count = t->files.capacity = files.count;
+        add_test(list, where, "spec",
+                 [](Job *job, Arena *a) {
+                     const Spec_Test *t = (const Spec_Test *)job->data;
+                     job_report(job, spec_example_test(a, runner_rig, t->example, t->files));
+                 },
+                 t);
         files.count = 0;
     }
     for (s64 k = 0; k < files.count; k++) {
-        report(string_cstr(a, string_printf(a, "%s:%lld", SPEC, (long long)files[k]->line)),
-               str("a file= block with no example after it to #load it"), passed, failed);
+        add_failure(list, string_printf(a, "%s:%lld", SPEC, (long long)files[k]->line), "spec",
+                    str("a file= block with no example after it to #load it"));
     }
     array_free(&files);
-    array_free(&examples);
 }
 
 // --- Debugger tests ----------------------------------------------------------
@@ -16034,26 +16310,46 @@ static String debug_test(Arena *a, String rig, String name, bool *skipped) {
 }
 
 // Every program of tests/debug.
-static void debug_tests(Arena *a, String rig, s64 *passed, s64 *failed, s64 *skipped) {
+static void add_debug_tests(Job_List *list) {
+    Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/debug"), &names)) {
-        report("tests/debug", string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))), passed, failed);
+        add_failure(list, str("tests/debug"), "tests/debug",
+                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        bool skip = false;
-        String why = debug_test(a, rig, name, &skip);
-        if (skip) {
-            printf("SKIP debug " STR_FMT ": " STR_FMT "\n", STR_ARG(name), STR_ARG(why));
-            fflush(stdout);
-            (*skipped)++;
-            continue;
-        }
-        report(string_cstr(a, string_printf(a, "tests/debug/" STR_FMT, STR_ARG(name))), why, passed, failed);
+        add_test(list, string_printf(a, "tests/debug/" STR_FMT, STR_ARG(name)), "tests/debug",
+                 [](Job *job, Arena *a) {
+                     String name = *(const String *)job->data;
+                     bool skip = false;
+                     String why = debug_test(a, runner_rig, name, &skip);
+                     if (skip) {
+                         job_skip(job, string_printf(a, "debug " STR_FMT ": " STR_FMT, STR_ARG(name), STR_ARG(why)));
+                     } else {
+                         job_report(job, why);
+                     }
+                 },
+                 kept_string(name));
     }
     array_free(&names);
+}
+
+// run_jobs' hook before each alone job, with nothing else running: on
+// Windows the runner's error mode (main's) put back for the job's
+// programs, as a Windows call can save and restore the process's mode, and
+// two threads in such calls at once can leave another mode behind, under
+// which a crashing program goes through Windows Error Reporting, taking
+// seconds. A program os_run_* starts with a time limit has its error
+// reporting turned off by its job object whatever the mode; a process an
+// alone test starts itself has only the mode.
+static void before_alone_job(void *context) {
+    (void)context;
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -16093,16 +16389,48 @@ int main(int argc, char **argv) {
     // with LIBC_FATAL_STDERR_ set.
     setenv("LIBC_FATAL_STDERR_", "1", 1);
 #endif
-    Arena a = arena_make();
-    Array<String> args = os_arguments(&a, argc, argv);
-    String rig = args.count >= 2 ? args[1] : string_printf(&a, "bin/rig%s", EXE);
+#ifndef _WIN32
+    // SIGPIPE ignored for the whole process, before any thread starts, so a
+    // write of the runner's own to a pipe whose reader has gone fails with
+    // EPIPE rather than ending it (lsp_editor_gone_test's). Every program
+    // it starts gets SIGPIPE's default back: os_run_*'s, and the two the
+    // runner starts itself (lsp_editor_gone_test, rig_test_stopped_test).
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    runner_arena = arena_make();
+    Arena *a = &runner_arena;
+    runner_lock = lsp_lock_make();
+    // -j N or --jobs N, how many tests may run at once, as many as the
+    // machine has processors by default; and the rig to test, the one
+    // argument that isn't an option, bin/rig by default.
+    Array<String> args = os_arguments(a, argc, argv);
+    s32 workers = lsp_processor_count();
+    String rig = {};
+    for (s64 i = 1; i < args.count;) {
+        String why = {};
+        if (jobs_option(a, args, &i, &workers, &why)) {
+            if (why.count) {
+                fprintf(stderr, "bin/run-tests: " STR_FMT "\n", STR_ARG(why));
+                return 2;
+            }
+            continue;
+        }
+        if (args[i].count && args[i].data[0] == '-') {
+            fprintf(stderr, "bin/run-tests: unknown option '" STR_FMT "'\n", STR_ARG(args[i]));
+            return 2;
+        }
+        if (!rig.count) rig = args[i];
+        i++;
+    }
     array_free(&args);
+    if (!rig.count) rig = string_printf(a, "bin/rig%s", EXE);
     runner_rig = rig;
-    String unit_tests = string_printf(&a, "bin/unit-tests%s", EXE);
-    module_places_of(&a, rig, &rig_modules, &rig_bin_modules);
-    module_places_of(&a, unit_tests, &unit_tests_modules, &unit_tests_bin_modules);
-    RUN_PROGRAMS = program_dir(&a, str("tests/run"), str(".build/tests"), str("tests/run"));
-    ERROR_PROGRAMS = program_dir(&a, str("tests/errors"), str(".build/tests"), str("tests/errors"));
+    String unit_tests = string_printf(a, "bin/unit-tests%s", EXE);
+    runner_unit_tests = unit_tests;
+    module_places_of(a, rig, &rig_modules, &rig_bin_modules);
+    module_places_of(a, unit_tests, &unit_tests_modules, &unit_tests_bin_modules);
+    RUN_PROGRAMS = program_dir(a, str("tests/run"), str(".build/tests"), str("tests/run"));
+    ERROR_PROGRAMS = program_dir(a, str("tests/errors"), str(".build/tests"), str("tests/errors"));
     os_make_directory(str(".build"));
     os_make_directory(str(".build/tests"));
     // The cache of libraries' trees (src/cache.h), emptied, and RIG_CACHE
@@ -16113,190 +16441,239 @@ int main(int argc, char **argv) {
     // _putenv_s's code page can't hold still works.
     os_remove_tree(str(".build/tests/cache"));
     os_make_directory(str(".build/tests/cache"));
-    runner_cache = path_absolute(&a, os_current_directory(&a), str(".build/tests/cache"), HOST_IS_WINDOWS);
-    set_rig_cache(&a, runner_cache);
-    ARCHIVES = path_absolute(&a, os_current_directory(&a), str(".build/tests/archives"), HOST_IS_WINDOWS);
-    ARCHIVES_URL = url_path(&a, ARCHIVES);
-    s64 passed = 0, failed = 0, skipped = 0;
+    runner_cache = path_absolute(a, os_current_directory(a), str(".build/tests/cache"), HOST_IS_WINDOWS);
+    set_rig_cache(a, runner_cache);
+    ARCHIVES = path_absolute(a, os_current_directory(a), str(".build/tests/archives"), HOST_IS_WINDOWS);
+    ARCHIVES_URL = url_path(a, ARCHIVES);
+
+    // Every test, in the order they're reported. A job's run is a lambda
+    // with no captures: what it needs is in runner_rig, runner_unit_tests
+    // and its own data and number.
+    Job_List list = {};
     // The test archives, before any test: tests/projects/locked fetches
-    // from them, and so do the lock cases.
-    report("tests/archives, packed into .build/tests/archives", pack_test_archives(&a), &passed, &failed);
-    run_directory(&a, rig, "", &RUN_PROGRAMS, run_test, &passed, &failed);
-    run_directory(&a, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, &passed, &failed);
-    run_directory(&a, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, &passed, &failed);
-    run_directory(&a, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, &passed, &failed);
-    names_dump_tests(&a, unit_tests, &passed, &failed);
+    // from them, and so do the lock cases, which need this job.
+    s64 archives = add_test(&list, "tests/archives, packed into .build/tests/archives", "archives",
+                            [](Job *job, Arena *a) { job_report(job, pack_test_archives(a)); });
+    add_directory(&list, rig, "", &RUN_PROGRAMS, run_test, "tests/run");
+    add_directory(&list, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, "interpreted");
+    add_directory(&list, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, "names");
+    add_directory(&list, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, "names");
+    add_names_dump_tests(&list);
     for (const Names_Line_Case &c : NAMES_LINE_CASES) {
-        report(string_cstr(&a, string_printf(&a, "names: %s", c.what)), names_line_test(&a, unit_tests, &c), &passed,
-               &failed);
+        add_test(&list, string_printf(a, "names: %s", c.what), "names", [](Job *job, Arena *a) {
+            job_report(job, names_line_test(a, runner_unit_tests, (const Names_Line_Case *)job->data));
+        }, &c);
     }
-    report("rig build links an object and two static libraries, in the order given", link_order_test(&a, rig, false),
-           &passed, &failed);
-    report("rig build links two static libraries in the other order", link_order_test(&a, rig, true), &passed,
-           &failed);
-    report("a #run can't call a function of a --link file", link_not_at_compile_time_test(&a, rig), &passed, &failed);
-    report("rig test links a --link file into the test program", link_for_rig_test_test(&a, rig), &passed, &failed);
+    add_test(&list, "rig build links an object and two static libraries, in the order given", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_order_test(a, runner_rig, false)); });
+    add_test(&list, "rig build links two static libraries in the other order", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_order_test(a, runner_rig, true)); });
+    add_test(&list, "a #run can't call a function of a --link file", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_not_at_compile_time_test(a, runner_rig)); });
+    add_test(&list, "rig test links a --link file into the test program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, link_for_rig_test_test(a, runner_rig)); });
 #ifdef _WIN32
-    report("a C object built with the Windows SDK's headers shares printf and its options with the program",
-           sdk_stdio_test(&a, rig, false), &passed, &failed);
-    report("a static library holding that object shares them too", sdk_stdio_test(&a, rig, true), &passed, &failed);
-    report("a C object built with clang-cl's defaults (/GS) links, and cl.exe's /GS frames pass their checks",
-           gs_run_test(&a, rig, "ok", GS_OK, 0), &passed, &failed);
-    report("each run of a program has its own stack cookie", gs_cookie_test(&a, rig), &passed, &failed);
-    report("the start-up sets a stack cookie that is still the default before main",
-           gs_init_test(&a, rig), &passed, &failed);
-    report("C with a stack cookie and check of its own links beside the runtime's", gs_own_parts_test(&a, rig, false),
-           &passed, &failed);
-    report("C with a load configuration of its own links beside the runtime's cookie",
-           gs_own_parts_test(&a, rig, true), &passed, &failed);
-    report("a program has a load configuration, and no TLS directory without thread-locals",
-           plain_directories_test(&a, rig), &passed, &failed);
-    const char *smashes[] = {"smash_c",          "smash_frame",         "smash_framed",
-                             "smash_aligned",    "smash_aligned_below", "smash_try",
-                             "smash_try_inside", "smash_try_second",    "smash_finally",
-                             "range"};
+    add_test(&list, "a C object built with the Windows SDK's headers shares printf and its options with the program",
+             "one-off", [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, false)); });
+    add_test(&list, "a static library holding that object shares them too", "one-off",
+             [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, true)); });
+    add_test(&list, "a C object built with clang-cl's defaults (/GS) links, and cl.exe's /GS frames pass their checks",
+             "one-off", [](Job *job, Arena *a) { job_report(job, gs_run_test(a, runner_rig, "ok", GS_OK, 0)); });
+    add_test(&list, "each run of a program has its own stack cookie", "one-off",
+             [](Job *job, Arena *a) { job_report(job, gs_cookie_test(a, runner_rig)); });
+    add_test(&list, "the start-up sets a stack cookie that is still the default before main", "one-off",
+             [](Job *job, Arena *a) { job_report(job, gs_init_test(a, runner_rig)); });
+    add_test(&list, "C with a stack cookie and check of its own links beside the runtime's", "one-off",
+             [](Job *job, Arena *a) { job_report(job, gs_own_parts_test(a, runner_rig, false)); });
+    add_test(&list, "C with a load configuration of its own links beside the runtime's cookie", "one-off",
+             [](Job *job, Arena *a) { job_report(job, gs_own_parts_test(a, runner_rig, true)); });
+    add_test(&list, "a program has a load configuration, and no TLS directory without thread-locals", "one-off",
+             [](Job *job, Arena *a) { job_report(job, plain_directories_test(a, runner_rig)); });
+    static const char *const smashes[] = {"smash_c",          "smash_frame",         "smash_framed",
+                                          "smash_aligned",    "smash_aligned_below", "smash_try",
+                                          "smash_try_inside", "smash_try_second",    "smash_finally",
+                                          "range"};
     for (const char *scenario : smashes) {
-        bool range = strcmp(scenario, "range") == 0;
-        report(string_cstr(&a, string_printf(&a, "a smashed stack cookie ends the program at once: %s", scenario)),
-               gs_run_test(&a, rig, scenario, "before\n", (s32)0xC0000409, range ? 8 : 2), &passed, &failed);
+        add_test(&list, string_printf(a, "a smashed stack cookie ends the program at once: %s", scenario), "one-off",
+                 [](Job *job, Arena *a) {
+                     const char *scenario = (const char *)job->data;
+                     bool range = strcmp(scenario, "range") == 0;
+                     job_report(job, gs_run_test(a, runner_rig, scenario, "before\n", (s32)0xC0000409, range ? 8 : 2));
+                 },
+                 scenario);
     }
-    report("a C object's TLS callbacks run for the process and for each thread", tls_callbacks_test(&a, rig), &passed,
-           &failed);
+    add_test(&list, "a C object's TLS callbacks run for the process and for each thread", "one-off",
+             [](Job *job, Arena *a) { job_report(job, tls_callbacks_test(a, runner_rig)); });
 #endif
-    report("a #run whose library's stack cookie check fails ends the compiler",
-           c_stack_cookie_test(&a, unit_tests), &passed, &failed);
-    report("interpret mode finds the C library's functions first, then each --c-library's in order",
-           c_libraries_test(&a, unit_tests, false), &passed, &failed);
-    report("interpret mode searches two --c-library libraries in the other order",
-           c_libraries_test(&a, unit_tests, true), &passed, &failed);
-    report("interpret mode dies of a C stack overflow, its output kept on Windows",
-           c_stack_overflow_test(&a, unit_tests), &passed, &failed);
-    report("rig check prints the diagnostics found so far when a library's #run ends it with exit",
-           library_exit_test(&a, rig, false, false), &passed, &failed);
-    report("interpret mode prints them too when a library's #run ends it with exit",
-           library_exit_test(&a, unit_tests, true, false), &passed, &failed);
-    report("rig check prints them when a library's comparison, called by qsort, ends it with exit",
-           library_exit_test(&a, rig, false, true), &passed, &failed);
-    report("interpret mode prints them when a library's comparison, called by qsort, ends it with exit",
-           library_exit_test(&a, unit_tests, true, true), &passed, &failed);
-    report("rig build without -o, from another directory", default_output_test(&a, rig), &passed, &failed);
-    report("a runtime error after the program's output, both in one pipe", merged_output_test(&a, rig), &passed,
-           &failed);
-    report("print_error's lines in order with the program's output, both in one pipe",
-           print_error_order_test(&a, rig, unit_tests), &passed, &failed);
-    report("a command run by run_command reads the program's standard input", command_input_test(&a, rig, unit_tests),
-           &passed, &failed);
+    add_test(&list, "a #run whose library's stack cookie check fails ends the compiler", "one-off",
+             [](Job *job, Arena *a) { job_report(job, c_stack_cookie_test(a, runner_unit_tests)); });
+    add_test(&list, "interpret mode finds the C library's functions first, then each --c-library's in order", "one-off",
+             [](Job *job, Arena *a) { job_report(job, c_libraries_test(a, runner_unit_tests, false)); });
+    add_test(&list, "interpret mode searches two --c-library libraries in the other order", "one-off",
+             [](Job *job, Arena *a) { job_report(job, c_libraries_test(a, runner_unit_tests, true)); });
+    add_test(&list, "interpret mode dies of a C stack overflow, its output kept on Windows", "one-off",
+             [](Job *job, Arena *a) { job_report(job, c_stack_overflow_test(a, runner_unit_tests)); });
+    add_test(&list, "rig check prints the diagnostics found so far when a library's #run ends it with exit", "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_exit_test(a, runner_rig, false, false)); });
+    add_test(&list, "interpret mode prints them too when a library's #run ends it with exit", "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_exit_test(a, runner_unit_tests, true, false)); });
+    add_test(&list, "rig check prints them when a library's comparison, called by qsort, ends it with exit", "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_exit_test(a, runner_rig, false, true)); });
+    add_test(&list, "interpret mode prints them when a library's comparison, called by qsort, ends it with exit",
+             "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_exit_test(a, runner_unit_tests, true, true)); });
+    add_test(&list, "rig build without -o, from another directory", "one-off",
+             [](Job *job, Arena *a) { job_report(job, default_output_test(a, runner_rig)); });
+    add_test(&list, "a runtime error after the program's output, both in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, merged_output_test(a, runner_rig)); });
+    add_test(&list, "print_error's lines in order with the program's output, both in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, print_error_order_test(a, runner_rig, runner_unit_tests)); });
+    add_test(&list, "a command run by run_command reads the program's standard input", "one-off",
+             [](Job *job, Arena *a) { job_report(job, command_input_test(a, runner_rig, runner_unit_tests)); });
 #ifdef _WIN32
-    report("run_command_with_output's shell: %COMSPEC%, or cmd.exe when it is unset or empty", comspec_test(&a, rig),
-           &passed, &failed);
+    add_test(&list, "run_command_with_output's shell: %COMSPEC%, or cmd.exe when it is unset or empty", "one-off",
+             [](Job *job, Arena *a) { job_report(job, comspec_test(a, runner_rig)); });
 #endif
 #ifndef _WIN32
-    report("run_command_with_output's whole output when a signal stops its read", interrupted_read_test(&a, rig),
-           &passed, &failed);
+    add_test(&list, "run_command_with_output's whole output when a signal stops its read", "one-off",
+             [](Job *job, Arena *a) { job_report(job, interrupted_read_test(a, runner_rig)); });
 #endif
-    run_directory(&a, rig, "", &ERROR_PROGRAMS, error_test, &passed, &failed);
-    build_directory_tests(&a, rig, &passed, &failed);
-    rig_test_cases(&a, rig, &passed, &failed);
-    report("rig test, stopped, stops its test program", rig_test_stopped_test(&a, rig), &passed, &failed);
+    add_directory(&list, rig, "", &ERROR_PROGRAMS, error_test, "tests/errors");
+    add_build_directory_tests(&list);
+    add_rig_test_cases(&list);
+    add_test(&list, "rig test, stopped, stops its test program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, rig_test_stopped_test(a, runner_rig)); });
 #ifdef _WIN32
-    report("rig test leaves Ctrl+Break to its test program", rig_test_break_test(&a, rig), &passed, &failed);
+    add_test(&list, "rig test leaves Ctrl+Break to its test program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, rig_test_break_test(a, runner_rig)); });
 #endif
-    report("rig test modules/Testing runs Testing's own tests", testing_own_tests_test(&a, rig), &passed, &failed);
-    network_tests(&a, rig, &passed, &failed);
-    project_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
-    library_case_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
-    bindings_case_tests(&a, rig, &passed, &failed, &skipped);
-    report("rig bindings says an output it can't write, and leaves what was there", bindings_write_failure_test(&a, rig),
-           &passed, &failed);
-    raylib_tests(&a, rig, unit_tests, &passed, &failed, &skipped);
-    lock_tests(&a, rig, &passed, &failed, &skipped);
-    report("tests/build/optimised_c's programs are tests/run's, unchanged", optimised_copies_test(&a), &passed,
-           &failed);
-    report("rig build sub/build.rig from its parent", build_program_elsewhere_test(&a, rig), &passed, &failed);
-    report("a workspace's optimize option reaches LLVM: its object is smaller", optimised_object_test(&a, rig),
-           &passed, &failed);
-    report("a workspace's errors before the next workspace's #run output, both in one pipe",
-           workspace_output_order_test(&a, rig, str("workspace_errors"), true), &passed, &failed);
-    report("the build program's #run output before a workspace's unreadable file, both in one pipe",
-           workspace_output_order_test(&a, rig, str("workspace_unreadable"), false), &passed, &failed);
-    report("a workspace whose bounds checks are on by default is bounds-checked, optimised or not, and an "
-           "optimised unchecked one's assert still fails",
-           checked_workspace_test(&a, rig), &passed, &failed);
-    report("rig build's report: every phase, hello.rig's and Preload's lines", hello_report_test(&a, rig), &passed,
-           &failed);
-    report("rig build's report: a slow constant's #run counted once, in #run", slow_run_report_test(&a, rig),
-           &passed, &failed);
-    report("rig build's report: checking and lowering a program with Basic take time", basic_report_test(&a, rig),
-           &passed, &failed);
-    report("a build program's report: its own phases, each workspace's, then all", build_program_report_test(&a, rig),
-           &passed, &failed);
-    report("an optimised workspace's report has its optimising line", optimised_report_test(&a, rig), &passed,
-           &failed);
-    report("a build program with a failed workspace prints no report", failed_workspace_report_test(&a, rig), &passed,
-           &failed);
-    report("a build a #run ends with exit() prints no report", exit_report_test(&a, rig), &passed, &failed);
-    report("interpreted: a #compiler call refused when lowering, nothing run",
-           interpreted_error_test(&a, unit_tests, "compiler_called_at_run_time"), &passed, &failed);
-    report("interpreted: a constant's #run calling the Compiler module, refused as rig build refuses it",
-           interpreted_error_test(&a, unit_tests, "main_creates_workspace_in_a_constant"), &passed, &failed);
-    report("interpreted: a build program with errors, said, not refused",
-           interpreted_error_test(&a, unit_tests, "build_type_error"), &passed, &failed);
-    report("interpret mode refuses a build program", interpreted_build_program_test(&a, unit_tests), &passed, &failed);
-    report("rig build refuses -o with a build program", build_program_options_test(&a, rig, false, true, false),
-           &passed, &failed);
-    report("rig build refuses --no-bounds-checks with a build program",
-           build_program_options_test(&a, rig, false, false, true), &passed, &failed);
-    report("rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone",
-           build_program_options_test(&a, rig, false, true, true), &passed, &failed);
-    report("rig build refuses --link with a build program",
-           build_program_options_test(&a, rig, false, false, false, true), &passed, &failed);
-    report("rig build refuses --no-bounds-checks and --link with a build program, saying --no-bounds-checks' alone",
-           build_program_options_test(&a, rig, false, false, true, true), &passed, &failed);
-    report("rig build refuses --dynamic with a build program",
-           build_program_options_test(&a, rig, false, false, false, false, true), &passed, &failed);
-    report("rig build refuses --link and --dynamic with a build program, saying --link's alone",
-           build_program_options_test(&a, rig, false, false, false, true, true), &passed, &failed);
-    report("rig build of a build program with errors, given --link: the errors, not the refusal",
-           build_program_options_test(&a, rig, true, false, false, true), &passed, &failed);
-    report("rig build of a build program with errors, given --dynamic: the errors, not the refusal",
-           build_program_options_test(&a, rig, true, false, false, false, true), &passed, &failed);
-    report("rig build of a build program with errors, given -o: the errors, not the refusal",
-           build_program_options_test(&a, rig, true, true, false), &passed, &failed);
-    report("rig build of a build program with errors, given --no-bounds-checks: the errors, not the refusal",
-           build_program_options_test(&a, rig, true, false, true), &passed, &failed);
-    report("a failed top-level #run's error after the runs' output, both in one pipe",
-           run_output_order_test(&a, rig, false), &passed, &failed);
-    report("a top-level #run's exit() after a failed one, the errors after the runs' output, in one pipe",
-           run_output_order_test(&a, rig, true), &passed, &failed);
-    report("rig check prints what a constant's #run prints, before the diagnostics, in one pipe",
-           check_run_output_test(&a, rig, false), &passed, &failed);
-    report("rig check prints what a #modify block prints, before the diagnostics, in one pipe",
-           check_run_output_test(&a, rig, true), &passed, &failed);
-    report("rig build where .build is a file", unwritable_test(&a, rig, false), &passed, &failed);
-    report("rig build where the object file's name is a directory", unwritable_test(&a, rig, true), &passed, &failed);
-    report("a workspace's #run output before its .build that can't be made, both in one pipe",
-           workspace_unwritable_test(&a, rig), &passed, &failed);
-    report("rig build: a module's missing #library named in the host's separators",
-           library_separators_test(&a, rig, false), &passed, &failed);
-    report("rig build --dynamic foo: a module's missing #library named in the host's separators",
-           library_separators_test(&a, rig, true), &passed, &failed);
-    report("#caller_location's file in a file loaded from src/main.rig: '/' throughout",
-           caller_location_separators_test(&a, rig, false), &passed, &failed);
-    report("a workspace's object of sub/build.rig named with '/' throughout",
-           workspace_separators_test(&a, rig, false), &passed, &failed);
+    add_test(&list, "rig test modules/Testing runs Testing's own tests", "one-off",
+             [](Job *job, Arena *a) { job_report(job, testing_own_tests_test(a, runner_rig)); });
+    add_network_tests(&list);
+    add_project_tests(&list, archives);
+    add_library_case_tests(&list);
+    add_bindings_case_tests(&list);
+    add_test(&list, "rig bindings says an output it can't write, and leaves what was there", "one-off",
+             [](Job *job, Arena *a) { job_report(job, bindings_write_failure_test(a, runner_rig)); });
+    add_raylib_tests(&list);
+    add_lock_tests(&list, archives);
+    add_test(&list, "tests/build/optimised_c's programs are tests/run's, unchanged", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimised_copies_test(a)); });
+    add_test(&list, "rig build sub/build.rig from its parent", "one-off",
+             [](Job *job, Arena *a) { job_report(job, build_program_elsewhere_test(a, runner_rig)); });
+    add_test(&list, "a workspace's optimize option reaches LLVM: its object is smaller", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimised_object_test(a, runner_rig)); });
+    add_test(&list, "a workspace's errors before the next workspace's #run output, both in one pipe", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, workspace_output_order_test(a, runner_rig, str("workspace_errors"), true));
+             });
+    add_test(&list, "the build program's #run output before a workspace's unreadable file, both in one pipe", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, workspace_output_order_test(a, runner_rig, str("workspace_unreadable"), false));
+             });
+    add_test(&list,
+             "a workspace whose bounds checks are on by default is bounds-checked, optimised or not, and an "
+             "optimised unchecked one's assert still fails",
+             "one-off", [](Job *job, Arena *a) { job_report(job, checked_workspace_test(a, runner_rig)); });
+    add_test(&list, "rig build's report: every phase, hello.rig's and Preload's lines", "one-off",
+             [](Job *job, Arena *a) { job_report(job, hello_report_test(a, runner_rig)); });
+    add_test(&list, "rig build's report: a slow constant's #run counted once, in #run", "one-off",
+             [](Job *job, Arena *a) { job_report(job, slow_run_report_test(a, runner_rig)); });
+    add_test(&list, "rig build's report: checking and lowering a program with Basic take time", "one-off",
+             [](Job *job, Arena *a) { job_report(job, basic_report_test(a, runner_rig)); });
+    add_test(&list, "a build program's report: its own phases, each workspace's, then all", "one-off",
+             [](Job *job, Arena *a) { job_report(job, build_program_report_test(a, runner_rig)); });
+    add_test(&list, "an optimised workspace's report has its optimising line", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimised_report_test(a, runner_rig)); });
+    add_test(&list, "a build program with a failed workspace prints no report", "one-off",
+             [](Job *job, Arena *a) { job_report(job, failed_workspace_report_test(a, runner_rig)); });
+    add_test(&list, "a build a #run ends with exit() prints no report", "one-off",
+             [](Job *job, Arena *a) { job_report(job, exit_report_test(a, runner_rig)); });
+    add_test(&list, "interpreted: a #compiler call refused when lowering, nothing run", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, interpreted_error_test(a, runner_unit_tests, "compiler_called_at_run_time"));
+             });
+    add_test(&list, "interpreted: a constant's #run calling the Compiler module, refused as rig build refuses it",
+             "one-off", [](Job *job, Arena *a) {
+                 job_report(job, interpreted_error_test(a, runner_unit_tests, "main_creates_workspace_in_a_constant"));
+             });
+    add_test(&list, "interpreted: a build program with errors, said, not refused", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, interpreted_error_test(a, runner_unit_tests, "build_type_error"));
+             });
+    add_test(&list, "interpret mode refuses a build program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, interpreted_build_program_test(a, runner_unit_tests)); });
+    add_test(&list, "rig build refuses -o with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, true, false));
+    });
+    add_test(&list, "rig build refuses --no-bounds-checks with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, false, true));
+    });
+    add_test(&list, "rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone", "one-off",
+             [](Job *job, Arena *a) { job_report(job, build_program_options_test(a, runner_rig, false, true, true)); });
+    add_test(&list, "rig build refuses --link with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, false, false, true));
+    });
+    add_test(&list,
+             "rig build refuses --no-bounds-checks and --link with a build program, saying --no-bounds-checks' alone",
+             "one-off", [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, false, false, true, true));
+             });
+    add_test(&list, "rig build refuses --dynamic with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, false, false, false, true));
+    });
+    add_test(&list, "rig build refuses --link and --dynamic with a build program, saying --link's alone", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, false, false, false, true, true));
+             });
+    add_test(&list, "rig build of a build program with errors, given --link: the errors, not the refusal", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, true, false, false, true));
+             });
+    add_test(&list, "rig build of a build program with errors, given --dynamic: the errors, not the refusal", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, true, false, false, false, true));
+             });
+    add_test(&list, "rig build of a build program with errors, given -o: the errors, not the refusal", "one-off",
+             [](Job *job, Arena *a) { job_report(job, build_program_options_test(a, runner_rig, true, true, false)); });
+    add_test(&list, "rig build of a build program with errors, given --no-bounds-checks: the errors, not the refusal",
+             "one-off",
+             [](Job *job, Arena *a) { job_report(job, build_program_options_test(a, runner_rig, true, false, true)); });
+    add_test(&list, "a failed top-level #run's error after the runs' output, both in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, run_output_order_test(a, runner_rig, false)); });
+    add_test(&list, "a top-level #run's exit() after a failed one, the errors after the runs' output, in one pipe",
+             "one-off", [](Job *job, Arena *a) { job_report(job, run_output_order_test(a, runner_rig, true)); });
+    add_test(&list, "rig check prints what a constant's #run prints, before the diagnostics, in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, check_run_output_test(a, runner_rig, false)); });
+    add_test(&list, "rig check prints what a #modify block prints, before the diagnostics, in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, check_run_output_test(a, runner_rig, true)); });
+    add_test(&list, "rig build where .build is a file", "one-off",
+             [](Job *job, Arena *a) { job_report(job, unwritable_test(a, runner_rig, false)); });
+    add_test(&list, "rig build where the object file's name is a directory", "one-off",
+             [](Job *job, Arena *a) { job_report(job, unwritable_test(a, runner_rig, true)); });
+    add_test(&list, "a workspace's #run output before its .build that can't be made, both in one pipe", "one-off",
+             [](Job *job, Arena *a) { job_report(job, workspace_unwritable_test(a, runner_rig)); });
+    add_test(&list, "rig build: a module's missing #library named in the host's separators", "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_separators_test(a, runner_rig, false)); });
+    add_test(&list, "rig build --dynamic foo: a module's missing #library named in the host's separators", "one-off",
+             [](Job *job, Arena *a) { job_report(job, library_separators_test(a, runner_rig, true)); });
+    add_test(&list, "#caller_location's file in a file loaded from src/main.rig: '/' throughout", "one-off",
+             [](Job *job, Arena *a) { job_report(job, caller_location_separators_test(a, runner_rig, false)); });
+    add_test(&list, "a workspace's object of sub/build.rig named with '/' throughout", "one-off",
+             [](Job *job, Arena *a) { job_report(job, workspace_separators_test(a, runner_rig, false)); });
     if (HOST_IS_WINDOWS) {
-        report("#caller_location's file in a file loaded from src\\main.rig: '\\' throughout",
-               caller_location_separators_test(&a, rig, true), &passed, &failed);
-        report("a workspace's object of sub\\build.rig named with '\\' throughout",
-               workspace_separators_test(&a, rig, true), &passed, &failed);
+        add_test(&list, "#caller_location's file in a file loaded from src\\main.rig: '\\' throughout", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, caller_location_separators_test(a, runner_rig, true)); });
+        add_test(&list, "a workspace's object of sub\\build.rig named with '\\' throughout", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, workspace_separators_test(a, runner_rig, true)); });
     }
-    report("rig build -o into directories that aren't there makes them", output_directory_made_test(&a, rig, false),
-           &passed, &failed);
-    report("a workspace's output_name in directories that aren't there makes them",
-           output_directory_made_test(&a, rig, true), &passed, &failed);
+    add_test(&list, "rig build -o into directories that aren't there makes them", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, false)); });
+    add_test(&list, "a workspace's output_name in directories that aren't there makes them", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, true)); });
     if (HOST_IS_WINDOWS) {
-        report("rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
-               output_directory_spaced_test(&a, rig), &passed, &failed);
+        add_test(&list, "rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
+                 "one-off", [](Job *job, Arena *a) { job_report(job, output_directory_spaced_test(a, runner_rig)); });
     }
     // Each output, and whether it names a directory on Windows alone: on
     // Linux, out\ and out/... name files, a backslash and three dots being
@@ -16305,95 +16682,133 @@ int main(int argc, char **argv) {
         const char *output;
         bool windows_only;
     };
-    const Directory_Output directory_outputs[] = {
+    static const Directory_Output directory_outputs[] = {
         {"out/", false}, {".", false}, {"out/..", false}, {"out\\", true}, {"out/...", true}};
     for (const Directory_Output &d : directory_outputs) {
         if (d.windows_only && !HOST_IS_WINDOWS) continue;
-        String title = string_printf(&a, "rig build -o %s: names a directory, refused before reading", d.output);
-        report(string_cstr(&a, title), output_names_directory_test(&a, rig, d.output), &passed, &failed);
+        add_test(&list, string_printf(a, "rig build -o %s: names a directory, refused before reading", d.output),
+                 "one-off",
+                 [](Job *job, Arena *a) {
+                     const char *output = ((const Directory_Output *)job->data)->output;
+                     job_report(job, output_names_directory_test(a, runner_rig, output));
+                 },
+                 &d);
     }
-    report("rig build -o of a directory that's there: refused once checked", output_taken_test(&a, rig, TAKEN_OPTION),
-           &passed, &failed);
-    report("rig build beside a directory of the program's default name: refused once checked",
-           output_taken_test(&a, rig, TAKEN_DEFAULT), &passed, &failed);
-    report("rig build -o of a directory that's there, of a program with errors: the errors alone",
-           output_taken_test(&a, rig, TAKEN_ERRORS), &passed, &failed);
-    report("a workspace's output_name of a directory that's there: refused before loading, named by the build "
-           "program's directory; a build program beside its own name's directory builds",
-           output_taken_test(&a, rig, TAKEN_WORKSPACE), &passed, &failed);
+    add_test(&list, "rig build -o of a directory that's there: refused once checked", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_taken_test(a, runner_rig, TAKEN_OPTION)); });
+    add_test(&list, "rig build beside a directory of the program's default name: refused once checked", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_taken_test(a, runner_rig, TAKEN_DEFAULT)); });
+    add_test(&list, "rig build -o of a directory that's there, of a program with errors: the errors alone", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_taken_test(a, runner_rig, TAKEN_ERRORS)); });
+    add_test(&list,
+             "a workspace's output_name of a directory that's there: refused before loading, named by the build "
+             "program's directory; a build program beside its own name's directory builds",
+             "one-off", [](Job *job, Arena *a) { job_report(job, output_taken_test(a, runner_rig, TAKEN_WORKSPACE)); });
     if (HOST_IS_WINDOWS) {
-        report("rig build -o beside a directory of that name without .exe builds",
-               output_beside_directory_test(&a, rig), &passed, &failed);
+        add_test(&list, "rig build -o beside a directory of that name without .exe builds", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, output_beside_directory_test(a, runner_rig)); });
     }
-    report("rig build -o of a --link file, spelled another way: refused before its #runs, the file kept",
-           output_linked_test(&a, rig, LINKED_BY_PROGRAM), &passed, &failed);
-    report("rig build -o of its library's static file: refused before its #runs, the file kept",
-           output_linked_test(&a, rig, LINKED_BY_LIBRARY), &passed, &failed);
-    report("rig build --link of its own object, spelled another way: refused before its #runs, the file kept",
-           output_linked_test(&a, rig, LINKED_BY_OBJECT), &passed, &failed);
-    report("rig test --link of its test program's object: refused before its #runs, the file kept",
-           output_linked_test(&a, rig, LINKED_BY_TEST_OBJECT), &passed, &failed);
-    report("rig build -o of a hard link to a --link file: the link replaced, the file kept",
-           output_link_replaced_test(&a, rig, false, false), &passed, &failed);
+    add_test(&list, "rig build -o of a --link file, spelled another way: refused before its #runs, the file kept",
+             "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_linked_test(a, runner_rig, LINKED_BY_PROGRAM)); });
+    add_test(&list, "rig build -o of its library's static file: refused before its #runs, the file kept", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_linked_test(a, runner_rig, LINKED_BY_LIBRARY)); });
+    add_test(&list, "rig build --link of its own object, spelled another way: refused before its #runs, the file kept",
+             "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_linked_test(a, runner_rig, LINKED_BY_OBJECT)); });
+    add_test(&list, "rig test --link of its test program's object: refused before its #runs, the file kept", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_linked_test(a, runner_rig, LINKED_BY_TEST_OBJECT)); });
+    add_test(&list, "rig build -o of a hard link to a --link file: the link replaced, the file kept", "one-off",
+             [](Job *job, Arena *a) { job_report(job, output_link_replaced_test(a, runner_rig, false, false)); });
     if (!HOST_IS_WINDOWS) {
-        report("rig build -o of a symbolic link to a --link file: the link replaced, the file kept",
-               output_link_replaced_test(&a, rig, true, false), &passed, &failed);
-        report("rig build -o of a symbolic link to a --link file, through a directory not made yet: the link "
-               "replaced, the file kept",
-               output_link_replaced_test(&a, rig, true, true), &passed, &failed);
+        add_test(&list, "rig build -o of a symbolic link to a --link file: the link replaced, the file kept", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, output_link_replaced_test(a, runner_rig, true, false)); });
+        add_test(&list,
+                 "rig build -o of a symbolic link to a --link file, through a directory not made yet: the link "
+                 "replaced, the file kept",
+                 "one-off",
+                 [](Job *job, Arena *a) { job_report(job, output_link_replaced_test(a, runner_rig, true, true)); });
     }
-    report("rig build -o under a file: cannot create, nothing written",
-           output_directory_not_made_test(&a, rig, NOT_MADE_BLOCKED), &passed, &failed);
+    add_test(&list, "rig build -o under a file: cannot create, nothing written", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, output_directory_not_made_test(a, runner_rig, NOT_MADE_BLOCKED));
+             });
     if (!HOST_IS_WINDOWS) {
-        report("rig build -o through a link to nothing: cannot create, not a directory",
-               output_directory_not_made_test(&a, rig, NOT_MADE_DANGLING), &passed, &failed);
+        add_test(&list, "rig build -o through a link to nothing: cannot create, not a directory", "one-off",
+                 [](Job *job, Arena *a) {
+                     job_report(job, output_directory_not_made_test(a, runner_rig, NOT_MADE_DANGLING));
+                 });
     }
-    report("rig build -o of a program with errors makes no directory",
-           output_directory_not_made_test(&a, rig, NOT_MADE_CHECK_FAILS), &passed, &failed);
-    report("rig build -o of a program whose top-level #run fails makes no directory",
-           output_directory_not_made_test(&a, rig, NOT_MADE_RUN_FAILS), &passed, &failed);
-    report("rig build -o of a program with a lowering error makes no directory",
-           output_directory_not_made_test(&a, rig, NOT_MADE_LOWER_FAILS), &passed, &failed);
-    report("rig check without modules/Preload beside it: said, nothing checked",
-           no_preload_test(&a, rig, unit_tests, "check"), &passed, &failed);
-    report("rig check --stdin-for without modules/Preload beside it: said, not 'doesn't load'",
-           no_preload_test(&a, rig, unit_tests, "stdin-for"), &passed, &failed);
-    report("rig build without modules/Preload beside it: said, nothing built",
-           no_preload_test(&a, rig, unit_tests, "build"), &passed, &failed);
-    report("interpreted without modules/Preload beside it: said, nothing run",
-           no_preload_test(&a, rig, unit_tests, "interpret"), &passed, &failed);
-    report("rig check of a missing file without modules/Preload beside it: the file said, not Preload",
-           no_preload_test(&a, rig, unit_tests, "missing"), &passed, &failed);
-    report("rig bindings without modules/Preload beside it: said, no bindings written",
-           no_preload_test(&a, rig, unit_tests, "bindings"), &passed, &failed);
-    report("rig build without its linker and runtime beside it: the missing linker said, no program made",
-           no_runtime_test(&a, rig), &passed, &failed);
-    report("rig without libclang beside it builds, and rig bindings says what's missing",
-           no_libclang_test(&a, rig, false), &passed, &failed);
-    report("rig with a broken libclang beside it: rig bindings says the system's reason",
-           no_libclang_test(&a, rig, true), &passed, &failed);
+    add_test(&list, "rig build -o of a program with errors makes no directory", "one-off", [](Job *job, Arena *a) {
+        job_report(job, output_directory_not_made_test(a, runner_rig, NOT_MADE_CHECK_FAILS));
+    });
+    add_test(&list, "rig build -o of a program whose top-level #run fails makes no directory", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, output_directory_not_made_test(a, runner_rig, NOT_MADE_RUN_FAILS));
+             });
+    add_test(&list, "rig build -o of a program with a lowering error makes no directory", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, output_directory_not_made_test(a, runner_rig, NOT_MADE_LOWER_FAILS));
+             });
+    add_test(&list, "rig check without modules/Preload beside it: said, nothing checked", "one-off",
+             [](Job *job, Arena *a) { job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "check")); });
+    add_test(&list, "rig check --stdin-for without modules/Preload beside it: said, not 'doesn't load'", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "stdin-for"));
+             });
+    add_test(&list, "rig build without modules/Preload beside it: said, nothing built", "one-off",
+             [](Job *job, Arena *a) { job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "build")); });
+    add_test(&list, "interpreted without modules/Preload beside it: said, nothing run", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "interpret"));
+             });
+    add_test(&list, "rig check of a missing file without modules/Preload beside it: the file said, not Preload",
+             "one-off",
+             [](Job *job, Arena *a) { job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "missing")); });
+    add_test(&list, "rig bindings without modules/Preload beside it: said, no bindings written", "one-off",
+             [](Job *job, Arena *a) {
+                 job_report(job, no_preload_test(a, runner_rig, runner_unit_tests, "bindings"));
+             });
+    add_test(&list, "rig build without its linker and runtime beside it: the missing linker said, no program made",
+             "one-off", [](Job *job, Arena *a) { job_report(job, no_runtime_test(a, runner_rig)); });
+    add_test(&list, "rig without libclang beside it builds, and rig bindings says what's missing", "one-off",
+             [](Job *job, Arena *a) { job_report(job, no_libclang_test(a, runner_rig, false)); });
+    add_test(&list, "rig with a broken libclang beside it: rig bindings says the system's reason", "one-off",
+             [](Job *job, Arena *a) { job_report(job, no_libclang_test(a, runner_rig, true)); });
     for (const Command_Case &c : COMMAND_CASES) {
-        report(string_cstr(&a, string_printf(&a, "rig: %s", c.what)), command_test(&a, rig, &c), &passed, &failed);
+        add_test(&list, string_printf(a, "rig: %s", c.what), "one-off", [](Job *job, Arena *a) {
+            job_report(job, command_test(a, runner_rig, (const Command_Case *)job->data));
+        }, &c);
     }
-    report("rig version", version_test(&a, rig, false), &passed, &failed);
-    report("rig version --verbose", version_test(&a, rig, true), &passed, &failed);
-    lsp_session_tests(&a, rig, &passed, &failed);
+    add_test(&list, "rig version", "one-off",
+             [](Job *job, Arena *a) { job_report(job, version_test(a, runner_rig, false)); });
+    add_test(&list, "rig version --verbose", "one-off",
+             [](Job *job, Arena *a) { job_report(job, version_test(a, runner_rig, true)); });
+    add_lsp_session_tests(&list);
     for (const Lsp_Frame_Case &c : LSP_FRAME_CASES) {
-        report(string_cstr(&a, string_printf(&a, "lsp: %s", c.what)), lsp_frame_test(&a, rig, &c), &passed, &failed);
+        add_test(&list, string_printf(a, "lsp: %s", c.what), "lsp", [](Job *job, Arena *a) {
+            job_report(job, lsp_frame_test(a, runner_rig, (const Lsp_Frame_Case *)job->data));
+        }, &c);
     }
-    report(string_cstr(&a, string_printf(&a, "lsp: a message of more than %lld bytes, in several reads",
-                                         (long long)LSP_BIG_TEXT)),
-           lsp_big_message_test(&a, rig), &passed, &failed);
+    add_test(&list,
+             string_printf(a, "lsp: a message of more than %lld bytes, in several reads", (long long)LSP_BIG_TEXT),
+             "lsp", [](Job *job, Arena *a) { job_report(job, lsp_big_message_test(a, runner_rig)); });
 #ifndef _WIN32
-    report("lsp: the editor gone, its stdout closed", lsp_editor_gone_test(&a, rig), &passed, &failed);
+    add_test(&list, "lsp: the editor gone, its stdout closed", "lsp",
+             [](Job *job, Arena *a) { job_report(job, lsp_editor_gone_test(a, runner_rig)); });
 #endif
-    lsp_index_tests(&a, rig, &passed, &failed);
-    check_tests(&a, rig, &passed, &failed);
-    spec_tests(&a, rig, &passed, &failed);
-    debug_tests(&a, rig, &passed, &failed, &skipped);
-    printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
-    if (skipped) printf(", %lld skipped", (long long)skipped);
+    add_lsp_index_tests(&list);
+    add_check_tests(&list);
+    add_spec_tests(&list);
+    add_debug_tests(&list);
+
+    // Then they run, -j at a time, each printed whole, in the list's order.
+    Job_Counts counts = run_jobs(&list, workers, stdout, before_alone_job, nullptr, nullptr);
+    printf("%lld passed, %lld failed", (long long)counts.passed, (long long)counts.failed);
+    if (counts.skipped) printf(", %lld skipped", (long long)counts.skipped);
     printf("\n");
-    arena_free(&a);
-    return failed ? 1 : 0;
+    job_list_free(&list);
+    lsp_lock_free(runner_lock);
+    arena_free(&runner_arena);
+    return counts.failed ? 1 : 0;
 }
