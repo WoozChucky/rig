@@ -56,11 +56,12 @@ const Job *job_running() {
     return job_on_this_thread;
 }
 
-// Whether two environment variables' names name the same one: on Windows
-// without regard to case, as Windows has them, ASCII's letters folded
-// (every variable the runners set is named in ASCII); on Linux byte for
-// byte.
-static bool job_variable_names_equal(String x, String y) {
+// Whether two names, of environment variables or keys, name the same
+// thing: on Windows without regard to case, as Windows has variables and
+// file names (object:Name and object:name are one .build/name.obj there),
+// ASCII's letters folded (every variable the runners set, and every key,
+// is named in ASCII); on Linux byte for byte.
+static bool job_names_equal(String x, String y) {
     if (x.count != y.count) return false;
     for (s64 i = 0; i < x.count; i++) {
         u8 c = x.data[i], d = y.data[i];
@@ -86,7 +87,7 @@ bool job_variable(Arena *a, String name, String *value) {
     Job *job = job_on_this_thread;
     for (s64 i = job ? job->environment.count - 1 : -1; i >= 0; i--) {
         const Os_Variable *change = &job->environment[i];
-        if (!job_variable_names_equal(change->name, name)) continue;
+        if (!job_names_equal(change->name, name)) continue;
         if (change->unset) return false;
         *value = string_copy(a, change->value);
         return true;
@@ -133,13 +134,14 @@ struct Job_Pool {
     s32 workers;            // the workers not yet gone
 };
 
-// Whether a running job holds one of `job`'s keys.
+// Whether a running job holds one of `job`'s keys: on Windows one that
+// differs in case alone is the same (job_names_equal).
 static bool job_keys_held(Job_Pool *pool, Job *job) {
     for (s64 r = 0; r < pool->running.count; r++) {
         Job *other = &pool->list->jobs[pool->running[r]];
         for (s32 i = 0; i < job->key_count; i++) {
             for (s32 k = 0; k < other->key_count; k++) {
-                if (string_eq(job->keys[i], other->keys[k])) return true;
+                if (job_names_equal(job->keys[i], other->keys[k])) return true;
             }
         }
     }

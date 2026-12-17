@@ -79,7 +79,9 @@ s64 job_add(Job_List *list, String name, const char *group, void (*run)(Job *, A
 // The job may run beside others: it has been checked for what alone jobs
 // may do (the header's list).
 void job_in_pool(Job_List *list, s64 job);
-// The job holds `key` while it runs; at most four keys a job.
+// The job holds `key` while it runs; at most four keys a job. On Windows
+// two keys that differ in case alone are the same key, as two such file
+// names are the same file.
 void job_hold(Job_List *list, s64 job, String key);
 // The job starts only once `needed`, an earlier job, has ended. Earlier
 // only, so the list's own order, a serial run's, always satisfies it.

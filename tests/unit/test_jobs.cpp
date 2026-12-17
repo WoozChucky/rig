@@ -13,11 +13,15 @@
 // lock, their start and end as numbers in one sequence of events, so
 // whether two overlapped is exact, not a matter of milliseconds. The
 // checks are made on the test's thread once run_jobs has returned, since
-// the harness's aren't made for other threads. The pauses only make likely
-// what is checked for that hangs on the threads' speed: two jobs
-// overlapping, a later job ending before an earlier one, or a job printed
-// before a later one ends; the scheduler's own orders (a start after an
-// end, the printed order) hold whatever the threads' speed.
+// the harness's aren't made for other threads. What is checked for that
+// would hang on the threads' speed (two jobs overlapping, a later job
+// ending before an earlier one, or a job printed before a later one ends)
+// is made sure of by a gate rather than a pause: a job ends only once the
+// jobs its gate names have started, ended or been printed (gate_start,
+// gate_end, gate_printed), however slowly the others' threads run, as
+// on a loaded machine, where bin/unit-tests runs this file beside the
+// others. The scheduler's own orders (a start after an end, the printed
+// order) hold whatever the threads' speed.
 
 #include "test.h"
 
@@ -44,7 +48,17 @@ struct Jobs_Test {
     Array<s64> printed;    // the jobs printed, in that order
     Array<u8> texts;       // their texts, joined in that order
     bool printed_elsewhere;  // printed was called on another thread than the test's
+    // Each job's gate: the jobs, as bits by number, that must have started,
+    // ended or been printed before it ends (timed_job), and whether each
+    // has.
+    u32 gate_start[JOBS_TEST_MAX], gate_end[JOBS_TEST_MAX], gate_printed[JOBS_TEST_MAX];
+    u32 started, ended, was_printed;
 };
+
+// The longest a job waits at its gate: one that isn't open by then never
+// will be, the scheduler having kept the jobs it names from running, and
+// the test's checks say so.
+static const s64 JOBS_GATE_MILLISECONDS = 30000;
 
 // Set on the test's thread alone, while a test runs.
 static thread_local bool jobs_test_thread;
@@ -65,14 +79,23 @@ static void jobs_end(Jobs_Test *t, Job_List *list) {
     jobs_test_thread = false;
 }
 
-// A job of the tests: records its start, pauses, prints its number and a
-// line, passes, and records its end.
+// Whether job k's gate is open: every job it names has started, ended or
+// been printed, as it asks. Under the test's lock.
+static bool jobs_gate_open(Jobs_Test *t, s64 k) {
+    return (t->started & t->gate_start[k]) == t->gate_start[k] && (t->ended & t->gate_end[k]) == t->gate_end[k] &&
+           (t->was_printed & t->gate_printed[k]) == t->gate_printed[k];
+}
+
+// A job of the tests: records its start, pauses, waits at its gate,
+// prints its number and a line, passes, and records its end.
 static void timed_job(Job *job, Arena *a) {
     (void)a;
     Jobs_Test *t = (Jobs_Test *)job->data;
     s64 k = job->number;
     lsp_lock(t->lock);
     t->start[k] = t->events++;
+    t->started |= 1u << k;
+    lsp_wake(t->lock);
     t->running++;
     if (t->running > t->most) t->most = t->running;
     t->on_test_thread[k] = jobs_test_thread;
@@ -81,6 +104,12 @@ static void timed_job(Job *job, Arena *a) {
     jobs_before_alone_here = false;
     lsp_unlock(t->lock);
     pause_for(t->pause[k]);
+    lsp_lock(t->lock);
+    s64 until = lsp_milliseconds() + JOBS_GATE_MILLISECONDS;
+    for (s64 now = lsp_milliseconds(); !jobs_gate_open(t, k) && now < until; now = lsp_milliseconds()) {
+        lsp_wait(t->lock, until - now);
+    }
+    lsp_unlock(t->lock);
     job_print(job, "%lld\n", (long long)k);
     job->passed++;
     lsp_lock(t->lock);
@@ -89,6 +118,8 @@ static void timed_job(Job *job, Arena *a) {
     t->knew_itself[k] = t->knew_itself[k] && job_running() == job;
     t->running--;
     t->end[k] = t->events++;
+    t->ended |= 1u << k;
+    lsp_wake(t->lock);
     lsp_unlock(t->lock);
 }
 
@@ -105,6 +136,8 @@ static void note_printed(const Job *job, void *context) {
     Jobs_Test *t = (Jobs_Test *)context;
     lsp_lock(t->lock);
     t->printed_at[job->number] = t->events;
+    t->was_printed |= 1u << job->number;
+    lsp_wake(t->lock);
     lsp_unlock(t->lock);
     t->arena_held[job->number] = arena_reserved((Arena *)&job->arena) > 0;
     array_add(&t->printed, job->number);
@@ -151,12 +184,14 @@ static void check_printed_in_order(Jobs_Test *t, s64 count) {
 }
 
 TEST(jobs_print_in_order) {
-    // Job k pauses (8 - k) * 30 ms, so the later jobs end first: their
-    // texts still come in the list's order.
+    // Job k pauses (8 - k) * 30 ms, so the later jobs end first, and job 0
+    // ends only once job 3 has: their texts still come in the list's
+    // order.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
     for (s64 k = 0; k < 8; k++) add_timed(&list, &t, (8 - k) * 30, true);
+    t.gate_end[0] = 1u << 3;
     Job_Counts counts = jobs_run(&list, &t, 4);
     check_printed_in_order(&t, 8);
     CHECK(t.end[3] < t.end[0]);
@@ -202,7 +237,8 @@ TEST(jobs_one_worker_is_serial) {
 
 TEST(jobs_alone_runs_alone) {
     // [p, p, A, p, p]: A waits for both before it, and both after it wait
-    // for A, though there are workers to spare.
+    // for A, though there are workers to spare. Jobs 0 and 1 each end only
+    // once the other has started, and job 4 only once job 1 is printed.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
@@ -211,6 +247,9 @@ TEST(jobs_alone_runs_alone) {
     add_timed(&list, &t, 50, false);
     add_timed(&list, &t, 20, true);
     add_timed(&list, &t, 20, true);
+    t.gate_start[0] = 1u << 1;
+    t.gate_start[1] = 1u << 0;
+    t.gate_printed[4] = 1u << 1;
     Job_Counts counts = jobs_run(&list, &t, 4);
     check_printed_in_order(&t, 5);
     CHECK(jobs_overlap(&t, 0, 1));
@@ -231,7 +270,9 @@ TEST(jobs_alone_runs_alone) {
 TEST(jobs_keys_exclude) {
     // Jobs 0 and 2 share object:x, though neither holds it first, and 1
     // and 3 share object:y. Job 4 holds none, so it starts while 2 and 3
-    // wait for their keys, past them.
+    // wait for their keys, past them: job 0 ends only once 1 and 4 have
+    // started, and they only once 0 has. Job 5 holds Object:X, on Windows
+    // the same key as object:x, as the same file's name.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
@@ -248,22 +289,32 @@ TEST(jobs_keys_exclude) {
     job = add_timed(&list, &t, 100, true);
     job_hold(&list, job, str("object:y"));
     add_timed(&list, &t, 100, true);
+    job = add_timed(&list, &t, 100, true);
+    job_hold(&list, job, str("Object:X"));
+    t.gate_start[0] = (1u << 1) | (1u << 4);
+    t.gate_start[1] = 1u << 0;
+    t.gate_start[4] = 1u << 0;
     jobs_run(&list, &t, 4);
-    check_printed_in_order(&t, 5);
+    check_printed_in_order(&t, 6);
     CHECK(!jobs_overlap(&t, 0, 2));
     CHECK(!jobs_overlap(&t, 1, 3));
     CHECK(jobs_overlap(&t, 0, 1));
     CHECK(jobs_overlap(&t, 0, 4));
+    if (HOST_IS_WINDOWS) {
+        CHECK(!jobs_overlap(&t, 0, 5));
+        CHECK(!jobs_overlap(&t, 2, 5));
+    }
     jobs_end(&t, &list);
 }
 
 TEST(jobs_need_waits) {
     // Job 1 needs job 0; 2 and 3 need nothing, so they start past 1 and
-    // end before 0 does.
+    // end before 0 does, which waits for them.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
     add_timed(&list, &t, 200, true);
+    t.gate_end[0] = (1u << 2) | (1u << 3);
     s64 waiting = add_timed(&list, &t, 20, true);
     job_need(&list, waiting, 0);
     add_timed(&list, &t, 20, true);
