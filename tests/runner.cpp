@@ -7023,6 +7023,36 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> 
                 text = string_printf(a, STR_FMT "%s\"" STR_FMT "\"", STR_ARG(text), p ? ", " : "", STR_ARG(parameter));
             }
         }
+        bool is_using = false;
+        if (json_bool(json_get(d, "using"), &is_using) && is_using) {
+            text = string_printf(a, STR_FMT " using", STR_ARG(text));
+        }
+        String result = {};
+        if (json_string(json_get(d, "result"), &result)) {
+            text = string_printf(a, STR_FMT " result \"" STR_FMT "\"", STR_ARG(text), STR_ARG(result));
+        }
+        if (json_get(d, "result_declaration")) {
+            if (!json_s64(json_get(d, "result_declaration"), &type) || type < 0 || type >= declared.count) {
+                why = string_printf(a, "declarations[%lld]'s result_declaration isn't one", (long long)i);
+                break;
+            }
+            text = string_printf(a, STR_FMT " result type " STR_FMT, STR_ARG(text), STR_ARG(declared[type].shown));
+        }
+        const Json *parameter_types = json_get(d, "parameter_types");
+        if (parameter_types && parameter_types->kind == JSON_ARRAY && parameter_types->count) {
+            text = string_printf(a, STR_FMT " parameter types ", STR_ARG(text));
+            for (s64 p = 0; p < parameter_types->count && !why.count; p++) {
+                s64 parameter_type = -1;
+                if (!json_s64(parameter_types->items[p], &parameter_type) || parameter_type < -1 ||
+                    parameter_type >= declared.count) {
+                    why = string_printf(a, "declarations[%lld]'s parameter_types[%lld] isn't one or -1", (long long)i,
+                                        (long long)p);
+                    break;
+                }
+                text = string_printf(a, STR_FMT "%s" STR_FMT, STR_ARG(text), p ? "," : "",
+                                     STR_ARG(parameter_type >= 0 ? declared[parameter_type].shown : str("-")));
+            }
+        }
         // A read-only file's, checked all the same, isn't shown.
         if (!why.count && files[declaration->file].project) {
             array_add(lines, Lsp_Index_Line{LSP_INDEX_DECLARATION, files[declaration->file].shown, declaration->line,
@@ -7117,6 +7147,28 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> 
             text = string_printf(a, STR_FMT "%s " STR_FMT " %lld:%lld from %lld:%lld", STR_ARG(text), v ? "," : "",
                                  STR_ARG(declared[declaration].name), (long long)at_line, (long long)at_col,
                                  (long long)from_line, (long long)from_col);
+        }
+        // Its implicit names, each [name, type, declaration or -1].
+        const Json *implicit = json_get(s, "implicit");
+        if (!why.count && implicit && (implicit->kind != JSON_ARRAY || !implicit->count)) {
+            why = string_printf(a, "scopes[%lld].implicit isn't a list of one or more", (long long)i);
+        }
+        for (s64 v = 0; implicit && v < implicit->count && !why.count; v++) {
+            const Json *item = implicit->items[v];
+            String name = {}, type = {};
+            s64 declaration = -1;
+            if (!item || item->kind != JSON_ARRAY || item->count != 3 || !json_string(item->items[0], &name) ||
+                !json_string(item->items[1], &type) || !json_s64(item->items[2], &declaration) || declaration < -1 ||
+                declaration >= declared.count) {
+                why = string_printf(a, "scopes[%lld].implicit[%lld] isn't [name, type, a declaration or -1]",
+                                    (long long)i, (long long)v);
+                break;
+            }
+            text = string_printf(a, STR_FMT "%s " STR_FMT " \"" STR_FMT "\"", STR_ARG(text), v ? "," : " implicit",
+                                 STR_ARG(name), STR_ARG(type));
+            if (declaration >= 0) {
+                text = string_printf(a, STR_FMT " " STR_FMT, STR_ARG(text), STR_ARG(declared[declaration].shown));
+            }
         }
         if (!why.count) array_add(lines, Lsp_Index_Line{LSP_INDEX_SCOPE, files[scopes[i].file].shown, line, col, text});
     }
@@ -7243,15 +7295,19 @@ static String lsp_index_names(Arena *a, const Json *index, Array<Lsp_Dump_File> 
 //                                  it names
 //   declaration PATH:L:C NAME KIND L:C-L:C [scope L:C] [VISIBILITY] "DISPLAY"
 //       [comment L:C-L:C] [type DECLARATION] [inferred "TYPE"]
-//       [members DECLARATION,...] [parameters "TEXT", ...]
+//       [members DECLARATION,...] [parameters "TEXT", ...] [using]
+//       [result "TYPE"] [result type DECLARATION]
+//       [parameter types DECLARATION|-,...]
 //                                  a declaration, at its name, its range, the
 //                                  start of its scope, and the rest as the
 //                                  index has them (lsp_check.h)
 //   reference PATH:L:C -> DECLARATION [dependent]
 //   scope PATH:L:C-L:C parent L:C|- [NAME L:C from L:C, ...]
+//       [implicit NAME "TYPE"[ DECLARATION], ...]
 //                                  a scope, the start of the one around it,
-//                                  and each name it holds, its place and
-//                                  where it's visible from
+//                                  each name it holds, its place and where
+//                                  it's visible from, and each implicit name,
+//                                  its type and that type's declaration
 //   type PATH:L:C-L:C "TYPE" [-> DECLARATION]
 //                                  a call's or a member's type, and its
 //                                  declaration when the index has it

@@ -9,8 +9,11 @@
 // starts or past 2^48 (in each entry that holds one), a word rig lsp-check
 // doesn't write, a scope's parent that isn't an earlier scope, and a call's
 // argument of the wrong shape or filling a parameter its procedure doesn't
-// have. The runner (tests/runner.cpp) decodes every index rig lsp-check
-// writes in its tests too.
+// have. Then what completion reads (issue #314), read and refused the same
+// way: a using field's or parameter's flag, a procedure's result and its
+// parameters' types, a scope's implicit names. The runner
+// (tests/runner.cpp) decodes every index rig lsp-check writes in its tests
+// too.
 
 #include "test.h"
 
@@ -442,6 +445,100 @@ TEST(lsp_index_kinds_and_visibilities) {
         lsp_index_free(x);
     }
     arena_free(&a);
+}
+
+TEST(lsp_index_reads_completion_keys) {
+    // What completion reads (issue #314): a using parameter, a procedure's
+    // result and its parameters' types, a scope's implicit names; and a
+    // declaration and a scope without them, which read as none.
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String why = {};
+    CHECK(read_index_text(&a,
+                          "{\"files\":[" REFUSED_FILE "],\"declarations\":["
+                          "{\"name\":\"Ship\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,9],"
+                          "\"display\":\"Ship\"},"
+                          "{\"name\":\"steer\",\"kind\":\"procedure\",\"file\":0,\"at\":10,\"range\":[10,60],"
+                          "\"display\":\"steer :: (using s: *Ship, n: int) -> *Ship\","
+                          "\"parameters\":[\"s: *Ship\",\"n: int\"],\"result\":\"*Ship\",\"result_declaration\":0,"
+                          "\"parameter_types\":[0,-1]},"
+                          "{\"name\":\"s\",\"kind\":\"parameter\",\"file\":0,\"at\":26,\"range\":[20,34],"
+                          "\"display\":\"s: *Ship\",\"type_declaration\":0,\"using\":true}],"
+                          "\"scopes\":[{\"file\":0,\"range\":[50,60],\"parent\":-1,\"names\":[],"
+                          "\"implicit\":[[\"it\",\"*Ship\",0],[\"it_index\",\"int\",-1]]},"
+                          "{\"file\":0,\"range\":[52,58],\"parent\":0,\"names\":[]}]}",
+                          &x, &why));
+    CHECK_STR(why, "");
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Lsp_Index_Declaration *ship = &x->declarations[0];
+    CHECK(!ship->is_using);
+    CHECK_STR(ship->result, "");
+    CHECK_EQ(ship->result_declaration, -1);
+    CHECK_EQ(ship->parameter_types.count, 0);
+    Lsp_Index_Declaration *steer = &x->declarations[1];
+    CHECK(!steer->is_using);
+    CHECK_STR(steer->result, "*Ship");
+    CHECK_EQ(steer->result_declaration, 0);
+    CHECK_EQ(steer->parameter_types.count, 2);
+    if (steer->parameter_types.count == 2) {
+        CHECK_EQ(steer->parameter_types[0], 0);
+        CHECK_EQ(steer->parameter_types[1], -1);
+    }
+    CHECK(x->declarations[2].is_using);
+    Lsp_Index_Scope *scope = &x->scopes[0];
+    CHECK_EQ(scope->implicit.count, 2);
+    if (scope->implicit.count == 2) {
+        CHECK_STR(scope->implicit[0].name, "it");
+        CHECK_STR(scope->implicit[0].type, "*Ship");
+        CHECK_EQ(scope->implicit[0].declaration, 0);
+        CHECK_STR(scope->implicit[1].name, "it_index");
+        CHECK_STR(scope->implicit[1].type, "int");
+        CHECK_EQ(scope->implicit[1].declaration, -1);
+    }
+    CHECK_EQ(x->scopes[1].implicit.count, 0);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_index_refuses_completion_keys) {
+    // Three declarations, the first a procedure of two parameters.
+#define COMPLETION_DECLARATION \
+    "{\"name\":\"d\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,1],\"display\":\"d\"}"
+#define COMPLETION_PROCEDURE(KEYS)                                                                                 \
+    "{\"files\":[" REFUSED_FILE "],\"declarations\":[{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0," \
+    "\"range\":[0,9],\"display\":\"f :: (a: d, b: int)\",\"parameters\":[\"a: d\",\"b: int\"]," KEYS "},"          \
+    COMPLETION_DECLARATION "," COMPLETION_DECLARATION "]}"
+    check_refused(COMPLETION_PROCEDURE("\"parameter_types\":[0]"),
+                  "declarations[0].parameter_types must have one per parameter");
+    check_refused(COMPLETION_PROCEDURE("\"parameter_types\":[7,-1]"),
+                  "declarations[0].parameter_types[0] names declaration 7 of 3");
+    check_refused(COMPLETION_PROCEDURE("\"parameter_types\":[0,\"d\"]"),
+                  "declarations[0].parameter_types[1] must be a whole number");
+    check_refused(COMPLETION_PROCEDURE("\"parameter_types\":7"), "declarations[0].parameter_types must be a list");
+    check_refused(COMPLETION_PROCEDURE("\"result_declaration\":9"),
+                  "declarations[0].result_declaration must name one of the 3 declarations");
+    check_refused(COMPLETION_PROCEDURE("\"result\":1"), "declarations[0].result must be a string");
+    check_refused(COMPLETION_PROCEDURE("\"using\":1"), "declarations[0].using must be true or false");
+    // A scope's implicit name: not a list of three, a type that isn't a
+    // string, a declaration out of range.
+    check_refused("{\"files\":[" REFUSED_FILE "],\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[],"
+                  "\"implicit\":[[\"it\"]]}]}",
+                  "scopes[0].implicit[0] must be [name, type, declaration]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[],"
+                  "\"implicit\":[[\"it\",5,-1]]}]}",
+                  "scopes[0].implicit[0] must be [name, type, declaration]");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"declarations\":[" COMPLETION_DECLARATION "],"
+                  "\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[],"
+                  "\"implicit\":[[\"it\",\"d\",1]]}]}",
+                  "scopes[0].implicit[0] names declaration 1 of 1");
+    check_refused("{\"files\":[" REFUSED_FILE "],\"scopes\":[{\"file\":0,\"range\":[0,1],\"parent\":-1,\"names\":[],"
+                  "\"implicit\":{}}]}",
+                  "scopes[0].implicit must be a list");
+#undef COMPLETION_PROCEDURE
+#undef COMPLETION_DECLARATION
 }
 
 #undef REFUSED_FILE

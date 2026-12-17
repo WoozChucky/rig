@@ -1,0 +1,50 @@
+file completion/main.rig project
+string completion/main.rig:1:9-1:16 -> <Basic>
+declaration completion/main.rig:3:1 Mode enum 3:1-3:29 export "Mode :: enum { FAST; SLOW; }" members completion/main.rig:3:16,completion/main.rig:3:22
+declaration completion/main.rig:3:16 FAST enum member 3:16-3:21 scope 3:1 "Mode.FAST"
+declaration completion/main.rig:3:22 SLOW enum member 3:22-3:27 scope 3:1 "Mode.SLOW"
+declaration completion/main.rig:5:1 Entity struct 5:1-5:30 export "Entity :: struct { id: int; }" members completion/main.rig:5:20
+declaration completion/main.rig:5:20 id field 5:20-5:28 "id: int"
+declaration completion/main.rig:7:1 Ship struct 7:1-11:2 export "Ship :: struct { using entity: Entity; mode: Mode; next: *Ship; }" members completion/main.rig:8:11,completion/main.rig:9:5,completion/main.rig:10:5
+declaration completion/main.rig:8:11 entity field 8:5-8:26 "entity: Entity" type completion/main.rig:5:1 using
+declaration completion/main.rig:9:5 mode field 9:5-9:16 "mode: Mode" type completion/main.rig:3:1
+declaration completion/main.rig:10:5 next field 10:5-10:17 "next: *Ship" type completion/main.rig:7:1
+declaration completion/main.rig:13:1 Shape union 13:1-13:57 export "Shape :: union #tagged { circle: float32; empty: void; }" members completion/main.rig:13:26,completion/main.rig:13:43
+declaration completion/main.rig:13:26 circle field 13:26-13:42 "circle: float32"
+declaration completion/main.rig:13:43 empty field 13:43-13:55 "empty: void"
+declaration completion/main.rig:15:1 steer procedure 15:1-18:2 export "steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship" parameters "s: *Ship", "mode: Mode", "steps: int" result "*Ship" result type completion/main.rig:7:1 parameter types completion/main.rig:7:1,completion/main.rig:3:1,-
+declaration completion/main.rig:15:17 s parameter 15:11-15:25 scope 15:64 "s: *Ship" type completion/main.rig:7:1 using
+declaration completion/main.rig:15:27 mode parameter 15:27-15:37 scope 15:64 "mode: Mode" type completion/main.rig:3:1
+declaration completion/main.rig:15:39 steps parameter 15:39-15:53 scope 15:64 "steps: int"
+declaration completion/main.rig:20:1 main procedure 20:1-28:2 export "main :: ()"
+declaration completion/main.rig:21:5 ships local 21:5-21:21 scope 20:12 "ships: [..]Ship" type completion/main.rig:7:1
+declaration completion/main.rig:23:5 shape local 23:5-23:18 scope 20:12 "shape: Shape" type completion/main.rig:13:1
+reference completion/main.rig:8:19 -> completion/main.rig:5:1
+reference completion/main.rig:9:11 -> completion/main.rig:3:1
+reference completion/main.rig:10:12 -> completion/main.rig:7:1
+reference completion/main.rig:15:21 -> completion/main.rig:7:1
+reference completion/main.rig:15:33 -> completion/main.rig:3:1
+reference completion/main.rig:15:59 -> completion/main.rig:7:1
+reference completion/main.rig:16:5 -> completion/main.rig:5:20
+reference completion/main.rig:16:10 -> completion/main.rig:15:39
+reference completion/main.rig:17:12 -> completion/main.rig:15:17
+reference completion/main.rig:17:14 -> completion/main.rig:10:5
+reference completion/main.rig:21:16 -> completion/main.rig:7:1
+reference completion/main.rig:22:11 -> completion/main.rig:21:5
+reference completion/main.rig:22:19 -> completion/main.rig:15:1
+reference completion/main.rig:22:30 -> completion/main.rig:3:16
+reference completion/main.rig:23:12 -> completion/main.rig:13:1
+reference completion/main.rig:24:8 -> completion/main.rig:23:5
+reference completion/main.rig:25:15 -> completion/main.rig:13:26
+reference completion/main.rig:25:23 -> <Basic.print>
+scope completion/main.rig:3:1-3:29 parent - FAST 3:16 from 3:21, SLOW 3:22 from 3:27
+scope completion/main.rig:15:64-18:2 parent - s 15:17 from 15:64, mode 15:27 from 15:64, steps 15:39 from 15:64
+scope completion/main.rig:20:12-28:2 parent - ships 21:5 from 21:21, shape 23:5 from 23:18
+scope completion/main.rig:22:17-22:38 parent 20:12 implicit it "*Ship" completion/main.rig:7:1, it_index "int"
+scope completion/main.rig:25:9-25:40 parent 20:12 implicit it "float32"
+scope completion/main.rig:26:9-26:14 parent 20:12
+type completion/main.rig:17:12-17:18 "*Ship" -> completion/main.rig:7:1
+type completion/main.rig:22:19-22:35 "*Ship" -> completion/main.rig:7:1
+call completion/main.rig:22:24-22:35 -> completion/main.rig:15:1 args 22:25-22:27=0, 22:29-22:34=1
+call completion/main.rig:25:28-25:39 -> <Basic.print> args 25:29-25:34=0, 25:36-25:38=-1
+module program imports Basic
