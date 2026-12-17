@@ -917,9 +917,14 @@
 // program's keys (hold_program_keys), the names tests of tests/run and
 // tests/errors, which write nothing, the rig check and rig lsp-check
 // sweeps of both, each holding object:NAME, each untrusted lsp-check
-// needing its program's trusted one, and tests/debug's programs, each
-// holding object:NAME. Each job runs in an arena of its own, freed once
-// its lines are printed; what one leaves for later jobs
+// needing its program's trusted one, tests/debug's programs, each
+// holding object:NAME, the projects' programs, each holding its keys as
+// tests/run's do, each project's fetch needing the fetch before it and its
+// programs needing its fetch, and the tests that run rig in a directory of
+// their own, which hold no key: the spec's examples, tests/build,
+// tests/test, tests/libraries and tests/bindings, and the lsp sessions and
+// indexes, which write nothing. Each job runs in an arena of its own,
+// freed once its lines are printed; what one leaves for later jobs
 // (lsp_index_trusted, bad_archives, the memoised builds of fltused_object
 // and gs_program) is copied into runner_arena, under runner_lock.
 //
@@ -6418,7 +6423,9 @@ static String lsp_session_test(Arena *a, String rig, String name) {
 }
 
 // Every session of tests/lsp/session, each reported as "lsp session
-// tests/lsp/session/NAME".
+// tests/lsp/session/NAME", in the pool, holding no key: rig lsp runs from
+// the root and reads the sessions' folders, and what its checks run, a
+// #run's code, writes nothing.
 static void add_lsp_session_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -6430,11 +6437,12 @@ static void add_lsp_session_tests(Job_List *list) {
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".in")) continue;
         String name = string_slice(names[i], 0, names[i].count - 3);
-        add_test(list, string_printf(a, "lsp session tests/lsp/session/" STR_FMT, STR_ARG(name)), "lsp",
-                 [](Job *job, Arena *a) {
-                     job_report(job, lsp_session_test(a, runner_rig, *(const String *)job->data));
-                 },
-                 kept_string(name));
+        s64 job = add_test(list, string_printf(a, "lsp session tests/lsp/session/" STR_FMT, STR_ARG(name)), "lsp",
+                           [](Job *job, Arena *a) {
+                               job_report(job, lsp_session_test(a, runner_rig, *(const String *)job->data));
+                           },
+                           kept_string(name));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
@@ -7580,7 +7588,8 @@ static String lsp_index_test(Arena *a, String rig, String name) {
 }
 
 // Every test of tests/lsp/index, each reported as "lsp index
-// tests/lsp/index/NAME".
+// tests/lsp/index/NAME", in the pool, holding no key: rig lsp-check runs
+// in tests/lsp/index and writes nothing, as rig check doesn't.
 static void add_lsp_index_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -7592,11 +7601,12 @@ static void add_lsp_index_tests(Job_List *list) {
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".in")) continue;
         String name = string_slice(names[i], 0, names[i].count - 3);
-        add_test(list, string_printf(a, "lsp index tests/lsp/index/" STR_FMT, STR_ARG(name)), "lsp",
-                 [](Job *job, Arena *a) {
-                     job_report(job, lsp_index_test(a, runner_rig, *(const String *)job->data));
-                 },
-                 kept_string(name));
+        s64 job = add_test(list, string_printf(a, "lsp index tests/lsp/index/" STR_FMT, STR_ARG(name)), "lsp",
+                           [](Job *job, Arena *a) {
+                               job_report(job, lsp_index_test(a, runner_rig, *(const String *)job->data));
+                           },
+                           kept_string(name));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
@@ -8133,7 +8143,9 @@ static void add_directory(Job_List *list, String program, const char *how, const
 }
 
 // Every case of tests/build (build_directory_test): each of its
-// subdirectories that holds a build.rig, reported as tests/build/NAME.
+// subdirectories that holds a build.rig, reported as tests/build/NAME. In
+// the pool, holding no key: each runs rig, and the programs it builds, in
+// its own copy, .build/tests/build/NAME, where rig writes all it writes.
 static void add_build_directory_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -8145,17 +8157,21 @@ static void add_build_directory_tests(Job_List *list) {
     os_make_directory(str(".build/tests/build"));
     for (s64 i = 0; i < names.count; i++) {
         if (!os_file_exists(string_printf(a, "tests/build/" STR_FMT "/build.rig", STR_ARG(names[i])))) continue;
-        add_test(list, string_printf(a, "tests/build/" STR_FMT, STR_ARG(names[i])), "tests/build",
-                 [](Job *job, Arena *a) {
-                     job_report(job, build_directory_test(a, runner_rig, *(const String *)job->data));
-                 },
-                 kept_string(names[i]));
+        s64 job = add_test(list, string_printf(a, "tests/build/" STR_FMT, STR_ARG(names[i])), "tests/build",
+                           [](Job *job, Arena *a) {
+                               job_report(job, build_directory_test(a, runner_rig, *(const String *)job->data));
+                           },
+                           kept_string(names[i]));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
 
 // Every case of tests/test (rig_test_case): each of its subdirectories,
-// reported as tests/test/NAME.
+// reported as tests/test/NAME. In the pool, holding no key: each runs rig
+// test in its own copy, .build/tests/test/NAME, where it writes its .build,
+// and no job writes a rig.lock above it, which the case looks for
+// (expect_no_lock_above).
 static void add_rig_test_cases(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -8166,9 +8182,11 @@ static void add_rig_test_cases(Job_List *list) {
     }
     os_make_directory(str(".build/tests/test"));
     for (s64 i = 0; i < names.count; i++) {
-        add_test(list, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i])), "tests/test",
-                 [](Job *job, Arena *a) { job_report(job, rig_test_case(a, runner_rig, *(const String *)job->data)); },
-                 kept_string(names[i]));
+        s64 job = add_test(
+            list, string_printf(a, "tests/test/" STR_FMT, STR_ARG(names[i])), "tests/test",
+            [](Job *job, Arena *a) { job_report(job, rig_test_case(a, runner_rig, *(const String *)job->data)); },
+            kept_string(names[i]));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
@@ -9774,28 +9792,38 @@ static String project_debug_test(Arena *a, const Program_Dir *place, String name
 
 // Every program of `place`, a project's tests/, that has a debugger script
 // (project_debug_test), each reported as tests/projects/NAME/tests/P under
-// gdb (or cdb), or skipped, and counted, without the debugger.
-static void add_project_debug_tests(Job_List *list, const Program_Dir *place) {
+// gdb (or cdb), or skipped, and counted, without the debugger. In the pool,
+// each holding object:P, as P's other jobs do, and needing P's compiled
+// run, among the jobs from `built` on, which builds the program it runs.
+static void add_project_debug_tests(Job_List *list, const Program_Dir *place, s64 built) {
     Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, place->dir, &names)) return;  // add_directory said so
+    s64 end = list->jobs.count;
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
         if (!has_debugger_script(a, place, name)) continue;
-        add_test(list, string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER),
-                 "tests/projects",
-                 [](Job *job, Arena *a) {
-                     const Directory_Test *t = (const Directory_Test *)job->data;
-                     bool skip = false;
-                     String why = project_debug_test(a, t->place, t->name, &skip);
-                     if (skip) {
-                         job_skip(job, string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(job->name), STR_ARG(why)));
-                     } else {
-                         job_report(job, why);
-                     }
-                 },
-                 directory_test({}, place, nullptr, name));
+        s64 job = add_test(
+            list, string_printf(a, STR_FMT "/" STR_FMT " under %s", STR_ARG(place->dir), STR_ARG(name), DEBUGGER),
+            "tests/projects",
+            [](Job *job, Arena *a) {
+                const Directory_Test *t = (const Directory_Test *)job->data;
+                bool skip = false;
+                String why = project_debug_test(a, t->place, t->name, &skip);
+                if (skip) {
+                    job_skip(job, string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(job->name), STR_ARG(why)));
+                } else {
+                    job_report(job, why);
+                }
+            },
+            directory_test({}, place, nullptr, name));
+        job_in_pool(list, job);
+        job_hold(list, job, string_printf(a, "object:" STR_FMT, STR_ARG(name)));
+        String compiled = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(place->dir), STR_ARG(name));
+        for (s64 j = built; j < end; j++) {
+            if (string_eq(list->jobs[j].name, compiled)) job_need(list, job, j);
+        }
     }
     array_free(&names);
 }
@@ -9808,6 +9836,16 @@ static void add_project_debug_tests(Job_List *list, const Program_Dir *place) {
 // without isn't, as its lock may name a tree no archive holds on purpose
 // (modules_before_lock). A fetch needs the test archives' job, `archives`,
 // and the project's programs need its fetch.
+//
+// All in the pool. A program's jobs, its build and run, interpreted run,
+// rig check and debugger run, or its errors' build and rig check, hold its
+// keys as tests/run's and tests/errors' do (hold_program_keys): rig builds
+// it from the root, writing .build/P.obj there, P being the program's file
+// name, which another project's program, or tests/run's, may have too.
+// Each fetch also needs the fetch before it: rig fetch prints only what it
+// fetched into the runner's cache, which every project shares, so a fetch.out
+// leaves out what an earlier project's fetch put there
+// (own_basic_and_library's greet, locked's).
 static void add_project_tests(Job_List *list, s64 archives) {
     Arena *a = &runner_arena;
     String rig = runner_rig;
@@ -9818,6 +9856,7 @@ static void add_project_tests(Job_List *list, s64 archives) {
         return;
     }
     os_make_directory(str(".build/tests/projects"));
+    s64 last_fetch = -1;
     for (s64 i = 0; i < names.count; i++) {
         String project = string_printf(a, "tests/projects/" STR_FMT, STR_ARG(names[i]));
         String out = string_printf(a, ".build/tests/projects/" STR_FMT, STR_ARG(names[i]));
@@ -9831,23 +9870,27 @@ static void add_project_tests(Job_List *list, s64 archives) {
                                  job_report(job, project_fetch_test(a, runner_rig, *(const String *)job->data));
                              },
                              kept_string(project));
+            job_in_pool(list, fetch);
             job_need(list, fetch, archives);
+            if (last_fetch >= 0) job_need(list, fetch, last_fetch);
+            last_fetch = fetch;
         }
         s64 first = list->jobs.count;
         if (os_file_exists(tests)) {
             Program_Dir *place = arena_new<Program_Dir>(a);
             *place = program_dir(a, tests, out, project);
-            add_directory(list, rig, "", place, run_test, "tests/projects", DIRECTORY_ALONE);
-            add_project_debug_tests(list, place);
+            s64 built = list->jobs.count;
+            add_directory(list, rig, "", place, run_test, "tests/projects", DIRECTORY_PROGRAMS);
+            add_project_debug_tests(list, place, built);
             add_directory(list, runner_unit_tests, "interpreted ", place, interpreted_test, "tests/projects",
-                          DIRECTORY_ALONE);
-            add_directory(list, rig, "rig check ", place, check_run_test, "tests/projects", DIRECTORY_ALONE);
+                          DIRECTORY_PROGRAMS);
+            add_directory(list, rig, "rig check ", place, check_run_test, "tests/projects", DIRECTORY_CHECKS);
         }
         if (os_file_exists(errors)) {
             Program_Dir *place = arena_new<Program_Dir>(a);
             *place = program_dir(a, errors, out, project);
-            add_directory(list, rig, "", place, error_test, "tests/projects", DIRECTORY_ALONE);
-            add_directory(list, rig, "rig check ", place, check_error_test, "tests/projects", DIRECTORY_ALONE);
+            add_directory(list, rig, "", place, error_test, "tests/projects", DIRECTORY_PROGRAMS);
+            add_directory(list, rig, "rig check ", place, check_error_test, "tests/projects", DIRECTORY_CHECKS);
         }
         if (fetch >= 0) {
             for (s64 j = first; j < list->jobs.count; j++) job_need(list, j, fetch);
@@ -10470,7 +10513,12 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
 
 // Every case of tests/libraries, each reported as tests/libraries/NAME; a
 // case whose debugger couldn't be started (and isn't required) is also
-// skipped, and counted, as a tests/debug program is.
+// skipped, and counted, as a tests/debug program is. In the pool, holding
+// no key: each builds its C, and runs rig, in its own copy,
+// .build/tests/libraries/NAME, where rig writes its objects, import
+// libraries and copies too; its programs, run from the root, write
+// nothing; and the one object cases share, fltused_object's, is built once,
+// under runner_lock.
 static void add_library_case_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -10481,12 +10529,13 @@ static void add_library_case_tests(Job_List *list) {
     }
     os_make_directories(str(".build/tests/libraries"));
     for (s64 i = 0; i < names.count; i++) {
-        add_test(list, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i])), "tests/libraries",
-                 [](Job *job, Arena *a) {
-                     job_report(job, library_case_test(a, job, runner_rig, runner_unit_tests,
-                                                       *(const String *)job->data));
-                 },
-                 kept_string(names[i]));
+        s64 job = add_test(list, string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(names[i])), "tests/libraries",
+                           [](Job *job, Arena *a) {
+                               job_report(job, library_case_test(a, job, runner_rig, runner_unit_tests,
+                                                                 *(const String *)job->data));
+                           },
+                           kept_string(names[i]));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
@@ -10646,7 +10695,10 @@ static bool c_headers_present() {
 
 // Every case of tests/bindings, each reported as tests/bindings/NAME. A
 // case with a c_headers file reads the C library's headers, and is a SKIP,
-// counted, on a host without them (c_headers_present).
+// counted, on a host without them (c_headers_present). In the pool,
+// holding no key: rig bindings writes only its output, out.rig, in the
+// case's own copy, by way of a file beside it, absolute_path's too, which
+// runs from the copies' parent.
 static void add_bindings_case_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -10657,20 +10709,22 @@ static void add_bindings_case_tests(Job_List *list) {
     }
     os_make_directories(str(".build/tests/bindings"));
     for (s64 i = 0; i < names.count; i++) {
-        add_test(list, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i])), "tests/bindings",
-                 [](Job *job, Arena *a) {
-                     String name = *(const String *)job->data;
-                     if (!c_headers_present() &&
-                         os_file_exists(string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(name)))) {
-                         job_skip(job, string_printf(a,
-                                                     STR_FMT ": the C library's headers aren't installed (no "
-                                                             "/usr/include/stdio.h: libc6-dev)",
-                                                     STR_ARG(job->name)));
-                         return;
-                     }
-                     job_report(job, bindings_case_test(a, runner_rig, name));
-                 },
-                 kept_string(names[i]));
+        s64 job = add_test(list, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i])), "tests/bindings",
+                           [](Job *job, Arena *a) {
+                               String name = *(const String *)job->data;
+                               if (!c_headers_present() &&
+                                   os_file_exists(
+                                       string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(name)))) {
+                                   job_skip(job, string_printf(a,
+                                                               STR_FMT ": the C library's headers aren't installed "
+                                                                       "(no /usr/include/stdio.h: libc6-dev)",
+                                                               STR_ARG(job->name)));
+                                   return;
+                               }
+                               job_report(job, bindings_case_test(a, runner_rig, name));
+                           },
+                           kept_string(names[i]));
+        job_in_pool(list, job);
     }
     array_free(&names);
 }
@@ -16125,7 +16179,15 @@ struct Spec_Test {
 // Every example of the specification. The examples are read, and kept in
 // runner_arena, before any test runs; a file= block that is wrong is
 // reported where it is, as a test that fails.
-static void add_spec_tests(Job_List *list) {
+//
+// The examples run in the pool, holding no key: each is written, built or
+// checked in its own directory, SPEC_DIR/LINE, where rig writes all it
+// writes, and the programs, run from the root, write no file. One whose
+// file= blocks give it a rig.lock with a file:// URL, the only libraries a
+// test can fetch being the test archives, needs their job, `archives`. (The
+// locks the specification gives today name github.com's libraries, by
+// checksums no tree has, for the errors that say so.)
+static void add_spec_tests(Job_List *list, s64 archives) {
     Arena *a = &runner_arena;
     String text = {};
     if (!os_read_file(a, str(SPEC), &text)) {
@@ -16173,12 +16235,19 @@ static void add_spec_tests(Job_List *list) {
         t->files.data = arena_new_array<const Example *>(a, files.count);
         for (s64 k = 0; k < files.count; k++) t->files.data[k] = files[k];
         t->files.count = t->files.capacity = files.count;
-        add_test(list, where, "spec",
-                 [](Job *job, Arena *a) {
-                     const Spec_Test *t = (const Spec_Test *)job->data;
-                     job_report(job, spec_example_test(a, runner_rig, t->example, t->files));
-                 },
-                 t);
+        s64 job = add_test(list, where, "spec",
+                           [](Job *job, Arena *a) {
+                               const Spec_Test *t = (const Spec_Test *)job->data;
+                               job_report(job, spec_example_test(a, runner_rig, t->example, t->files));
+                           },
+                           t);
+        job_in_pool(list, job);
+        for (s64 k = 0; k < files.count; k++) {
+            if (same_file_name(files[k]->file_name, str("rig.lock")) &&
+                find_from(files[k]->source, 0, str("file://")) >= 0) {
+                job_need(list, job, archives);
+            }
+        }
         files.count = 0;
     }
     for (s64 k = 0; k < files.count; k++) {
@@ -16558,8 +16627,9 @@ int main(int argc, char **argv) {
     // with no captures: what it needs is in runner_rig, runner_unit_tests
     // and its own data and number.
     Job_List list = {};
-    // The test archives, before any test: tests/projects/locked fetches
-    // from them, and so do the lock cases, which need this job.
+    // The test archives, before any test: the projects' fetches
+    // (tests/projects/locked's) fetch from them, and so do the lock cases,
+    // which need this job, as would a spec example whose lock named them.
     s64 archives = add_test(&list, "tests/archives, packed into .build/tests/archives", "archives",
                             [](Job *job, Arena *a) { job_report(job, pack_test_archives(a)); });
     add_directory(&list, rig, "", &RUN_PROGRAMS, run_test, "tests/run", DIRECTORY_PROGRAMS);
@@ -16908,7 +16978,7 @@ int main(int argc, char **argv) {
 #endif
     add_lsp_index_tests(&list);
     add_check_tests(&list);
-    add_spec_tests(&list);
+    add_spec_tests(&list, archives);
     add_debug_tests(&list);
 
     // Then they run, -j at a time, each printed whole, in the list's order.
