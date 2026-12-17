@@ -2457,7 +2457,8 @@ static bool lsp_find_next(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place,
 // with places in it, its text now being `map`'s (every map of one file in
 // one request has the same text: the open document's, or the disk's as
 // the request read it, which the text's bytes' address tells too): found
-// in `l`, or added to it with its URI and its lines. Good until the next lookup, as l->texts moves when it grows.
+// in `l`, or added to it with its URI and its lines. Good until the next
+// lookup, as l->texts moves when it grows.
 static const Lsp_Text_Now *lsp_text_now(Lsp_Server *s, Lsp_Lookups *l, String key, String path,
                                         const Lsp_File_Map *map) {
     for (s64 i = 0; i < l->texts.count; i++) {
@@ -2548,7 +2549,8 @@ static String lsp_comment_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answe
 // the index links it to. A name is hovered from the first program
 // (lsp_find_next) whose declaration of it is still there, in its file's
 // text now, where its comment is read; when none's is, from the first that
-// has the name, with its display alone.
+// has the name, with its display alone: that display is of a declaration
+// an edit has changed since, so the comment above it now may not be its.
 static void lsp_hover(Lsp_Server *s, const Json *id, const Json *params) {
     Lsp_Lookups l = {};
     Lsp_Place place = {};
@@ -2556,7 +2558,7 @@ static void lsp_hover(Lsp_Server *s, const Json *id, const Json *params) {
     if (lsp_request_place(s, str("textDocument/hover"), id, params, &l, &place)) {
         Lsp_Finder f = {};
         lsp_finder_begin(s, &place, &f);
-        bool any = false;
+        bool any = false, there = false;
         Lsp_Found_Place next = {};
         while (lsp_find_next(s, &l, &place, false, &f, &next)) {
             if (next.hit.kind == LSP_HIT_STRING) continue;
@@ -2566,6 +2568,7 @@ static void lsp_hover(Lsp_Server *s, const Json *id, const Json *params) {
             if (next.hit.kind == LSP_HIT_TYPE ||
                 lsp_declaration_location(s, &l, next.answer, next.hit.declaration, &at)) {
                 found = next;
+                there = true;
                 break;
             }
         }
@@ -2579,7 +2582,7 @@ static void lsp_hover(Lsp_Server *s, const Json *id, const Json *params) {
                 code = x->types[found.hit.entry].type;
             } else {
                 code = x->declarations[found.hit.declaration].display;
-                comment = lsp_comment_now(s, &l, found.answer, found.hit.declaration);
+                if (there) comment = lsp_comment_now(s, &l, found.answer, found.hit.declaration);
             }
             String value = lsp_hover_value(&s->scratch, code, comment, s->hover_markdown);
             Lsp_Position start = lsp_position(found.map.text, found.start, s->encoding, found.map.from_disk);

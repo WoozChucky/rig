@@ -1068,6 +1068,39 @@ TEST(lsp_navigation_comment_through_edits) {
     checks_end(&t);
 }
 
+TEST(lsp_navigation_hover_name_typed_on) {
+    // greet, in world.rig, has a comment. world.rig is opened with the text
+    // the check read, and an x typed on to greet's name: greet's
+    // declaration isn't still there, so the call's hover falls back to its
+    // display alone, with no comment (the comment above greetx is no longer
+    // known to be greet's), and definition has nothing.
+    const char *world_text = "// Says hello.\ngreet :: () {}\n";
+    s64 call = nav_offset(CHECKS_MAIN_EDITED, 1, 13);
+    Checks_Test t;
+    checks_begin(&t, "lsp_navigation_hover_name_typed_on", "index");
+    programs_write(&t.arena, t.folder, "main.rig", CHECKS_MAIN_EDITED);
+    programs_write(&t.arena, t.folder, "world.rig", world_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"greet\","
+                                     "\"kind\":\"procedure\",\"file\":1,\"at\":15,\"range\":[15,29],\"visibility\":"
+                                     "\"module\",\"display\":\"greet :: ()\",\"comment\":[0,14]}],"
+                                     "\"references\":[[0,%lld,5,0]]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, CHECKS_MAIN_EDITED)),
+                                     STR_ARG(checks_index_file(&t.arena, t.world, world_text)), (long long)call));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.world, world_text), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 3, "hover", t.main, 1, 14)),
+              nav_answer(&t, 3, nav_hover(&t, "greet :: ()\n\nSays hello.", 1, 13, 1, 18)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 2, 1, 5, 1, 5, "x"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "hover", t.main, 1, 14)),
+              nav_answer(&t, 4, nav_hover(&t, "greet :: ()", 1, 13, 1, 18)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "definition", t.main, 1, 14)), nav_answer(&t, 5, str("null")));
+    checks_end(&t);
+}
+
 TEST(lsp_navigation_past_the_end) {
     // An index's offsets may lie past its file's end: main.rig's #load
     // string here starts at its last byte and a typed expression at the one
