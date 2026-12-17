@@ -45,8 +45,9 @@ enum Lsp_Inside {
 // One token before the cursor: its kind, its bytes [start, end) in the text
 // (text: those bytes, a directive's with its '#'), and, for a bracket ( )
 // [ ] { }, the index of its partner among the tokens: -1 for one with
-// none, an opening one not closed before the word, or a closing one with
-// no opening one before it.
+// none, an opening one not closed before the word (or given up, see
+// lsp_before), or a closing one with no opening one of its kind still open
+// before it.
 struct Lsp_Token {
     Token_Kind kind;
     s64 start, end;
@@ -56,14 +57,16 @@ struct Lsp_Token {
 
 // The text before the cursor (lsp_before). The word typed is [word_start,
 // the cursor); `directive`: a '#' is right before it, at word_start - 1,
-// and the tokens stop before that '#'. `tokens` holds every token of the
-// text before the word (before the '#'), TOKEN_ERRORs included, the end of
-// the file left out; their texts point into the text. On the heap:
-// lsp_before_free frees them.
+// and the tokens stop before that '#'; `number`: the word starts with a
+// digit, so it is a number's, as no name's does. `tokens` holds every
+// token of the text before the word (before the '#'), TOKEN_ERRORs
+// included, the end of the file left out; their texts point into the
+// text. On the heap: lsp_before_free frees them.
 struct Lsp_Before {
     Lsp_Inside inside;
     s64 word_start;
     bool directive;
+    bool number;
     Array<Lsp_Token> tokens;
 };
 
@@ -71,13 +74,14 @@ struct Lsp_Before {
 // *out:
 // - The word: the ASCII letters, digits and '_' just before the offset; a
 //   '#' right before them (or right before the offset, with no word) makes
-//   it a directive's.
+//   it a directive's; a digit first, a number's.
 // - The tokens: lex() over text[0, word_start) (to the '#' for a
 //   directive), each token's offset made from its Position by Rig's lines,
 //   as rig_offset makes it, so a byte-order mark's three bytes count.
 //   Brackets are matched as a stack: a closing one matches the nearest
-//   unmatched opening one of its kind, the opening ones between them left
-//   unmatched, and one with no opening one of its kind is unmatched.
+//   opening one of its kind still open, the opening ones between them are
+//   given up, left unmatched for good (a `(` left open inside `{ }`), and a
+//   closing one with no such opening one is unmatched.
 // - Inside: the cursor is in a comment when the lexer's last token is an
 //   unterminated block comment, or when the bytes after the last token are
 //   white space and comments ending in a `//` with no line break after it;
@@ -91,7 +95,7 @@ void lsp_before_free(Lsp_Before *b);
 
 // What completion lists at the cursor.
 enum Lsp_Completion_Kind {
-    LSP_COMPLETE_NOTHING,     // in a comment or a string, or after a number's `1.`
+    LSP_COMPLETE_NOTHING,     // in a comment, a string or a number, or after a number's `1.`
     LSP_COMPLETE_NAMES,       // the names visible there and the keywords that are values
     LSP_COMPLETE_STATEMENT,   // the names and every keyword: a statement or a declaration starts there
     LSP_COMPLETE_MEMBERS,     // the members of the chain before the `.`
@@ -109,7 +113,7 @@ struct Lsp_Completion_At {
 };
 
 // What is completed at b's word, by the last token before it:
-// - in a comment or a string: NOTHING;
+// - in a comment or a string, or a word that is a number's: NOTHING;
 // - a directive's word: STARTING_DIRECTIVES where a statement starts (no
 //   token before the '#', or `;`, `{` or `}`), else DIRECTIVES;
 // - `.` after a name, `)`, `]`, the `*` of `.*` or the keyword `context`:
@@ -151,7 +155,7 @@ bool lsp_chain(const Lsp_Before *b, s32 last, Array<Lsp_Step> *steps);
 enum Lsp_Expected_Kind {
     LSP_EXPECT_NONE,          // nowhere the tokens say
     LSP_EXPECT_WRITTEN_TYPE,  // `NAME : TYPE = .`: the chain TYPE, a type's name, `J.Color`
-    LSP_EXPECT_VALUE,         // `c = .`, `a == .`, `a != .`: the chain's value's type
+    LSP_EXPECT_VALUE,         // `c = .` (an assignment), `a == .`, `a != .`: the chain's value's type
     LSP_EXPECT_CASE,          // `case .`: the type of the chain the switch is on
     LSP_EXPECT_RETURN,        // `return .`: the result of the procedure the place is in
     LSP_EXPECT_ARGUMENT,      // `f(x, .`: the parameter of the callee chain at `argument`
@@ -171,8 +175,12 @@ struct Lsp_Expected {
 
 // Where the bare `.` at token `dot` takes its type from, by the tokens
 // before it:
-// - `=` after a chain: WRITTEN_TYPE when a `:` comes before the chain
-//   (`c: J.Color = .`), else VALUE (`c = .`);
+// - `=` after a chain: WRITTEN_TYPE when a `:` comes right before the
+//   chain (`c: J.Color = .`, a default's `m: Mode = .`); VALUE when the
+//   chain starts a statement, after no token, `;`, `}`, `defer` or a `{`
+//   that is no literal's `.{` (`c = .`); else NONE, as for a written type
+//   that is no name (`p: *Color = .`) or a literal's field
+//   (`Ship.{mode = .`);
 // - `==` or `!=` after a chain: VALUE;
 // - `case`: CASE, the chain between the `if` (and its `#complete`) and the
 //   `==` before the innermost `{` not closed before the `.`, as a switch

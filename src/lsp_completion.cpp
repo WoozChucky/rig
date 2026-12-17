@@ -23,9 +23,9 @@ static Token_Kind lsp_opener_of(Token_Kind k) {
 }
 
 // Matches each closing bracket of `tokens` with the nearest opening one of
-// its kind not matched yet (lsp_before's rule): the stack holds the
-// opening ones still open, and those above the one matched are given up,
-// as a `(` left open inside a `{ }` is.
+// its kind still open (lsp_before's rule): the stack holds the opening
+// ones still open, and those above the one matched are given up, as a `(`
+// left open inside a `{ }` is.
 static void lsp_match_brackets(Array<Lsp_Token> *tokens) {
     Array<s32> open = {};
     for (s32 i = 0; i < (s32)tokens->count; i++) {
@@ -93,6 +93,7 @@ void lsp_before(Arena *a, String text, s64 offset, Lsp_Before *out) {
     s64 word_start = offset;
     while (word_start > 0 && lsp_name_byte(text.data[word_start - 1])) word_start--;
     out->word_start = word_start;
+    out->number = word_start < offset && text.data[word_start] >= '0' && text.data[word_start] <= '9';
     s64 end = word_start;
     if (word_start > 0 && text.data[word_start - 1] == '#') {
         out->directive = true;
@@ -175,7 +176,7 @@ static bool lsp_statement_after(const Lsp_Before *b, s32 i) {
 
 Lsp_Completion_At lsp_completion_at(const Lsp_Before *b) {
     Lsp_Completion_At at = {LSP_COMPLETE_NOTHING, -1};
-    if (b->inside != LSP_IN_CODE) return at;
+    if (b->inside != LSP_IN_CODE || b->number) return at;
     s32 last = (s32)b->tokens.count - 1;
     if (b->directive) {
         at.kind = lsp_statement_after(b, last) ? LSP_COMPLETE_STARTING_DIRECTIVES : LSP_COMPLETE_DIRECTIVES;
@@ -328,9 +329,25 @@ Lsp_Expected lsp_expected_at(const Lsp_Before *b, s32 dot) {
     if (k == TOKEN_EQUAL || k == TOKEN_EQUAL_EQUAL || k == TOKEN_BANG_EQUAL) {
         s32 head = lsp_chain_head(b, p - 1);
         if (head < 0) return e;
-        bool written = k == TOKEN_EQUAL && head > 0 && b->tokens.data[head - 1].kind == TOKEN_COLON;
-        e.kind = written ? LSP_EXPECT_WRITTEN_TYPE : LSP_EXPECT_VALUE;
         e.last = p - 1;
+        if (k != TOKEN_EQUAL) {
+            e.kind = LSP_EXPECT_VALUE;
+            return e;
+        }
+        // `=` after `NAME :` and a chain is a written type's; after a chain
+        // that starts a statement, an assignment's. Anything else before
+        // the chain is neither: a `*`, `]` or `$` is part of a written type
+        // that is no name, and a `,` or a literal's `.{` makes the chain a
+        // literal's field, which holds no value.
+        Token_Kind before = head > 0 ? b->tokens.data[head - 1].kind : TOKEN_EOF;
+        bool literal = before == TOKEN_LBRACE && head > 1 && b->tokens.data[head - 2].kind == TOKEN_DOT;
+        if (before == TOKEN_COLON) {
+            e.kind = LSP_EXPECT_WRITTEN_TYPE;
+        } else if ((lsp_statement_after(b, head - 1) && !literal) || before == TOKEN_DEFER) {
+            e.kind = LSP_EXPECT_VALUE;
+        } else {
+            e.last = -1;
+        }
         return e;
     }
     if (k == TOKEN_CASE) {

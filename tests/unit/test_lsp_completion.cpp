@@ -5,10 +5,11 @@
 // '#', the tokens' offsets past a byte-order mark, and brackets matched.
 // What is completed there, as the lexer sees it: a statement's start, the
 // names, the members after a chain's `.` (one on the line before the word
-// too, after `.*` and `context`), nothing after `1.` or in a comment, the
-// expected type's members after a bare `.`, and the directives. A chain's
-// steps; where a bare `.` takes its type from; the call around the cursor
-// and its argument. And Rig's directives, read from the spec.
+// too, after `.*` and `context`), nothing after `1.`, in a number or in a
+// comment, the expected type's members after a bare `.`, and the
+// directives. A chain's steps; where a bare `.` takes its type from; the
+// call around the cursor and its argument. And Rig's directives, read from
+// the spec.
 
 #include "test.h"
 
@@ -65,6 +66,9 @@ TEST(lsp_before_inside) {
     // A `//` inside a closed block comment starts nothing; a '#' in a
     // comment or a string is no directive's.
     check_inside("/* // */ x|", LSP_IN_CODE);
+    // Nor one inside a nested comment's outer one, closed after it.
+    check_inside("/* a /* b */ // c */ x|", LSP_IN_CODE);
+    check_inside("y; /* /* */ // */ x|", LSP_IN_CODE);
     check_inside("// #lo|", LSP_IN_COMMENT);
     check_inside("print(\"#lo|", LSP_IN_STRING);
     // A string with a bad escape, closed, is a TOKEN_ERROR too, but the
@@ -137,6 +141,28 @@ TEST(lsp_before_word) {
         CHECK_STR(b.tokens[2].text, "bc");
         CHECK_EQ(b.tokens[3].start, 8);
     }
+    lsp_before_free(&b);
+
+    // An offset outside the text is made 0 or its end: the bytes after the
+    // text, here more of the buffer, are never read.
+    String buffer = str("f(a, ab;cdefg");
+    String text = {buffer.data, 7};
+    lsp_before(&a, text, -1, &b);
+    CHECK_EQ(b.word_start, 0);
+    CHECK_EQ(b.tokens.count, 0);
+    lsp_before_free(&b);
+    lsp_before(&a, text, text.count + 5, &b);
+    CHECK_EQ(b.word_start, 5);
+    CHECK_EQ(b.tokens.count, 4);
+    lsp_before_free(&b);
+
+    // A word that starts with a digit is a number's.
+    completion_before(&a, "x := 0x1F|", &b);
+    CHECK(b.number);
+    CHECK_EQ(b.word_start, 5);
+    lsp_before_free(&b);
+    completion_before(&a, "x := s32|", &b);
+    CHECK(!b.number);
     lsp_before_free(&b);
     arena_free(&a);
 }
@@ -211,6 +237,10 @@ TEST(lsp_completion_kinds) {
     check_completion_kind("x := 1.5.|", LSP_COMPLETE_NOTHING);
     check_completion_kind("// a.|", LSP_COMPLETE_NOTHING);
     check_completion_kind("\"a.|\"", LSP_COMPLETE_NOTHING);
+    // A number being typed: no name starts with a digit.
+    check_completion_kind("x := 32|", LSP_COMPLETE_NOTHING);
+    check_completion_kind("buf: [32|", LSP_COMPLETE_NOTHING);
+    check_completion_kind("x := 0x1F|", LSP_COMPLETE_NOTHING);
 
     check_completion_kind("f(.|", LSP_COMPLETE_EXPECTED, 2);
     check_completion_kind("x = .|", LSP_COMPLETE_EXPECTED, 2);
@@ -308,7 +338,25 @@ TEST(lsp_expected_places) {
     check_expected("c: Color = .|", LSP_EXPECT_WRITTEN_TYPE, "Color");
     check_expected("c: J.Color = .|", LSP_EXPECT_WRITTEN_TYPE, "J.Color");
 
+    // A default's written type, a parameter's or a field's.
+    check_expected("f :: (m: Mode = .|", LSP_EXPECT_WRITTEN_TYPE, "Mode");
+    // A written type that is no name nor `J.Name` is no enum's.
+    check_expected("p: *Color = .|", LSP_EXPECT_NONE, nullptr);
+    check_expected("a: [2]Color = .|", LSP_EXPECT_NONE, nullptr);
+    check_expected("v: []J.Color = .|", LSP_EXPECT_NONE, nullptr);
+
+    // `=` after a chain that starts a statement: its value's type.
     check_expected("c = .|", LSP_EXPECT_VALUE, "c");
+    check_expected("x := 1;\nc = .|", LSP_EXPECT_VALUE, "c");
+    check_expected("main :: () { s.mode = .|", LSP_EXPECT_VALUE, "s.mode");
+    check_expected("if x { m = .|", LSP_EXPECT_VALUE, "m");
+    check_expected("if x {}\nm = .|", LSP_EXPECT_VALUE, "m");
+    check_expected("defer m = .|", LSP_EXPECT_VALUE, "m");
+    // A literal's field is no value there.
+    check_expected("s := Ship.{mode = .|", LSP_EXPECT_NONE, nullptr);
+    check_expected("s := Ship.{id = 1, mode = .|", LSP_EXPECT_NONE, nullptr);
+    check_expected("s: Ship = .{mode = .|", LSP_EXPECT_NONE, nullptr);
+
     check_expected("if s.mode == .|", LSP_EXPECT_VALUE, "s.mode");
     check_expected("if m != .|", LSP_EXPECT_VALUE, "m");
 
