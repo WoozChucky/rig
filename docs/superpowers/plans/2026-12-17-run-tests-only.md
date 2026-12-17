@@ -245,7 +245,7 @@ The probes used a copy of the tree at `86181e18` without `.git`, built debug on 
         "problemMatcher": []
     }
     ```
-    The text goes in `args`, not in the command line: a name can hold spaces (`interpreted tests/run/hello`), and VS Code quotes each of a shell task's `args` for the shell it runs, PowerShell, cmd or bash. So the text reaches the runner as one word whatever the user's shell.
+    The text goes in `args`, not in the command line: a name can hold spaces (`interpreted tests/run/hello`), and VS Code quotes each of a shell task's `args` for the shell it runs, PowerShell, cmd or bash. So a text with spaces reaches the runner as one word whatever the user's shell. VS Code doesn't escape a quote mark inside the text, though: it wraps a string argument in the shell's strong quote (`'` in PowerShell and bash, `"` in cmd) only when it finds a space outside quotes, so in PowerShell or bash a text holding `'` (`caller_location's file`, `trailing '\'`) can leave the command line unterminated or mangled. Its `"quoting": "escape"` form escapes the quotes in PowerShell and bash but passes the text unquoted in cmd, splitting it at a space, so no one form serves all three shells. The task keeps the plain string, and its comment says to type a text holding a quote mark at the command line.
   - An input after `testFilter`: `"id": "endToEndFilter"`, `"type": "promptString"`, `"description": "Run the end-to-end tests whose names contain:"`, `"default": "tests/run/hello"`.
   - With VS Code at hand, run "end-to-end tests: some" with `interpreted tests/run/hello`: one test runs. Otherwise the reviewer or the maintainer checks it.
 - [ ] **Step 3: `bin/unit-tests` refuses a filter that matches nothing** (settled item 2, Decision 9).
