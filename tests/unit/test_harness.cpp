@@ -140,6 +140,15 @@ TEST(harness_parallel_counts_as_serial) {
     CHECK_EQ(result.exit_code, 2);
     CHECK_STR(result.out, HARNESS_LINE("bin/unit-tests: no test's name or file contains 'no_test_has_this_name'"));
     array_free(&argv);
+
+    // And one only --self-test's deliberate failures have in their names,
+    // which no other run chooses: said so, not that no test has it.
+    const char *deliberate_words[] = {"-j", "4", "deliberately"};
+    argv = harness_command(&a, deliberate_words, 3);
+    CHECK(os_run_merged(&a, argv, {}, 60, &result));
+    CHECK_EQ(result.exit_code, 2);
+    CHECK_STR(result.out, HARNESS_LINE("bin/unit-tests: only --self-test's deliberate failures have 'deliberately' in their names"));
+    array_free(&argv);
     arena_free(&a);
 }
 
