@@ -460,8 +460,8 @@
 //
 // Then the lock cases (add_lock_tests), each in a fresh
 // .build/tests/lock/CASE with its own cache, CASE/cache, which RIG_CACHE
-// names while it runs (the runner's again after it), each reported by its
-// name. They write their own rig.lock, most naming the test archives by
+// names for the case's programs alone (every other test's is still the
+// runner's), each reported by its name. They write their own rig.lock, most naming the test archives by
 // absolute file:// URLs (file://ARCHIVES/LIB, ARCHIVES being
 // .build/tests/archives, absolute, with '/' and a space as %20), and check
 // rig fetch's stdout, stderr and exit status exactly, and, in most, what
@@ -906,9 +906,11 @@
 // the tests end in. So the output is the same at any -j, and -j 1 runs
 // every test on the main thread, one after another, as the runner always
 // did. A job is alone unless it is put in the pool: it runs with nothing
-// else running, so it may change the environment (variable_set asserts
-// it), the process's limits or its error mode, start a process with
-// inherited handles, or end one by its id. A job in the pool holds keys
+// else running, so it may change the process's environment, limits or
+// error mode, start a process with inherited handles, or end one by its
+// id. A variable a job sets with variable_set is set for that job's
+// programs alone, and only until it ends, whether it's alone or not
+// (job_variable_set, os_child_environment). A job in the pool holds keys
 // for what it writes that another may too (object:NAME, when rig builds
 // NAME.rig from the root and writes .build/NAME.obj there), and needs the
 // earlier jobs whose work it reads: the test archives' job, the first,
@@ -922,9 +924,12 @@
 // tests/run's do, each project's fetch needing the fetch before it and its
 // programs needing its fetch, and the tests that run rig in a directory of
 // their own, which hold no key: the spec's examples, tests/build,
-// tests/test, tests/libraries and tests/bindings, and the lsp sessions and
-// indexes, which write nothing. Each job runs in an arena of its own,
-// freed once its lines are printed; what one leaves for later jobs
+// tests/test, tests/libraries and tests/bindings, the lock cases, each
+// needing the archives' job, and the lsp sessions and indexes, which write
+// nothing; and tests/network's tests, each holding object:NAME-test and,
+// on Windows, root-libraries, and, with the network lock cases,
+// tests/network, so one runs at a time. Each job runs in an arena of its
+// own, freed once its lines are printed; what one leaves for later jobs
 // (lsp_index_trusted, bad_archives, the memoised builds of fltused_object
 // and gs_program) is copied into runner_arena, under runner_lock.
 //
@@ -1062,10 +1067,10 @@ static void module_places_of(Arena *a, String program, String *modules, String *
     *modules = path_absolute(a, here, load_path(a, program, str("../modules"), HOST_IS_WINDOWS), HOST_IS_WINDOWS);
 }
 
-// The cache every program the runner starts uses (src/cache.h): main
-// empties .build/tests/cache and sets RIG_CACHE to it, absolute, so no test
-// reads or fills the user's own cache. @CACHE@ stands for it in
-// expectations (with_module_placeholders).
+// The cache every program the runner starts uses (src/cache.h), but a lock
+// case's, which have their own: main empties .build/tests/cache and sets
+// RIG_CACHE to it, absolute, so no test reads or fills the user's own
+// cache. @CACHE@ stands for it in expectations (with_module_placeholders).
 static String runner_cache;
 
 // `text` with each place's text made its placeholder, @MODULES@ or
@@ -1241,20 +1246,24 @@ static bool run_with_input(Arena *a, Array<String> argv, String directory, Strin
 }
 
 // An environment variable as it was before a case unset it, to be put
-// back after it.
+// back after it: as the case's programs had it (variable_saved).
 struct Saved_Variable {
     const char *name;
     bool set;
     String value;
 };
 
-// Sets environment variable `name` to `value` for every program the runner
-// starts from now (on Windows in UTF-16), or unsets it when `value` is
-// null. The environment is the process's, which every running test's
-// programs inherit, so only main, before any test, or an alone job, with
-// nothing else running, may change it.
+// Sets environment variable `name` to `value`, or unsets it when `value`
+// is null. In a job, for the programs that job starts from now until it
+// ends, and no other's (job_variable_set), so a job in the pool may set
+// one; the runner's own environment is left as it is. Outside any job, in
+// main before the first runs, the runner's own (on Windows in UTF-16),
+// which every program inherits.
 static void variable_set(Arena *a, const char *name, const char *value) {
-    RIG_ASSERT(!job_running() || job_running()->alone);
+    if (job_running()) {
+        job_variable_set(str(name), value ? str(value) : String{}, !value);
+        return;
+    }
 #ifdef _WIN32
     SetEnvironmentVariableW(to_wide(a, str(name)), value ? to_wide(a, str(value)) : nullptr);
 #else
@@ -1265,6 +1274,20 @@ static void variable_set(Arena *a, const char *name, const char *value) {
         unsetenv(name);
     }
 #endif
+}
+
+// Environment variable `name` as the programs the running job starts have
+// it now (job_variable), to be put back with variable_set after the job
+// changes it.
+static Saved_Variable variable_saved(Arena *a, const char *name) {
+    Saved_Variable saved = {name, false, {}};
+    saved.set = job_variable(a, str(name), &saved.value);
+    return saved;
+}
+
+// Puts back a variable variable_saved saved, as it was.
+static void variable_restore(Arena *a, const Saved_Variable *saved) {
+    variable_set(a, saved->name, saved->set ? string_cstr(a, saved->value) : nullptr);
 }
 
 // rig build DIR/NAME.rig -o PROGRAM (OUT/NAME[.exe] for a Program_Dir's
@@ -2284,8 +2307,8 @@ static String sdk_stdio_test(Arena *a, String rig, bool archived) {
 // it would print "filter ran" or "outer filter ran".
 // clang-cl, as cl.exe does, adds the flags in the CL and _CL_ environment
 // variables to its command line: CL=/GS- would turn off the protector this
-// tests. So both are unset while it compiles, and put back after: only an
-// alone job may build it (variable_set).
+// tests. So both are unset for clang-cl, and put back after, for the
+// building job's programs alone (variable_set).
 static String gs_program_build(Arena *a, String rig, String *program) {
     String why = {};
     String clang_cl_c =
@@ -2919,15 +2942,10 @@ static String gs_program_build(Arena *a, String rig, String *program) {
         for (const char *flag : flags) array_add(&argv, str(flag));
         array_add(&argv, clang_cl_c);
         array_add(&argv, string_printf(a, "-Fo" STR_FMT, STR_ARG(clang_cl_object)));
-        Saved_Variable saved[2] = {{"CL", false, {}}, {"_CL_", false, {}}};
-        for (Saved_Variable &variable : saved) {
-            variable.set = os_environment(a, str(variable.name), &variable.value);
-            variable_set(a, variable.name, nullptr);
-        }
+        Saved_Variable saved[2] = {variable_saved(a, "CL"), variable_saved(a, "_CL_")};
+        for (const Saved_Variable &variable : saved) variable_set(a, variable.name, nullptr);
         why = c_build_step(a, "clang-cl", argv);
-        for (const Saved_Variable &variable : saved) {
-            variable_set(a, variable.name, variable.set ? string_cstr(a, variable.value) : nullptr);
-        }
+        for (const Saved_Variable &variable : saved) variable_restore(a, &variable);
     }
     if (!why.count) {
         Array<String> argv = {};
@@ -5686,16 +5704,15 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
 // LD_LIBRARY_PATH on Linux. The variable is put back after.
 static String no_libclang_test(Arena *a, String rig, bool broken) {
 #ifdef _WIN32
-    Saved_Variable saved = {"PATH", false, {}};
+    Saved_Variable saved = variable_saved(a, "PATH");
     const char *value = string_cstr(a, os_system_directory(a));
 #else
-    Saved_Variable saved = {"LD_LIBRARY_PATH", false, {}};
+    Saved_Variable saved = variable_saved(a, "LD_LIBRARY_PATH");
     const char *value = nullptr;
 #endif
-    saved.set = os_environment(a, str(saved.name), &saved.value);
     variable_set(a, saved.name, value);
     String why = no_libclang_case(a, rig, broken);
-    variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
+    variable_restore(a, &saved);
     return why;
 }
 
@@ -8085,7 +8102,9 @@ enum Directory_Jobs {
 // line, so the next such program's would take its place. On Linux only a
 // dynamic library that isn't the system's is copied, into .build/libs/K
 // the same way; a system library goes on the line by its path, so
-// tests/run/system_library writes nothing there.
+// tests/run/system_library writes nothing there. Every job that links one
+// from the root holds root-libraries: these programs', and on Windows
+// tests/network's, whose rig test links ws2_32 (add_network_tests).
 static const char *const ROOT_LIBRARY_PROGRAMS[] = {"tests/run/system_library"};
 
 // The keys a job of DIR/NAME's program holds (jobs.h), for what it writes
@@ -8238,7 +8257,16 @@ static String network_test(Arena *a, String rig, String name) {
     return why;
 }
 
-// Every tests/network/NAME.rig (network_test).
+// Every tests/network/NAME.rig (network_test). In the pool, each holding:
+// - object:NAME-test, as rig test of NAME.rig from the root writes
+//   .build/NAME-test.obj and .build/NAME-test[.exe] there;
+// - on Windows root-libraries, as the Network module links ws2_32, a
+//   system library, whose import library rig writes in .build/imports in
+//   the root (ROOT_LIBRARY_PROGRAMS says why that's shared);
+// - tests/network, which the network lock cases hold too, so they run one
+//   at a time: they bind ports of the loopback the system picks, none
+//   fixed, but time their waits, with bounds of a few seconds, which two
+//   of them at once, competing for the loopback, could stretch.
 static void add_network_tests(Job_List *list) {
     Arena *a = &runner_arena;
     Array<String> names = {};
@@ -8250,9 +8278,14 @@ static void add_network_tests(Job_List *list) {
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        add_test(list, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name)), "tests/network",
-                 [](Job *job, Arena *a) { job_report(job, network_test(a, runner_rig, *(const String *)job->data)); },
-                 kept_string(name));
+        s64 job =
+            add_test(list, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name)), "tests/network",
+                     [](Job *job, Arena *a) { job_report(job, network_test(a, runner_rig, *(const String *)job->data)); },
+                     kept_string(name));
+        job_in_pool(list, job);
+        job_hold(list, job, string_printf(a, "object:" STR_FMT "-test", STR_ARG(name)));
+        if (HOST_IS_WINDOWS) job_hold(list, job, str("root-libraries"));
+        job_hold(list, job, str("tests/network"));
     }
     array_free(&names);
 }
@@ -11779,8 +11812,8 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     return expect_result(a, "rig check (R.PI)", &checked, 0, {}, {});
 }
 
-// Each tests/raylib program's job first sets, for every program started
-// from then on, a software OpenGL, Mesa's llvmpipe
+// Each tests/raylib program's job first sets, for the programs it starts
+// (variable_set), a software OpenGL, Mesa's llvmpipe
 // (raylib_variables_set), so a window draws the same on any machine, a GPU
 // or none:
 // GALLIUM_DRIVER=llvmpipe, which on Windows keeps Mesa from taking the GPU
@@ -11795,8 +11828,7 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
 // with its driver, which reads neither of Mesa's. On both,
 // MESA_SHADER_CACHE_DISABLE=true, as Mesa otherwise keeps the shaders it
 // compiled on disk, on Linux in the user's ~/.cache, which no test writes.
-// Only Mesa and glvnd read these, so the later sections' programs, which
-// open no window, aren't changed by them.
+// They end with the job, so no other test's programs get them.
 static void raylib_variables_set(Arena *a) {
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
     variable_set(a, "MESA_SHADER_CACHE_DISABLE", "true");
@@ -12894,17 +12926,17 @@ static String pack_test_archives(Arena *a) {
     return why;
 }
 
-// Sets RIG_CACHE to `cache`, absolute, for every program the runner starts
-// from now (variable_set): main sets the runner's own so, and each lock
-// case its own.
+// Sets RIG_CACHE to `cache`, absolute (variable_set): main sets the
+// runner's own so, for every program, and each lock case its own, for its
+// job's programs alone.
 static void set_rig_cache(Arena *a, String cache) {
     variable_set(a, "RIG_CACHE", string_cstr(a, cache));
 }
 
 // A lock case's place: its directory under .build/tests/lock, emptied and
 // made again, and its own cache in it (cache, absolute), which RIG_CACHE
-// names while the case runs (lock_case_start; the case's job, from
-// add_lock_tests, puts the runner's back after it).
+// names for the programs the case's job starts (lock_case_start), every
+// other job's still the runner's.
 struct Lock_Case {
     String dir;    // from the repository's root
     String cache;  // absolute, with the host's separators
@@ -13410,21 +13442,19 @@ static const char *NO_CACHE_DIRECTORY = "there's no cache directory: RIG_CACHE, 
 #endif
 static const s64 CACHE_VARIABLE_COUNT = sizeof(CACHE_VARIABLES) / sizeof(CACHE_VARIABLES[0]);
 
-// Unsets every one of CACHE_VARIABLES, for the programs the runner starts
-// from now, keeping in saved[] (CACHE_VARIABLE_COUNT of them) what each was.
+// Unsets every one of CACHE_VARIABLES, for the programs the case's job
+// starts from now, keeping in saved[] (CACHE_VARIABLE_COUNT of them) what
+// each was for them: RIG_CACHE the case's own cache (lock_case_start).
 static void cache_variables_unset(Arena *a, Saved_Variable *saved) {
     for (s64 i = 0; i < CACHE_VARIABLE_COUNT; i++) {
-        saved[i] = {CACHE_VARIABLES[i], false, {}};
-        saved[i].set = os_environment(a, str(CACHE_VARIABLES[i]), &saved[i].value);
+        saved[i] = variable_saved(a, CACHE_VARIABLES[i]);
         variable_set(a, CACHE_VARIABLES[i], nullptr);
     }
 }
 
 // Puts back the variables cache_variables_unset unset, as they were.
 static void cache_variables_restore(Arena *a, const Saved_Variable *saved) {
-    for (s64 i = 0; i < CACHE_VARIABLE_COUNT; i++) {
-        variable_set(a, saved[i].name, saved[i].set ? string_cstr(a, saved[i].value) : nullptr);
-    }
+    for (s64 i = 0; i < CACHE_VARIABLE_COUNT; i++) variable_restore(a, &saved[i]);
 }
 
 // fetch_without_a_cache_directory: with RIG_CACHE and the host's variables
@@ -15659,13 +15689,12 @@ static String network_untrusted_ca_test(Arena *a, String rig) {
     Lock_Case c = lock_case_start(a, "network-untrusted-ca");
     String why = copy_fetched_file(a, c.dir, "rig.lock");
     if (why.count) return why;
-    Saved_Variable saved = {"SSL_CERT_FILE", false, {}};
-    saved.set = os_environment(a, str(saved.name), &saved.value);
+    Saved_Variable saved = variable_saved(a, "SSL_CERT_FILE");
     String pem = path_absolute(a, os_current_directory(a), str("tests/net/untrusted-ca.pem"), HOST_IS_WINDOWS);
     variable_set(a, saved.name, string_cstr(a, pem));
     Process_Result r = {};
     bool started = run_rig_online(a, rig, c.dir, &r, &why, "fetch");
-    variable_set(a, saved.name, saved.set ? string_cstr(a, saved.value) : nullptr);
+    variable_restore(a, &saved);
     if (!started) return why;
     why = expect_result(a, "rig fetch", &r, 1, {},
                         str("rig: error: 'json' (v0.1.0): cannot fetch "
@@ -15685,10 +15714,19 @@ struct Lock_Test {
     String (*test)(Arena *, String);
 };
 
-// Every lock case, each with its own cache: RIG_CACHE is the runner's
-// again after each. Each needs the test archives' job, `archives`, which
-// they fetch from. Then the network cases, which fetch from github.com,
-// each SKIP and counted unless RIG_NETWORK_TESTS is "required".
+// Every lock case, each with its own cache, which RIG_CACHE names for its
+// job's programs alone. Then the network cases, which fetch from
+// github.com, each SKIP and counted unless RIG_NETWORK_TESTS is
+// "required". In the pool, each case in its own directory,
+// .build/tests/lock/CASE (lock_case_start), where it runs rig and the
+// programs it builds and writes all it writes, so holding no key for
+// them; every variable it changes (RIG_CACHE, the cache_variables_unset
+// cases' and SSL_CERT_FILE) is changed for its own programs alone
+// (variable_set). Each needs the test archives' job, `archives`, which the
+// cases fetch from, and which fills bad_archives for
+// fetch_refuses_bad_archives. The network cases hold tests/network, as
+// tests/network's tests do (add_network_tests), so they fetch from
+// github.com one at a time, never beside those tests' timed waits.
 static void add_lock_tests(Job_List *list, s64 archives) {
     static const Lock_Test cases[] = {
         {"fetch_fills_the_cache", fetch_fills_the_cache_test},
@@ -15764,28 +15802,26 @@ static void add_lock_tests(Job_List *list, s64 archives) {
     };
     os_make_directories(str(".build/tests/lock"));
     for (const Lock_Test &c : cases) {
-        s64 job = add_test(list, c.name, "lock",
-                           [](Job *job, Arena *a) {
-                               String why = ((const Lock_Test *)job->data)->test(a, runner_rig);
-                               set_rig_cache(a, runner_cache);
-                               job_report(job, why);
-                           },
-                           &c);
+        s64 job = add_test(
+            list, c.name, "lock",
+            [](Job *job, Arena *a) { job_report(job, ((const Lock_Test *)job->data)->test(a, runner_rig)); }, &c);
+        job_in_pool(list, job);
         job_need(list, job, archives);
     }
     for (const Lock_Test &c : network_cases) {
-        add_test(list, c.name, "lock",
-                 [](Job *job, Arena *a) {
-                     if (!network_required()) {
-                         job_skip(job, string_printf(a, "network " STR_FMT ": RIG_NETWORK_TESTS isn't required",
-                                                     STR_ARG(job->name)));
-                         return;
-                     }
-                     String why = ((const Lock_Test *)job->data)->test(a, runner_rig);
-                     set_rig_cache(a, runner_cache);
-                     job_report(job, why);
-                 },
-                 &c);
+        s64 job = add_test(list, c.name, "lock",
+                           [](Job *job, Arena *a) {
+                               if (!network_required()) {
+                                   job_skip(job,
+                                            string_printf(a, "network " STR_FMT ": RIG_NETWORK_TESTS isn't required",
+                                                          STR_ARG(job->name)));
+                                   return;
+                               }
+                               job_report(job, ((const Lock_Test *)job->data)->test(a, runner_rig));
+                           },
+                           &c);
+        job_in_pool(list, job);
+        job_hold(list, job, str("tests/network"));
     }
 }
 
@@ -16546,11 +16582,12 @@ int main(int argc, char **argv) {
     // Four variables every program the runner starts inherits, compiled and
     // interpreted, so tests/run/basic_environment can read one whose value
     // it knows, one set to "", one whose value is outside ASCII and one
-    // whose name is. Each program starts with the runner's own environment:
-    // on Windows CreateProcessW is given no environment of its own, so it
-    // passes the process's, which _putenv_s changes as well as the C
-    // runtime's copy; on Linux posix_spawnp is given environ, which setenv
-    // changes. _putenv_s with "" deletes a variable instead of setting it to
+    // whose name is. Each program starts with the runner's own environment,
+    // and its job's changes (variable_set): on Windows CreateProcessW is
+    // given no environment of its own, or one made from the process's, so
+    // it gets the process's, which _putenv_s changes as well as the C
+    // runtime's copy; on Linux posix_spawnp is given environ, or an envp
+    // made from it, which setenv changes. _putenv_s with "" deletes a variable instead of setting it to
     // "", so on Windows the empty one is set in the process's environment
     // directly, where Basic's GetEnvironmentVariableW finds it, set to "".
     // _putenv_s takes a name and a value in the ANSI code page, which may

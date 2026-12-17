@@ -214,6 +214,8 @@ struct Process_Result {
 // fails with EPIPE, its SIGPIPE blocked on the writing thread alone, never
 // ignored for the whole process. On Linux every program starts with
 // SIGPIPE's default action and no signal blocked, whatever the caller's.
+// Every program gets this process's environment, with the changes
+// os_child_environment gave the thread that starts it.
 bool os_run(Arena *a, Array<String> argv, Process_Result *result);
 
 // Runs argv[0] with the other arguments exactly as given (as os_run), in the
@@ -307,6 +309,35 @@ bool os_run_with_stdin_open(Arena *a, Array<String> argv, String directory, s32 
 // reached the pipe, and err is empty. For a test of the order a program's
 // output and its error messages come out in.
 bool os_run_merged(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result);
+
+// A change to the environment a program is started with
+// (os_child_environment): `name` set to `value`, or, with `unset`, taken
+// away. UTF-8, as os_environment gives a value.
+struct Os_Variable {
+    String name;
+    String value;
+    bool unset;
+};
+
+// Gives the programs this thread starts from now with os_run and the
+// runners below it this process's environment with `changes` made to it,
+// `count` of them in order (a later change to a name wins), until it's
+// called again; 0 changes (`changes` may then be null) gives them this
+// process's environment as it is, as every thread's start does. The
+// process's own environment isn't changed, so threads that each give
+// their own changes, at once, don't see each other's: for bin/run-tests,
+// whose tests run on several threads and each set variables for their own
+// programs (issue #334). rig never calls it. The caller keeps `changes`
+// alive until the next call. The environment is read as each program
+// starts, so it's the process's of that moment. Windows: an environment
+// block in UTF-16 (CREATE_UNICODE_ENVIRONMENT), its names compared without
+// regard to case, as Windows compares them, and sorted, as Windows wants a
+// block sorted, by name without regard to case (CompareStringOrdinal); a
+// bare argv[0] is still searched for in this process's PATH. Linux: an
+// envp for posix_spawnp, its names compared byte for byte, which also
+// still searches this process's PATH. os_run_attached, which only rig
+// uses, takes this process's environment as it is.
+void os_child_environment(const Os_Variable *changes, s64 count);
 
 // Why the last failing os_ function on this thread failed, as a sentence
 // from the system: each thread has its own, so another thread's failure

@@ -210,7 +210,8 @@ static int lsp_check_stand_in() {
 #endif
 
 // Helper modes for the tests that run this program as a child process:
-// test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp and test_interp.cpp.
+// test_os.cpp, test_lsp_os.cpp, test_lsp_checks.cpp, test_interp.cpp and
+// test_jobs.cpp.
 static int helper_mode(int argc, char **argv) {
 #ifdef _WIN32
     // Bytes out exactly as written: no \n turned into \r\n.
@@ -235,6 +236,22 @@ static int helper_mode(int argc, char **argv) {
     if (strcmp(argv[1], "--cwd") == 0) {
         Arena a = arena_make();
         printf(STR_FMT "\n", STR_ARG(os_current_directory(&a)));
+        arena_free(&a);
+        return 0;
+    }
+    if (strcmp(argv[1], "--print-variable") == 0) {
+        // Each environment variable named, a line each: its value as
+        // os_environment reads it (UTF-8), or "(unset)". For the tests of
+        // os_child_environment and of the jobs' own environments.
+        Arena a = arena_make();
+        for (int i = 2; i < argc; i++) {
+            String value = {};
+            if (os_environment(&a, str(argv[i]), &value)) {
+                printf(STR_FMT "\n", STR_ARG(value));
+            } else {
+                printf("(unset)\n");
+            }
+        }
         arena_free(&a);
         return 0;
     }

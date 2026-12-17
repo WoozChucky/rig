@@ -49,19 +49,61 @@ void job_print(Job *job, const char *format, ...) {
     job->text.count += n;
 }
 
-// The job this thread runs, for job_running.
-static thread_local const Job *job_on_this_thread;
+// The job this thread runs, for job_running and job_variable_set.
+static thread_local Job *job_on_this_thread;
 
 const Job *job_running() {
     return job_on_this_thread;
 }
 
+// Whether two environment variables' names name the same one: on Windows
+// without regard to case, as Windows has them, ASCII's letters folded
+// (every variable the runners set is named in ASCII); on Linux byte for
+// byte.
+static bool job_variable_names_equal(String x, String y) {
+    if (x.count != y.count) return false;
+    for (s64 i = 0; i < x.count; i++) {
+        u8 c = x.data[i], d = y.data[i];
+        if (HOST_IS_WINDOWS) {
+            if (c >= 'a' && c <= 'z') c = (u8)(c - 'a' + 'A');
+            if (d >= 'a' && d <= 'z') d = (u8)(d - 'a' + 'A');
+        }
+        if (c != d) return false;
+    }
+    return true;
+}
+
+void job_variable_set(String name, String value, bool unset) {
+    Job *job = job_on_this_thread;
+    RIG_ASSERT(job);
+    Os_Variable change = {string_copy(&job->arena, name), unset ? String{} : string_copy(&job->arena, value), unset};
+    array_add(&job->environment, change);
+    // Given again each time: the list may have moved as it grew.
+    os_child_environment(job->environment.data, job->environment.count);
+}
+
+bool job_variable(Arena *a, String name, String *value) {
+    Job *job = job_on_this_thread;
+    for (s64 i = job ? job->environment.count - 1 : -1; i >= 0; i--) {
+        const Os_Variable *change = &job->environment[i];
+        if (!job_variable_names_equal(change->name, name)) continue;
+        if (change->unset) return false;
+        *value = string_copy(a, change->value);
+        return true;
+    }
+    return os_environment(a, name, value);
+}
+
 // Runs the job on this thread, in an arena of its own, which the printing
-// frees.
+// frees. Its programs get this process's environment, whatever the job
+// before it on this thread changed, and its own changes end with it.
 static void job_run_here(Job *job) {
     job->arena = arena_make();
     job_on_this_thread = job;
+    os_child_environment(nullptr, 0);
     job->run(job, &job->arena);
+    os_child_environment(nullptr, 0);
+    array_free(&job->environment);
     job_on_this_thread = nullptr;
 }
 
@@ -258,6 +300,7 @@ void job_list_free(Job_List *list) {
         Job *job = &list->jobs[i];
         array_free(&job->needs);
         array_free(&job->text);
+        array_free(&job->environment);
         arena_free(&job->arena);
     }
     array_free(&list->jobs);

@@ -755,6 +755,100 @@ bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Pro
     return os_run_with_input(a, argv, directory, seconds, {}, result);
 }
 
+// The changes os_child_environment gave this thread, for run_process.
+static thread_local const Os_Variable *child_changes;
+static thread_local s64 child_change_count;
+
+void os_child_environment(const Os_Variable *changes, s64 count) {
+    RIG_ASSERT(count >= 0 && (changes || !count));
+    child_changes = changes;
+    child_change_count = count;
+}
+
+// One variable of an environment block: its text, NAME=VALUE, and the
+// lengths of that and of NAME.
+struct Block_Variable {
+    const wchar_t *text;
+    int length;
+    int name_length;
+};
+
+// NAME's length in NAME=VALUE: up to the first '=' past the first
+// character, as the variables that hold the drives' current directories
+// are named =C: and the like.
+static int block_name_length(const wchar_t *text, int length) {
+    for (int i = 1; i < length; i++) {
+        if (text[i] == L'=') return i;
+    }
+    return length;
+}
+
+// Whether two names name the same variable: without regard to case, as
+// Windows compares them.
+static bool block_names_equal(const wchar_t *x, int x_length, const wchar_t *y, int y_length) {
+    return CompareStringOrdinal(x, x_length, y, y_length, TRUE) == CSTR_EQUAL;
+}
+
+// qsort's order of a block's variables: by name, without regard to case.
+static int compare_block_variables(const void *x, const void *y) {
+    const Block_Variable *v = (const Block_Variable *)x;
+    const Block_Variable *w = (const Block_Variable *)y;
+    return CompareStringOrdinal(v->text, v->name_length, w->text, w->name_length, TRUE) - CSTR_EQUAL;
+}
+
+// The environment block of the programs this thread starts, in the arena:
+// this process's variables, but those a change names, then each change
+// that sets one (the last change to a name alone), sorted, each ended by
+// a zero and the block by another. Null when this thread has no changes,
+// for CreateProcessW to give the program this process's own.
+static wchar_t *child_environment_block(Arena *a) {
+    if (!child_change_count) return nullptr;
+    Array<Block_Variable> variables = {};
+    // The changes' names, in UTF-16.
+    wchar_t **names = arena_new_array<wchar_t *>(a, child_change_count);
+    int *name_lengths = arena_new_array<int>(a, child_change_count);
+    for (s64 i = 0; i < child_change_count; i++) {
+        names[i] = to_wide(a, child_changes[i].name);
+        name_lengths[i] = (int)wcslen(names[i]);
+    }
+    wchar_t *process = GetEnvironmentStringsW();
+    for (const wchar_t *p = process; p && *p;) {
+        int length = (int)wcslen(p);
+        int name_length = block_name_length(p, length);
+        bool changed = false;
+        for (s64 i = 0; i < child_change_count && !changed; i++) {
+            changed = block_names_equal(p, name_length, names[i], name_lengths[i]);
+        }
+        if (!changed) array_add(&variables, Block_Variable{p, length, name_length});
+        p += length + 1;
+    }
+    for (s64 i = 0; i < child_change_count; i++) {
+        bool later = false;
+        for (s64 j = i + 1; j < child_change_count && !later; j++) {
+            later = block_names_equal(names[i], name_lengths[i], names[j], name_lengths[j]);
+        }
+        if (later || child_changes[i].unset) continue;
+        wchar_t *text = to_wide(
+            a, string_printf(a, STR_FMT "=" STR_FMT, STR_ARG(child_changes[i].name), STR_ARG(child_changes[i].value)));
+        array_add(&variables, Block_Variable{text, (int)wcslen(text), name_lengths[i]});
+    }
+    qsort(variables.data, (size_t)variables.count, sizeof(Block_Variable), compare_block_variables);
+    // Each variable and its zero, then the block's zero (an empty block is
+    // two zeros). The arena's memory comes zeroed, so only the texts are
+    // copied.
+    s64 total = 1;
+    for (s64 i = 0; i < variables.count; i++) total += variables[i].length + 1;
+    wchar_t *block = arena_new_array<wchar_t>(a, total < 2 ? 2 : total);
+    s64 at = 0;
+    for (s64 i = 0; i < variables.count; i++) {
+        memcpy(block + at, variables[i].text, (size_t)variables[i].length * sizeof(wchar_t));
+        at += variables[i].length + 1;
+    }
+    if (process) FreeEnvironmentStringsW(process);
+    array_free(&variables);
+    return block;
+}
+
 // os_run_with_input, and with `merge` os_run_merged: the program's stderr
 // is then its stdout's pipe too. With `hold_stdin`, os_run_with_stdin_open:
 // the input pipe is made, but nothing is written to it, and the parent's
@@ -859,8 +953,12 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
     }
-    BOOL started = !error && CreateProcessW(application, command_line, nullptr, nullptr, TRUE,
-                                            (job ? CREATE_SUSPENDED : 0) | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+    // This process's environment, or this thread's changes to it
+    // (os_child_environment), in UTF-16.
+    wchar_t *environment = error ? nullptr : child_environment_block(a);
+    DWORD flags = (job ? CREATE_SUSPENDED : 0) | EXTENDED_STARTUPINFO_PRESENT |
+                  (environment ? CREATE_UNICODE_ENVIRONMENT : 0);
+    BOOL started = !error && CreateProcessW(application, command_line, nullptr, nullptr, TRUE, flags, environment,
                                             child_directory, &startup.StartupInfo, &process);
     if (!error && !started) error = GetLastError();
     if (list_made) DeleteProcThreadAttributeList(list);

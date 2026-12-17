@@ -549,12 +549,15 @@ static Array<String> helper_argv(Arena *a, const char *flag, const char *arg = n
 
 // One of the runs os_run_at_once starts, on a thread of its own: what it
 // runs, with `input` on its stdin (none: os_run_for's empty stdin), and
-// what came back, in its own arena. The checks are the test's, on its own
-// thread, once every run has ended, since the harness's aren't made for
-// other threads.
+// `change_count` changes to its environment, which its thread gives
+// os_child_environment (none: this process's), and what came back, in its
+// own arena. The checks are the test's, on its own thread, once every run
+// has ended, since the harness's aren't made for other threads.
 struct Os_Run {
     Array<String> argv;
     String input;
+    const Os_Variable *changes;
+    s64 change_count;
     Lsp_Lock *lock;
     s32 *finished;
     Arena arena;
@@ -571,7 +574,9 @@ struct Os_Run {
 static void os_run_on_thread(void *data) {
     Os_Run *run = (Os_Run *)data;
     s64 start = lsp_milliseconds();
+    os_child_environment(run->changes, run->change_count);
     run->ran = os_run_with_input(&run->arena, run->argv, {}, 30, run->input, &run->result);
+    os_child_environment(nullptr, 0);
     run->took = lsp_milliseconds() - start;
 #ifndef _WIN32
     sigset_t blocked, pending;
@@ -791,6 +796,80 @@ TEST(os_run_for_child_has_no_error_reporting) {
     arena_free(&a);
 }
 #endif
+
+TEST(os_child_environment_is_the_threads) {
+    // Three threads run a program at once, each with its own changes to
+    // its programs' environment: RIG_TEST_CHILD is "process" in this
+    // process, "one" for the first thread's program, unset for the
+    // second's, and as it is for the third's, which gives none. Each sees
+    // its own thread's, never another's, and this process's own stays as
+    // it was. Five rounds, so the threads overlap.
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
+    variable_set(&a, "RIG_TEST_CHILD", "process");
+    Os_Variable one = {str("RIG_TEST_CHILD"), str("one"), false};
+    Os_Variable unset = {str("RIG_TEST_CHILD"), {}, true};
+    for (s32 round = 0; round < 5; round++) {
+        Os_Run runs[3] = {};
+        for (Os_Run &run : runs) run.argv = helper_argv(&a, "--print-variable", "RIG_TEST_CHILD");
+        runs[0].changes = &one;
+        runs[0].change_count = 1;
+        runs[1].changes = &unset;
+        runs[1].change_count = 1;
+        os_run_at_once(runs, 3);
+        const char *expected[3] = {"one\n", "(unset)\n", "process\n"};
+        for (s32 i = 0; i < 3; i++) {
+            CHECK(runs[i].ran);
+            CHECK_EQ(runs[i].result.exit_code, 0);
+            CHECK_STR(runs[i].result.out, expected[i]);
+            array_free(&runs[i].argv);
+            arena_free(&runs[i].arena);
+        }
+    }
+    String value = {};
+    CHECK(os_environment(&a, str("RIG_TEST_CHILD"), &value));
+    CHECK_STR(value, "process");
+    variable_restore(&a, saved);
+    arena_free(&a);
+}
+
+TEST(os_child_environment_unsets) {
+    // A variable this process has, unset for the program, as a test takes
+    // PATH away from rig: on Windows named in other letters' case, which
+    // names the same variable there. Beside it one set to a value outside
+    // ASCII, 日本, which comes through whole: on Windows the block is
+    // UTF-16. Once the changes are taken back, the next program gets this
+    // process's environment as it is.
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
+    Saved_Variable saved_utf8 = variable_save(&a, "RIG_TEST_CHILD_UTF8");
+    variable_set(&a, "RIG_TEST_CHILD", "process");
+    variable_set(&a, "RIG_TEST_CHILD_UTF8", nullptr);
+#ifdef _WIN32
+    String unset_name = str("rig_test_child");
+#else
+    String unset_name = str("RIG_TEST_CHILD");
+#endif
+    Os_Variable changes[2] = {{unset_name, {}, true},
+                              {str("RIG_TEST_CHILD_UTF8"), str("\xE6\x97\xA5\xE6\x9C\xAC"), false}};  // 日本
+    Array<String> argv = helper_argv(&a, "--print-variable", "RIG_TEST_CHILD");
+    array_add(&argv, str("RIG_TEST_CHILD_UTF8"));
+    Process_Result changed = {}, unchanged = {};
+    os_child_environment(changes, 2);
+    bool ran_changed = os_run_for(&a, argv, {}, 30, &changed);
+    os_child_environment(nullptr, 0);
+    bool ran_unchanged = os_run_for(&a, argv, {}, 30, &unchanged);
+    CHECK(ran_changed);
+    CHECK_EQ(changed.exit_code, 0);
+    CHECK_STR(changed.out, "(unset)\n\xE6\x97\xA5\xE6\x9C\xAC\n");
+    CHECK(ran_unchanged);
+    CHECK_EQ(unchanged.exit_code, 0);
+    CHECK_STR(unchanged.out, "process\n(unset)\n");
+    array_free(&argv);
+    variable_restore(&a, saved);
+    variable_restore(&a, saved_utf8);
+    arena_free(&a);
+}
 
 TEST(os_files_round_trip) {
     Arena a = arena_make();

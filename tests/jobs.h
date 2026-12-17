@@ -13,9 +13,10 @@
 // What may run at the same time is said job by job:
 // - A job is alone by default: it runs with nothing else running, and
 //   nothing after it in the list starts before it ends. So a test may do
-//   what one alone may (set the environment, change the process's limits,
+//   what one alone may (set the process's environment, change its limits,
 //   start a child with inherited handles, end a process by its id), until
-//   it is checked and put in the pool (job_in_pool).
+//   it is checked and put in the pool (job_in_pool). A variable set for
+//   the job's own programs alone (job_variable_set) needs no such care.
 // - A job holds keys while it runs: short strings, such as object:NAME for
 //   the files rig writes in the root building NAME.rig. No two running
 //   jobs hold the same key (job_hold).
@@ -55,6 +56,10 @@ struct Job {
     // failed 1.
     Array<u8> text;
     s64 passed, failed, skipped;
+    // The changes it made to its programs' environment (job_variable_set),
+    // in the order made, their strings in its arena: what
+    // os_child_environment gives the programs it starts while it runs.
+    Array<Os_Variable> environment;
 
     // The scheduler's, which nothing else touches.
     bool started, ended, printed;
@@ -103,6 +108,22 @@ Job_Counts run_jobs(Job_List *list, s32 workers, FILE *out, void (*before_alone)
 // The job running on this thread, or null when none is.
 const Job *job_running();
 
+// Sets environment variable `name` to `value`, or with `unset` takes it
+// away, for the programs the job running on this thread starts from now
+// until it ends (os_child_environment), on top of this process's
+// environment, which isn't changed: so a job in the pool may set a
+// variable for its programs, its own changes unseen by every other job's,
+// and none outlives it. The strings are copied into the job's arena. Only
+// a running job may call it.
+void job_variable_set(String name, String value, bool unset);
+
+// The value environment variable `name` has for the programs the job
+// running on this thread starts, in the arena: its last change to it
+// (job_variable_set), or else this process's (os_environment). False when
+// it's unset for them. Outside a job, this process's. For a test that
+// saves a variable before it changes it, to put it back after.
+bool job_variable(Arena *a, String name, String *value);
+
 // Reads -j N or --jobs N at args[*i]: how many workers, N from 1 to 1024.
 // True when it is one of them, with *i past it, and *jobs set and *why
 // empty; or, when N is wrong or missing, *jobs as it was and the complaint
@@ -111,6 +132,7 @@ const Job *job_running();
 // args[*i] is neither, with *i and *why untouched.
 bool jobs_option(Arena *a, Array<String> args, s64 *i, s32 *jobs, String *why);
 
-// Frees the list's jobs, their needs and texts; the list is empty again.
+// Frees the list's jobs, their needs, texts and environments; the list is
+// empty again.
 // Their names and data are the caller's.
 void job_list_free(Job_List *list);

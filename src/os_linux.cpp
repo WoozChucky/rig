@@ -501,6 +501,49 @@ bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Pro
     return os_run_with_input(a, argv, directory, seconds, {}, result);
 }
 
+// The changes os_child_environment gave this thread, for run_process.
+static thread_local const Os_Variable *child_changes;
+static thread_local s64 child_change_count;
+
+void os_child_environment(const Os_Variable *changes, s64 count) {
+    RIG_ASSERT(count >= 0 && (changes || !count));
+    child_changes = changes;
+    child_change_count = count;
+}
+
+// The environment of the programs this thread starts, as posix_spawnp's
+// envp, in the arena: this process's variables (environ's own strings),
+// but those a change names, then each change that sets one (the last
+// change to a name alone). environ itself when this thread has no
+// changes.
+static char **child_environment(Arena *a) {
+    if (!child_change_count) return environ;
+    s64 process_count = 0;
+    while (environ[process_count]) process_count++;
+    char **envp = arena_new_array<char *>(a, process_count + child_change_count + 1);
+    s64 n = 0;
+    for (s64 e = 0; e < process_count; e++) {
+        String variable = str(environ[e]);
+        s64 name_length = 0;
+        while (name_length < variable.count && variable.data[name_length] != '=') name_length++;
+        String name = string_slice(variable, 0, name_length);
+        bool changed = false;
+        for (s64 i = 0; i < child_change_count && !changed; i++) changed = string_eq(child_changes[i].name, name);
+        if (!changed) envp[n++] = environ[e];
+    }
+    for (s64 i = 0; i < child_change_count; i++) {
+        bool later = false;
+        for (s64 j = i + 1; j < child_change_count && !later; j++) {
+            later = string_eq(child_changes[i].name, child_changes[j].name);
+        }
+        if (later || child_changes[i].unset) continue;
+        envp[n++] = (char *)string_cstr(
+            a, string_printf(a, STR_FMT "=" STR_FMT, STR_ARG(child_changes[i].name), STR_ARG(child_changes[i].value)));
+    }
+    envp[n] = nullptr;
+    return envp;
+}
+
 // os_run_with_input, and with `merge` os_run_merged: the program's stderr
 // is then its stdout's pipe too. With `hold_stdin`, os_run_with_stdin_open:
 // the input pipe is made, but nothing is written to it, and the parent's
@@ -574,7 +617,10 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     posix_spawnattr_setsigmask(&attributes, &none);
     posix_spawnattr_setsigdefault(&attributes, &pipe_signal);
     pid_t pid;
-    int spawn_error = posix_spawnp(&pid, cargv[0], &actions, &attributes, cargv, environ);
+    // This process's environment, or this thread's changes to it
+    // (os_child_environment). posix_spawnp searches this process's PATH
+    // for a bare argv[0], whatever the program's own PATH.
+    int spawn_error = posix_spawnp(&pid, cargv[0], &actions, &attributes, cargv, child_environment(a));
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     // The parent's copies of the child's ends close: the read ends would

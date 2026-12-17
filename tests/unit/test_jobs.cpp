@@ -6,7 +6,8 @@
 // just before it on its thread; keys keeping their jobs apart and a need
 // waiting for its job, with a later job that is ready starting past them;
 // each job printed, its arena freed, as soon as it and those before it
-// have ended; the counts summed; and the -j option.
+// have ended; the counts summed; the -j option; and each job's changes to
+// its programs' environment, its own and ending with it.
 //
 // The jobs pause (pause_for, helpers.cpp) and record, under the test's
 // lock, their start and end as numbers in one sequence of events, so
@@ -392,5 +393,65 @@ TEST(jobs_option) {
     CHECK(!r.taken);
     CHECK_EQ(r.next, 0);
     CHECK_STR(r.why, "untouched");
+    arena_free(&a);
+}
+
+// A job of jobs_environment_is_the_jobs: by its number, sets
+// RIG_TEST_CHILD to "zero" for its programs, unsets it, leaves it, or sets
+// it twice, the second ("again") winning; pauses, so that with several
+// workers the jobs overlap; then prints its number, the value job_variable
+// gives, and the value its program, unit-tests --print-variable, saw.
+static void environment_job(Job *job, Arena *a) {
+    String name = str("RIG_TEST_CHILD");
+    switch (job->number) {
+    case 0:
+        job_variable_set(name, str("zero"), false);
+        break;
+    case 1:
+        job_variable_set(name, {}, true);
+        break;
+    case 3:
+        job_variable_set(name, str("three"), false);
+        job_variable_set(name, str("again"), false);
+        break;
+    default:
+        break;
+    }
+    pause_for(50);
+    String value = {};
+    if (!job_variable(a, name, &value)) value = str("(unset)");
+    Array<String> argv = helper_argv(a, "--print-variable", "RIG_TEST_CHILD");
+    Process_Result r = {};
+    bool ran = os_run_for(a, argv, {}, 30, &r);
+    array_free(&argv);
+    job_print(job, "%lld: " STR_FMT " " STR_FMT, (long long)job->number, STR_ARG(value),
+              STR_ARG(ran ? r.out : str("didn't run\n")));
+}
+
+TEST(jobs_environment_is_the_jobs) {
+    // Each job's changes reach its own programs alone, and end with it:
+    // with one worker the jobs run one after the other on this thread, so
+    // job 2, after two that changed RIG_TEST_CHILD, gets this process's;
+    // with four they run at once. This process's own environment is never
+    // changed, and outside a job job_variable reads it.
+    Jobs_Test t;
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "RIG_TEST_CHILD");
+    variable_set(&a, "RIG_TEST_CHILD", "process");
+    s32 workers[2] = {1, 4};
+    for (s32 w : workers) {
+        jobs_begin(&t);
+        Job_List list = {};
+        for (s64 k = 0; k < 4; k++) {
+            job_in_pool(&list, job_add(&list, str("environment"), "test", environment_job, nullptr, k));
+        }
+        run_jobs(&list, w, nullptr, nullptr, note_printed, &t);
+        CHECK_STR(jobs_texts(&t), "0: zero zero\n1: (unset) (unset)\n2: process process\n3: again again\n");
+        jobs_end(&t, &list);
+    }
+    String value = {};
+    CHECK(job_variable(&a, str("RIG_TEST_CHILD"), &value));
+    CHECK_STR(value, "process");
+    variable_restore(&a, saved);
     arena_free(&a);
 }
