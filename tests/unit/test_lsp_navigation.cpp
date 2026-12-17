@@ -714,22 +714,44 @@ static String nav_location(Checks_Test *t, String path, s64 l1, s64 c1, s64 l2, 
     return json_take(&t->arena, &w);
 }
 
+// The place (l1,c1)-(l2,c2) in the file at `path`.
+static Lsp_Location nav_place(Checks_Test *t, String path, s64 l1, s64 c1, s64 l2, s64 c2) {
+    return Lsp_Location{{}, lsp_uri_from_path(&t->arena, path), {l1, c1}, {l2, c2}};
+}
+
+// The places ls[0..count) as a result: an array of Locations, in order.
+static String nav_locations(Checks_Test *t, const Lsp_Location *ls, s64 count) {
+    Json_Writer w = {};
+    json_begin_array(&w);
+    for (s64 i = 0; i < count; i++) lsp_write_location(&w, &ls[i]);
+    json_end_array(&w);
+    return json_take(&t->arena, &w);
+}
+
+// The ranges of ls[0..count) as DocumentHighlights, a result.
+static String nav_highlights(Checks_Test *t, const Lsp_Location *ls, s64 count) {
+    Array<Lsp_Location> all = {};
+    for (s64 i = 0; i < count; i++) array_add(&all, ls[i]);
+    Json_Writer w = {};
+    lsp_write_highlights(&w, all);
+    array_free(&all);
+    return json_take(&t->arena, &w);
+}
+
 // w.rig, which two programs load: g declared at 0, and called at 21.
 static const char *const NAV_W = "g :: () {}\nf :: () { g(); }\n";
 
 // A program's index of `main` (with `main_text`) and w.rig, at `w_path`,
 // read with the text `w_read`: NAV_W's g, its display `display`, and, when
-// `call`, its call; `more`, the JSON of more of the index's keys, each
-// after a comma.
+// `call`, its call.
 static String nav_w_index(Checks_Test *t, String main, const char *main_text, String w_path, const char *w_read,
-                          const char *display, bool call, const char *more = "") {
+                          const char *display, bool call) {
     return string_printf(&t->arena,
                          "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"g\","
                          "\"kind\":\"procedure\",\"file\":1,\"at\":0,\"range\":[0,10],\"visibility\":\"module\","
-                         "\"display\":\"%s\"}],\"references\":[%s]%s}",
+                         "\"display\":\"%s\"}],\"references\":[%s]}",
                          STR_ARG(checks_index_file(&t->arena, main, main_text)),
-                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)), display, call ? "[1,21,1,0]" : "",
-                         more);
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)), display, call ? "[1,21,1,0]" : "");
 }
 
 TEST(lsp_navigation_first_program_that_maps) {
@@ -804,9 +826,11 @@ TEST(lsp_navigation_untaken_branch_last) {
     // a.rig and b.rig load w.rig, whose f calls g. a's check didn't take
     // the #if branch the call is in (its index says so: an "if" unchecked
     // range around it), b's did: though a comes first, b answers, hover,
-    // definition and highlights. A generic's body with no instance is no
-    // such branch: a answers. Once b has nothing there, a answers, as the
-    // one that has anything.
+    // definition and highlights. So that each tells which answers, a's
+    // index links the call to f, as no check would: from a, definition
+    // goes to f, and the highlights are f's. A generic's body with no
+    // instance is no such branch: a answers. Once b has nothing there, a
+    // answers, as the one that has anything.
     const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
     Checks_Test t;
     checks_begin(&t, "lsp_navigation_untaken_branch_last", "index");
@@ -816,8 +840,20 @@ TEST(lsp_navigation_untaken_branch_last) {
     String a_path = path_join(&t.arena, t.folder, str("a.rig"));
     String b_path = path_join(&t.arena, t.folder, str("b.rig"));
     String w_path = path_join(&t.arena, t.folder, str("w.rig"));
-    const char *untaken = ",\"unchecked\":[{\"file\":1,\"range\":[19,27],\"why\":\"if\"}]";
-    checks_write_index(&t, "a", nav_w_index(&t, a_path, loads, w_path, NAV_W, "a's g", true, untaken));
+    auto a_index = [&](const char *why) {
+        return string_printf(&t.arena,
+                             "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"g\",\"kind\":"
+                             "\"procedure\",\"file\":1,\"at\":0,\"range\":[0,10],\"visibility\":\"module\","
+                             "\"display\":\"a's g\"},{\"name\":\"f\",\"kind\":\"procedure\",\"file\":1,\"at\":11,"
+                             "\"range\":[11,27],\"visibility\":\"module\",\"display\":\"a's f\"}],"
+                             "\"references\":[[1,21,1,1]],\"unchecked\":[{\"file\":1,\"range\":[19,27],\"why\":"
+                             "\"%s\"}]}",
+                             STR_ARG(checks_index_file(&t.arena, a_path, loads)),
+                             STR_ARG(checks_index_file(&t.arena, w_path, NAV_W)), why);
+    };
+    Lsp_Location g_highlights[] = {nav_place(&t, w_path, 0, 0, 0, 1), nav_place(&t, w_path, 1, 10, 1, 11)};
+    Lsp_Location f_highlights[] = {nav_place(&t, w_path, 1, 0, 1, 1), nav_place(&t, w_path, 1, 10, 1, 11)};
+    checks_write_index(&t, "a", a_index("if"));
     checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, NAV_W, "b's g", true));
     checks_initialize(&t, "\"check\":\"onSave\"");
     programs_run(t.server);
@@ -826,25 +862,29 @@ TEST(lsp_navigation_untaken_branch_last) {
               nav_answer(&t, 3, nav_hover(&t, "b's g", 1, 10, 1, 11)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 4, "definition", w_path, 1, 10)),
               nav_answer(&t, 4, nav_location(&t, w_path, 0, 0, 0, 1)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "documentHighlight", w_path, 1, 10)),
+              nav_answer(&t, 5, nav_highlights(&t, g_highlights, 2)));
     // A generic's body: a, the first, answers.
-    checks_write_index(&t, "a",
-                       nav_w_index(&t, a_path, loads, w_path, NAV_W, "a's g", true,
-                                   ",\"unchecked\":[{\"file\":1,\"range\":[19,27],\"why\":\"generic\"}]"));
+    checks_write_index(&t, "a", a_index("generic"));
     programs_post(t.server, programs_watched(&t.arena, a_path, 2));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 4);
-    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 5, "hover", w_path, 1, 10)),
-              nav_answer(&t, 5, nav_hover(&t, "a's g", 1, 10, 1, 11)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "hover", w_path, 1, 10)),
+              nav_answer(&t, 6, nav_hover(&t, "a's f", 1, 10, 1, 11)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 7, "definition", w_path, 1, 10)),
+              nav_answer(&t, 7, nav_location(&t, w_path, 1, 0, 1, 1)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 8, "documentHighlight", w_path, 1, 10)),
+              nav_answer(&t, 8, nav_highlights(&t, f_highlights, 2)));
     // Back to the #if branch, and b without the call: a, which alone has
     // anything there, answers.
-    checks_write_index(&t, "a", nav_w_index(&t, a_path, loads, w_path, NAV_W, "a's g", true, untaken));
+    checks_write_index(&t, "a", a_index("if"));
     checks_write_index(&t, "b", nav_w_index(&t, b_path, loads, w_path, NAV_W, "b's g", false));
     programs_post(t.server, programs_watched(&t.arena, a_path, 2));
     programs_post(t.server, programs_watched(&t.arena, b_path, 2));
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 6);
-    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 6, "hover", w_path, 1, 10)),
-              nav_answer(&t, 6, nav_hover(&t, "a's g", 1, 10, 1, 11)));
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 9, "hover", w_path, 1, 10)),
+              nav_answer(&t, 9, nav_hover(&t, "a's f", 1, 10, 1, 11)));
     checks_end(&t);
 }
 
@@ -898,7 +938,8 @@ TEST(lsp_navigation_stale_target_next) {
                                                STR_ARG(nav_location(&t, u_path, 0, 10, 0, 11)))));
     // b reads another text too: no program's declaration is still there.
     // Hover falls back to the first program's display alone; definition
-    // and references are null.
+    // and references are null; highlights fall back to the first program's
+    // own references in u.rig, the call.
     checks_write_index(&t, "b", index(b_path, "// Gee.\ng :: () {}\n", "b's g"));
     programs_post(t.server, programs_watched(&t.arena, b_path, 2));
     programs_run(t.server);
@@ -907,6 +948,9 @@ TEST(lsp_navigation_stale_target_next) {
               nav_answer(&t, 7, nav_hover(&t, "a's g", 0, 10, 0, 11)));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 8, "definition", u_path, 0, 10)), nav_answer(&t, 8, str("null")));
     CHECK_STR(nav_ask(&t, nav_request(&t.arena, 9, "references", u_path, 0, 10)), nav_answer(&t, 9, str("null")));
+    Lsp_Location call = nav_place(&t, u_path, 0, 10, 0, 11);
+    CHECK_STR(nav_ask(&t, nav_request(&t.arena, 10, "documentHighlight", u_path, 0, 10)),
+              nav_answer(&t, 10, nav_highlights(&t, &call, 1)));
     checks_end(&t);
 }
 
@@ -1294,30 +1338,6 @@ static String nav_references(Arena *a, s64 id, String path, s64 line, s64 charac
                          "\"context\":{\"includeDeclaration\":%s}}}",
                          (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character,
                          declaration ? "true" : "false");
-}
-
-// The place (l1,c1)-(l2,c2) in the file at `path`.
-static Lsp_Location nav_place(Checks_Test *t, String path, s64 l1, s64 c1, s64 l2, s64 c2) {
-    return Lsp_Location{{}, lsp_uri_from_path(&t->arena, path), {l1, c1}, {l2, c2}};
-}
-
-// The places ls[0..count) as a result: an array of Locations, in order.
-static String nav_locations(Checks_Test *t, const Lsp_Location *ls, s64 count) {
-    Json_Writer w = {};
-    json_begin_array(&w);
-    for (s64 i = 0; i < count; i++) lsp_write_location(&w, &ls[i]);
-    json_end_array(&w);
-    return json_take(&t->arena, &w);
-}
-
-// The ranges of ls[0..count) as DocumentHighlights, a result.
-static String nav_highlights(Checks_Test *t, const Lsp_Location *ls, s64 count) {
-    Array<Lsp_Location> all = {};
-    for (s64 i = 0; i < count; i++) array_add(&all, ls[i]);
-    Json_Writer w = {};
-    lsp_write_highlights(&w, all);
-    array_free(&all);
-    return json_take(&t->arena, &w);
 }
 
 // A program's main file that loads w.rig and calls its g, at 28: (1,13).
