@@ -8,6 +8,20 @@
 //   bin/unit-tests              every test; one its host can't run is a SKIP,
 //                               counted in the summary (test_skip, test.h)
 //   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
+//   bin/unit-tests -j N lex     (or --jobs N) each file's chosen tests in a
+//                               process of its own, N processes at once, as
+//                               many as the machine has processors by
+//                               default; their lines printed whole, in the
+//                               files' order, and the counts summed, so the
+//                               output is what one process prints. -j 1, or
+//                               a filter that chooses one file's tests, runs
+//                               them in this process, one at a time
+//                               (run_files says why not threads)
+//   bin/unit-tests --in-file FILE [FILTER]
+//                               the chosen tests of FILE (a test's __FILE__)
+//                               alone, then their counts on a last line,
+//                               "in-file: P passed, F failed, S skipped":
+//                               the process -j runs for each file
 //   bin/unit-tests --self-test  checks that the harness can fail
 //   bin/unit-tests --interpret FILE.rig [--no-bounds-checks] [--c-library PATH]... [-- ARGS...]
 //                               runs a program interpreted (interpret_mode.cpp),
@@ -795,10 +809,19 @@ static int helper_mode(int argc, char **argv) {
     return -1;
 }
 
-// The tests whose name or file contains `filter`, and how many of them
-// passed, failed and were skipped (run_tests).
+// Whether a run with `filter` runs the test: its name or its file
+// contains the filter, and it isn't one of --self-test's that must fail.
+static bool test_chosen(const Test_Case *test, const char *filter) {
+    if (ends_with(test->name, "_deliberately")) return false;
+    return strstr(test->name, filter) || strstr(test->file, filter);
+}
+
+// The tests whose name or file contains `filter`, of the file `in_file`
+// alone when it isn't null (--in-file: the __FILE__ the tests carry), and
+// how many of them passed, failed and were skipped (run_tests).
 struct Test_Run {
     const char *filter;
+    const char *in_file;
     int passed, failed, skipped;
 };
 
@@ -806,8 +829,8 @@ static void run_tests(void *data) {
     Test_Run *run = (Test_Run *)data;
     for (int i = 0; i < test_case_count; i++) {
         Test_Case *test = &test_cases[i];
-        bool chosen = strstr(test->name, run->filter) || strstr(test->file, run->filter);
-        if (ends_with(test->name, "_deliberately") || !chosen) continue;
+        if (!test_chosen(test, run->filter)) continue;
+        if (run->in_file && strcmp(test->file, run->in_file) != 0) continue;
         Test_Result result = run_test(test);
         if (result == TEST_PASSED) {
             run->passed++;
@@ -819,6 +842,139 @@ static void run_tests(void *data) {
             run->failed++;
         }
     }
+}
+
+// Runs the chosen tests in this process, on the compiler's stack,
+// RIG_STACK_SIZE, as rig works (main.cpp), so the tests at its limits have
+// the room rig has. False, said on stderr, when its thread can't start.
+static bool run_tests_here(Test_Run *run) {
+    if (os_run_on_stack(RIG_STACK_SIZE, run_tests, run)) return true;
+    Arena a = arena_make();
+    fprintf(stderr, "unit-tests: can't start the tests' thread: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
+    arena_free(&a);
+    return false;
+}
+
+// The summary a run ends with, and its exit status.
+static int print_summary(s64 passed, s64 failed, s64 skipped) {
+    printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
+    if (skipped) printf(", %lld skipped", (long long)skipped);
+    printf("\n");
+    return failed ? 1 : 0;
+}
+
+// What run_files' jobs read, set before run_jobs and only read after: this
+// program, to run again, and the run's filter ("": every test).
+static String file_jobs_self;
+static const char *file_jobs_filter;
+
+// The time a file's process is given: far more than the slowest file
+// takes (test_lsp_os.cpp, about 13 seconds), so one that hangs fails its
+// file rather than keeping the run from ending.
+static const s32 IN_FILE_SECONDS = 600;
+
+// An exit status as people know it: on Windows a crash's is an NTSTATUS,
+// such as 0xC0000005 for an access violation, meaningless in decimal; on
+// Linux os_run_* give a signal's as 128 plus the signal, as a shell does.
+static String exit_status_text(Arena *a, s32 code) {
+#ifdef _WIN32
+    if (code < 0 || code > 255) return string_printf(a, "0x%08X", (unsigned)code);
+#endif
+    return string_printf(a, "%d", code);
+}
+
+// A file's job: its tests in a process of their own, the process's stdout
+// and stderr one pipe (os_run_merged), so a failing check's text, which
+// goes to stderr, comes just before its FAIL line, as a terminal shows a
+// run in one process. The job prints what the process printed, but for
+// its last line, the counts (--in-file's), which it adds to its own. A
+// process that ends otherwise, by a crash, say, or the time limit, fails
+// its file: what it printed, whole, then FAIL FILE and why.
+static void file_job(Job *job, Arena *a) {
+    const char *file = (const char *)job->data;
+    Array<String> argv = {};
+    array_add(&argv, file_jobs_self);
+    array_add(&argv, str("--in-file"));
+    array_add(&argv, str(file));
+    if (file_jobs_filter[0]) array_add(&argv, str(file_jobs_filter));
+    Process_Result result = {};
+    bool ran = os_run_merged(a, argv, {}, IN_FILE_SECONDS, &result);
+    array_free(&argv);
+    if (!ran) {
+        job_print(job, "FAIL %s: bin/unit-tests --in-file couldn't start: " STR_FMT "\n", file,
+                  STR_ARG(os_error_message(a)));
+        job->failed++;
+        return;
+    }
+    String out = result.out;
+#ifdef _WIN32
+    // The process's stdout and stderr are in text mode, so each \n came
+    // as \r\n; it's \n again here, which this process's stdout, in text
+    // mode too, writes as \r\n, as the process itself would have.
+    Array<u8> lines = {};
+    for (s64 i = 0; i < out.count; i++) {
+        if (out.data[i] == '\r' && i + 1 < out.count && out.data[i + 1] == '\n') continue;
+        array_add(&lines, out.data[i]);
+    }
+    out = string_copy(a, {lines.data, lines.count});
+    array_free(&lines);
+#endif
+
+    // The last line, which --in-file ends with: in-file: P passed, F
+    // failed, S skipped.
+    s64 end = out.count;
+    if (end > 0 && out.data[end - 1] == '\n') end--;
+    s64 start = end;
+    while (start > 0 && out.data[start - 1] != '\n') start--;
+    const char *last = string_cstr(a, {out.data + start, end - start});
+    long long passed = 0, failed = 0, skipped = 0;
+    int length = 0;
+    bool counted = sscanf(last, "in-file: %lld passed, %lld failed, %lld skipped%n", &passed, &failed, &skipped,
+                          &length) == 3 &&
+                   length == end - start;
+    if (counted && !result.timed_out && result.exit_code == (failed ? 1 : 0)) {
+        lsp_append(&job->text, out.data, start);
+        job->passed += passed;
+        job->failed += failed;
+        job->skipped += skipped;
+        return;
+    }
+
+    lsp_append(&job->text, out.data, out.count);
+    if (out.count && out.data[out.count - 1] != '\n') job_print(job, "\n");
+    if (result.timed_out) {
+        job_print(job, "FAIL %s: bin/unit-tests --in-file took longer than %d seconds\n", file, IN_FILE_SECONDS);
+    } else {
+        job_print(job, "FAIL %s: bin/unit-tests --in-file exited with " STR_FMT "%s\n", file,
+                  STR_ARG(exit_status_text(a, result.exit_code)), counted ? "" : ", without its counts");
+    }
+    job->failed++;
+}
+
+// bin/unit-tests -j N: runs the chosen tests of `files` (two or more), a
+// file's in a process of its own, bin/unit-tests --in-file FILE [FILTER],
+// a job each (tests/jobs.h), N of them at once, and prints what a run in
+// one process prints: each file's SKIP and FAIL lines whole, in the files'
+// registration order, then the summary. Gives the run's exit status. Not
+// threads in this process: the compiler keeps its state in globals (the
+// interpreter's, the checker's, LLVM's, test_net.cpp's network gate), and
+// so does the harness (current_test_failed), so two tests can't run in
+// one process at once. A file's tests never count on another file's
+// having run first.
+static int run_files(Arena *a, Array<const char *> files, const char *filter, s32 workers) {
+    if (!lsp_executable_path(a, &file_jobs_self)) {
+        fprintf(stderr, "unit-tests: can't find its own executable: " STR_FMT "\n", STR_ARG(os_error_message(a)));
+        return 1;
+    }
+    file_jobs_filter = filter;
+    Job_List list = {};
+    for (s64 i = 0; i < files.count; i++) {
+        s64 job = job_add(&list, str(files[i]), "unit tests", file_job, files[i]);
+        job_in_pool(&list, job);
+    }
+    Job_Counts counts = run_jobs(&list, workers, stdout, nullptr, nullptr, nullptr);
+    job_list_free(&list);
+    return print_summary(counts.passed, counts.failed, counts.skipped);
 }
 
 // --interpret's command line, and its exit status: interpret_mode.cpp,
@@ -879,23 +1035,71 @@ int main(int argc, char **argv) {
     // Not a helper's --word: the word rig lsp gives the checker it starts.
     if (argc == 2 && strcmp(argv[1], "lsp-check") == 0) return lsp_check_stand_in();
 #endif
-    if (argc >= 2 && strncmp(argv[1], "--", 2) == 0) {
+    if (argc >= 2 && strcmp(argv[1], "--in-file") == 0) {
+        // --in-file FILE [FILTER]: a file's process of bin/unit-tests -j
+        // (run_files). Its stdout unbuffered, as stderr is, so what it
+        // prints reaches the pipe the two share in the order written, a
+        // check's failure before its test's FAIL line. Its last line is
+        // its counts, for the parent to add.
+        if (argc < 3) {
+            fprintf(stderr, "usage: unit-tests --in-file FILE [FILTER]\n");
+            return 2;
+        }
+        setvbuf(stdout, nullptr, _IONBF, 0);
+        Test_Run run = {argc >= 4 ? argv[3] : "", argv[2], 0, 0, 0};
+        if (!run_tests_here(&run)) return 1;
+        printf("in-file: %d passed, %d failed, %d skipped\n", run.passed, run.failed, run.skipped);
+        return run.failed ? 1 : 0;
+    }
+    // Not --jobs, which helper_mode would take for a helper it doesn't
+    // know, making stdout binary first.
+    if (argc >= 2 && strncmp(argv[1], "--", 2) == 0 && strcmp(argv[1], "--jobs") != 0) {
         int status = helper_mode(argc, argv);
         if (status >= 0) return status;
     }
-    // The tests run on the compiler's stack, RIG_STACK_SIZE, as rig works
-    // (main.cpp), so the tests at its limits have the room rig has.
-    Test_Run run = {argc >= 2 ? argv[1] : "", 0, 0, 0};
-    if (!os_run_on_stack(RIG_STACK_SIZE, run_tests, &run)) {
-        Arena a = arena_make();
-        fprintf(stderr, "unit-tests: can't start the tests' thread: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
-        arena_free(&a);
-        return 1;
+
+    // -j N or --jobs N, how many test files' processes run at once, as many
+    // as the machine has processors by default; and the filter, the first
+    // word that isn't one ("": every test).
+    Arena a = arena_make();
+    Array<String> args = os_arguments(&a, argc, argv);
+    s32 workers = lsp_processor_count();
+    const char *filter = nullptr;
+    for (s64 i = 1; i < args.count;) {
+        String why = {};
+        if (jobs_option(&a, args, &i, &workers, &why)) {
+            if (why.count) {
+                fprintf(stderr, "bin/unit-tests: " STR_FMT "\n", STR_ARG(why));
+                arena_free(&a);
+                return 2;
+            }
+            continue;
+        }
+        if (!filter) filter = string_cstr(&a, args[i]);
+        i++;
     }
-    printf("%d passed, %d failed", run.passed, run.failed);
-    if (run.skipped) printf(", %d skipped", run.skipped);
-    printf("\n");
-    return run.failed ? 1 : 0;
+    array_free(&args);
+    if (!filter) filter = "";
+
+    // The files with chosen tests, in the order their tests registered.
+    Array<const char *> files = {};
+    for (int i = 0; i < test_case_count; i++) {
+        if (!test_chosen(&test_cases[i], filter)) continue;
+        bool listed = false;
+        for (s64 f = 0; f < files.count && !listed; f++) listed = strcmp(files[f], test_cases[i].file) == 0;
+        if (!listed) array_add(&files, test_cases[i].file);
+    }
+    int status = 0;
+    if (workers > 1 && files.count > 1) {
+        status = run_files(&a, files, filter, workers);
+    } else {
+        // -j 1, or a file or none chosen: in this process, as before -j.
+        Test_Run run = {filter, nullptr, 0, 0, 0};
+        status = run_tests_here(&run) ? print_summary(run.passed, run.failed, run.skipped) : 1;
+    }
+    array_free(&files);
+    arena_free(&a);
+    return status;
 }
 
 // The --interpret mode.
