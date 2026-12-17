@@ -175,10 +175,10 @@
 //
 // Inlay hints (lsp_inlay_hints) are no place's: they are the types the
 // checks gave a file's `x := value` declarations, from every program whose
-// index holds the file's text now, each declaration still as its check
-// read it. A check's end asks the editor, when it can be asked, to ask for
-// them again (lsp_refresh_inlay_hints), so the hints it shows follow the
-// checks with no edit.
+// index holds the file's text now, each declaration, its value included,
+// still as its check read it. A check's end asks the editor, when it can
+// be asked, to ask for them again (lsp_refresh_inlay_hints), so the hints
+// it shows follow the checks with no edit.
 
 #include "lsp.h"
 
@@ -3617,20 +3617,36 @@ static int lsp_compare_hints(const void *a, const void *b) {
     return x->found < y->found ? -1 : x->found > y->found ? 1 : 0;
 }
 
+// The end of what declaration `d` of index x declares, its value included:
+// its range's, or, when later, the place its scope has it visible from,
+// which for a variable of `q, r := f();`, whose range is its name's alone
+// (parser.cpp's parse_multi_var), is the statement's end.
+static s64 lsp_declared_end(const Lsp_Index *x, s32 d) {
+    const Lsp_Index_Declaration *decl = &x->declarations[d];
+    s64 end = decl->end;
+    if (decl->scope < 0 || x->scopes[decl->scope].file != decl->file) return end;
+    const Lsp_Index_Scope *scope = &x->scopes[decl->scope];
+    for (s64 i = 0; i < scope->names.count; i++) {
+        if (scope->names[i].declaration == d && scope->names[i].from > end) end = scope->names[i].from;
+    }
+    return end;
+}
+
 // textDocument/inlayHint (design, section 5): `: TYPE` just past the name
 // of each `x := value` declaration in the range, its ends included. From
 // every program of the file (lsp_programs_of) whose index holds its text
 // now (lsp_lookup_map), each declaration of the file the index has a type
-// for ("inferred") whose whole range no edit has touched since the check
-// (lsp_edits_untouched), its value included, so the type is still the one
-// the check said, and whose name is still there (lsp_still_there): a name
-// typed on is another, whose type the next check says. A file two programs
-// read differently, an #if's branch one takes and the other doesn't, has
-// the hints of both; a place both have shows once, the first program's
-// type. Sorted by place. Null when no program holds the file's text now,
-// before any check has answered too, and for a URI that names no file.
-// The server always answers: whether hints are shown is the editor's
-// setting (VS Code's rig.inlayHints, in the extension's middleware).
+// for ("inferred") that no edit has touched since the check from its start
+// to the end of what it declares (lsp_edits_untouched, lsp_declared_end),
+// its value included, so the type is still the one the check said, and
+// whose name is still there (lsp_still_there): a name typed on is another,
+// whose type the next check says. A file two programs read differently, an
+// #if's branch one takes and the other doesn't, has the hints of both; a
+// place both have shows once, the first program's type. Sorted by place.
+// Null when no program holds the file's text now, before any check has
+// answered too, and for a URI that names no file. The server always
+// answers: whether hints are shown is the editor's setting (VS Code's
+// rig.inlayHints, in the extension's middleware).
 static void lsp_inlay_hints(Lsp_Server *s, const Json *id, const Json *params) {
     Lsp_Lookups l = {};
     Lsp_Place place = {};
@@ -3650,7 +3666,7 @@ static void lsp_inlay_hints(Lsp_Server *s, const Json *id, const Json *params) {
             for (s64 d = 0; d < x->declarations.count; d++) {
                 const Lsp_Index_Declaration *decl = &x->declarations[d];
                 if (decl->file != file || !decl->inferred.count) continue;
-                if (!lsp_edits_untouched(map->edits, map->count, decl->start, decl->end)) continue;
+                if (!lsp_edits_untouched(map->edits, map->count, decl->start, lsp_declared_end(x, (s32)d))) continue;
                 s64 start = decl->at, end = decl->at + decl->name.count;
                 if (!lsp_still_there(map, LSP_STILL_NAME, &start, &end)) continue;
                 if (end < place.offset || end > place.end) continue;
