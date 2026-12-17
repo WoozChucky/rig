@@ -818,6 +818,10 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         if (deadline && !result->timed_out) {
             s64 left = deadline - milliseconds_now();
             if (left <= 0) {
+                // Whether it had ended, looked at without reaping it.
+                siginfo_t ended = {};
+                result->ended_first =
+                    waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == pid;
                 kill(-pid, SIGKILL);
                 result->timed_out = true;
             } else {

@@ -2,7 +2,8 @@
 // both test programs (bin/unit-tests, bin/run-tests) on macOS alone.
 //
 // The file has a line per test: `unit NAME` names one of bin/unit-tests'
-// tests, `test NAME` one of bin/run-tests', as each program reports it.
+// tests, `test NAME` one of bin/run-tests', as each program reports it,
+// NAME being the rest of the line (bin/run-tests' names have spaces).
 // Blank lines and lines starting with # are left out. A listed test that
 // fails is PENDING, not FAIL; a listed test that passes fails, so the list
 // can't keep a test it no longer needs; and a line naming no test fails
@@ -41,9 +42,7 @@ static bool pending_parse(Arena *a, String text, Array<Pending_Entry> *entries, 
         String kind = string_slice(content, 0, space);
         String name = space < content.count ? string_slice(content, space + 1, content.count - space - 1) : String{};
         bool known = string_eq(kind, str("unit")) || string_eq(kind, str("test"));
-        bool one_word = name.count > 0;
-        for (s64 k = 0; k < name.count && one_word; k++) one_word = name.data[k] != ' ' && name.data[k] != '\t';
-        if (!known || !one_word) {
+        if (!known || !name.count) {
             *error = string_printf(a, "%s:%d: expected 'unit NAME' or 'test NAME'", PENDING_FILE, line);
             return false;
         }

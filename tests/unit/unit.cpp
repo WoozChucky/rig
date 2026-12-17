@@ -904,13 +904,15 @@ static bool run_tests_here(Test_Run *run) {
 // in the summary.
 static s64 unit_pending_stale;
 
-// The summary a run ends with, and its exit status. On macOS it says how
-// many tests were pending.
+// The summary a run ends with, and its exit status. It says how many
+// tests were pending, when any were (macOS's tests/macos-pending): a run
+// of tests the list doesn't name prints what it always has, as the
+// harness tests, which run this program again, expect.
 static int print_summary(s64 passed, s64 failed, s64 skipped, s64 pending) {
     failed += unit_pending_stale;
     printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
     if (skipped) printf(", %lld skipped", (long long)skipped);
-    if (HOST_IS_MACOS) printf(", %lld pending", (long long)pending);
+    if (pending) printf(", %lld pending", (long long)pending);
     printf("\n");
     return failed ? 1 : 0;
 }

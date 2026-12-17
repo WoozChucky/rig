@@ -196,6 +196,10 @@ struct Process_Result {
     String out;      // everything the program wrote to stdout
     String err;      // and to stderr
     bool timed_out;  // os_run_for gave up on it and killed it
+    // Timed out though the program itself had ended: what kept its output
+    // open was another process holding it, one it started, say. Linux and
+    // macOS; false on Windows.
+    bool ended_first;
 };
 
 // Runs argv[0] with the other arguments exactly as given. argv[0] is a path

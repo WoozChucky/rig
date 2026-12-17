@@ -22,6 +22,18 @@ TEST(pending_parse_reads_both_kinds) {
     arena_free(&a);
 }
 
+TEST(pending_parse_takes_the_rest_of_the_line_as_the_name) {
+    // bin/run-tests' names have spaces: the name is all after the kind.
+    Arena a = arena_make();
+    Array<Pending_Entry> entries = {};
+    String error = {};
+    CHECK(pending_parse(&a, str("test interpreted tests/run/hello\n"), &entries, &error));
+    CHECK_EQ(entries.count, 1);
+    if (entries.count == 1) CHECK_STR(entries[0].name, "interpreted tests/run/hello");
+    array_free(&entries);
+    arena_free(&a);
+}
+
 TEST(pending_parse_refuses_a_bad_line) {
     Arena a = arena_make();
     Array<Pending_Entry> entries = {};

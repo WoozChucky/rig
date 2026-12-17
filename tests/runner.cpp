@@ -1211,6 +1211,14 @@ static String with_stderr(Arena *a, String why, String err) {
     return string_printf(a, STR_FMT "; its stderr:\n" STR_FMT, STR_ARG(why), STR_ARG(err));
 }
 
+// Why a program took too long: `seconds` were up, and, when the program
+// itself had ended by then (ended_first), that another process held its
+// output open.
+static String took_too_long(Arena *a, String program, s32 seconds, const Process_Result *result) {
+    return string_printf(a, STR_FMT " took longer than %d seconds%s", STR_ARG(program), seconds,
+                         result->ended_first ? " (it had ended, but another process held its output open)" : "");
+}
+
 // Runs argv in `directory` ({} for this one), with its stderr's newlines
 // normalised and its stdout as written; false with `why` set when it
 // couldn't start or took longer than `seconds`.
@@ -1222,8 +1230,7 @@ static bool run_as_written(Arena *a, Array<String> argv, String directory, s32 s
     }
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
-        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
-                           result->err);
+        *why = with_stderr(a, took_too_long(a, argv[0], seconds, result), result->err);
         return false;
     }
     return true;
@@ -1252,8 +1259,7 @@ static bool run_with_input(Arena *a, Array<String> argv, String directory, Strin
     result->out = normalise_newlines(a, result->out);
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
-        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), TIMEOUT),
-                           result->err);
+        *why = with_stderr(a, took_too_long(a, argv[0], TIMEOUT, result), result->err);
         return false;
     }
     return true;
@@ -17143,7 +17149,7 @@ int main(int argc, char **argv) {
     }
     printf("%lld passed, %lld failed", (long long)counts.passed, (long long)counts.failed);
     if (counts.skipped) printf(", %lld skipped", (long long)counts.skipped);
-    if (HOST_IS_MACOS) printf(", %lld pending", (long long)counts.pending);
+    if (counts.pending) printf(", %lld pending", (long long)counts.pending);
     if (only.count) {
         printf(" (");
         for (s64 k = 0; k < only.count; k++) printf("%s--only " STR_FMT, k ? " " : "", STR_ARG(only[k]));
