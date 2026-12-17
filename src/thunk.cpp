@@ -116,7 +116,7 @@ rig_thunk_call:
     .seh_endproc                  # the function ends
 )asm");
 
-#else
+#elif defined(__x86_64__)
 
 // The System V AMD64 thunk. On entry rdi is the Thunk_Call.
 //
@@ -186,6 +186,13 @@ rig_thunk_call:
     .pushsection .note.GNU-stack, "", @progbits
     .popsection
 )asm");
+
+// On another processor (arm64) there's no thunk: the interpreter refuses
+// a C call there (interp_call_c).
+
+#endif
+
+#ifndef _WIN32
 
 // An s8 or s16 argument sign-extended to the whole register or 8-byte
 // stack slot. The backend marks such a parameter signext on Linux

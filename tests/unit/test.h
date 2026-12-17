@@ -24,6 +24,19 @@ void test_check_str(const char *file, int line, const char *check, const char *a
 // check is failed: a skip never hides a failure.
 void test_skip(const char *why);
 
+#ifndef _WIN32
+// mincore's answer for a page: unsigned char on Linux, char on macOS.
+#ifdef __APPLE__
+typedef char Mincore_Vector;
+#else
+typedef unsigned char Mincore_Vector;
+#endif
+#endif
+
+// sprintf, for text written into a buffer sized for it beforehand: macOS's
+// SDK marks sprintf itself deprecated, which would warn.
+int test_sprintf(char *at, const char *format, ...);
+
 struct Test_Registrar {
     Test_Registrar(const char *name, const char *file, Test_Function function) { test_register(name, file, function); }
 };

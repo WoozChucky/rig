@@ -1,5 +1,5 @@
-# CI runs on Linux only; Windows is checked locally before each push
-# (spec section 9).
+# CI runs on Linux and macOS (Apple Silicon); Windows is checked locally
+# before each push (spec section 9).
 #
 # The checks run as parallel jobs, each on its own runner: the debug
 # build's tests, the same tests without libc6-dev, the release build
@@ -20,7 +20,9 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # milestone/macos: the branch Rig on macOS is built on, where its pull
+    # requests and main's merges land until it's merged into main.
+    branches: [main, milestone/macos]
   pull_request:
 
 jobs:
@@ -56,6 +58,58 @@ jobs:
           RIG_NETWORK_TESTS: required
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
+
+  # The debug build and its tests on macOS (Apple Silicon), with Apple's
+  # Command Line Tools, which the image has. Rig on macOS doesn't yet do
+  # all it does on Linux: the tests it can't pass there are listed in
+  # tests/macos-pending, which both test programs read on macOS alone. A
+  # listed test that fails is PENDING; one that passes, or a line naming
+  # no test, fails the run, so the list only shrinks. The debugger,
+  # network and raylib tests aren't required here. The runner has three
+  # cores to the Linux runner's many, so the suite takes longer.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # LLVM's macOS release, as get_llvm.sh keeps it (prepare's Linux
+      # cache, for macOS).
+      - name: Cache LLVM
+        id: llvm
+        uses: actions/cache@v6
+        with:
+          path: deps/llvm-macos
+          key: llvm-23.1.5-macos-${{ hashFiles('scripts/get_llvm.sh') }}
+
+      - name: Get LLVM
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: scripts/get_llvm.sh
+
+      # mbedTLS's objects, as prepare caches them on Linux: the stamp is
+      # touched on a hit, since the checkout made every source newer.
+      - name: Cache mbedTLS
+        id: mbedtls
+        uses: actions/cache@v6
+        with:
+          path: .build/mbedtls
+          key: mbedtls-macos-${{ hashFiles('third_party/mbedtls/**', 'build.sh', 'scripts/get_llvm.sh') }}
+
+      - name: mbedTLS up to date
+        if: steps.mbedtls.outputs.cache-hit == 'true'
+        run: touch .build/mbedtls/stamp
+
+      - name: Build
+        run: ./build.sh
+
+      - name: rig version
+        run: bin/rig version
+
+      - name: Unit tests
+        run: bin/unit-tests --self-test && bin/unit-tests
+
+      - name: End-to-end tests
+        run: bin/run-tests
 
   # The same build's tests on a system with glibc's shared libraries
   # alone, beside the job above.

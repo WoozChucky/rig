@@ -389,7 +389,7 @@ TEST(os_current_directory_is_named_as_it_was_reached) {
 // second it waits also checks os_nanoseconds' unit: a clock counting in
 // microseconds, or in the performance counter's raw ticks, would see a
 // thousandth or a hundredth of 10^9 go by.
-static void check_times_out(const char *flag) {
+static void check_times_out(const char *flag, bool ended_first = false) {
     Arena a = arena_make();
     Array<String> argv = {};
     array_add(&argv, unit_tests_path(&a));
@@ -401,6 +401,9 @@ static void check_times_out(const char *flag) {
     CHECK(os_run_for(&a, argv, {}, 1, &result));
     s64 elapsed_ns = os_nanoseconds() - start_ns;
     CHECK(result.timed_out);
+    // Whether the program itself had ended when time ran out, another
+    // holding its output open (os.h): said on Linux and macOS.
+    if (!HOST_IS_WINDOWS) CHECK_EQ(result.ended_first, ended_first);
     CHECK(time(nullptr) - start < 30);
     CHECK(elapsed_ns >= 900000000);
     CHECK(elapsed_ns < 30000000000LL);
@@ -420,7 +423,7 @@ TEST(os_run_for_ends_a_program_that_closed_its_output) {
 TEST(os_run_for_ends_what_the_program_started) {
     // The program ends at once, but a program it started holds the pipes.
     // If that one weren't killed too, the pipes wouldn't end for a minute.
-    check_times_out("--spawn-sleeper");
+    check_times_out("--spawn-sleeper", true);
 }
 
 TEST(os_run_for_lets_a_quick_program_finish) {
@@ -1755,7 +1758,7 @@ TEST(os_reserve_inaccessible_gives_untouchable_addresses) {
         // mincore fails with ENOMEM on a page that isn't mapped, and
         // answers for one that is, even one nothing can touch.
         u8 *last_page = first + SIZE - (u64)sysconf(_SC_PAGESIZE);
-        unsigned char resident;
+        Mincore_Vector resident;
         CHECK_EQ(mincore(last_page, 1, &resident), 0);
 #endif
         os_release_inaccessible(first, SIZE);

@@ -45,6 +45,9 @@ static const u64 INTERP_PROC_LIMIT = INTERP_PROC_RANGE / INTERP_PROC_STRIDE;  //
 // A C call given a Rig procedure fails (interp.h): C would need a way back
 // into the interpreter to call it.
 static const char *INTERP_RIG_TO_C = "a Rig procedure can't be passed to C at compile time, for now";
+// Why a C call can't be made on a processor the thunks (thunk.cpp) aren't
+// written for: arm64's.
+static const char *INTERP_NO_THUNK = "C can't be called at compile time on arm64, for now";
 
 // An IR_LOCAL of a procedure: its value, and its slot's offset from the
 // start of the frame's locals.
@@ -640,11 +643,21 @@ static s64 interp_c_results(Ir_Proc *p) {
 // What the program printed survives a fault or an abort in C all the same:
 // the crash hook interp_new installs (os_flush_streams_on_crash) flushes
 // C's streams before the process dies.
-static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
-    if (in->c_given_rig) return false;
+//
+// The reason it wasn't called, or null when it was: INTERP_RIG_TO_C, or
+// INTERP_NO_THUNK on a processor without a thunk.
+static const char *interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
+    if (in->c_given_rig) return INTERP_RIG_TO_C;
     for (s64 k = 0; k < in->c_values.count; k++) {
-        if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
+        if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return INTERP_RIG_TO_C;
     }
+#if !defined(__x86_64__)
+    (void)target;
+    (void)results;
+    (void)count;
+    (void)out;
+    return INTERP_NO_THUNK;
+#else
     Thunk_Call call = {};
     call.target = target;
     thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
@@ -653,7 +666,8 @@ static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64
     rig_thunk_call(&call);
     if (apart) os_after_c_call();
     thunk_results(&call, results, count, out);
-    return true;
+    return nullptr;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -899,8 +913,8 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                 }
                 s64 count = interp_c_results(q);
                 u64 r[2] = {};
-                if (!interp_call_c(in, c_function, q->results.data, count, r)) {
-                    interp_fail(in, frame, block, index, a, result, str(INTERP_RIG_TO_C));
+                if (const char *why = interp_call_c(in, c_function, q->results.data, count, r)) {
+                    interp_fail(in, frame, block, index, a, result, str(why));
                     return;
                 }
                 for (s64 k = 0; k < q->results.count; k++) v[instr->result + k] = k < count ? r[k] : 0;
@@ -1244,8 +1258,8 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
         for (s64 k = 0; k < args.count; k++) interp_c_argument(in, p, k, args[k], p->params[k].type);
         s64 count = interp_c_results(p);
         u64 r[2] = {};
-        if (!interp_call_c(in, f, p->results.data, count, r)) {
-            result->message = string_copy(a, str(INTERP_RIG_TO_C));
+        if (const char *why = interp_call_c(in, f, p->results.data, count, r)) {
+            result->message = string_copy(a, str(why));
             return;
         }
         for (s64 k = 0; k < p->results.count; k++) array_add(&result->results, k < count ? r[k] : 0);

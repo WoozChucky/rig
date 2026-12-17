@@ -1,4 +1,6 @@
-// os_linux.cpp: os.h on Linux, through POSIX calls.
+// os_linux.cpp: os.h on Linux, and on macOS, through POSIX calls. Where
+// macOS lacks a Linux call, or names it otherwise, __APPLE__ chooses its
+// own.
 
 #include "os.h"
 
@@ -16,8 +18,75 @@
 #include <signal.h>  // kill; sigaction, also for os_flush_streams_on_crash, as raise is
 #include <time.h>    // clock_gettime
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/event.h>    // kqueue, for os_signal_when_parent_ends
+#include <mach-o/dyld.h>  // _NSGetExecutablePath, and the images os_library_function looks through
+#include <xlocale.h>      // locale_t, newlocale, uselocale, strerror_l: <locale.h> has them on Linux
+#else
+#include <sys/prctl.h>  // prctl, for os_signal_when_parent_ends
+#endif
 
 extern char **environ;
+
+// pipe2: a pipe whose two ends get `flags`, O_CLOEXEC and O_NONBLOCK, as
+// they're made. macOS has no pipe2: there the flags are set just after, a
+// moment in which another thread's spawn could inherit the ends (and keep
+// a pipe from ending when its own program does). So on macOS the spawns
+// whose threads run beside others' (the runner's jobs, rig lsp's checks)
+// ask for POSIX_SPAWN_CLOEXEC_DEFAULT, OS_SPAWN_CLOEXEC_DEFAULT below: the
+// child inherits only the descriptors its file actions give it.
+#ifdef __APPLE__
+#define OS_SPAWN_CLOEXEC_DEFAULT POSIX_SPAWN_CLOEXEC_DEFAULT
+#else
+#define OS_SPAWN_CLOEXEC_DEFAULT 0
+#endif
+static int os_pipe2(int fds[2], int flags) {
+#ifdef __APPLE__
+    if (pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        if (((flags & O_CLOEXEC) && fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0) ||
+            ((flags & O_NONBLOCK) && fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) != 0)) {
+            int error = errno;
+            close(fds[0]);
+            close(fds[1]);
+            errno = error;
+            return -1;
+        }
+    }
+    return 0;
+#else
+    return pipe2(fds, flags);
+#endif
+}
+
+// A write to `fd`, this process's end of a pipe to a program, that finds
+// the program gone fails with EPIPE and raises no SIGPIPE. On Linux
+// SIGPIPE goes to the writing thread, which blocks it around such writes
+// and takes it after (os_take_pending_sigpipe); macOS may send it to the
+// process, whose other threads don't block it, so there the pipe's end is
+// told not to raise it (F_SETNOSIGPIPE). Only this process's end: the
+// program's ends, which it writes its output to, raise SIGPIPE as ever.
+static void os_writes_without_sigpipe(int fd) {
+#ifdef __APPLE__
+    fcntl(fd, F_SETNOSIGPIPE, 1);
+#else
+    (void)fd;
+#endif
+}
+
+// Takes the SIGPIPE pending on this thread, if one is, without waiting:
+// what a write to a gone reader raised while SIGPIPE was blocked. macOS
+// has no sigtimedwait: there sigwait takes it once sigpending shows it.
+static void os_take_pending_sigpipe(const sigset_t *pipe_signal) {
+#ifdef __APPLE__
+    sigset_t pending;
+    int taken;
+    if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) sigwait(pipe_signal, &taken);
+#else
+    struct timespec now = {0, 0};
+    sigtimedwait(pipe_signal, nullptr, &now);
+#endif
+}
 
 // errno of the last failing os_ function on this thread: one thread's
 // failure can't become another's reason.
@@ -26,6 +95,56 @@ static thread_local int os_last_error;
 static bool os_fail() {
     os_last_error = errno;
     return false;
+}
+
+// Has `signal` sent to this process when its parent ends, however that ends:
+// for a child that has no use once nobody reads it. Linux sends it itself
+// (PR_SET_PDEATHSIG). macOS has no such signal: there a thread of the
+// process waits on a kqueue for the parent's exit (EVFILT_PROC, NOTE_EXIT)
+// and sends it. A parent gone already isn't an error: as with prctl, the
+// caller compares getppid() with the parent it expects afterwards.
+#ifdef __APPLE__
+static int os_parent_end_signal;
+
+static void *os_wait_for_parent_end(void *queue) {
+    struct kevent ended;
+    while (kevent((int)(intptr_t)queue, nullptr, 0, &ended, 1, nullptr) < 0 && errno == EINTR) {
+    }
+    kill(getpid(), os_parent_end_signal);
+    return nullptr;
+}
+#endif
+
+static bool os_signal_when_parent_ends(int signal) {
+#ifdef __APPLE__
+    os_parent_end_signal = signal;
+    int queue = kqueue();
+    if (queue < 0) return os_fail();
+    fcntl(queue, F_SETFD, FD_CLOEXEC);
+    struct kevent watch;
+    EV_SET(&watch, getppid(), EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+    if (kevent(queue, &watch, 1, nullptr, 0, nullptr) != 0) {
+        int error = errno;
+        close(queue);
+        if (error == ESRCH) return true;
+        errno = error;
+        return os_fail();
+    }
+    pthread_t waiter;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    int error = pthread_create(&waiter, &attributes, os_wait_for_parent_end, (void *)(intptr_t)queue);
+    pthread_attr_destroy(&attributes);
+    if (error) {
+        close(queue);
+        errno = error;
+        return os_fail();
+    }
+    return true;
+#else
+    return prctl(PR_SET_PDEATHSIG, signal) == 0 || os_fail();
+#endif
 }
 
 // open() takes a directory, and fstat gives its size, which on some file
@@ -283,12 +402,18 @@ static int rename_unless_there(const char *from, const char *to) {
 // renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
 // with the rename. A file system that doesn't have it (some network and
 // FUSE ones) gives EINVAL, as a kernel older than 3.15 gives ENOSYS; then
-// it's rename_unless_there.
+// it's rename_unless_there. On macOS it's renameatx_np's RENAME_EXCL, which
+// a file system without it refuses with ENOTSUP.
 bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
+#ifdef __APPLE__
+    int result = renameatx_np(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_EXCL);
+    if (result != 0 && (errno == ENOTSUP || errno == EINVAL)) result = rename_unless_there(cfrom, cto);
+#else
     int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
     if (result != 0 && (errno == EINVAL || errno == ENOSYS)) result = rename_unless_there(cfrom, cto);
+#endif
     if (result != 0) os_fail();
     arena_free(&scratch);
     return result == 0;
@@ -427,7 +552,11 @@ bool os_file_age(String path, s64 *seconds) {
     if (!ok) return false;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
+#ifdef __APPLE__
+    *seconds = (s64)now.tv_sec - (s64)st.st_mtimespec.tv_sec;
+#else
     *seconds = (s64)now.tv_sec - (s64)st.st_mtim.tv_sec;
+#endif
     return true;
 }
 
@@ -452,9 +581,18 @@ bool os_list_directory(Arena *a, String dir, Array<String> *names) {
     return true;
 }
 
+// The running program's own file, its links followed: /proc/self/exe's
+// target on Linux; on macOS the path it was started by, made real.
 String os_executable_directory(Arena *a) {
     char path[4096];
+#ifdef __APPLE__
+    char started[4096];
+    uint32_t size = sizeof started;
+    RIG_ASSERT(_NSGetExecutablePath(started, &size) == 0 && realpath(started, path));
+    ssize_t n = (ssize_t)strlen(path);
+#else
     ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+#endif
     RIG_ASSERT(n > 0 && n < (ssize_t)sizeof path);
     while (n > 0 && path[n - 1] != '/') n--;
     if (n > 1) n--;  // drop the slash, unless it's the root
@@ -568,14 +706,14 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     }
 
     int out_pipe[2], err_pipe[2], in_pipe[2] = {-1, -1};
-    if (pipe2(out_pipe, O_CLOEXEC) < 0) return os_fail();
-    if (pipe2(err_pipe, O_CLOEXEC) < 0) {
+    if (os_pipe2(out_pipe, O_CLOEXEC) < 0) return os_fail();
+    if (os_pipe2(err_pipe, O_CLOEXEC) < 0) {
         os_fail();
         close(out_pipe[0]);
         close(out_pipe[1]);
         return false;
     }
-    if ((input.count || hold_stdin) && pipe2(in_pipe, O_CLOEXEC) < 0) {
+    if ((input.count || hold_stdin) && os_pipe2(in_pipe, O_CLOEXEC) < 0) {
         os_fail();
         close(out_pipe[0]);
         close(out_pipe[1]);
@@ -583,6 +721,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         close(err_pipe[1]);
         return false;
     }
+    if (in_pipe[1] >= 0) os_writes_without_sigpipe(in_pipe[1]);
 
     // The child's stdout and stderr are the pipes' write ends (both the
     // first one's when merged: the second pipe then sees no writer and ends
@@ -608,7 +747,8 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     posix_spawnattr_setflags(&attributes,
-                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (seconds ? POSIX_SPAWN_SETPGROUP : 0));
+                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (seconds ? POSIX_SPAWN_SETPGROUP : 0) |
+                                 OS_SPAWN_CLOEXEC_DEFAULT);
     if (seconds) posix_spawnattr_setpgroup(&attributes, 0);
     sigset_t none, pipe_signal;
     sigemptyset(&none);
@@ -678,6 +818,10 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         if (deadline && !result->timed_out) {
             s64 left = deadline - milliseconds_now();
             if (left <= 0) {
+                // Whether it had ended, looked at without reaping it.
+                siginfo_t ended = {};
+                result->ended_first =
+                    waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == pid;
                 kill(-pid, SIGKILL);
                 result->timed_out = true;
             } else {
@@ -713,8 +857,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     if (fds[2].fd >= 0) close(fds[2].fd);
     if (input.count) {
         if (broken_pipe) {
-            struct timespec now = {0, 0};
-            sigtimedwait(&pipe_signal, nullptr, &now);
+            os_take_pending_sigpipe(&pipe_signal);
         }
         pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
     }
@@ -930,13 +1073,26 @@ static locale_t os_compiler_c_locale() {
     return c_locale;
 }
 
+// strerror's sentence for `code` in the "C" locale's words, safe on any
+// thread. macOS has no strerror_l, nor translates the sentences: there
+// it's strerror_r's.
+static String os_c_error_message(Arena *a, int code) {
+#ifdef __APPLE__
+    char message[256];
+    if (strerror_r(code, message, sizeof message) != 0) snprintf(message, sizeof message, "error %d", code);
+    return string_copy(a, str(message));
+#else
+    locale_t c_locale = os_compiler_c_locale();
+    const char *message = c_locale ? strerror_l(code, c_locale) : strerror(code);
+    return string_copy(a, str(message));
+#endif
+}
+
 // In the "C" locale's words, whatever locale the thread is in: during a
 // run it is the program's (os_c_locale_for_run), whose LC_MESSAGES would
 // translate strerror's (spec 10.8).
 String os_error_message(Arena *a) {
-    locale_t c_locale = os_compiler_c_locale();
-    const char *message = c_locale ? strerror_l(os_last_error, c_locale) : strerror(os_last_error);
-    return string_copy(a, str(message));
+    return os_c_error_message(a, os_last_error);
 }
 
 struct Thread_Start {
@@ -983,16 +1139,24 @@ bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
 }
 
 u64 os_stack_size() {
+#ifdef __APPLE__
+    return (u64)pthread_get_stacksize_np(pthread_self());
+#else
     pthread_attr_t attributes;
     if (pthread_getattr_np(pthread_self(), &attributes) != 0) return 0;
     size_t size = 0;
     pthread_attr_getstacksize(&attributes, &size);
     pthread_attr_destroy(&attributes);
     return (u64)size;
+#endif
 }
 
 bool os_on_main_thread() {
+#ifdef __APPLE__
+    return pthread_main_np() != 0;
+#else
     return gettid() == getpid();  // the main thread's id is the process's
+#endif
 }
 
 // Compile-time execution.
@@ -1142,10 +1306,27 @@ bool os_load_library(Arena *a, String path, void **library, String *error) {
 // holds it (its link_map) is the handle's, which dlinfo gives. Both write
 // a struct link_map *, kept here as a void *: <link.h>, which declares it,
 // is a name src/ has a file of its own by.
+//
+// macOS has neither dlinfo nor dladdr1: there the file holding the symbol,
+// as dladdr gives it (its Mach-O header's address), is compared with the
+// handle's, found among the loaded images as the one whose name dlopen,
+// asked not to load anything (RTLD_NOLOAD), answers with the same handle.
 void *os_library_function(void *library, String name) {
     Arena scratch = arena_make(1024);
     void *f = dlsym(library, string_cstr(&scratch, name));
     arena_free(&scratch);
+#ifdef __APPLE__
+    Dl_info info = {};
+    if (!f || !dladdr(f, &info)) return nullptr;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *image = _dyld_get_image_name(i);
+        void *handle = image ? dlopen(image, RTLD_NOW | RTLD_NOLOAD) : nullptr;
+        if (!handle) continue;
+        dlclose(handle);  // RTLD_NOLOAD still counted it
+        if (handle == library) return (const void *)_dyld_get_image_header(i) == info.dli_fbase ? f : nullptr;
+    }
+    return nullptr;
+#else
     void *own = nullptr, *holder = nullptr;
     Dl_info info = {};
     if (f && (dlinfo(library, RTLD_DI_LINKMAP, &own) != 0 || !dladdr1(f, &info, &holder, RTLD_DL_LINKMAP) ||
@@ -1153,4 +1334,5 @@ void *os_library_function(void *library, String name) {
         f = nullptr;
     }
     return f;
+#endif
 }

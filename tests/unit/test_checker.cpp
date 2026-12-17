@@ -4566,7 +4566,7 @@ static const char *chain_of(Arena *a, const char *line, s64 from, s64 to, s64 de
     char *text = (char *)arena_alloc(a, (u64)count + 1, 1);
     char *at = text;
     *at = 0;
-    for (s64 i = from; i != to + step; i += step) at += sprintf(at, line, (long long)i, (long long)(i + delta));
+    for (s64 i = from; i != to + step; i += step) at += test_sprintf(at, line, (long long)i, (long long)(i + delta));
     return text;
 }
 
@@ -6769,17 +6769,17 @@ TEST(if_directive_chains_of_10000_arms) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(2 * ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "putchar :: (c: s32) -> s32 #foreign libc;\n");
+    at += test_sprintf(at, "putchar :: (c: s32) -> s32 #foreign libc;\n");
     const char *names[] = {"pick", "none"};
     const char *picks[] = {"5000", "10000"};
     for (int p = 0; p < 2; p++) {
-        at += sprintf(at, "%s :: () -> int {\n    X :: %s;\n", names[p], picks[p]);
+        at += test_sprintf(at, "%s :: () -> int {\n    X :: %s;\n", names[p], picks[p]);
         for (s64 i = 0; i < ARMS; i++) {
-            at += sprintf(at, "    %s#if X == %lld { return %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
+            at += test_sprintf(at, "    %s#if X == %lld { return %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
         }
-        at += sprintf(at, "    else { return -1; }\n}\n");
+        at += test_sprintf(at, "    else { return -1; }\n}\n");
     }
-    sprintf(at, "main :: () {\n"
+    test_sprintf(at, "main :: () {\n"
                 "    if pick() == 5000 && none() == -1 {\n"
                 "        putchar(111);\n"
                 "        putchar(107);\n"
@@ -6805,11 +6805,11 @@ TEST(failed_if_directive_chains_of_200000_arms) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "main :: () {\n");
+    at += test_sprintf(at, "main :: () {\n");
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "    %s#if nope == %lld { x := %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
+        at += test_sprintf(at, "    %s#if nope == %lld { x := %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
     }
-    sprintf(at, "    else { x := -1; }\n    y := x;\n}\n");
+    test_sprintf(at, "    else { x := -1; }\n    y := x;\n}\n");
     Checked c = check_src(&a, text);
     CHECK(!c.ok);
     CHECK_STR(messages(&a, &c.list->diag), "2:9: unknown identifier 'nope'\n");
@@ -7234,16 +7234,16 @@ TEST(top_level_if_directive_chains_of_10000_arms) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
+    at += test_sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "%s#if N == %lld { A :: %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
+        at += test_sprintf(at, "%s#if N == %lld { A :: %lld; }\n", i ? "else " : "", (long long)i, (long long)i);
     }
-    at += sprintf(at, "main :: () { x : [A - %lld]u8; }\n", (long long)(ARMS - 1));
+    at += test_sprintf(at, "main :: () { x : [A - %lld]u8; }\n", (long long)(ARMS - 1));
     CHECK_STR(check_loaded(&a, text, SYSTEM_NONE), "");
     // A later condition naming what the base lacks has every arm's branch
     // looked into for it (check_in_a_branch), along a loop too: declared in
     // none, it's unknown.
-    sprintf(at, "#if NOPE == 1 {}\n");
+    test_sprintf(at, "#if NOPE == 1 {}\n");
     CHECK_STR(check_loaded(&a, text, SYSTEM_NONE),
               string_cstr(&a, string_printf(&a, "%lld:5: unknown identifier 'NOPE'\n", (long long)(ARMS + 3))));
     arena_free(&a);

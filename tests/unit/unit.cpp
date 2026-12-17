@@ -46,15 +46,17 @@
 
 #include "../../src/all.cpp"
 #include "test.h"
+#include "../pending.h"
 // The job list both test runners share (tests/jobs.h), which test_jobs.cpp
 // tests.
 #include "../jobs.cpp"
+
+#include <limits.h>  // INT_MAX, for test_sprintf
 
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <sys/prctl.h>     // prctl, for --in-file's death signal
 #include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
 #endif
 
@@ -99,6 +101,16 @@ void test_check_str(const char *file, int line, const char *check, String actual
 void test_check_str(const char *file, int line, const char *check, const char *actual, const char *expected) {
     String s = {(const u8 *)actual, actual ? (s64)strlen(actual) : 0};
     test_check_str(file, line, check, s, expected);
+}
+
+// vsnprintf with all the room an int can count: the caller sized the
+// buffer, as for sprintf.
+int test_sprintf(char *at, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(at, INT_MAX, format, args);
+    va_end(args);
+    return n;
 }
 
 void test_skip(const char *why) {
@@ -183,7 +195,13 @@ static long long start_helper(const char *mode, const char *seconds, bool stderr
     CloseHandle(process.hThread);
     return (long long)process.dwProcessId;
 #else
-    char self[] = "/proc/self/exe";
+    // This program's own file: /proc/self/exe's link on Linux, the path
+    // it was started by on macOS.
+    char self[4096] = "/proc/self/exe";
+#ifdef __APPLE__
+    uint32_t size = sizeof self;
+    if (_NSGetExecutablePath(self, &size) != 0) return 0;
+#endif
     char *child[] = {self, (char *)mode, (char *)seconds, nullptr};
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -192,7 +210,7 @@ static long long start_helper(const char *mode, const char *seconds, bool stderr
         posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
     }
     pid_t spawned;
-    int error = posix_spawn(&spawned, "/proc/self/exe", &actions, nullptr, child, environ);
+    int error = posix_spawn(&spawned, self, &actions, nullptr, child, environ);
     posix_spawn_file_actions_destroy(&actions);
     return error ? 0 : (long long)spawned;
 #endif
@@ -830,12 +848,18 @@ static bool test_chosen(const Test_Case *test, const char *filter) {
 
 // The tests whose name or file contains `filter`, of the file `in_file`
 // alone when it isn't null (--in-file: the __FILE__ the tests carry), and
-// how many of them passed, failed and were skipped (run_tests).
+// how many of them passed, failed and were skipped (run_tests), and how
+// many failed that tests/macos-pending lists (pending).
 struct Test_Run {
     const char *filter;
     const char *in_file;
-    int passed, failed, skipped;
+    int passed, failed, skipped, pending;
 };
+
+// tests/macos-pending's lines (pending.h), read on macOS before any test
+// runs, in unit_pending_arena; empty elsewhere.
+static Arena unit_pending_arena;
+static Array<Pending_Entry> unit_pending;
 
 static void run_tests(void *data) {
     Test_Run *run = (Test_Run *)data;
@@ -844,14 +868,24 @@ static void run_tests(void *data) {
         if (!test_chosen(test, run->filter)) continue;
         if (run->in_file && strcmp(test->file, run->in_file) != 0) continue;
         Test_Result result = run_test(test);
-        if (result == TEST_PASSED) {
-            run->passed++;
-        } else if (result == TEST_SKIPPED) {
+        if (result == TEST_SKIPPED) {
             printf("SKIP %s: %s\n", test->name, current_test_skip);
             run->skipped++;
-        } else {
+            continue;
+        }
+        bool failed = result != TEST_PASSED;
+        Pending_Outcome outcome = pending_outcome(&unit_pending, str("unit"), str(test->name), failed);
+        if (outcome == PENDING_STILL_FAILING) {
+            printf("PENDING %s\n", test->name);
+            run->pending++;
+        } else if (outcome == PENDING_NOW_PASSES) {
+            printf("FAIL %s: is in %s but passes: take it off the list\n", test->name, PENDING_FILE);
+            run->failed++;
+        } else if (failed) {
             printf("FAIL %s\n", test->name);
             run->failed++;
+        } else {
+            run->passed++;
         }
     }
 }
@@ -867,12 +901,46 @@ static bool run_tests_here(Test_Run *run) {
     return false;
 }
 
-// The summary a run ends with, and its exit status.
-static int print_summary(s64 passed, s64 failed, s64 skipped) {
+// tests/macos-pending's lines that name no test, each said with a FAIL
+// line before the tests run (unit_pending_check), and counted as failed
+// in the summary.
+static s64 unit_pending_stale;
+
+// The summary a run ends with, and its exit status. It says how many
+// tests were pending, when any were (macOS's tests/macos-pending): a run
+// of tests the list doesn't name prints what it always has, as the
+// harness tests, which run this program again, expect.
+static int print_summary(s64 passed, s64 failed, s64 skipped, s64 pending) {
+    failed += unit_pending_stale;
     printf("%lld passed, %lld failed", (long long)passed, (long long)failed);
     if (skipped) printf(", %lld skipped", (long long)skipped);
+    if (pending) printf(", %lld pending", (long long)pending);
     printf("\n");
     return failed ? 1 : 0;
+}
+
+// Reads tests/macos-pending (on macOS), and, for a run of the whole
+// program rather than one file's (`check_names`), says FAIL for each line
+// naming no test this program has, whatever the run's filter: the names
+// are the registered ones, so a filter can't hide a stale line, nor make
+// a good one look stale. False when the file can't be used: the run
+// stops, with exit status 2.
+static bool unit_pending_check(bool check_names) {
+    if (!pending_load(&unit_pending_arena, "bin/unit-tests", &unit_pending)) return false;
+    if (!check_names || !unit_pending.count) return true;
+    for (s64 k = 0; k < unit_pending.count; k++) {
+        for (int i = 0; i < test_case_count && !unit_pending[k].seen; i++) {
+            if (string_eq(unit_pending[k].kind, str("unit")) && string_eq(unit_pending[k].name, str(test_cases[i].name))) {
+                unit_pending[k].seen = true;
+            }
+        }
+    }
+    Array<String> stale = pending_unseen(&unit_pending_arena, unit_pending, str("unit"));
+    for (s64 k = 0; k < stale.count; k++) printf("FAIL " STR_FMT "\n", STR_ARG(stale[k]));
+    unit_pending_stale = stale.count;
+    array_free(&stale);
+    for (s64 k = 0; k < unit_pending.count; k++) unit_pending[k].seen = false;
+    return true;
 }
 
 // What run_files' jobs read, set before run_jobs and only read after: this
@@ -939,19 +1007,25 @@ static void file_job_result(Job *job, Arena *a, const char *file, s64 chosen, Pr
             break;
         }
     }
+    // On macOS a file with pending tests (tests/macos-pending) says how
+    // many after the skipped: , N pending.
     const char *last = string_cstr(a, {out.data + start, end - start});
-    long long passed = 0, failed = 0, skipped = 0;
+    long long passed = 0, failed = 0, skipped = 0, pending = 0;
     int length = 0;
     bool counted = sscanf(last, "in-file: %lld passed, %lld failed, %lld skipped%n", &passed, &failed, &skipped,
-                          &length) == 3 &&
-                   length == end - start;
+                          &length) == 3;
+    if (counted && length != end - start) {
+        int more = 0;
+        counted = sscanf(last + length, ", %lld pending%n", &pending, &more) == 1 && length + more == end - start;
+    }
     bool exit_agrees = !result.timed_out && result.exit_code == (failed ? 1 : 0);
-    bool all_counted = passed + failed + skipped == chosen;
+    bool all_counted = passed + failed + skipped + pending == chosen;
     if (counted && exit_agrees && all_counted) {
         lsp_append(&job->text, out.data, start);
         job->passed += passed;
         job->failed += failed;
         job->skipped += skipped;
+        job->pending += pending;
         return;
     }
 
@@ -1030,7 +1104,7 @@ static int run_files(Arena *a, Array<const char *> files, Array<s64> chosen, con
     }
     Job_Counts counts = run_jobs(&list, workers, stdout, nullptr, nullptr, nullptr);
     job_list_free(&list);
-    return print_summary(counts.passed, counts.failed, counts.skipped);
+    return print_summary(counts.passed, counts.failed, counts.skipped, counts.pending);
 }
 
 // --interpret's command line, and its exit status: interpret_mode.cpp,
@@ -1113,12 +1187,15 @@ int main(int argc, char **argv) {
         pid_t parent = named && *named ? (pid_t)strtoll(named, nullptr, 10) : getppid();
         in_file_named_parent = named && *named ? strtoll(named, nullptr, 10) : 0;
         unsetenv("RIG_UNIT_TESTS_PARENT");
-        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) return 1;
+        if (!os_signal_when_parent_ends(SIGKILL) || getppid() != parent) return 1;
 #endif
         setvbuf(stdout, nullptr, _IONBF, 0);
-        Test_Run run = {argc >= 4 ? argv[3] : "", argv[2], 0, 0, 0};
+        if (!unit_pending_check(false)) return 2;
+        Test_Run run = {argc >= 4 ? argv[3] : "", argv[2], 0, 0, 0, 0};
         if (!run_tests_here(&run)) return 1;
-        printf("in-file: %d passed, %d failed, %d skipped\n", run.passed, run.failed, run.skipped);
+        printf("in-file: %d passed, %d failed, %d skipped", run.passed, run.failed, run.skipped);
+        if (run.pending) printf(", %d pending", run.pending);
+        printf("\n");
         return run.failed ? 1 : 0;
     }
     // Not --jobs, which helper_mode would take for a helper it doesn't
@@ -1191,12 +1268,14 @@ int main(int argc, char **argv) {
         return 2;
     }
     int status = 0;
-    if (workers > 1 && files.count > 1) {
+    if (!unit_pending_check(true)) {
+        status = 2;
+    } else if (workers > 1 && files.count > 1) {
         status = run_files(&a, files, chosen, filter, workers);
     } else {
         // -j 1, or a file or none chosen: in this process, as before -j.
-        Test_Run run = {filter, nullptr, 0, 0, 0};
-        status = run_tests_here(&run) ? print_summary(run.passed, run.failed, run.skipped) : 1;
+        Test_Run run = {filter, nullptr, 0, 0, 0, 0};
+        status = run_tests_here(&run) ? print_summary(run.passed, run.failed, run.skipped, run.pending) : 1;
     }
     array_free(&files);
     array_free(&chosen);
@@ -1215,6 +1294,7 @@ int main(int argc, char **argv) {
 
 // The test files.
 #include "test_harness.cpp"
+#include "test_pending.cpp"
 #include "test_base.cpp"
 #include "test_os.cpp"
 // After test_os.cpp, for its variable_save, and before every file whose

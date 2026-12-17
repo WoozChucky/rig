@@ -6412,11 +6412,11 @@ TEST(defer_before_an_else_if_chain_of_10000_returns) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "count := 0;\n"
+    at += test_sprintf(at, "count := 0;\n"
                       "pick :: (x: int) -> int {\n"
                       "    defer count += 1;\n");
     at = else_if_arms(at, ARMS, "    ", "return %lld;");
-    sprintf(at, "    else { return -1; }\n"
+    test_sprintf(at, "    else { return -1; }\n"
                 "}\n"
                 "main :: () {}\n");
     CHECK(builds(&a, text));

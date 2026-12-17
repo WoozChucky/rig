@@ -2662,9 +2662,9 @@ TEST(stdin_for_in_a_chain_of_10000_arms) {
     String dir = load_test_directory(&a, "stdin_for_in_a_chain_of_10000_arms");
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
+    at += test_sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "%s#if N == %lld { %s }\n", i ? "else " : "", (long long)i,
+        at += test_sprintf(at, "%s#if N == %lld { %s }\n", i ? "else " : "", (long long)i,
                       i == ARMS - 2 ? "#load \"l.rig\";" : "");
     }
     Diagnostics d = {};
