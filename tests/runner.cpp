@@ -11324,7 +11324,7 @@ static String raylib_program_links_test(Arena *a, String program, const char *wh
 }
 
 // `list`, a test's failures so far, with `why` after them on a line of its
-// own, indented as report indents the first.
+// own, indented as job_report indents the first.
 static String with_failure(Arena *a, String list, String why) {
     if (!list.count) return why;
     return string_printf(a, STR_FMT "\n  " STR_FMT, STR_ARG(list), STR_ARG(why));
@@ -11620,21 +11620,6 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     return expect_result(a, "rig check (R.PI)", &checked, 0, {}, {});
 }
 
-// The raylib section: the module's two committed bindings files, each
-// written again for its own system on either host, since one host's clang
-// writes the other's with --target (spec 10.10), and the check's own check;
-// then examples/'s programs, checked (examples_test), a program naming
-// raylib's system libraries (raylib_scope_test), and the README's PI clash
-// with Basic and its fix (raylib_basic_pi_test), which need no library's
-// files, so they're checked whatever raylib_unavailable says; on Linux,
-// system_library_here's and mesa_unavailable's own checks; then
-// tests/raylib's programs (raylib_program_test), each named here with
-// whether it opens a window, and reported as tests/raylib/NAME, or, when
-// raylib_unavailable (or, for a window, display_unavailable) says why it
-// can't be, skipped or failed by raylib_gate. A program whose debugger
-// couldn't be started (and isn't required) is said as SKIP and counted, the
-// rest of it reported, as a tests/libraries case is.
-//
 // Each tests/raylib program's job first sets, for every program started
 // from then on, a software OpenGL, Mesa's llvmpipe
 // (raylib_variables_set), so a window draws the same on any machine, a GPU
@@ -11691,6 +11676,21 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
     job_report(job, why);
 }
 
+// The raylib section: the module's two committed bindings files, each
+// written again for its own system on either host, since one host's clang
+// writes the other's with --target (spec 10.10), and the check's own check;
+// then examples/'s programs, checked (examples_test), a program naming
+// raylib's system libraries (raylib_scope_test), and the README's PI clash
+// with Basic and its fix (raylib_basic_pi_test), which need no library's
+// files, so they're checked whatever raylib_unavailable says; on Linux,
+// system_library_here's and mesa_unavailable's own checks; then
+// tests/raylib's programs (raylib_program_test), each named in
+// RAYLIB_PROGRAMS with whether it opens a window, and reported as
+// tests/raylib/NAME, or, when raylib_unavailable (or, for a window,
+// display_unavailable) says why it can't be, skipped or failed by
+// raylib_gate. A program whose debugger couldn't be started (and isn't
+// required) is said as SKIP and counted, the rest of it reported, as a
+// tests/libraries case is.
 static void add_raylib_tests(Job_List *list) {
     add_test(list, "the bindings check passes a version alone and fails any other byte", "raylib",
              [](Job *job, Arena *a) { job_report(job, raylib_bindings_check_test(a)); });

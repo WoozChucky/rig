@@ -3,7 +3,7 @@
 // tests/runner.cpp): it parses a text, looks into it, changes it and
 // writes it back, then shows where a bad text's error is. It and
 // imports_utf8.rig sit at the project's top, not in a tests/ directory,
-// which the project runner (project_tests) builds with no network.
+// which the project runner (add_project_tests) builds with no network.
 #import "Basic";
 #import "json";
 

@@ -45,7 +45,7 @@ jobs:
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
 
-      # The network cases (lock_tests' network_*) fetch from github.com,
+      # The network cases (add_lock_tests' network_*) fetch from github.com,
       # and run only when RIG_NETWORK_TESTS is required: otherwise each is
       # a SKIP. The raylib programs are required too, under Xvfb, which
       # xvfb-run starts on a free display (-a) and names in DISPLAY; the
