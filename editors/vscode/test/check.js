@@ -6027,9 +6027,10 @@ function samePlace(file) {
 // with it, and rig/idle again; then shutdown and exit. A request of the
 // server's (registerCapability, for its file watchers) is answered null.
 //
-// Resolves with { phases, status, log }: what rig lsp published before
-// each rig/idle's answer, a Map from each file (samePlace) to the last
-// diagnostics it got; the status it exited with; and what it wrote to
+// Resolves with { phases, capabilities, status, log }: what rig lsp
+// published before each rig/idle's answer, a Map from each file
+// (samePlace) to the last diagnostics it got; the capabilities its answer
+// to initialize announced; the status it exited with; and what it wrote to
 // stderr, its log. It fails if the log says a setting was refused.
 async function runServer(folder, settingsChanges = []) {
     return withActivation(async (server) => {
@@ -6107,7 +6108,7 @@ async function runServer(folder, settingsChanges = []) {
             }
             await request('shutdown');
             send({ method: 'exit' });
-            const result = { phases, status: await status, log };
+            const result = { phases, capabilities: initialized.result.capabilities, status: await status, log };
             // rig lsp only logs a setting it can't read, and keeps its own.
             assert.doesNotMatch(log, /the settings? \w* ?must be/, `rig lsp refused a setting:\n${log}`);
             return result;
@@ -6220,6 +6221,36 @@ check('rig lsp, started as the extension starts it, leaves out what rig.exclude 
         const where = `\nrig lsp's log:\n${log}`;
         assert.ok(!first.has(file('tests/t.rig')), `tests/t.rig got a publish${where}`);
         assert.deepStrictEqual(shownDiagnostics(first.get(file('main.rig'))), [[3, 20, 3, 26, "unknown identifier 'nosuch'"]], where);
+        assert.strictEqual(status, 0, where);
+    });
+});
+
+// rig lsp says it answers hover, go to definition and type definition, find
+// references, document highlights and the document's and the workspace's
+// symbols. The extension's code has nothing of its own for them:
+// vscode-languageclient turns on a feature for each capability the server
+// announces in its answer to initialize.
+check('rig lsp, started as the extension starts it, offers hover, definitions, references and symbols', async () => {
+    const rig = realRig();
+    await withAsyncScratch(async (dir) => {
+        serverFolder(dir);
+        reset();
+        stub.compilerPath = rig;
+        stub.folders = [fakeFolder(dir)];
+        const { capabilities, status, log } = await runServer(dir);
+        const where = `\nrig lsp's log:\n${log}`;
+        const providers = [
+            'hoverProvider',
+            'definitionProvider',
+            'typeDefinitionProvider',
+            'referencesProvider',
+            'documentHighlightProvider',
+            'documentSymbolProvider',
+            'workspaceSymbolProvider',
+        ];
+        for (const provider of providers) {
+            assert.strictEqual(capabilities && capabilities[provider], true, `${provider} isn't true in ${JSON.stringify(capabilities)}${where}`);
+        }
         assert.strictEqual(status, 0, where);
     });
 });

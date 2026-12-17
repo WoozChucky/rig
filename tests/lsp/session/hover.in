@@ -1,0 +1,24 @@
+// The folder navigation (main.rig, which loads world.rig), hovered over
+// by a client that takes Markdown: a name shows its declaration, as Rig in
+// a code block, then its comment, the // lines above it (Color's, Vec2's two
+// lines); a declaration's own name shows it too (length's parameter v); an
+// enum member and a procedure with no comment show the code alone. On a
+// call's ')', away from its name, the call's type; on its '(' too, just
+// past the name, as the mouse is on the '(', not the name. An empty line,
+// an #import's string and a keyword show nothing. rig/idle waits for the
+// check.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{"textDocument":{"hover":{"contentFormat":["markdown","plaintext"]}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":19,"character":10}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":18,"character":10}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":13,"character":11}}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":19,"character":17}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":21,"character":20}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":21,"character":12}}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":2,"character":0}}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":0,"character":10}}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":14,"character":5}}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/hover","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":21,"character":19}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

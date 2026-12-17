@@ -1,0 +1,4 @@
+// The world.
+World :: struct { size: int; }
+
+make_world :: () -> World { return World.{size = 1}; }

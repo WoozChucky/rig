@@ -34,3 +34,8 @@ apply :: (f: (int) -> int, n: int) -> int { return f(n); }
 // pointers peeled off, links that struct; an int links nothing.
 origin :: (p: *Player) -> *Player { return p; }
 spot :: (p: *Player) -> int { e := origin(p).entity; return e.position; }
+
+// A type alias links the struct the type it names is, its pointers peeled
+// off, as a variable's type does; an alias of an int links nothing.
+Alias :: *Player;
+Count :: int;

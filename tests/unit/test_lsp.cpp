@@ -690,6 +690,40 @@ TEST(lsp_notifications_wait_for_initialize) {
     array_free(&out.log);
 }
 
+TEST(lsp_hover_formats) {
+    // A hover is Markdown when the client prefers it: of markdown and
+    // plaintext, the first its hover's formats list, which are in its
+    // order of preference, any other format passed over. Else plain text.
+    struct Case {
+        const char *capabilities;
+        bool markdown;
+    };
+    const Case cases[] = {
+        {"{}", false},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\",\"markdown\"]}}}", false},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\",\"markdown\",\"plaintext\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\",7,\"markdown\"]}}}", true},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"html\"]}}}", false},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\"]}}}", false},
+        {"{\"textDocument\":{\"hover\":{\"contentFormat\":[]}}}", false},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Arena a = arena_make();
+        Lsp_Test_Output out = {};
+        Lsp_Server *server = lsp_test_server(&out);
+        lsp_handle(server,
+                   string_printf(&a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":%s}}",
+                                 cases[i].capabilities),
+                   0);
+        CHECK_EQ(server->hover_markdown, cases[i].markdown);
+        lsp_server_free(server);
+        array_free(&out.written);
+        array_free(&out.log);
+        arena_free(&a);
+    }
+}
+
 // `text` copied to the heap, as an event's body is.
 static String lsp_test_heap_copy(const char *text) {
     s64 n = (s64)strlen(text);

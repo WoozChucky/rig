@@ -725,8 +725,8 @@ TEST(lsp_check_flags_and_parents) {
 
 TEST(lsp_check_display_texts) {
     // Each kind of declaration's display text, its visibility at the top
-    // level, its comment's range, the struct or enum its type is of, and a
-    // := variable's inferred type.
+    // level, its comment's range, the struct or enum its type is of (or a
+    // type alias's names), and a := variable's inferred type.
     Arena a = arena_make();
     String dir = index_test_directory(&a, "display");
     // Big's members are 10 bytes each, after its 15 bytes to its '{': 38 of
@@ -794,6 +794,9 @@ TEST(lsp_check_display_texts) {
                                 "libm :: #system_library \"m\";\n"
                                 "\n"
                                 "counter: Vec2;\n"
+                                "\n"
+                                "Point :: *Vec2;\n"
+                                "Count :: int;\n"
                                 "\n"
                                 "#if OS == .WINDOWS {\n"
                                 "    WIN :: 1;\n"
@@ -989,6 +992,12 @@ TEST(lsp_check_display_texts) {
     CHECK_EQ(index_int(json_get(d, "type_declaration")), lsp_check_declaration(index, 0, "Box"));
     d = index_item(declarations, lsp_check_declaration(index, 0, "ra"));
     CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
+    // A type alias's is the struct or enum the type it names is, peeled as
+    // a variable's type is; an int's is none.
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Point"));
+    CHECK_EQ(index_int(json_get(d, "type_declaration")), vec2);
+    d = index_item(declarations, lsp_check_declaration(index, 0, "Count"));
+    CHECK(!json_get(d, "type_declaration"));
 
     // The for's implicit it_index declares nothing written, so it's no
     // declaration, and no scope holds it.

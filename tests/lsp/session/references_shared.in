@@ -1,0 +1,11 @@
+// Find references in the folder shared_names: a.rig and b.rig, two
+// programs, both load shared.rig and call its f. Each program's index has
+// f, and its own main file's call: the references join both, each place
+// once, from f's declaration and from a call alike.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/shared_names","name":"shared_names"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/shared_names/shared.rig"},"position":{"line":1,"character":0},"context":{"includeDeclaration":true}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{"textDocument":{"uri":"@SESSIONS@/shared_names/a.rig"},"position":{"line":1,"character":13},"context":{"includeDeclaration":false}}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

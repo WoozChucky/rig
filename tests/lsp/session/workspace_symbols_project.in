@@ -1,0 +1,10 @@
+// Workspace symbols in the folder navigation are the project's: vec finds
+// Vec2; print, though Basic's is in the index, finds nothing, as Basic's
+// files are read-only.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":"vec"}}
+{"jsonrpc":"2.0","id":4,"method":"workspace/symbol","params":{"query":"print"}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -2,12 +2,14 @@
 // #311): LSP positions in UTF-16 and UTF-8 made byte offsets and back,
 // through surrogate pairs, a position inside a character, past a line's
 // end and past the text's, \r\n and a lone \r, and a byte-order mark in
-// a file's text and U+FEFF in an open document's;
+// a file's text and U+FEFF in an open document's, and a text's lines,
+// which give lsp_position's position of every offset;
 // Rig's line and column made a byte offset by Rig's own lines, and back; a
 // document's incremental edits, in both units, and the changes refused;
 // the edits a document records, and offsets mapped through them, forward
 // and back, at an edit's edges and inside it, through a replacement, an
-// insert, a deletion and an edit of the whole text; file URIs made paths
+// insert, a deletion and an edit of the whole text, and a lone offset
+// mapped back as a range's end; file URIs made paths
 // (. and .. taken away, an escaped separator
 // refused, a share's written with four slashes) and paths URIs, by
 // Windows' rules and Linux's on either host.
@@ -97,6 +99,48 @@ TEST(lsp_positions) {
     for (s64 offset : starts) {
         CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF16, false), LSP_UTF16, false), offset);
         CHECK_EQ(lsp_offset(str(LSP_T), lsp_position(str(LSP_T), offset, LSP_UTF8, false), LSP_UTF8, false), offset);
+    }
+}
+
+TEST(lsp_lines_positions) {
+    // lsp_lines_position gives lsp_position's answer for every offset, from
+    // before the text's start to past its end, in both units, read from
+    // the disk or not: through \r\n, a lone \r, a last line with no break,
+    // an empty line at the end, surrogate pairs, bytes that aren't UTF-8, a
+    // byte-order mark (no character of a file's first line, one of a
+    // client's text), and the empty text.
+    static const char *const texts[] = {
+        LSP_T,
+        "\xEF\xBB\xBF" "ab\r\n\r\ncd\re",
+        "\xEF\xBB",
+        "x\n\n\ny",
+        "a\xFF" "b\r",
+        "",
+        "\n",
+        "\r\r\n\n\r",
+    };
+    for (const char *text : texts) {
+        String t = str(text);
+        for (int disk = 0; disk < 2; disk++) {
+            bool from_disk = disk == 1;
+            Lsp_Lines lines = {};
+            lsp_lines_make(&lines, t, from_disk);
+            for (int units = 0; units < 2; units++) {
+                Lsp_Encoding e = units ? LSP_UTF8 : LSP_UTF16;
+                for (s64 offset = -2; offset <= t.count + 2; offset++) {
+                    Lsp_Position want = lsp_position(t, offset, e, from_disk);
+                    Lsp_Position got = lsp_lines_position(&lines, t, offset, e);
+                    if (got.line != want.line || got.character != want.character) {
+                        fprintf(stderr, "  \"%s\" offset %lld: (%lld,%lld), expected (%lld,%lld)\n", text,
+                                (long long)offset, (long long)got.line, (long long)got.character,
+                                (long long)want.line, (long long)want.character);
+                    }
+                    CHECK_EQ(got.line, want.line);
+                    CHECK_EQ(got.character, want.character);
+                }
+            }
+            lsp_lines_free(&lines);
+        }
     }
 }
 
@@ -466,6 +510,33 @@ TEST(lsp_edits_map_delete) {
     check_move(LSP_DELETE, 1, true, 2, 4, 4, 6);  // ef
     check_move(LSP_DELETE, 1, true, 0, 2, 0, 2);  // ab
     check_move(LSP_DELETE, 1, true, 1, 3, 1, 5);  // be: bcde
+}
+
+// Checks that the offset `offset`, a range's end, maps back through the
+// `count` edits to `to`, or has no answer (to -1), leaving it unchanged
+// then.
+static void check_unmap_end(const Lsp_Edit *edits, s64 count, s64 offset, s64 to) {
+    s64 o = offset;
+    bool ok = lsp_edits_unmap_end(edits, count, &o);
+    CHECK(ok == (to >= 0));
+    CHECK_EQ(o, ok ? to : offset);
+}
+
+TEST(lsp_edits_unmap_end) {
+    // In _abXYZefghij, an end stays before what was typed at it, where an
+    // empty range moves past it, or has no answer in it.
+    check_unmap_end(LSP_EDITS, 2, 3, 2);     // just past ab, before the typed X: ab's end
+    check_unmap_end(LSP_EDITS, 2, 0, 0);     // before the typed _
+    check_unmap_end(LSP_EDITS, 2, 1, -1);    // just past the typed _
+    check_unmap_end(LSP_EDITS, 2, 6, -1);    // just past the typed Z
+    check_unmap_end(LSP_EDITS, 2, 7, 5);     // just past e
+    check_unmap_end(LSP_EDITS, 2, 12, 10);   // the end
+    check_move(LSP_EDITS, 2, true, 3, 3, -1, -1);
+    // In abefghij, cd deleted: an end where it was stays before it, ab's
+    // end, where an empty range moves past it.
+    check_unmap_end(LSP_DELETE, 1, 2, 2);
+    check_move(LSP_DELETE, 1, true, 2, 2, 4, 4);
+    check_unmap_end(LSP_DELETE, 1, 4, 6);
 }
 
 TEST(lsp_edits_map_whole) {

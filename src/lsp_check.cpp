@@ -707,6 +707,14 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
     bool typed = decl->kind == AST_VAR || decl->kind == AST_PARAM || decl->kind == AST_FIELD ||
                  (decl->kind == AST_CONST && !table_get(&x->enum_of, pointer_key((const void *const *)&decl)));
     s32 type = typed && known_type(decl->type) ? index_id(x, peeled_declaration(decl->type)) : -1;
+    // A type alias's (spec 3.22), a constant the checker gave an Ast_Alias
+    // (checker.cpp's check_const_value), is the struct, union or enum the
+    // type it names is, its pointers, arrays and views peeled off as a
+    // variable's type is: go to type definition goes there from the alias.
+    Ast_Alias *alias = decl->kind == AST_ALIAS ? (Ast_Alias *)decl
+                       : decl->kind == AST_CONST ? ((Ast_Const *)decl)->alias
+                                                 : nullptr;
+    if (alias && known_type(alias->aliased)) type = index_id(x, peeled_declaration(alias->aliased));
     if (type >= 0) {
         json_write_key(w, str("type_declaration"));
         json_write_s64(w, type);

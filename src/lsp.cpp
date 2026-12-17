@@ -94,9 +94,65 @@
 // comes right after the request's. It has no time limit of its own: a
 // check ends by checkTimeout, and with checkTimeout 0 a check that hangs
 // holds it, and the input with it.
+//
+// A question about the code (hover, go to definition, go to type
+// definition, find references, document highlights, a file's symbols and
+// the workspace's: lsp_navigation.h) is a request answered at once from
+// the programs' answers, never waiting for a check, which may be running
+// or not even asked for. Its way through:
+// - The place (lsp_request_place): the request's file, and its position
+//   made a byte offset into the file's text now, the open document's or
+//   the disk's.
+// - The program that answers (lsp_find_next): the first of the file's
+//   programs (lsp_programs_of) whose answer's index holds the file's text
+//   now, through the edits made since its check (lsp_lookup_map, as
+//   lsp_answer_file_map gives it); maps the offset back to the text the
+//   check read (lsp_edits_unmap; a cursor just past a name as that name's
+//   end too, lsp_edits_unmap_end), which an offset in text typed since
+//   can't be; has something there (lsp_index_at: a name, a string, an
+//   expression's type); and whose something is still there in the text
+//   now (lsp_still_there): no edit since inside it, and nothing typed on to
+//   a name, so `length` made `lengthx` is no longer `length`. Each that
+//   doesn't goes on to the next: a file two programs read differently
+//   answers from the one that knows. One whose something is in an #if
+//   branch it didn't take, whose names it declares but doesn't know, comes
+//   after every other; and one whose answer's target (a declaration's name,
+//   a file) isn't still there in its own index gives way to the next, as
+//   when the target's file changed since its check and another program has
+//   checked it again.
+// - The answer: the places it names (a declaration's name, a file's start)
+//   mapped forward to their files' texts now, each still there or left out
+//   (lsp_location_now), made the editor's positions, under the URI each
+//   file is known by (lsp_uri_of), each file's lines and URI worked out
+//   once a request (lsp_text_now); a comment read in its file's text now,
+//   by the check's own rule.
+// - References: the declaration the answering program links the name to
+//   is known to every program by its file and its name's offset in the
+//   file's text now (Lsp_Declaration_Now), since each index has ids of its
+//   own and its own text of the file. Each program whose index holds that
+//   file's text now maps the place back and finds its declaration there
+//   (lsp_declaration_in), and gives its references to it, each mapped
+//   forward and still there (lsp_references_everywhere); joined, each
+//   place comes once. Document highlights are those of one file, from the
+//   programs of that file.
+// - Symbols name no place: a file's come from the first of its programs
+//   whose index holds its text now, its top-level declarations and their
+//   members (lsp_document_symbol); the workspace's from every program's
+//   index, the top-level declarations of its project files, each once by
+//   its file and its name's place now, as references know a declaration
+//   (lsp_workspace_symbol). Each is still there, or left out.
+// With no such program, before any check has answered or once an edit has
+// cut into what the last one saw, the answer is null until the next check
+// (with check onType, the one that edit asked for). A file's symbols are
+// null only when no program holds its text now, before any check has
+// answered too; the workspace's are then []. A symbol an edit cut into is
+// left out of either. A request reads each closed file from the disk at
+// most once, however many programs hold it (Lsp_Lookups).
 
 #include "lsp.h"
 
+#include "lsp_navigation.h"
+#include "names.h"
 #include "version.h"
 
 // ---------------------------------------------------------------------------
@@ -371,6 +427,15 @@ struct Lsp_Server {
     // that shows some (lsp_publish_files).
     bool related_information;
     Array<Lsp_Published> published;
+    // The questions about the code: whether the client prefers a hover's
+    // text as Markdown (capabilities.textDocument.hover.contentFormat), and
+    // a file's symbols as a tree (capabilities.textDocument.documentSymbol.
+    // hierarchicalDocumentSymbolSupport); and how many closed files their
+    // requests have read from the disk, each at most once a request
+    // (Lsp_Lookups), for the tests.
+    bool hover_markdown;
+    bool hierarchical_symbols;
+    s64 disk_reads;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
     // clock).
@@ -1497,7 +1562,83 @@ static void lsp_forget_edits(Lsp_Server *s, Lsp_Document *d) {
     lsp_document_forget_edits(d, lowest);
 }
 
-bool lsp_answer_file_map(Lsp_Server *s, const Program_Answer *answer, s32 file, Arena *a, Lsp_File_Map *out) {
+// A closed file's text on the disk, as one request read it (Lsp_Lookups):
+// `read` false when it couldn't be read.
+struct Lsp_Disk_Text {
+    String key;  // the file's, os_fold_case of its path
+    String text;
+    u64 hash;  // hash_string of `text`
+    bool read;
+};
+
+// A file of an answer's index as it is now, looked up once for a request
+// (lsp_lookup_map), as Lsp_Mapped_File is for a publish: `mapped` false
+// when its entries are stale.
+struct Lsp_Answer_File {
+    s64 program;  // the answer's
+    s32 file;
+    bool mapped;
+    Lsp_File_Map map;
+};
+
+// A file's text now as one request answers with places in it
+// (lsp_text_now): its key, the URI it is known by (lsp_uri_of; `known`
+// false for none), and its editor's lines, made the first time a place in
+// it is answered with.
+struct Lsp_Text_Now {
+    String key;
+    String uri;
+    bool known;
+    const u8 *data;  // the text's, which its lines are of
+    Lsp_Lines lines;
+};
+
+// What one request about the code has looked up, so that it reads each
+// closed file from the disk, and hashes it, at most once, however many
+// programs hold the file (each of Basic's is in almost every program), and
+// works out each answer's file maps once, and each file's lines and URI
+// once, however many places it answers with there. Made for one request
+// and freed at its end (lsp_lookups_free), its texts in the scratch arena:
+// a file may change on the disk before the next request, and an edit moves
+// an open document's edits (Lsp_File_Map).
+struct Lsp_Lookups {
+    Array<Lsp_Disk_Text> disk;
+    Array<Lsp_Answer_File> maps;
+    Array<Lsp_Text_Now> texts;
+};
+
+static void lsp_lookups_free(Lsp_Lookups *l) {
+    array_free(&l->disk);
+    array_free(&l->maps);
+    for (s64 i = 0; i < l->texts.count; i++) lsp_lines_free(&l->texts[i].lines);
+    array_free(&l->texts);
+}
+
+// The text on the disk of the closed file at `path`, whose key is `key`,
+// in *text, and its hash in *hash: read into `a` and counted (disk_reads)
+// the first time the request asks, then taken from `l`. False when it
+// can't be read.
+static bool lsp_disk_text(Lsp_Server *s, Lsp_Lookups *l, String key, String path, Arena *a, String *text,
+                          u64 *hash) {
+    s64 i = 0;
+    while (i < l->disk.count && !string_eq(l->disk[i].key, key)) i++;
+    if (i == l->disk.count) {
+        Lsp_Disk_Text t = {};
+        t.key = key;
+        t.read = os_read_file(a, path, &t.text);
+        if (t.read) t.hash = hash_string(t.text);
+        s->disk_reads++;
+        array_add(&l->disk, t);
+    }
+    *text = l->disk[i].text;
+    *hash = l->disk[i].hash;
+    return l->disk[i].read;
+}
+
+// lsp_answer_file_map's work, a closed file's text taken from `l` when
+// there is one (lsp_disk_text), else read into `a`.
+static bool lsp_file_map_in(Lsp_Server *s, const Program_Answer *answer, s32 file, Arena *a, Lsp_Lookups *l,
+                            Lsp_File_Map *out) {
     *out = {};
     out->document = -1;
     const Lsp_Index_File *f = &answer->index->files[file];
@@ -1514,10 +1655,41 @@ bool lsp_answer_file_map(Lsp_Server *s, const Program_Answer *answer, s32 file, 
         return true;
     }
     String text = {};
-    if (!os_read_file(a, f->path, &text) || hash_string(text) != f->hash) return false;
+    u64 hash = 0;
+    if (l) {
+        if (!lsp_disk_text(s, l, f->key, f->path, a, &text, &hash)) return false;
+    } else {
+        if (!os_read_file(a, f->path, &text)) return false;
+        hash = hash_string(text);
+    }
+    if (hash != f->hash) return false;
     out->text = text;
     out->from_disk = true;
     return true;
+}
+
+bool lsp_answer_file_map(Lsp_Server *s, const Program_Answer *answer, s32 file, Arena *a, Lsp_File_Map *out) {
+    return lsp_file_map_in(s, answer, file, a, nullptr, out);
+}
+
+// File `file` of `answer`'s index as it is now, from `l` or looked up
+// (lsp_file_map_in, its closed file's text read once for the request) and
+// added to it: null when its entries are stale. The map is in l->maps,
+// which moves as it grows: it is good until the next lookup, so whatever
+// keeps one copies it. Keeping it only saves lsp_file_map_in's work again
+// (the disk's texts are l's either way): no answer depends on it, so no
+// test can tell it's there but by the time a request takes.
+static const Lsp_File_Map *lsp_lookup_map(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 file) {
+    for (s64 i = 0; i < l->maps.count; i++) {
+        Lsp_Answer_File *m = &l->maps[i];
+        if (m->program == answer->program && m->file == file) return m->mapped ? &m->map : nullptr;
+    }
+    Lsp_Answer_File m = {};
+    m.program = answer->program;
+    m.file = file;
+    m.mapped = lsp_file_map_in(s, answer, file, &s->scratch, l, &m.map);
+    array_add(&l->maps, m);
+    return m.mapped ? &l->maps[l->maps.count - 1].map : nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -2048,6 +2220,871 @@ static void lsp_run_checks(Lsp_Server *s, s64 now) {
 }
 
 // ---------------------------------------------------------------------------
+// Questions about the code (the header's last paragraph)
+
+// Answers the request `id` with null: nothing to say of that place.
+static void lsp_send_null(Lsp_Server *s, const Json *id) {
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    json_write_null(&w);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
+// Answers the request `id` with the Location *l, or null when l is.
+static void lsp_send_location(Lsp_Server *s, const Json *id, const Lsp_Location *l) {
+    if (!l) {
+        lsp_send_null(s, id);
+        return;
+    }
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    lsp_write_location(&w, l);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
+// The place a request asks about: its file's path, key (os_fold_case) and
+// URI as the request gives it; the file's text now, the open document's or
+// the disk's (`from_disk`, as lsp_position has it); and the request's
+// position as a byte offset into that text.
+struct Lsp_Place {
+    String path, key, uri, text;
+    bool from_disk;
+    s64 offset;
+};
+
+// The place of a request whose params are a TextDocumentPositionParams,
+// `method`'s, in *out. The text is that of the open document of the file
+// (found by its key, as lsp_answer_file_map finds it, whatever spelling of
+// its URI the request has), else the disk's, read once for the request
+// (`l`). False once it has answered the request itself: an error when the
+// params have no textDocument's uri or no position of whole numbers,
+//
+//   METHOD's params need a textDocument with a uri and a position
+//
+// and null for a URI that names no file (untitled:) or a file that is
+// neither open nor readable, which no program can say anything of.
+static bool lsp_request_place(Lsp_Server *s, String method, const Json *id, const Json *params, Lsp_Lookups *l,
+                              Lsp_Place *out) {
+    *out = {};
+    const Json *position = json_get(params, "position");
+    s64 line = 0, character = 0;
+    if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &out->uri) ||
+        !json_s64(json_get(position, "line"), &line) || !json_s64(json_get(position, "character"), &character)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS,
+                       string_printf(&s->scratch, STR_FMT "'s params need a textDocument with a uri and a position",
+                                     STR_ARG(method)));
+        return false;
+    }
+    bool found = lsp_path_from_uri(&s->scratch, out->uri, &out->path);
+    if (found) {
+        out->key = os_fold_case(&s->scratch, out->path);
+        s64 d = lsp_document_of_key(s, out->key);
+        if (d >= 0) {
+            out->text = String{s->documents[d].text.data, s->documents[d].text.count};
+        } else {
+            u64 hash = 0;
+            out->from_disk = true;
+            found = lsp_disk_text(s, l, out->key, out->path, &s->scratch, &out->text, &hash);
+        }
+    }
+    if (!found) {
+        lsp_send_null(s, id);
+        return false;
+    }
+    out->offset = lsp_offset(out->text, Lsp_Position{line, character}, s->encoding, out->from_disk);
+    return true;
+}
+
+// What lsp_still_there asks of a range of an index's text (lsp_navigation.h
+// says why): no edit since inside it, its ends mapped (lsp_edits_map), and
+// then, by what the range is, its bytes now.
+enum Lsp_Still {
+    LSP_STILL_NAME,       // a name: no name byte just before or after it now (lsp_whole_name)
+    LSP_STILL_STRING,     // a #load's or #import's string: a '"' at each end now
+    LSP_STILL_UNTOUCHED,  // an expression: nothing more
+    LSP_STILL_MAPS,       // a declaration's whole range: only that its ends map, an edit inside it kept
+};
+
+// The range [*start, *end) of an index's text of a file, made the range it
+// is in the file's text now (`map`), when it is still there as `still`
+// asks; and, whatever it is, within that text, since an index's offset may
+// lie past its file's end. False, with *start and *end unchanged, when it
+// isn't.
+static bool lsp_still_there(const Lsp_File_Map *map, Lsp_Still still, s64 *start, s64 *end) {
+    if (still != LSP_STILL_MAPS && !lsp_edits_untouched(map->edits, map->count, *start, *end)) return false;
+    s64 from = *start, to = *end;
+    if (!lsp_edits_map(map->edits, map->count, &from, &to)) return false;
+    if (from < 0 || from > to || to > map->text.count) return false;
+    if (still == LSP_STILL_NAME && !lsp_whole_name(map->text, from, to)) return false;
+    // A range no edit has touched holds the bytes the check read, so a
+    // string's quotes are there whenever the index is right. The check
+    // stays for one that isn't: the index comes from rig lsp-check, which
+    // may be another build of rig (lsp_index.h), and a string whose range
+    // isn't its quotes would send the editor to a file from elsewhere.
+    if (still == LSP_STILL_STRING && (to - from < 2 || map->text.data[from] != '"' || map->text.data[to - 1] != '"')) {
+        return false;
+    }
+    *start = from;
+    *end = to;
+    return true;
+}
+
+// What a hit of lsp_index_at's kind must be to be still there.
+static Lsp_Still lsp_hit_still(Lsp_Hit_Kind kind) {
+    switch (kind) {
+    case LSP_HIT_REFERENCE:
+    case LSP_HIT_DECLARATION: return LSP_STILL_NAME;
+    case LSP_HIT_STRING: return LSP_STILL_STRING;
+    case LSP_HIT_NONE:
+    case LSP_HIT_TYPE: break;
+    }
+    return LSP_STILL_UNTOUCHED;
+}
+
+// What a program's index has at a request's place: the program's answer,
+// the file's index in it, the file's map (a copy, good until the server
+// handles its next message: Lsp_File_Map), the place's offset in the text
+// the index read, and what is there, which is still there in the text now
+// at [start, end).
+struct Lsp_Found_Place {
+    const Program_Answer *answer;
+    s32 file;
+    Lsp_File_Map map;
+    s64 offset;
+    Lsp_Hit hit;
+    s64 start, end;
+};
+
+// The programs that may answer a request's place, one at a time
+// (lsp_find_next), from lsp_finder_begin until lsp_finder_end.
+struct Lsp_Finder {
+    Array<s64> ids;  // the place's file's programs, lsp_programs_of's
+    s64 next;        // the next of them to look at
+    // What programs that didn't check the place had there, in their order,
+    // given once no other program has anything (lsp_find_next).
+    Array<Lsp_Found_Place> deferred;
+    s64 next_deferred;
+};
+
+static void lsp_finder_begin(Lsp_Server *s, const Lsp_Place *place, Lsp_Finder *f) {
+    *f = {};
+    lsp_programs_of(s, place->path, &f->ids);
+}
+
+static void lsp_finder_end(Lsp_Finder *f) {
+    array_free(&f->ids);
+    array_free(&f->deferred);
+}
+
+// What program ids[i]'s answer has at the place, in *out: its index lists
+// the file, holds its text now (lsp_lookup_map: a stale one has nothing),
+// maps the place back to that index's text (one in text typed since has
+// nothing; with `touching`, a cursor just past a name is mapped as its end
+// too), has something there (lsp_index_at, `touching` its), and that
+// something is still there now (lsp_still_there).
+static bool lsp_find_in(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place, bool touching, s64 program,
+                        Lsp_Found_Place *out) {
+    const Program_Answer *answer = lsp_program_answer(s, program);
+    if (!answer || !answer->index) return false;
+    s32 file = lsp_index_file(answer->index, place->key);
+    const Lsp_File_Map *map = file >= 0 ? lsp_lookup_map(s, l, answer, file) : nullptr;
+    if (!map) return false;
+    s64 offset = place->offset, same = place->offset;
+    Lsp_Hit hit = {LSP_HIT_NONE, -1, -1, 0, 0};
+    if (lsp_edits_unmap(map->edits, map->count, &offset, &same)) {
+        hit = lsp_index_at(answer->index, file, offset, touching);
+    }
+    // A cursor just past a name is the name's end, which text typed at
+    // it, or bytes deleted just after it, leave where it is; mapped back
+    // as an empty range, it would fall in the typed text or move past
+    // the deleted bytes, onto what is there: with greet(x) made greet),
+    // onto x's name, which is gone. So, with no name or string there, or
+    // one that is no longer there, it is mapped back as an end too, for
+    // a name that ends there.
+    bool named = hit.kind == LSP_HIT_REFERENCE || hit.kind == LSP_HIT_DECLARATION || hit.kind == LSP_HIT_STRING;
+    s64 start = hit.start, end = hit.end;
+    bool there = hit.kind != LSP_HIT_NONE && lsp_still_there(map, lsp_hit_still(hit.kind), &start, &end);
+    s64 at_end = place->offset;
+    if (touching && (!named || !there) && lsp_edits_unmap_end(map->edits, map->count, &at_end)) {
+        Lsp_Hit name = lsp_index_at(answer->index, file, at_end, true);
+        if ((name.kind == LSP_HIT_REFERENCE || name.kind == LSP_HIT_DECLARATION) && name.end == at_end) {
+            hit = name;
+            offset = at_end;
+            start = name.start;
+            end = name.end;
+            there = lsp_still_there(map, LSP_STILL_NAME, &start, &end);
+        }
+    }
+    if (!there) return false;
+    *out = {answer, file, *map, offset, hit, start, end};
+    return true;
+}
+
+// The next program's answer of what is at the place (lsp_find_in), in
+// *out: first each of the file's programs, in lsp_programs_of's order,
+// that has something there and checked it; then, once none is left, each
+// that has something there in an #if branch it didn't take
+// (lsp_unchecked_at), which declares the branch's names but knows nothing
+// of what they mean, in the same order. So a file two programs read
+// differently, an #if's branch one of them takes and the other doesn't,
+// or one checked since an edit and the other not, answers from the one
+// that knows. A request takes the first whose answer it can give whole
+// (its target still there, lsp_declaration_location), and asks for the
+// next when it can't. False when none is left, before any check has
+// answered too: a question never waits for a check.
+static bool lsp_find_next(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place, bool touching, Lsp_Finder *f,
+                          Lsp_Found_Place *out) {
+    while (f->next < f->ids.count) {
+        Lsp_Found_Place found = {};
+        if (!lsp_find_in(s, l, place, touching, f->ids[f->next++], &found)) continue;
+        if (lsp_unchecked_at(found.answer->index, found.file, found.hit.start)) {
+            array_add(&f->deferred, found);
+            continue;
+        }
+        *out = found;
+        return true;
+    }
+    if (f->next_deferred >= f->deferred.count) return false;
+    *out = f->deferred[f->next_deferred++];
+    return true;
+}
+
+// The file whose key is `key` and path `path`, as this request answers
+// with places in it, its text now being `map`'s (every map of one file in
+// one request has the same text: the open document's, or the disk's as
+// the request read it, which the text's bytes' address tells too): found
+// in `l`, or added to it with its URI and its lines. Good until the next
+// lookup, as l->texts moves when it grows.
+static const Lsp_Text_Now *lsp_text_now(Lsp_Server *s, Lsp_Lookups *l, String key, String path,
+                                        const Lsp_File_Map *map) {
+    for (s64 i = 0; i < l->texts.count; i++) {
+        if (string_eq(l->texts[i].key, key) && l->texts[i].data == map->text.data) return &l->texts[i];
+    }
+    Lsp_Text_Now t = {};
+    t.key = key;
+    t.data = map->text.data;
+    s64 version = 0;
+    t.known = lsp_uri_of(s, key, path, &t.uri, &version);
+    lsp_lines_make(&t.lines, map->text, map->from_disk);
+    array_add(&l->texts, t);
+    return &l->texts[l->texts.count - 1];
+}
+
+// [start, end) of file `file` of the answer's index, still there now as
+// `still` asks (lsp_still_there), as a place to answer with, in *out: its
+// file's key, the URI the file is known by (lsp_uri_of: the open
+// document's, else the one its diagnostics went under, else its path's)
+// and the editor's positions in its text now. False when it isn't still
+// there, its file's text is stale, or it has no URI.
+static bool lsp_location_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 file, s64 start,
+                             s64 end, Lsp_Still still, Lsp_Location *out) {
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, file);
+    if (!map || !lsp_still_there(map, still, &start, &end)) return false;
+    const Lsp_Index_File *f = &answer->index->files[file];
+    const Lsp_Text_Now *now = lsp_text_now(s, l, f->key, f->path, map);
+    if (!now->known) return false;
+    out->uri = now->uri;
+    out->key = f->key;
+    out->start = lsp_lines_position(&now->lines, map->text, start, s->encoding);
+    out->end = lsp_lines_position(&now->lines, map->text, end, s->encoding);
+    return true;
+}
+
+// Declaration `d` of the answer's index's name, as a place to answer with
+// (lsp_location_now).
+static bool lsp_declaration_location(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 d,
+                                     Lsp_Location *out) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[d];
+    return lsp_location_now(s, l, answer, decl->file, decl->at, decl->at + decl->name.count, LSP_STILL_NAME, out);
+}
+
+// The start, (0,0), of file `file` of the answer's index, a #load's or an
+// #import's target, as a place to answer with: when its text now is the
+// one the index read, as lsp_location_now asks, and whatever edits it has
+// had since, since nothing comes before a file's start.
+static bool lsp_file_location(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 file,
+                              Lsp_Location *out) {
+    const Lsp_Index_File *f = &answer->index->files[file];
+    s64 version = 0;
+    if (!lsp_lookup_map(s, l, answer, file) || !lsp_uri_of(s, f->key, f->path, &out->uri, &version)) return false;
+    out->key = f->key;
+    out->start = out->end = Lsp_Position{0, 0};
+    return true;
+}
+
+// The comment of declaration `d` of the answer's index, as text, read in
+// its file's text now by the check's own rule (names_comment): the run of
+// // lines right above the line the declaration starts, its start mapped
+// to the text now. So the comment is what the next check will say it is:
+// a word typed in it is in it, a line of code typed among its lines, a
+// line's // taken away, or a blank line typed below it, ends it there, and
+// a comment typed above a declaration that had none is its comment. None
+// when the declaration doesn't start its line, its file's text is stale,
+// or an edit cut into its start.
+static String lsp_comment_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 d) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[d];
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, decl->file);
+    s64 start = decl->start, end = decl->start;
+    if (!map || !lsp_edits_map(map->edits, map->count, &start, &end) || start > map->text.count) return {};
+    s64 line = 0, col = 0;
+    rig_place(map->text, start, &line, &col);
+    return names_comment(&s->scratch, map->text, Position{0, (s32)line, (s32)col});
+}
+
+// textDocument/hover (design, section 5): on a name, a reference or a
+// declaration's own, its declaration's display text, then its comment; on
+// an expression the index has a type for (a call, a member), away from its
+// names, that type alone. Its range is the name's or the expression's, in
+// the text now. Markdown, the code in a ```rig block, when the client
+// takes it; else plain text (lsp_hover_value). Null on a string, and where
+// nothing is: a keyword, a built-in name or white space outside every
+// typed expression. The place is the character under the mouse, so a
+// name that ends there isn't hovered (lsp_index_at's `touching`): on a
+// call's '(' the call's type shows. A name in a generic's body that
+// depends on its parameters shows its first instance's declaration, which
+// the index links it to. A name is hovered from the first program
+// (lsp_find_next) whose declaration of it is still there, in its file's
+// text now, where its comment is read; when none's is, from the first that
+// has the name, with its display alone: that display is of a declaration
+// an edit has changed since, so the comment above it now may not be its.
+static void lsp_hover(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/hover"), id, params, &l, &place)) {
+        Lsp_Finder f = {};
+        lsp_finder_begin(s, &place, &f);
+        bool any = false, there = false;
+        Lsp_Found_Place next = {};
+        while (lsp_find_next(s, &l, &place, false, &f, &next)) {
+            if (next.hit.kind == LSP_HIT_STRING) continue;
+            if (!any) found = next;
+            any = true;
+            Lsp_Location at = {};
+            if (next.hit.kind == LSP_HIT_TYPE ||
+                lsp_declaration_location(s, &l, next.answer, next.hit.declaration, &at)) {
+                found = next;
+                there = true;
+                break;
+            }
+        }
+        lsp_finder_end(&f);
+        if (!any) {
+            lsp_send_null(s, id);
+        } else {
+            const Lsp_Index *x = found.answer->index;
+            String code = {}, comment = {};
+            if (found.hit.kind == LSP_HIT_TYPE) {
+                code = x->types[found.hit.entry].type;
+            } else {
+                code = x->declarations[found.hit.declaration].display;
+                if (there) comment = lsp_comment_now(s, &l, found.answer, found.hit.declaration);
+            }
+            String value = lsp_hover_value(&s->scratch, code, comment, s->hover_markdown);
+            Lsp_Position start = lsp_position(found.map.text, found.start, s->encoding, found.map.from_disk);
+            Lsp_Position end = lsp_position(found.map.text, found.end, s->encoding, found.map.from_disk);
+            Json_Writer w = {};
+            lsp_begin_answer(&w, id);
+            json_write_key(&w, str("result"));
+            lsp_write_hover(&w, value, s->hover_markdown, start, end);
+            json_end_object(&w);
+            lsp_send_writer(s, &w);
+        }
+    }
+    lsp_lookups_free(&l);
+}
+
+// textDocument/definition (design, section 5): one Location or null. From
+// a name, a reference or a declaration's own, to its declaration's name (at
+// a definition that is where it is, an editor offers its references); from
+// a module's, a named import's, to its module's module.rig, the file the
+// string in its declaration names, at its start, or to the declaration
+// when it holds no string; from a #load's or an #import's string to the
+// file it names, at its start. An expression goes nowhere: its type's
+// declaration is type definition's. The place is a cursor's, so a name
+// that ends there is it (lsp_index_at's `touching`). From the first
+// program (lsp_find_next) whose target is still there: one whose index read
+// another text of the target's file, or whose declaration an edit has cut
+// into since, gives way to the next.
+static void lsp_definition(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/definition"), id, params, &l, &place)) {
+        Lsp_Location to = {};
+        bool there = false, target_known = true;
+        Lsp_Finder f = {};
+        lsp_finder_begin(s, &place, &f);
+        while (!there && target_known && lsp_find_next(s, &l, &place, true, &f, &found)) {
+            const Lsp_Index *x = found.answer->index;
+            s32 target = -1;
+            switch (found.hit.kind) {
+            case LSP_HIT_STRING:
+                there = lsp_file_location(s, &l, found.answer, x->strings[found.hit.entry].target, &to);
+                break;
+            case LSP_HIT_REFERENCE:
+            case LSP_HIT_DECLARATION:
+                target = lsp_module_target(x, found.hit.declaration);
+                there = target >= 0 ? lsp_file_location(s, &l, found.answer, target, &to)
+                                    : lsp_declaration_location(s, &l, found.answer, found.hit.declaration, &to);
+                break;
+            case LSP_HIT_NONE:
+            case LSP_HIT_TYPE: target_known = false; break;  // an expression goes nowhere, in any program
+            }
+        }
+        lsp_finder_end(&f);
+        lsp_send_location(s, id, there ? &to : nullptr);
+    }
+    lsp_lookups_free(&l);
+}
+
+// textDocument/typeDefinition (design, section 5): one Location or null.
+// From a name to its declaration's type definition (lsp_type_definition: a
+// struct, union or enum is its own, an enum member's is its enum, a
+// variable's or a field's is its type's struct, union or enum); from an
+// expression to its type's struct, union or enum. A procedure, a module, a
+// string, and a type with no declaration (float32) go nowhere. The place
+// is a cursor's, as definition's, and the program that answers the first
+// whose target is still there, as for definition.
+static void lsp_type_definition_request(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/typeDefinition"), id, params, &l, &place)) {
+        Lsp_Location to = {};
+        bool there = false;
+        s32 type = 0;
+        Lsp_Finder f = {};
+        lsp_finder_begin(s, &place, &f);
+        while (!there && type >= 0 && lsp_find_next(s, &l, &place, true, &f, &found)) {
+            type = -1;
+            switch (found.hit.kind) {
+            case LSP_HIT_REFERENCE:
+            case LSP_HIT_DECLARATION: type = lsp_type_definition(found.answer->index, found.hit.declaration); break;
+            case LSP_HIT_TYPE: type = found.hit.declaration; break;
+            case LSP_HIT_NONE:
+            case LSP_HIT_STRING: break;
+            }
+            there = type >= 0 && lsp_declaration_location(s, &l, found.answer, type, &to);
+        }
+        lsp_finder_end(&f);
+        lsp_send_location(s, id, there ? &to : nullptr);
+    }
+    lsp_lookups_free(&l);
+}
+
+// A declaration as every program knows it (design, section 3): its file's
+// key and path, its name, and its name's offset in the file's text now.
+// Each index has its own ids, and its own text of the file, which edits
+// since its check may have moved the name in; the place now is the same
+// for all of them.
+struct Lsp_Declaration_Now {
+    String key, path, name;
+    s64 at;
+};
+
+// Declaration `declaration` of the answer's index as every program knows
+// it, in *out: false when its file's text is stale for that index, or its
+// name is no longer there (lsp_still_there), so that no program can be
+// asked for it.
+static bool lsp_declaration_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 declaration,
+                                Lsp_Declaration_Now *out) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[declaration];
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, decl->file);
+    s64 start = decl->at, end = decl->at + decl->name.count;
+    if (!map || !lsp_still_there(map, LSP_STILL_NAME, &start, &end)) return false;
+    const Lsp_Index_File *f = &answer->index->files[decl->file];
+    *out = {f->key, f->path, decl->name, start};
+    return true;
+}
+
+// The id in the answer's index of the declaration `now` is, and its file's
+// index in *file; -1 when the index doesn't list the file, holds another
+// text of it than the one now maps from (stale), or has no declaration of
+// that name whose name, mapped forward, is there now. The place is mapped
+// back to the index's text and the declaration found there
+// (lsp_declaration_named), then mapped forward again: an edit since inside
+// the name, or a name byte typed on to it, and it isn't the same one.
+static s32 lsp_declaration_in(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer,
+                              const Lsp_Declaration_Now *now, s32 *file) {
+    *file = lsp_index_file(answer->index, now->key);
+    if (*file < 0) return -1;
+    const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, *file);
+    s64 start = now->at, end = now->at + now->name.count;
+    if (!map || !lsp_edits_unmap(map->edits, map->count, &start, &end)) return -1;
+    s32 d = lsp_declaration_named(answer->index, *file, start);
+    if (d < 0 || !string_eq(answer->index->declarations[d].name, now->name)) return -1;
+    // lsp_still_there holds only for a name no edit has touched, which,
+    // mapped back and forward again, comes back to where it was: so
+    // `start != now->at` never holds with it. It stays as the guard of
+    // what this returns, the declaration at `now`'s own place.
+    if (!lsp_still_there(map, LSP_STILL_NAME, &start, &end) || start != now->at) return -1;
+    return d;
+}
+
+// A reference to a declaration in one program's index: the answer, the
+// reference's index in it and its flags (names.h's Name_Flags: 1,
+// dependent, which rename tells apart), and its place now.
+struct Lsp_Found_Reference {
+    const Program_Answer *answer;
+    s32 reference;
+    s32 flags;
+    Lsp_Location location;
+};
+
+// Adds to *out every reference to the declaration `now` in every program's
+// index (design, section 4: references join every program's index), in
+// the workspace's order, or in `programs`' (ids) when it isn't null: each
+// answer that knows the declaration (lsp_declaration_in) gives its
+// references to it, a dependent one too, each still there now
+// (lsp_location_now), only those in the file whose key is `in_key` when
+// that isn't empty. A program whose index is stale in the declaration's
+// file gives none: it can't say which of its names is that declaration
+// until its next check. Two programs that read the same file give its
+// references twice: the caller joins them.
+static void lsp_references_everywhere(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Declaration_Now *now,
+                                      const Array<s64> *programs, String in_key, Array<Lsp_Found_Reference> *out) {
+    s64 count = programs ? programs->count : s->workspace.programs.count;
+    for (s64 i = 0; i < count; i++) {
+        s64 program = programs ? programs->data[i] : s->workspace.programs[i].id;
+        const Program_Answer *answer = lsp_program_answer(s, program);
+        if (!answer || !answer->index) continue;
+        s32 file = -1;
+        s32 d = lsp_declaration_in(s, l, answer, now, &file);
+        if (d < 0) continue;
+        const Lsp_Index *x = answer->index;
+        s32 in = in_key.count > 0 ? lsp_index_file(x, in_key) : -1;
+        if (in_key.count > 0 && in < 0) continue;
+        for (s32 k = 0; k < (s32)x->references.count; k++) {
+            const Lsp_Index_Reference *r = &x->references[k];
+            if (r->declaration != d || (in_key.count > 0 && r->file != in)) continue;
+            Lsp_Found_Reference found = {answer, k, r->flags, {}};
+            if (lsp_location_now(s, l, answer, r->file, r->at, r->at + r->length, LSP_STILL_NAME, &found.location)) {
+                array_add(out, found);
+            }
+        }
+    }
+}
+
+// Answers the request `id` with the places ls, joined (lsp_locations_join:
+// sorted, each once), as an array of Locations, or as DocumentHighlights.
+static void lsp_send_locations(Lsp_Server *s, const Json *id, Array<Lsp_Location> *ls, bool highlights) {
+    lsp_locations_join(ls);
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    if (highlights) {
+        lsp_write_highlights(&w, *ls);
+    } else {
+        json_begin_array(&w);
+        for (s64 i = 0; i < ls->count; i++) lsp_write_location(&w, &(*ls)[i]);
+        json_end_array(&w);
+    }
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
+// textDocument/references (design, section 5): from a name, a reference or
+// a declaration's own, every reference to its declaration, in every
+// program that reads the declaration's file (lsp_references_everywhere),
+// and the declaration's name too with context.includeDeclaration, each
+// place once, sorted by file and place. The declaration is the one the
+// first program (lsp_find_next) whose declaration of the name is still
+// there links the name to, known to the others by its place now. [] when
+// every place is stale; null off a name (a string, an expression) or when
+// no program's declaration's own name is still there. The place is a
+// cursor's, as definition's. A name in a generic's body that depends on
+// its parameters is found only from its first instance's declaration,
+// which the index links it to.
+static void lsp_references(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {};
+    if (lsp_request_place(s, str("textDocument/references"), id, params, &l, &place)) {
+        Lsp_Declaration_Now now = {};
+        bool named = true, known = false;
+        Lsp_Finder f = {};
+        lsp_finder_begin(s, &place, &f);
+        while (named && !known && lsp_find_next(s, &l, &place, true, &f, &found)) {
+            named = found.hit.kind == LSP_HIT_REFERENCE || found.hit.kind == LSP_HIT_DECLARATION;
+            known = named && lsp_declaration_now(s, &l, found.answer, found.hit.declaration, &now);
+        }
+        lsp_finder_end(&f);
+        if (!known) {
+            lsp_send_null(s, id);
+        } else {
+            Array<Lsp_Found_Reference> references = {};
+            lsp_references_everywhere(s, &l, &now, nullptr, {}, &references);
+            Array<Lsp_Location> ls = {};
+            for (s64 i = 0; i < references.count; i++) array_add(&ls, references[i].location);
+            bool declaration = false;
+            json_bool(json_get(json_get(params, "context"), "includeDeclaration"), &declaration);
+            Lsp_Location at = {};
+            if (declaration && lsp_declaration_location(s, &l, found.answer, found.hit.declaration, &at)) {
+                array_add(&ls, at);
+            }
+            lsp_send_locations(s, id, &ls, false);
+            array_free(&ls);
+            array_free(&references);
+        }
+    }
+    lsp_lookups_free(&l);
+}
+
+// textDocument/documentHighlight (design, section 5): from a name, a
+// reference or a declaration's own, its declaration's name when it is in
+// this file and every reference to it in this file, each still there now,
+// in order. The declaration is the one references would find
+// (lsp_find_next, lsp_declaration_now), and the references in this file
+// those of every program of the file (lsp_references_everywhere), joined:
+// a branch of an #if one program takes and another doesn't is in the one
+// that does. When no program's declaration's name is still there (its
+// file changed since), from the first program that answers alone, its own
+// references in this file. Null off a name. The place is a cursor's, as
+// definition's.
+static void lsp_document_highlight(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    Lsp_Found_Place found = {}, first = {};
+    if (lsp_request_place(s, str("textDocument/documentHighlight"), id, params, &l, &place)) {
+        Lsp_Declaration_Now now = {};
+        bool named = true, known = false, any = false;
+        Lsp_Finder f = {};
+        lsp_finder_begin(s, &place, &f);
+        while (named && !known && lsp_find_next(s, &l, &place, true, &f, &found)) {
+            named = found.hit.kind == LSP_HIT_REFERENCE || found.hit.kind == LSP_HIT_DECLARATION;
+            if (named && !any) first = found;
+            any = any || named;
+            known = named && lsp_declaration_now(s, &l, found.answer, found.hit.declaration, &now);
+        }
+        if (!any) {
+            lsp_send_null(s, id);
+        } else {
+            const Lsp_Found_Place *from = known ? &found : &first;
+            const Lsp_Index *x = from->answer->index;
+            s32 d = from->hit.declaration;
+            Array<Lsp_Location> ls = {};
+            Lsp_Location at = {};
+            if (x->declarations[d].file == from->file && lsp_declaration_location(s, &l, from->answer, d, &at)) {
+                array_add(&ls, at);
+            }
+            if (known) {
+                Array<Lsp_Found_Reference> references = {};
+                lsp_references_everywhere(s, &l, &now, &f.ids, place.key, &references);
+                for (s64 i = 0; i < references.count; i++) array_add(&ls, references[i].location);
+                array_free(&references);
+            } else {
+                for (s64 k = 0; k < x->references.count; k++) {
+                    const Lsp_Index_Reference *r = &x->references[k];
+                    if (r->declaration != d || r->file != from->file) continue;
+                    if (lsp_location_now(s, &l, from->answer, r->file, r->at, r->at + r->length, LSP_STILL_NAME,
+                                         &at)) {
+                        array_add(&ls, at);
+                    }
+                }
+            }
+            lsp_send_locations(s, id, &ls, true);
+            array_free(&ls);
+        }
+        lsp_finder_end(&f);
+    }
+    lsp_lookups_free(&l);
+}
+
+// Declaration `d` of the answer's index as a symbol, a child of symbol
+// `parent` (-1 for none), in *out: its name and its whole range in its
+// file's text now, under the URI the file is known by (lsp_location_now).
+// The name must be still there, as a name (lsp_still_there); the whole
+// range need only map, so that a procedure edited inside stays, its range
+// grown. False when either isn't so, or its file's text is stale.
+static bool lsp_symbol_now(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer, s32 d, s32 parent,
+                           Lsp_Symbol *out) {
+    const Lsp_Index_Declaration *decl = &answer->index->declarations[d];
+    Lsp_Location name = {}, whole = {};
+    if (!lsp_location_now(s, l, answer, decl->file, decl->at, decl->at + decl->name.count, LSP_STILL_NAME, &name) ||
+        !lsp_location_now(s, l, answer, decl->file, decl->start, decl->end, LSP_STILL_MAPS, &whole)) {
+        return false;
+    }
+    *out = {decl->name, lsp_symbol_kind(decl->kind), name.uri, whole.start, whole.end, name.start, name.end, parent};
+    return true;
+}
+
+// A declaration of an index by its name's offset, for a file's symbols in
+// their order: an index's declarations come in its walk's.
+struct Lsp_Declaration_At {
+    s64 at;
+    s32 declaration;
+};
+
+static int lsp_compare_declarations_at(const void *a, const void *b) {
+    s64 x = ((const Lsp_Declaration_At *)a)->at, y = ((const Lsp_Declaration_At *)b)->at;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+// textDocument/documentSymbol (design, section 5): the file's top-level
+// declarations (those with a visibility), by their names' places, each
+// with its members as its children, in the index's order: a struct's or a
+// union's fields (an anonymous member's in its place) and an enum's
+// members. A procedure has none: only the top level declares one, and
+// locals are no symbols. They come from the first of the file's programs
+// (lsp_programs_of) whose index lists the file and holds its text now (a
+// stale one goes on to the next), each still there (lsp_symbol_now), a
+// declaration that isn't taking its children with it. As DocumentSymbols,
+// a tree, when the client takes one, else as SymbolInformations, which it
+// nests by their whole ranges (lsp_write_document_symbols). Null for a URI
+// that names no file, and when no program has the file's text now, before
+// any check has answered too.
+static void lsp_document_symbol(Lsp_Server *s, const Json *id, const Json *params) {
+    String uri = {}, path = {};
+    if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &uri)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS,
+                       str("textDocument/documentSymbol's params need a textDocument with a uri"));
+        return;
+    }
+    if (!lsp_path_from_uri(&s->scratch, uri, &path)) {
+        lsp_send_null(s, id);
+        return;
+    }
+    String key = os_fold_case(&s->scratch, path);
+    Lsp_Lookups l = {};
+    Array<s64> ids = {};
+    lsp_programs_of(s, path, &ids);
+    const Program_Answer *answer = nullptr;
+    s32 file = -1;
+    for (s64 i = 0; i < ids.count && !answer; i++) {
+        const Program_Answer *a = lsp_program_answer(s, ids[i]);
+        if (!a || !a->index) continue;
+        file = lsp_index_file(a->index, key);
+        if (file >= 0 && lsp_lookup_map(s, &l, a, file)) answer = a;
+    }
+    array_free(&ids);
+    if (!answer) {
+        lsp_send_null(s, id);
+    } else {
+        const Lsp_Index *x = answer->index;
+        Array<Lsp_Declaration_At> top = {};
+        for (s32 d = 0; d < (s32)x->declarations.count; d++) {
+            const Lsp_Index_Declaration *decl = &x->declarations[d];
+            if (decl->file == file && decl->visibility != LSP_VISIBILITY_NONE) {
+                array_add(&top, Lsp_Declaration_At{decl->at, d});
+            }
+        }
+        if (top.count > 1) qsort(top.data, (size_t)top.count, sizeof(top[0]), lsp_compare_declarations_at);
+        Array<Lsp_Symbol> symbols = {};
+        for (s64 i = 0; i < top.count; i++) {
+            Lsp_Symbol symbol = {};
+            if (!lsp_symbol_now(s, &l, answer, top[i].declaration, -1, &symbol)) continue;
+            s32 parent = (s32)symbols.count;
+            array_add(&symbols, symbol);
+            const Lsp_Slice<s32> members = x->declarations[top[i].declaration].members;
+            for (s64 k = 0; k < members.count; k++) {
+                if (lsp_symbol_now(s, &l, answer, members[k], parent, &symbol)) array_add(&symbols, symbol);
+            }
+        }
+        Json_Writer w = {};
+        lsp_begin_answer(&w, id);
+        json_write_key(&w, str("result"));
+        lsp_write_document_symbols(&w, symbols, s->hierarchical_symbols);
+        json_end_object(&w);
+        lsp_send_writer(s, &w);
+        array_free(&symbols);
+        array_free(&top);
+    }
+    lsp_lookups_free(&l);
+}
+
+// A symbol of the workspace's and its file's key, which they're sorted and
+// told apart by.
+struct Lsp_Workspace_Symbol {
+    String key;
+    Lsp_Symbol symbol;
+};
+
+// Two names with their ASCII letters folded to lower case (lsp_fold_byte,
+// lsp_navigation.cpp's, which the unity build has before this file), byte
+// by byte, a shorter one before a longer one it starts.
+static int lsp_folded_order(String x, String y) {
+    s64 n = x.count < y.count ? x.count : y.count;
+    for (s64 i = 0; i < n; i++) {
+        u8 a = lsp_fold_byte(x.data[i]), b = lsp_fold_byte(y.data[i]);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return x.count < y.count ? -1 : x.count > y.count ? 1 : 0;
+}
+
+// By name, its case folded, then by file (lsp_key_order), then by the
+// name's place: 0 for two that are the same declaration, at the same place
+// of the same file's text now (whose bytes there are the name).
+static int lsp_compare_workspace_symbols(const void *a, const void *b) {
+    const Lsp_Workspace_Symbol *x = (const Lsp_Workspace_Symbol *)a, *y = (const Lsp_Workspace_Symbol *)b;
+    int c = lsp_folded_order(x->symbol.name, y->symbol.name);
+    if (!c) c = lsp_key_order(x->key, y->key);
+    if (!c) c = lsp_compare_positions(x->symbol.name_start, y->symbol.name_start);
+    return c;
+}
+
+// workspace/symbol (design, section 5): the project's top-level
+// declarations whose names hold the query's bytes in order, ASCII letters
+// in either case (lsp_matches; an empty query, every one). From every
+// program's index, in its project files alone: Basic's and a library's
+// declarations, read-only, are no part of the project to search. Each
+// still there now, at its name (lsp_location_now), the place the editor
+// lands on; each once, though every program that reads its file has it,
+// known by its file and its name's place now, as references know a
+// declaration; sorted by name, its case folded, then file, then place.
+// [] when none is, before any check has answered too.
+static void lsp_workspace_symbol(Lsp_Server *s, const Json *id, const Json *params) {
+    String query = {};
+    if (!json_string(json_get(params, "query"), &query)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS, str("workspace/symbol's params need a query"));
+        return;
+    }
+    Lsp_Lookups l = {};
+    Array<Lsp_Workspace_Symbol> found = {};
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        const Program_Answer *answer = lsp_program_answer(s, s->workspace.programs[i].id);
+        if (!answer || !answer->index) continue;
+        const Lsp_Index *x = answer->index;
+        for (s32 d = 0; d < (s32)x->declarations.count; d++) {
+            const Lsp_Index_Declaration *decl = &x->declarations[d];
+            if (decl->visibility == LSP_VISIBILITY_NONE || !x->files[decl->file].project ||
+                !lsp_matches(decl->name, query)) {
+                continue;
+            }
+            Lsp_Location name = {};
+            if (!lsp_location_now(s, &l, answer, decl->file, decl->at, decl->at + decl->name.count, LSP_STILL_NAME,
+                                  &name)) {
+                continue;
+            }
+            Lsp_Symbol symbol = {decl->name, lsp_symbol_kind(decl->kind), name.uri, name.start, name.end,
+                                 name.start, name.end, -1};
+            array_add(&found, Lsp_Workspace_Symbol{name.key, symbol});
+        }
+    }
+    if (found.count > 1) {
+        qsort(found.data, (size_t)found.count, sizeof(found[0]), lsp_compare_workspace_symbols);
+    }
+    Array<Lsp_Symbol> symbols = {};
+    for (s64 i = 0; i < found.count; i++) {
+        if (i > 0 && lsp_compare_workspace_symbols(&found[i - 1], &found[i]) == 0) continue;
+        array_add(&symbols, found[i].symbol);
+    }
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    lsp_write_workspace_symbols(&w, symbols);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+    array_free(&symbols);
+    array_free(&found);
+    lsp_lookups_free(&l);
+}
+
+// ---------------------------------------------------------------------------
 // Requests and notifications
 
 static const char *lsp_encoding_name(Lsp_Encoding e) {
@@ -2080,6 +3117,26 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "publishDiagnostics"), "relatedInformation"),
               &related);
     s->related_information = related;
+    // A hover as Markdown when the client prefers it: the formats it takes
+    // are in its order of preference, so the first of markdown and
+    // plaintext it lists decides, any other it lists aside. Else plain
+    // text, which every client takes.
+    s->hover_markdown = false;
+    const Json *formats = json_get(json_get(json_get(capabilities, "textDocument"), "hover"), "contentFormat");
+    for (s64 i = 0; formats && formats->kind == JSON_ARRAY && i < formats->count; i++) {
+        String name = {};
+        if (!json_string(formats->items[i], &name)) continue;
+        if (string_eq(name, str("markdown")) || string_eq(name, str("plaintext"))) {
+            s->hover_markdown = string_eq(name, str("markdown"));
+            break;
+        }
+    }
+    // A file's symbols as a tree when the client takes one; else a list.
+    bool hierarchical = false;
+    json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "documentSymbol"),
+                       "hierarchicalDocumentSymbolSupport"),
+              &hierarchical);
+    s->hierarchical_symbols = hierarchical;
 
     String client = {}, client_version = {};
     json_string(json_get(json_get(params, "clientInfo"), "name"), &client);
@@ -2130,6 +3187,21 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_bool(&w, false);
     json_end_object(&w);
     json_end_object(&w);
+    // The questions about the code it answers.
+    json_write_key(&w, str("hoverProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("definitionProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("typeDefinitionProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("referencesProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("documentHighlightProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("documentSymbolProvider"));
+    json_write_bool(&w, true);
+    json_write_key(&w, str("workspaceSymbolProvider"));
+    json_write_bool(&w, true);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -2187,6 +3259,20 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         s->idle_id = arena_new<Json>(&s->idle_arena);
         s->idle_id->kind = id->kind;
         s->idle_id->text = string_copy(&s->idle_arena, id->text);
+    } else if (string_eq(method, str("textDocument/hover"))) {
+        lsp_hover(s, id, params);
+    } else if (string_eq(method, str("textDocument/definition"))) {
+        lsp_definition(s, id, params);
+    } else if (string_eq(method, str("textDocument/typeDefinition"))) {
+        lsp_type_definition_request(s, id, params);
+    } else if (string_eq(method, str("textDocument/references"))) {
+        lsp_references(s, id, params);
+    } else if (string_eq(method, str("textDocument/documentHighlight"))) {
+        lsp_document_highlight(s, id, params);
+    } else if (string_eq(method, str("textDocument/documentSymbol"))) {
+        lsp_document_symbol(s, id, params);
+    } else if (string_eq(method, str("workspace/symbol"))) {
+        lsp_workspace_symbol(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));

@@ -235,7 +235,7 @@ Both print `Hello, World!`. From the release after 0.3.0 on, `rig build` also sa
 
 ## VS Code extension
 
-The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
+The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, with its hover, definitions, references and outline, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
 
 ```sh
 code --install-extension rig-vscode.vsix

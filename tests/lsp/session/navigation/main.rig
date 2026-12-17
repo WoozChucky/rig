@@ -1,0 +1,24 @@
+#import "Basic";
+#load "world.rig";
+
+// A colour.
+Color :: enum { RED; GREEN; }
+
+// A point
+// in space.
+Vec2 :: struct {
+    x: float32;
+    y: float32;
+}
+
+length :: (v: Vec2) -> float32 {
+    return v.x + v.y;
+}
+
+main :: () {
+    v := Vec2.{x = 1, y = 2};
+    c: Color = .GREEN;
+    n := length(v);
+    w := make_world();
+    print("% % %\n", w.size, n, c);
+}
