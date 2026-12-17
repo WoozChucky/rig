@@ -1,0 +1,105 @@
+# Builds the slim container image of a Rig release (docker/Dockerfile.slim),
+# tests it (docker/test-image.sh), and only then pushes it to GHCR as
+# ghcr.io/woozchucky/rig:X.Y.Z-slim, and as :slim when X.Y.Z is the newest
+# release (docs/superpowers/specs/2026-12-17-container-image-design.md).
+#
+#   release published   the release just published
+#   workflow_dispatch   any release, by its version (an old one leaves :slim)
+#   pull_request        a change to the image: the newest release is built and
+#                       tested, nothing is pushed
+#
+# The image holds the release's own files: the archive is downloaded from the
+# release and checked against its SHA256SUMS before anything is built.
+name: image
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The release to build, e.g. 0.6.0'
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - 'docker/**'
+      - '.github/workflows/image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  slim:
+    # GitHub's runner, not the homelab's: this job holds a token that can push
+    # packages, and Docker is already there.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/woozchucky/rig
+    steps:
+      - name: Which release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          newest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          case "$GITHUB_EVENT_NAME" in
+            release) version=$RELEASE_TAG ;;
+            workflow_dispatch) version=$INPUT_VERSION ;;
+            *) version=$newest ;;
+          esac
+          version=${version#v}
+          newest=${newest#v}
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::'$version' isn't a version like 0.6.0"; exit 1 ;;
+          esac
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$version" = "$newest" ]; then echo "NEWEST=1" >> "$GITHUB_ENV"; fi
+          echo "Rig $version (newest release: $newest)"
+
+      - uses: actions/checkout@v7
+
+      - name: Download the release and check it
+        run: |
+          ctx=$(mktemp -d)
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p rig-linux-x64.tar.gz -p SHA256SUMS -D "$ctx"
+          (cd "$ctx" && grep ' rig-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -)
+          rm "$ctx/SHA256SUMS"
+          echo "CONTEXT=$ctx" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: docker build -f docker/Dockerfile.slim --build-arg "VERSION=$VERSION" -t "$IMAGE:$VERSION-slim" "$CONTEXT"
+
+      - name: Test
+        run: sh docker/test-image.sh "$IMAGE:$VERSION-slim" "$VERSION"
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-slim"
+          if [ -n "${NEWEST:-}" ]; then
+            docker tag "$IMAGE:$VERSION-slim" "$IMAGE:slim"
+            docker push "$IMAGE:slim"
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          size=$(docker image inspect -f '{{.Size}}' "$IMAGE:$VERSION-slim" 2> /dev/null || echo 0)
+          {
+            echo "### Rig ${VERSION:-?} slim image"
+            echo "- \`$IMAGE:${VERSION:-?}-slim\`$([ -n "${NEWEST:-}" ] && echo ", \`$IMAGE:slim\`")"
+            echo "- $((size / 1000000)) MB unpacked"
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then echo "- not pushed (pull request)"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

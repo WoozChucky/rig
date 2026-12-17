@@ -195,6 +195,18 @@ rm -rf ~/.local/share/rig
 rm -f ~/.local/bin/rig
 ```
 
+## Container image
+
+Each release from 0.6.0 on is also a container image, `ghcr.io/woozchucky/rig:VERSION-slim`, with `ghcr.io/woozchucky/rig:slim` the newest release's: a small image (distroless, about 80 MB to download) holding the release's `rig`, `ld.lld`, Rig's runtime and the `modules` folder, for `linux/amd64`. It's slim because it leaves out libclang and clang's headers, so `rig bindings` says libclang is missing; for it, install the release's archive. Its programs are Linux programs, built against glibc as on Linux above, and run where glibc 2.38 or later is, the image included.
+
+Build a program in the current directory with it, as yourself, so the files it writes are yours:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/woozchucky/rig:slim build hello.rig
+```
+
+The image runs `rig` in `/work`, so mount the directory with the program there, and run it as a user who can write that directory: without `--user` it's the image's own, `nonroot` (65532). A raylib program can't be built in it, as the image has no OpenGL or X libraries. `rig get`, `rig fetch`, and a build that imports libraries from `rig.lock`, need the cache: mount one and name it with `RIG_CACHE`, `-v "$HOME/.cache/rig:/cache" -e RIG_CACHE=/cache`.
+
 ## Requirements
 
 From the release after 0.3.0 on, Rig needs nothing installed besides itself. `rig build` links a program with the linker and Rig's runtime beside `rig`, against the C runtime every system has, as section 10.6 of [the specification](/spec/implementation#106-linking) says: on Windows (10 or later) the Universal C Runtime, `ucrtbase.dll`, and `kernel32.dll`; on Linux glibc's shared libraries, `libc.so.6` and `libm.so.6`. Visual Studio and glibc's development files aren't needed, and aren't read when they are installed.
