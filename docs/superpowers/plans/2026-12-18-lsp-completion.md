@@ -150,7 +150,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
    - **Inside:** after the last token, the bytes to `word_start` are white space and comments: an unclosed `/*` (nesting counted) or a `//` with no line break after it puts the cursor in a comment; a last token that is an unterminated string (a `TOKEN_ERROR` starting with `"` that reaches the end) in a string. Either gives no completion and no signature help: `null`.
    - **Cost:** the whole file before the cursor each request. Lexing is linear; Task 4 Step 5 measures it on rig-json's largest file.
 3. **What is completed** (`lsp_completion_at`), by the significant tokens before the word:
-   - `.` after an identifier, `)`, `]` or `*` (of `.*`): **members** of the chain before the `.` (Decision 5).
+   - `.` after an identifier, `)`, `]`, `*` (of `.*`) or the keyword `context` (Settled 2): **members** of the chain before the `.` (Decision 5).
    - `.` after an INT or a FLOAT: nothing (`1.`).
    - `..` (a spread, a range): **names**.
    - any other `.`: a **bare `.`**, the expected type's members (Decision 7).
@@ -163,9 +163,9 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
    - A program whose mapped place is in an `#if` branch it didn't take (`lsp_unchecked_at`) comes after every other, as #313's `Lsp_Finder` orders them.
    - **None:** before any check has answered, or every index stale for the file. Then only what needs no index: keywords, built-in names and directives by Decision 3; a member or a bare `.` gets an empty list.
    - **Incomplete** (`isIncomplete: true`) when no program answered or the answering index's map of the file has edits: the client asks again as the user types, and the answer improves once the check of those edits lands. `false` otherwise: the list then holds every match of the word, so the client's own filtering of what is typed next is right.
-5. **A chain's type** (`lsp_chain_type`). The chain is the postfix expression before the `.`: a name, then `.NAME`, `[...]`, `(...)`, `.*`, in any order; anything else (a parenthesised expression, a literal) has no type and gives an empty list. A type is `Lsp_Type {text, declaration, module, names_type}`: the type's name (Fact 1), its peeled struct, union or enum, a named import's module, and whether the expression names a type rather than a value.
+5. **A chain's type** (`lsp_chain_type`). The chain is the postfix expression before the `.`: a name (or the keyword `context`, a `LSP_STEP_NAME` step named `context`: no identifier can be, Settled 2), then `.NAME`, `[...]`, `(...)`, `.*`, in any order; anything else (a parenthesised expression, a literal) has no type and gives an empty list. A type is `Lsp_Type {text, declaration, module, names_type}`: the type's name (Fact 1), its peeled struct, union or enum, a named import's module, and whether the expression names a type rather than a value.
    - **Evidence first.** At each step, when the expression so far is untouched since the check (its range maps back with `lsp_edits_unmap` and `lsp_edits_untouched`) and the index has a `types` entry with exactly that range, that entry's type is the step's; a name with a reference at its place, that reference's declaration. This answers a generic instance's call (`make(int)[0].`), which the name alone can't.
-   - **Else by name.** The first step's name is looked up among the names visible at the mapped place (Decision 6): a local, a parameter, a global, a field brought by `using`, a constant: its display's type and `type_declaration` (a `..T` parameter's type is `[]T`); an implicit name: its type; a struct, a union or an enum: the type itself, `names_type`; a module: its module; a procedure: only as a call's callee. `OS` is the built-in `Operating_System`.
+   - **Else by name.** The first step's name is looked up among the names visible at the mapped place (Decision 6): a local, a parameter, a global, a field brought by `using`, a constant: its display's type and `type_declaration` (a `..T` parameter's type is `[]T`); an implicit name: its type; a struct, a union or an enum: the type itself, `names_type`; a module: its module; a procedure: only as a call's callee. `OS` is the built-in `Operating_System`. `context` is a value of Preload's `Context` (Settled 2): the struct named `Context` among the top-level declarations of the files whose module is the index's `preload`, its type text `Context`.
    - **Steps:**
      - `.NAME` on a module: its public declaration NAME (Decision 8); on a value of a struct or union, through one leading `*`: the member NAME, its own, then through `using` fields depth by depth (spec 5.12); on an array, a view, a resizable array or a string: `count` (`int`), `data` (`*` of the element; `*u8` for a string), a resizable array's `allocated` (`int`) and `allocator` (`Allocator`, Preload's struct); on an enum's name: a value of the enum.
      - `[...]`: the text's leading `[N]`, `[]`, `[..]` or `*` taken off; a string's `u8`.
@@ -174,7 +174,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
      - A step that can't be followed (an unknown name, `**T` before a member, a generic's `T`) ends it: no type.
 6. **The names visible at an offset** (`lsp_visible_names`), nearest first, each name once (a nearer one hides a farther one of the same name):
    - **Scopes:** the file's scopes holding the offset (`start <= offset < end`), innermost first, each scope's names with `from <= offset`, then its implicit names (Decision 1); a `using` parameter brings its struct's members (and those its `using` fields reach) after the scope's own names. Tier 0.
-   - **The top level,** by `check_visible_names`' tiers (Fact 1): the file's `#scope_file` names and its module's (tier 1), the imported modules' `export` ones (tier 2), Preload's (tier 3). A declaration in an `"if"` unchecked range is left out, unless the offset is in that range too.
+   - **The top level,** by `check_visible_names`' tiers (Fact 1): the file's `#scope_file` names and its module's (tier 1; the file's own first, which hide its module's, as the checker's separate tiers do), the imported modules' `export` ones (tier 2), Preload's (tier 3). A declaration in an `"if"` unchecked range is left out, unless the offset is in that range too.
    - **`__` names** (Fact 5) are left out of tiers 2 and 3 unless the word typed starts with `__`: they are the runtime's, never a program's to call.
    - **Built-in names** (tier 4): `NAMED_TYPES`, `BUILTIN_PROCEDURES`, `size_of`, `type_info`, `OS`, `Operating_System` (Fact 6). Keywords are tier 5.
    - A read-only file has no scopes: its places see the top level alone.
@@ -192,7 +192,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
     - `kind`: procedure 3 (Function), struct and union 22 (Struct), enum 13, enum member 20, field and a built-in member 5, constant 21, global, local, parameter and an implicit name 6 (Variable), module and library 9 (Module), keyword and directive 14, a built-in type 22, a built-in procedure 3, `OS` 21, `Operating_System` 13;
     - `detail`: the declaration's display; an implicit name's `it: *Ship`; a built-in member's `count: int`; a built-in procedure's or `OS`'s meaning (`predeclared_meaning`); none for a keyword, a directive or a built-in type;
     - `sortText`: a names list's tier digit then the label (`0shape`, `1Ship`, `5push_context`); a members list's `0` then the member's order, four digits (`00002`), those reached through `using` `1` then their running order (`10000`), so the struct's order shows;
-    - `textEdit`: `{"range":[word_start, cursor],"newText":LABEL}`, the range from the `#` for a directive; plain text, no snippet (the question below);
+    - `textEdit`: `{"range":[word_start, cursor],"newText":LABEL}`, the range from the `#` for a directive; plain text, no snippet (Settled 1: a procedure's name alone);
     - `data`: `{"uri":U,"at":N}` for an item that is a declaration, U its file's URI (`lsp_uri_of`) and N its name's offset in that file's text now (`lsp_declaration_now`), so a resolve finds it after a newer check (Decision 12). None for the others.
     - **No commit characters:** an item is taken only as the editor's own keys take it.
     - **Answer:** `{"isIncomplete":B,"items":[...]}`; `null` in a comment or a string, or for a URI that isn't a file.
@@ -334,11 +334,11 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
   - `lsp_completion_kinds`:
     - `main :: () { sh|` STATEMENT; `x := 1; sh|` STATEMENT; `|` STATEMENT;
     - `x := sh|` NAMES; `for 0..n|` NAMES; `f(..v|` NAMES;
-    - `x := a.b|` MEMBERS, dot the `.`; `x := a.\n    sh|` MEMBERS (the lexer's view); `p.*.|` MEMBERS; `f(x).|` MEMBERS; `a[0].|` MEMBERS;
+    - `x := a.b|` MEMBERS, dot the `.`; `x := a.\n    sh|` MEMBERS (the lexer's view); `p.*.|` MEMBERS; `f(x).|` MEMBERS; `a[0].|` MEMBERS; `context.|` MEMBERS (Settled 2), not EXPECTED;
     - `x := 1.|` NOTHING; `// a.|` NOTHING; `"a.|"` NOTHING;
     - `f(.|` EXPECTED; `x = .|` EXPECTED;
     - `#lo|` STARTING_DIRECTIVES; `f :: () #fo|` DIRECTIVES.
-  - `lsp_chains`: `a.b[1].c(2).*.|` → NAME a, MEMBER b, INDEX, MEMBER c, CALL, DEREF, each `[start, end)` from `a`; `J.f(1).|` → NAME J, MEMBER f, CALL; `(a).b.|` → false; `"s".|` → false.
+  - `lsp_chains`: `a.b[1].c(2).*.|` → NAME a, MEMBER b, INDEX, MEMBER c, CALL, DEREF, each `[start, end)` from `a`; `J.f(1).|` → NAME J, MEMBER f, CALL; `context.allocator.|` → NAME `context`, MEMBER allocator; `(a).b.|` → false; `"s".|` → false.
   - `lsp_expected_places`:
     - `c: Color = .|` WRITTEN_TYPE, chain `Color`; `c: J.Color = .|` chain `J.Color`;
     - `c = .|` VALUE `c`; `if s.mode == .|` VALUE `s.mode`; `if m != .|` VALUE `m`;
@@ -373,7 +373,7 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
 - `s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument);` (Decision 7).
 - `s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset);`: the top-level procedure whose range holds `offset`, -1 (for `return .`).
 
-- [ ] **Step 1: Write the failing tests.** The index is a JSON text in the test, read with `lsp_index_read`, as `test_lsp_navigation.cpp`'s `NAV_INDEX` is: Task 1's fixture's declarations, scopes (with `implicit`) and the files' modules, file 0 `main.rig` (module 0, imports `[2]`), file 1 Preload's `module.rig` (module 1), file 2 a module `shapes`' `module.rig` (module 2) with an `export` struct `Circle`, a `module` struct `Hidden` and an `export` `__internal`; `preload` 1, Preload declaring `Allocator` and `__malloc`.
+- [ ] **Step 1: Write the failing tests.** The index is a JSON text in the test, read with `lsp_index_read`, as `test_lsp_navigation.cpp`'s `NAV_INDEX` is: Task 1's fixture's declarations, scopes (with `implicit`) and the files' modules, file 0 `main.rig` (module 0, imports `[2]`), file 1 Preload's `module.rig` (module 1), file 2 a module `shapes`' `module.rig` (module 2) with an `export` struct `Circle`, a `module` struct `Hidden` and an `export` `__internal`; `preload` 1, Preload declaring `Allocator`, `Context` (a struct whose fields are `allocator: Allocator`, `temporary_storage: *Temporary_Storage` and `allocation_location: Source_Code_Location`, as Preload's) and `__malloc`.
   - `lsp_visible_names_scopes`:
     - at the offset of `main`'s `for` line, before `for`: `ships` (from its `;`), no `shape` (declared below), `main`, `steer`, `Ship` ...;
     - inside the `for` body: `it` (implicit, `*Ship`, Ship) and `it_index` first, then `ships`;
@@ -382,8 +382,8 @@ The probes used `rig.exe` built at `a5413765` (release), copied with `modules/` 
   - `lsp_visible_names_top_level`: from `main.rig`'s top level: tier 1 its own names; tier 2 `Circle`, not `Hidden` (module visibility), not `__internal`; tier 3 `Allocator`, not `__malloc`; tier 4 `int`, `array_add`, `size_of`, `OS`, `Operating_System`. With `with_double_underscore`, `__internal` and `__malloc` too. A file name declared in tier 1 and tier 3 comes once, tier 1's.
   - `lsp_visible_names_untaken_branch`: a top-level `f` inside an `"if"` unchecked range is left out at an offset outside it, and listed at one inside it.
   - `lsp_declaration_types`: `ships` → `{"[..]Ship", Ship}`; `s` → `{"*Ship", Ship}`; a parameter `rest: ..int` → `{"[]int", -1}`; `Mode` → `names_type`; a module declaration → its module.
-  - `lsp_chain_types` (by name, no edits needed but the text's): `ships[0]` → `Ship`; `ships[0].next` → `*Ship`; `steer(x)` → `*Ship`; `it` in the `for` body → `*Ship`; `ships.count` → `int`; `ships.data` → `*Ship`; `s.id` (through `using entity`) → `int`; `OS` → `Operating_System`, `names_type` false; `unknown.x` → false.
-  - `lsp_chain_evidence`: a `types` entry `[file, 10, 20, "Box(int)", -1]` on text `make(int)` at 10 answers that chain with no edits; with an edit inside [10, 20) it doesn't, and the chain is resolved by name (`make`, a generic with no `result`: false).
+  - `lsp_chain_types` (by name, no edits needed but the text's): `ships[0]` → `Ship`; `ships[0].next` → `*Ship`; `steer(x)` → `*Ship`; `it` in the `for` body → `*Ship`; `ships.count` → `int`; `ships.data` → `*Ship`; `s.id` (through `using entity`) → `int`; `OS` → `Operating_System`, `names_type` false; `context` → `{"Context", Preload's Context}`, `names_type` false; `context.allocator` → `{"Allocator", Allocator}`; `unknown.x` → false.
+  - `lsp_chain_evidence`: a `types` entry `[file, 10, 20, "Box(int)"]` (no declaration: the index leaves it out, and `lsp_index_read` refuses a fifth item of -1) on text `make(int)` at 10 answers that chain with no edits; with an edit inside [10, 20) it doesn't, and the chain is resolved by name (`make`, a generic with no `result`: false).
   - `lsp_members_of`:
     - `Ship` value → `entity` (order 0), `mode` (1), `next` (2), then `id` (`through_using`); `*Ship` → the same; `**Ship` → none;
     - `[..]Ship` → `count: int`, `data: *Ship`, `allocated: int`, `allocator: Allocator`; `[3]int` and `string` → `count`, `data`;
@@ -472,8 +472,9 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
     - `E(4, 24:17-25:18, "")`; `E(5, 24:17-24:17, "\n    steer(ships[0], .")`; `C(6, 25, 21)` → `L(true, FAST and SLOW as in 3, ranges 25:21-25:21)` (by `steer`'s name; its `parameter_types`);
     - `E(6, 24:17-25:21, "")`; `E(7, 24:17-24:17, "\n    sh")`; `C(7, 25, 6)` → `L(true, IT(shape, 6, "shape: Shape", "0shape", 25:4-25:6, 479), IT(ships, 6, "ships: [..]Ship", "0ships", ..., 420), IT(Shape, 22, "Shape :: union #tagged { circle: float32; empty: void; }", "1Shape", ..., 217), IT(Ship, 22, "Ship :: struct { using entity: Entity; mode: Mode; next: *Ship; }", "1Ship", ..., 108), KW(push_context, "5push_context", 25:4-25:6))`: `count`, declared below, isn't there;
     - `E(8, 24:17-25:6, "")`; `E(9, 27:21-27:21, "\n        case .")`; `C(8, 28, 14)` → `L(true, IT(circle, 5, "circle: float32", "00000", 28:14-28:14, 242), IT(empty, 5, "empty: void", "00001", ..., 259))`;
-    - `E(10, 27:21-28:14, "")`; `E(11, 0:0-0:0, "#lo\n")`; `C(9, 0, 3)` → `L(true, KW(#load, "5#load", 0:0-0:3))` (`#caller_location` matches `lo` too, but starts nothing);
-    - `C(10, 1, 5)`, inside `// How fast a ship goes.`, now line 1 → `A(10, null)`.
+    - `E(10, 27:21-28:14, "")`; `E(11, 24:17-24:17, "\n    context.")`; `C(9, 25, 12)` → `L(true, ...)` with Preload's `Context`'s three fields (Settled 2), each `{"label":NAME,"kind":5,"detail":DISPLAY,"sortText":S,"textEdit":{"range":R(25:12-25:12),"newText":NAME},"data":{"uri":"@MODULES@/Preload/module.rig","at":N}}`: `allocator`, `"allocator: Allocator"`, `"00000"`; `temporary_storage`, `"temporary_storage: *Temporary_Storage"`, `"00001"`; `allocation_location`, `"allocation_location: Source_Code_Location"`, `"00002"`; N their names' offsets in Preload's `module.rig` (14007, 14029 and 14068 at `a5413765`; read them again from the file);
+    - `E(12, 24:17-25:12, "")`; `E(13, 0:0-0:0, "#lo\n")`; `C(10, 0, 3)` → `L(true, KW(#load, "5#load", 0:0-0:3))` (`#caller_location` matches `lo` too, but starts nothing);
+    - `C(11, 1, 5)`, inside `// How fast a ship goes.`, now line 1 → `A(11, null)`.
   - **Session `completion_resolve`**, `I(completion, DOC, {"check":"onSave"})`, didOpen v1, `E(2, 24:17-24:17, "\n    ships[0].")`, `C(3, 25, 13)` → as `completion`'s `C(4)`; then `completionItem/resolve` with:
     - `next`'s item as answered → it with `,"documentation":{"kind":"markdown","value":"The next in its fleet."}` after `data`;
     - `mode`'s → as given (no comment);
@@ -484,6 +485,7 @@ It imports nothing, so Preload's are the only names not its own. Probed: no diag
     - `lsp_completion_first_program_that_holds`: two programs `a.rig` and `b.rig` load `w.rig`; `a.json`'s hash for it stale, `b.json`'s right with a local `zebra` in `w.rig`'s procedure: `zeb|` there lists `zebra`.
     - `lsp_completion_untaken_branch_last`: `a.json` has the place in an `"if"` unchecked range, `b.json` not: `b`'s scopes answer.
     - `lsp_completion_module`: `main.json` with `J :: #import "shapes"` (a module declaration whose string targets file 2) and file 2's `export` `Circle` and `module` `Hidden`: `J.|` → `Circle` alone, `isIncomplete` false with the text the index read.
+    - `lsp_completion_context` (Settled 2): an index whose Preload declares `Context` with its three fields: `context.|` in a body → `allocator`, `temporary_storage`, `allocation_location`, in that order, `isIncomplete` false; `context.allocator.|` → `Allocator`'s fields.
     - `lsp_completion_in_a_string`: `print("a.|` → `null`.
     - `lsp_completion_resolve_after_a_check`: an item's `data` from one index; a newer index (the stand-in answering again after an edit above the declaration, `index DIR 300`) has it moved: resolve finds it by its place now and gives its comment.
     - `lsp_completion_resolve_params`: params `5` → `{"code":-32602,"message":"completionItem/resolve's params must be a completion item"}`; a completion with no position → `textDocument/completion's params need a textDocument with a uri and a position`.
