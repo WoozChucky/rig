@@ -20,7 +20,9 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # milestone/macos: the branch Rig on macOS is built on, where its pull
+    # requests and main's merges land until it's merged into main.
+    branches: [main, milestone/macos]
   pull_request:
 
 jobs:

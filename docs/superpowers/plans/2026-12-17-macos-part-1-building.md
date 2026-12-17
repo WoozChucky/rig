@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `./build.sh` builds `rig`, the unit tests and the test runner on an Apple Silicon Mac, and a required `macos` CI job runs both suites there, with the cases that can't pass yet named in `tests/macos-pending`.
+**Goal:** `./build.sh` builds `rig`, the unit tests and the test runner on an Apple Silicon Mac, and a `macos` CI job runs both suites there, with the cases that can't pass yet named in `tests/macos-pending`.
 
 **Architecture:** `scripts/get_llvm.sh` and `build.sh` learn Darwin. The host gets a third value (`HOST_IS_MACOS`, `HOST_IS_LINUX`). The POSIX files (`os_linux.cpp`, `net_linux.cpp`, `lsp_os_linux.cpp`, `tests/runner.cpp`) compile and work on macOS, with the few Linux-only calls replaced where macOS lacks them. A pending list lets the macOS job be green and required from now on, while later parts make the listed cases pass. Programs are still built for Linux's target on macOS in this part (part 2 adds macOS's), so nearly every end-to-end case is pending.
 
@@ -176,7 +176,7 @@ git add tests/macos-pending .github/workflows/ci.yml
 git commit -m "CI on macOS: build, unit tests and the suite, with its pending list"
 ```
 
-### After merge (a maintainer, once)
+### After merge into `milestone/macos` (a maintainer, once)
 
-- Make `macos` a required status check of `main`, beside `linux`.
+- `macos` becomes a required status check of `main` when the milestone's branch is merged into `main`, not before.
 - Roadmap: create milestone "8: macOS"; rename "8: Rig's own x86-64 backend" to "9: Rig's own x86-64 backend"; update issue #85's table and add "Milestone 8, in parts" pointing to the design.

@@ -61,9 +61,10 @@ a program (lldb, and VS Code). The test suite runs on macOS in CI and passes, as
 
 A milestone of its own on the roadmap (#85): **8, macOS**, after Tools (7). Rig's own x86-64 backend, not started,
 moves from 8 to 9 (its GitHub milestone renamed "9: Rig's own x86-64 backend", the roadmap's table updated), so the
-port ships as **0.8.0**. Its parts land on `main` one by one, each with its tests and its part of the specification,
-behind CI on Linux and macOS and a local run on Windows (Testing, below); it is released as a whole when the last part
-is in (CONTRIBUTING.md, "Releasing").
+port ships as **0.8.0**. Its parts land one by one on the milestone's branch, `milestone/macos`, each by a pull
+request with its tests and its part of the specification, behind CI on Linux and macOS and a local run on Windows
+(Testing, below). `main` is merged into the branch regularly while the milestone isn't done, so it never drifts far;
+the branch is merged into `main` when the last part is in, and released as a whole (CONTRIBUTING.md, "Releasing").
 
 ### The parts, in order
 
@@ -73,7 +74,7 @@ is in (CONTRIBUTING.md, "Releasing").
    - The host is a third: `HOST_IS_MACOS` beside `HOST_IS_WINDOWS` (src/base.h), and every `HOST_IS_WINDOWS ? ... :`
      that means "else Linux" is looked at.
    - A `macos` job in `ci.yml` on `macos-15` (GitHub-hosted, arm64) builds, runs the unit tests and the suite with its
-     pending list (Testing, below), and is a required check.
+     pending list (Testing, below).
 2. **Hello world.**
    - The target `TARGET_MACOS_ARM64`, triple `arm64-apple-macosx14.0`, and `Operating_System`'s third member,
      `MACOS :: 3` (spec 3.x, `OS` and `#if`).
@@ -136,7 +137,8 @@ is in (CONTRIBUTING.md, "Releasing").
 - **CI from part 1.** The runner learns the host `macos` in part 1, not part 6, and the macOS job runs the whole suite
   from then on, with a list of the cases not expected to pass yet on macOS (`tests/macos-pending`, one case per line),
   which every part shrinks and part 9 empties; a listed case that passes is an error, so the list can't go stale. The
-  job is a required check from part 1.
+  job runs on every pull request to the milestone's branch and every push to it, and becomes a required check of
+  `main` when the branch is merged there.
 - **Windows** has no CI, as now (CONTRIBUTING.md): every part that touches shared code (the host checks, `c_abi.cpp`,
   the runner, Basic's `#if`s) runs the whole suite on Windows before it is pushed, as every change does today. Linux
   stays in CI.
