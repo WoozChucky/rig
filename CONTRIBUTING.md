@@ -24,7 +24,7 @@ scripts/get_llvm.sh
 bin/rig version
 ```
 
-**macOS** (Apple Silicon; LLVM has no release for Intel Macs) needs Apple's Command Line Tools, whose SDK clang compiles and links against (`xcode-select --install`), and then the same three lines as Linux: `get_llvm.sh` fetches LLVM's macOS release into `deps/llvm-macos`. Rig on macOS is being built in parts (milestone 8): today it builds and runs its tests there, and builds programs for Linux; the tests it can't pass yet are listed in `tests/macos-pending` (below).
+**macOS** (Apple Silicon; LLVM has no release for Intel Macs) needs Apple's Command Line Tools, whose SDK clang compiles and links against (`xcode-select --install`), and then the same three lines as Linux: `get_llvm.sh` fetches LLVM's macOS release into `deps/llvm-macos`. On macOS Rig builds and runs its tests, and builds programs for Linux; the tests it can't pass there yet are listed in `tests/macos-pending` (below).
 
 `rig version` prints which compiler it is: `rig 0.1.0 (3f9c2a1b7d4e 2026-11-13) LLVM 23.1.5`, Rig's version, the commit it was built from with the commit's date, and the pinned LLVM release's version; `rig version --verbose` adds a line for each part (section 10.1 of [the specification](docs/rig-spec.md#101-the-rig-command)).
 

@@ -1038,7 +1038,7 @@ TEST(interp_procedure_values) {
     CHECK(VirtualQuery(range, &info, sizeof info) == sizeof info);
     CHECK_EQ(info.State, MEM_FREE);
 #else
-    unsigned char resident;
+    Mincore_Vector resident;
     CHECK(mincore(range, 1, &resident) == -1 && errno == ENOMEM);
 #endif
     arena_free(&a);
@@ -1939,7 +1939,23 @@ TEST(interp_bounds_checks_are_on_at_compile_time) {
     arena_free(&a);
 }
 
+// The call thunks are x86-64's (thunk.cpp): on another processor (arm64) a
+// test that calls one skips, and the symbol is a stand-in no test reaches.
+#if defined(__x86_64__)
+#define THUNK_TEST_NEEDS_THE_THUNK() ((void)0)
+#else
+#define THUNK_TEST_NEEDS_THE_THUNK()                \
+    do {                                            \
+        test_skip("the call thunk is x86-64's");    \
+        return;                                     \
+    } while (0)
+extern "C" void rig_thunk_call(Thunk_Call *) {
+    RIG_ASSERT(false);
+}
+#endif
+
 TEST(interp_a_run_meeting_no_case) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A run whose #complete switch meets a value no case has stops with the
     // no-case message alone, its "PATH:L:C: runtime error: " left out (the
     // panic's c), and frames in the source's procedures only, pick at the
@@ -2089,6 +2105,7 @@ static void thunk_test_snprintf(Thunk_Test_Args *args, char *text, const char *e
 }
 
 TEST(thunk_calls_snprintf_past_the_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A variadic call with integers and doubles mixed past every register.
     // The thunk keeps the stack 16-aligned at the call by padding it when
     // the stack arguments are an even number, so each host runs with an
@@ -2125,6 +2142,7 @@ TEST(thunk_calls_snprintf_past_the_registers) {
 }
 
 TEST(thunk_passes_a_variadic_double_in_a_register) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // snprintf(text, size, "%f %d", 2.5, 7): the double is the fourth
     // argument, in r9 and xmm3 on Windows. A variadic callee reads it from
     // the integer register, so the thunk must put it in both. On SysV it is
@@ -2138,6 +2156,7 @@ TEST(thunk_passes_a_variadic_double_in_a_register) {
 }
 
 TEST(thunk_reuses_a_call_and_its_stack) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // One Thunk_Call and one stack array for three calls, as a caller may
     // keep them: each thunk_place empties the stack and rewrites every
     // argument field, so nothing the call before left remains. Windows: 14
@@ -2197,6 +2216,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
 }
 
 TEST(thunk_calls_strlen) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     Thunk_Test_Args args = {};
     thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello, thunk");
     CHECK_EQ(thunk_test_call((void *)&strlen, &args, IR_I64), 12);
@@ -2206,6 +2226,7 @@ TEST(thunk_calls_strlen) {
 }
 
 TEST(thunk_float_results) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // An f32 result is xmm0's low 32 bits, an f64 all 64, and an f32
     // argument goes in an xmm register's low 32. C++'s <math.h> overloads
     // some of these, so each is taken as the one C function it is.
@@ -2241,6 +2262,7 @@ static double thunk_test_mixed(u64 a, float b, u64 c, double d) {
 }
 
 TEST(thunk_passes_fixed_float_parameters) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // Four doubles: xmm0 to xmm3 on both hosts. On Windows snprintf, being
     // variadic, reads its doubles from the integer registers, so only a
     // fixed-parameter callee shows that xmm2 and xmm3 are loaded.
@@ -2306,6 +2328,7 @@ static const u64 THUNK_TEST_S8_WIDENED = 0xFFFFFFFFFFFFFFFB, THUNK_TEST_S16_WIDE
 #endif
 
 TEST(thunk_narrow_results_and_arguments) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // -5 as an s8 is 0xFB, canonical; negated it's 5.
     Thunk_Test_Args args = {};
     thunk_test_add(&args, IR_I8, 0xFB, IR_EXT_SIGN);
@@ -2582,6 +2605,7 @@ template <typename T> static T thunk_test_host([[maybe_unused]] T windows, [[may
 }
 
 TEST(thunk_passes_structs_by_value) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // Structs as the classifier says the host's C passes them, laid out by
     // thunk_place and read by clang-built C: pieces in registers, a copy on
     // the stack (byval, SysV), or a ptr to the caller's copy (Windows). On
@@ -2740,6 +2764,7 @@ static void thunk_test_make(Arena *a, Ast_File *f, void *function, const char *t
 }
 
 TEST(thunk_returns_two_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A struct's pieces come back in registers, and both are read: on SysV
     // an integer and a float in rax and xmm0, whichever comes first, two
     // integers in rax and rdx, two doubles in xmm0 and xmm1. On Windows an
@@ -2814,6 +2839,7 @@ static void thunk_test_past_the_registers_whole(u64, u64, u64, u64, u64, u64, u6
 }
 
 TEST(thunk_passes_fixed_parameters_past_the_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A fixed-parameter (not variadic) callee reads each stack argument as
     // its own type: SysV's 7th integer and 9th double, and the s8, s16 and
     // f32 after them. Windows: 15 on the stack, every one past the 4th;
@@ -2887,6 +2913,7 @@ static void thunk_test_call_many(void *data) {
 }
 
 TEST(thunk_pushes_its_stack_arguments_in_order) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A new thread's stack on Windows has only its top pages committed, with
     // a guard page below them: touching the guard page commits it and puts
     // the guard on the page below, but a write further down, past it, is an
@@ -2934,6 +2961,7 @@ static void thunk_test_trace(Thunk_Test_Trace *trace) {
 }
 
 TEST(thunk_unwinds_through_the_thunk) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // The thunk's unwind information lets an unwinder step from the C
     // function, through the thunk, to its caller. The same function traced
     // from here directly and through the thunk sees the same frames, with
@@ -2962,6 +2990,10 @@ TEST(thunk_unwinds_through_the_thunk) {
         for (s64 i = 2; i < direct.count; i++) CHECK(through.frames[i + 1] == direct.frames[i]);
     }
 }
+
+// The thunks are x86-64's: on another processor (arm64) the two tests of
+// their registers below skip.
+#if defined(__x86_64__)
 
 // The thunk's caller's registers, as the caller had them at the call or as
 // an unwinder recovers them from inside the callee: the thunk's caller's
@@ -3154,6 +3186,18 @@ TEST(thunk_keeps_the_callers_registers) {
     CHECK_EQ(call.rax, 5);
     for (s64 i = 0; i < THUNK_TEST_KEPT; i++) CHECK_EQ(kept[i], expected[i]);
 }
+
+#else
+
+TEST(thunk_unwinds_the_callers_registers) {
+    test_skip("the call thunk is x86-64's");
+}
+
+TEST(thunk_keeps_the_callers_registers) {
+    test_skip("the call thunk is x86-64's");
+}
+
+#endif
 
 // ---------------------------------------------------------------------------
 // Interpreted code calling C: foreign procedures and their values, found by
@@ -3703,7 +3747,9 @@ TEST(interp_finds_c_functions_by_name) {
     CHECK(os_find_c_function(str("printf")) != nullptr);
     CHECK(os_find_c_function(str("__tls_get_addr")) != nullptr);
     CHECK(interp_test_c_function("atexit") == (void *)&atexit);
+#ifndef __APPLE__
     CHECK(interp_test_c_function("at_quick_exit") == (void *)&at_quick_exit);
+#endif
     CHECK(interp_test_c_function("pthread_atfork") == (void *)&pthread_atfork);
     double (*root)(double) = (double (*)(double))os_find_c_function(str("sqrt"));
     CHECK(root != nullptr);

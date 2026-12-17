@@ -1,12 +1,13 @@
-// lsp_os_linux.cpp: lsp_os.h on Linux, through POSIX calls. It comes after
+// lsp_os_linux.cpp: lsp_os.h on Linux, and on macOS (__APPLE__ where they
+// differ), through POSIX calls. It comes after
 // os_linux.cpp in the unity build and calls its static helpers:
 // milliseconds_now for the clock, Thread_Start for a thread's function,
-// os_compiler_c_locale for the reasons' words, and os_fail and
+// os_c_error_message for the reasons' words, os_pipe2,
+// os_writes_without_sigpipe, os_take_pending_sigpipe and
+// os_signal_when_parent_ends, and os_fail and
 // os_last_error for the reasons os_error_message gives.
 
 #include "lsp_os.h"
-
-#include <sys/prctl.h>  // prctl, for lsp_check_stdio's death signal
 
 struct Lsp_Lock {
     pthread_mutex_t mutex;
@@ -15,13 +16,16 @@ struct Lsp_Lock {
 
 // The condition variable waits on CLOCK_MONOTONIC, lsp_milliseconds'
 // clock: on the default, the time of day, a wait would end early or late
-// when the time was set.
+// when the time was set. macOS has no pthread_condattr_setclock: there
+// lsp_wait waits for a length of time instead, which no setting moves.
 Lsp_Lock *lsp_lock_make() {
     Lsp_Lock *lock = (Lsp_Lock *)heap_realloc(nullptr, sizeof(Lsp_Lock));
     pthread_mutex_init(&lock->mutex, nullptr);
     pthread_condattr_t attributes;
     pthread_condattr_init(&attributes);
+#ifndef __APPLE__
     pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
     pthread_cond_init(&lock->wake, &attributes);
     pthread_condattr_destroy(&attributes);
     return lock;
@@ -51,6 +55,11 @@ void lsp_wait(Lsp_Lock *lock, s64 milliseconds) {
         pthread_cond_wait(&lock->wake, &lock->mutex);
         return;
     }
+#ifdef __APPLE__
+    struct timespec length = {(time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000};
+    pthread_cond_timedwait_relative_np(&lock->wake, &lock->mutex, &length);
+    return;
+#endif
     struct timespec until;
     clock_gettime(CLOCK_MONOTONIC, &until);
     until.tv_sec += (time_t)(milliseconds / 1000);
@@ -101,8 +110,22 @@ s32 lsp_processor_count() {
 // readlink says nothing of the room a path needs: given too little, it
 // fills it all. So the room doubles until the path is shorter, up to
 // PATH_MAX's 4096 bytes and well past.
+//
+// On macOS it's the path the program was started by, made real, as
+// os_executable_directory has it.
 bool lsp_executable_path(Arena *a, String *path) {
     *path = {};
+#ifdef __APPLE__
+    char started[4096], real[4096];
+    uint32_t size = sizeof started;
+    if (_NSGetExecutablePath(started, &size) != 0) {
+        errno = ENAMETOOLONG;
+        return os_fail();
+    }
+    if (!realpath(started, real)) return os_fail();
+    *path = string_copy(a, str(real));
+    return true;
+#endif
     for (size_t capacity = 256; capacity <= 65536; capacity *= 2) {
         char *bytes = (char *)heap_realloc(nullptr, capacity);
         ssize_t n = readlink("/proc/self/exe", bytes, capacity);
@@ -125,7 +148,7 @@ struct Lsp_Stop {
 // polled, never read, so it stays readable.
 Lsp_Stop *lsp_stop_make() {
     int ends[2];
-    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) < 0) {
+    if (os_pipe2(ends, O_CLOEXEC | O_NONBLOCK) < 0) {
         os_fail();
         return nullptr;
     }
@@ -152,11 +175,9 @@ void lsp_stop_free(Lsp_Stop *stop) {
 // strerror's sentence for `code`, in the "C" locale's words, as
 // os_error_message gives os_last_error's: lsp_run_child gives its reason
 // with its result, the worker's own errno made a sentence on the worker's
-// thread. strerror_l is safe on any thread.
+// thread. os_c_error_message is safe on any thread.
 static String child_error_reason(Arena *a, int code) {
-    locale_t c_locale = os_compiler_c_locale();
-    const char *message = c_locale ? strerror_l(code, c_locale) : strerror(code);
-    return string_copy(a, str(message));
+    return os_c_error_message(a, code);
 }
 
 // Closes each descriptor that is open, and marks it closed.
@@ -253,12 +274,13 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // child gets as 0, 1 and 2, so only those survive into it.
     int fds[6] = {-1, -1, -1, -1, -1, -1};  // the stdin, stdout and stderr pipes' read and write ends
     int *in_pipe = fds, *out_pipe = fds + 2, *err_pipe = fds + 4;
-    if (pipe2(in_pipe, O_CLOEXEC) < 0 || pipe2(out_pipe, O_CLOEXEC) < 0 || pipe2(err_pipe, O_CLOEXEC) < 0) {
+    if (os_pipe2(in_pipe, O_CLOEXEC) < 0 || os_pipe2(out_pipe, O_CLOEXEC) < 0 || os_pipe2(err_pipe, O_CLOEXEC) < 0) {
         int error = errno;
         close_descriptors(fds, 6);
         *why = child_error_reason(a, error);
         return CHILD_NOT_STARTED;
     }
+    os_writes_without_sigpipe(in_pipe[1]);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, in_pipe[0], 0);
@@ -273,7 +295,8 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     // and a program would inherit that too.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
+                                                  OS_SPAWN_CLOEXEC_DEFAULT);
     posix_spawnattr_setpgroup(&attributes, 0);
     sigset_t none, pipe_signal;
     sigemptyset(&none);
@@ -406,10 +429,7 @@ Child_End lsp_run_child(Arena *a, Array<String> argv, String directory, String i
     close_descriptors(&polled[0].fd, 1);
     close_descriptors(&polled[1].fd, 1);
     close_descriptors(&polled[2].fd, 1);
-    if (broken_pipe) {
-        struct timespec now = {0, 0};
-        sigtimedwait(&pipe_signal, nullptr, &now);
-    }
+    if (broken_pipe) os_take_pending_sigpipe(&pipe_signal);
     pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
 
     result->timed_out = end == CHILD_TIMED_OUT;
@@ -500,7 +520,7 @@ bool lsp_check_stdio(Lsp_Check_Out **out) {
     struct sigaction gone = {};
     gone.sa_handler = lsp_check_parent_gone;
     sigemptyset(&gone.sa_mask);
-    if (sigaction(SIGTERM, &gone, nullptr) != 0 || prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) return os_fail();
+    if (sigaction(SIGTERM, &gone, nullptr) != 0 || !os_signal_when_parent_ends(SIGTERM)) return false;
     // An orphan's new parent is init, or a subreaper, so not always 1.
     if (getppid() != server) {
         errno = ESRCH;

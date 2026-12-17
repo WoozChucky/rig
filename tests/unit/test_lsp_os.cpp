@@ -737,7 +737,7 @@ TEST(lsp_server_gives_checks_its_pid) {
     const char *program = string_cstr(&a, unit_tests_path(&a));
     char *argv[] = {(char *)program, (char *)"--lsp-server", nullptr};
     int in[2] = {-1, -1}, err[2] = {-1, -1};
-    CHECK(pipe2(in, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0);
+    CHECK(os_pipe2(in, O_CLOEXEC) == 0 && os_pipe2(err, O_CLOEXEC) == 0);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, in[0], 0);

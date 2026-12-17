@@ -31,6 +31,18 @@ static const bool HOST_IS_WINDOWS = true;
 #else
 static const bool HOST_IS_WINDOWS = false;
 #endif
+// The other two hosts Rig builds on, asked the same way: Linux, and macOS
+// (Apple Silicon). Exactly one of the three is true.
+#ifdef __linux__
+static const bool HOST_IS_LINUX = true;
+#else
+static const bool HOST_IS_LINUX = false;
+#endif
+#ifdef __APPLE__
+static const bool HOST_IS_MACOS = true;
+#else
+static const bool HOST_IS_MACOS = false;
+#endif
 
 // ---------------------------------------------------------------------------
 // Arena

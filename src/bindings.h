@@ -43,9 +43,11 @@
 // gives itself (the pinned release's file is libclang.so.23.1.5, with
 // libclang.so.23.1 a link to it). Made from the pinned LLVM's version, so
 // changing the version moves it. The runner's no_libclang_test names it
-// too.
+// too. On macOS it's libclang.dylib, the one file LLVM's macOS release has.
 #ifdef _WIN32
 #define LIBCLANG_FILE "libclang.dll"
+#elif defined(__APPLE__)
+#define LIBCLANG_FILE "libclang.dylib"
 #else
 #define LIBCLANG_FILE \
     "libclang.so." BINDINGS_STRINGIZE(LLVM_VERSION_MAJOR) "." BINDINGS_STRINGIZE(LLVM_VERSION_MINOR)

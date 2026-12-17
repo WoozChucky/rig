@@ -1161,11 +1161,11 @@ static const char *nested_source(Arena *a, const char *before, const char *open,
     s64 count = (s64)strlen(before) + n * (open_count + close_count) + (s64)strlen(middle) + (s64)strlen(after);
     char *text = (char *)arena_alloc(a, count + 1, 1);
     char *at = text;
-    at += sprintf(at, "%s", before);
-    for (s64 i = 0; i < n; i++) at += sprintf(at, "%s", open);
-    at += sprintf(at, "%s", middle);
-    for (s64 i = 0; i < n; i++) at += sprintf(at, "%s", close);
-    sprintf(at, "%s", after);
+    at += test_sprintf(at, "%s", before);
+    for (s64 i = 0; i < n; i++) at += test_sprintf(at, "%s", open);
+    at += test_sprintf(at, "%s", middle);
+    for (s64 i = 0; i < n; i++) at += test_sprintf(at, "%s", close);
+    test_sprintf(at, "%s", after);
     return text;
 }
 
@@ -2102,11 +2102,11 @@ TEST(deep_types_are_named_in_messages) {
     // and the last one's type, ten thousand levels deep, is named.
     const s64 LOCALS = 10000;
     char *text = (char *)arena_alloc(&a, (u64)(LOCALS * 32 + 256), 1);
-    char *at = text + sprintf(text, "main :: () {\n    p0 := 0;\n");
-    for (s64 i = 1; i <= LOCALS; i++) at += sprintf(at, "    p%lld := *p%lld;\n", (long long)i, (long long)(i - 1));
-    sprintf(at, "    x := p%lld;\n}\n", (long long)LOCALS);
+    char *at = text + test_sprintf(text, "main :: () {\n    p0 := 0;\n");
+    for (s64 i = 1; i <= LOCALS; i++) at += test_sprintf(at, "    p%lld := *p%lld;\n", (long long)i, (long long)(i - 1));
+    test_sprintf(at, "    x := p%lld;\n}\n", (long long)LOCALS);
     CHECK(builds(&a, text));
-    sprintf(at, "    x : int = p%lld;\n}\n", (long long)LOCALS);
+    test_sprintf(at, "    x : int = p%lld;\n}\n", (long long)LOCALS);
     const char *deepest = nested_source(&a, "", "*", LOCALS, "int", "", "");
     CHECK_STR(check_source(&a, text),
               string_cstr(&a, string_printf(&a, "%lld:15: a value of type '%s' doesn't convert to 'int' implicitly\n",
@@ -2143,9 +2143,9 @@ TEST(deep_types_of_globals_and_mixed_names) {
 // and so on. Returns the end of what it wrote.
 static char *else_if_arms(char *at, s64 arms, const char *indent, const char *body) {
     for (s64 i = 0; i < arms; i++) {
-        at += sprintf(at, "%s%sif x == %lld { ", indent, i ? "else " : "", (long long)i);
-        at += sprintf(at, body, (long long)i);
-        at += sprintf(at, " }\n");
+        at += test_sprintf(at, "%s%sif x == %lld { ", indent, i ? "else " : "", (long long)i);
+        at += test_sprintf(at, body, (long long)i);
+        at += test_sprintf(at, " }\n");
     }
     return at;
 }
@@ -2164,20 +2164,20 @@ TEST(else_if_chains_of_10000_arms) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(3 * ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "putchar :: (c: s32) -> s32 #foreign libc;\n"
+    at += test_sprintf(at, "putchar :: (c: s32) -> s32 #foreign libc;\n"
                       "pick :: (x: int) -> int {\n");
     at = else_if_arms(at, ARMS, "    ", "return %lld;");
-    at += sprintf(at, "    else { return -1; }\n"
+    at += test_sprintf(at, "    else { return -1; }\n"
                       "}\n"
                       "set :: (x: int) -> int {\n"
                       "    r := -1;\n");
     at = else_if_arms(at, ARMS, "    ", "r = %lld;");
-    at += sprintf(at, "    return r;\n"
+    at += test_sprintf(at, "    return r;\n"
                       "}\n"
                       "find :: (x: int) -> int {\n"
                       "    while true {\n");
     at = else_if_arms(at, ARMS, "        ", "return %lld;");
-    at += sprintf(at, "        else { break; }\n"
+    at += test_sprintf(at, "        else { break; }\n"
                       "    }\n"
                       "    return -1;\n"
                       "}\n"
@@ -2206,10 +2206,10 @@ TEST(else_if_chains_of_10000_arms) {
     // break in the chain's last else, ten thousand arms down, for the
     // message to be there; and the same loop without the break never ends.
     for (int has_break = 0; has_break < 2; has_break++) {
-        at = text + sprintf(text, "lost :: (x: int) -> int {\n"
+        at = text + test_sprintf(text, "lost :: (x: int) -> int {\n"
                                   "    while true {\n");
         at = else_if_arms(at, ARMS, "        ", "");
-        sprintf(at,
+        test_sprintf(at,
                 "        else { %s }\n"
                 "    }\n"
                 "}\n"
@@ -7267,13 +7267,13 @@ TEST(a_walk_follows_10000_arms_along_a_loop) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(2 * ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "f :: () {\n");
+    at += test_sprintf(at, "f :: () {\n");
     at = else_if_arms(at, ARMS, "    ", "g(%lld);");
-    at += sprintf(at, "    else { }\n");
+    at += test_sprintf(at, "    else { }\n");
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "    %s#if X == %lld { g(%lld); }\n", i ? "else " : "", (long long)i, (long long)i);
+        at += test_sprintf(at, "    %s#if X == %lld { g(%lld); }\n", i ? "else " : "", (long long)i, (long long)i);
     }
-    sprintf(at, "}\n");
+    test_sprintf(at, "}\n");
     Token_List *list = src(text);
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 0);

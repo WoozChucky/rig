@@ -6610,7 +6610,7 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
     // Each pipe closed on exec, so no other program the runner starts holds
     // an end of it; the child's dup2s clear the flag on its own copies.
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
-    bool piped = pipe2(in, O_CLOEXEC) == 0 && pipe2(out, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0;
+    bool piped = os_pipe2(in, O_CLOEXEC) == 0 && os_pipe2(out, O_CLOEXEC) == 0 && os_pipe2(err, O_CLOEXEC) == 0;
     if (out[0] >= 0) close(out[0]);  // before rig lsp starts, so no write of its can succeed
     pid_t pid = piped ? fork() : -1;
     if (pid == 0) {
@@ -8392,7 +8392,8 @@ static String rig_test_stopped_test(Arena *a, String rig) {
     // blocked.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
+                                                  OS_SPAWN_CLOEXEC_DEFAULT);
     posix_spawnattr_setpgroup(&attributes, 0);
     sigset_t no_signals, pipe_signal;
     sigemptyset(&no_signals);

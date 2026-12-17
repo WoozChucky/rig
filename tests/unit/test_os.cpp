@@ -1755,7 +1755,7 @@ TEST(os_reserve_inaccessible_gives_untouchable_addresses) {
         // mincore fails with ENOMEM on a page that isn't mapped, and
         // answers for one that is, even one nothing can touch.
         u8 *last_page = first + SIZE - (u64)sysconf(_SC_PAGESIZE);
-        unsigned char resident;
+        Mincore_Vector resident;
         CHECK_EQ(mincore(last_page, 1, &resident), 0);
 #endif
         os_release_inaccessible(first, SIZE);

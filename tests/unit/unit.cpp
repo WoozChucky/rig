@@ -54,7 +54,6 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <sys/prctl.h>     // prctl, for --in-file's death signal
 #include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
 #endif
 
@@ -99,6 +98,16 @@ void test_check_str(const char *file, int line, const char *check, String actual
 void test_check_str(const char *file, int line, const char *check, const char *actual, const char *expected) {
     String s = {(const u8 *)actual, actual ? (s64)strlen(actual) : 0};
     test_check_str(file, line, check, s, expected);
+}
+
+// vsnprintf with all the room an int can count: the caller sized the
+// buffer, as for sprintf.
+int test_sprintf(char *at, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(at, INT_MAX, format, args);
+    va_end(args);
+    return n;
 }
 
 void test_skip(const char *why) {
@@ -183,7 +192,13 @@ static long long start_helper(const char *mode, const char *seconds, bool stderr
     CloseHandle(process.hThread);
     return (long long)process.dwProcessId;
 #else
-    char self[] = "/proc/self/exe";
+    // This program's own file: /proc/self/exe's link on Linux, the path
+    // it was started by on macOS.
+    char self[4096] = "/proc/self/exe";
+#ifdef __APPLE__
+    uint32_t size = sizeof self;
+    if (_NSGetExecutablePath(self, &size) != 0) return 0;
+#endif
     char *child[] = {self, (char *)mode, (char *)seconds, nullptr};
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -192,7 +207,7 @@ static long long start_helper(const char *mode, const char *seconds, bool stderr
         posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
     }
     pid_t spawned;
-    int error = posix_spawn(&spawned, "/proc/self/exe", &actions, nullptr, child, environ);
+    int error = posix_spawn(&spawned, self, &actions, nullptr, child, environ);
     posix_spawn_file_actions_destroy(&actions);
     return error ? 0 : (long long)spawned;
 #endif
@@ -1113,7 +1128,7 @@ int main(int argc, char **argv) {
         pid_t parent = named && *named ? (pid_t)strtoll(named, nullptr, 10) : getppid();
         in_file_named_parent = named && *named ? strtoll(named, nullptr, 10) : 0;
         unsetenv("RIG_UNIT_TESTS_PARENT");
-        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) return 1;
+        if (!os_signal_when_parent_ends(SIGKILL) || getppid() != parent) return 1;
 #endif
         setvbuf(stdout, nullptr, _IONBF, 0);
         Test_Run run = {argc >= 4 ? argv[3] : "", argv[2], 0, 0, 0};

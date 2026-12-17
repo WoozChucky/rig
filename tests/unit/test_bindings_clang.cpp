@@ -77,14 +77,18 @@ static const Bind_Decl *bindings_test_decl(const Bindings *b, Decl_Kind kind, co
     return i >= 0 ? &b->decls.data[i] : &none;
 }
 
-// A record's field named `name`, or an empty one, failing the test.
+// A record's field named `name`, or an empty one, of an empty type, so the
+// test goes on, failing the test.
 static C_Field bindings_test_field(const Bind_Decl *d, const char *name) {
     for (s64 i = 0; i < d->fields.count; i++) {
         if (string_eq(d->fields.data[i].name, str(name))) return d->fields.data[i];
     }
     fprintf(stderr, "  no field '%s' in '" STR_FMT "'\n", name, STR_ARG(d->c_name));
     CHECK(false);
-    return {};
+    static C_Type none = {};
+    C_Field field = {};
+    field.type = &none;
+    return field;
 }
 
 // Whether `text` holds `part`.
