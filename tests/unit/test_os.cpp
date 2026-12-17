@@ -3,7 +3,7 @@
 // (--echo-args, --echo-crt-args, --echo-stdin, --cwd, --fail-with,
 // --interleave, --spam, --sleep, --close-and-sleep, --spawn-sleeper,
 // --touch-reserved, --crash-after-two-hooks, --c-call-keeps-errors,
-// --error-mode, and --lsp-child's signals; test_interp.cpp runs
+// --error-mode, --print-variable, and --lsp-child's signals; test_interp.cpp runs
 // --console-capture). The runners and os_error_message are tested on
 // several threads at once too (issue #334), with lsp_os.h's threads and
 // lock.

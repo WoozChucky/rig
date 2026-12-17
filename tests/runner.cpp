@@ -924,14 +924,15 @@
 // tests/run's do, each project's fetch needing the fetch before it and its
 // programs needing its fetch, and the tests that run rig in a directory of
 // their own, which hold no key: the spec's examples, tests/build,
-// tests/test, tests/libraries and tests/bindings, the lock cases, each
-// needing the archives' job, and the lsp sessions and indexes, which write
-// nothing; and tests/network's tests, each holding object:NAME-test and,
-// on Windows, root-libraries, and, with the network lock cases,
-// tests/network, so one runs at a time. Each job runs in an arena of its
-// own, freed once its lines are printed; what one leaves for later jobs
-// (lsp_index_trusted, bad_archives, the memoised builds of fltused_object
-// and gs_program) is copied into runner_arena, under runner_lock.
+// tests/test, tests/libraries and tests/bindings, the lock cases but the
+// network ones, each needing the archives' job, and the lsp sessions and
+// indexes, which write nothing; and tests/network's tests, each holding
+// object:NAME-test and, on Windows, root-libraries, and, with the network
+// lock cases, tests/network, so one runs at a time. Each job runs in an
+// arena of its own, freed once its lines are printed; what one leaves for
+// later jobs (lsp_index_trusted, bad_archives, the memoised builds of
+// fltused_object and gs_program) is copied into runner_arena, under
+// runner_lock.
 //
 // A unity build of its own: just the parts of the compiler it needs (the
 // containers, the operating system layer with its threads and locks, and

@@ -539,13 +539,14 @@ TEST(lsp_child_gets_sigpipe_back) {
 #endif
 
 // unit-tests --run-child-and-wait FILE [HOW] started, its child's pid and
-// its grandchild's awaited in FILE (under .build, named NAME.pid), then the
-// process killed: both must be gone within 5 seconds.
+// its grandchild's awaited in FILE (under .build/tests, named NAME.pid), then
+// the process killed: both must be gone within 5 seconds.
 static void check_child_dies_with_its_runner(const char *name, const char *how) {
     Arena a = arena_make();
     os_make_directory(str(".build"));
+    os_make_directory(str(".build/tests"));
     String file =
-        path_absolute(&a, os_current_directory(&a), string_printf(&a, ".build/%s.pid", name), HOST_IS_WINDOWS);
+        path_absolute(&a, os_current_directory(&a), string_printf(&a, ".build/tests/%s.pid", name), HOST_IS_WINDOWS);
     CHECK(os_remove_tree(file));
 #ifdef _WIN32
     String line = string_printf(&a, "\"" STR_FMT "\" --run-child-and-wait \"" STR_FMT "\" %s",

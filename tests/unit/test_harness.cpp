@@ -323,10 +323,11 @@ TEST(harness_in_file_ends_with_its_parent) {
 TEST(harness_in_file_runs_nothing_when_its_parent_is_gone) {
     // A file's process whose parent ended before it could ask to end with
     // it has another parent already, not the one RIG_UNIT_TESTS_PARENT
-    // names (here pid 1 names it, never this process): it runs nothing,
-    // prints nothing, and exits with 1.
+    // names (here pid 1 names it, or pid 2 when this process is pid 1, as
+    // the program a container starts is: never this process, the file's
+    // process's parent): it runs nothing, prints nothing, and exits with 1.
     Arena a = arena_make();
-    Os_Variable parent = {str("RIG_UNIT_TESTS_PARENT"), str("1"), false};
+    Os_Variable parent = {str("RIG_UNIT_TESTS_PARENT"), str(getpid() == 1 ? "2" : "1"), false};
     os_child_environment(&parent, 1);
     const char *words[] = {"--in-file", __FILE__, "harness_checks_pass"};
     Array<String> argv = harness_command(&a, words, 3);
