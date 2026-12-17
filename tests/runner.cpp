@@ -9837,23 +9837,25 @@ static void add_project_debug_tests(Job_List *list, const Program_Dir *place, s6
 // (modules_before_lock). A fetch needs the test archives' job, `archives`,
 // and the project's programs need its fetch.
 //
-// All in the pool. A program's jobs, its build and run, interpreted run,
-// rig check and debugger run, or its errors' build and rig check, hold its
-// keys as tests/run's and tests/errors' do (hold_program_keys): rig builds
-// it from the root, writing .build/P.obj there, P being the program's file
-// name, which another project's program, or tests/run's, may have too.
-// Each fetch also needs the fetch before it: rig fetch prints only what it
-// fetched into the runner's cache, which every project shares, so a fetch.out
-// leaves out what an earlier project's fetch put there
-// (own_basic_and_library's greet, locked's).
-static void add_project_tests(Job_List *list, s64 archives) {
+// All in the pool. A program's build and run, its interpreted run and its
+// errors' build hold its keys as tests/run's and tests/errors' do
+// (hold_program_keys); its rig check and its debugger run hold object:P, as
+// the rig check sweeps and tests/debug do: rig builds it from the root,
+// writing .build/P.obj there, P being the program's file name, which
+// another project's program, or tests/run's, may have too. Each fetch also
+// needs the fetch before it: rig fetch prints only what it fetched into the
+// runner's cache, which every project shares, so a fetch.out leaves out what
+// an earlier project's fetch put there (own_basic_and_library's greet,
+// locked's). The last fetch is returned, -1 when there's none: once it's
+// done, every tree the projects fetch is in the runner's cache.
+static s64 add_project_tests(Job_List *list, s64 archives) {
     Arena *a = &runner_arena;
     String rig = runner_rig;
     Array<String> names = {};
     if (!os_list_directory(a, str("tests/projects"), &names)) {
         add_failure(list, str("tests/projects"), "tests/projects",
                     string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
-        return;
+        return -1;
     }
     os_make_directory(str(".build/tests/projects"));
     s64 last_fetch = -1;
@@ -9897,6 +9899,7 @@ static void add_project_tests(Job_List *list, s64 archives) {
         }
     }
     array_free(&names);
+    return last_fetch;
 }
 
 // --- C libraries: tests/libraries --------------------------------------------
@@ -16182,12 +16185,16 @@ struct Spec_Test {
 //
 // The examples run in the pool, holding no key: each is written, built or
 // checked in its own directory, SPEC_DIR/LINE, where rig writes all it
-// writes, and the programs, run from the root, write no file. One whose
-// file= blocks give it a rig.lock with a file:// URL, the only libraries a
-// test can fetch being the test archives, needs their job, `archives`. (The
-// locks the specification gives today name github.com's libraries, by
-// checksums no tree has, for the errors that say so.)
-static void add_spec_tests(Job_List *list, s64 archives) {
+// writes, and the programs, run from the root, write no file. An example
+// fetches nothing: rig build and rig check read the libraries its lock names
+// from the runner's cache alone (spec 10.9), which only the projects' fetches
+// fill. So one whose file= blocks give it a rig.lock with a file:// URL,
+// naming the test archives, needs the projects' last fetch, `fetched`
+// (add_project_tests), after which the cache holds every tree it will. (No
+// lock the specification gives today has a file:// URL: two name
+// github.com's libraries by checksums no tree has, for the errors that say
+// so, and one names only the project's own module.)
+static void add_spec_tests(Job_List *list, s64 fetched) {
     Arena *a = &runner_arena;
     String text = {};
     if (!os_read_file(a, str(SPEC), &text)) {
@@ -16242,10 +16249,10 @@ static void add_spec_tests(Job_List *list, s64 archives) {
                            },
                            t);
         job_in_pool(list, job);
-        for (s64 k = 0; k < files.count; k++) {
+        for (s64 k = 0; k < files.count && fetched >= 0; k++) {
             if (same_file_name(files[k]->file_name, str("rig.lock")) &&
                 find_from(files[k]->source, 0, str("file://")) >= 0) {
-                job_need(list, job, archives);
+                job_need(list, job, fetched);
             }
         }
         files.count = 0;
@@ -16629,7 +16636,9 @@ int main(int argc, char **argv) {
     Job_List list = {};
     // The test archives, before any test: the projects' fetches
     // (tests/projects/locked's) fetch from them, and so do the lock cases,
-    // which need this job, as would a spec example whose lock named them.
+    // which need this job. A spec example whose lock named them would need
+    // the projects' last fetch instead, as it reads only the cache the
+    // fetches fill (add_spec_tests).
     s64 archives = add_test(&list, "tests/archives, packed into .build/tests/archives", "archives",
                             [](Job *job, Arena *a) { job_report(job, pack_test_archives(a)); });
     add_directory(&list, rig, "", &RUN_PROGRAMS, run_test, "tests/run", DIRECTORY_PROGRAMS);
@@ -16729,7 +16738,7 @@ int main(int argc, char **argv) {
     add_test(&list, "rig test modules/Testing runs Testing's own tests", "one-off",
              [](Job *job, Arena *a) { job_report(job, testing_own_tests_test(a, runner_rig)); });
     add_network_tests(&list);
-    add_project_tests(&list, archives);
+    s64 fetched = add_project_tests(&list, archives);
     add_library_case_tests(&list);
     add_bindings_case_tests(&list);
     add_test(&list, "rig bindings says an output it can't write, and leaves what was there", "one-off",
@@ -16978,7 +16987,7 @@ int main(int argc, char **argv) {
 #endif
     add_lsp_index_tests(&list);
     add_check_tests(&list);
-    add_spec_tests(&list, archives);
+    add_spec_tests(&list, fetched);
     add_debug_tests(&list);
 
     // Then they run, -j at a time, each printed whole, in the list's order.
