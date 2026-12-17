@@ -8059,10 +8059,13 @@ enum Directory_Jobs {
     DIRECTORY_PROGRAMS,
 };
 
-// The programs that link a dynamic library from the root, DIR/NAME: rig
-// build writes its import library in .build/imports on Windows, its copy
-// in .build/libs/K on Linux, K its place on the link line, so the next
-// such program's would take its place.
+// The programs that link a dynamic library from the root, DIR/NAME: on
+// Windows rig build writes each DLL's import library in .build/imports, a
+// system library's too (ntdll's here), named by K, its place on the link
+// line, so the next such program's would take its place. On Linux only a
+// dynamic library that isn't the system's is copied, into .build/libs/K
+// the same way; a system library goes on the line by its path, so
+// tests/run/system_library writes nothing there.
 static const char *const ROOT_LIBRARY_PROGRAMS[] = {"tests/run/system_library"};
 
 // The keys a job of DIR/NAME's program holds (jobs.h), for what it writes
