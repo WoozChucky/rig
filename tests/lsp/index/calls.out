@@ -31,6 +31,8 @@ declaration calls/main.rig:35:12 p parameter 35:12-35:22 scope 35:35 "p: *Player
 declaration calls/main.rig:36:1 spot procedure 36:1-36:74 export "spot :: (p: *Player) -> int" parameters "p: *Player"
 declaration calls/main.rig:36:10 p parameter 36:10-36:20 scope 36:29 "p: *Player" type calls/main.rig:15:1
 declaration calls/main.rig:36:31 e local 36:31-36:53 scope 36:29 "e: Entity" type calls/main.rig:14:1 inferred "Entity"
+declaration calls/main.rig:40:1 Alias constant 40:1-40:18 export "Alias :: *Player" comment 38:1-39:69 type calls/main.rig:15:1
+declaration calls/main.rig:41:1 Count constant 41:1-41:14 export "Count :: int"
 reference calls/main.rig:5:50 -> calls/main.rig:5:9
 reference calls/main.rig:6:44 -> calls/main.rig:6:20
 reference calls/main.rig:15:34 -> calls/main.rig:14:1
@@ -57,6 +59,7 @@ reference calls/main.rig:36:43 -> calls/main.rig:36:10
 reference calls/main.rig:36:46 -> calls/main.rig:15:26
 reference calls/main.rig:36:61 -> calls/main.rig:36:31
 reference calls/main.rig:36:63 -> calls/main.rig:14:20
+reference calls/main.rig:40:11 -> calls/main.rig:15:1
 scope calls/main.rig:5:41-5:58 parent - first 5:9 from 5:41, rest 5:21 from 5:41
 scope calls/main.rig:6:35-6:48 parent - n 6:20 from 6:35, T 6:11 from 6:35
 scope calls/main.rig:17:12-27:2 parent - a 18:5 from 18:23, b 19:5 from 19:23, o 21:5 from 21:14, c 22:5 from 22:16, p 23:5 from 23:15, d 24:5 from 24:21, xs 25:5 from 25:16, e 26:5 from 26:23

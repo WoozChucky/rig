@@ -163,7 +163,8 @@
 //   - "type_declaration": for a global, a local, a parameter, a field or
 //     a constant whose type, its pointers, arrays, views and resizable
 //     arrays peeled off, is a struct, a union or an enum the index
-//     declares (a struct instance's generic), that declaration's id;
+//     declares (a struct instance's generic), that declaration's id; and
+//     for a type alias, likewise of the type it names;
 //   - "inferred": a := variable's type's name, when it's known (an inlay
 //     hint);
 //   - "members": a struct's, a union's or an enum's fields or members, in
