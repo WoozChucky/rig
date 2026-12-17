@@ -272,7 +272,8 @@ TEST(jobs_keys_exclude) {
     // and 3 share object:y. Job 4 holds none, so it starts while 2 and 3
     // wait for their keys, past them: job 0 ends only once 1 and 4 have
     // started, and they only once 0 has. Job 5 holds Object:X, on Windows
-    // the same key as object:x, as the same file's name.
+    // the same key as object:x, as the same file's name; on Linux another,
+    // as another file's, so there job 0 ends only once 5 has started too.
     Jobs_Test t;
     jobs_begin(&t);
     Job_List list = {};
@@ -294,6 +295,7 @@ TEST(jobs_keys_exclude) {
     t.gate_start[0] = (1u << 1) | (1u << 4);
     t.gate_start[1] = 1u << 0;
     t.gate_start[4] = 1u << 0;
+    if (!HOST_IS_WINDOWS) t.gate_start[0] |= 1u << 5;
     jobs_run(&list, &t, 4);
     check_printed_in_order(&t, 6);
     CHECK(!jobs_overlap(&t, 0, 2));
@@ -303,6 +305,8 @@ TEST(jobs_keys_exclude) {
     if (HOST_IS_WINDOWS) {
         CHECK(!jobs_overlap(&t, 0, 5));
         CHECK(!jobs_overlap(&t, 2, 5));
+    } else {
+        CHECK(jobs_overlap(&t, 0, 5));
     }
     jobs_end(&t, &list);
 }
