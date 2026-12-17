@@ -6,8 +6,12 @@
 // just before it on its thread; keys keeping their jobs apart and a need
 // waiting for its job, with a later job that is ready starting past them;
 // each job printed, its arena freed, as soon as it and those before it
-// have ended; the counts summed; the -j option; and each job's changes to
-// its programs' environment, its own and ending with it.
+// have ended; the counts summed; the -j option; --only's parts (issue
+// #332): the option, the match of a text in a job's name, and the list cut
+// to the jobs some texts choose and the jobs they need, which then runs as
+// any list does; bin/run-tests refusing a wrong option or rig and running
+// only what --only chose; and each job's changes to its programs'
+// environment, its own and ending with it.
 //
 // The jobs pause (pause_for, helpers.cpp) and record, under the test's
 // lock, their start and end as numbers in one sequence of events, so
@@ -452,25 +456,39 @@ TEST(jobs_option) {
 }
 
 TEST(jobs_option_refused_by_run_tests) {
-    // bin/run-tests, beside this program, given a wrong -j or an option it
-    // doesn't know: it says so on stderr, after its name, runs nothing, and
-    // ends with status 2. A word starting with '-' is never the rig to test.
+    // bin/run-tests, beside this program, given a wrong -j or --only, an
+    // option it doesn't know, an --only that matches no test (each such
+    // text named, a typo among several too), a rig that isn't there or a
+    // second rig: it says so on stderr, after its name, runs nothing, and
+    // ends with status 2. A word starting with '-' is never the rig to
+    // test.
     Arena a = arena_make();
     String run_tests = path_join(&a, os_executable_directory(&a), str(HOST_IS_WINDOWS ? "run-tests.exe" : "run-tests"));
     struct Refused {
-        const char *word0, *word1;
+        const char *words[6];  // up to six, the rest null
         const char *said;
     };
     const Refused cases[] = {
-        {"-j", "0", HARNESS_LINE("bin/run-tests: -j needs a number from 1 to 1024, not '0'")},
-        {"--jobs", nullptr, HARNESS_LINE("bin/run-tests: --jobs needs a number from 1 to 1024")},
-        {"-x", nullptr, HARNESS_LINE("bin/run-tests: unknown option '-x'")},
+        {{"-j", "0"}, HARNESS_LINE("bin/run-tests: -j needs a number from 1 to 1024, not '0'")},
+        {{"--jobs"}, HARNESS_LINE("bin/run-tests: --jobs needs a number from 1 to 1024")},
+        {{"-x"}, HARNESS_LINE("bin/run-tests: unknown option '-x'")},
+        {{"--only"}, HARNESS_LINE("bin/run-tests: --only needs a text")},
+        {{"--only", ""}, HARNESS_LINE("bin/run-tests: --only needs a text")},
+        {{"--only", "no_test_has_this_name"},
+         HARNESS_LINE("bin/run-tests: --only 'no_test_has_this_name' matches no test")},
+        {{"--only", "rig version", "--only", "no_test_has_this_name", "--only", "nor_this"},
+         HARNESS_LINE("bin/run-tests: --only 'no_test_has_this_name' matches no test")
+             HARNESS_LINE("bin/run-tests: --only 'nor_this' matches no test")},
+        {{"session/hover"},
+         HARNESS_LINE("bin/run-tests: no rig at 'session/hover' (to choose tests: --only session/hover)")},
+        {{"a", "b"}, HARNESS_LINE("bin/run-tests: one rig only, not 'a' and 'b'")},
     };
     for (const Refused &c : cases) {
         Array<String> argv = {};
         array_add(&argv, run_tests);
-        array_add(&argv, str(c.word0));
-        if (c.word1) array_add(&argv, str(c.word1));
+        for (const char *word : c.words) {
+            if (word) array_add(&argv, str(word));
+        }
         Process_Result result = {};
         CHECK(os_run_for(&a, argv, {}, 60, &result));
         CHECK_EQ(result.exit_code, 2);
@@ -478,6 +496,246 @@ TEST(jobs_option_refused_by_run_tests) {
         CHECK_STR(result.out, "");
         array_free(&argv);
     }
+    arena_free(&a);
+}
+
+// What only_option made of `words` read from `start`: whether it took
+// them, where it left off, and the complaint ("untouched" untouched); the
+// texts it took are added to `only`.
+struct Only_Option_Read {
+    bool taken;
+    s64 next;
+    String why;
+};
+
+static Only_Option_Read read_only_option(Array<String> *only, s64 start, const char *w0, const char *w1 = nullptr,
+                                         const char *w2 = nullptr, const char *w3 = nullptr) {
+    const char *given[] = {w0, w1, w2, w3};
+    Array<String> words = {};
+    for (const char *w : given) {
+        if (w) array_add(&words, str(w));
+    }
+    Only_Option_Read r = {false, start, str("untouched")};
+    r.taken = only_option(words, &r.next, only, &r.why);
+    array_free(&words);
+    return r;
+}
+
+TEST(jobs_only_option) {
+    Array<String> only = {};
+    Only_Option_Read r = read_only_option(&only, 0, "--only", "x");
+    CHECK(r.taken);
+    CHECK_EQ(r.next, 2);
+    CHECK_EQ(r.why.count, 0);
+    CHECK_EQ(only.count, 1);
+    if (only.count == 1) CHECK_STR(only[0], "x");
+    only.count = 0;
+    // A text with a space is one text, and the words after it are left.
+    r = read_only_option(&only, 1, "bin/rig", "--only", "a b", "-j");
+    CHECK(r.taken);
+    CHECK_EQ(r.next, 3);
+    CHECK_EQ(r.why.count, 0);
+    CHECK_EQ(only.count, 1);
+    if (only.count == 1) CHECK_STR(only[0], "a b");
+    only.count = 0;
+    // The word after --only is its text, whatever it is, as -j takes its
+    // word.
+    r = read_only_option(&only, 0, "--only", "-j");
+    CHECK(r.taken);
+    CHECK_EQ(r.next, 2);
+    CHECK_EQ(only.count, 1);
+    if (only.count == 1) CHECK_STR(only[0], "-j");
+    only.count = 0;
+    // No text, or an empty one, which would choose every test: taken, with
+    // the complaint, and no text added.
+    r = read_only_option(&only, 0, "--only");
+    CHECK(r.taken);
+    CHECK_EQ(r.next, 1);
+    CHECK_STR(r.why, "--only needs a text");
+    CHECK_EQ(only.count, 0);
+    r = read_only_option(&only, 0, "--only", "");
+    CHECK(r.taken);
+    CHECK_EQ(r.next, 2);
+    CHECK_STR(r.why, "--only needs a text");
+    CHECK_EQ(only.count, 0);
+    // Not --only: not taken, nothing touched.
+    r = read_only_option(&only, 0, "-j", "4");
+    CHECK(!r.taken);
+    CHECK_EQ(r.next, 0);
+    CHECK_STR(r.why, "untouched");
+    r = read_only_option(&only, 0, "lex");
+    CHECK(!r.taken);
+    CHECK_EQ(r.next, 0);
+    CHECK_STR(r.why, "untouched");
+    CHECK_EQ(only.count, 0);
+    array_free(&only);
+}
+
+TEST(jobs_name_has) {
+    // A substring, case and all.
+    CHECK(job_name_has(str("tests/run/hello"), str("run/hel")));
+    CHECK(job_name_has(str("tests/run/hello"), str("tests/run/hello")));
+    CHECK(job_name_has(str("tests/run/hello"), str("")));
+    CHECK(!job_name_has(str("tests/run/hello"), str("Tests/run")));
+    CHECK(!job_name_has(str("tests/run/hello"), str("hello!")));
+    // On Windows '\' and '/' are one character, in the text and in the
+    // name; on Linux a '\' is an ordinary one.
+    CHECK_EQ(job_name_has(str("tests/errors/x"), str("tests\\errors\\x")), HOST_IS_WINDOWS);
+    CHECK_EQ(job_name_has(str("sub\\build.rig"), str("sub/build")), HOST_IS_WINDOWS);
+}
+
+// The list of the --only tests, each job a timed_job numbered by its index
+// in it, pausing 20 ms, and in the pool but `other`:
+//   0 setup
+//   1 fetch a, needing setup
+//   2 fetch b, needing fetch a
+//   3 test a, needing fetch a
+//   4 test b, needing fetch b
+//   5 other, alone
+//   6 other b, holding object:b
+static void add_only_list(Job_List *list, Jobs_Test *t) {
+    const char *names[] = {"setup", "fetch a", "fetch b", "test a", "test b", "other", "other b"};
+    for (s64 k = 0; k < 7; k++) {
+        t->pause[k] = 20;
+        s64 job = job_add(list, str(names[k]), "test", timed_job, t, k);
+        if (k != 5) job_in_pool(list, job);
+    }
+    job_need(list, 1, 0);
+    job_need(list, 2, 1);
+    job_need(list, 3, 1);
+    job_need(list, 4, 2);
+    job_hold(list, 6, str("object:b"));
+}
+
+TEST(jobs_only_keeps_what_is_needed) {
+    // Only test b is chosen. It needs fetch b, which needs fetch a, which
+    // needs setup: those are kept with it, in the list's order, each need
+    // renumbered to the kept job's new index. Test a, other and other b
+    // are dropped. The kept list then runs as any list does, each need
+    // ended before its job starts; the jobs keep their numbers, so the
+    // texts and records name them by their old indexes.
+    Jobs_Test t;
+    jobs_begin(&t);
+    Job_List list = {};
+    add_only_list(&list, &t);
+    Array<String> only = {};
+    array_add(&only, str("test b"));
+    Array<bool> matched = {};
+    CHECK_EQ(job_list_only(&list, only, &matched), 3);
+    CHECK_EQ(matched.count, 1);
+    if (matched.count == 1) CHECK(matched[0]);
+    const char *kept[] = {"setup", "fetch a", "fetch b", "test b"};
+    CHECK_EQ(list.jobs.count, 4);
+    for (s64 k = 0; k < list.jobs.count && k < 4; k++) {
+        CHECK_STR(list.jobs[k].name, kept[k]);
+        // Job k needs job k - 1, and setup nothing.
+        CHECK_EQ(list.jobs[k].needs.count, k == 0 ? 0 : 1);
+        if (k > 0 && list.jobs[k].needs.count == 1) CHECK_EQ(list.jobs[k].needs[0], k - 1);
+    }
+    Job_Counts counts = jobs_run(&list, &t, 4);
+    CHECK_STR(jobs_texts(&t), "0\n1\n2\n4\n");
+    CHECK_EQ(counts.passed, 4);
+    CHECK(t.start[1] > t.end[0]);
+    CHECK(t.start[2] > t.end[1]);
+    CHECK(t.start[4] > t.end[2]);
+    array_free(&only);
+    array_free(&matched);
+    jobs_end(&t, &list);
+}
+
+TEST(jobs_only_several_texts) {
+    // A job is kept when its name has any of the texts: other has other,
+    // other b has it too, and fetch b, with what it needs, has fetch b.
+    // Each text is matched on its own, nothing matching nothing. Other
+    // stays alone and other b keeps its key.
+    Jobs_Test t;
+    jobs_begin(&t);
+    Job_List list = {};
+    add_only_list(&list, &t);
+    Array<String> only = {};
+    array_add(&only, str("other"));
+    array_add(&only, str("nothing"));
+    array_add(&only, str("fetch b"));
+    Array<bool> matched = {};
+    CHECK_EQ(job_list_only(&list, only, &matched), 2);
+    CHECK_EQ(matched.count, 3);
+    if (matched.count == 3) {
+        CHECK(matched[0]);
+        CHECK(!matched[1]);
+        CHECK(matched[2]);
+    }
+    const char *kept[] = {"setup", "fetch a", "fetch b", "other", "other b"};
+    CHECK_EQ(list.jobs.count, 5);
+    for (s64 k = 0; k < list.jobs.count && k < 5; k++) CHECK_STR(list.jobs[k].name, kept[k]);
+    if (list.jobs.count == 5) {
+        CHECK_EQ(list.jobs[1].needs.count, 1);
+        if (list.jobs[1].needs.count == 1) CHECK_EQ(list.jobs[1].needs[0], 0);
+        CHECK_EQ(list.jobs[2].needs.count, 1);
+        if (list.jobs[2].needs.count == 1) CHECK_EQ(list.jobs[2].needs[0], 1);
+        CHECK(list.jobs[3].alone);
+        CHECK_EQ(list.jobs[3].needs.count, 0);
+        CHECK(!list.jobs[4].alone);
+        CHECK_EQ(list.jobs[4].key_count, 1);
+        CHECK_STR(list.jobs[4].keys[0], "object:b");
+    }
+    jobs_end(&t, &list);
+
+    // A job the others need is chosen by its own name too, and alone.
+    jobs_begin(&t);
+    list = {};
+    add_only_list(&list, &t);
+    only.count = 0;
+    array_add(&only, str("setup"));
+    matched.count = 0;
+    CHECK_EQ(job_list_only(&list, only, &matched), 6);
+    CHECK_EQ(matched.count, 1);
+    if (matched.count == 1) CHECK(matched[0]);
+    CHECK_EQ(list.jobs.count, 1);
+    if (list.jobs.count == 1) CHECK_STR(list.jobs[0].name, "setup");
+    array_free(&only);
+    array_free(&matched);
+    jobs_end(&t, &list);
+}
+
+TEST(run_tests_only_runs_its_tests) {
+    // bin/run-tests --only fetch_fills_the_cache runs that lock case and
+    // the test archives' job it needs, which is printed and counted as in
+    // a full run; the summary says the run was cut and how many tests
+    // didn't run. The only test here that runs end-to-end tests: they
+    // write under .build/tests, which no unit test uses.
+    Arena a = arena_make();
+    Array<String> argv = {};
+    array_add(&argv,
+              path_join(&a, os_executable_directory(&a), str(HOST_IS_WINDOWS ? "run-tests.exe" : "run-tests")));
+    array_add(&argv, str("--only"));
+    array_add(&argv, str("fetch_fills_the_cache"));
+    array_add(&argv, str("-j"));
+    array_add(&argv, str("2"));
+    Process_Result result = {};
+    CHECK(os_run_for(&a, argv, {}, 120, &result));
+    CHECK_EQ(result.exit_code, 0);
+    // The tests not run, read from the summary, so the expected text can
+    // be whole.
+    String cut = str("(--only fetch_fills_the_cache; ");
+    s64 not_run = 0;
+    for (s64 k = 0; k + cut.count <= result.out.count; k++) {
+        if (!string_eq(string_slice(result.out, k, cut.count), cut)) continue;
+        for (s64 d = k + cut.count; d < result.out.count && result.out.data[d] >= '0' && result.out.data[d] <= '9';
+             d++) {
+            not_run = not_run * 10 + (result.out.data[d] - '0');
+        }
+        break;
+    }
+    CHECK(not_run > 3000);
+    String line_end = str(HARNESS_LINE(""));
+    String expected = string_printf(&a,
+                                    "PASS tests/archives, packed into .build/tests/archives" STR_FMT
+                                    "PASS fetch_fills_the_cache" STR_FMT
+                                    "2 passed, 0 failed (--only fetch_fills_the_cache; %lld not run)" STR_FMT,
+                                    STR_ARG(line_end), STR_ARG(line_end), (long long)not_run, STR_ARG(line_end));
+    CHECK_STR(result.out, string_cstr(&a, expected));
+    CHECK_STR(result.err, "");
+    array_free(&argv);
     arena_free(&a);
 }
 

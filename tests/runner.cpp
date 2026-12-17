@@ -1,7 +1,11 @@
 // runner.cpp: bin/run-tests, the end-to-end tests. Run from the repository's
-// root: bin/run-tests [-j N | --jobs N] [RIG], RIG being bin/rig by default,
-// N how many tests may run at once (below), as many as the machine has
-// processors by default.
+// root: bin/run-tests [-j N | --jobs N] [--only TEXT]... [RIG], RIG being
+// bin/rig by default, N how many tests may run at once (below), as many as
+// the machine has processors by default. With --only, only the tests whose
+// names, as their PASS or FAIL lines show them, contain one of the TEXTs
+// run, case and all (on Windows a '\' matches a '/'), with the earlier
+// tests they need; the summary then ends with "(--only TEXT; N not run)",
+// and a TEXT that matches no test is refused before any test runs.
 //
 // tests/run/NAME.rig is built with `RIG build tests/run/NAME.rig -o
 // .build/tests/NAME`, followed by the words of NAME.flags when there is one
@@ -936,7 +940,11 @@
 // (job_hold). Each job runs in an arena of its own, freed once its lines
 // are printed; what one leaves for later jobs (lsp_index_trusted,
 // bad_archives, the memoised builds of fltused_object and gs_program) is
-// copied into runner_arena, under runner_lock.
+// copied into runner_arena, under runner_lock. With --only the list is cut
+// before it runs to the jobs whose names contain one of its texts and the
+// jobs they need, transitively, in the same order (job_list_only): the
+// needs above are all a job needs, so a test chosen alone runs as it does
+// in a full run, after what it needs.
 //
 // A unity build of its own: just the parts of the compiler it needs (the
 // containers, the operating system layer with its threads and locks, and
@@ -16636,14 +16644,20 @@ int main(int argc, char **argv) {
     Arena *a = &runner_arena;
     runner_lock = lsp_lock_make();
     // -j N or --jobs N, how many tests may run at once, as many as the
-    // machine has processors by default; and the rig to test, the one
-    // argument that isn't an option, bin/rig by default.
+    // machine has processors by default; --only TEXT, as many as wanted,
+    // the tests to run by their names (job_list_only, below); and the rig
+    // to test, the one argument that isn't an option, bin/rig by default.
+    // A second such word is refused, and so is a rig that isn't there, both
+    // before anything runs: either is likelier a test's name typed without
+    // --only than a rig, and run as one every test would fail.
     Array<String> args = os_arguments(a, argc, argv);
     s32 workers = lsp_processor_count();
+    Array<String> only = {};
     String rig = {};
+    bool rig_given = false;
     for (s64 i = 1; i < args.count;) {
         String why = {};
-        if (jobs_option(a, args, &i, &workers, &why)) {
+        if (jobs_option(a, args, &i, &workers, &why) || only_option(args, &i, &only, &why)) {
             if (why.count) {
                 fprintf(stderr, "bin/run-tests: " STR_FMT "\n", STR_ARG(why));
                 return 2;
@@ -16654,11 +16668,27 @@ int main(int argc, char **argv) {
             fprintf(stderr, "bin/run-tests: unknown option '" STR_FMT "'\n", STR_ARG(args[i]));
             return 2;
         }
-        if (!rig.count) rig = args[i];
+        if (rig_given) {
+            fprintf(stderr, "bin/run-tests: one rig only, not '" STR_FMT "' and '" STR_FMT "'\n", STR_ARG(rig),
+                    STR_ARG(args[i]));
+            return 2;
+        }
+        rig = args[i];
+        rig_given = true;
         i++;
     }
     array_free(&args);
-    if (!rig.count) rig = string_printf(a, "bin/rig%s", EXE);
+    // On Windows RIG.exe too: CreateProcessW adds .exe to a bare name it
+    // searches for, so bin/run-tests rig, say, may start rig.exe. A guard
+    // against a test's name given as the rig, not a test of whether it
+    // starts: the default isn't checked, and fails as it always has.
+    if (rig_given && !os_file_exists(rig) &&
+        !(HOST_IS_WINDOWS && os_file_exists(string_printf(a, STR_FMT ".exe", STR_ARG(rig))))) {
+        fprintf(stderr, "bin/run-tests: no rig at '" STR_FMT "' (to choose tests: --only " STR_FMT ")\n",
+                STR_ARG(rig), STR_ARG(rig));
+        return 2;
+    }
+    if (!rig_given) rig = string_printf(a, "bin/rig%s", EXE);
     runner_rig = rig;
     String unit_tests = string_printf(a, "bin/unit-tests%s", EXE);
     runner_unit_tests = unit_tests;
@@ -17041,11 +17071,43 @@ int main(int argc, char **argv) {
     add_spec_tests(&list, fetched);
     add_debug_tests(&list);
 
+    // With --only, the tests whose names have one of its texts and the
+    // tests they need, the rest dropped (job_list_only). Every text must
+    // match some test on its own, so a typo among several is caught too:
+    // each that matches none is named, and nothing runs.
+    s64 not_run = 0;
+    if (only.count) {
+        Array<bool> matched = {};
+        not_run = job_list_only(&list, only, &matched);
+        bool refused = false;
+        for (s64 k = 0; k < only.count; k++) {
+            if (matched[k]) continue;
+            fprintf(stderr, "bin/run-tests: --only '" STR_FMT "' matches no test\n", STR_ARG(only[k]));
+            refused = true;
+        }
+        array_free(&matched);
+        if (refused) {
+            array_free(&only);
+            job_list_free(&list);
+            lsp_lock_free(runner_lock);
+            arena_free(&runner_arena);
+            return 2;
+        }
+    }
+
     // Then they run, -j at a time, each printed whole, in the list's order.
+    // The summary of a cut run says so: the texts as given, in their order,
+    // and how many tests were dropped, every job being one test.
     Job_Counts counts = run_jobs(&list, workers, stdout, before_alone_job, nullptr, nullptr);
     printf("%lld passed, %lld failed", (long long)counts.passed, (long long)counts.failed);
     if (counts.skipped) printf(", %lld skipped", (long long)counts.skipped);
+    if (only.count) {
+        printf(" (");
+        for (s64 k = 0; k < only.count; k++) printf("%s--only " STR_FMT, k ? " " : "", STR_ARG(only[k]));
+        printf("; %lld not run)", (long long)not_run);
+    }
     printf("\n");
+    array_free(&only);
     job_list_free(&list);
     lsp_lock_free(runner_lock);
     arena_free(&runner_arena);
