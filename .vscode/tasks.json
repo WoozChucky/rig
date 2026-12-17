@@ -58,6 +58,20 @@
             "linux": { "command": "bin/run-tests -j 1" },
             "group": "test",
             "problemMatcher": []
+        },
+        {
+            // The text goes in args, which VS Code quotes for the shell it
+            // runs (PowerShell, cmd or bash): a name can hold spaces
+            // (interpreted tests/run/hello), and reaches the runner as one word.
+            "label": "end-to-end tests: some",
+            "detail": "Only the end-to-end tests whose names contain what you type (tests/run/hello, session/hover, ...), and what they need",
+            "type": "shell",
+            "dependsOn": "build",
+            "windows": { "command": "bin\\run-tests.exe" },
+            "linux": { "command": "bin/run-tests" },
+            "args": ["--only", "${input:endToEndFilter}"],
+            "group": "test",
+            "problemMatcher": []
         }
     ],
     "inputs": [
@@ -66,6 +80,12 @@
             "type": "promptString",
             "description": "Run the tests whose names, or files' names, contain:",
             "default": "base"
+        },
+        {
+            "id": "endToEndFilter",
+            "type": "promptString",
+            "description": "Run the end-to-end tests whose names contain:",
+            "default": "tests/run/hello"
         }
     ]
 }

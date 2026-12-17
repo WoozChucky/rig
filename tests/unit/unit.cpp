@@ -7,7 +7,9 @@
 //
 //   bin/unit-tests              every test; one its host can't run is a SKIP,
 //                               counted in the summary (test_skip, test.h)
-//   bin/unit-tests lex          the tests whose names, or files' names, contain "lex"
+//   bin/unit-tests lex          the tests whose names, or files' names, contain "lex";
+//                               a filter that no test's name or file contains
+//                               is refused, exit 2, and nothing runs
 //   bin/unit-tests -j N lex     (or --jobs N) each file's chosen tests in a
 //                               process of its own, N processes at once, as
 //                               many as the machine has processors by
@@ -1164,6 +1166,17 @@ int main(int argc, char **argv) {
             listed = files.count - 1;
         }
         chosen[listed]++;
+    }
+    // A filter that chooses no test is refused, as -j's wrong number is:
+    // likelier a typo than a run of nothing, whose "0 passed, 0 failed"
+    // would read as a pass. --in-file, above, is left as it was: a file
+    // none of whose tests match runs none, and passes.
+    if (!files.count && filter[0]) {
+        fprintf(stderr, "bin/unit-tests: no test's name or file contains '%s'\n", filter);
+        array_free(&files);
+        array_free(&chosen);
+        arena_free(&a);
+        return 2;
     }
     int status = 0;
     if (workers > 1 && files.count > 1) {
