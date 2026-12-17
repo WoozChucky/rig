@@ -40,11 +40,18 @@
 // a type's shape, a pointer, an array, a view, a resizable array or a
 // string, reads from its first characters, and its struct, union or enum
 // is the declaration the index peeled it to.
+//
+// Last, completion's answer: its items, their kinds, their order, and the
+// CompletionList's JSON. lsp.cpp makes the items of the names and members
+// found here, each with what the server alone knows, its declaration's
+// URI and its name's place in the text now.
 
 #pragma once
 
 #include "base.h"
+#include "json.h"
 #include "lexer.h"
+#include "lsp_diagnostics.h"
 #include "lsp_index.h"
 #include "lsp_text.h"
 
@@ -430,3 +437,91 @@ s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument);
 // The top-level procedure of file `file` of `x` whose range holds `offset`
 // (start <= offset < end), or -1: the procedure a `return .` returns from.
 s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset);
+
+// The procedure the call whose `(` is b's token `open` calls, `callee_last`
+// the callee chain's last token (lsp_call_at's): when the `(` is untouched
+// since the check (it maps back through the file's `count` edits, and none
+// is inside it), the procedure of the index's "calls" entry whose
+// open_paren is there, which knows a generic's instance and a callee no
+// name says; else the declaration the callee chain names
+// (lsp_chain_callee), -1 for none.
+s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits, s64 count,
+               const Lsp_Before *b, s32 callee_last, s32 open);
+
+// The type the value at a bare `.` must be, where `e` (lsp_expected_at's,
+// of b's tokens) says it is known, into *out; `offset` the place in the
+// text the index read, `names` the names visible there, `edits` the
+// file's count edits since the check:
+// - WRITTEN_TYPE, VALUE, CASE: the type of the chain e.last ends
+//   (lsp_chain_type), a type's name (`c: Color = .`) or a value's
+//   (`c = .`, `if s.mode == .`, a switch's subject);
+// - RETURN: the first result of the procedure that holds the offset
+//   (lsp_procedure_at);
+// - ARGUMENT: the type of the parameter of the callee (lsp_callee) the
+//   argument fills, as written, `Mode`, a ..T parameter's T for every
+//   argument from it on (lsp_parameter_type), so that a pointer's or an
+//   array's, which lsp_members gives none of, has none.
+// False for NONE, and where the type isn't known. A text made is in `a`.
+bool lsp_expected_type(Arena *a, const Lsp_Index *x, s32 file, s64 offset, Array<Lsp_Name> names,
+                       const Lsp_Edit *edits, s64 count, const Lsp_Before *b, Lsp_Expected e, Lsp_Type *out);
+
+// ---------------------------------------------------------------------------
+// Completion's answer
+
+// The protocol's CompletionItemKinds that completion gives: a procedure, a
+// built-in procedure too, a Function; a struct, a union and a built-in type
+// a Struct; an enum, Operating_System too, an Enum; an enum member, an
+// Operating_System member too, an EnumMember; a field and a built-in member
+// (an array's count) a Field; a constant, OS too, a Constant; a global, a
+// local, a parameter and an implicit name (a for's it) a Variable; a module
+// and a library a Module; a keyword and a directive a Keyword.
+const s32 LSP_ITEM_FUNCTION = 3;
+const s32 LSP_ITEM_FIELD = 5;
+const s32 LSP_ITEM_VARIABLE = 6;
+const s32 LSP_ITEM_MODULE = 9;
+const s32 LSP_ITEM_ENUM = 13;
+const s32 LSP_ITEM_KEYWORD = 14;
+const s32 LSP_ITEM_ENUM_MEMBER = 20;
+const s32 LSP_ITEM_CONSTANT = 21;
+const s32 LSP_ITEM_STRUCT = 22;
+
+// A declaration's kind as a CompletionItemKind (the list above).
+s32 lsp_completion_kind(Lsp_Declaration_Kind kind);
+
+// Whether `keyword` (the lexer's, `if`, `true`) is one that is a value, or
+// starts one: true, false, null, cast and context, the keywords completion
+// lists where a value goes; every keyword is listed where a statement
+// starts.
+bool lsp_value_keyword(String keyword);
+
+// A completion item, in the text now: its label, the name (`#load` for a
+// directive); its kind (above); `detail`, what it is, empty for none; its
+// sort text (lsp.cpp says how it's made: a names list's tier digit then
+// the label, a members list's place in it); the word it replaces, [from,
+// to), in the editor's positions; and, for an item that is a declaration,
+// `uri` and `at`, its file's URI and its name's offset in that file's text
+// now, which completionItem/resolve finds it by. `uri` is empty for any
+// other item.
+struct Lsp_Completion_Item {
+    String label;
+    s32 kind;
+    String detail;
+    String sort;
+    Lsp_Position from, to;
+    String uri;
+    s64 at;
+};
+
+// Sorts `items` by their sort texts, then by their labels, byte by byte, a
+// shorter text before a longer one it starts: the order the editor shows
+// them in when nothing is typed.
+void lsp_sort_items(Array<Lsp_Completion_Item> *items);
+
+// A CompletionList, written into `w` as the value of the caller's "result"
+// key: {"isIncomplete":B,"items":[...]}, each item, in the array's order,
+// {"label":L,"kind":K,"detail":D,"sortText":S,"textEdit":{"range":R,
+// "newText":L},"data":{"uri":U,"at":N}}, its "detail" only when it has one
+// and its "data" only for a declaration. The text inserted is the label as
+// it is, plain text, no snippet: a procedure's name alone, as it suits
+// every place a name goes, a call, a procedure value, an #run.
+void lsp_write_completion_list(Json_Writer *w, bool incomplete, Array<Lsp_Completion_Item> items);

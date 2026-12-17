@@ -148,9 +148,29 @@
 // answered too; the workspace's are then []. A symbol an edit cut into is
 // left out of either. A request reads each closed file from the disk at
 // most once, however many programs hold it (Lsp_Lookups).
+//
+// Completion (lsp_completion.h) is the exception to all that: it is asked
+// mid-word, so its place is almost always in text typed since the last
+// check, which no index has. What is typed is read in the text now, lexed
+// from the file's start to the cursor (lsp_before): the word, and the
+// tokens before it, which say what is completed there, and the chain
+// before a `.`. What the names in it mean is read in the first of the
+// file's programs whose index holds its text now (lsp_completion_answer):
+// the place is mapped back nearest (lsp_edits_unmap_near), so text typed
+// since stands where it was typed, in the scopes that held that place,
+// and the chain's names are looked up there, by the check's evidence
+// where the chain is untouched since. An #if branch the program didn't
+// take sends it after the others, as for the questions. With no such
+// program, the keywords, the built-in names and the directives alone are
+// listed; the list says it is incomplete then, or when the index is of an
+// older text, so the editor asks again as the word grows. Each item that
+// is a declaration carries its file's URI and its name's place in the text
+// now, by which completionItem/resolve finds it in whichever index knows
+// it then, and gives its comment.
 
 #include "lsp.h"
 
+#include "lsp_completion.h"
 #include "lsp_navigation.h"
 #include "names.h"
 #include "version.h"
@@ -435,6 +455,10 @@ struct Lsp_Server {
     // (Lsp_Lookups), for the tests.
     bool hover_markdown;
     bool hierarchical_symbols;
+    // Whether it prefers a completion item's documentation as Markdown
+    // (capabilities.textDocument.completion.completionItem.
+    // documentationFormat), as a hover's.
+    bool completion_markdown;
     s64 disk_reads;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
@@ -2220,7 +2244,8 @@ static void lsp_run_checks(Lsp_Server *s, s64 now) {
 }
 
 // ---------------------------------------------------------------------------
-// Questions about the code (the header's last paragraph)
+// Questions about the code, and completion (the header's last two
+// paragraphs)
 
 // Answers the request `id` with null: nothing to say of that place.
 static void lsp_send_null(Lsp_Server *s, const Json *id) {
@@ -3084,11 +3109,352 @@ static void lsp_workspace_symbol(Lsp_Server *s, const Json *id, const Json *para
     lsp_lookups_free(&l);
 }
 
+// The program a completion reads names and types in
+// (lsp_completion_answer): its answer, the place's file in its index, the
+// file's map (a copy, good until the server handles its next message:
+// Lsp_File_Map), and the place's offset in the text the index read, mapped
+// back nearest.
+struct Lsp_Completion_Place {
+    const Program_Answer *answer;
+    s32 file;
+    Lsp_File_Map map;
+    s64 offset;
+};
+
+// The program that answers a completion at `place`, in *out (design,
+// section 4: completion is asked mid-word, so it reads the newest index's
+// scopes at the place mapped back): the first of the file's programs
+// (lsp_programs_of) whose answer's index lists the file and holds its text
+// now (lsp_lookup_map), the place mapped back nearest
+// (lsp_edits_unmap_near), so that one in text typed since stands where it
+// was typed, in the scopes that held that place. One whose place is in an
+// #if branch it didn't take (lsp_unchecked_at), whose scopes there it
+// never checked, comes after every other, as lsp_find_next orders them.
+// False when none does: before any check has answered, or with every index
+// stale for the file.
+static bool lsp_completion_answer(Lsp_Server *s, Lsp_Lookups *l, const Lsp_Place *place, Lsp_Completion_Place *out) {
+    Array<s64> ids = {};
+    lsp_programs_of(s, place->path, &ids);
+    bool found = false, deferred = false;
+    Lsp_Completion_Place later = {};
+    for (s64 i = 0; i < ids.count && !found; i++) {
+        const Program_Answer *answer = lsp_program_answer(s, ids[i]);
+        if (!answer || !answer->index) continue;
+        s32 file = lsp_index_file(answer->index, place->key);
+        const Lsp_File_Map *map = file >= 0 ? lsp_lookup_map(s, l, answer, file) : nullptr;
+        s64 offset = place->offset;
+        if (!map || !lsp_edits_unmap_near(map->edits, map->count, &offset)) continue;
+        Lsp_Completion_Place p = {answer, file, *map, offset};
+        if (lsp_unchecked_at(answer->index, file, offset)) {
+            if (!deferred) later = p;
+            deferred = true;
+            continue;
+        }
+        *out = p;
+        found = true;
+    }
+    array_free(&ids);
+    if (!found && deferred) {
+        *out = later;
+        found = true;
+    }
+    return found;
+}
+
+// A completion's items as they are gathered (lsp_completion): the word
+// typed, which each item's label must match (lsp_matches), and its range in
+// the text now, which each item replaces; the program that answers, null
+// for none; and the URIs of the files of its index, by file, each worked
+// out (lsp_uri_of) the first time an item of that file asks.
+struct Lsp_Completion {
+    Lsp_Server *s;
+    Lsp_Lookups *l;
+    const Lsp_Completion_Place *at;
+    String word;
+    Lsp_Position from, to;
+    Array<String> uris;
+    Array<Lsp_Completion_Item> items;
+};
+
+// Adds an item, `label`, to c's: its kind, detail and sort text; with
+// `declaration` (an id of the answering index, else -1), its data, the
+// declaration's file's URI and its name's offset in that file's text now
+// (lsp_declaration_now), which completionItem/resolve finds it by in
+// whichever index answers then. A declaration whose name isn't still there
+// now (an edit since has cut into it) is listed with no data: the name is
+// still what the check saw, but no place now is its.
+static void lsp_add_item(Lsp_Completion *c, String label, s32 kind, String detail, String sort, s32 declaration) {
+    Lsp_Completion_Item item = {label, kind, detail, sort, c->from, c->to, {}, 0};
+    Lsp_Declaration_Now now = {};
+    if (declaration >= 0 && lsp_declaration_now(c->s, c->l, c->at->answer, declaration, &now)) {
+        s32 file = c->at->answer->index->declarations[declaration].file;
+        while (c->uris.count <= file) array_add(&c->uris, String{});
+        s64 version = 0;
+        if (!c->uris[file].count) lsp_uri_of(c->s, now.key, now.path, &c->uris[file], &version);
+        item.uri = c->uris[file];
+        item.at = now.at;
+    }
+    array_add(&c->items, item);
+}
+
+// Adds the names of `names` (lsp_visible_names') that the word matches,
+// each sorted by its tier, then its name: a declaration with its display,
+// an implicit name with its type (`it: *Ship`), a built-in procedure, OS
+// and Operating_System with what they are (checker.cpp's
+// predeclared_meaning), a built-in type alone. Then the keywords the word
+// matches, after every name: all of them at a statement's start, else
+// those that are values.
+static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool statement) {
+    Arena *a = &c->s->scratch;
+    const Lsp_Index *x = c->at ? c->at->answer->index : nullptr;
+    for (s64 i = 0; i < names.count; i++) {
+        const Lsp_Name *n = &names[i];
+        if (!lsp_matches(n->name, c->word)) continue;
+        String sort = string_printf(a, "%d" STR_FMT, (int)n->tier, STR_ARG(n->name));
+        const char *meaning = predeclared_meaning(n->name);
+        String what = meaning ? str(meaning) : String{};
+        switch (n->kind) {
+        case LSP_NAME_DECLARATION: {
+            const Lsp_Index_Declaration *d = &x->declarations[n->declaration];
+            lsp_add_item(c, n->name, lsp_completion_kind(d->kind), d->display, sort, n->declaration);
+            break;
+        }
+        case LSP_NAME_IMPLICIT:
+            lsp_add_item(c, n->name, LSP_ITEM_VARIABLE,
+                         string_printf(a, STR_FMT ": " STR_FMT, STR_ARG(n->name), STR_ARG(n->type)), sort, -1);
+            break;
+        case LSP_NAME_BUILT_IN_TYPE: lsp_add_item(c, n->name, LSP_ITEM_STRUCT, {}, sort, -1); break;
+        case LSP_NAME_BUILT_IN_PROCEDURE: lsp_add_item(c, n->name, LSP_ITEM_FUNCTION, what, sort, -1); break;
+        case LSP_NAME_OS: lsp_add_item(c, n->name, LSP_ITEM_CONSTANT, what, sort, -1); break;
+        case LSP_NAME_OPERATING_SYSTEM: lsp_add_item(c, n->name, LSP_ITEM_ENUM, what, sort, -1); break;
+        }
+    }
+    for (const Keyword &k : KEYWORDS) {
+        String name = str(k.text);
+        if ((!statement && !lsp_value_keyword(name)) || !lsp_matches(name, c->word)) continue;
+        lsp_add_item(c, name, LSP_ITEM_KEYWORD, {}, string_printf(a, "%d" STR_FMT, (int)LSP_TIER_KEYWORD, STR_ARG(name)),
+                     -1);
+    }
+}
+
+// Adds the members of `members` (lsp_members' of `type`) that the word
+// matches, each sorted by its place: a struct's own, 0 and its order, four
+// digits, then those using fields bring, 1 and theirs, so that the
+// struct's order shows. One with no declaration is an Operating_System
+// member, or an array's, a view's or a string's (count, data).
+static void lsp_add_members(Lsp_Completion *c, Lsp_Type type, Array<Lsp_Member> members) {
+    const Lsp_Index *x = c->at->answer->index;
+    for (s64 i = 0; i < members.count; i++) {
+        const Lsp_Member *m = &members[i];
+        if (!lsp_matches(m->name, c->word)) continue;
+        String sort = string_printf(&c->s->scratch, "%d%04d", m->through_using ? 1 : 0, (int)m->order);
+        s32 kind = m->declaration >= 0                         ? lsp_completion_kind(x->declarations[m->declaration].kind)
+                   : string_eq(type.text, str(OPERATING_SYSTEM)) ? LSP_ITEM_ENUM_MEMBER
+                                                                 : LSP_ITEM_FIELD;
+        lsp_add_item(c, m->name, kind, m->detail, sort, m->declaration);
+    }
+}
+
+// textDocument/completion (design, section 5). What is typed before the
+// cursor is read in the text now, with Rig's lexer (lsp_before): in a
+// comment or a string the answer is null; else what is completed there
+// (lsp_completion_at) says which items:
+// - a statement's start, or a name's place: the names visible at the place
+//   mapped back (lsp_visible_names: the scopes', the top level's by the
+//   checker's tiers, the built-in names; `__` ones only when the word
+//   starts with `__`), then the keywords, every one at a statement's start,
+//   else those that are values;
+// - after a chain's `.`: the members of its type (lsp_chain_type,
+//   lsp_members), a module's names after a named import's;
+// - after a bare `.`: the members of the type its value must be, where the
+//   tokens before it say (lsp_expected_at, lsp_expected_type);
+// - after '#': the directives, at a statement's start only those that
+//   start one;
+// - in a number, or after one's `1.`: none.
+// Each item's label matches the word typed (lsp_matches), which it
+// replaces, the '#' too for a directive; they're sorted (lsp_sort_items).
+// The program whose index answers is lsp_completion_answer's; with none,
+// only what needs no index is listed, the keywords, the built-in names and
+// the directives, and a member's place has none. The list is incomplete,
+// asked for again as the word grows, when no program answered or its index
+// is of an older text of the file than this one: the answer improves once
+// the check of the edits lands. Complete otherwise: it holds every item
+// that matches the word, so a client's own filtering of what is typed next
+// is right.
+static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    if (lsp_request_place(s, str("textDocument/completion"), id, params, &l, &place)) {
+        Arena *a = &s->scratch;
+        Lsp_Before b = {};
+        lsp_before(a, place.text, place.offset, &b);
+        if (b.inside != LSP_IN_CODE) {
+            lsp_send_null(s, id);
+        } else {
+            Lsp_Completion_At what = lsp_completion_at(&b);
+            Lsp_Completion_Place at = {};
+            bool answered = lsp_completion_answer(s, &l, &place, &at);
+            s64 cursor = place.offset < place.text.count ? place.offset : place.text.count;
+            s64 from = b.directive ? b.word_start - 1 : b.word_start;
+            Lsp_Completion c = {};
+            c.s = s;
+            c.l = &l;
+            c.at = answered ? &at : nullptr;
+            c.word = string_slice(place.text, b.word_start, cursor - b.word_start);
+            c.from = lsp_position(place.text, from, s->encoding, place.from_disk);
+            c.to = lsp_position(place.text, cursor, s->encoding, place.from_disk);
+            // An index with nothing in it, for the names that need none:
+            // the built-in names alone.
+            Lsp_Index none = {};
+            const Lsp_Index *x = answered ? at.answer->index : &none;
+            const Lsp_Edit *edits = answered ? at.map.edits : nullptr;
+            s64 count = answered ? at.map.count : 0;
+            s32 file = answered ? at.file : -1;
+            bool double_underscore = c.word.count >= 2 && c.word.data[0] == '_' && c.word.data[1] == '_';
+            Array<Lsp_Name> names = {};
+            Array<Lsp_Member> members = {};
+            Lsp_Type type = {};
+            switch (what.kind) {
+            case LSP_COMPLETE_NOTHING: break;
+            case LSP_COMPLETE_NAMES:
+            case LSP_COMPLETE_STATEMENT:
+                lsp_visible_names(x, file, at.offset, double_underscore, &names);
+                lsp_add_names(&c, names, what.kind == LSP_COMPLETE_STATEMENT);
+                break;
+            case LSP_COMPLETE_MEMBERS:
+            case LSP_COMPLETE_EXPECTED: {
+                if (!answered) break;
+                lsp_visible_names(x, file, at.offset, double_underscore, &names);
+                Array<Lsp_Step> steps = {};
+                Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1, false};
+                bool known = false;
+                if (what.kind == LSP_COMPLETE_MEMBERS) {
+                    known = lsp_chain(&b, what.dot - 1, &steps) &&
+                            lsp_chain_type(a, x, file, names, edits, count, steps, &type);
+                } else {
+                    e = lsp_expected_at(&b, what.dot);
+                    known = lsp_expected_type(a, x, file, at.offset, names, edits, count, &b, e, &type);
+                }
+                if (known) {
+                    lsp_members(a, x, type, e.kind, double_underscore, &members);
+                    lsp_add_members(&c, type, members);
+                }
+                array_free(&steps);
+                break;
+            }
+            case LSP_COMPLETE_DIRECTIVES:
+            case LSP_COMPLETE_STARTING_DIRECTIVES:
+                for (const char *directive : LSP_DIRECTIVES) {
+                    if (what.kind == LSP_COMPLETE_STARTING_DIRECTIVES && !lsp_starts_a_statement(directive)) continue;
+                    if (!lsp_matches(str(directive + 1), c.word)) continue;
+                    lsp_add_item(&c, str(directive), LSP_ITEM_KEYWORD, {},
+                                 string_printf(a, "%d%s", (int)LSP_TIER_KEYWORD, directive), -1);
+                }
+                break;
+            }
+            lsp_sort_items(&c.items);
+            Json_Writer w = {};
+            lsp_begin_answer(&w, id);
+            json_write_key(&w, str("result"));
+            lsp_write_completion_list(&w, !answered || count > 0, c.items);
+            json_end_object(&w);
+            lsp_send_writer(s, &w);
+            array_free(&names);
+            array_free(&members);
+            array_free(&c.uris);
+            array_free(&c.items);
+        }
+        lsp_before_free(&b);
+    }
+    lsp_lookups_free(&l);
+}
+
+// completionItem/resolve (design, section 5): the item as the client gives
+// it, every key of it in its order, then its documentation, the comment of
+// the declaration its data names: the declaration whose name, the item's
+// label, is at data's offset in the text now of data's file, found in the
+// first of that file's programs that knows it there (lsp_declaration_in,
+// as references find a declaration in each index), its comment read in
+// the text now (lsp_comment_now). So the item resolves after a newer check
+// too, whose index has ids of its own. Markdown when the client prefers it
+// for an item's documentation, else plain text. An item with no data, one
+// whose declaration is no longer there, or one with no comment comes back
+// as it is. Its params must be an object:
+//
+//   completionItem/resolve's params must be a completion item
+static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *params) {
+    if (!params || params->kind != JSON_OBJECT) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS, str("completionItem/resolve's params must be a completion item"));
+        return;
+    }
+    String label = {}, uri = {}, path = {}, comment = {};
+    s64 at = 0;
+    const Json *data = json_get(params, "data");
+    if (json_string(json_get(params, "label"), &label) && json_string(json_get(data, "uri"), &uri) &&
+        json_s64(json_get(data, "at"), &at) && lsp_path_from_uri(&s->scratch, uri, &path)) {
+        Lsp_Lookups l = {};
+        Lsp_Declaration_Now now = {os_fold_case(&s->scratch, path), path, label, at};
+        Array<s64> ids = {};
+        lsp_programs_of(s, path, &ids);
+        bool found = false;
+        for (s64 i = 0; i < ids.count && !found; i++) {
+            const Program_Answer *answer = lsp_program_answer(s, ids[i]);
+            if (!answer || !answer->index) continue;
+            s32 file = -1;
+            s32 d = lsp_declaration_in(s, &l, answer, &now, &file);
+            if (d < 0) continue;
+            comment = lsp_comment_now(s, &l, answer, d);
+            found = true;
+        }
+        array_free(&ids);
+        lsp_lookups_free(&l);
+    }
+    Json_Writer w = {};
+    lsp_begin_answer(&w, id);
+    json_write_key(&w, str("result"));
+    json_begin_object(&w);
+    for (s64 i = 0; i < params->count; i++) {
+        const Json_Member *m = &params->members[i];
+        // Documentation the client sent is replaced by the comment.
+        if (comment.count && string_eq(m->key, str("documentation"))) continue;
+        json_write_key(&w, m->key);
+        json_write_json(&w, m->value);
+    }
+    if (comment.count) {
+        json_write_key(&w, str("documentation"));
+        json_begin_object(&w);
+        json_write_key(&w, str("kind"));
+        json_write_string(&w, str(s->completion_markdown ? "markdown" : "plaintext"));
+        json_write_key(&w, str("value"));
+        json_write_string(&w, comment);
+        json_end_object(&w);
+    }
+    json_end_object(&w);
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
 // ---------------------------------------------------------------------------
 // Requests and notifications
 
 static const char *lsp_encoding_name(Lsp_Encoding e) {
     return e == LSP_UTF8 ? "utf-8" : "utf-16";
+}
+
+// Whether a client's list of MarkupKinds, `formats` (a hover's
+// contentFormat, a completion item's documentationFormat), asks for
+// Markdown: the list is in its order of preference, so the first of
+// markdown and plaintext it holds decides, any other it lists aside. Plain
+// text, which every client takes, without one.
+static bool lsp_prefers_markdown(const Json *formats) {
+    for (s64 i = 0; formats && formats->kind == JSON_ARRAY && i < formats->count; i++) {
+        String name = {};
+        if (!json_string(formats->items[i], &name)) continue;
+        if (string_eq(name, str("markdown")) || string_eq(name, str("plaintext"))) {
+            return string_eq(name, str("markdown"));
+        }
+    }
+    return false;
 }
 
 // initialize: the client's capabilities, its folders and its settings
@@ -3117,20 +3483,12 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "publishDiagnostics"), "relatedInformation"),
               &related);
     s->related_information = related;
-    // A hover as Markdown when the client prefers it: the formats it takes
-    // are in its order of preference, so the first of markdown and
-    // plaintext it lists decides, any other it lists aside. Else plain
-    // text, which every client takes.
-    s->hover_markdown = false;
-    const Json *formats = json_get(json_get(json_get(capabilities, "textDocument"), "hover"), "contentFormat");
-    for (s64 i = 0; formats && formats->kind == JSON_ARRAY && i < formats->count; i++) {
-        String name = {};
-        if (!json_string(formats->items[i], &name)) continue;
-        if (string_eq(name, str("markdown")) || string_eq(name, str("plaintext"))) {
-            s->hover_markdown = string_eq(name, str("markdown"));
-            break;
-        }
-    }
+    // A hover, and a completion item's documentation, as Markdown when the
+    // client prefers it (lsp_prefers_markdown); else plain text.
+    const Json *text_document = json_get(capabilities, "textDocument");
+    s->hover_markdown = lsp_prefers_markdown(json_get(json_get(text_document, "hover"), "contentFormat"));
+    s->completion_markdown = lsp_prefers_markdown(
+        json_get(json_get(json_get(text_document, "completion"), "completionItem"), "documentationFormat"));
     // A file's symbols as a tree when the client takes one; else a list.
     bool hierarchical = false;
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "documentSymbol"),
@@ -3202,6 +3560,18 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_bool(&w, true);
     json_write_key(&w, str("workspaceSymbolProvider"));
     json_write_bool(&w, true);
+    // Completion, asked again as a `.` or a '#' is typed, each item's
+    // documentation given only once it's picked (completionItem/resolve).
+    json_write_key(&w, str("completionProvider"));
+    json_begin_object(&w);
+    json_write_key(&w, str("triggerCharacters"));
+    json_begin_array(&w);
+    json_write_string(&w, str("."));
+    json_write_string(&w, str("#"));
+    json_end_array(&w);
+    json_write_key(&w, str("resolveProvider"));
+    json_write_bool(&w, true);
+    json_end_object(&w);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -3273,6 +3643,10 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         lsp_document_symbol(s, id, params);
     } else if (string_eq(method, str("workspace/symbol"))) {
         lsp_workspace_symbol(s, id, params);
+    } else if (string_eq(method, str("textDocument/completion"))) {
+        lsp_completion(s, id, params);
+    } else if (string_eq(method, str("completionItem/resolve"))) {
+        lsp_completion_resolve(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));

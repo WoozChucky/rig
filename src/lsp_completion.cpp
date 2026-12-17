@@ -1122,3 +1122,136 @@ s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset) {
     }
     return -1;
 }
+
+s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits, s64 count,
+               const Lsp_Before *b, s32 callee_last, s32 open) {
+    s64 start = b->tokens.data[open].start, end = b->tokens.data[open].end;
+    if (lsp_edits_unmap(edits, count, &start, &end) && lsp_edits_untouched(edits, count, start, end)) {
+        for (s64 i = 0; i < x->calls.count; i++) {
+            const Lsp_Index_Call *c = &x->calls[i];
+            if (c->file == file && c->open_paren == start) return c->procedure;
+        }
+    }
+    Array<Lsp_Step> steps = {};
+    s32 callee = lsp_chain(b, callee_last, &steps) ? lsp_chain_callee(a, x, file, names, edits, count, steps) : -1;
+    array_free(&steps);
+    return callee;
+}
+
+bool lsp_expected_type(Arena *a, const Lsp_Index *x, s32 file, s64 offset, Array<Lsp_Name> names,
+                       const Lsp_Edit *edits, s64 count, const Lsp_Before *b, Lsp_Expected e, Lsp_Type *out) {
+    *out = {{}, -1, -1, false};
+    switch (e.kind) {
+    case LSP_EXPECT_NONE: return false;
+    case LSP_EXPECT_WRITTEN_TYPE:
+    case LSP_EXPECT_VALUE:
+    case LSP_EXPECT_CASE: {
+        Array<Lsp_Step> steps = {};
+        bool known = lsp_chain(b, e.last, &steps) && lsp_chain_type(a, x, file, names, edits, count, steps, out);
+        array_free(&steps);
+        return known;
+    }
+    case LSP_EXPECT_RETURN: {
+        s32 p = lsp_procedure_at(x, file, offset);
+        if (p < 0 || !x->declarations[p].result.count) return false;
+        *out = {x->declarations[p].result, x->declarations[p].result_declaration, -1, false};
+        return true;
+    }
+    case LSP_EXPECT_ARGUMENT: {
+        s32 callee = lsp_callee(a, x, file, names, edits, count, b, e.last, e.last + 1);
+        s32 d = lsp_parameter_type(x, callee, e.argument);
+        if (d < 0) return false;
+        // lsp_parameter_type gave one, so the callee has parameters, and
+        // an argument past the last is its ..T one's.
+        const Lsp_Index_Declaration *p = &x->declarations[callee];
+        s64 k = e.argument < p->parameters.count ? e.argument : p->parameters.count - 1;
+        String type = lsp_display_type(p->parameters[k]);
+        if (lsp_has_prefix(type, "..")) type = string_slice(type, 2, type.count - 2);
+        *out = {type, d, -1, false};
+        return true;
+    }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Completion's answer
+
+s32 lsp_completion_kind(Lsp_Declaration_Kind kind) {
+    switch (kind) {
+    case LSP_DECL_PROCEDURE: return LSP_ITEM_FUNCTION;
+    case LSP_DECL_STRUCT:
+    case LSP_DECL_UNION: return LSP_ITEM_STRUCT;
+    case LSP_DECL_ENUM: return LSP_ITEM_ENUM;
+    case LSP_DECL_ENUM_MEMBER: return LSP_ITEM_ENUM_MEMBER;
+    case LSP_DECL_FIELD: return LSP_ITEM_FIELD;
+    case LSP_DECL_CONSTANT: return LSP_ITEM_CONSTANT;
+    case LSP_DECL_GLOBAL:
+    case LSP_DECL_LOCAL:
+    case LSP_DECL_PARAMETER: return LSP_ITEM_VARIABLE;
+    case LSP_DECL_MODULE:
+    case LSP_DECL_LIBRARY: return LSP_ITEM_MODULE;
+    }
+    return LSP_ITEM_VARIABLE;
+}
+
+bool lsp_value_keyword(String keyword) {
+    static const char *const VALUES[] = {"true", "false", "null", "cast", "context"};
+    for (const char *v : VALUES) {
+        if (string_eq(keyword, str(v))) return true;
+    }
+    return false;
+}
+
+// By sort text, then label (lsp_diagnostics.cpp's lsp_compare_strings,
+// byte by byte, which the unity build has before this file).
+static int lsp_compare_items(const void *a, const void *b) {
+    const Lsp_Completion_Item *x = (const Lsp_Completion_Item *)a, *y = (const Lsp_Completion_Item *)b;
+    int c = lsp_compare_strings(x->sort, y->sort);
+    return c ? c : lsp_compare_strings(x->label, y->label);
+}
+
+void lsp_sort_items(Array<Lsp_Completion_Item> *items) {
+    if (items->count > 1) qsort(items->data, (size_t)items->count, sizeof(Lsp_Completion_Item), lsp_compare_items);
+}
+
+void lsp_write_completion_list(Json_Writer *w, bool incomplete, Array<Lsp_Completion_Item> items) {
+    json_begin_object(w);
+    json_write_key(w, str("isIncomplete"));
+    json_write_bool(w, incomplete);
+    json_write_key(w, str("items"));
+    json_begin_array(w);
+    for (s64 i = 0; i < items.count; i++) {
+        const Lsp_Completion_Item *item = &items[i];
+        json_begin_object(w);
+        json_write_key(w, str("label"));
+        json_write_string(w, item->label);
+        json_write_key(w, str("kind"));
+        json_write_s64(w, item->kind);
+        if (item->detail.count) {
+            json_write_key(w, str("detail"));
+            json_write_string(w, item->detail);
+        }
+        json_write_key(w, str("sortText"));
+        json_write_string(w, item->sort);
+        json_write_key(w, str("textEdit"));
+        json_begin_object(w);
+        json_write_key(w, str("range"));
+        lsp_write_range(w, item->from, item->to);
+        json_write_key(w, str("newText"));
+        json_write_string(w, item->label);
+        json_end_object(w);
+        if (item->uri.count) {
+            json_write_key(w, str("data"));
+            json_begin_object(w);
+            json_write_key(w, str("uri"));
+            json_write_string(w, item->uri);
+            json_write_key(w, str("at"));
+            json_write_s64(w, item->at);
+            json_end_object(w);
+        }
+        json_end_object(w);
+    }
+    json_end_array(w);
+    json_end_object(w);
+}

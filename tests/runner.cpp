@@ -6487,7 +6487,8 @@ static void add_lsp_session_tests(Job_List *list) {
     "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},"                        \
     "\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,"                             \
     "\"referencesProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,"                 \
-    "\"workspaceSymbolProvider\":true,\"workspace\":"                                                                 \
+    "\"workspaceSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"#\"],"                    \
+    "\"resolveProvider\":true},\"workspace\":"                                                                        \
     "{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":{\"name\":\"rig lsp\"," \
     "\"version\":\"@VERSION@\"}}}"
 #define LSP_SHUTDOWN "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"
