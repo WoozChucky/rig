@@ -964,6 +964,7 @@
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
 #include "jobs.cpp"
+#include "pending.h"  // tests/macos-pending, on macOS
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
 // rig lsp-check's input and index (add_lsp_index_tests): JSON, and
@@ -1507,10 +1508,29 @@ static Lsp_Lock *runner_lock;
 // run calls the test, with runner_rig, runner_unit_tests and the job's data
 // and number, and reports what it gives (job_report).
 
+// tests/macos-pending's lines (pending.h), read on macOS before the tests
+// run, in runner_arena; empty elsewhere. Jobs mark them seen under
+// runner_lock.
+static Array<Pending_Entry> runner_pending;
+
 // One test's result, into its job: PASS NAME, or FAIL NAME and the reason
-// indented on the next line, counted.
+// indented on the next line, counted. On macOS a failing test that
+// tests/macos-pending lists is PENDING NAME instead, with the reason's
+// first line, and a passing one it lists fails: the list is to lose it.
 static void job_report(Job *job, String why) {
-    if (why.count) {
+    lsp_lock(runner_lock);
+    Pending_Outcome outcome = pending_outcome(&runner_pending, str("test"), job->name, why.count > 0);
+    lsp_unlock(runner_lock);
+    if (outcome == PENDING_STILL_FAILING) {
+        s64 first = 0;
+        while (first < why.count && why.data[first] != '\n') first++;
+        job_print(job, "PENDING " STR_FMT "\n  " STR_FMT "\n", STR_ARG(job->name), STR_ARG(string_slice(why, 0, first)));
+        job->pending++;
+    } else if (outcome == PENDING_NOW_PASSES) {
+        job_print(job, "FAIL " STR_FMT "\n  is in %s but passes: take it off the list\n", STR_ARG(job->name),
+                  PENDING_FILE);
+        job->failed++;
+    } else if (why.count) {
         job_print(job, "FAIL " STR_FMT "\n  " STR_FMT "\n", STR_ARG(job->name), STR_ARG(why));
         job->failed++;
     } else {
@@ -16644,6 +16664,11 @@ int main(int argc, char **argv) {
     runner_arena = arena_make();
     Arena *a = &runner_arena;
     runner_lock = lsp_lock_make();
+    if (!pending_load(a, "bin/run-tests", &runner_pending)) {
+        lsp_lock_free(runner_lock);
+        arena_free(&runner_arena);
+        return 2;
+    }
     // -j N or --jobs N, how many tests may run at once, as many as the
     // machine has processors by default; --only TEXT, as many as wanted,
     // the tests to run by their names (job_list_only, below); and the rig
@@ -17108,8 +17133,17 @@ int main(int argc, char **argv) {
     // The summary of a cut run says so: the texts as given, in their order,
     // and how many tests were dropped, every job being one test.
     Job_Counts counts = run_jobs(&list, workers, stdout, before_alone_job, nullptr, nullptr);
+    // A tests/macos-pending line no test met names no test, when every
+    // test ran: a FAIL each.
+    if (!only.count) {
+        Array<String> stale = pending_unseen(a, runner_pending, str("test"));
+        for (s64 k = 0; k < stale.count; k++) printf("FAIL " STR_FMT "\n", STR_ARG(stale[k]));
+        counts.failed += stale.count;
+        array_free(&stale);
+    }
     printf("%lld passed, %lld failed", (long long)counts.passed, (long long)counts.failed);
     if (counts.skipped) printf(", %lld skipped", (long long)counts.skipped);
+    if (HOST_IS_MACOS) printf(", %lld pending", (long long)counts.pending);
     if (only.count) {
         printf(" (");
         for (s64 k = 0; k < only.count; k++) printf("%s--only " STR_FMT, k ? " " : "", STR_ARG(only[k]));
