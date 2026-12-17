@@ -561,6 +561,11 @@ struct Os_Run {
     bool ran;  // os_run_with_input gave true
     Process_Result result;
     s64 took;  // milliseconds
+    // (Linux) after the run, whether SIGPIPE was left blocked on this
+    // thread, or waiting on it: the run blocks it while it writes the
+    // input, and must give the thread its mask back with none pending.
+    bool pipe_blocked;
+    bool pipe_pending;
 };
 
 static void os_run_on_thread(void *data) {
@@ -568,6 +573,13 @@ static void os_run_on_thread(void *data) {
     s64 start = lsp_milliseconds();
     run->ran = os_run_with_input(&run->arena, run->argv, {}, 30, run->input, &run->result);
     run->took = lsp_milliseconds() - start;
+#ifndef _WIN32
+    sigset_t blocked, pending;
+    pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+    sigpending(&pending);
+    run->pipe_blocked = sigismember(&blocked, SIGPIPE);
+    run->pipe_pending = sigismember(&pending, SIGPIPE);
+#endif
     lsp_lock(run->lock);
     (*run->finished)++;
     lsp_wake(run->lock);
@@ -636,10 +648,11 @@ TEST(os_run_with_input_on_threads) {
     // Four threads write 8 MiB each to a program that never reads it, at
     // once, in a process where SIGPIPE has its default action, which would
     // end it: each write fails with EPIPE instead, the process lives, and
-    // each run ends as its program did. Were SIGPIPE ignored for the whole
-    // process while one thread wrote, another could put its default back
-    // meanwhile, so twenty rounds. The action is put back for the other
-    // tests.
+    // each run ends as its program did, its thread given back its signal
+    // mask, SIGPIPE unblocked and not pending. Were SIGPIPE ignored for
+    // the whole process while one thread wrote, another could put its
+    // default back meanwhile, so twenty rounds. The action is put back for
+    // the other tests.
     struct sigaction default_action = {}, action_before = {};
     default_action.sa_handler = SIG_DFL;
     sigaction(SIGPIPE, &default_action, &action_before);
@@ -657,6 +670,8 @@ TEST(os_run_with_input_on_threads) {
             CHECK(!run.result.timed_out);
             CHECK_EQ(run.result.exit_code, 3);
             CHECK_STR(run.result.err, "oops\n");
+            CHECK(!run.pipe_blocked);
+            CHECK(!run.pipe_pending);
             array_free(&run.argv);
             arena_free(&run.arena);
         }
@@ -761,7 +776,8 @@ TEST(os_run_for_child_has_no_error_reporting) {
     // A program run with a time limit that crashes ends at once, with no
     // Windows Error Reporting, whatever this process's error mode is when
     // it starts, which it inherits: here none (0x0), put back after. Its
-    // job dies on an unhandled exception, which the mode doesn't show.
+    // job has JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, which the mode
+    // doesn't show.
     Arena a = arena_make();
     Array<String> argv = helper_argv(&a, "--error-mode");
     Process_Result result = {};

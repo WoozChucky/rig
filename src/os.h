@@ -283,9 +283,10 @@ bool os_run_in(Arena *a, Array<String> argv, String directory, Process_Result *r
 // the program and everything it started are killed and timed_out is set.
 // What it wrote until then is in out and err. directory may be {}: the
 // caller's. On Windows, with a time limit, the program and what it starts
-// end at once when they crash, without Windows Error Reporting (the job
-// that holds them dies on an unhandled exception, as SEM_NOGPFAULTERRORBOX
-// would make it), whatever the caller's error mode.
+// end at once when they crash, without Windows Error Reporting (each
+// process in the job that holds them ends at once on an unhandled
+// exception, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, as
+// SEM_NOGPFAULTERRORBOX would make it), whatever the caller's error mode.
 bool os_run_for(Arena *a, Array<String> argv, String directory, s32 seconds, Process_Result *result);
 
 // os_run_for, with `input` on the program's stdin instead of nothing: the

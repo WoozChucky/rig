@@ -270,7 +270,8 @@ static int helper_mode(int argc, char **argv) {
         // job has JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, which skips
         // it too, though the mode doesn't show it. QueryInformationJobObject
         // of no job is this process's own job's, and fails outside one. For
-        // test_os.cpp, which runs it with and without a time limit.
+        // test_os.cpp's os_run_for_child_has_no_error_reporting, which runs
+        // it with a time limit.
         JOBOBJECT_BASIC_LIMIT_INFORMATION limits = {};
         bool in_job = QueryInformationJobObject(nullptr, JobObjectBasicLimitInformation, &limits, sizeof limits,
                                                 nullptr) != 0;
