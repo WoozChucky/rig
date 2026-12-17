@@ -1390,3 +1390,33 @@ void lsp_write_signature_help(Json_Writer *w, String label, String documentation
     json_write_s64(w, active);
     json_end_object(w);
 }
+
+// ---------------------------------------------------------------------------
+// Inlay hints
+
+void lsp_write_inlay_hints(Json_Writer *w, Array<Lsp_Inlay_Hint> hints) {
+    // Each label, ": " then the type, made in one buffer every hint reuses.
+    Array<u8> label = {};
+    json_begin_array(w);
+    for (s64 i = 0; i < hints.count; i++) {
+        label.count = 0;
+        array_add(&label, (u8)':');
+        array_add(&label, (u8)' ');
+        for (s64 k = 0; k < hints[i].type.count; k++) array_add(&label, hints[i].type.data[k]);
+        json_begin_object(w);
+        json_write_key(w, str("position"));
+        json_begin_object(w);
+        json_write_key(w, str("line"));
+        json_write_s64(w, hints[i].at.line);
+        json_write_key(w, str("character"));
+        json_write_s64(w, hints[i].at.character);
+        json_end_object(w);
+        json_write_key(w, str("label"));
+        json_write_string(w, String{label.data, label.count});
+        json_write_key(w, str("kind"));
+        json_write_s64(w, 1);
+        json_end_object(w);
+    }
+    json_end_array(w);
+    array_free(&label);
+}

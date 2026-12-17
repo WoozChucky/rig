@@ -1,0 +1,16 @@
+// Inlay hints in the folder completion, with check onSave, so that no edit
+// is checked. A line break typed at the file's start moves count's hint a
+// line down, with its declaration, untouched. Then " + 1" typed into
+// count's value: the declaration isn't as the check read it, and its type
+// may not be the one the check said, so it has no hint until the next
+// check.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{},"initializationOptions":{"check":"onSave"}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","languageId":"rig","version":1,"text":"// How fast a ship goes.\nMode :: enum { FAST; SLOW; }\n\nEntity :: struct { id: int; }\n\n// A ship of a fleet.\nShip :: struct {\n    using entity: Entity;\n    mode: Mode;\n    // The next in its fleet.\n    next: *Ship;\n}\n\nShape :: union #tagged { circle: float32; empty: void; }\n\n// Moves s, steps times.\nsteer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship {\n    id = steps;\n    return s.next;\n}\n\nmain :: () {\n    ships: [..]Ship;\n    for * ships { steer(it, .FAST); }\n    shape: Shape;\n    count := ships.count;\n    if shape == {\n        case .circle;\n        case;\n    }\n}\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"\n"}]}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"range":{"start":{"line":0,"character":0},"end":{"line":32,"character":0}}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":3},"contentChanges":[{"range":{"start":{"line":26,"character":24},"end":{"line":26,"character":24}},"text":" + 1"}]}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"range":{"start":{"line":0,"character":0},"end":{"line":32,"character":0}}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

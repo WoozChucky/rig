@@ -37,6 +37,10 @@
 // the client agreed, the places with no call to show (a string, a comment
 // or a block in a call, and no index), the check's call while its callee
 // and `(` are untouched, and a `__` procedure called by its full name.
+// Last, inlay hints: their JSON; and through the server, the hints of every
+// program that holds the file, each place once, none from a stale index,
+// none for a name typed on, the params refused, and the refresh asked after
+// each answer kept, of a client that takes it alone.
 
 #include "test.h"
 
@@ -2840,5 +2844,242 @@ TEST(lsp_signature_help_underscores) {
     programs_run(t.server);
     CHECK_STR(nav_ask(&t, sig_request(&t.arena, 3, t.main, 0, 17)),
               nav_answer(&t, 3, sig_help(&t, "__f :: (n: int)", "", 0)));
+    checks_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// Inlay hints
+
+TEST(lsp_inlay_hints_written) {
+    // Each hint a Type hint (kind 1), its label the type after ": ", in the
+    // array's order; no hints, an empty array.
+    Arena a = arena_make();
+    Array<Lsp_Inlay_Hint> hints = {};
+    array_add(&hints, Lsp_Inlay_Hint{{25, 9}, str("int")});
+    array_add(&hints, Lsp_Inlay_Hint{{26, 6}, str("[..]*Ship")});
+    Json_Writer w = {};
+    lsp_write_inlay_hints(&w, hints);
+    CHECK_STR(json_take(&a, &w), "[{\"position\":{\"line\":25,\"character\":9},\"label\":\": int\",\"kind\":1},"
+                                 "{\"position\":{\"line\":26,\"character\":6},\"label\":\": [..]*Ship\",\"kind\":1}]");
+    hints.count = 0;
+    lsp_write_inlay_hints(&w, hints);
+    CHECK_STR(json_take(&a, &w), "[]");
+    array_free(&hints);
+    arena_free(&a);
+}
+
+// A request textDocument/inlayHint, `id`, of the editor's range (l1,c1)-
+// (l2,c2) of the file at `path`.
+static String hint_request(Arena *a, s64 id, String path, s64 l1, s64 c1, s64 l2, s64 c2) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/inlayHint\",\"params\":"
+                         "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"range\":{\"start\":{\"line\":%lld,"
+                         "\"character\":%lld},\"end\":{\"line\":%lld,\"character\":%lld}}}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)l1, (long long)c1,
+                         (long long)l2, (long long)c2);
+}
+
+// The InlayHints hints[0..count), as a result.
+static String hint_list(Checks_Test *t, const Lsp_Inlay_Hint *hints, s64 count) {
+    Array<Lsp_Inlay_Hint> all = {};
+    for (s64 i = 0; i < count; i++) array_add(&all, hints[i]);
+    Json_Writer w = {};
+    lsp_write_inlay_hints(&w, all);
+    array_free(&all);
+    return json_take(&t->arena, &w);
+}
+
+// w.rig, which two programs load: f's body declares x, at (1,4), and y, in
+// an #if branch, at (2,25).
+static const char *const HINT_W = "f :: () {\n    x := 1;\n    #if OS == .WINDOWS { y := 2; }\n}\n";
+
+// A program's index of `main` (with `main_text`) and w.rig, at `w_path`:
+// f, and its locals x, of type `x_type`, and y, of type `y_type` (none when
+// empty, as for a branch the check didn't take); `unchecked` the JSON of
+// its "unchecked" list.
+static String hint_w_index(Checks_Test *t, String main, const char *main_text, String w_path, const char *x_type,
+                           const char *y_type, const char *unchecked) {
+    long long x = (long long)nav_offset(HINT_W, 1, 4), y = (long long)nav_offset(HINT_W, 2, 25);
+    String y_inferred = *y_type ? string_printf(&t->arena, ",\"inferred\":\"%s\"", y_type) : String{};
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[{\"name\":\"f\",\"kind\":"
+                         "\"procedure\",\"file\":1,\"at\":0,\"range\":[0,%lld],\"visibility\":\"module\","
+                         "\"display\":\"f :: ()\"},{\"name\":\"x\",\"kind\":\"local\",\"file\":1,\"at\":%lld,"
+                         "\"range\":[%lld,%lld],\"display\":\"x: %s\",\"inferred\":\"%s\"},{\"name\":\"y\",\"kind\":"
+                         "\"local\",\"file\":1,\"at\":%lld,\"range\":[%lld,%lld],\"display\":\"y\"" STR_FMT "}],"
+                         "\"unchecked\":[%s]}",
+                         STR_ARG(checks_index_file(&t->arena, main, main_text)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, HINT_W)), (long long)strlen(HINT_W) - 1, x, x,
+                         x + 7, x_type, x_type, y, y, y + 7, STR_ARG(y_inferred), unchecked);
+}
+
+TEST(lsp_inlay_hints_every_program) {
+    // a.rig and b.rig both load w.rig. a's check didn't take the #if
+    // branch y is in (an "if" unchecked range around it): it has no type
+    // for y, which b's has. x has a type in both, a different one in each
+    // (as no check would: so that it tells which answers). Each place
+    // shows once, the first program's that has a type for it: x's a's, y's
+    // b's, in the order of their places.
+    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_every_program", "index");
+    programs_write(&t.arena, t.folder, "a.rig", loads);
+    programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "w.rig", HINT_W);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    String branch = string_printf(&t.arena, "{\"file\":1,\"range\":[%lld,%lld],\"why\":\"if\"}",
+                                  (long long)nav_offset(HINT_W, 2, 23), (long long)nav_offset(HINT_W, 2, 34));
+    checks_write_index(&t, "a", hint_w_index(&t, a_path, loads, w_path, "int", "", string_cstr(&t.arena, branch)));
+    checks_write_index(&t, "b", hint_w_index(&t, b_path, loads, w_path, "s64", "int", ""));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    Lsp_Inlay_Hint both[] = {{{1, 5}, str("int")}, {{2, 26}, str("int")}};
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 3, w_path, 0, 0, 4, 0)), nav_answer(&t, 3, hint_list(&t, both, 2)));
+    // A range that holds y's place alone.
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 4, w_path, 2, 0, 3, 0)),
+              nav_answer(&t, 4, hint_list(&t, both + 1, 1)));
+    checks_end(&t);
+}
+
+TEST(lsp_inlay_hints_stale) {
+    // The only program's index read another text of main.rig than the
+    // disk's: it says nothing of the file now, null. So for a URI that
+    // names no file.
+    const char *main_text = "main :: () {\n    count := 1;\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_stale", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"declarations\":[{\"name\":\"count\",\"kind\":"
+                                     "\"local\",\"file\":0,\"at\":17,\"range\":[17,28],\"display\":\"count: int\","
+                                     "\"inferred\":\"int\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, "main :: () {\n    count := 2;\n}\n"))));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 3, t.main, 0, 0, 3, 0)), nav_answer(&t, 3, str("null")));
+    String untitled = str("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/inlayHint\",\"params\":"
+                          "{\"textDocument\":{\"uri\":\"untitled:Untitled-1\"},\"range\":{\"start\":{\"line\":0,"
+                          "\"character\":0},\"end\":{\"line\":1,\"character\":0}}}}");
+    CHECK_STR(nav_ask(&t, untitled), nav_answer(&t, 4, str("null")));
+    checks_end(&t);
+}
+
+TEST(lsp_inlay_hints_name_typed_on) {
+    // main.rig opened as the check read it: count's hint, just past its
+    // name. With count made countx, the name the check saw is gone: no
+    // hint, until the next check says what countx is.
+    const char *main_text = "main :: () {\n    count := 1;\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_name_typed_on", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    CHECK_EQ(nav_offset(main_text, 1, 4), 17);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"declarations\":[{\"name\":\"main\",\"kind\":"
+                                     "\"procedure\",\"file\":0,\"at\":0,\"range\":[0,30],\"visibility\":\"module\","
+                                     "\"display\":\"main :: ()\"},{\"name\":\"count\",\"kind\":\"local\",\"file\":0,"
+                                     "\"at\":17,\"range\":[17,28],\"display\":\"count: int\",\"inferred\":\"int\"}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text))));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
+    Lsp_Inlay_Hint count = {{1, 9}, str("int")};
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 3, t.main, 0, 0, 3, 0)), nav_answer(&t, 3, hint_list(&t, &count, 1)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 1, 9, 1, 9, "x"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, hint_request(&t.arena, 4, t.main, 0, 0, 3, 0)), nav_answer(&t, 4, hint_list(&t, nullptr, 0)));
+    checks_end(&t);
+}
+
+// The refresh the server asks of the client after the check whose answer
+// is its `n`th, a body's line, as a C string.
+static const char *hint_refresh(Checks_Test *t, s64 n) {
+    return string_cstr(&t->arena,
+                       string_printf(&t->arena,
+                                     "{\"jsonrpc\":\"2.0\",\"id\":\"rig/inlayHint/%lld\",\"method\":"
+                                     "\"workspace/inlayHint/refresh\"}\n",
+                                     (long long)n));
+}
+
+TEST(lsp_inlay_hints_refresh_per_answer) {
+    // A client that can be asked to show its hints again (refreshSupport)
+    // is asked after each answer kept, each request's id its own: the
+    // first check's, then a save's.
+    const char *refresh = "{\"workspace\":{\"inlayHint\":{\"refreshSupport\":true}}}";
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_refresh_per_answer", "echo");
+    sig_initialize(&t, refresh, "onSave");
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    String bodies = checks_bodies(&t);
+    CHECK(contains(bodies, hint_refresh(&t, 1)));
+    CHECK(!contains(bodies, hint_refresh(&t, 2)));
+    programs_post(t.server, checks_save(&t.arena, t.main));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    bodies = checks_bodies(&t);
+    CHECK(contains(bodies, hint_refresh(&t, 2)));
+    CHECK(!contains(bodies, hint_refresh(&t, 3)));
+    checks_end(&t);
+
+    // A check an edit stops changes nothing: it asks for none. The check
+    // the edit asked for, kept, asks once.
+    checks_begin(&t, "lsp_inlay_hints_refresh_per_answer", "sleep", "1000");
+    sig_initialize(&t, refresh, "onType");
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    checks_loop_start(&t);
+    checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
+    pause_for(400);
+    programs_post(t.server, checks_change(&t.arena, t.main, 2, CHECKS_MAIN_EDITED));
+    lsp_post(t.server, {LSP_EVENT_QUIT_WHEN_IDLE, {}, {}, nullptr});
+    CHECK(checks_loop_wait(&t, 10000));
+    CHECK_EQ(t.status, 0);
+    CHECK_EQ(t.seen.count, 2);
+    if (t.seen.count == 2) {
+        CHECK_EQ(t.seen[0].outcome, CHECK_STOPPED);
+        CHECK_EQ(t.seen[1].outcome, CHECK_ANSWERED);
+    }
+    bodies = checks_bodies(&t);
+    CHECK(contains(bodies, hint_refresh(&t, 1)));
+    CHECK(!contains(bodies, hint_refresh(&t, 2)));
+    checks_end(&t);
+
+    // A client that can't be asked is never asked.
+    checks_begin(&t, "lsp_inlay_hints_refresh_per_answer", "echo");
+    sig_initialize(&t, "{}", "onSave");
+    programs_post(t.server, programs_document(&t.arena, "didOpen", t.main, CHECKS_MAIN));
+    programs_run(t.server);
+    programs_post(t.server, checks_save(&t.arena, t.main));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK(!contains(checks_bodies(&t), "workspace/inlayHint/refresh"));
+    checks_end(&t);
+}
+
+TEST(lsp_inlay_hints_params) {
+    // Its params need a document's range: with none, or one with no end,
+    // the error says so.
+    Checks_Test t;
+    checks_begin(&t, "lsp_inlay_hints_params", "index");
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    const char *error = "{\"jsonrpc\":\"2.0\",\"id\":%d,\"error\":{\"code\":-32602,\"message\":\"textDocument/"
+                        "inlayHint's params need a textDocument with a uri and a range\"}}\n";
+    String no_range = string_printf(&t.arena,
+                                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/inlayHint\",\"params\":"
+                                    "{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                                    STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, no_range), string_cstr(&t.arena, string_printf(&t.arena, error, 3)));
+    String no_end = string_printf(&t.arena,
+                                  "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/inlayHint\",\"params\":"
+                                  "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"range\":{\"start\":{\"line\":0,"
+                                  "\"character\":0}}}}",
+                                  STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, no_end), string_cstr(&t.arena, string_printf(&t.arena, error, 4)));
     checks_end(&t);
 }

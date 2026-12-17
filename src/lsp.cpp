@@ -172,6 +172,13 @@
 // the tokens before it, and the procedure called, from the same program's
 // index: the check's call at that `(` while the callee and its `(` are
 // untouched since, else by the callee's names.
+//
+// Inlay hints (lsp_inlay_hints) are no place's: they are the types the
+// checks gave a file's `x := value` declarations, from every program whose
+// index holds the file's text now, each declaration still as its check
+// read it. A check's end asks the editor, when it can be asked, to ask for
+// them again (lsp_refresh_inlay_hints), so the hints it shows follow the
+// checks with no edit.
 
 #include "lsp.h"
 
@@ -471,6 +478,12 @@ struct Lsp_Server {
     // parameterInformation.labelOffsetSupport).
     bool signature_markdown;
     bool label_offsets;
+    // Inlay hints': whether the client can be asked to ask again for the
+    // hints it shows (capabilities.workspace.inlayHint.refreshSupport),
+    // and how many times it has been (lsp_refresh_inlay_hints), which
+    // numbers each request's id.
+    bool inlay_refresh;
+    s64 inlay_refreshes;
     s64 disk_reads;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
@@ -2151,10 +2164,35 @@ static void lsp_clear_published(Lsp_Server *s) {
     s->published.count = 0;
 }
 
+// Asks the client to ask again for the inlay hints it shows
+// (workspace/inlayHint/refresh), when it can be asked (inlay_refresh) and
+// before shutdown, after which the server asks nothing. A check's answer
+// gives the types of the declarations a file's hints show, and an editor
+// asks for them only as it shows a file or its text changes: without it,
+// the hints shown before the check ended would stay as they were. Each
+// request's id is its own, "rig/inlayHint/N", N counting from 1; the
+// answer changes nothing (lsp_response).
+static void lsp_refresh_inlay_hints(Lsp_Server *s) {
+    if (!s->inlay_refresh || s->state != LSP_RUNNING) return;
+    s->inlay_refreshes++;
+    Json_Writer w = {};
+    json_begin_object(&w);
+    json_write_key(&w, str("jsonrpc"));
+    json_write_string(&w, str("2.0"));
+    json_write_key(&w, str("id"));
+    json_write_string(&w, string_printf(&s->scratch, "rig/inlayHint/%lld", (long long)s->inlay_refreshes));
+    json_write_key(&w, str("method"));
+    json_write_string(&w, str("workspace/inlayHint/refresh"));
+    json_end_object(&w);
+    lsp_send_writer(s, &w);
+}
+
 // A check ended (its worker posted it, or it couldn't start): its slot
 // freed, the program checked again when an edit came meanwhile, its end
-// logged, its answer kept and the diagnostics of the files it changes
-// published, unless its program is gone; then the run is freed.
+// logged, its answer kept, the diagnostics of the files it changes
+// published and the client asked to show its inlay hints again
+// (lsp_refresh_inlay_hints), unless its program is gone; then the run is
+// freed.
 static void lsp_checked(Lsp_Server *s, Check_Run *run) {
     for (s64 i = 0; i < s->runs.count; i++) {
         if (s->runs[i] == run) {
@@ -2179,6 +2217,7 @@ static void lsp_checked(Lsp_Server *s, Check_Run *run) {
         if (changed) {
             lsp_answer_keys(s, p, lsp_program_answer(s, run->program), &keys);
             lsp_publish_files(s, keys);
+            lsp_refresh_inlay_hints(s);
         }
         array_free(&keys);
     }
@@ -2286,12 +2325,40 @@ static void lsp_send_location(Lsp_Server *s, const Json *id, const Lsp_Location 
 // The place a request asks about: its file's path, key (os_fold_case) and
 // URI as the request gives it; the file's text now, the open document's or
 // the disk's (`from_disk`, as lsp_position has it); and the request's
-// position as a byte offset into that text.
+// position as a byte offset into that text, or, for a request about a
+// range, its start's, and its end's in `end`.
 struct Lsp_Place {
     String path, key, uri, text;
     bool from_disk;
     s64 offset;
+    s64 end;  // a range's end (lsp_request_range); else `offset`
 };
+
+// A Position of the protocol, `j`, in *out: false when it hasn't a line and
+// a character that are whole numbers.
+static bool lsp_json_position(const Json *j, Lsp_Position *out) {
+    return json_s64(json_get(j, "line"), &out->line) && json_s64(json_get(j, "character"), &out->character);
+}
+
+// The text of the file of out->uri, in *out (lsp_request_place's and
+// lsp_request_range's): false, the request answered null, when there is
+// none.
+static bool lsp_request_text(Lsp_Server *s, const Json *id, Lsp_Lookups *l, Lsp_Place *out) {
+    bool found = lsp_path_from_uri(&s->scratch, out->uri, &out->path);
+    if (found) {
+        out->key = os_fold_case(&s->scratch, out->path);
+        s64 d = lsp_document_of_key(s, out->key);
+        if (d >= 0) {
+            out->text = String{s->documents[d].text.data, s->documents[d].text.count};
+        } else {
+            u64 hash = 0;
+            out->from_disk = true;
+            found = lsp_disk_text(s, l, out->key, out->path, &s->scratch, &out->text, &hash);
+        }
+    }
+    if (!found) lsp_send_null(s, id);
+    return found;
+}
 
 // The place of a request whose params are a TextDocumentPositionParams,
 // `method`'s, in *out. The text is that of the open document of the file
@@ -2307,32 +2374,41 @@ struct Lsp_Place {
 static bool lsp_request_place(Lsp_Server *s, String method, const Json *id, const Json *params, Lsp_Lookups *l,
                               Lsp_Place *out) {
     *out = {};
-    const Json *position = json_get(params, "position");
-    s64 line = 0, character = 0;
+    Lsp_Position position = {};
     if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &out->uri) ||
-        !json_s64(json_get(position, "line"), &line) || !json_s64(json_get(position, "character"), &character)) {
+        !lsp_json_position(json_get(params, "position"), &position)) {
         lsp_send_error(s, id, LSP_INVALID_PARAMS,
                        string_printf(&s->scratch, STR_FMT "'s params need a textDocument with a uri and a position",
                                      STR_ARG(method)));
         return false;
     }
-    bool found = lsp_path_from_uri(&s->scratch, out->uri, &out->path);
-    if (found) {
-        out->key = os_fold_case(&s->scratch, out->path);
-        s64 d = lsp_document_of_key(s, out->key);
-        if (d >= 0) {
-            out->text = String{s->documents[d].text.data, s->documents[d].text.count};
-        } else {
-            u64 hash = 0;
-            out->from_disk = true;
-            found = lsp_disk_text(s, l, out->key, out->path, &s->scratch, &out->text, &hash);
-        }
-    }
-    if (!found) {
-        lsp_send_null(s, id);
+    if (!lsp_request_text(s, id, l, out)) return false;
+    out->offset = lsp_offset(out->text, position, s->encoding, out->from_disk);
+    out->end = out->offset;
+    return true;
+}
+
+// lsp_request_place for a request about a range of a document (params with
+// a textDocument and a `range`), its start's offset in out->offset and its
+// end's in out->end. Its error, for params with no textDocument's uri or no
+// range of two such positions:
+//
+//   METHOD's params need a textDocument with a uri and a range
+static bool lsp_request_range(Lsp_Server *s, String method, const Json *id, const Json *params, Lsp_Lookups *l,
+                              Lsp_Place *out) {
+    *out = {};
+    const Json *range = json_get(params, "range");
+    Lsp_Position start = {}, end = {};
+    if (!json_string(json_get(json_get(params, "textDocument"), "uri"), &out->uri) ||
+        !lsp_json_position(json_get(range, "start"), &start) || !lsp_json_position(json_get(range, "end"), &end)) {
+        lsp_send_error(s, id, LSP_INVALID_PARAMS,
+                       string_printf(&s->scratch, STR_FMT "'s params need a textDocument with a uri and a range",
+                                     STR_ARG(method)));
         return false;
     }
-    out->offset = lsp_offset(out->text, Lsp_Position{line, character}, s->encoding, out->from_disk);
+    if (!lsp_request_text(s, id, l, out)) return false;
+    out->offset = lsp_offset(out->text, start, s->encoding, out->from_disk);
+    out->end = lsp_offset(out->text, end, s->encoding, out->from_disk);
     return true;
 }
 
@@ -3525,6 +3601,90 @@ static void lsp_signature_help(Lsp_Server *s, const Json *id, const Json *params
     lsp_lookups_free(&l);
 }
 
+// An inlay hint as lsp_inlay_hints gathers them: its place's offset in the
+// text now, which orders the hints and tells one place from another, and
+// the order it was found in, by which the first program's comes first.
+struct Lsp_Hint_At {
+    s64 offset;
+    s64 found;
+    Lsp_Inlay_Hint hint;
+};
+
+// By offset, then by the order found.
+static int lsp_compare_hints(const void *a, const void *b) {
+    const Lsp_Hint_At *x = (const Lsp_Hint_At *)a, *y = (const Lsp_Hint_At *)b;
+    if (x->offset != y->offset) return x->offset < y->offset ? -1 : 1;
+    return x->found < y->found ? -1 : x->found > y->found ? 1 : 0;
+}
+
+// textDocument/inlayHint (design, section 5): `: TYPE` just past the name
+// of each `x := value` declaration in the range, its ends included. From
+// every program of the file (lsp_programs_of) whose index holds its text
+// now (lsp_lookup_map), each declaration of the file the index has a type
+// for ("inferred") whose whole range no edit has touched since the check
+// (lsp_edits_untouched), its value included, so the type is still the one
+// the check said, and whose name is still there (lsp_still_there): a name
+// typed on is another, whose type the next check says. A file two programs
+// read differently, an #if's branch one takes and the other doesn't, has
+// the hints of both; a place both have shows once, the first program's
+// type. Sorted by place. Null when no program holds the file's text now,
+// before any check has answered too, and for a URI that names no file.
+// The server always answers: whether hints are shown is the editor's
+// setting (VS Code's rig.inlayHints, in the extension's middleware).
+static void lsp_inlay_hints(Lsp_Server *s, const Json *id, const Json *params) {
+    Lsp_Lookups l = {};
+    Lsp_Place place = {};
+    if (lsp_request_range(s, str("textDocument/inlayHint"), id, params, &l, &place)) {
+        Array<s64> ids = {};
+        lsp_programs_of(s, place.path, &ids);
+        Array<Lsp_Hint_At> found = {};
+        bool any = false;
+        for (s64 i = 0; i < ids.count; i++) {
+            const Program_Answer *answer = lsp_program_answer(s, ids[i]);
+            if (!answer || !answer->index) continue;
+            const Lsp_Index *x = answer->index;
+            s32 file = lsp_index_file(x, place.key);
+            const Lsp_File_Map *map = file >= 0 ? lsp_lookup_map(s, &l, answer, file) : nullptr;
+            if (!map) continue;
+            any = true;
+            for (s64 d = 0; d < x->declarations.count; d++) {
+                const Lsp_Index_Declaration *decl = &x->declarations[d];
+                if (decl->file != file || !decl->inferred.count) continue;
+                if (!lsp_edits_untouched(map->edits, map->count, decl->start, decl->end)) continue;
+                s64 start = decl->at, end = decl->at + decl->name.count;
+                if (!lsp_still_there(map, LSP_STILL_NAME, &start, &end)) continue;
+                if (end < place.offset || end > place.end) continue;
+                array_add(&found, Lsp_Hint_At{end, found.count, Lsp_Inlay_Hint{{}, decl->inferred}});
+            }
+        }
+        array_free(&ids);
+        if (!any) {
+            lsp_send_null(s, id);
+        } else {
+            if (found.count > 1) qsort(found.data, (size_t)found.count, sizeof(found[0]), lsp_compare_hints);
+            Lsp_Lines lines = {};
+            lsp_lines_make(&lines, place.text, place.from_disk);
+            Array<Lsp_Inlay_Hint> hints = {};
+            for (s64 i = 0; i < found.count; i++) {
+                if (i > 0 && found[i].offset == found[i - 1].offset) continue;
+                Lsp_Inlay_Hint hint = found[i].hint;
+                hint.at = lsp_lines_position(&lines, place.text, found[i].offset, s->encoding);
+                array_add(&hints, hint);
+            }
+            Json_Writer w = {};
+            lsp_begin_answer(&w, id);
+            json_write_key(&w, str("result"));
+            lsp_write_inlay_hints(&w, hints);
+            json_end_object(&w);
+            lsp_send_writer(s, &w);
+            array_free(&hints);
+            lsp_lines_free(&lines);
+        }
+        array_free(&found);
+    }
+    lsp_lookups_free(&l);
+}
+
 // ---------------------------------------------------------------------------
 // Requests and notifications
 
@@ -3587,6 +3747,10 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     bool offsets = false;
     json_bool(json_get(json_get(signature, "parameterInformation"), "labelOffsetSupport"), &offsets);
     s->label_offsets = offsets;
+    // Whether the client can be asked to show its inlay hints again.
+    bool refresh = false;
+    json_bool(json_get(json_get(json_get(capabilities, "workspace"), "inlayHint"), "refreshSupport"), &refresh);
+    s->inlay_refresh = refresh;
     // A file's symbols as a tree when the client takes one; else a list.
     bool hierarchical = false;
     json_bool(json_get(json_get(json_get(capabilities, "textDocument"), "documentSymbol"),
@@ -3684,6 +3848,10 @@ static void lsp_initialize(Lsp_Server *s, const Json *id, const Json *params) {
     json_write_string(&w, str(")"));
     json_end_array(&w);
     json_end_object(&w);
+    // Inlay hints, the types of := declarations, asked for again after
+    // each check when the client can be asked (lsp_refresh_inlay_hints).
+    json_write_key(&w, str("inlayHintProvider"));
+    json_write_bool(&w, true);
     json_write_key(&w, str("workspace"));
     json_begin_object(&w);
     json_write_key(&w, str("workspaceFolders"));
@@ -3761,6 +3929,8 @@ static void lsp_request(Lsp_Server *s, const Json *id, String method, const Json
         lsp_completion_resolve(s, id, params);
     } else if (string_eq(method, str("textDocument/signatureHelp"))) {
         lsp_signature_help(s, id, params);
+    } else if (string_eq(method, str("textDocument/inlayHint"))) {
+        lsp_inlay_hints(s, id, params);
     } else {
         lsp_send_error(s, id, LSP_METHOD_NOT_FOUND,
                        string_printf(&s->scratch, "unknown method '" STR_FMT "'", STR_ARG(method)));
@@ -4148,8 +4318,8 @@ static void lsp_notification(Lsp_Server *s, String method, const Json *params) {
 }
 
 // A response from the client to a request of the server's: there's nothing
-// to wait for (registerCapability's answer changes nothing), so it's
-// dropped; an error is said.
+// to wait for (registerCapability's answer changes nothing, nor does
+// workspace/inlayHint/refresh's), so it's dropped; an error is said.
 static void lsp_response(Lsp_Server *s, const Json *id, const Json *message) {
     const Json *error = json_get(message, "error");
     if (!error) return;

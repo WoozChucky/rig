@@ -50,6 +50,10 @@
 // bytes in it, the one an argument fills, and the SignatureHelp's JSON, its
 // parameters' offsets in the editor's units. The call and its procedure
 // are lsp_call_at's and lsp_callee's, as above.
+//
+// And inlay hints' JSON. They read no text before a cursor: lsp.cpp finds
+// each `x := value` declaration the index has a type for (its "inferred"),
+// still as the check read it, and gives its type and place here.
 
 #pragma once
 
@@ -576,3 +580,20 @@ s32 lsp_active_parameter(String label, Array<Lsp_Span> spans, s32 argument);
 // takes them: labelOffsetSupport), else its text.
 void lsp_write_signature_help(Json_Writer *w, String label, String documentation, bool markdown,
                               Array<Lsp_Span> spans, bool offsets, Lsp_Encoding e, s32 active);
+
+// ---------------------------------------------------------------------------
+// Inlay hints
+
+// The type of an `x := value` declaration, `type` (the index's "inferred":
+// `int`, `*Ship`), shown at `at`, the editor's position just past its name
+// in the text now.
+struct Lsp_Inlay_Hint {
+    Lsp_Position at;
+    String type;
+};
+
+// The InlayHints `hints`, written into `w` as the value of the caller's
+// "result" key, in the array's order: [{"position":P,"label":": TYPE",
+// "kind":1}, ...], each a Type hint (kind 1), its label read as the type
+// written after the name, `count: int`.
+void lsp_write_inlay_hints(Json_Writer *w, Array<Lsp_Inlay_Hint> hints);

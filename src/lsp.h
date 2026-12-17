@@ -43,8 +43,11 @@
 // program's index that holds the file, at the place mapped back nearest;
 // and resolves an item's documentation in whichever index knows its
 // declaration then. It shows the signature of the call the cursor is in,
-// found the same way, with the parameter being written. Rename is to come
-// (issue #315).
+// found the same way, with the parameter being written. It shows the type of
+// each `x := value` declaration as an inlay hint, from every program that
+// holds the file, where the declaration is as the check read it, and asks
+// the editor to show them again after each check. Rename is to come (issue
+// #315).
 
 #pragma once
 
