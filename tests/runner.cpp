@@ -912,7 +912,10 @@
 // for what it writes that another may too (object:NAME, when rig builds
 // NAME.rig from the root and writes .build/NAME.obj there), and needs the
 // earlier jobs whose work it reads: the test archives' job, the first,
-// before every job that fetches from them. Each job runs in an arena of
+// before every job that fetches from them. In the pool are tests/run's
+// programs, compiled and interpreted, and tests/errors', each holding its
+// program's keys (hold_program_keys), and the names tests of tests/run and
+// tests/errors, which write nothing. Each job runs in an arena of
 // its own, freed once its lines are printed; what one leaves for later
 // jobs (lsp_index_trusted, bad_archives, the memoised builds of
 // fltused_object and gs_program) is copied into runner_arena, under
@@ -8041,13 +8044,57 @@ static const Directory_Test *directory_test(String program, const Program_Dir *p
     return t;
 }
 
+// How the tests of a directory of programs run beside others
+// (add_directory).
+enum Directory_Jobs {
+    // Each alone, as every job is until it has been checked.
+    DIRECTORY_ALONE,
+    // In the pool, holding no key: a test that writes nothing, as the names
+    // tests (bin/unit-tests --names checks a program as rig check does,
+    // which writes nothing).
+    DIRECTORY_POOL,
+    // In the pool, each holding its program's keys (hold_program_keys): a
+    // test that builds the program from the root, or runs it, compiled or
+    // interpreted.
+    DIRECTORY_PROGRAMS,
+};
+
+// The programs that link a dynamic library from the root, DIR/NAME: rig
+// build writes its import library in .build/imports on Windows, its copy
+// in .build/libs/K on Linux, K its place on the link line, so the next
+// such program's would take its place.
+static const char *const ROOT_LIBRARY_PROGRAMS[] = {"tests/run/system_library"};
+
+// The keys a job of DIR/NAME's program holds (jobs.h), for what it writes
+// that another job's program may too:
+// - object:NAME, always: rig builds DIR/NAME.rig from the root, writing
+//   .build/NAME.obj or .o there, and the program, .build/tests/NAME[.exe]
+//   for tests/run and tests/errors, may write files of its own name under
+//   .build/tests (basic_file's, say), compiled or interpreted alike. A
+//   program of the same name in another directory (tests/run's defer and
+//   tests/debug's, say) builds the same object and program.
+// - DIR/.build, for a build program (build_*.rig, spec 7.9): each empties
+//   it first and fails if it appears (error_test).
+// - root-libraries, for ROOT_LIBRARY_PROGRAMS.
+static void hold_program_keys(Job_List *list, s64 job, const Program_Dir *place, String name) {
+    Arena *a = &runner_arena;
+    job_hold(list, job, string_printf(a, "object:" STR_FMT, STR_ARG(name)));
+    if (starts_with(name, "build_")) job_hold(list, job, string_printf(a, STR_FMT "/.build", STR_ARG(place->dir)));
+    String program = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(place->dir), STR_ARG(name));
+    for (const char *linking : ROOT_LIBRARY_PROGRAMS) {
+        if (string_eq(program, str(linking))) job_hold(list, job, str("root-libraries"));
+    }
+}
+
 // Adds the tests of one directory of programs, `place`'s (in runner_arena,
 // or a global), one for each NAME.rig, run with `program` (rig, or
 // bin/unit-tests for the interpreted and names passes), each reported as
 // `how` (empty, "interpreted ", "names ", "rig check ", "rig lsp-check " or
-// "rig lsp-check untrusted ") and DIR/NAME, in `group`.
+// "rig lsp-check untrusted ") and DIR/NAME, in `group`, alone or in the
+// pool as `jobs` says.
 static void add_directory(Job_List *list, String program, const char *how, const Program_Dir *place,
-                          String (*test)(Arena *, String, const Program_Dir *, String), const char *group) {
+                          String (*test)(Arena *, String, const Program_Dir *, String), const char *group,
+                          Directory_Jobs jobs) {
     Arena *a = &runner_arena;
     Array<String> names = {};
     if (!os_list_directory(a, place->dir, &names)) {
@@ -8058,12 +8105,15 @@ static void add_directory(Job_List *list, String program, const char *how, const
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
-        add_test(list, string_printf(a, "%s" STR_FMT "/" STR_FMT, how, STR_ARG(place->dir), STR_ARG(name)), group,
-                 [](Job *job, Arena *a) {
-                     const Directory_Test *t = (const Directory_Test *)job->data;
-                     job_report(job, t->test(a, t->program, t->place, t->name));
-                 },
-                 directory_test(program, place, test, name));
+        s64 job = add_test(list, string_printf(a, "%s" STR_FMT "/" STR_FMT, how, STR_ARG(place->dir), STR_ARG(name)),
+                           group,
+                           [](Job *job, Arena *a) {
+                               const Directory_Test *t = (const Directory_Test *)job->data;
+                               job_report(job, t->test(a, t->program, t->place, t->name));
+                           },
+                           directory_test(program, place, test, name));
+        if (jobs != DIRECTORY_ALONE) job_in_pool(list, job);
+        if (jobs == DIRECTORY_PROGRAMS) hold_program_keys(list, job, place, name);
     }
     array_free(&names);
 }
@@ -9523,12 +9573,14 @@ static void add_check_tests(Job_List *list) {
                     str("couldn't remove the last run's .build/tests/check/.build"));
         return;
     }
-    add_directory(list, rig, "rig check ", &RUN_PROGRAMS, check_run_test, "rig check");
-    add_directory(list, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, "rig check");
-    add_directory(list, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, "rig lsp-check");
-    add_directory(list, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, "rig lsp-check");
-    add_directory(list, rig, "rig lsp-check untrusted ", &RUN_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check");
-    add_directory(list, rig, "rig lsp-check untrusted ", &ERROR_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check");
+    add_directory(list, rig, "rig check ", &RUN_PROGRAMS, check_run_test, "rig check", DIRECTORY_ALONE);
+    add_directory(list, rig, "rig check ", &ERROR_PROGRAMS, check_error_test, "rig check", DIRECTORY_ALONE);
+    add_directory(list, rig, "rig lsp-check ", &RUN_PROGRAMS, lsp_index_run_test, "rig lsp-check", DIRECTORY_ALONE);
+    add_directory(list, rig, "rig lsp-check ", &ERROR_PROGRAMS, lsp_index_error_test, "rig lsp-check", DIRECTORY_ALONE);
+    add_directory(list, rig, "rig lsp-check untrusted ", &RUN_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check",
+                  DIRECTORY_ALONE);
+    add_directory(list, rig, "rig lsp-check untrusted ", &ERROR_PROGRAMS, lsp_index_untrusted_test, "rig lsp-check",
+                  DIRECTORY_ALONE);
     add_test(list, "rig check --stdin of another text than the file's", "rig check", [](Job *job, Arena *a) {
         job_report(job, check_stdin_of_another_text_test(a, runner_rig));
     });
@@ -9736,16 +9788,17 @@ static void add_project_tests(Job_List *list, s64 archives) {
         if (os_file_exists(tests)) {
             Program_Dir *place = arena_new<Program_Dir>(a);
             *place = program_dir(a, tests, out, project);
-            add_directory(list, rig, "", place, run_test, "tests/projects");
+            add_directory(list, rig, "", place, run_test, "tests/projects", DIRECTORY_ALONE);
             add_project_debug_tests(list, place);
-            add_directory(list, runner_unit_tests, "interpreted ", place, interpreted_test, "tests/projects");
-            add_directory(list, rig, "rig check ", place, check_run_test, "tests/projects");
+            add_directory(list, runner_unit_tests, "interpreted ", place, interpreted_test, "tests/projects",
+                          DIRECTORY_ALONE);
+            add_directory(list, rig, "rig check ", place, check_run_test, "tests/projects", DIRECTORY_ALONE);
         }
         if (os_file_exists(errors)) {
             Program_Dir *place = arena_new<Program_Dir>(a);
             *place = program_dir(a, errors, out, project);
-            add_directory(list, rig, "", place, error_test, "tests/projects");
-            add_directory(list, rig, "rig check ", place, check_error_test, "tests/projects");
+            add_directory(list, rig, "", place, error_test, "tests/projects", DIRECTORY_ALONE);
+            add_directory(list, rig, "rig check ", place, check_error_test, "tests/projects", DIRECTORY_ALONE);
         }
         if (fetch >= 0) {
             for (s64 j = first; j < list->jobs.count; j++) job_need(list, j, fetch);
@@ -16454,10 +16507,11 @@ int main(int argc, char **argv) {
     // from them, and so do the lock cases, which need this job.
     s64 archives = add_test(&list, "tests/archives, packed into .build/tests/archives", "archives",
                             [](Job *job, Arena *a) { job_report(job, pack_test_archives(a)); });
-    add_directory(&list, rig, "", &RUN_PROGRAMS, run_test, "tests/run");
-    add_directory(&list, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, "interpreted");
-    add_directory(&list, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, "names");
-    add_directory(&list, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, "names");
+    add_directory(&list, rig, "", &RUN_PROGRAMS, run_test, "tests/run", DIRECTORY_PROGRAMS);
+    add_directory(&list, unit_tests, "interpreted ", &RUN_PROGRAMS, interpreted_test, "interpreted",
+                  DIRECTORY_PROGRAMS);
+    add_directory(&list, unit_tests, "names ", &RUN_PROGRAMS, names_run_test, "names", DIRECTORY_POOL);
+    add_directory(&list, unit_tests, "names ", &ERROR_PROGRAMS, names_error_test, "names", DIRECTORY_POOL);
     add_names_dump_tests(&list);
     for (const Names_Line_Case &c : NAMES_LINE_CASES) {
         add_test(&list, string_printf(a, "names: %s", c.what), "names", [](Job *job, Arena *a) {
@@ -16538,7 +16592,7 @@ int main(int argc, char **argv) {
     add_test(&list, "run_command_with_output's whole output when a signal stops its read", "one-off",
              [](Job *job, Arena *a) { job_report(job, interrupted_read_test(a, runner_rig)); });
 #endif
-    add_directory(&list, rig, "", &ERROR_PROGRAMS, error_test, "tests/errors");
+    add_directory(&list, rig, "", &ERROR_PROGRAMS, error_test, "tests/errors", DIRECTORY_PROGRAMS);
     add_build_directory_tests(&list);
     add_rig_test_cases(&list);
     add_test(&list, "rig test, stopped, stops its test program", "one-off",
