@@ -1994,21 +1994,38 @@ TEST(lsp_completion_before_any_answer) {
     // in main's body, `sh`, the keywords and built-in names that hold an s
     // then an h, push_context alone; incomplete, as the check's answer will
     // know more. A member's place has none, though Operating_System, a
-    // built-in name, needs no index: an empty list, incomplete.
+    // built-in name, needs no index: an empty list, incomplete. At a
+    // value's place, `flo`, the built-in types that hold an f, an l then an
+    // o; at the file's top, `#lo`, the directive #load.
     Checks_Test t;
     checks_begin(&t, "lsp_completion_before_any_answer", "sleep", "2000");
-    programs_write(&t.arena, t.folder, "main.rig", "main :: () { sh }\nf :: () { Operating_System. }\n");
+    programs_write(&t.arena, t.folder, "main.rig",
+                   "main :: () { sh }\nf :: () { Operating_System. }\ng :: () { x := flo }\n#lo\n");
     checks_loop_start(&t);
     checks_initialize(&t, "");
     checks_wait_for_log(&t, checks_line(&t, "program %s", t.main));
     programs_post(t.server, comp_request(&t.arena, 3, t.main, 0, 15));
     programs_post(t.server, comp_request(&t.arena, 4, t.main, 1, 27));
+    programs_post(t.server, comp_request(&t.arena, 5, t.main, 2, 18));
+    programs_post(t.server, comp_request(&t.arena, 6, t.main, 3, 3));
     Lsp_Completion_Item push = comp_item(&t, "push_context", LSP_ITEM_KEYWORD, "", "5push_context", 0, 13, 15);
     String answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":" STR_FMT "}",
                                   STR_ARG(comp_list(&t, true, &push, 1)));
     CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
     answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":" STR_FMT "}",
                            STR_ARG(comp_list(&t, true, nullptr, 0)));
+    CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
+    Lsp_Completion_Item flo[] = {
+        comp_item(&t, "float", LSP_ITEM_STRUCT, "", "4float", 2, 15, 18),
+        comp_item(&t, "float32", LSP_ITEM_STRUCT, "", "4float32", 2, 15, 18),
+        comp_item(&t, "float64", LSP_ITEM_STRUCT, "", "4float64", 2, 15, 18),
+    };
+    answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":" STR_FMT "}",
+                           STR_ARG(comp_list(&t, true, flo, 3)));
+    CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
+    Lsp_Completion_Item load = comp_item(&t, "#load", LSP_ITEM_KEYWORD, "", "5#load", 3, 0, 3);
+    answer = string_printf(&t.arena, "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":" STR_FMT "}",
+                           STR_ARG(comp_list(&t, true, &load, 1)));
     CHECK(nav_wait_for_written(&t, string_cstr(&t.arena, answer), 1500));
     lsp_lock(t.lock);
     CHECK_EQ(t.seen.count, 0);  // the check hasn't ended
@@ -2018,6 +2035,35 @@ TEST(lsp_completion_before_any_answer) {
     CHECK(checks_loop_wait(&t, 10000));
     CHECK_EQ(t.status, 0);
     checks_test_free(&t);
+}
+
+TEST(lsp_completion_not_the_word_itself) {
+    // A check of `zeb`, typed alone on its line, declares a local zeb there
+    // (the parser's recovery), its name the word itself: what the check
+    // made of the word as typed, not a name it means. At its end, zebra
+    // alone, which the word matches.
+    const char *main_text = "main :: () {\n    zebra := 1;\n    zeb\n}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_completion_not_the_word_itself", "index");
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    CHECK_EQ(nav_offset(main_text, 1, 4), 17);
+    CHECK_EQ(nav_offset(main_text, 2, 4), 33);
+    CHECK_EQ(nav_offset(main_text, 3, 1), 38);
+    checks_write_index(&t, "main",
+                       string_printf(&t.arena,
+                                     "{\"files\":[" STR_FMT "],\"declarations\":[{\"name\":\"main\",\"kind\":"
+                                     "\"procedure\",\"file\":0,\"at\":0,\"range\":[0,38],\"visibility\":\"module\","
+                                     "\"display\":\"main :: ()\"},{\"name\":\"zebra\",\"kind\":\"local\",\"file\":0,"
+                                     "\"at\":17,\"range\":[17,27],\"scope\":0,\"display\":\"zebra: int\","
+                                     "\"inferred\":\"int\"},{\"name\":\"zeb\",\"kind\":\"local\",\"file\":0,"
+                                     "\"at\":33,\"range\":[33,36],\"scope\":0,\"display\":\"zeb\"}],\"scopes\":["
+                                     "{\"file\":0,\"range\":[11,38],\"parent\":-1,\"names\":[[1,28],[2,36]]}]}",
+                                     STR_ARG(checks_index_file(&t.arena, t.main, main_text))));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    Lsp_Completion_Item zebra = comp_item(&t, "zebra", LSP_ITEM_VARIABLE, "zebra: int", "0zebra", 2, 4, 7, t.main, 17);
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 2, 7)), nav_answer(&t, 3, comp_list(&t, false, &zebra, 1)));
+    checks_end(&t);
 }
 
 // w.rig, which two programs load: f's body declares zebra, and `zeb` is

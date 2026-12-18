@@ -2295,8 +2295,8 @@ static void lsp_run_checks(Lsp_Server *s, s64 now) {
 }
 
 // ---------------------------------------------------------------------------
-// Questions about the code, completion and signature help (the header's
-// last two paragraphs)
+// Questions about the code, completion, signature help and inlay hints (the
+// header's last three paragraphs)
 
 // Answers the request `id` with null: nothing to say of that place.
 static void lsp_send_null(Lsp_Server *s, const Json *id) {
@@ -3259,6 +3259,7 @@ struct Lsp_Completion {
     Lsp_Lookups *l;
     const Lsp_Completion_Place *at;
     String word;
+    s64 word_start;
     Lsp_Position from, to;
     Array<String> uris;
     Array<Lsp_Completion_Item> items;
@@ -3286,7 +3287,8 @@ static void lsp_add_item(Lsp_Completion *c, String label, s32 kind, String detai
 }
 
 // Adds the names of `names` (lsp_visible_names') that the word matches,
-// each sorted by its tier, then its name: a declaration with its display,
+// but for a declaration that is the word itself, each sorted by its tier,
+// then its name: a declaration with its display,
 // an implicit name with its type (`it: *Ship`), OS, Operating_System and
 // the built-in procedures of checker.cpp's table with what they are
 // (predeclared_meaning), size_of and type_info, which the parser reads,
@@ -3308,6 +3310,15 @@ static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool stateme
         switch (n->kind) {
         case LSP_NAME_DECLARATION: {
             const Lsp_Index_Declaration *d = &x->declarations[n->declaration];
+            // A declaration whose name, untouched since, starts where the
+            // word does is the word itself, as a check of it typed alone on
+            // its line declared it (the parser's recovery): not a name the
+            // word may mean.
+            s64 start = d->at, end = d->at + d->name.count;
+            if (d->file == c->at->file && lsp_still_there(&c->at->map, LSP_STILL_NAME, &start, &end) &&
+                start == c->word_start) {
+                break;
+            }
             lsp_add_item(c, n->name, lsp_completion_kind(d->kind), d->display, sort, n->declaration);
             break;
         }
@@ -3397,6 +3408,7 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
             c.l = &l;
             c.at = answered ? &at : nullptr;
             c.word = string_slice(place.text, b.word_start, cursor - b.word_start);
+            c.word_start = b.word_start;
             c.from = lsp_position(place.text, from, s->encoding, place.from_disk);
             c.to = lsp_position(place.text, cursor, s->encoding, place.from_disk);
             // An index with nothing in it, for the names that need none:
