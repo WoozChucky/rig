@@ -5,13 +5,15 @@
 // facts first, a dependent reference, a generic's body no call
 // instantiates and an #if branch not taken, so that a change of the checker
 // that moves them fails there; how a token is used, a member, a field's
-// name or a name; the keywords and the predeclared names; what each kind of
-// place is, a library's, main, a #foreign procedure with no C name, one
-// declared in an #if branch not taken, and those that are free; each kind
-// of declaration's region; the old name's findings, in an #if branch, in a
-// generic's body, through a generic's dependent use and in a statement the
-// check dropped; a finding another program's index settles, or doesn't;
-// and the top-level declaration that holds a place.
+// name, a parameter's name or a name; the keywords and the predeclared
+// names; what each kind of place is, a library's, main, a #foreign
+// procedure with no C name, one declared in an #if branch not taken, and
+// those that are free; each kind of declaration's region, a type
+// parameter's with #modify too; the old name's findings, in an #if branch,
+// in a generic's body, through a generic's dependent use, by its link or
+// its name, and in a statement the check dropped, and the new name's;
+// a finding another program's index settles, or doesn't; and the
+// top-level declaration that holds a place.
 
 #include "test.h"
 
@@ -104,6 +106,13 @@ static bool rename_fixture(Arena *a, Lsp_Index **x, String **texts, const char *
     return rename_index(a, path, x, texts);
 }
 
+// Writes `main` alone as main.rig into .build/tests/lsp_rename/NAME, and
+// reads its index and texts (rename_index).
+static bool rename_program(Arena *a, const char *name, const char *main, Lsp_Index **x, String **texts) {
+    String dir = rename_directory(a, name);
+    return rename_index(a, index_test_file(a, dir, "main.rig", str(main)), x, texts);
+}
+
 // The file of `x` whose path's last name is `name`, or -1.
 static s32 rename_file(const Lsp_Index *x, const char *name) {
     for (s64 f = 0; f < x->files.count; f++) {
@@ -179,12 +188,12 @@ static String rename_name(const Lsp_Index *x, s32 d) {
 }
 
 // The findings for declaration `d`'s own name as rename_hits_text writes
-// them.
+// them, as the old name's, or with `old_name` false as a new name's.
 static String rename_findings_text(Arena *a, const Lsp_Index *x, const String *texts, s32 d,
-                                   Array<Lsp_Rename_Hit> *hits) {
+                                   Array<Lsp_Rename_Hit> *hits, bool old_name = true) {
     CHECK(d >= 0);
     if (d < 0) return str("(no declaration)");
-    lsp_rename_findings(a, x, d, x->declarations[d].name, true, texts, hits);
+    lsp_rename_findings(a, x, d, x->declarations[d].name, old_name, texts, hits);
     return rename_hits_text(a, x, texts, *hits);
 }
 
@@ -235,7 +244,11 @@ TEST(lsp_rename_fixture_checks) {
 
 TEST(lsp_rename_token_uses) {
     Arena a = arena_make();
-    String text = str("x := a.b; T.{c = 1}; d == e; .{f = 2}; g = 3;");
+    // A name before an `=` in a block, a body's, an if's, is a name; one
+    // after a closed bracket in a literal is a field's; a name before a `:`
+    // inside a `(` is a parameter's, inside a `{` a name.
+    String text = str("x := a.b; T.{c = 1}; d == e; .{f = 2}; g = 3; { h = 4; } if d { k = 5; } "
+                      "T.{p = r(1), q = 2}; { y: int; } F :: #type (m: int, n: (o: int) -> int) -> int;");
     Array<Lsp_Token> tokens = {};
     lsp_tokens(&a, text, &tokens);
     struct Use {
@@ -243,9 +256,12 @@ TEST(lsp_rename_token_uses) {
         Lsp_Token_Use use;
     };
     const Use uses[] = {
-        {"b", LSP_USE_MEMBER}, {"c", LSP_USE_FIELD_NAME}, {"f", LSP_USE_FIELD_NAME}, {"d", LSP_USE_NAME},
-        {"e", LSP_USE_NAME},   {"g", LSP_USE_NAME},       {"a", LSP_USE_NAME},       {"x", LSP_USE_NAME},
-        {"T", LSP_USE_NAME},
+        {"b", LSP_USE_MEMBER},         {"c", LSP_USE_FIELD_NAME},     {"f", LSP_USE_FIELD_NAME},
+        {"d", LSP_USE_NAME},           {"e", LSP_USE_NAME},           {"g", LSP_USE_NAME},
+        {"a", LSP_USE_NAME},           {"x", LSP_USE_NAME},           {"T", LSP_USE_NAME},
+        {"h", LSP_USE_NAME},           {"k", LSP_USE_NAME},           {"p", LSP_USE_FIELD_NAME},
+        {"q", LSP_USE_FIELD_NAME},     {"r", LSP_USE_NAME},           {"y", LSP_USE_NAME},
+        {"m", LSP_USE_PARAMETER_NAME}, {"n", LSP_USE_PARAMETER_NAME}, {"o", LSP_USE_PARAMETER_NAME},
     };
     for (const Use &u : uses) {
         s64 at = -1;
@@ -332,6 +348,52 @@ TEST(lsp_rename_places) {
     arena_free(&a);
 }
 
+// What is free though like a refused place: a #foreign procedure with a C
+// name after its library, a #c_call one, and a main that isn't the
+// program's (a field's, a local's, a module's top-level procedure).
+TEST(lsp_rename_places_free) {
+    Arena a = arena_make();
+    String dir = rename_directory(&a, "places");
+    index_test_file(&a, dir, "modules/Thing/module.rig", str("#load \"thing.rig\";\n"));
+    index_test_file(&a, dir, "modules/Thing/thing.rig",
+                    str("thing :: () -> int { return 1; }\n"
+                        "main :: () {}\n"));
+    String path = index_test_file(&a, dir, "main.rig",
+                                  str("#import \"Thing\";\n"
+                                      "Holder :: struct { main: int; }\n"
+                                      "c_puts :: (s: *u8) -> s32 #foreign libc \"puts\";\n"
+                                      "callback :: (x: int) -> int #c_call { return x; }\n"
+                                      "helper :: () -> int { main := 1; return main; }\n"
+                                      "main :: () { h: Holder; h.main = helper() + callback(2) + thing(); }\n"));
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_index(&a, path, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    struct Free {
+        const char *file;
+        s32 line, col;
+        const char *name;
+    };
+    const Free frees[] = {
+        {"main.rig", 3, 1, "c_puts"}, {"main.rig", 4, 1, "callback"}, {"main.rig", 2, 20, "main"},
+        {"main.rig", 5, 23, "main"},  {"thing.rig", 2, 1, "main"},
+    };
+    for (const Free &f : frees) {
+        s32 d = rename_declaration(x, texts, f.file, f.line, f.col);
+        CHECK_STR(rename_name(x, d), f.name);
+        if (d < 0) continue;
+        Lsp_Rename_Hit hit = lsp_rename_place(x, d, false);
+        CHECK_STR(RENAME_KINDS[hit.kind], "NONE");
+    }
+    Lsp_Rename_Hit hit = lsp_rename_place(x, rename_declaration(x, texts, "main.rig", 6, 1), false);
+    CHECK_STR(rename_hit_text(&a, x, texts, &hit), "MAIN main.rig:6:1");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
 TEST(lsp_rename_regions) {
     Arena a = arena_make();
     Lsp_Index *x = nullptr;
@@ -349,10 +411,10 @@ TEST(lsp_rename_regions) {
     const Local locals[] = {
         {17, 5, "total", 17, 25, 23, 2},  // from the end of its statement
         {19, 9, "speed", 19, 20, 21, 6},  // the block's
-        {27, 11, "v", 27, 25, 27, 44},    // never's parameter: its body
+        {27, 11, "v", 27, 1, 27, 44},     // never's parameter: never, whole
         {29, 10, "s", 29, 1, 29, 39},     // puts's, no scope: puts
         {37, 5, "count", 37, 44, 40, 2},
-        {16, 17, "s", 16, 46, 23, 2},     // steer's using parameter
+        {16, 17, "s", 16, 1, 23, 2},      // steer's using parameter
     };
     for (const Local &l : locals) {
         s32 d = rename_declaration(x, texts, "main.rig", l.line, l.col);
@@ -378,6 +440,36 @@ TEST(lsp_rename_regions) {
         CHECK_EQ(r.file, -1);
         CHECK_EQ(r.start, 0);
         CHECK_EQ(r.end, 0);
+    }
+    lsp_index_free(x);
+
+    // A type parameter is named in its signature, a later parameter's type
+    // and the result's, and in a #modify block, whose scope is its own:
+    // its region is its generic's whole, a struct's fields too.
+    if (!rename_program(&a, "regions",
+                        "first :: (v: $T, w: T) -> T #modify { return true; } { y: T = v; return w; }\n"
+                        "Box :: struct (T: Type) #modify { return true; } { v: T; }\n"
+                        "plain :: (v: $T) -> T { return v; }\n"
+                        "main :: () { b: Box(int); b.v = first(3, 4) + plain(5); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    const Local parameters[] = {
+        {1, 15, "T", 1, 1, 1, 77},  // first's, with #modify
+        {2, 16, "T", 2, 1, 2, 59},  // Box's, with #modify
+        {3, 15, "T", 3, 1, 3, 36},  // plain's
+    };
+    main = rename_file(x, "main.rig");
+    for (const Local &l : parameters) {
+        s32 d = rename_declaration(x, texts, "main.rig", l.line, l.col);
+        CHECK_STR(rename_name(x, d), l.name);
+        if (d < 0) continue;
+        Lsp_Region r = lsp_rename_region(x, d);
+        CHECK_EQ(r.file, main);
+        CHECK_EQ(r.start, rename_at(x, texts, "main.rig", l.start_line, l.start_col));
+        CHECK_EQ(r.end, rename_at(x, texts, "main.rig", l.end_line, l.end_col));
     }
     lsp_index_free(x);
     arena_free(&a);
@@ -423,6 +515,11 @@ TEST(lsp_rename_findings_old) {
     for (const Clean &c : cleans) {
         CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, c.file, c.line, c.col), &hits), "");
     }
+    // As a new name, only the #if branch's: no generic's, no dependent one.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "world.rig", 3, 1), &hits, false),
+              "WRITTEN_IF main.rig:32:30");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 12, 5), &hits, false), "");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 8, 20), &hits, false), "");
     lsp_index_free(x);
 
     // A statement the parser dropped: line 20 cut to `total +=`, whose
@@ -444,7 +541,179 @@ TEST(lsp_rename_findings_old) {
     CHECK(x->diagnostics.count > 0);
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 17, 5), &hits),
               "WRITTEN_UNLINKED main.rig:20:9");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 17, 5), &hits, false),
+              "");
     lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A name the check couldn't link is a finding only where the declaration
+// is visible, hidden by a local's too (lsp_visible_named lists both, and
+// to refuse more is safe), and none where it isn't: another procedure's
+// local, another file's #scope_file name; and a member with no reference,
+// an array's count, is none.
+TEST(lsp_rename_findings_unlinked) {
+    Arena a = arena_make();
+    String dir = rename_directory(&a, "unlinked");
+    index_test_file(&a, dir, "other.rig",
+                    str("#scope_file\n"
+                        "limit :: 9;\n"
+                        "#scope_export\n"
+                        "other :: () -> int { return limit; }\n"));
+    String path = index_test_file(&a, dir, "main.rig",
+                                  str("#load \"other.rig\";\n"
+                                      "count :: 3;\n"
+                                      "\n"
+                                      "hidden :: () -> int {\n"
+                                      "    count := 2;\n"
+                                      "    count +=\n"
+                                      "    return count;\n"
+                                      "}\n"
+                                      "\n"
+                                      "member :: () -> int {\n"
+                                      "    values: [2]int;\n"
+                                      "    return values.count;\n"
+                                      "}\n"
+                                      "\n"
+                                      "seen :: () -> int {\n"
+                                      "    count +=\n"
+                                      "    return 1;\n"
+                                      "}\n"
+                                      "\n"
+                                      "unseen :: () -> int {\n"
+                                      "    limit +=\n"
+                                      "    return 1;\n"
+                                      "}\n"
+                                      "\n"
+                                      "main :: () { x := hidden() + member() + seen() + unseen() + other(); }\n"));
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_index(&a, path, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK(x->diagnostics.count > 0);
+    Array<Lsp_Rename_Hit> hits = {};
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 1), &hits),
+              "WRITTEN_UNLINKED main.rig:6:5, WRITTEN_UNLINKED main.rig:16:5");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 5, 5), &hits),
+              "WRITTEN_UNLINKED main.rig:6:5");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "other.rig", 2, 1), &hits), "");
+    lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A dependent reference in a project file written as the name is a finding
+// though it links another declaration (getx called with a V, then a W,
+// links V's x alone), and a member one only for a field or an enum's
+// member; one in a read-only file only when it links the declaration
+// (Basic's Table's own `value`). A procedure type's parameter's name names
+// nothing.
+TEST(lsp_rename_findings_dependent) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_program(&a, "dependent",
+                        "#import \"Basic\";\n"
+                        "\n"
+                        "V :: struct { x: int; }\n"
+                        "W :: struct { x: int; }\n"
+                        "Item :: struct { value: int; }\n"
+                        "x :: 7;\n"
+                        "count :: 3;\n"
+                        "Handler :: #type (count: int) -> int;\n"
+                        "\n"
+                        "getx :: (v: $T) -> int { return v.x; }\n"
+                        "\n"
+                        "apply :: (f: (count: int) -> int) -> int { return f(count); }\n"
+                        "\n"
+                        "main :: () {\n"
+                        "    a := V.{x = 1};\n"
+                        "    b := W.{x = 2};\n"
+                        "    t: Table(string, int);\n"
+                        "    table_set(*t, \"a\", 1);\n"
+                        "    i := Item.{value = 3};\n"
+                        "    print(\"%\\n\", getx(a) + getx(b) + x + i.value + table_find(t, \"a\").*);\n"
+                        "}\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    Array<Lsp_Rename_Hit> hits = {};
+    // W's x, by its name; V's, which v.x links.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 15), &hits),
+              "DEPENDENT main.rig:10:35");
+    CHECK_STR(rename_name(x, hits.count == 1 ? hits[0].other : -1), "getx");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 3, 15), &hits),
+              "DEPENDENT main.rig:10:35");
+    // The constant x, which no member names.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 1), &hits), "");
+    // Item's value, though Basic's table.rig has dependent references
+    // written `value` that link its own field.
+    s32 item_value = rename_declaration(x, texts, "main.rig", 5, 18);
+    bool read_only = false;
+    for (s64 i = 0; i < x->references.count && item_value >= 0; i++) {
+        const Lsp_Index_Reference *r = &x->references[i];
+        if (x->files[r->file].project || !(r->flags & 1) || r->declaration == item_value) continue;
+        read_only = read_only || string_eq(string_slice(texts[r->file], r->at, r->length), str("value"));
+    }
+    CHECK(read_only);
+    CHECK_STR(rename_findings_text(&a, x, texts, item_value, &hits), "");
+    // count, written as the parameters' names of two procedure types.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 7, 1), &hits), "");
+    lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A type parameter's scope is its #modify block, but the body names it
+// too: a use there the check didn't link, in a body whose error left it
+// unchecked, is its finding.
+TEST(lsp_rename_findings_modify) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_program(&a, "modify",
+                        "first :: (v: $T) -> int #modify { return true; } {\n"
+                        "    y: T = v;\n"
+                        "    z := cast(T) +;\n"
+                        "    return 1;\n"
+                        "}\n"
+                        "main :: () { x := first(3); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK(x->diagnostics.count > 0);
+    Array<Lsp_Rename_Hit> hits = {};
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 15), &hits),
+              "GENERIC_UNCHECKED main.rig:3:15");
+    CHECK_STR(rename_name(x, hits.count == 1 ? hits[0].other : -1), "first");
+    lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A place two references share is one finding: the index doesn't promise
+// one reference a place, so the findings make sure.
+TEST(lsp_rename_findings_once) {
+    Arena a = arena_make();
+    Lsp_Index_Declaration field = {};
+    field.name = str("x");
+    field.kind = LSP_DECL_FIELD;
+    field.scope = -1;
+    Lsp_Index_Reference references[] = {{0, 0, 7, 1, 1}, {0, 0, 7, 1, 1}};
+    Lsp_Index stand_in = {};
+    stand_in.declarations = {&field, 1};
+    stand_in.references = {references, 2};
+    Array<Lsp_Rename_Hit> hits = {};
+    lsp_rename_findings(&a, &stand_in, 0, field.name, true, nullptr, &hits);
+    CHECK_EQ(hits.count, 1);
+    CHECK_EQ(hits.count == 1 ? hits[0].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
+    CHECK_EQ(hits.count == 1 ? hits[0].at : -1, 7);
     array_free(&hits);
     arena_free(&a);
 }
@@ -522,6 +791,25 @@ TEST(lsp_rename_settled) {
         Lsp_Rename_Hit dependent = hits[0];
         dependent.kind = LSP_REFUSE_DEPENDENT;
         CHECK(!lsp_rename_settles(&stand_in, 0, &dependent));
+        // An unlinked one the same way.
+        Lsp_Rename_Hit unlinked = hits[0];
+        unlinked.kind = LSP_REFUSE_WRITTEN_UNLINKED;
+        CHECK(lsp_rename_settles(&stand_in, 0, &unlinked));
+        reference.at++;
+        CHECK(!lsp_rename_settles(&stand_in, 0, &unlinked));
+        // An #if one in a file the index holds read-only, which has no
+        // unchecked ranges to tell: only a reference settles it.
+        Lsp_Rename_Hit branch = hits[0];
+        branch.kind = LSP_REFUSE_WRITTEN_IF;
+        Lsp_Index_File file = {};
+        file.module = -1;
+        stand_in.files = {&file, 1};
+        CHECK(!lsp_rename_settles(&stand_in, 0, &branch));
+        reference.at--;
+        CHECK(lsp_rename_settles(&stand_in, 0, &branch));
+        // A file the index doesn't hold, -1, vouches for nothing.
+        CHECK(!lsp_rename_settles(&stand_in, -1, &branch));
+        CHECK(!lsp_rename_settles(other, -1, &branch));
     }
     lsp_index_free(one);
     lsp_index_free(other);

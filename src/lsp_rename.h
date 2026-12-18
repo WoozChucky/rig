@@ -25,19 +25,20 @@
 // C function's too), or one declared in an #if branch no program that
 // reads its file took (lsp.cpp joins that over the programs).
 //
-// Where D's name can mean it, its region (lsp_rename_region): a local's,
-// a parameter's or a local constant's scope from where it is visible; a
-// parameter with no scope (a #foreign procedure's, a generic struct's),
-// the top-level declaration that holds it; anything else, every project
-// file of the program.
+// Where D's name can mean it, its region (lsp_rename_region): a local's
+// or a local constant's scope from where it is visible; a parameter's,
+// the top-level declaration that holds it, whose signature, #modify block
+// and body (a generic struct's fields) may all name it; anything else,
+// every project file of the program.
 //
 // The old name's findings in the region (lsp_rename_findings): each token
 // classed by the tokens around it (lsp_token_use), a member after a `.`, a
-// field's name before the `=` of a `.{` literal, or a name. In an #if
-// branch the check didn't take, nothing is known; in a generic's body with
-// no instance, a name with no reference names what the instance would
-// make it; a name with no reference in checked code where D is visible is
-// one the check couldn't tell the meaning of. And every dependent
+// field's name before the `=` of a `.{` literal, a parameter's name before
+// the `:` of a `(`, or a name. In an #if branch the check didn't take,
+// nothing is known; in a generic's body with no instance, a name with no
+// reference names what the instance would make it; a name with no
+// reference in checked code where D is visible is one the check couldn't
+// tell the meaning of. And every dependent
 // reference to D, or in a project file written as D's name, is one whose
 // meaning depends on the instance. Each finding names its place; the
 // server drops one another program that reads the file vouches for
@@ -131,17 +132,20 @@ struct Lsp_Region {
 
 // How a name token is used, by the tokens around it: a member, right after
 // a `.` (`a.b`, `.FAST`); a field's name in a literal, right before an `=`
-// inside a `{` that a `.` opens (`T.{c = 1}`, `.{f = 2}`); or a name,
-// looked up by scope, anything else.
+// inside a `{` that a `.` opens (`T.{c = 1}`, `.{f = 2}`); a parameter's
+// name, right before a `:` inside a `(` (`(count: int) -> int`), which a
+// procedure type's parameter list writes with no declaration, and which
+// is never looked up; or a name, looked up by scope, anything else.
 enum Lsp_Token_Use {
     LSP_USE_NAME,
     LSP_USE_MEMBER,
     LSP_USE_FIELD_NAME,
+    LSP_USE_PARAMETER_NAME,
 };
 
 // How token i of `tokens` (lsp_tokens') is used (above). The `{` a field's
-// name is in is the innermost bracket still open before it, by the
-// brackets' matches.
+// name is in, and the `(` a parameter's, is the innermost bracket still
+// open before it, by the brackets' matches.
 Lsp_Token_Use lsp_token_use(Array<Lsp_Token> tokens, s64 i);
 
 // Whether `name` is one of Rig's keywords (the lexer's table: `if`,
@@ -150,10 +154,11 @@ bool lsp_is_keyword(String name);
 
 // Whether `name` is predeclared (spec 2.5): a built-in type's (types.cpp's
 // NAMED_TYPES, `float` and `Type` among them), a built-in procedure's
-// (checker.cpp's BUILTIN_PROCEDURES, `size_of`, `type_info`), the
-// predeclared OS and Operating_System, or a for's or a case's implicit
-// `it` and `it_index`. None of them is a declaration of an index, so
-// rename never renames them, and refuses them as a new name.
+// (checker.cpp's BUILTIN_PROCEDURES, the nine `array_*`), `size_of` and
+// `type_info`, which the parser reads, the predeclared OS and
+// Operating_System, or a for's or a case's implicit `it` and `it_index`.
+// None of them is a declaration of an index, so rename never renames them,
+// and refuses them as a new name.
 bool lsp_is_predeclared(String name);
 
 // The refusal of declaration `d` of `x` itself, wherever it is used
@@ -171,11 +176,14 @@ Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unche
 String lsp_rename_owner(const Lsp_Index *x, s32 d);
 
 // Where the name of declaration `d` of `x` can mean it:
-// - a declaration a scope holds, but an enum's member (a local, a
-//   parameter, a local constant): that scope's range from the offset the
-//   name is visible from (a parameter's, the scope's start), in its file;
-// - a parameter no scope holds (a #foreign procedure's, a generic
-//   struct's): the range of the top-level declaration that holds it;
+// - a parameter: the range of the top-level declaration that holds it
+//   (lsp_top_level_at), the procedure's or the generic struct's whole, its
+//   signature, #modify block and body or fields, none of which the
+//   parameter's scope holds whole (a type parameter's is the #modify
+//   block's, when there is one; a #foreign procedure's parameter has none);
+// - any other declaration a scope holds, but an enum's member (a local, a
+//   local constant): that scope's range from the offset the name is visible
+//   from, in its file;
 // - anything else (a top-level declaration, a field, an enum's member):
 //   every project file, file -1.
 Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
@@ -184,8 +192,8 @@ Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
 // *out (cleared first), sorted by file and place, each place once;
 // `texts[f]` is file f's text, the one the index's check read (only
 // project files' are read). Each identifier token of `name` in the region
-// (only those used as names for a region of one file, a local's), by the
-// first rule it meets:
+// (only those used as names for a region of one file, a local's or a
+// parameter's), by the first rule it meets:
 // - in an #if branch the check didn't take: WRITTEN_IF;
 // - with `old_name` only:
 //   - a reference at it, or a declaration's own name there: the index
@@ -196,7 +204,9 @@ Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
 //     statement the check dropped;
 //   - anything else, nothing: a member or a field's name with no
 //     reference is a built-in member's (an array's count) or an error the
-//     program shows, and a name where d isn't visible isn't d.
+//     program shows, a parameter's name with no declaration a procedure
+//     type's, which names nothing, and a name where d isn't visible isn't
+//     d.
 // And, with `old_name`, every dependent reference that links d, wherever it
 // is, and every one in a project file of the region whose text is `name`
 // (a member one only when d is a field or an enum's member, which only a
@@ -208,7 +218,8 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
                          Array<Lsp_Rename_Hit> *out);
 
 // Whether index `x`, another program's that holds the file of `hit` (one of
-// lsp_rename_findings'), as `file` among its files, vouches for the place:
+// lsp_rename_findings'), as `file` among its files (-1, lsp_index_file's
+// for a file it doesn't hold, vouches for nothing), vouches for the place:
 // it has a reference there (WRITTEN_IF, GENERIC_UNCHECKED,
 // WRITTEN_UNLINKED), or, for WRITTEN_IF, its check took the branch, the
 // place is in none of its #if branches not taken. A DEPENDENT one, or any

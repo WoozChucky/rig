@@ -10,7 +10,9 @@
 
 Lsp_Token_Use lsp_token_use(Array<Lsp_Token> tokens, s64 i) {
     if (i > 0 && tokens[i - 1].kind == TOKEN_DOT) return LSP_USE_MEMBER;
-    if (i + 1 >= tokens.count || tokens[i + 1].kind != TOKEN_EQUAL) return LSP_USE_NAME;
+    if (i + 1 >= tokens.count) return LSP_USE_NAME;
+    Token_Kind next = tokens[i + 1].kind;
+    if (next != TOKEN_EQUAL && next != TOKEN_COLON) return LSP_USE_NAME;
     // The innermost bracket still open before it: walking back, a closing
     // bracket and everything back to its partner are passed whole, so the
     // first opening one met is open at the token.
@@ -21,6 +23,7 @@ Lsp_Token_Use lsp_token_use(Array<Lsp_Token> tokens, s64 i) {
             continue;
         }
         if (!lsp_opens(t->kind)) continue;
+        if (next == TOKEN_COLON) return t->kind == TOKEN_LPAREN ? LSP_USE_PARAMETER_NAME : LSP_USE_NAME;
         bool literal = t->kind == TOKEN_LBRACE && k > 0 && tokens[k - 1].kind == TOKEN_DOT;
         return literal ? LSP_USE_FIELD_NAME : LSP_USE_NAME;
     }
@@ -42,11 +45,12 @@ bool lsp_is_predeclared(String name) {
         if (string_eq(name, str(b.name))) return true;
     }
     // size_of and type_info, which the parser reads; a for's and a case's
-    // implicit names; OS and its enum.
+    // implicit names; Operating_System, OS's enum.
     static const char *const OTHERS[] = {"size_of", "type_info", "it", "it_index", OPERATING_SYSTEM};
     for (const char *other : OTHERS) {
         if (string_eq(name, str(other))) return true;
     }
+    // The predeclared constants, OS.
     for (const Predeclared_Constant &c : PREDECLARED_CONSTANTS) {
         if (string_eq(name, str(c.name))) return true;
     }
@@ -108,21 +112,25 @@ s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset) {
 
 Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d) {
     const Lsp_Index_Declaration *decl = &x->declarations[d];
-    // An enum's member is in its enum's scope, but `.FAST` and `Mode.FAST`
-    // name it anywhere.
-    if (decl->scope >= 0 && decl->kind != LSP_DECL_ENUM_MEMBER) {
-        const Lsp_Index_Scope *s = &x->scopes[decl->scope];
-        s64 from = s->start;
-        if (decl->kind != LSP_DECL_PARAMETER) {
-            for (s64 k = 0; k < s->names.count; k++) {
-                if (s->names[k].declaration == d) from = s->names[k].from;
-            }
-        }
-        return {s->file, from, s->end};
-    }
+    // A parameter's name is used in its signature too, `-> T`, `w: T`, and
+    // a type parameter's in a #modify block and a generic struct's fields,
+    // none of which its scope (the body's, the #modify block's, or none)
+    // holds: the declaration that holds it, whole. For a nested procedure's
+    // that is the top-level one around it, which is wider, and so refuses
+    // more, never less.
     if (decl->kind == LSP_DECL_PARAMETER) {
         s32 holder = lsp_top_level_at(x, decl->file, decl->at);
         if (holder >= 0) return {decl->file, x->declarations[holder].start, x->declarations[holder].end};
+    }
+    // An enum's member is in its enum's scope, but `.FAST` and `Mode.FAST`
+    // name it anywhere.
+    if (decl->scope >= 0 && decl->kind != LSP_DECL_ENUM_MEMBER && decl->kind != LSP_DECL_PARAMETER) {
+        const Lsp_Index_Scope *s = &x->scopes[decl->scope];
+        s64 from = s->start;
+        for (s64 k = 0; k < s->names.count; k++) {
+            if (s->names[k].declaration == d) from = s->names[k].from;
+        }
+        return {s->file, from, s->end};
     }
     // Everything else, and a parameter no top-level declaration holds, which
     // the index never writes: everywhere, the widest region, which refuses
@@ -255,7 +263,9 @@ bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit)
         // A program that took the branch checked the place: what the name
         // means there is its findings' to say. A read-only file has no
         // unchecked ranges to tell, so only its references count.
-        if (file < x->files.count && x->files[file].project && !lsp_unchecked_at(x, file, hit->at)) return true;
+        if (file >= 0 && file < x->files.count && x->files[file].project && !lsp_unchecked_at(x, file, hit->at)) {
+            return true;
+        }
         return lsp_reference_at(x, file, hit->at);
     case LSP_REFUSE_GENERIC_UNCHECKED:
     case LSP_REFUSE_WRITTEN_UNLINKED: return lsp_reference_at(x, file, hit->at);
