@@ -1,0 +1,31 @@
+// A #run that reaches a compound assignment no declared operator served
+// (issue #324, spec 7.8, 7.13): the declaration it would have called
+// failed, so the use has no code and says nothing, and the #run doesn't
+// run, as for any error in what it reaches. Each failure is said once,
+// where it is: a declaration the parser gave up on (+, for +=, and a
+// declared -=), one whose parameter's type is unknown (*, for *=), and one
+// whose result's type is unknown (/, for /=). The procedures are reached
+// through another's call, a global's value and an array's count too.
+
+Box :: struct { w: float; }
+
+operator * :: (a: Box, k: Nope) -> Box { return a; }
+operator / :: (a: Box, b: Box) -> Nope { return a; }
+
+grown :: (b: Box) -> Box { r := b; r += b; return r; }
+shrunk :: (b: Box) -> Box { r := b; r -= b; return r; }
+scaled :: (b: Box) -> Box { r := b; r *= 2.0; return r; }
+halved :: (b: Box) -> Box { r := b; r /= b; return r; }
+twice :: (b: Box) -> Box { return grown(grown(b)); }
+
+A :: #run grown(.{1});
+B :: #run shrunk(.{1});
+C :: #run scaled(.{1});
+D :: #run halved(.{1});
+g := #run twice(.{1});
+counts: [#run cast(int) grown(.{2}).w]int;
+
+operator + :: (a: Box b: Box) -> Box { return a; }
+operator -= :: (a: *Box b: Box) { }
+
+main :: () { }

@@ -1,0 +1,12 @@
+tests/errors/run_reaches_failed_operator.rig:12:27: error: unknown type 'Nope'
+    operator * :: (a: Box, k: Nope) -> Box { return a; }
+                              ^
+tests/errors/run_reaches_failed_operator.rig:13:35: error: unknown type 'Nope'
+    operator / :: (a: Box, b: Box) -> Nope { return a; }
+                                      ^
+tests/errors/run_reaches_failed_operator.rig:28:23: error: expected ')', found identifier 'b'
+    operator + :: (a: Box b: Box) -> Box { return a; }
+                          ^
+tests/errors/run_reaches_failed_operator.rig:29:25: error: expected ')', found identifier 'b'
+    operator -= :: (a: *Box b: Box) { }
+                            ^

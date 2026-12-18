@@ -913,7 +913,10 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
 // parser gave up on might have (Checker.operators_broken, spec 9.2);
 // false, nothing said, when no declaration matches, or the assignment
 // doesn't look for one: checker.cpp's check_assign then says what the
-// built-in says. checker.cpp, included before check_expr.cpp, calls it.
+// built-in says. When true with both calls null, check_assign marks the
+// assignment unserved (Ast_Assign.unserved): it has no code, and a #run
+// that reaches it doesn't run. checker.cpp, included before
+// check_expr.cpp, calls it.
 bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to);
 
 // check_run.cpp

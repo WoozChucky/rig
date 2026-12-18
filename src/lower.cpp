@@ -4832,7 +4832,10 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
             array_free(&results);
         } else {
             // x op= e is x = x op e, x read once (a built-in operator takes
-            // only numbers, pointers and flags: never an aggregate).
+            // only numbers, pointers and flags: never an aggregate). One no
+            // declared operator served never gets here: it is an error, and
+            // the #run walk stops at it (check_run.cpp).
+            RIG_ASSERT(!assign->unserved);
             Ir_Instr *load = emit(l, IR_LOAD, t);
             load->a = slot;
             value = lower_operation(l, compound_operator(assign->op), type, load->result, assign->value, assign->pos);

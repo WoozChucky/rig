@@ -20,6 +20,7 @@
 // Any) is lowered with every type it reaches, so the walk follows those
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
+// compound assignment no declared operator served (Ast_Assign.unserved), a
 // #run with no value, a procedure that is broken or had errors, a struct
 // still being laid out, a struct field whose type is still unknown, an enum
 // described with a member whose value is unknown.
@@ -382,6 +383,9 @@ static bool walk_node(Reach *r, Ast *node) {
             array_add(nodes, assign->call ? assign->call : assign->derived);
             return true;
         }
+        // One decided with neither call has no code: its mistake was said,
+        // at the op= or at the declaration that failed (spec 7.13).
+        if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
         bool moves = assign->op == TOKEN_PLUS_EQUAL || assign->op == TOKEN_MINUS_EQUAL;
