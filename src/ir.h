@@ -509,6 +509,9 @@ struct Ir_Param {
     s64 byval;  // a parameter that is a ptr to a Linux aggregate C passes on the stack (MEMORY), its
                 // bytes, which the call copies there (LLVM's byval): printed ptr byval(N); 0 otherwise,
                 // and always for a result
+    s32 block = 0;  // the first of N parameters that are one aggregate's pieces C takes as one argument
+                // (AAPCS64, c_abi.h's C_Part.block), N, 2 or more: LLVM gets them as one [N x T],
+                // which it puts in registers or on the stack whole; printed block(N). 0 otherwise
     // A C signature's parameter that is part of an aggregate C takes by
     // value: where in it its pointers and procedure values lie, at any depth
     // (a field's, an element's, a union's member's), address_count entries
@@ -607,6 +610,8 @@ struct Ir_Proc {
                                        // of it read; in the lowering's arena. Null for any other
                                        // procedure, and for a C signature with no parameters. Not
                                        // printed: params already says what crosses
+    s32 c_result_stride = 8;   // c_abi: the bytes between the pieces of an aggregate result C returns
+                               // in registers: 8, or 4 for an HFA of float32s
     bool is_foreign;           // declared, defined elsewhere (libc); no blocks
     String c_name;             // a foreign one's C function's name when its declaration
                                // writes one (#foreign libc "free"), even one equal to

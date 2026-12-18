@@ -194,10 +194,28 @@ static LLVMTypeRef return_type(LLVMContextRef c, Ir_Proc *p, Arena *a) {
 // register, since the callee reads the arguments as one array. A call
 // through a fixed-parameter type would do neither, so the function type
 // must say variadic.
+//
+// A block of parameters (Ir_Param.block: an aggregate's pieces C takes as
+// one argument, on macOS) is one LLVM parameter, an array of the pieces'
+// type: [2 x i64], [3 x float]. LLVM puts an array argument in registers
+// whole or on the stack whole, as AAPCS64 says of a composite, and clang
+// passes the same C so.
 static LLVMTypeRef function_type(LLVMContextRef c, Ir_Proc *p, Arena *a) {
     LLVMTypeRef *params = arena_new_array<LLVMTypeRef>(a, p->params.count ? p->params.count : 1);
-    for (s64 i = 0; i < p->params.count; i++) params[i] = llvm_type(c, p->params[i].type);
-    return LLVMFunctionType(return_type(c, p, a), params, (unsigned)p->params.count, p->is_variadic);
+    unsigned count = 0;
+    for (s64 i = 0; i < p->params.count; i += p->params[i].block ? p->params[i].block : 1) {
+        LLVMTypeRef type = llvm_type(c, p->params[i].type);
+        params[count++] = p->params[i].block ? LLVMArrayType2(type, (u64)p->params[i].block) : type;
+    }
+    return LLVMFunctionType(return_type(c, p, a), params, count, p->is_variadic);
+}
+
+// IR parameter i's position among its LLVM function's parameters, where a
+// block (Ir_Param.block) is one; i is a block's first, or in none.
+static unsigned llvm_param_index(Ir_Proc *p, s64 i) {
+    unsigned index = 0;
+    for (s64 k = 0; k < i; k += p->params[k].block ? p->params[k].block : 1) index++;
+    return index;
 }
 
 // An attribute on a function's parameter or result, or on a call's
@@ -256,7 +274,8 @@ static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_cal
         const char *name = extension_attribute(b->target, i == 0 ? p->results[0] : p->params[i - 1]);
         if (!name) continue;
         unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-        add_attribute_at(function_or_call, is_call, (unsigned)i, LLVMCreateEnumAttribute(c, kind, 0));
+        unsigned at = i == 0 ? 0 : llvm_param_index(p, i - 1) + 1;
+        add_attribute_at(function_or_call, is_call, at, LLVMCreateEnumAttribute(c, kind, 0));
     }
 }
 
@@ -311,9 +330,10 @@ static void mark_c_parameters(Backend *b, Ir_Proc *p, LLVMValueRef function_or_c
         RIG_ASSERT(p->c_abi && p->params[i].type == IR_PTR);
         unsigned byval = LLVMGetEnumAttributeKindForName("byval", strlen("byval"));
         unsigned align = LLVMGetEnumAttributeKindForName("align", strlen("align"));
-        add_attribute_at(function_or_call, is_call, (unsigned)i + 1,
+        unsigned at = llvm_param_index(p, i) + 1;
+        add_attribute_at(function_or_call, is_call, at,
                          LLVMCreateTypeAttribute(c, byval, bytes_type(c, p->params[i].byval)));
-        add_attribute_at(function_or_call, is_call, (unsigned)i + 1, LLVMCreateEnumAttribute(c, align, 8));
+        add_attribute_at(function_or_call, is_call, at, LLVMCreateEnumAttribute(c, align, 8));
     }
 }
 
@@ -1625,10 +1645,23 @@ static void build_instr(Backend *b, Arena *a, Ir_Module *m, Body *body, Ir_Instr
         bool direct = instr->op == IR_CALL;
         Ir_Proc *callee = direct ? m->procs[instr->target] : instr->signature;
         LLVMValueRef function = direct ? llvm_function(body, instr->target) : value(body, instr->a);
+        // A block's arguments (Ir_Param.block) are put into one array.
         LLVMValueRef *args = arena_new_array<LLVMValueRef>(a, instr->args.count ? instr->args.count : 1);
-        for (s64 k = 0; k < instr->args.count; k++) args[k] = value(body, instr->args[k]);
-        LLVMValueRef call = LLVMBuildCall2(builder, function_type(c, callee, a), function, args,
-                                           (unsigned)instr->args.count, "");
+        unsigned count = 0;
+        for (s64 k = 0; k < instr->args.count;) {
+            s32 block = k < callee->params.count ? callee->params[k].block : 0;
+            if (!block) {
+                args[count++] = value(body, instr->args[k++]);
+                continue;
+            }
+            LLVMValueRef array = LLVMGetUndef(LLVMArrayType2(llvm_type(c, callee->params[k].type), (u64)block));
+            for (s32 j = 0; j < block; j++) {
+                array = LLVMBuildInsertValue(builder, array, value(body, instr->args[k + j]), (unsigned)j, "");
+            }
+            args[count++] = array;
+            k += block;
+        }
+        LLVMValueRef call = LLVMBuildCall2(builder, function_type(c, callee, a), function, args, count, "");
         mark_extensions(b, callee, call, true);
         mark_c_parameters(b, callee, call, true);
         if (callee->results.count == 1) {
@@ -2066,7 +2099,11 @@ static void build_body(Backend *b, Arena *a, Ir_Module *m, Ir_Proc *p, LLVMValue
     }
     body.values = arena_new_array<LLVMValueRef>(a, p->value_count ? p->value_count : 1);
     body.value_count = p->value_count;
-    for (s64 i = 0; i < p->params.count; i++) body.values[i] = LLVMGetParam(function, (unsigned)i);
+    // A block's parameters (Ir_Param.block) are its array's elements, taken
+    // out once the builder is in the entry block, below.
+    for (s64 i = 0; i < p->params.count; i += p->params[i].block ? p->params[i].block : 1) {
+        body.values[i] = LLVMGetParam(function, llvm_param_index(p, i));
+    }
     body.functions = functions;
     body.function_count = m->procs.count;
     body.globals = globals;
@@ -2093,6 +2130,15 @@ static void build_body(Backend *b, Arena *a, Ir_Module *m, Ir_Proc *p, LLVMValue
     // with a location, so a store with one would end it before the
     // parameters were all stored.)
     LLVMPositionBuilderAtEnd(body.builder, body.blocks[0]);
+    for (s64 i = 0; i < p->params.count; i++) {
+        s32 block = p->params[i].block;
+        if (!block) continue;
+        LLVMValueRef array = body.values[i];
+        for (s32 j = 0; j < block; j++) {
+            body.values[i + j] = LLVMBuildExtractValue(body.builder, array, (unsigned)j, "");
+        }
+        i += block - 1;
+    }
     for (s64 k = 0; k < p->blocks.count; k++) {
         Ir_Block *block = p->blocks[k];
         for (s64 n = 0; n < block->instrs.count; n++) {

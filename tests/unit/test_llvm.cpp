@@ -2947,6 +2947,48 @@ TEST(llvm_passes_structs_to_c_on_linux) {
     arena_free(&a);
 }
 
+TEST(llvm_passes_structs_to_c_on_macos) {
+    // On arm64-apple-macosx, as clang passes the same C: a struct of two
+    // s64s as one [2 x i64], in two registers or on the stack whole; three
+    // float32s as one [3 x float]; 24 bytes by a pointer to the caller's
+    // copy, and returned through sret. A result of pieces is the struct of
+    // them, which LLVM returns in x0 and x1, or in s0 to s2. A #c_call
+    // procedure takes its block apart as it arrives.
+    if (!target_is_built(TARGET_MACOS_ARM64)) return;
+    Arena a = arena_make();
+    const char *source = "Pair :: struct { a: s64; b: s64; }\n"
+                         "Three :: struct { x: float32; y: float32; z: float32; }\n"
+                         "Big :: struct { a: s64; b: s64; c: s64; }\n"
+                         "pair :: (p: Pair) -> Pair #foreign libc;\n"
+                         "three :: (t: Three) -> Three #foreign libc;\n"
+                         "big :: (b: Big) -> Big #foreign libc;\n"
+                         "later :: (a: s64, p: Pair, b: s64) -> s64 #foreign libc;\n"
+                         "take :: (n: s8, p: Pair, t: Three) -> s64 #c_call { return p.b + cast(s64) n; }\n"
+                         "main :: () {\n"
+                         "    p := pair(.{1, 2});\n"
+                         "    t := three(.{1, 2, 3});\n"
+                         "    b := big(.{1, 2, 3});\n"
+                         "    n := later(1, p, 2);\n"
+                         "    m := take(-1, p, t);\n"
+                         "}\n";
+    Ir_Module *m = lower_source(&a, source, TARGET_MACOS_ARM64);
+    CHECK(contains(ir_print(&a, m), "block(2)"));
+    String text = llvm_text(&a, m, TARGET_MACOS_ARM64);
+    CHECK(contains(text, "declare { i64, i64 } @pair([2 x i64])"));
+    CHECK(contains(text, "declare { float, float, float } @three([3 x float])"));
+    CHECK(contains(text, "declare void @big(ptr sret([24 x i8]), ptr)"));
+    CHECK(contains(text, "declare i64 @later(i64, [2 x i64], i64)"));
+    CHECK(contains(line_with(text, "call { i64, i64 } @pair("), "([2 x i64] %"));
+    CHECK(contains(line_with(text, "call { float, float, float } @three("), "([3 x float] %"));
+    CHECK(contains(line_with(text, "call void @big("), "(ptr sret([24 x i8]) %"));
+    CHECK(contains(line_with(text, "call i64 @later("), "(i64 1, [2 x i64] %"));
+    CHECK(contains(text, " i64 @take(i8 signext %0, [2 x i64] %1, [3 x float] %2)"));
+    CHECK(contains(text, "extractvalue [2 x i64] %1, 1"));
+    CHECK(contains(text, "extractvalue [3 x float] %2, 2"));
+    CHECK(contains(line_with(text, "call i64 @take("), "(i8 signext -1, [2 x i64] %"));
+    arena_free(&a);
+}
+
 TEST(llvm_passes_structs_to_c_on_windows) {
     // On x86_64-pc-windows-msvc: a Vector2, 8 bytes, in an integer register
     // whatever its fields; a Matrix and an ID by a pointer to the caller's

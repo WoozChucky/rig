@@ -68,6 +68,14 @@ static const char *const C_ABI_TYPES =
     "DT :: struct { d: float64; t: Shape; }\n"
     "FP :: struct { f: float32; cb: () #c_call; }\n"
     "VW :: struct { v: []float32; }\n"
+    "II :: struct { a: s32; b: s32; }\n"
+    "L3 :: struct { a: s64; b: s64; c: s64; }\n"
+    "D4 :: struct { a: float64; b: float64; c: float64; d: float64; }\n"
+    "FD :: struct { f: float32; d: float64; }\n"
+    "F5 :: struct { a: float32; b: float32; c: float32; d: float32; e: float32; }\n"
+    "A2D :: struct { d: [2]float64; }\n"
+    "UFF :: union { a: float32; b: float32; }\n"
+    "HF :: struct { h: s16; f: float32; }\n"
     "main :: () { }\n";
 
 // C_ABI_TYPES, checked with Preload, its tree in *tree.
@@ -100,6 +108,10 @@ static String c_part_text(Arena *a, C_Part part) {
     for (s32 i = 0; i < part.piece_count; i++) {
         text = string_printf(a, STR_FMT " %s", STR_ARG(text), ir_type_name(part.pieces[i]));
     }
+    // 8 between pieces, as on Linux, goes unsaid; so does a part that isn't
+    // one block.
+    if (part.piece_stride != 8) text = string_printf(a, STR_FMT " stride %d", STR_ARG(text), part.piece_stride);
+    if (part.block) text = string_printf(a, STR_FMT " block", STR_ARG(text));
     return text;
 }
 
@@ -217,6 +229,53 @@ TEST(c_abi_classifies_like_clang_on_linux) {
         {"VW", "pieces i64 i64"},
     };
     check_c_abi_rows(&a, f, TARGET_LINUX_X64, rows, sizeof rows / sizeof rows[0]);
+    arena_free(&a);
+}
+
+TEST(c_abi_classifies_like_clang_on_macos) {
+    // On arm64-apple-macosx (AAPCS64 as Apple has it, clang's
+    // AArch64ABIInfo): a homogeneous floating-point aggregate, 1 to 4
+    // fields of one float type and nothing else, one piece per field, 4
+    // apart for float32s; any other aggregate of 16 bytes or fewer in
+    // eightbytes, each an i64 whatever it holds; larger by reference, and
+    // a result through sret. Every part in pieces is one block, which C
+    // puts in registers whole or on the stack whole.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    static const C_Abi_Row rows[] = {
+        {"II", "pieces i64 block"},
+        {"S3", "pieces i64 block"},
+        {"S16", "pieces i64 i64 block"},
+        {"L3", "reference"},
+        {"S24", "reference"},
+        {"Vector3", "pieces f32 f32 f32 stride 4 block"},
+        {"Rectangle", "pieces f32 f32 f32 f32 stride 4 block"},
+        {"NV", "pieces f32 f32 f32 f32 stride 4 block"},
+        {"D4", "pieces f64 f64 f64 f64 block"},
+        {"D2", "pieces f64 f64 block"},
+        {"FD", "pieces i64 i64 block"},
+        {"F5", "reference"},
+        {"Matrix", "reference"},
+        {"A2D", "pieces f64 f64 block"},
+        {"UFF", "pieces f32 stride 4 block"},
+        {"UFD", "pieces i64 block"},
+        {"HF", "pieces i64 block"},
+        {"Color", "pieces i64 block"},
+        {"TF", "pieces i64 block"},
+        {"Tagged16", "pieces i64 i64 block"},
+        {"F3I", "pieces i64 i64 block"},
+        {"VW", "pieces i64 i64 block"},
+    };
+    check_c_abi_rows(&a, f, TARGET_MACOS_ARM64, rows, sizeof rows / sizeof rows[0]);
+    // A scalar is as Rig passes it, however many came before.
+    const char *scalars[] = {"Kind", "Kind", "Kind", "Kind", "Kind", "Kind", "Kind", "Kind", "Kind"};
+    CHECK_STR(c_signature_text(&a, f, TARGET_MACOS_ARM64, scalars, 9, "Kind"),
+              "Kind scalar, Kind scalar, Kind scalar, Kind scalar, Kind scalar, Kind scalar, Kind scalar, "
+              "Kind scalar, Kind scalar -> scalar");
+    CHECK_EQ(c_piece_bytes(TARGET_MACOS_ARM64, c_abi_type(f, "S3")), 8);
+    CHECK_EQ(c_piece_bytes(TARGET_MACOS_ARM64, c_abi_type(f, "Vector3")), 16);
+    CHECK_EQ(c_piece_bytes(TARGET_MACOS_ARM64, c_abi_type(f, "D4")), 32);
     arena_free(&a);
 }
 

@@ -72,7 +72,7 @@ s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]) {
 }
 
 s64 c_piece_bytes(Target t, Type *aggregate) {
-    return t == TARGET_LINUX_X64 ? (aggregate->size + 7) / 8 * 8 : aggregate->size;
+    return t == TARGET_WINDOWS_X64 ? aggregate->size : (aggregate->size + 7) / 8 * 8;
 }
 
 // The integer register of a Windows aggregate of `size` bytes, 1, 2, 4 or
@@ -97,7 +97,7 @@ static C_Part c_windows_part(Type *t) {
     RIG_ASSERT(t->size > 0 && !t->empty_inside);
     Ir_Type piece = c_windows_piece(t->size);
     if (piece == IR_VOID) return {C_PASS_REFERENCE, 0, {}};
-    return {C_PASS_PIECES, 1, {piece, IR_VOID}};
+    return {C_PASS_PIECES, 1, {piece}, 8, false};
 }
 
 // The part of a SysV parameter of type t, given the integer and SSE
@@ -114,7 +114,7 @@ static C_Part c_sysv_part(Type *t, s32 *ints, s32 *sses) {
         if (*left > 0) (*left)--;
         return {C_PASS_SCALAR, 0, {}};
     }
-    C_Part part = {C_PASS_PIECES, 0, {}};
+    C_Part part = {C_PASS_PIECES, 0, {}, 8, false};
     part.piece_count = c_sysv_pieces(t, part.pieces);
     if (part.piece_count == 0) return {C_PASS_MEMORY, 0, {}};
     s32 need_ints = 0, need_sses = 0;
@@ -128,12 +128,72 @@ static C_Part c_sysv_part(Type *t, s32 *ints, s32 *sses) {
     return part;
 }
 
+// Adds the floats of t, at any depth, to *count, all of them *base's type
+// (the first sets it): false when t holds anything else, so it is no HFA. A
+// union's members each are one of the same type, and it counts as its
+// largest; a tagged union has its integer tag. Past 4 it is no HFA either.
+static bool c_hfa_leaves(Type *t, Type **base, s32 *count) {
+    if (!t || t->size == 0) return true;  // a field's type null: its own mistake, reported
+    switch (t->kind) {
+    case TYPE_FLOAT:
+        if (*base && (*base)->size != t->size) return false;
+        *base = t;
+        return ++*count <= 4;
+    case TYPE_ARRAY:
+        for (s64 i = 0; i < t->count; i++) {
+            if (!c_hfa_leaves(t->element, base, count)) return false;
+        }
+        return true;
+    case TYPE_STRUCT: {
+        if (t->is_tagged) return false;
+        if (!t->is_union) {
+            for (s64 i = 0; i < t->fields.count; i++) {
+                if (!c_hfa_leaves(t->fields[i].type, base, count)) return false;
+            }
+            return true;
+        }
+        s32 most = 0;
+        for (s64 i = 0; i < t->fields.count; i++) {
+            s32 member = 0;
+            if (!c_hfa_leaves(t->fields[i].type, base, &member)) return false;
+            if (member > most) most = member;
+        }
+        *count += most;
+        return *count <= 4;
+    }
+    default: return false;
+    }
+}
+
+// The part of a parameter or result of type t on AAPCS64 as Apple has it
+// (clang's AArch64ABIInfo, DarwinPCS): an HFA one float piece per float,
+// any other aggregate of 16 bytes or fewer one or two i64s, a larger one
+// by reference (sret, a result). The pieces are one block, which LLVM puts
+// in registers or on the stack whole, so no register count is kept here.
+static C_Part c_aapcs64_part(Type *t) {
+    if (!type_is_aggregate(t)) return {C_PASS_SCALAR, 0, {}};
+    RIG_ASSERT(t->size > 0 && !t->empty_inside);
+    Type *base = nullptr;
+    s32 count = 0;
+    if (c_hfa_leaves(t, &base, &count) && base && count * base->size == t->size) {
+        C_Part part = {C_PASS_PIECES, count, {}, (s32)base->size, true};
+        for (s32 i = 0; i < count; i++) part.pieces[i] = base->size == 4 ? IR_F32 : IR_F64;
+        return part;
+    }
+    if (t->size > 16) return {C_PASS_REFERENCE, 0, {}};
+    C_Part part = {C_PASS_PIECES, (s32)((t->size + 7) / 8), {}, 8, true};
+    for (s32 i = 0; i < part.piece_count; i++) part.pieces[i] = IR_I64;
+    return part;
+}
+
 C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result) {
     C_Signature s = {};
-    bool windows = t == TARGET_WINDOWS_X64;
+    bool windows = t == TARGET_WINDOWS_X64, aapcs64 = t == TARGET_MACOS_ARM64;
     if (result && result->kind != TYPE_VOID) {
         s32 ints = 2, sses = 2;  // rax and rdx, xmm0 and xmm1
-        s.result = windows ? c_windows_part(result) : c_sysv_part(result, &ints, &sses);
+        s.result = windows   ? c_windows_part(result)
+                   : aapcs64 ? c_aapcs64_part(result)
+                             : c_sysv_part(result, &ints, &sses);
         s.sret = s.result.pass == C_PASS_MEMORY || s.result.pass == C_PASS_REFERENCE;
         s.has_result = true;
     }
@@ -142,7 +202,9 @@ C_Signature c_signature(Target t, Type **params, s64 param_count, Type *result) 
     s32 ints = s.sret ? 5 : 6, sses = 8;
     array_reserve(&s.params, param_count);
     for (s64 i = 0; i < param_count; i++) {
-        array_add(&s.params, windows ? c_windows_part(params[i]) : c_sysv_part(params[i], &ints, &sses));
+        array_add(&s.params, windows   ? c_windows_part(params[i])
+                             : aapcs64 ? c_aapcs64_part(params[i])
+                                       : c_sysv_part(params[i], &ints, &sses));
     }
     return s;
 }
