@@ -4341,7 +4341,7 @@ static String build_flagged(Arena *a, String rig, String source, String dir, Str
     String text = {};
     if (!os_read_file(a, source, &text)) return string_printf(a, "can't read " STR_FMT, STR_ARG(source));
     String copy = string_printf(a, STR_FMT "/" STR_FMT ".rig", STR_ARG(dir), STR_ARG(name));
-    if (!os_make_directory(dir) || !os_write_file(copy, text)) {
+    if (!os_make_directories(dir) || !os_write_file(copy, text)) {
         return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(copy), STR_ARG(os_error_message(a)));
     }
     Array<String> argv = {};
