@@ -16,7 +16,7 @@
 #ifndef _WIN32
 #include <errno.h>         // errno, EEXIST, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
 #include <fcntl.h>         // O_WRONLY, for the crash hook's child
-#include <signal.h>        // SIGSEGV, the touched reservation's death
+#include <signal.h>        // SIGSEGV and SIGBUS, the touched reservation's death
 #include <spawn.h>         // posix_spawn, for the crash hook's child
 #include <stdlib.h>        // realpath, setenv, unsetenv
 #include <sys/mman.h>      // mincore
@@ -1822,15 +1822,16 @@ TEST(os_reserve_inaccessible_gives_untouchable_addresses) {
         CHECK(VirtualQuery(first + SIZE - 1, &info, sizeof info) == sizeof info);
         CHECK_EQ(info.State, MEM_FREE);
 #else
-        CHECK(mincore(first, 1, &resident) == -1 && errno == ENOMEM);
-        CHECK(mincore(last_page, 1, &resident) == -1 && errno == ENOMEM);
+        CHECK(test_range_is_free(first));
+        CHECK(test_range_is_free(last_page));
 #endif
     }
 }
 
 TEST(touching_reserved_addresses_faults) {
     // A child reads a byte of a reservation and dies of it: an access
-    // violation on Windows, SIGSEGV on Linux (os_run's 128 + the signal). A
+    // violation on Windows, SIGSEGV on Linux, SIGBUS on macOS
+    // (TEST_FAULT_SIGNAL; os_run's 128 + the signal). A
     // reservation that could be read, plain memory, would print "survived"
     // and exit 0; then a Rig procedure's value C read through would give
     // bytes instead of stopping it. One that failed would say why on
@@ -1844,7 +1845,7 @@ TEST(touching_reserved_addresses_faults) {
 #ifdef _WIN32
     CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
 #else
-    CHECK_EQ(result.exit_code, 128 + SIGSEGV);
+    CHECK_EQ(result.exit_code, 128 + TEST_FAULT_SIGNAL);
 #endif
     CHECK_STR(result.out, "");
     CHECK_STR(result.err, "");
@@ -1874,7 +1875,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
     CHECK_STR(result.out, "kept\nprevious\n");
 #else
-    CHECK_EQ(result.exit_code, 128 + SIGSEGV);
+    CHECK_EQ(result.exit_code, 128 + TEST_FAULT_SIGNAL);
     CHECK_STR(result.out, "kept\n");
 #endif
     CHECK_STR(result.err, "");
@@ -1884,7 +1885,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     // the same as an exit with that status, so the child is run again here
     // to see how it ended: the hook raises the signal again, and the
     // process dies of it, as with no hook (a core file where allowed, the
-    // shell's "Segmentation fault"), rather than exiting with 128 + it.
+    // shell's "Segmentation fault", or "Bus error" on macOS), rather than exiting with 128 + it.
     // Its stdout is /dev/null, so "kept" doesn't land in this one's. Only
     // once the first run ended: waitpid has no time limit.
     if (!result.timed_out) {
@@ -1898,7 +1899,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
         CHECK(spawned);
         CHECK(spawned && waitpid(pid, &status, 0) == pid);
         CHECK(WIFSIGNALED(status));
-        CHECK_EQ(WTERMSIG(status), SIGSEGV);
+        CHECK_EQ(WTERMSIG(status), TEST_FAULT_SIGNAL);
         posix_spawn_file_actions_destroy(&actions);
     }
 #endif

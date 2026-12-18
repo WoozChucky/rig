@@ -31,6 +31,21 @@ typedef char Mincore_Vector;
 #else
 typedef unsigned char Mincore_Vector;
 #endif
+
+// The signal a process dies of when it touches pages that are mapped but
+// that nothing may touch, as os_reserve_inaccessible's: SIGSEGV on Linux,
+// SIGBUS on macOS.
+#ifdef __APPLE__
+#define TEST_FAULT_SIGNAL SIGBUS
+#else
+#define TEST_FAULT_SIGNAL SIGSEGV
+#endif
+
+// True when no mapping holds `address`, as after os_release_inaccessible:
+// on Linux mincore fails with ENOMEM there; on macOS, whose mincore
+// answers for any address, the region mach_vm_region finds from it starts
+// above it, or there's none.
+bool test_range_is_free(const void *address);
 #endif
 
 // sprintf, for text written into a buffer sized for it beforehand: macOS's

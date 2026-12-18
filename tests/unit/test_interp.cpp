@@ -1038,8 +1038,7 @@ TEST(interp_procedure_values) {
     CHECK(VirtualQuery(range, &info, sizeof info) == sizeof info);
     CHECK_EQ(info.State, MEM_FREE);
 #else
-    Mincore_Vector resident;
-    CHECK(mincore(range, 1, &resident) == -1 && errno == ENOMEM);
+    CHECK(test_range_is_free(range));
 #endif
     arena_free(&a);
 }
