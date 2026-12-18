@@ -177,6 +177,8 @@ bin/rig build hello.rig
 
 [editors/vscode](editors/vscode) is a VS Code extension for `.rig` files: syntax highlighting, the errors of `rig lsp`, Rig's language server, as you type, with its hover, definitions, references, outline, completion, signature help, inlay hints and rename, snippets, and commands to build, run and debug the current file, with breakpoints in the program's `.rig` files (debugging needs Microsoft's C/C++ extension), a Libraries view that adds, removes and fetches the project's libraries, and highlighting for `rig.lock` and options files. The [one-line install](#install) installs it when VS Code is there; its [README](editors/vscode/README.md) says how to install it from this repository.
 
+Other editors run `rig lsp` themselves: [Editors](https://woozchucky.github.io/rig/editors) sets up Neovim, Helix and Sublime Text.
+
 ## Contributing
 
 Working on Rig itself? [CONTRIBUTING.md](CONTRIBUTING.md) covers building the compiler, running the tests,

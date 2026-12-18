@@ -261,6 +261,8 @@ On Windows, double-clicking the `.vsix` file opens Visual Studio's VSIX Installe
 
 The extension runs the `rig` on your `PATH` (or the one its setting `rig.compilerPath` names), and needs one with `rig lsp`, Rig's language server, as this release's is: restart VS Code after installing Rig, so it sees the new `PATH`. Debugging also needs Microsoft's [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools), and gdb on Linux (`sudo apt install gdb`). The extension's [README](https://github.com/WoozChucky/rig/blob/main/editors/vscode/README.md) says what it does and how to set it up.
 
+Other editors run `rig lsp` themselves: [Editors](/editors) says how to set up Neovim, Helix and Sublime Text.
+
 ## Build from source
 
 To build the compiler yourself, with its pinned LLVM release, [CONTRIBUTING.md](https://github.com/WoozChucky/rig/blob/main/CONTRIBUTING.md#building) says how, on Windows and Linux, and how to run its tests.
