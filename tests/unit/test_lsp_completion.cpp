@@ -1319,6 +1319,48 @@ TEST(lsp_visible_named_using_depths) {
     arena_free(&a);
 }
 
+TEST(lsp_visible_named_two_imports) {
+    // a.rig (0) imports beta (module 2, file 2); its module imports alpha
+    // (module 1, file 1) and beta. Each declares a public y: alpha's is
+    // declaration 0, beta's 1. The walk takes the file's imports first,
+    // so beta's y comes before alpha's.
+    Arena a = arena_make();
+    Lsp_Index *x = nav_read(
+        &a, str("{\"files\":["
+                "{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0,\"imports\":[2]},"
+                "{\"path\":\"/p/alpha/module.rig\",\"hash\":\"0000000000000002\",\"project\":true,\"module\":1},"
+                "{\"path\":\"/p/beta/module.rig\",\"hash\":\"0000000000000003\",\"project\":true,\"module\":2}],"
+                "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[1,2]},"
+                "{\"name\":\"alpha\",\"file\":1,\"imports\":[]},{\"name\":\"beta\",\"file\":2,\"imports\":[]}],"
+                "\"declarations\":["
+                "{\"name\":\"y\",\"kind\":\"global\",\"file\":1,\"at\":0,\"range\":[0,6],"
+                "\"visibility\":\"export\",\"display\":\"y: int\"},"
+                "{\"name\":\"y\",\"kind\":\"global\",\"file\":2,\"at\":0,\"range\":[0,6],"
+                "\"visibility\":\"export\",\"display\":\"y: int\"}]}"));
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Array<Lsp_Name> names = {};
+    Array<String> wanted = {};
+    // Both, each an imported module's, in the walk's order.
+    array_add(&wanted, str("y"));
+    lsp_visible_named(x, 0, 0, wanted, &names);
+    CHECK_EQ(names.count, 2);
+    check_named(names, 0, "y", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 1);
+    check_named(names, 1, "y", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 0);
+    // lsp_visible_names gives the first alone.
+    lsp_visible_names(x, 0, 0, false, &names);
+    s64 ys = 0;
+    for (s64 i = 0; i < names.count; i++) ys += string_eq(names[i].name, str("y"));
+    CHECK_EQ(ys, 1);
+    check_name(names, "y", LSP_TIER_IMPORTED, LSP_NAME_DECLARATION, 1);
+    array_free(&wanted);
+    array_free(&names);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
 // Checks a type: its text, declaration, module and whether it names one.
 static void check_type(Lsp_Type t, const char *text, s32 declaration, s32 module, bool names_type) {
     CHECK_STR(t.text, text);

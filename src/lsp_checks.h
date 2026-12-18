@@ -106,7 +106,8 @@ s64 checks_next_wake(const Checks *c);
 bool checks_idle(const Checks *c);
 
 // `program`'s state: CHECK_IDLE for one the scheduler doesn't know (never
-// asked for, or forgotten). Rename (issue #315) waits until each program
+// asked for, or forgotten and dropped; one forgotten while its check runs
+// stays CHECK_RUNNING until that check's finish). Rename (issue #315) waits until each program
 // that reads its file is idle: no check of it is on its way.
 Check_State checks_state(const Checks *c, s64 program);
 
