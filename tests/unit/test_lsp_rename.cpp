@@ -7,30 +7,33 @@
 // that moves them fails there; how a token is used, a member, a field's
 // name, a parameter's name or a name; the keywords and the predeclared
 // names; what each kind of place is, a library's, main, a #foreign
-// procedure with no C name, one declared in an #if branch not taken, and
-// those that are free; each kind of declaration's region, a type
-// parameter's with #modify too; the old name's findings, in an #if branch,
-// in a generic's body, through a generic's dependent use, by its link or
-// its name, and in a statement the check dropped, a local's only where
-// it's a name, and the new name's;
-// a finding another program's index settles, or doesn't; and the
-// top-level declaration that holds a place. Then the new name: whether it
-// is one, a keyword or predeclared; each clash, in the scope, among the
-// members, a reference the new name's declaration would take, a use of
-// the new name the renamed one would, one two imports would both name;
-// the new name's findings; each refusal's message; and the JSON of the
-// edits and of prepareRename's answer. Last, the requests through the
-// server, with test_lsp_checks.cpp's stand-in child answering indexes
-// checked here: a rename waits for the check an edit asked for, and is
-// answered after it; cancelled while it waits; past its deadline; its
-// document edited while it waits; with checking off, after an edit and
-// with nothing edited since the last check; a check it asked for
-// that gives no index; shutdown while it waits; and params that aren't a
-// rename's, a new name that isn't one refused before any wait. Last, the
-// project's files no index lists: one no program reads that uses the old
-// name, or the new one, refuses, one that writes it in a comment alone
-// doesn't; one only an #if branch not taken loads refuses as that branch
-// would; one that can't be read refuses.
+// procedure with no C name, and those that are free (one declared in an
+// #if branch not taken is the server's, which the sessions test); each
+// kind of declaration's region, a type parameter's with #modify too; the
+// old name's findings, in an #if branch, in a generic's body, through a
+// generic's dependent use, by its link or its name, a library's by its
+// link, and in a statement the check dropped, a local's only where it's a
+// name, and the new name's; a finding another program's index settles, or
+// doesn't; and the top-level declaration that holds a place. Then the new
+// name: whether it is one, a keyword or predeclared; each clash, in the
+// scope, among the members, a reference the new name's declaration would
+// take, a use of the new name the renamed one would, one two imports would
+// both name; the new name's findings; each refusal's message; and the
+// JSON of the edits and of prepareRename's answer. Then the requests
+// through the server, with test_lsp_checks.cpp's stand-in child answering
+// indexes checked here: a rename waits for the check an edit asked for,
+// and is answered after it; for the first scan, and for one a workspace
+// folder added starts; for the declaration's programs, and for those of a
+// file it edits; cancelled while it waits; past its deadline; its document
+// edited while it waits; with checking off, after an edit and with nothing
+// edited since the last check; a check it asked for that gives no index;
+// a place that isn't the old name in the text now; shutdown while it
+// waits; and params that aren't a rename's, a new name that isn't one
+// refused before any wait. Last, the project's files no index lists: one
+// no program reads that uses the old name, or the new one, refuses, one
+// that writes it in a comment alone doesn't; one only an #if branch not
+// taken loads refuses as that branch would; one that can't be read
+// refuses.
 
 #include "test.h"
 
@@ -825,6 +828,44 @@ TEST(lsp_rename_findings_once) {
     CHECK_EQ(hits.count == 2 ? hits[0].at : -1, 7);
     CHECK_EQ(hits.count == 2 ? hits[1].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
     CHECK_EQ(hits.count == 2 ? hits[1].at : -1, 9);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A dependent reference in a read-only file that links the declaration is a
+// finding too (the maintainer's settled question 2): a library's generic
+// that reaches a project's field through its first instance, whose name
+// there is the library's to keep. Its generic is the top-level declaration
+// that holds it.
+TEST(lsp_rename_findings_read_only) {
+    Arena a = arena_make();
+    Lsp_Index_File files[2] = {};
+    files[0].project = true;
+    files[1].project = false;
+    Lsp_Index_Declaration declarations[2] = {};
+    declarations[0].name = str("x");
+    declarations[0].kind = LSP_DECL_FIELD;
+    declarations[0].scope = -1;
+    declarations[1].name = str("getx");
+    declarations[1].kind = LSP_DECL_PROCEDURE;
+    declarations[1].file = 1;
+    declarations[1].scope = -1;
+    declarations[1].visibility = LSP_VISIBILITY_EXPORT;
+    declarations[1].start = 0;
+    declarations[1].end = 40;
+    Lsp_Index_Reference references[] = {{1, 0, 30, 1, 1}};
+    Lsp_Index stand_in = {};
+    stand_in.files = {files, 2};
+    stand_in.declarations = {declarations, 2};
+    stand_in.references = {references, 1};
+    String texts[2] = {};
+    Array<Lsp_Rename_Hit> hits = {};
+    lsp_rename_findings(&a, &stand_in, 0, declarations[0].name, true, texts, &hits);
+    CHECK_EQ(hits.count, 1);
+    CHECK_EQ(hits.count == 1 ? hits[0].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
+    CHECK_EQ(hits.count == 1 ? hits[0].file : -1, 1);
+    CHECK_EQ(hits.count == 1 ? hits[0].at : -1, 30);
+    CHECK_EQ(hits.count == 1 ? hits[0].other : -1, 1);
     array_free(&hits);
     arena_free(&a);
 }
@@ -1827,6 +1868,121 @@ TEST(lsp_rename_waits_for_the_declarations_programs) {
                                  nav_range(&t.arena, 1, 29, 1, 33), STR_ARG(lsp_uri_from_path(&t.arena, t.world)),
                                  nav_range(&t.arena, 0, 0, 0, 4));
     CHECK(contains(checks_bodies(&t), nav_answer(&t, 3, edits)));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_waits_for_an_edited_files_programs) {
+    // main.rig declares size, b.rig doesn't, and both load world.rig, whose
+    // f returns size: b.rig's program, whose check finds no size there,
+    // doesn't know main.rig's. With check onSave, b.rig edited, not saved,
+    // to declare a size of its own. A rename of main.rig's size, which edits
+    // world.rig's use, waits for b.rig's program too, which reads that
+    // file: it asks for its check, whose index links that use to b.rig's
+    // size, and refuses, naming b.rig's program.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_waits_for_an_edited_files_programs", "index", nullptr, "300");
+    const char *main_text = "#load \"world.rig\";\nsize :: 1;\nmain :: () { x := f(); }\n";
+    const char *b_text = "#load \"world.rig\";\nmain :: () { x := f(); }\n";
+    const char *b_edited = "#load \"world.rig\";\nsize :: 2;\nmain :: () { x := f(); }\n";
+    programs_write(&t.arena, t.folder, "main.rig", main_text);
+    programs_write(&t.arena, t.folder, "b.rig", b_text);
+    programs_write(&t.arena, t.folder, "world.rig", "f :: () -> int { return size; }\n");
+    rename_server_index_of(&t, "main", main_text);
+    rename_server_index_of(&t, "b", b_text);
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    String b = path_join(&t.arena, t.folder, str("b.rig"));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", b, b_text), now);
+    rename_server_index_of(&t, "b", b_edited);
+    lsp_handle(t.server, checks_change(&t.arena, b, 2, b_edited), now);
+    checks_bodies(&t);
+    lsp_handle(t.server, rename_request(&t.arena, 3, t.main, 1, 0, "extent"), now);
+    CHECK_STR(checks_bodies(&t), "");
+    CHECK_EQ(t.server->waiting.count, 1);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);
+    CHECK_EQ(t.server->waiting.count, 0);
+    CHECK(contains(checks_bodies(&t),
+                   rename_refused(&t, 3, "'size' at world.rig:1 names another declaration in b.rig's program")));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_waits_for_a_rescan) {
+    // The first scan in, the exclude setting leaving sub/ out; then sub/
+    // added as a workspace folder, which holds other.rig, a program that
+    // loads world.rig and uses size. A rename of size asked at once, while
+    // that scan runs, before the server knows other.rig's program reads
+    // world.rig, waits, writing nothing, for the scan and the check it
+    // brings, and then edits other.rig's use too.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_waits_for_a_rescan", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    programs_write(&t.arena, t.folder, "sub/other.rig", "#load \"../world.rig\";\nmain :: () { y := size; }\n");
+    String other = programs_path(&t.arena, t.folder, "sub/other.rig");
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, other, PROGRAM_MODE_PROGRAM));
+    checks_write_index(&t, "other", json_take(&t.arena, &w));
+    rename_server_index(&t, RENAME_SERVER_MAIN);
+    checks_initialize(&t, "\"exclude\":[\"sub/**\"]");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    CHECK_EQ(checks_program(&t, other), -1);
+    String sub = lsp_uri_from_path(&t.arena, path_join(&t.arena, t.folder, str("sub")));
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server,
+               string_printf(&t.arena,
+                             "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWorkspaceFolders\","
+                             "\"params\":{\"event\":{\"removed\":[],\"added\":[{\"uri\":\"" STR_FMT
+                             "\",\"name\":\"sub\"}]}}}",
+                             STR_ARG(sub)),
+               now);
+    checks_bodies(&t);
+    lsp_handle(t.server, rename_request(&t.arena, 3, t.main, 1, 18, "extent"), now);
+    CHECK_STR(checks_bodies(&t), "");
+    CHECK_EQ(t.server->waiting.count, 1);
+    programs_run(t.server);
+    CHECK(checks_program(&t, other) >= 0);
+    CHECK_EQ(t.server->waiting.count, 0);
+    String edits = string_printf(&t.arena,
+                                 "{\"changes\":{\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"extent\"}],\"" STR_FMT
+                                 "\":[{\"range\":%s,\"newText\":\"extent\"}],\"" STR_FMT
+                                 "\":[{\"range\":%s,\"newText\":\"extent\"}]}}",
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.main)), nav_range(&t.arena, 1, 18, 1, 22),
+                                 STR_ARG(lsp_uri_from_path(&t.arena, other)), nav_range(&t.arena, 1, 18, 1, 22),
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.world)), nav_range(&t.arena, 0, 0, 0, 4));
+    CHECK(contains(checks_bodies(&t), nav_answer(&t, 3, edits)));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_moved) {
+    // main.json's reference to size in main.rig one byte longer than the
+    // name, its files' hashes kept, so the program is still fresh: that
+    // place isn't the old name, whole, in the text now, so a rename of size,
+    // asked at its declaration, refuses, rather than edit it.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_moved", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, t.main, PROGRAM_MODE_PROGRAM));
+    String index = json_take(&t.arena, &w);
+    s64 references = index_of(index, "\"references\":[");
+    s64 at = references >= 0 ? index_of(string_slice(index, references, index.count - references), "[0,37,4,") : -1;
+    CHECK(at >= 0);
+    if (at >= 0) {
+        at += references;
+        index = string_printf(&t.arena, "%.*s[0,37,5,%.*s", (int)at, (const char *)index.data,
+                              (int)(index.count - at - 8), (const char *)index.data + at + 8);
+    }
+    checks_write_index(&t, "main", index);
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
+              rename_refused(&t, 3, "'size' at main.rig:2 isn't where the last check saw it; try again after the next "
+                                    "check"));
     checks_end(&t);
 }
 

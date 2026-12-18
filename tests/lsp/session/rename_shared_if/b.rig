@@ -1,0 +1,3 @@
+FAST :: false;
+#load "shared.rig";
+main :: () { y := lim(); }

@@ -85,8 +85,9 @@
 //   (WRITTEN_UNLINKED); a use through a generic's body whose meaning
 //   depends on the instance (DEPENDENT), or in a generic's body no call
 //   instantiates (GENERIC_UNCHECKED); a place the rename would edit where
-//   another program, one that doesn't know the declaration renamed, links
-//   the name to another declaration (OTHER_PROGRAM).
+//   another program's name, a reference or a declaration's own, is
+//   another declaration than the one renamed, which that program may not
+//   know at all (OTHER_PROGRAM).
 // - The new name: not a name (NOT_A_NAME), a keyword (KEYWORD), a
 //   predeclared name (PREDECLARED); declared already in D's scope (SCOPE),
 //   a member of D's struct or enum already (MEMBER); a reference to D that

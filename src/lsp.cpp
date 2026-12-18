@@ -200,8 +200,9 @@
 // old name's findings of each program that knows D, each dropped when
 // another one vouches for its place; the places it edits, D's name and
 // every reference to it, from every such program, each place once, where
-// no other program of their files, settled and fresh too, links a name to
-// another declaration; for a name that can mean D in every project file
+// no program of their files, those that don't know D settled and fresh
+// too, links or declares a name that is another declaration than its own
+// D; for a name that can mean D in every project file
 // (lsp_rename_region's third case: not a local's or a parameter's), the
 // project's .rig files no index lists, walked from the directories of the
 // projects of D's file and of its programs' main files, but those only
@@ -2371,7 +2372,7 @@ static void lsp_run_checks(Lsp_Server *s, s64 now) {
 
 // ---------------------------------------------------------------------------
 // Questions about the code, completion, signature help and inlay hints (the
-// header's last three paragraphs)
+// three paragraphs before the header's last)
 
 // Answers the request `id` with null: nothing to say of that place.
 static void lsp_send_null(Lsp_Server *s, const Json *id) {
@@ -4170,12 +4171,16 @@ static void lsp_rename_places(Array<Lsp_Rename_Program> programs, Array<Lsp_Rena
     }
 }
 
-// Whether the other programs of the files the rename `w` edits, those that
-// don't know D, leave its places to it: settled and fresh, as D's own are
-// (lsp_rename_ready, *done as there), none of them linking a name at a
-// place it edits, which there names another declaration (each program
-// declares its own `size`, and a file both read returns it). The first
-// that does, by its file and place, refuses (OTHER_PROGRAM), naming that
+// Whether every program of the files the rename `w` edits leaves its
+// places to it: those that don't know D settled and fresh, as D's own are
+// (lsp_rename_ready, *done as there), and none of them, those that know D
+// included, linking a name at a place it edits, or declaring one there,
+// that is another declaration than its own D. Then it names another
+// declaration there: each program declares its own `size`, and a file both
+// read returns it; or each takes another branch of a top-level #if that
+// declares `limit` in both, which declares both limits in each program
+// (so both know D), and a file both read returns limit. The first that
+// does, by its file and place, refuses (OTHER_PROGRAM), naming that
 // program, *done true.
 static bool lsp_rename_others(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Array<Lsp_Rename_Program> programs,
                               Array<Lsp_Rename_Place> places, String name, bool *done) {
@@ -4193,13 +4198,17 @@ static bool lsp_rename_others(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Arr
         }
         for (s64 k = 0; k < ids.count && r.kind == LSP_REFUSE_NONE; k++) {
             const Program_Answer *answer = lsp_program_answer(s, ids[k]);
-            bool knows = false;
-            for (s64 j = 0; j < programs.count && !knows; j++) knows = programs[j].answer == answer;
             const Lsp_Index *x = answer ? answer->index : nullptr;
-            s32 file = x && !knows ? lsp_index_file(x, p->key) : -1;
+            s32 file = x ? lsp_index_file(x, p->key) : -1;
             if (file < 0) continue;
+            // Its own id of D, -1 for one that doesn't know it.
+            s32 mine = -1;
+            for (s64 j = 0; j < programs.count && mine < 0; j++) {
+                if (programs[j].answer == answer) mine = programs[j].declaration;
+            }
             Lsp_Hit hit = lsp_index_at(x, file, p->start, false);
             if (hit.kind != LSP_HIT_REFERENCE && hit.kind != LSP_HIT_DECLARATION) continue;
+            if (mine >= 0 && hit.declaration == mine) continue;
             const Lsp_File_Map *map = lsp_lookup_map(s, l, p->answer, p->file);
             const Lsp_Program *other = lsp_find_program(s, ids[k]);
             r.kind = LSP_REFUSE_OTHER_PROGRAM;
@@ -4623,8 +4632,8 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
         array_add(&programs, Lsp_Rename_Program{answer, di, lsp_rename_texts(s, l, answer)});
     }
     array_free(&ids);
-    // The places it edits, which no other program of their files may read
-    // as another declaration (lsp_rename_others), asked once D's findings
+    // The places it edits, which no program of their files may read as
+    // another declaration (lsp_rename_others), asked once D's findings
     // let it go on.
     Array<Lsp_Rename_Place> places = {};
     lsp_rename_places(programs, &places);
