@@ -1,0 +1,5 @@
+#load "../lib/x.rig";
+#load "../util/u.rig";
+PLAT :: false;
+#if PLAT { #load "../plat/x.rig"; #load "../lib/linux.rig"; #load "../lib/mac.rig"; #load ".gen/g.rig"; }
+main :: () { n := depth + width + height + breadth + girth + twice(); }

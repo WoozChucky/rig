@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"inlayHintProvider":true,"renameProvider":{"prepareProvider":true},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":2,"result":null}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"'size' is also written at tests/old.rig:2, in a file the exclude setting leaves out"}}
+{"jsonrpc":"2.0","id":4,"result":{"changes":{"@SESSIONS@/rename_unread/main.rig":[{"range":{"start":{"line":1,"character":13},"end":{"line":1,"character":14}},"newText":"y"}]}}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32803,"message":"'size' is also written at tests/old.rig:2, in a file the exclude setting leaves out"}}
+{"jsonrpc":"2.0","id":99,"result":null}

@@ -1,0 +1,27 @@
+// Rename in the folder rename: a.rig and b.rig, two programs, both load
+// shared.rig, which declares size, DEBUG and, in an #if branch neither
+// takes, limit. prepareRename: on size's declaration and on a use of it,
+// its range and its name; on limit, refused, as no check here knows it;
+// on main, refused; off a name, null. rename: size to extent, in both
+// programs, each place once, the files in order; DEBUG to limit, written
+// in the branch no check took; size to DEBUG, declared already; a new
+// name that isn't one, and a keyword; the local n to size, whose region
+// starts after its statement, so the uses of size before it stay; and
+// size to size, no edit.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename","name":"rename"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":1,"character":0}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":1,"character":20}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":3,"character":12}}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":1,"character":0}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":0,"character":2}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":1,"character":18},"newName":"extent"}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":2,"character":0},"newName":"limit"}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":1,"character":0},"newName":"DEBUG"}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":1,"character":0},"newName":"2x"}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":1,"character":0},"newName":"if"}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":1,"character":13},"newName":"size"}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/shared.rig"},"position":{"line":1,"character":0},"newName":"size"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

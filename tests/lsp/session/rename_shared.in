@@ -1,0 +1,14 @@
+// Rename in the folder rename_shared: a.rig and b.rig, two programs, each
+// declares its own size, and both load shared.rig, whose f returns size,
+// a.rig's in a.rig's program and b.rig's in b.rig's. Renaming either size
+// would edit that use, which the other program reads as its own size:
+// prepareRename there, a rename of a.rig's size and one of b.rig's refuse,
+// each naming the other program.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_shared","name":"rename_shared"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_shared/shared.rig"},"position":{"line":1,"character":25}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_shared/a.rig"},"position":{"line":1,"character":0},"newName":"extent"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_shared/b.rig"},"position":{"line":1,"character":0},"newName":"extent"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

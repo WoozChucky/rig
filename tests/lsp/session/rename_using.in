@@ -1,0 +1,15 @@
+// Rename's refusals in the folder rename_using that name owners, each built
+// from what main.rig's program's index says: B's y to x and A's x to y,
+// which f's x, A's, would then read as both its using parameters' fields,
+// each by its struct; f to Allocator, which Preload declares, named by its
+// module; and S's n to data, a field of Preload's Allocator, which S's
+// using field brings, named by S alone, as the other has no place to name.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_using","name":"rename_using"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_using/main.rig"},"position":{"line":1,"character":14},"newName":"x"}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_using/main.rig"},"position":{"line":0,"character":14},"newName":"y"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_using/main.rig"},"position":{"line":2,"character":0},"newName":"Allocator"}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_using/main.rig"},"position":{"line":3,"character":35},"newName":"data"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

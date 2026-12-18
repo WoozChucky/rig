@@ -1,0 +1,3 @@
+#load "shared.rig";
+extent :: 2;
+main :: () { m := size; }

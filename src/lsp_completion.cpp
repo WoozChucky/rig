@@ -86,6 +86,44 @@ static bool lsp_lexer_said(const Diagnostics *d, Position pos, const char *messa
     return false;
 }
 
+// Lexes `text` whole with Rig's lexer into *out (cleared first): every token
+// but the end of the file, each one's offset made from its Position by
+// Rig's lines, brackets matched. The lexer's own tokens and what it
+// reported are left in *raw and *d, token i of *out being token i of *raw,
+// for lsp_before, which reads them to tell what the cursor is in; the
+// caller frees both. Decoded strings are allocated in `a`.
+static void lsp_lex(Arena *a, String text, Array<Lsp_Token> *out, Array<Token> *raw, Diagnostics *d) {
+    out->count = 0;
+    *d = {};
+    s32 file = diag_add_file(d, str("lsp"), text);
+    *raw = lex(d, file, a);
+
+    // Each token's offset from its line and column, by Rig's lines: line 1
+    // starts after a byte-order mark, each later one after a '\n'. The
+    // tokens come in order, so the lines are walked once. A token's end is
+    // its text's, which lies in `text`.
+    s64 line = 1;
+    bool mark = text.count >= 3 && text.data[0] == 0xEF && text.data[1] == 0xBB && text.data[2] == 0xBF;
+    s64 line_start = mark ? 3 : 0;
+    for (s64 i = 0; i < raw->count; i++) {
+        const Token *t = &raw->data[i];
+        if (t->kind == TOKEN_EOF) break;
+        while (line < t->pos.line) {
+            while (line_start < text.count && text.data[line_start] != '\n') line_start++;
+            line_start++;
+            line++;
+        }
+        Lsp_Token lt = {};
+        lt.kind = t->kind;
+        lt.start = line_start + t->pos.col - 1;
+        lt.end = (t->text.data + t->text.count) - text.data;
+        lt.match = -1;
+        lt.text = string_slice(text, lt.start, lt.end - lt.start);
+        array_add(out, lt);
+    }
+    lsp_match_brackets(out);
+}
+
 void lsp_before(Arena *a, String text, s64 offset, Lsp_Before *out) {
     *out = {};
     if (offset < 0) offset = 0;
@@ -102,33 +140,8 @@ void lsp_before(Arena *a, String text, s64 offset, Lsp_Before *out) {
     String before = {text.data, end};
 
     Diagnostics d = {};
-    s32 file = diag_add_file(&d, str("completion"), before);
-    Array<Token> tokens = lex(&d, file, a);
-
-    // Each token's offset from its line and column, by Rig's lines: line 1
-    // starts after a byte-order mark, each later one after a '\n'. The
-    // tokens come in order, so the lines are walked once. A token's end is
-    // its text's, which lies in `before`.
-    s64 line = 1;
-    bool mark = before.count >= 3 && before.data[0] == 0xEF && before.data[1] == 0xBB && before.data[2] == 0xBF;
-    s64 line_start = mark ? 3 : 0;
-    for (s64 i = 0; i < tokens.count; i++) {
-        const Token *t = &tokens.data[i];
-        if (t->kind == TOKEN_EOF) break;
-        while (line < t->pos.line) {
-            while (line_start < before.count && before.data[line_start] != '\n') line_start++;
-            line_start++;
-            line++;
-        }
-        Lsp_Token lt = {};
-        lt.kind = t->kind;
-        lt.start = line_start + t->pos.col - 1;
-        lt.end = (t->text.data + t->text.count) - before.data;
-        lt.match = -1;
-        lt.text = string_slice(before, lt.start, lt.end - lt.start);
-        array_add(&out->tokens, lt);
-    }
-    lsp_match_brackets(&out->tokens);
+    Array<Token> tokens = {};
+    lsp_lex(a, before, &out->tokens, &tokens, &d);
 
     // What the cursor is in, by the last token and the bytes after it.
     out->inside = LSP_IN_CODE;
@@ -152,6 +165,14 @@ void lsp_before(Arena *a, String text, s64 offset, Lsp_Before *out) {
 
 void lsp_before_free(Lsp_Before *b) {
     array_free(&b->tokens);
+}
+
+void lsp_tokens(Arena *a, String text, Array<Lsp_Token> *out) {
+    Diagnostics d = {};
+    Array<Token> tokens = {};
+    lsp_lex(a, text, out, &tokens, &d);
+    array_free(&tokens);
+    diag_free(&d);
 }
 
 // ---------------------------------------------------------------------------
@@ -528,9 +549,11 @@ static void lsp_reach(Array<s32> *reached, Array<s32> *level, s32 s) {
 // parameter order, spec 3.21), added to *out: their own, `order` from 0;
 // then, depth by depth, the members of the structs and unions their
 // `using` fields are (spec 5.12), `through_using`, `order` from 0 again;
-// each name once, the first, and each struct once, so a using that comes
-// back to one ends there.
-static void lsp_struct_members(const Lsp_Index *x, const s32 *first, s64 count, Array<Lsp_Member> *out) {
+// each name once, the first (every one with `every_name`, for
+// lsp_visible_named, which hides none), and each struct once, so a using
+// that comes back to one ends there.
+static void lsp_struct_members(const Lsp_Index *x, const s32 *first, s64 count, bool every_name,
+                               Array<Lsp_Member> *out) {
     Table<bool> seen = {};
     Array<s32> level = {}, next = {}, reached = {};
     for (s64 i = 0; i < count; i++) lsp_reach(&reached, &level, first[i]);
@@ -543,7 +566,7 @@ static void lsp_struct_members(const Lsp_Index *x, const s32 *first, s64 count, 
             for (s64 k = 0; k < s->members.count; k++) {
                 s32 id = s->members[k];
                 const Lsp_Index_Declaration *m = &x->declarations[id];
-                if (!table_get(&seen, m->name)) {
+                if (every_name || !table_get(&seen, m->name)) {
                     table_put(&seen, m->name, true);
                     array_add(out, Lsp_Member{m->name, id, m->display, order++, !own});
                 }
@@ -568,13 +591,24 @@ static void lsp_struct_members(const Lsp_Index *x, const s32 *first, s64 count, 
 }
 
 // The names visible, being gathered: `seen` holds each name listed, so a
-// farther one of that name is hidden.
+// farther one of that name is hidden. With `only` (lsp_visible_named),
+// only the names it holds are listed, every one, and none is hidden.
 struct Lsp_Names {
     Array<Lsp_Name> *out;
     Table<bool> seen;
+    const Array<String> *only;
 };
 
 static void lsp_add_name(Lsp_Names *v, Lsp_Name n) {
+    if (v->only) {
+        for (s64 i = 0; i < v->only->count; i++) {
+            if (string_eq(v->only->data[i], n.name)) {
+                array_add(v->out, n);
+                return;
+            }
+        }
+        return;
+    }
     if (table_get(&v->seen, n.name)) return;
     table_put(&v->seen, n.name, true);
     array_add(v->out, n);
@@ -609,9 +643,13 @@ static void lsp_add_top_level(Lsp_Names *v, const Lsp_Index *x, s32 branch, Lsp_
     }
 }
 
-void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_double_underscore, Array<Lsp_Name> *out) {
+// The walk of lsp_visible_names and lsp_visible_named: every name visible
+// at the offset, nearest first, each one offered to lsp_add_name, which
+// keeps it or not by `only`.
+static void lsp_visible_walk(const Lsp_Index *x, s32 file, s64 offset, bool with_double_underscore,
+                             const Array<String> *only, Array<Lsp_Name> *out) {
     out->count = 0;
-    Lsp_Names v = {out, {}};
+    Lsp_Names v = {out, {}, only};
 
     // The scopes holding the offset. A scope's parent is an earlier entry,
     // and two that hold one offset nest, so from the last entry back they
@@ -639,7 +677,7 @@ void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_doubl
             if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) array_add(&structs, d->type_declaration);
         }
         brought.count = 0;
-        lsp_struct_members(x, structs.data, structs.count, &brought);
+        lsp_struct_members(x, structs.data, structs.count, only != nullptr, &brought);
         for (s64 m = 0; m < brought.count; m++) lsp_add_declaration(&v, x, brought[m].declaration, LSP_TIER_SCOPE);
     }
     array_free(&brought);
@@ -689,6 +727,14 @@ void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_doubl
     lsp_add_name(&v, Lsp_Name{str(PREDECLARED_CONSTANTS[0].name), LSP_NAME_OS, -1, LSP_TIER_BUILT_IN, {}, -1});
     lsp_add_name(&v, Lsp_Name{str(OPERATING_SYSTEM), LSP_NAME_OPERATING_SYSTEM, -1, LSP_TIER_BUILT_IN, {}, -1});
     table_free(&v.seen);
+}
+
+void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_double_underscore, Array<Lsp_Name> *out) {
+    lsp_visible_walk(x, file, offset, with_double_underscore, nullptr, out);
+}
+
+void lsp_visible_named(const Lsp_Index *x, s32 file, s64 offset, Array<String> names, Array<Lsp_Name> *out) {
+    lsp_visible_walk(x, file, offset, true, &names, out);
 }
 
 const Lsp_Name *lsp_find_name(Array<Lsp_Name> names, String name) {
@@ -830,7 +876,7 @@ static s32 lsp_member_declaration(const Lsp_Index *x, const Lsp_Follow *f, Strin
     const Lsp_Index_Declaration *d = &x->declarations[t->declaration];
     if ((d->kind != LSP_DECL_STRUCT && d->kind != LSP_DECL_UNION) || lsp_tagged(d)) return -1;
     Array<Lsp_Member> members = {};
-    lsp_struct_members(x, &t->declaration, 1, &members);
+    lsp_struct_members(x, &t->declaration, 1, false, &members);
     s32 found = -1;
     for (s64 i = 0; i < members.count && found < 0; i++) {
         if (string_eq(members[i].name, name)) found = members[i].declaration;
@@ -1112,7 +1158,7 @@ void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind 
     if (!lsp_through_pointer(type.text, &text) || lsp_sequence(text) || type.declaration < 0) return;
     const Lsp_Index_Declaration *d = &x->declarations[type.declaration];
     if ((d->kind == LSP_DECL_STRUCT || d->kind == LSP_DECL_UNION) && !lsp_tagged(d)) {
-        lsp_struct_members(x, &type.declaration, 1, out);
+        lsp_struct_members(x, &type.declaration, 1, false, out);
     }
 }
 
