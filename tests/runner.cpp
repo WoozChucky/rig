@@ -651,9 +651,10 @@
 // (optimize_flag_test), with --no-bounds-checks, its index past the end
 // unchecked (optimize_unchecked_test), and alone, still checked
 // (optimize_checked_test), rig test --optimize, whose test program's object
-// is smaller (test_optimize_object_test), rig build's report, without --quiet, checked by its shape, its times adding up
-// and its lines counted: of tests/run/hello.rig, its lines and Preload's
-// (hello_report_test), of tests/run/run_slow.rig, whose slow constant's #run
+// is smaller (test_optimize_object_test), rig build's report, without
+// --quiet, checked by its shape, its times adding up and its lines counted:
+// of tests/run/hello.rig, its lines and Preload's (hello_report_test), of
+// tests/run/run_slow.rig, whose slow constant's #run
 // is counted once, in #run and not in checking too (slow_run_report_test), of
 // tests/run/basic_string.rig, whose Basic makes checking and lowering take
 // measurable time (basic_report_test), of tests/build/two_workspaces, after
@@ -669,12 +670,12 @@
 // (said as rig build says them), and of one without (which it refuses on
 // stderr before its top-level #runs: there's no main to run), rig build of a
 // build program with -o, --no-bounds-checks, --optimize, --link, --dynamic or
-// two of them (refused on stderr before its top-level #runs, the first one's refusal
-// alone, in that order, but after its errors), a failed top-level #run's error
-// after the runs' output, and after a later run's exit(), when stdout and
-// stderr are one pipe (run_output_order_test), rig check's output of a
-// constant's #run and of a #modify block before its diagnostics, in one pipe
-// (check_run_output_test), a .build/ or an object file rig can't write, a
+// two of them (refused on stderr before its top-level #runs, the first one's
+// refusal alone, in that order, but after its errors), a failed top-level
+// #run's error after the runs' output, and after a later run's exit(), when
+// stdout and stderr are one pipe (run_output_order_test), rig check's output
+// of a constant's #run and of a #modify block before its diagnostics, in one
+// pipe (check_run_output_test), a .build/ or an object file rig can't write, a
 // workspace's .build/ that it can't make, said after what the workspace's #run
 // printed when both are in one pipe (workspace_unwritable_test), paths joined
 // in the separator of the path they're joined to: a missing library's in a
