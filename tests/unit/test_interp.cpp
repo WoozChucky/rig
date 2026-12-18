@@ -4111,7 +4111,9 @@ TEST(interp_finds_c_functions_by_name) {
     // libm.so.6 (spec 10.6), so a name both export (copysign) is libc's, as
     // a program's call binds to it. libstdc++'s, which the compiler loads
     // too, aren't found, as no program could link them. Neither finds a name
-    // nothing has.
+    // nothing has. macOS: libSystem.B.dylib's, the C library and its maths
+    // alike, but atexit and pthread_atfork, the compiler's own as on Linux;
+    // libc++'s aren't found either.
 #ifdef _WIN32
     CHECK(interp_c_library_function(str("strlen")) == (void *)&strlen);
     CHECK(interp_c_library_function(str("sqrt")) == (void *)static_cast<double (*)(double)>(&sqrt));
@@ -4140,7 +4142,9 @@ TEST(interp_finds_c_functions_by_name) {
 #else
     CHECK(interp_c_library_function(str("printf")) == nullptr);
     CHECK(os_find_c_function(str("printf")) != nullptr);
+#ifndef __APPLE__
     CHECK(os_find_c_function(str("__tls_get_addr")) != nullptr);
+#endif
     CHECK(interp_test_c_function("atexit") == (void *)&atexit);
 #ifndef __APPLE__
     CHECK(interp_test_c_function("at_quick_exit") == (void *)&at_quick_exit);
@@ -4151,14 +4155,21 @@ TEST(interp_finds_c_functions_by_name) {
     if (root) CHECK(root(2.0) == 1.4142135623730951);
     CHECK(os_find_c_function(str("sinf")) != nullptr);
     CHECK(os_find_c_function(str("hypotf")) != nullptr);
+#ifdef __APPLE__
+    void *system = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    CHECK(system != nullptr);
+    CHECK(os_find_c_function(str("sqrt")) == dlsym(system, "sqrt"));
+    CHECK(os_find_c_function(str("copysign")) == dlsym(system, "copysign"));
+#else
     void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
     void *libm = dlopen("libm.so.6", RTLD_LAZY | RTLD_NOLOAD);
     CHECK(libc != nullptr && libm != nullptr);
     CHECK(os_find_c_function(str("sqrt")) == dlsym(libm, "sqrt"));
     CHECK(os_find_c_function(str("copysign")) == dlsym(libc, "copysign"));
     CHECK(dlsym(libc, "copysign") != dlsym(libm, "copysign"));
-    // std::terminate is in the process, through libstdc++, so a null
-    // result shows the lookup left libstdc++'s functions out.
+#endif
+    // std::terminate is in the process, through libstdc++ (libc++ on
+    // macOS), so a null result shows the lookup left its functions out.
     CHECK(dlsym(RTLD_DEFAULT, "_ZSt9terminatev") != nullptr);
     CHECK(os_find_c_function(str("_ZSt9terminatev")) == nullptr);
 #endif
@@ -4271,6 +4282,9 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // de_DE.UTF-8, which they're skipped without.
 #ifdef _WIN32
     const char *names = "LC_ALL :: 0;\nLC_CTYPE :: 2;\nLC_NUMERIC :: 4;\nCOMMA :: \"de-DE\";\nUTF8 :: \".UTF-8\";\n";
+#elif defined(__APPLE__)
+    const char *names = "LC_ALL :: 0;\nLC_CTYPE :: 2;\nLC_NUMERIC :: 4;\nCOMMA :: \"de_DE.UTF-8\";\n"
+                        "UTF8 :: \"C.UTF-8\";\n";
 #else
     const char *names = "LC_ALL :: 6;\nLC_CTYPE :: 0;\nLC_NUMERIC :: 1;\nCOMMA :: \"de_DE.UTF-8\";\n"
                         "UTF8 :: \"C.UTF-8\";\n";

@@ -2008,7 +2008,8 @@ TEST(os_loads_a_library) {
     // alone. A system library by its bare name is searched for as the
     // system searches, and its function, called, is the system's: on Windows
     // kernel32.dll's GetCurrentProcessId gives this process's id, on Linux
-    // libm.so.6's cos gives 1 for 0.
+    // libm.so.6's cos gives 1 for 0, on macOS libz.1.dylib's zlibVersion,
+    // from the shared cache, gives a version.
     Arena a = arena_make();
     void *library = nullptr;
     String error = {};
@@ -2016,6 +2017,11 @@ TEST(os_loads_a_library) {
     CHECK(library == nullptr);
 #ifdef _WIN32
     CHECK_STR(error, reason(&a, ERROR_MOD_NOT_FOUND));
+#elif defined(__APPLE__)
+    // dlopen's own sentence, which names the path and each place it
+    // looked: "dlopen(PATH, 0x0006): tried: 'PATH' (no such file), ...".
+    CHECK(strstr(string_cstr(&a, error), ".build/tests/no-such-library.so") != nullptr);
+    CHECK(strstr(string_cstr(&a, error), "no such file") != nullptr);
 #else
     // dlerror's sentence without the path it starts with, which the
     // caller says already.
@@ -2039,6 +2045,13 @@ TEST(os_loads_a_library) {
     DWORD (*process_id)() = (DWORD (*)())os_library_function(library, str("GetCurrentProcessId"));
     CHECK(process_id != nullptr);
     if (process_id) CHECK_EQ((s64)process_id(), (s64)GetCurrentProcessId());
+#elif defined(__APPLE__)
+    error = {};
+    CHECK(os_load_library(&a, str("libz.1.dylib"), &library, &error));
+    CHECK_STR(error, "");
+    const char *(*version)() = (const char *(*)())os_library_function(library, str("zlibVersion"));
+    CHECK(version != nullptr);
+    if (version) CHECK(version()[0] == '1');
 #else
     error = {};
     CHECK(os_load_library(&a, str("libm.so.6"), &library, &error));
