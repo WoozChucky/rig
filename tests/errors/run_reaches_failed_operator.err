@@ -1,12 +1,15 @@
-tests/errors/run_reaches_failed_operator.rig:12:27: error: unknown type 'Nope'
+tests/errors/run_reaches_failed_operator.rig:15:27: error: unknown type 'Nope'
     operator * :: (a: Box, k: Nope) -> Box { return a; }
                               ^
-tests/errors/run_reaches_failed_operator.rig:13:35: error: unknown type 'Nope'
+tests/errors/run_reaches_failed_operator.rig:16:35: error: unknown type 'Nope'
     operator / :: (a: Box, b: Box) -> Nope { return a; }
                                       ^
-tests/errors/run_reaches_failed_operator.rig:28:23: error: expected ')', found identifier 'b'
+tests/errors/run_reaches_failed_operator.rig:37:23: error: expected ')', found identifier 'b'
     operator + :: (a: Box b: Box) -> Box { return a; }
                           ^
-tests/errors/run_reaches_failed_operator.rig:29:25: error: expected ')', found identifier 'b'
+tests/errors/run_reaches_failed_operator.rig:38:25: error: expected ')', found identifier 'b'
     operator -= :: (a: *Box b: Box) { }
                             ^
+tests/errors/run_reaches_failed_operator.rig:39:24: error: expected ')', found identifier 'n'
+    operator + :: (m: Mode n: int) -> Mode { return m; }
+                           ^

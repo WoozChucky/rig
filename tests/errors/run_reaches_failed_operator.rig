@@ -5,7 +5,10 @@
 // where it is: a declaration the parser gave up on (+, for +=, and a
 // declared -=), one whose parameter's type is unknown (*, for *=), and one
 // whose result's type is unknown (/, for /=). The procedures are reached
-// through another's call, a global's value and an array's count too.
+// through another's call, a global's value and an array's count too, and
+// by a #modify block (spec 7.12), which doesn't run either, so its generic
+// makes no instance and its call says nothing. An enum's m += 1 beside a
+// broken + has no code either: its #run doesn't go on to divide by zero.
 
 Box :: struct { w: float; }
 
@@ -17,6 +20,11 @@ shrunk :: (b: Box) -> Box { r := b; r -= b; return r; }
 scaled :: (b: Box) -> Box { r := b; r *= 2.0; return r; }
 halved :: (b: Box) -> Box { r := b; r /= b; return r; }
 twice :: (b: Box) -> Box { return grown(grown(b)); }
+sized :: ($T: Type) #modify { r := Box.{1}; r *= 2.0; return true; } { }
+
+Mode :: enum { A; B; C; }
+zero :: () -> int { return 0; }
+stepped :: () -> int { m := Mode.A; m += 1; return 1 / zero(); }
 
 A :: #run grown(.{1});
 B :: #run shrunk(.{1});
@@ -24,8 +32,10 @@ C :: #run scaled(.{1});
 D :: #run halved(.{1});
 g := #run twice(.{1});
 counts: [#run cast(int) grown(.{2}).w]int;
+E :: #run stepped();
 
 operator + :: (a: Box b: Box) -> Box { return a; }
 operator -= :: (a: *Box b: Box) { }
+operator + :: (m: Mode n: int) -> Mode { return m; }
 
-main :: () { }
+main :: () { sized(int); }
