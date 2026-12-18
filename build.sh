@@ -257,12 +257,14 @@ rm -rf bin/clang
 mkdir -p bin/clang
 cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
 
-# What follows is what rig needs beside it to link programs, as Linux's
-# build has them. On macOS rig doesn't yet link Mach-O programs, so none of
-# it is put beside rig there.
-if [ "$SYSTEM" = Darwin ]; then exit 0; fi
-
-# Rig links programs with LLVM's lld, shipped beside rig (spec section 3).
+# Rig links programs with LLVM's lld, shipped beside rig (spec section 3),
+# under the name that makes it the system's linker: ld.lld, the ELF one, on
+# Linux; ld64.lld, Apple's, on macOS. A Mac needs nothing more beside rig:
+# a program's start-up is the system's, in libSystem (spec 10.6).
+if [ "$SYSTEM" = Darwin ]; then
+    cp "$LLVM/bin/lld" bin/ld64.lld
+    exit 0
+fi
 cp "$LLVM/bin/lld" bin/ld.lld
 
 # Rig's runtime, beside rig too, which rig links into every program against

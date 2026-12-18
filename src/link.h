@@ -63,6 +63,11 @@ Array<String> windows_rig_files(Arena *a, String runtime_dir);
 // first.
 Array<String> linux_rig_files(Arena *a, String runtime_dir);
 
+// What rig links with on macOS, beside it in runtime_dir: DIR/ld64.lld,
+// LLVM's lld under the name that makes it Apple's linker. There is no
+// runtime of Rig's: the start-up is the system's, in libSystem.
+Array<String> macos_rig_files(Arena *a, String runtime_dir);
+
 // True when every one of `paths`, files rig links with, exists. False at
 // the first that doesn't, with a sentence naming it and how to get it back:
 // `build_script` (build.bat, build.sh) puts it beside rig, as does
@@ -137,6 +142,31 @@ bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String obje
 // --strip-debug).
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
                                  Array<Link_Library> libraries, String output);
+
+// The ld64.lld command line that links `objects` and `libraries` into the
+// executable `output` on macOS, for Apple Silicon and macOS 14 or later:
+//
+//     LD64_LLD -arch arm64 -platform_version macos 14.0 SDK_VERSION
+//              -syslibroot SDK -o OUTPUT OBJECTS... LIBRARIES... -lSystem
+//              [-rpath @executable_path]
+//
+// LD64_LLD being rig_files' first (macos_rig_files), SDK the SDK's path and
+// SDK_VERSION its version (macos_sdk). libSystem is C's library and the
+// system's in one, which every program links. -rpath @executable_path
+// comes only when a library is copied next to the program (copy_as).
+// ld64.lld signs the program ad hoc, as an arm64 program must be to run.
+Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, String sdk_version,
+                                 Array<String> objects, Array<Link_Library> libraries, String output);
+
+// What rig says when xcrun finds no SDK, which comes with Apple's Command
+// Line Tools: how to install them, and what xcrun said, trimmed.
+String macos_sdk_message(Arena *a, String said);
+
+// macOS (link_macos.cpp): the SDK's path and version, from xcrun
+// --show-sdk-path and --show-sdk-version, asked once per run of rig and
+// kept. False with `error` set to macos_sdk_message of what xcrun said
+// when either fails.
+bool macos_sdk(Arena *a, String *path, String *version, String *error);
 
 // Links the objects and the libraries, in that order, into the executable
 // `output` for target t, which must be the host's: checks rig's files,

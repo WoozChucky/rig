@@ -601,9 +601,13 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     c_closedir :: (directory: *void) -> s32 #foreign libc "closedir";
 
     // The address of this thread's errno, which a #foreign declaration
-    // can't reach by its name, since in glibc it is a macro over this
-    // call.
-    c_errno_location :: () -> *s32 #foreign libc "__errno_location";
+    // can't reach by its name, since glibc and macOS both make it a macro
+    // over a call: glibc's __errno_location, macOS's __error.
+    #if OS == .MACOS {
+        c_errno_location :: () -> *s32 #foreign libc "__error";
+    } else {
+        c_errno_location :: () -> *s32 #foreign libc "__errno_location";
+    }
 
     // errno's EINTR: a call a signal stopped before it did anything, as
     // when the program installed a handler without SA_RESTART. Basic's

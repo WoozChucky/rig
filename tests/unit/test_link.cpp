@@ -93,6 +93,39 @@ TEST(linux_link_command) {
     arena_free(&a);
 }
 
+TEST(macos_link_command) {
+    // ld64.lld for arm64, the program built for macOS 14 against the SDK
+    // it names, its objects in order, then libSystem, which is C's library
+    // and the system's in one. An output path with a space is one argument.
+    Arena a = arena_make();
+    Array<String> objects = strings({".build/hello.o", ".build/more.o"});
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    String sdk = str("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+    Array<String> argv = link_command_macos(&a, files, sdk, str("14.5"), objects, {}, str("out dir/hello"));
+    Array<String> expected = strings({
+        "/opt/rig/bin/ld64.lld",
+        "-arch",
+        "arm64",
+        "-platform_version",
+        "macos",
+        "14.0",
+        "14.5",
+        "-syslibroot",
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "-o",
+        "out dir/hello",
+        ".build/hello.o",
+        ".build/more.o",
+        "-lSystem",
+    });
+    CHECK_STR(joined(&a, argv), string_cstr(&a, joined(&a, expected)));
+    array_free(&objects);
+    array_free(&files);
+    array_free(&expected);
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // A Link_Library, for the command lines' tests.
 static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as) {
     Link_Library l = {};
@@ -362,6 +395,26 @@ TEST(linux_looks_for_its_files_where_they_are) {
     arena_free(&a);
 }
 
+TEST(macos_looks_for_its_files_where_they_are) {
+    // On macOS rig needs only its linker beside it: the start-up is the
+    // system's, in libSystem, so there is no runtime of Rig's to link.
+    Arena a = arena_make();
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    CHECK_STR(joined(&a, files), "[/opt/rig/bin/ld64.lld]");
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(macos_sdk_says_how_to_get_the_tools) {
+    // Without Apple's Command Line Tools there is no SDK to link against:
+    // rig says how to install them, and what xcrun said, trimmed.
+    Arena a = arena_make();
+    CHECK_STR(macos_sdk_message(&a, str("xcrun: error: invalid active developer path\n")),
+              "rig needs Apple's Command Line Tools to link on macOS; install them with xcode-select --install "
+              "(xcrun said: xcrun: error: invalid active developer path)");
+    arena_free(&a);
+}
+
 TEST(windows_looks_for_its_files_beside_rig) {
     // rig's own files on Windows, beside rig.exe, checked before linking, so
     // a missing one gets check_rig_files' sentence rather than lld-link's:
@@ -411,6 +464,17 @@ TEST(finds_this_machines_runtime) {
     CHECK(ok);
     if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
     array_free(&paths);
+#elif defined(__APPLE__)
+    // And the SDK is there to link against.
+    Array<String> paths = macos_rig_files(&a, dir);
+    bool ok = check_rig_files(&a, paths, "build.sh", &error);
+    CHECK(ok);
+    if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+    array_free(&paths);
+    String sdk = {}, version = {};
+    bool found = macos_sdk(&a, &sdk, &version, &error);
+    CHECK(found && sdk.count > 0 && version.count > 0);
+    if (!found) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
 #else
     // And glibc's libraries are in one of the directories rig looks in.
     Array<String> candidates = linux_libc_candidates();
@@ -1968,6 +2032,30 @@ TEST(windows_links_with_rigs_files_alone) {
     array_free(&argv);
     array_free(&files);
     array_free(&objects);
+    arena_free(&a);
+}
+#endif
+
+#ifdef __APPLE__
+TEST(macos_programs_need_only_libsystem) {
+    // A program needs libSystem, which every Mac has, and nothing else:
+    // otool -L lists the program, then the one library.
+    Arena a = arena_make();
+    String program = link_module(&a, lower_tokens(&a, HELLO), "needed-test");
+    Process_Result r = {};
+    Array<String> argv = strings({"/usr/bin/otool", "-L"});
+    array_add(&argv, program);
+    CHECK(os_run(&a, argv, &r) && r.exit_code == 0);
+    array_free(&argv);
+    s64 lines = 0;
+    String libraries = {};
+    for (s64 i = 0; i < r.out.count; i++) {
+        if (r.out.data[i] != '\n') continue;
+        lines++;
+        if (lines == 1) libraries = string_slice(r.out, i + 1, r.out.count - i - 1);
+    }
+    CHECK_EQ(lines, 2);
+    CHECK(starts_with(libraries, "\t/usr/lib/libSystem.B.dylib (compatibility version "));
     arena_free(&a);
 }
 #endif
