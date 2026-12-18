@@ -6473,11 +6473,16 @@ TEST(compiler_main_needs_a_body) {
 TEST(os_constants_are_predeclared) {
     // OS is a constant of the predeclared enum Operating_System, visible
     // everywhere as the program's own constants are, without Preload: a
-    // comparison of it with a member folds. WINDOWS is 1 and LINUX 2.
+    // comparison of it with a member folds. WINDOWS is 1, LINUX 2 and
+    // MACOS 3.
     Arena a = arena_make();
-    const char *program = "KNOWN :: OS == .WINDOWS || OS == .LINUX;\nmain :: () { }\n";
+    const char *program = "KNOWN :: OS == .WINDOWS || OS == .LINUX || OS == .MACOS;\nmain :: () { }\n";
     CHECK_STR(check_source(&a, program), "");
-    Checked c = check_src(&a, program);
+    Checked any = check_src(&a, program);
+    CHECK_EQ(global_named(&any, "KNOWN")->constant, 1);
+    token_list_free(any.list);
+    program = "KNOWN :: OS == .WINDOWS || OS == .LINUX;\nmain :: () { }\n";
+    Checked c = check_src(&a, program, SYSTEM_LINUX);
     Ast *known = global_named(&c, "KNOWN");
     CHECK(known->is_constant);
     CHECK_EQ(known->constant, 1);
@@ -6490,11 +6495,13 @@ TEST(os_constants_are_predeclared) {
     CHECK(os->type == system->declared);
     CHECK_STR(type_name(&a, os->type), "Operating_System");
     CHECK_EQ(system->declared->kind, TYPE_ENUM);
-    CHECK_EQ(system->members.count, 2);
+    CHECK_EQ(system->members.count, 3);
     CHECK_STR(system->members[0]->name, "WINDOWS");
     CHECK_EQ(system->members[0]->constant, 1);
     CHECK_STR(system->members[1]->name, "LINUX");
     CHECK_EQ(system->members[1]->constant, 2);
+    CHECK_STR(system->members[2]->name, "MACOS");
+    CHECK_EQ(system->members[2]->constant, 3);
     // OS is no integer: only a cast gives its number.
     CHECK_STR(check_source(&a, "main :: () { x : u8 = OS; }\n"),
               "1:23: a value of type 'Operating_System' doesn't convert to 'u8' implicitly\n");
@@ -6520,10 +6527,13 @@ TEST(os_is_the_programs_system) {
     // Ast_File.system, which the loader sets; none set is the host's.
     CHECK_EQ(os_value_for(SYSTEM_LINUX), 2);
     CHECK_EQ(os_value_for(SYSTEM_WINDOWS), 1);
+    CHECK_EQ(os_value_for(SYSTEM_MACOS), 3);
     CHECK_EQ(os_value_for(SYSTEM_NONE), (u64)host_system());
     // And the host's is the one rig runs on, as the loader knows it.
 #ifdef _WIN32
     CHECK_EQ(host_system(), SYSTEM_WINDOWS);
+#elif defined(__APPLE__)
+    CHECK_EQ(host_system(), SYSTEM_MACOS);
 #else
     CHECK_EQ(host_system(), SYSTEM_LINUX);
 #endif
@@ -7118,6 +7128,17 @@ static String check_loaded(Arena *a, const char *text, System system) {
     String result = messages(a, &d);
     diag_free(&d);
     return result;
+}
+
+TEST(os_is_macos_when_built_for_macos) {
+    // Operating_System's third member, MACOS :: 3, is OS on a Mac: a
+    // top-level #if on it takes its branch there and not elsewhere.
+    Arena a = arena_make();
+    const char *program = "#if OS == .MACOS { main :: () {} }\n";
+    CHECK_STR(check_loaded(&a, program, SYSTEM_MACOS), "");
+    CHECK(check_loaded(&a, program, SYSTEM_LINUX).count > 0);
+    CHECK_STR(check_loaded(&a, "N :: Operating_System.MACOS;\nmain :: () { x := cast(int) N; }\n", SYSTEM_LINUX), "");
+    arena_free(&a);
 }
 
 TEST(if_branch_names_and_the_rest) {

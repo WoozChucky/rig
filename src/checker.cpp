@@ -5624,6 +5624,7 @@ static Ast_Enum *operating_system(Checker *c, Ast_File *file) {
     e->name = str(OPERATING_SYSTEM);
     array_add(&e->members, operating_system_member(c->arena, "WINDOWS", SYSTEM_WINDOWS));
     array_add(&e->members, operating_system_member(c->arena, "LINUX", SYSTEM_LINUX));
+    array_add(&e->members, operating_system_member(c->arena, "MACOS", SYSTEM_MACOS));
     e->resolve = RESOLVE_DONE;
     declare_enum_type(c, e, &type_int);
     file->operating_system = e;

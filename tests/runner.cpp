@@ -9447,15 +9447,18 @@ static String check_stdin_for_a_file_not_loaded_test(Arena *a, String rig) {
 
 // --stdin-for a file the program loads only in an #if branch not taken on
 // this system (spec 4.9): tests/run/if_load.rig loads load/if_windows.rig
-// on Windows and load/if_linux.rig on Linux. The other system's file, with
+// on Windows, load/if_linux.rig on Linux and load/if_macos.rig on macOS.
+// Another system's file, with
 // its own text, isn't part of the program here: rig says so, and that
 // alone, exit 1, as for a file the program doesn't load, and the editor
 // shows nothing for it. This system's file is checked as any loaded file.
-// CHECK_CASES has the file loaded on neither system, the same on both.
+// CHECK_CASES has the file loaded on no system, the same on each.
 static String check_stdin_for_a_branch_not_taken_test(Arena *a, String rig) {
     String main = str("tests/run/if_load.rig");
 #ifdef _WIN32
     String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_windows.rig");
+#elif defined(__APPLE__)
+    String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_macos.rig");
 #else
     String other = str("tests/run/load/if_windows.rig"), own = str("tests/run/load/if_linux.rig");
 #endif
@@ -9626,7 +9629,7 @@ static const Command_Case CHECK_CASES[] = {
      {"check", "tests/run/hello.rig", "--stdin-for", "tests/run/load/divide.rig"},
      1,
      "rig: error: 'tests/run/hello.rig' doesn't load 'tests/run/load/divide.rig'\n"},
-    {"--stdin-for of a file loaded only in a branch taken on neither system",
+    {"--stdin-for of a file loaded only in a branch taken on no system",
      {"check", "tests/run/if_load.rig", "--stdin-for", "tests/run/load/no_such_file.rig"},
      1,
      "rig: error: 'tests/run/if_load.rig' loads 'tests/run/load/no_such_file.rig' only in an #if branch not taken\n"},
