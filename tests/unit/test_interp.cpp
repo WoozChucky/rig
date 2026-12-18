@@ -3793,6 +3793,20 @@ TEST(interp_finds_c_functions_by_name) {
     CHECK(interp_test_c_function("nope_not_a_function") == nullptr);
 }
 
+TEST(os_finds_the_c_librarys_functions) {
+#ifdef _WIN32
+    test_skip("Windows' are the compiler's own copies");
+#else
+    // The C library the compiler is linked with: its functions and its
+    // maths', and nothing of the C++ library's, which no program links.
+    CHECK(os_find_c_function(str("strlen")) != nullptr);
+    CHECK(os_find_c_function(str("sqrt")) != nullptr);
+    CHECK(os_find_c_function(str("malloc")) != nullptr);
+    CHECK(os_find_c_function(str("rig_no_such_function")) == nullptr);
+    CHECK(os_find_c_function(str("_Znwm")) == nullptr);  // operator new
+#endif
+}
+
 #ifdef _WIN32
 TEST(interp_windows_uses_the_compilers_own_printf) {
     // The compiler links its C runtime statically, so the printf
