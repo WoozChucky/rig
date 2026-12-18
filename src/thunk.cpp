@@ -328,7 +328,12 @@ void thunk_place(Thunk_Call *call, const Thunk_Argument *args, s64 count, Array<
     // registers are free: C's va_arg reads it there. A narrow signed integer
     // is widened, which Apple's convention asks of the caller (to 32 bits;
     // all 64 here). A struct by value is its pieces, or a ptr to a copy
-    // (C_PASS_REFERENCE): never a byval.
+    // (C_PASS_REFERENCE): never a byval. The pieces C takes as one, a block
+    // (an HFA's floats, or a struct's two i64s), go in that many registers
+    // of their kind in a row when that many are left; otherwise on the stack
+    // whole, packed at their own size, and that kind's registers are all
+    // used up: no later argument of it takes one. The sret pointer goes in
+    // x8 and takes none of x0 to x7.
     call->x8 = 0;
     s64 ints = 0, floats = 0, offset = 0;
     for (s64 i = 0; i < count; i++) {
@@ -336,8 +341,25 @@ void thunk_place(Thunk_Call *call, const Thunk_Argument *args, s64 count, Array<
         RIG_ASSERT(arg->byval == 0);
         bool is_float = ir_is_float(arg->type);
         u64 v = is_float ? arg->value : thunk_widen(arg->value, arg->type, arg->ext);
-        if (arg->variadic) {
+        if (arg->sret) {
+            call->x8 = v;
+        } else if (arg->variadic) {
             thunk_stack_put(stack, &offset, 8, v, 8);
+        } else if (arg->block > 0) {
+            RIG_ASSERT(i + arg->block <= count);
+            s64 *used = is_float ? &floats : &ints;
+            u64 *regs = is_float ? call->floats : call->ints;
+            for (s64 k = i; k < i + arg->block; k++) RIG_ASSERT(ir_is_float(args[k].type) == is_float);
+            if (*used + arg->block <= 8) {
+                for (s64 k = i; k < i + arg->block; k++) regs[(*used)++] = args[k].value;
+            } else {
+                *used = 8;
+                for (s64 k = i; k < i + arg->block; k++) {
+                    s64 size = thunk_size(args[k].type);
+                    thunk_stack_put(stack, &offset, size, args[k].value, size);
+                }
+            }
+            i += arg->block - 1;
         } else if (is_float && floats < 8) {
             call->floats[floats++] = v;
         } else if (!is_float && ints < 8) {

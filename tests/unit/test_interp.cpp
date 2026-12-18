@@ -2538,6 +2538,18 @@ struct Thunk_Test_Matrix {
     float m[16];
 };
 
+struct Thunk_Test_Rectangle {
+    float x, y, width, height;
+};
+
+struct Thunk_Test_D4 {
+    double a, b, c, d;
+};
+
+struct Thunk_Test_S32 {
+    s64 a, b, c, d;
+};
+
 static double thunk_test_vector2(Thunk_Test_Vector2 v) {
     return (double)v.x + 2.0 * (double)v.y;
 }
@@ -2593,6 +2605,28 @@ static Thunk_Test_D2 thunk_test_make_d2(s64 n) {
 
 static Thunk_Test_S8 thunk_test_make_s8(s64 n) {
     return {n};
+}
+
+static Thunk_Test_Rectangle thunk_test_make_rectangle(s64 n) {
+    return {(float)n, (float)n + 1.0f, (float)n + 2.0f, (float)n + 3.0f};
+}
+
+static Thunk_Test_D4 thunk_test_make_d4(s64 n) {
+    return {(double)n + 0.5, (double)n + 1.5, (double)n + 2.5, (double)n + 3.5};
+}
+
+static Thunk_Test_S32 thunk_test_make_s32(s64 n) {
+    return {n, n + 1, n + 2, n + 3};
+}
+
+static double thunk_test_rectangle_late(double d0, double d1, double d2, double d3, double d4, double d5,
+                                        Thunk_Test_Rectangle r, double g) {
+    return d0 + d1 + d2 + d3 + d4 + d5 + 10.0 * ((double)r.x + (double)r.y + (double)r.width + (double)r.height) +
+           100.0 * g;
+}
+
+static s64 thunk_test_s16_late(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, Thunk_Test_S16 s, s64 h) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * s.a + 9 * s.b + 10 * h;
 }
 
 // What the host's C passes C_ABI_TYPES' types named `names` as, and the
@@ -2860,6 +2894,106 @@ TEST(thunk_returns_two_registers) {
     thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8,
                     thunk_test_host("pieces i64", "pieces i64", "pieces i64 block"));
     CHECK_EQ(s8.a, -42);
+    arena_free(&a);
+}
+
+TEST(thunk_passes_a_block_that_does_not_fit) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Six doubles, then a Rectangle: on macOS an HFA of four floats, a
+    // block wanting four v registers with two left. It goes on the stack
+    // whole (16 bytes at 0), and the last double after it too (8 bytes at
+    // 16), not in v6: once a block doesn't fit, no later float takes a
+    // register. Windows: the fifth argument on goes on the stack, the
+    // Rectangle as a ptr (4 words); SysV: the Rectangle's two eightbytes in
+    // xmm6 and xmm7, the last double on the stack (1 word).
+    // 1+2+3+4+5+6 + 10*(1+2+3+4) + 100*0.5 = 171.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    const char *const names[] = {"float64", "float64", "float64", "float64",
+                                 "float64", "float64", "Rectangle", "float64"};
+    C_Signature s = thunk_test_signature(f, names, 8, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[6]),
+              thunk_test_host("reference", "pieces f64 f64", "pieces f32 f32 f32 f32 stride 4 block"));
+    Thunk_Test_Rectangle r = {1.0f, 2.0f, 3.0f, 4.0f};
+    Thunk_Test_Args args = {};
+    for (s64 k = 1; k <= 6; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
+    thunk_test_add_aggregate(&args, s.params[6], &r, sizeof r);
+    thunk_test_add(&args, IR_F64, f64_bits(0.5));
+    s64 stack_count = 0;
+    CHECK_EQ(thunk_test_call((void *)thunk_test_rectangle_late, &args, IR_F64, &stack_count), f64_bits(171.0));
+    CHECK_EQ(stack_count, thunk_test_host(4, 1, 3));
+    c_signature_free(&s);
+    arena_free(&a);
+}
+
+TEST(thunk_passes_an_integer_block_that_does_not_fit) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Seven s64s 1..7, then an S16 {8, 9} (on macOS two i64s as one block,
+    // with one x register left), then the s64 10. On macOS the S16 goes on
+    // the stack whole (16 bytes at 0), and 10 after it too (at 16): 3
+    // words, x7 unused. SysV: g is the seventh integer, on the stack
+    // already, then the S16 (2 words) and h (4 words in all); Windows: the
+    // fifth argument on goes on the stack, the S16 as a ptr (5 words).
+    // 1 + 2*2 + ... + 7*7 = 140, 8*8 + 9*9 = 145, 10*10 = 100: 385.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    const char *const names[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "S16", "s64"};
+    C_Signature s = thunk_test_signature(f, names, 9, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
+    Thunk_Test_S16 s16 = {8, 9};
+    Thunk_Test_Args args = {};
+    for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
+    thunk_test_add_aggregate(&args, s.params[7], &s16, sizeof s16);
+    thunk_test_add(&args, IR_I64, 10);
+    s64 stack_count = 0;
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_s16_late, &args, IR_I64, &stack_count), 385);
+    CHECK_EQ(stack_count, thunk_test_host(5, 4, 3));
+    c_signature_free(&s);
+    arena_free(&a);
+}
+
+TEST(thunk_returns_an_hfa_of_four) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // An HFA of four comes back in v0 to v3 on macOS: a Rectangle's four
+    // floats, a D4's four doubles. On SysV the Rectangle is two eightbytes
+    // of floats, xmm0 and xmm1, and the D4, 32 bytes, comes back through the
+    // hidden pointer, as both do on Windows.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    Thunk_Test_Rectangle r = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_rectangle, "Rectangle", 1, &r, sizeof r,
+                    thunk_test_host("sret", "pieces f64 f64", "pieces f32 f32 f32 f32 stride 4 block"));
+    CHECK(r.x == 1.0f);
+    CHECK(r.y == 2.0f);
+    CHECK(r.width == 3.0f);
+    CHECK(r.height == 4.0f);
+    Thunk_Test_D4 d4 = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_d4, "D4", 1, &d4, sizeof d4,
+                    thunk_test_host("sret", "sret", "pieces f64 f64 f64 f64 block"));
+    CHECK(d4.a == 1.5);
+    CHECK(d4.b == 2.5);
+    CHECK(d4.c == 3.5);
+    CHECK(d4.d == 4.5);
+    arena_free(&a);
+}
+
+TEST(thunk_returns_through_the_sret_pointer) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // An S32 (32 bytes) comes back through the pointer the call passes on
+    // every host: in x8 on macOS, rdi on SysV, rcx on Windows. On macOS
+    // the pointer takes no argument register, so n still takes x0.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    Thunk_Test_S32 big = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_s32, "S32", 1, &big, sizeof big, "sret");
+    CHECK_EQ(big.a, 1);
+    CHECK_EQ(big.b, 2);
+    CHECK_EQ(big.c, 3);
+    CHECK_EQ(big.d, 4);
     arena_free(&a);
 }
 
