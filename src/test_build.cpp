@@ -54,10 +54,15 @@ static String relative_path(Arena *a, String directory, String path) {
     String here = os_current_directory(a);
     Array<String> from = {}, to = {};
     add_path_names(path_absolute(a, here, directory, HOST_IS_WINDOWS), &from);
-    add_path_names(path_absolute(a, here, path, HOST_IS_WINDOWS), &to);
+    String to_absolute = path_absolute(a, here, path, HOST_IS_WINDOWS);
+    add_path_names(to_absolute, &to);
+    // Each name as the volume of the directory it's in compares names:
+    // `path`'s own directories, asked one by one.
     s64 common = 0;
-    while (common < from.count && common < to.count &&
-           string_eq(os_fold_case(a, from[common]), os_fold_case(a, to[common]))) {
+    while (common < from.count && common < to.count) {
+        String directory = {to_absolute.data, to[common].data - to_absolute.data};
+        bool folds = os_folds_case(directory.count ? directory : to_absolute);
+        if (!string_eq(os_fold_case_as(a, from[common], folds), os_fold_case_as(a, to[common], folds))) break;
         common++;
     }
     String relative = {};

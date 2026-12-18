@@ -1080,6 +1080,20 @@ static String clash(Arena *a, String dir, Array<Written_File> earlier, Array<Wri
     return driver_test_shown(a, dir, error);
 }
 
+#ifdef __APPLE__
+TEST(written_clash_folds_names_by_their_own_volume) {
+    // /dev is case-sensitive on every Mac, whatever volume rig runs from
+    // (by default one that ignores case): QQ and qq there are two files, so
+    // a program and a library's copy written at them don't clash.
+    Arena a = arena_make();
+    String dir = str("/dev");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "QQ", nullptr}, {WRITTEN_COPY, "qq", "lib/a.dll"}}), {}),
+              "none");
+    arena_free(&a);
+}
+#endif
+
 TEST(written_clash_says_each_pair) {
     // Each kind of file over each kind an earlier workspace wrote, said
     // with both kinds; copy over copy of a different file in #270's words,

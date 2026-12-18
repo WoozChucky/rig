@@ -578,7 +578,8 @@ bool bindings_check_quiet(Arena *a, const Bindings *b, String output, String lib
     // then be the main file's too.
     String name = path_last_name(output, HOST_IS_WINDOWS);
     String main_name = str("__rig_bindings_check.rig");
-    if (string_eq(os_fold_case(&arena, name), os_fold_case(&arena, main_name))) {
+    bool folds = os_folds_case(output);  // the names are in the output's directory
+    if (string_eq(os_fold_case_as(&arena, name, folds), os_fold_case_as(&arena, main_name, folds))) {
         main_name = str("__rig_bindings_check_main.rig");
     }
     String main_path = string_printf(&arena, STR_FMT STR_FMT,

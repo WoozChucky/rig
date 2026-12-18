@@ -128,7 +128,9 @@ static int os_at(const char *path, const char **rest) {
         size_t length = cut == 0 ? 1 : cut;  // "/" alone, for an absolute path's root
         memcpy(piece, at, length);
         piece[length] = 0;
-        int next = openat(dir, piece, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // O_SEARCH: a directory on the way need only be searched, as when
+        // the path is looked up in one call, not read.
+        int next = openat(dir, piece, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
         int error = errno;
         if (dir != AT_FDCWD) close(dir);
         if (next < 0) {
@@ -447,7 +449,23 @@ bool os_file_id(String path, u64 id[3]) {
 // again of its directory, "." for a relative path's first name, until "/"
 // or "." answers. Any other failure (a volume that has no answer, EINVAL)
 // is taken as case mattering, so nothing is folded.
+// An absolute path's answer is kept, once found, for the process's life:
+// the volume a path is on stays (a volume mounted over it later aside), and
+// the editor's server asks of the same paths again and again. A relative
+// path's depends on the directory rig runs in, so it's asked each time.
+static pthread_mutex_t os_folds_lock = PTHREAD_MUTEX_INITIALIZER;
+static Table<bool> os_folds_known;
+static Arena os_folds_keys;
+
 bool os_folds_case(String path) {
+    bool absolute = path.count && path.data[0] == '/';
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        bool *known = table_get(&os_folds_known, path);
+        bool answer = known && *known;
+        pthread_mutex_unlock(&os_folds_lock);
+        if (known) return answer;
+    }
     Arena scratch = arena_make(1024);
     String at = path.count ? path : str(".");
     bool folds = false;
@@ -459,7 +477,9 @@ bool os_folds_case(String path) {
         if (dir == AT_FDCWD) {
             sensitive = pathconf(rest, _PC_CASE_SENSITIVE);
         } else if (dir >= 0) {
-            int fd = openat(dir, rest, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            // A directory, searched; a file is ENOTDIR, and its directory,
+            // on its volume, is asked.
+            int fd = openat(dir, rest, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
             if (fd >= 0) {
                 sensitive = fpathconf(fd, _PC_CASE_SENSITIVE);
                 os_close_at(fd);
@@ -470,12 +490,21 @@ bool os_folds_case(String path) {
             folds = sensitive == 0;
             break;
         }
-        if ((errno != ENOENT && errno != ENOTDIR) || string_eq(at, str("/")) || string_eq(at, str("."))) break;
+        // Not there, or not to be looked in (EACCES): its directory's volume.
+        if ((errno != ENOENT && errno != ENOTDIR && errno != EACCES) || string_eq(at, str("/")) ||
+            string_eq(at, str("."))) {
+            break;
+        }
         s64 slash = at.count - 1;
         while (slash >= 0 && at.data[slash] != '/') slash--;
         at = slash < 0 ? str(".") : slash == 0 ? str("/") : string_slice(at, 0, slash);
     }
     arena_free(&scratch);
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        if (!table_get(&os_folds_known, path)) table_put(&os_folds_known, string_copy(&os_folds_keys, path), folds);
+        pthread_mutex_unlock(&os_folds_lock);
+    }
     return folds;
 }
 
@@ -490,8 +519,8 @@ static locale_t os_utf8_ctype() {
     return made;
 }
 
-String os_fold_case(Arena *a, String path) {
-    if (path.count == 0 || !os_folds_case(path)) return path;
+String os_fold_case_as(Arena *a, String path, bool folds) {
+    if (path.count == 0 || !folds) return path;
     locale_t utf8 = os_utf8_ctype();
     Array<u8> out = {};
     mbstate_t in_state = {};
@@ -508,9 +537,12 @@ String os_fold_case(Arena *a, String path) {
             i++;
             continue;
         }
+        // The dotless ı is kept: its upper case is I, but APFS, folding
+        // names by Unicode's case folding, keeps ı.rig and i.rig apart.
+        wchar_t upper = c == 0x131 ? c : (wchar_t)towupper_l((wint_t)c, utf8);
         char bytes[MB_LEN_MAX];
         mbstate_t out_state = {};
-        size_t m = wcrtomb_l(bytes, (wchar_t)towupper_l((wint_t)c, utf8), &out_state, utf8);
+        size_t m = wcrtomb_l(bytes, upper, &out_state, utf8);
         if (m == (size_t)-1) {
             for (size_t k = 0; k < n; k++) array_add(&out, path.data[i + (s64)k]);
         } else {
@@ -522,6 +554,10 @@ String os_fold_case(Arena *a, String path) {
     array_free(&out);
     return folded;
 }
+
+String os_fold_case(Arena *a, String path) {
+    return path.count ? os_fold_case_as(a, path, os_folds_case(path)) : path;
+}
 #else
 bool os_folds_case([[maybe_unused]] String path) {
     return false;
@@ -531,6 +567,10 @@ bool os_folds_case([[maybe_unused]] String path) {
 // path itself, with nothing put in the arena.
 String os_fold_case([[maybe_unused]] Arena *a, String path) {
     return path;
+}
+
+String os_fold_case_as([[maybe_unused]] Arena *a, String text, [[maybe_unused]] bool folds) {
+    return text;
 }
 #endif
 

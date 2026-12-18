@@ -1183,6 +1183,24 @@ TEST(os_fold_case_folds_as_the_system_does) {
     arena_free(&a);
 }
 
+TEST(os_fold_case_as_folds_as_told) {
+    // The text folded as os_fold_case folds a path on a volume that ignores
+    // case, or left as it is, whatever volume the text would name.
+    Arena a = arena_make();
+    CHECK_STR(os_fold_case_as(&a, str("Game"), false), "Game");
+#ifdef __linux__
+    CHECK_STR(os_fold_case_as(&a, str("Game"), true), "Game");  // Linux has no fold
+#else
+    CHECK_STR(os_fold_case_as(&a, str("Game"), true), "GAME");
+    CHECK_STR(os_fold_case_as(&a, str("\xC3\xA4"), true), "\xC3\x84");  // ä as Ä
+#endif
+#ifdef __APPLE__
+    // The dotless ı, which APFS keeps apart from i, isn't taken for I.
+    CHECK(!string_eq(os_fold_case_as(&a, str("\xC4\xB1.rig"), true), os_fold_case_as(&a, str("i.rig"), true)));
+#endif
+    arena_free(&a);
+}
+
 TEST(os_folds_case_asks_the_volume) {
     // Windows ignores a name's case, Linux never does, and on macOS the
     // volume decides: devfs (/dev) is case-sensitive on every Mac, and the
@@ -1304,6 +1322,36 @@ TEST(os_reaches_paths_past_path_max) {
     read = {};
     CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved)), &read));
     CHECK_STR(read, "long\n");
+#ifndef _WIN32
+    // Through a directory that can be searched and not read (0311), as a
+    // path short enough is: the last one before a piece of PATH_MAX (1024
+    // on macOS) would end, which a path longer than that is opened to.
+    s64 cut = 0;
+    for (s64 i = 1; i < 1022; i++) {
+        if (moved.data[i] == '/') cut = i;
+    }
+    String middle = string_slice(moved, 0, cut);
+    CHECK(chmod(string_cstr(&a, middle), 0311) == 0);
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved)), &read));
+    CHECK_STR(read, "long\n");
+    CHECK(os_folds_case(string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved))) == os_folds_case(top));
+    CHECK(chmod(string_cstr(&a, middle), 0755) == 0);
+    // Absolute, with "//" across the place a piece is cut (1022 bytes in)
+    // and a ".." piece past it.
+    String absolute = os_real_path(&a, top);
+    String spaced = absolute;
+    while (spaced.count < 1021) spaced = string_printf(&a, STR_FMT "/e", STR_ARG(spaced));
+    String deep = string_printf(&a, STR_FMT "//%s", STR_ARG(spaced), segment);
+    String twice = string_printf(&a, STR_FMT "/%s/%s/%s", STR_ARG(deep), segment, segment, segment);
+    CHECK(os_make_directories(twice));
+    String back = string_printf(&a, STR_FMT "/../g.txt", STR_ARG(twice));
+    CHECK(back.count > 1024);
+    CHECK(os_write_file(back, str("back\n")));
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/%s/%s/g.txt", STR_ARG(deep), segment, segment), &read));
+    CHECK_STR(read, "back\n");
+#endif
     CHECK(os_remove_tree(top));
     CHECK(os_file_kind(top) == FILE_KIND_NONE);
     arena_free(&a);
@@ -1328,6 +1376,15 @@ TEST(os_make_directories_through_a_link_to_nothing) {
     CHECK(os_file_kind(str(".build/tests/os/dangling/dang")) == FILE_KIND_LINK);
     CHECK(os_remove_tree(dir));
     arena_free(&a);
+}
+#endif
+
+#ifndef _WIN32
+TEST(os_make_directory_of_the_root) {
+    // "/" is there, a directory: made already, as "//" is.
+    CHECK(os_make_directory(str("/")));
+    CHECK(os_make_directory(str("//")));
+    CHECK(os_make_directories(str("/")));
 }
 #endif
 

@@ -79,6 +79,12 @@ bool os_file_id(String path, u64 id[3]);
 // names of one file that differ in case alone fold to one.
 String os_fold_case(Arena *a, String path);
 
+// `text` folded as os_fold_case folds a path on a volume that ignores case
+// when `folds` (os_folds_case), else itself: for a name whose volume is
+// its directory's, not the one rig runs from, or a part of a path. On
+// Linux always itself.
+String os_fold_case_as(Arena *a, String text, bool folds);
+
 // True when the volume `path` is on compares names without their case:
 // always on Windows, never on Linux, and on macOS as the volume says
 // (pathconf's _PC_CASE_SENSITIVE), which ignores case by default and may
