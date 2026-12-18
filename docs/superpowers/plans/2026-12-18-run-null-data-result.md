@@ -24,7 +24,7 @@
 - The existing refusal's test: `tests/errors/run_negative_count.rig` / `.err`, unit test `TEST(run_negative_counts_are_refused)` at `tests/unit/test_run.cpp:700-716`. That unit test's `huge` view has **null data** and count `1 << 60` and expects `6:6: '[1152921504606846976]int' is too big`: the new view check must come after `check_array_type` (`src/run.cpp:402`) so that stays.
 - A view of elements of no size with null data and a count bakes today and works: `E :: struct { }`, `made :: () -> []E { v: []E; v.count = 3; return v; } MADE :: #run made();`, then `print("{}\n", MADE.count)` prints `3` (built with main's `bin/rig.exe`). `bake_elements` reads nothing for size-0 elements (`:345`). It must keep baking. Same for `[][0]int`.
 - Null data with count 0 bakes today (`baked_string` copies 0 bytes; `bake_elements` loops 0 times) and must keep baking.
-- Spec today: `docs/rig-spec.md:3919` ends "A view whose data isn't memory the compiler may read is a memory error that no check catches (section 8.6)", and 10.8's **Memory** paragraph says such an error "may corrupt the compiler or stop it". So null data was a spec-allowed crash; this fix turns the null case into a refusal, and other unreadable data stays a memory error. The refusals list is `:3921-3925`; the negative-count bullet is `:3923`. Section 7.12's **Failures** names the negative-count refusal for `#modify` at `:4717`. The section 9 message table (`:5768`, `:5780`) lists only the "can't be baked, for now" refusals, not the negative count or the tagged-union one: the new message isn't added there either.
+- Spec today: `docs/rig-spec.md:3919`'s next-to-last sentence is "A view whose data isn't memory the compiler may read is a memory error that no check catches (section 8.6).", followed by "Some results can't be baked, each said at the `#run`, which then has no value:", which introduces the list; and 10.8's **Memory** paragraph says such an error "may corrupt the compiler or stop it". So null data was a spec-allowed crash; this fix turns the null case into a refusal, and other unreadable data stays a memory error. The refusals list is `:3921-3925`; the negative-count bullet is `:3923`. Section 7.12's **Failures** names the negative-count refusal for `#modify` at `:4717`. The section 9 message table (`:5768`, `:5780`) lists only the "can't be baked, for now" refusals, not the negative count or the tagged-union one: the new message isn't added there either.
 - Comments that list the refusals and must name the new one: `src/run.cpp:67-80` (file header, "What can't be baked"), `:359-361` and `:385-387` (`bake_value`'s comment), `:612-614` (`compile_time_modify` step 5), `src/checker.h:799-805`, `src/run.h:33` ("(a pointer, a negative count)").
 - The sweep: `tests/runner.cpp:759-781`: every `tests/errors/NAME.rig` gets `rig check` (must print `NAME.err`, exit 1), `--names` (`bin/unit-tests --names`, same stderr), trusted `rig lsp-check` (its index's diagnostics must be the head lines of `rig check`'s), and untrusted `rig lsp-check` (diagnostics a subset; it never runs a `#run`, so it says nothing here). A new `tests/errors` program is in all of them with no runner change: `bin/run-tests --only tests/errors/run_null_data` runs 5 tests.
 
@@ -62,7 +62,7 @@ Mutations: delete a `-`, replace an integer literal (0, -1, 3, 2^31, 2^40, 2^62,
 
 ## Decisions
 
-1. **Wording: "a count but no data"**, not the issue's "no data and a count of 3": it is the phrase the compiler already uses for the same state in 7.9 (`'create_workspace' was given a string with a count but no data`), and it keeps the sentence parallel to `a string with a negative count`. No count in the message, as the negative-count one has none. (Question 1 below.)
+1. **Wording: "a count but no data"**, not the issue's "no data and a count of 3": it is the phrase the compiler already uses for the same state in 7.9 (`'create_workspace' was given a string with a count but no data`), and it keeps the sentence parallel to `a string with a negative count`. No count in the message, as the negative-count one has none. (Settled 1 below.)
 2. **A view whose elements take no bytes is not refused** (`t->element->size == 0`): nothing is read, it bakes and runs today, and refusing it would break a working program. A string is always refused (its bytes are 1 each).
 3. **Order:** negative count first (unchanged); for a view, `check_array_type`'s "too big" next (unchanged, keeps `run_negative_counts_are_refused`'s `huge`), then no data. A string has no array type: negative, then no data.
 4. **Only null is checked**: other unreadable data stays a memory error (spec 8.6, 10.8); checking it would need probing memory, which the spec doesn't promise.
@@ -218,7 +218,7 @@ Update the comments listed under **Files** to name the refusal beside the negati
 
 - [ ] **Step 5: Update the spec**
 
-`docs/rig-spec.md:3919`, last sentence, becomes:
+`docs/rig-spec.md:3919`, the sentence "A view whose data isn't memory the compiler may read is a memory error that no check catches (section 8.6)." (the next-to-last; the last, "Some results can't be baked, ...:", stays) becomes:
 
 > A view or a string whose data, not `null`, isn't memory the compiler may read, as a dangling pointer, or whose count runs past the memory it points into, is a memory error that no check catches (section 8.6).
 
@@ -232,13 +232,13 @@ At `:4717`, "a variable or the message being a string with a negative count: `#m
 
 Run: `bin/unit-tests test_run` → all pass, `run_negative_counts_are_refused` included (its `huge` still too big).
 Run: `bin/run-tests --only tests/errors/run_null_data --only tests/errors/run_negative_count --only tests/errors/modify_refused --only tests/run/context` → all PASS (`run_null_data`: built-error, names, rig check, rig lsp-check, untrusted lsp-check).
-Then the full suites, one after the other: `bin/unit-tests`, then `bin/run-tests` (spec examples included, since 7.8 changed), and on Linux in WSL (`~/rig`).
+Then the full suites, one after the other: `bin/unit-tests`, then `bin/run-tests` (spec examples included, since 7.8 changed), and on Linux in WSL (`~/rig-wt/325`).
 
 - [ ] **Step 7: Commit**
 
 ```bash
 git add src/run.cpp src/run.h src/checker.h docs/rig-spec.md tests/unit/test_run.cpp tests/errors/run_null_data.rig tests/errors/run_null_data.err
-git commit -m "A #run's result with null data and a count is refused, not a crash (#325)"
+git commit -m "A #run result with null data and a count is refused, not a crash (#325)"
 ```
 
 ## Settled
