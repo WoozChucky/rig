@@ -174,7 +174,9 @@ static String index_test_file(Arena *a, String dir, const char *name, String tex
 // overlay when `overlay` is given (for overlay_path); read back. What it
 // says on stderr (a program that can't be loaded) is in *said, read back
 // from a file that stands in for stderr meanwhile, so none of it reaches
-// bin/unit-tests' own output.
+// bin/unit-tests' own output: stderr.txt beside `main`, in the directory
+// its caller made, since bin/unit-tests -j runs this file's tests and
+// test_lsp_rename.cpp's, which checks its programs here too, at once.
 static Json *lsp_check_index_of(Arena *a, String main, Program_Mode mode, String *said = nullptr,
                                 String overlay_path = {}, String overlay = {}) {
     Lsp_Check_Input in = {};
@@ -185,7 +187,7 @@ static Json *lsp_check_index_of(Arena *a, String main, Program_Mode mode, String
         array_add(&in.overlay_paths, overlay_path);
         array_add(&in.overlay_texts, overlay);
     }
-    String err = str(".build/tests/lsp_check/stderr.txt");
+    String err = path_absolute(a, path_directory(main, HOST_IS_WINDOWS), str("stderr.txt"), HOST_IS_WINDOWS);
     fflush(stderr);
 #ifdef _WIN32
     int saved = _dup(_fileno(stderr));

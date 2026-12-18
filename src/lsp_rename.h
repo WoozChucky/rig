@@ -1,0 +1,221 @@
+// lsp_rename.h: what rig lsp's rename reads in one program's index (issue
+// #315). Rename asks more of an index than any other question: not only
+// what a place means, but every place where the name can mean it, and
+// whether each of them is known. A rename that edits the references the
+// last check found and no more would leave behind the uses no check saw:
+// a name in an #if branch not taken, in a generic's body no call
+// instantiates, in a statement whose error the parser recovered from by
+// dropping it. And a use in a generic's body that depends on its type
+// parameters links only the declaration its first instance meant, so the
+// others are found by no id (lsp_check.h's "references"). So rename reads
+// the texts too: every identifier token of the old name in the
+// declaration's region, lexed by Rig's own lexer (lsp_completion.h's
+// lsp_tokens), never one in a comment or a string; and each one the index
+// can't vouch for, with no reference at it and no declaration's own name
+// there, is a finding that refuses the rename, saying where. Every rule
+// errs toward refusing: a rename that would change what any written name
+// means, or that can't see a place where the name may be used, is no
+// rename the editor should apply.
+//
+// What the place is (lsp_rename_place): the declaration, D, a reference or
+// a declaration's own name means, which may be refused at once: a
+// library's or Rig's own (only the project's own names are renamed, as no
+// edit of a read-only file is), the program's `main` (where it starts), a
+// `#foreign` procedure with no C name after its library (its name is its
+// C function's too), or one declared in an #if branch no program that
+// reads its file took (lsp.cpp joins that over the programs).
+//
+// Where D's name can mean it, its region (lsp_rename_region): a local's,
+// a parameter's or a local constant's scope from where it is visible; a
+// parameter with no scope (a #foreign procedure's, a generic struct's),
+// the top-level declaration that holds it; anything else, every project
+// file of the program.
+//
+// The old name's findings in the region (lsp_rename_findings): each token
+// classed by the tokens around it (lsp_token_use), a member after a `.`, a
+// field's name before the `=` of a `.{` literal, or a name. In an #if
+// branch the check didn't take, nothing is known; in a generic's body with
+// no instance, a name with no reference names what the instance would
+// make it; a name with no reference in checked code where D is visible is
+// one the check couldn't tell the meaning of. And every dependent
+// reference to D, or in a project file written as D's name, is one whose
+// meaning depends on the instance. Each finding names its place; the
+// server drops one another program that reads the file vouches for
+// (lsp_rename_settles), and refuses with the first left.
+//
+// Nothing here knows of the server: an Lsp_Index, a declaration and the
+// texts the index's check read come in, hits go out, and lsp.cpp, which
+// has the programs' answers and the open documents, joins them over every
+// program that reads the file and says why it won't.
+
+#pragma once
+
+#include "base.h"
+#include "lsp_completion.h"
+#include "lsp_index.h"
+
+// Why rename refuses, one message each (the server's design, section 5):
+//
+// - What the place is: a library's or Rig's own declaration (READ_ONLY); a
+//   predeclared name, `it` or `int`, which links nothing (PREDECLARED_AT);
+//   the program's main (MAIN); a #foreign procedure whose name is its C
+//   function's (FOREIGN); one declared in an #if branch no program took
+//   (DECLARED_UNCHECKED).
+// - Where the old name or the new one is written that no check here
+//   vouches for: an #if branch not taken (WRITTEN_IF), a file the exclude
+//   setting leaves out (WRITTEN_EXCLUDED) or that no program reads
+//   (WRITTEN_UNREAD), a statement the check couldn't tell the meaning of
+//   (WRITTEN_UNLINKED); a use through a generic's body whose meaning
+//   depends on the instance (DEPENDENT), or in a generic's body no call
+//   instantiates (GENERIC_UNCHECKED).
+// - The new name: not a name (NOT_A_NAME), a keyword (KEYWORD), a
+//   predeclared name (PREDECLARED); declared already in D's scope (SCOPE),
+//   a member of D's struct or enum already (MEMBER); a reference to D that
+//   another declaration of the new name would take (HIDDEN), a use of the
+//   new name that D would take (HIDES), or one two imported modules would
+//   then both name (BOTH).
+// - The checks it reads: checking is off (CHECKS_OFF), a program's last
+//   check didn't answer (NO_ANSWER) or couldn't load it (NOT_LOADED), the
+//   checks didn't end in time (TIMED_OUT), the document changed while the
+//   request waited (CHANGED), a place isn't where the check saw it (MOVED),
+//   or the project has too many files to read (TOO_MANY_FILES).
+enum Lsp_Refusal_Kind {
+    LSP_REFUSE_NONE,
+    LSP_REFUSE_READ_ONLY,
+    LSP_REFUSE_PREDECLARED_AT,
+    LSP_REFUSE_MAIN,
+    LSP_REFUSE_FOREIGN,
+    LSP_REFUSE_DECLARED_UNCHECKED,
+    LSP_REFUSE_WRITTEN_IF,
+    LSP_REFUSE_WRITTEN_EXCLUDED,
+    LSP_REFUSE_WRITTEN_UNREAD,
+    LSP_REFUSE_WRITTEN_UNLINKED,
+    LSP_REFUSE_DEPENDENT,
+    LSP_REFUSE_GENERIC_UNCHECKED,
+    LSP_REFUSE_NOT_A_NAME,
+    LSP_REFUSE_KEYWORD,
+    LSP_REFUSE_PREDECLARED,
+    LSP_REFUSE_SCOPE,
+    LSP_REFUSE_MEMBER,
+    LSP_REFUSE_HIDDEN,
+    LSP_REFUSE_HIDES,
+    LSP_REFUSE_BOTH,
+    LSP_REFUSE_CHECKS_OFF,
+    LSP_REFUSE_NO_ANSWER,
+    LSP_REFUSE_NOT_LOADED,
+    LSP_REFUSE_TIMED_OUT,
+    LSP_REFUSE_CHANGED,
+    LSP_REFUSE_MOVED,
+    LSP_REFUSE_TOO_MANY_FILES,
+};
+
+// What one index found: `kind`, and where, `file` and `at` the place (a
+// token's start, a reference's, a declaration's name); `other` the
+// declaration it clashes with, or the generic a use is in; `owner` a
+// member clash's struct or enum. -1 for none.
+struct Lsp_Rename_Hit {
+    Lsp_Refusal_Kind kind;
+    s32 file;
+    s64 at;
+    s32 other;
+    s32 owner;
+};
+
+// Where a declaration's name can mean it (lsp_rename_region): [start, end)
+// of file `file`; `file` -1 for every project file of the index, whole
+// (start and end 0).
+struct Lsp_Region {
+    s32 file;
+    s64 start, end;
+};
+
+// How a name token is used, by the tokens around it: a member, right after
+// a `.` (`a.b`, `.FAST`); a field's name in a literal, right before an `=`
+// inside a `{` that a `.` opens (`T.{c = 1}`, `.{f = 2}`); or a name,
+// looked up by scope, anything else.
+enum Lsp_Token_Use {
+    LSP_USE_NAME,
+    LSP_USE_MEMBER,
+    LSP_USE_FIELD_NAME,
+};
+
+// How token i of `tokens` (lsp_tokens') is used (above). The `{` a field's
+// name is in is the innermost bracket still open before it, by the
+// brackets' matches.
+Lsp_Token_Use lsp_token_use(Array<Lsp_Token> tokens, s64 i);
+
+// Whether `name` is one of Rig's keywords (the lexer's table: `if`,
+// `context`, `push_context`), which no declaration can take.
+bool lsp_is_keyword(String name);
+
+// Whether `name` is predeclared (spec 2.5): a built-in type's (types.cpp's
+// NAMED_TYPES, `float` and `Type` among them), a built-in procedure's
+// (checker.cpp's BUILTIN_PROCEDURES, `size_of`, `type_info`), the
+// predeclared OS and Operating_System, or a for's or a case's implicit
+// `it` and `it_index`. None of them is a declaration of an index, so
+// rename never renames them, and refuses them as a new name.
+bool lsp_is_predeclared(String name);
+
+// The refusal of declaration `d` of `x` itself, wherever it is used
+// (`at` its name's place, `other` and `owner` -1), in this order: a
+// read-only file's (READ_ONLY), the program's main, a top-level procedure
+// named main of module 0 (MAIN); a #foreign procedure whose display names
+// no C name after its library (FOREIGN); one `everywhere_unchecked`, which
+// the server joins over the programs that read its file, each one's
+// lsp_unchecked_at (DECLARED_UNCHECKED). NONE for the rest.
+Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unchecked);
+
+// The name of the module of declaration d's file, which a refusal of a
+// read-only declaration names (`Basic`, `Preload`, `json`); empty for the
+// program's own module, and for a file in none.
+String lsp_rename_owner(const Lsp_Index *x, s32 d);
+
+// Where the name of declaration `d` of `x` can mean it:
+// - a declaration a scope holds, but an enum's member (a local, a
+//   parameter, a local constant): that scope's range from the offset the
+//   name is visible from (a parameter's, the scope's start), in its file;
+// - a parameter no scope holds (a #foreign procedure's, a generic
+//   struct's): the range of the top-level declaration that holds it;
+// - anything else (a top-level declaration, a field, an enum's member):
+//   every project file, file -1.
+Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
+
+// The findings for `name`, in d's region of `x` (lsp_rename_region), into
+// *out (cleared first), sorted by file and place, each place once;
+// `texts[f]` is file f's text, the one the index's check read (only
+// project files' are read). Each identifier token of `name` in the region
+// (only those used as names for a region of one file, a local's), by the
+// first rule it meets:
+// - in an #if branch the check didn't take: WRITTEN_IF;
+// - with `old_name` only:
+//   - a reference at it, or a declaration's own name there: the index
+//     vouches for it, nothing;
+//   - in a generic's body no call instantiates: GENERIC_UNCHECKED, `other`
+//     the top-level declaration that holds it (lsp_top_level_at);
+//   - a name where d is visible (lsp_visible_named): WRITTEN_UNLINKED, a
+//     statement the check dropped;
+//   - anything else, nothing: a member or a field's name with no
+//     reference is a built-in member's (an array's count) or an error the
+//     program shows, and a name where d isn't visible isn't d.
+// And, with `old_name`, every dependent reference that links d, wherever it
+// is, and every one in a project file of the region whose text is `name`
+// (a member one only when d is a field or an enum's member, which only a
+// member names): DEPENDENT, `other` the top-level declaration that holds
+// it. The new name (`old_name` false) has the WRITTEN_IF findings alone: a
+// name in a generic's body that doesn't depend on its type parameters is
+// linked by its shadow, and the clash rules read it.
+void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool old_name, const String *texts,
+                         Array<Lsp_Rename_Hit> *out);
+
+// Whether index `x`, another program's that holds the file of `hit` (one of
+// lsp_rename_findings'), as `file` among its files, vouches for the place:
+// it has a reference there (WRITTEN_IF, GENERIC_UNCHECKED,
+// WRITTEN_UNLINKED), or, for WRITTEN_IF, its check took the branch, the
+// place is in none of its #if branches not taken. A DEPENDENT one, or any
+// other kind, never is.
+bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit);
+
+// The top-level declaration of file `file` of `x` whose whole range holds
+// `offset` (start <= offset < end), or -1: the generic a use is in, as a
+// refusal names it.
+s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset);
