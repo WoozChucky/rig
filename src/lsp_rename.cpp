@@ -712,6 +712,9 @@ String lsp_rename_message(Arena *a, const Lsp_Refusal *r) {
         return string_printf(a, "'" STR_FMT "' is used in " STR_FMT " at " STR_FMT ", %s; rename it by hand",
                              STR_ARG(name), STR_ARG(generic), STR_ARG(r->where), why);
     }
+    case LSP_REFUSE_OTHER_PROGRAM:
+        return string_printf(a, "'" STR_FMT "' at " STR_FMT " names another declaration in " STR_FMT "'s program",
+                             STR_ARG(name), STR_ARG(r->where), STR_ARG(r->path));
     case LSP_REFUSE_NOT_A_NAME:
         return string_printf(a,
                              "'" STR_FMT "' isn't a name: a name is ASCII letters, digits and '_', not starting "

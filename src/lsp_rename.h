@@ -84,7 +84,9 @@
 //   (WRITTEN_UNREAD), a statement the check couldn't tell the meaning of
 //   (WRITTEN_UNLINKED); a use through a generic's body whose meaning
 //   depends on the instance (DEPENDENT), or in a generic's body no call
-//   instantiates (GENERIC_UNCHECKED).
+//   instantiates (GENERIC_UNCHECKED); a place the rename would edit where
+//   another program, one that doesn't know the declaration renamed, links
+//   the name to another declaration (OTHER_PROGRAM).
 // - The new name: not a name (NOT_A_NAME), a keyword (KEYWORD), a
 //   predeclared name (PREDECLARED); declared already in D's scope (SCOPE),
 //   a member of D's struct or enum already (MEMBER); a reference to D that
@@ -93,9 +95,10 @@
 //   two using parameters' fields, would then both name (BOTH).
 // - The checks it reads: checking is off (CHECKS_OFF), a program's last
 //   check didn't answer (NO_ANSWER) or couldn't load it (NOT_LOADED), the
-//   checks didn't end in time (TIMED_OUT), the document changed while the
-//   request waited (CHANGED), a place isn't where the check saw it (MOVED),
-//   or the project has too many files to read (TOO_MANY_FILES).
+//   checks didn't end in time (TIMED_OUT), a file the request reads changed
+//   while it waited, its own document or one a check it asked for read
+//   before the edit (CHANGED), a place isn't where the check saw it
+//   (MOVED), or the project has too many files to read (TOO_MANY_FILES).
 enum Lsp_Refusal_Kind {
     LSP_REFUSE_NONE,
     LSP_REFUSE_READ_ONLY,
@@ -109,6 +112,7 @@ enum Lsp_Refusal_Kind {
     LSP_REFUSE_WRITTEN_UNLINKED,
     LSP_REFUSE_DEPENDENT,
     LSP_REFUSE_GENERIC_UNCHECKED,
+    LSP_REFUSE_OTHER_PROGRAM,
     LSP_REFUSE_NOT_A_NAME,
     LSP_REFUSE_KEYWORD,
     LSP_REFUSE_PREDECLARED,
@@ -339,7 +343,7 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
 // - `where`: the place the refusal is at; `other_where`: the other
 //   declaration's, empty for a read-only other or none;
 // - `path`: the file, main file or project directory a refusal of the
-//   checks or of the walk names;
+//   checks or of the walk names; OTHER_PROGRAM's program's main file;
 // - `milliseconds`: TIMED_OUT's wait;
 // - `enum_member`: MEMBER's other is an enum's member, not a field;
 // - `renamed_owner`: BOTH's module of the renamed declaration, or of two

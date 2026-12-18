@@ -181,8 +181,8 @@
 // be asked, to ask for them again (lsp_refresh_inlay_hints), so the hints
 // it shows follow the checks with no edit.
 //
-// Rename (lsp_rename.h) is the one request that waits: it edits every use
-// of a name, so it reads the checks of the latest edits, never older ones
+// Rename (lsp_rename.h) is, beside rig/idle, the one request that waits:
+// it edits every use of a name, so it reads the checks of the latest edits, never older ones
 // (design, section 5). A rename or a prepareRename that can't be answered
 // at once is kept (Lsp_Server.waiting) and answered by the loop after an
 // event, before rig/idle's answer, once every program of its file, and of
@@ -192,15 +192,17 @@
 // (an unsaved edit with check onSave); one still not, its check having
 // given no index, or one of a program that couldn't be loaded, or a file
 // of it edited while that check ran, refuses, as checking off does, and so
-// does an edit of the request's document meanwhile, its deadline
-// (checkDelay and checkTimeout after it came), a $/cancelRequest and
-// shutdown. Then, in those indexes, whose offsets are the texts' own: the
-// declaration D the first program that links the name means; whether D can
-// be renamed at all; the old name's findings of each program that knows D,
-// each dropped when another one vouches for its place; for a rename, the
-// new name's clashes and findings; and the edits, D's name and every
-// reference to it, from every such program, each place once, each still
-// the old name, whole.
+// do an edit of the request's document meanwhile and its deadline
+// (checkDelay and checkTimeout after it came); a $/cancelRequest and
+// shutdown answer it as cancelled (LSP_REQUEST_CANCELLED). Then, in those
+// indexes, whose offsets are the texts' own: the declaration D the first
+// program that links the name means; whether D can be renamed at all; the
+// old name's findings of each program that knows D, each dropped when
+// another one vouches for its place; the places it edits, D's name and
+// every reference to it, from every such program, each place once, where
+// no other program of their files, settled and fresh too, links a name to
+// another declaration; for a rename, the new name's clashes and findings;
+// and the edits, each place still the old name, whole.
 
 #include "lsp.h"
 
@@ -416,8 +418,9 @@ static void lsp_published_free(Lsp_Published *p) {
 // its document's URI, its position and, for a rename (`has_new_name`), the
 // new name, in `arena` too; the version its document had as it came, -1
 // for one not open, which an edit meanwhile changes, and the request with
-// it; when it stops waiting, -1 for never (checkTimeout 0); and the
-// programs it has asked checks of, each asked once.
+// it; how long it waits, in milliseconds, the settings' as it came, and
+// when it stops waiting, -1 for never (checkTimeout 0); and the programs
+// it has asked checks of, each asked once.
 struct Lsp_Waiting {
     Json *id;
     Arena arena;
@@ -425,7 +428,7 @@ struct Lsp_Waiting {
     Lsp_Position position;
     bool has_new_name;
     s64 document_version;
-    s64 deadline;
+    s64 wait, deadline;
     Array<s64> asked;
 };
 
@@ -3946,7 +3949,7 @@ static bool lsp_rename_ready(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Stri
     if (!ready && r.kind == LSP_REFUSE_NONE && w->deadline >= 0 && s->now >= w->deadline) {
         r.kind = LSP_REFUSE_TIMED_OUT;
         r.path = lsp_rename_file_name(s, os_fold_case(&s->scratch, path), path);
-        r.milliseconds = s->settings.check_delay + s->settings.check_timeout;
+        r.milliseconds = w->wait;
     }
     if (r.kind != LSP_REFUSE_NONE) {
         lsp_rename_refuse(s, w->id, &r);
@@ -4127,31 +4130,81 @@ static int lsp_compare_rename_places(const void *a, const void *b) {
     return x->end < y->end ? -1 : x->end > y->end ? 1 : 0;
 }
 
-// Answers the rename `w` with its edits (Decision 9): D's own name and
-// every reference to it, of every program that knows it, joined by file
-// and place, each once, each one checked to be the old name, whole, in the
-// text now; two that overlap but differ, or one that isn't so, refuse
-// (MOVED). The files by key, each one's URI (lsp_uri_of) and, when it's
-// open, its version.
-static void lsp_rename_edits(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Array<Lsp_Rename_Program> programs,
-                             String name) {
-    Array<Lsp_Rename_Place> places = {};
+// The places a rename edits (Decision 9), in *places, by file and place:
+// D's own name and every reference to it, of every program that knows it,
+// a place two of them have listed twice.
+static void lsp_rename_places(Array<Lsp_Rename_Program> programs, Array<Lsp_Rename_Place> *places) {
     for (s64 i = 0; i < programs.count; i++) {
         const Program_Answer *answer = programs[i].answer;
         const Lsp_Index *x = answer->index;
         s32 d = programs[i].declaration;
         const Lsp_Index_Declaration *decl = &x->declarations[d];
         const Lsp_Index_File *f = &x->files[decl->file];
-        array_add(&places, Lsp_Rename_Place{f->key, f->path, decl->at, decl->at + decl->name.count, answer, decl->file});
+        array_add(places, Lsp_Rename_Place{f->key, f->path, decl->at, decl->at + decl->name.count, answer, decl->file});
         for (s64 k = 0; k < x->references.count; k++) {
             const Lsp_Index_Reference *r = &x->references[k];
             if (r->declaration != d) continue;
             const Lsp_Index_File *rf = &x->files[r->file];
-            array_add(&places, Lsp_Rename_Place{rf->key, rf->path, r->at, r->at + r->length, answer, r->file});
+            array_add(places, Lsp_Rename_Place{rf->key, rf->path, r->at, r->at + r->length, answer, r->file});
         }
     }
-    if (places.count > 1) qsort(places.data, (size_t)places.count, sizeof(Lsp_Rename_Place), lsp_compare_rename_places);
+    if (places->count > 1) {
+        qsort(places->data, (size_t)places->count, sizeof(Lsp_Rename_Place), lsp_compare_rename_places);
+    }
+}
 
+// Whether the other programs of the files the rename `w` edits, those that
+// don't know D, leave its places to it: settled and fresh, as D's own are
+// (lsp_rename_ready, *done as there), none of them linking a name at a
+// place it edits, which there names another declaration (each program
+// declares its own `size`, and a file both read returns it). The first
+// that does, by its file and place, refuses (OTHER_PROGRAM), naming that
+// program, *done true.
+static bool lsp_rename_others(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Array<Lsp_Rename_Program> programs,
+                              Array<Lsp_Rename_Place> places, String name, bool *done) {
+    for (s64 i = 0; i < places.count; i++) {
+        if (i > 0 && string_eq(places[i - 1].key, places[i].key)) continue;
+        if (!lsp_rename_ready(s, l, w, places[i].path, name, done)) return false;
+    }
+    Array<s64> ids = {};
+    Lsp_Refusal r = {};
+    for (s64 i = 0; i < places.count && r.kind == LSP_REFUSE_NONE; i++) {
+        const Lsp_Rename_Place *p = &places.data[i];
+        if (i == 0 || !string_eq(places[i - 1].key, p->key)) {
+            ids.count = 0;
+            lsp_programs_of(s, p->path, &ids);
+        }
+        for (s64 k = 0; k < ids.count && r.kind == LSP_REFUSE_NONE; k++) {
+            const Program_Answer *answer = lsp_program_answer(s, ids[k]);
+            bool knows = false;
+            for (s64 j = 0; j < programs.count && !knows; j++) knows = programs[j].answer == answer;
+            const Lsp_Index *x = answer ? answer->index : nullptr;
+            s32 file = x && !knows ? lsp_index_file(x, p->key) : -1;
+            if (file < 0) continue;
+            Lsp_Hit hit = lsp_index_at(x, file, p->start, false);
+            if (hit.kind != LSP_HIT_REFERENCE && hit.kind != LSP_HIT_DECLARATION) continue;
+            const Lsp_File_Map *map = lsp_lookup_map(s, l, p->answer, p->file);
+            const Lsp_Program *other = lsp_find_program(s, ids[k]);
+            r.kind = LSP_REFUSE_OTHER_PROGRAM;
+            r.name = name;
+            r.where = lsp_rename_where(s, l, p->key, p->path, map ? map->text : String{}, p->start);
+            r.path = lsp_rename_file_name(s, other->key, other->main);
+        }
+    }
+    array_free(&ids);
+    if (r.kind == LSP_REFUSE_NONE) return true;
+    lsp_rename_refuse(s, w->id, &r);
+    *done = true;
+    return false;
+}
+
+// Answers the rename `w` with its edits (Decision 9), `places`
+// (lsp_rename_places), each once, each one checked to be the old name,
+// whole, in the text now; two that overlap but differ, or one that isn't
+// so, refuse (MOVED). The files by key, each one's URI (lsp_uri_of) and,
+// when it's open, its version.
+static void lsp_rename_edits(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Array<Lsp_Rename_Place> places,
+                             String name) {
     Array<Lsp_File_Edits> files = {};
     Lsp_Refusal r = {};
     for (s64 i = 0; i < places.count && r.kind == LSP_REFUSE_NONE; i++) {
@@ -4193,7 +4246,6 @@ static void lsp_rename_edits(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Arra
     }
     for (s64 i = 0; i < files.count; i++) array_free(&files[i].edits);
     array_free(&files);
-    array_free(&places);
 }
 
 // Whether every program of the place's file whose index lists it left
@@ -4317,6 +4369,11 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
         array_add(&programs, Lsp_Rename_Program{answer, di, lsp_rename_texts(s, l, answer)});
     }
     array_free(&ids);
+    // The places it edits, which no other program of their files may read
+    // as another declaration (lsp_rename_others), asked once D's findings
+    // let it go on.
+    Array<Lsp_Rename_Place> places = {};
+    lsp_rename_places(programs, &places);
     Lsp_Rename_Found first = {};
     if (programs.count > 0 && unchecked) {
         r.kind = LSP_REFUSE_DECLARED_UNCHECKED;
@@ -4326,6 +4383,8 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
         // The old name written where no check vouches for it.
         r = lsp_rename_refusal(s, l, first.program, &first.hit, name, w->new_name);
         lsp_rename_refuse(s, w->id, &r);
+    } else if (!lsp_rename_others(s, l, w, programs, places, name, done)) {
+        // Another program of a file it edits: waited for, or refused.
     } else if (!w->has_new_name) {
         Json_Writer jw = {};
         lsp_begin_answer(&jw, w->id);
@@ -4364,9 +4423,10 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
         if (r.kind != LSP_REFUSE_NONE) {
             lsp_rename_refuse(s, w->id, &r);
         } else {
-            lsp_rename_edits(s, l, w, programs, name);
+            lsp_rename_edits(s, l, w, places, name);
         }
     }
+    array_free(&places);
     array_free(&programs);
 }
 
@@ -4424,8 +4484,9 @@ static void lsp_rename_request(Lsp_Server *s, const Json *id, String method, con
         if (d >= 0) w.document_version = s->documents[d].version;
     }
     // It waits for at most a check's pause and its time limit, as one asked
-    // for as it came would take.
-    w.deadline = s->settings.check_timeout > 0 ? s->now + s->settings.check_delay + s->settings.check_timeout : -1;
+    // for as it came would take, whatever the settings say meanwhile.
+    w.wait = s->settings.check_delay + s->settings.check_timeout;
+    w.deadline = s->settings.check_timeout > 0 ? s->now + w.wait : -1;
     bool done = false;
     lsp_rename_answer(s, &w, &done);
     if (done) {
