@@ -1,0 +1,17 @@
+// Rename in the folder rename_programs: a.rig and b.rig, two programs,
+// both load shared.rig, whose #if branch only a.rig's takes (its FAST is
+// true, b.rig's false), and a.rig loads extra.rig before it, so shared.rig
+// is another file of each one's index. The size written in that branch is
+// a finding of b.rig's program alone, which a.rig's, having checked the
+// branch, vouches for: prepareRename there answers its range, and size to
+// extent renames it too, from a.rig's program. limit, declared in that
+// branch, is unchecked in b.rig's program but checked in a.rig's:
+// prepareRename on it answers its range.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_programs","name":"rename_programs"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_programs/shared.rig"},"position":{"line":1,"character":20}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_programs/b.rig"},"position":{"line":2,"character":18},"newName":"extent"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_programs/shared.rig"},"position":{"line":1,"character":11}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

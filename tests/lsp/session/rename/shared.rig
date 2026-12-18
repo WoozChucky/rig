@@ -1,0 +1,4 @@
+// How big.
+size :: 4;
+DEBUG :: false;
+#if DEBUG { limit :: 1; }

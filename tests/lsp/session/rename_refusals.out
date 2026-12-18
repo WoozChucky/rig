@@ -1,0 +1,15 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"inlayHintProvider":true,"renameProvider":{"prepareProvider":true},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":2,"result":null}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"'puts' is also its C function's name; write that after its library, #foreign libc \"puts\", to rename it"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32803,"message":"'SLOW' is already a member of Mode, at main.rig:7"}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32803,"message":"'id' is used in generic 'getid' at main.rig:11, where what it names depends on the instance; rename it by hand"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32803,"message":"'speed' is used in generic 'never' at main.rig:13, which no call instantiates, so what it names there isn't known; rename it by hand"}}
+{"jsonrpc":"2.0","id":7,"error":{"code":-32803,"message":"'x' at main.rig:20 would then be both a's and b's 'y'"}}
+{"jsonrpc":"2.0","id":8,"error":{"code":-32803,"message":"'y' at main.rig:18 would then be both b's and a's 'x'"}}
+{"jsonrpc":"2.0","id":9,"error":{"code":-32803,"message":"'it' is predeclared; only the project's own names can be renamed"}}
+{"jsonrpc":"2.0","id":10,"error":{"code":-32803,"message":"'depth' is also written at main.rig:5, in an #if branch not checked here"}}
+{"jsonrpc":"2.0","id":11,"result":{"range":{"start":{"line":22,"character":14},"end":{"line":22,"character":19}},"placeholder":"tally"}}
+{"jsonrpc":"2.0","id":12,"result":{"range":{"start":{"line":22,"character":14},"end":{"line":22,"character":19}},"placeholder":"tally"}}
+{"jsonrpc":"2.0","id":13,"result":{"changes":{"@SESSIONS@/rename_refusals/main.rig":[{"range":{"start":{"line":22,"character":14},"end":{"line":22,"character":19}},"newText":"count"},{"range":{"start":{"line":22,"character":35},"end":{"line":22,"character":40}},"newText":"count"}]}}}
+{"jsonrpc":"2.0","id":14,"error":{"code":-32803,"message":"'y' at main.rig:18 would then be both c's and b's 'y'"}}
+{"jsonrpc":"2.0","id":99,"result":null}
