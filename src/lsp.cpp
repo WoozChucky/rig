@@ -201,8 +201,11 @@
 // another one vouches for its place; the places it edits, D's name and
 // every reference to it, from every such program, each place once, where
 // no other program of their files, settled and fresh too, links a name to
-// another declaration; for a rename, the new name's clashes and findings;
-// and the edits, each place still the old name, whole.
+// another declaration; for a name not a local's, the project's .rig files
+// no index lists, walked from its directory, none of which may write it
+// (lsp_rename_unread); for a rename, the new name's clashes and findings,
+// those files' uses of it among them; and the edits, each place still the
+// old name, whole.
 
 #include "lsp.h"
 
@@ -4266,6 +4269,162 @@ static bool lsp_rename_unchecked_everywhere(Lsp_Server *s, const Lsp_Place *plac
     return any && every;
 }
 
+// The offset of the first use of `name` in `text`, an identifier token
+// (Rig's lexer's: never in a comment or a string), or -1. Only a text that
+// holds the name whole somewhere is lexed.
+static s64 lsp_rename_first_use(Arena *a, String text, String name) {
+    bool written = false;
+    for (s64 i = 0; !written && i + name.count <= text.count; i++) {
+        written = text.data[i] == name.data[0] && lsp_whole_name(text, i, i + name.count) &&
+                  memcmp(text.data + i, name.data, (size_t)name.count) == 0;
+    }
+    if (!written) return -1;
+    Array<Lsp_Token> tokens = {};
+    lsp_tokens(a, text, &tokens);
+    s64 at = -1;
+    for (s64 i = 0; i < tokens.count && at < 0; i++) {
+        const Lsp_Token *t = &tokens.data[i];
+        if (t->kind == TOKEN_IDENT && string_eq(string_slice(text, t->start, t->end - t->start), name)) at = t->start;
+    }
+    array_free(&tokens);
+    return at;
+}
+
+// Whether the file at `path`, whose key is `key`, is under a workspace
+// folder where an exclude glob (lsp_glob_match) matches it or a directory
+// on its way from the folder: the exclude setting leaves it out.
+static bool lsp_rename_excluded(Lsp_Server *s, String key, String path) {
+    Array<String> folders = s->workspace.folders, exclude = s->workspace.exclude;
+    for (s64 i = 0; i < folders.count; i++) {
+        String folder = os_fold_case(&s->scratch, folders[i]);
+        if (key.count == folder.count || !lsp_path_within(key, folder)) continue;
+        String relative = lsp_relative(path, folders[i]);
+        for (s64 end = 1; end <= relative.count; end++) {
+            if (end < relative.count && !lsp_is_separator(relative.data[end], HOST_IS_WINDOWS)) continue;
+            for (s64 k = 0; k < exclude.count; k++) {
+                if (lsp_glob_match(exclude[k], string_slice(relative, 0, end), HOST_IS_WINDOWS)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A use the walk of lsp_rename_unread found: its file's key, its place,
+// and the refusal it makes, WRITTEN_IF, WRITTEN_EXCLUDED or
+// WRITTEN_UNREAD, with the place as the message names it.
+struct Lsp_Rename_Unread {
+    String key;
+    s64 at;
+    Lsp_Refusal_Kind kind;
+    String where;
+};
+
+// The project's .rig files no check read (design, section 5: a name
+// "written where no check knows what it means"), for a rename of D,
+// declared in the file at `path`, whose name can mean it in every project
+// file (lsp_rename_region's third case). Every .rig file of D's project,
+// the one its scanned file looks for its imports in (Scanned_File's
+// `project`), else project_find's, as the scan walks a folder
+// (scan_folders, with no exclude: dot directories, vendored libraries,
+// rig's module places and the cache left out), that no answer's index
+// lists: its text, an open document's or the disk's, holding `old_name`
+// as a name (lsp_rename_first_use) refuses. The refusal names the first
+// such use, by file key and place: one in a file an answer lists among its
+// unchecked files, which only an #if branch not taken loads, WRITTEN_IF;
+// one the exclude setting leaves out (lsp_rename_excluded),
+// WRITTEN_EXCLUDED; any other, under no workspace folder or a scanned
+// program's whose check hasn't read it, WRITTEN_UNREAD. With no such use
+// of `old_name`, one of `new_name` (empty for none, a prepareRename)
+// refuses the same way: its refusal's name is the new name's, so the
+// caller can put it among the new name's clashes. A walk that stops at
+// SCAN_MAX_FILES refuses, the old name's (TOO_MANY_FILES): what it left
+// unread may use either. True, with *out, when it refuses.
+static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String old_name, String new_name,
+                              Lsp_Refusal *out) {
+    // D's project's directory.
+    String key = os_fold_case(&s->scratch, path), directory = {};
+    Scanned_File **scanned = table_get(&s->workspace.files, key);
+    if (scanned && *scanned) {
+        directory = (*scanned)->project;
+    } else {
+        Project project = {};
+        String why = {};
+        project_find(&s->scratch, path, &project, &why);
+        directory = project.directory;
+    }
+    if (directory.count == 0) directory = path_directory(path, HOST_IS_WINDOWS);
+    Array<String> folders = {};
+    array_add(&folders, directory);
+    Scan_Result walked = {};
+    scan_folders(folders, {}, &s->workspace.places, s->workspace.cache, SCAN_MAX_FILES, nullptr, &walked);
+    array_free(&folders);
+    *out = {};
+    out->new_name = new_name;
+    if (walked.capped) {
+        out->kind = LSP_REFUSE_TOO_MANY_FILES;
+        out->name = old_name;
+        out->path = lsp_rename_file_name(s, os_fold_case(&s->scratch, directory), directory);
+        scan_result_free(&walked);
+        return true;
+    }
+
+    // The files the answers' indexes list, and those they list as
+    // unchecked, by key.
+    Table<bool> listed = {}, unchecked = {};
+    for (s64 i = 0; i < s->answers.count; i++) {
+        const Lsp_Index *x = s->answers[i].index;
+        if (!x) continue;
+        for (s64 f = 0; f < x->files.count; f++) table_put(&listed, x->files[f].key, true);
+        for (s64 f = 0; f < x->unchecked_files.count; f++) {
+            table_put(&unchecked, os_fold_case(&s->scratch, x->unchecked_files[f].path), true);
+        }
+    }
+    // The first use of each name in the files left, each file's text read
+    // into an arena of its own, reset for the next.
+    Lsp_Rename_Unread found[2] = {{{}, -1, LSP_REFUSE_NONE, {}}, {{}, -1, LSP_REFUSE_NONE, {}}};
+    String names[2] = {old_name, new_name};
+    Arena texts = arena_make();
+    for (s64 i = 0; i < walked.files.count; i++) {
+        const Scanned_File *f = walked.files[i];
+        if (table_get(&listed, f->key)) continue;
+        arena_reset(&texts);
+        String text = {};
+        s64 d = lsp_document_of_key(s, f->key);
+        if (d >= 0) {
+            text = String{s->documents[d].text.data, s->documents[d].text.count};
+        } else if (!os_read_file(&texts, f->path, &text)) {
+            continue;
+        }
+        for (s32 n = 0; n < 2; n++) {
+            if (names[n].count == 0) continue;
+            s64 at = lsp_rename_first_use(&texts, text, names[n]);
+            if (at < 0) continue;
+            Lsp_Rename_Unread *best = &found[n];
+            if (best->kind != LSP_REFUSE_NONE && lsp_key_order(f->key, best->key) > 0) continue;
+            best->key = string_copy(&s->scratch, f->key);
+            best->at = at;
+            if (table_get(&unchecked, f->key)) {
+                best->kind = LSP_REFUSE_WRITTEN_IF;
+            } else if (lsp_rename_excluded(s, f->key, f->path)) {
+                best->kind = LSP_REFUSE_WRITTEN_EXCLUDED;
+            } else {
+                best->kind = LSP_REFUSE_WRITTEN_UNREAD;
+            }
+            best->where = lsp_rename_where(s, l, best->key, f->path, text, at);
+        }
+    }
+    arena_free(&texts);
+    table_free(&listed);
+    table_free(&unchecked);
+    scan_result_free(&walked);
+    s32 n = found[0].kind != LSP_REFUSE_NONE ? 0 : 1;
+    if (found[n].kind == LSP_REFUSE_NONE) return false;
+    out->kind = found[n].kind;
+    out->name = names[n];
+    out->where = found[n].where;
+    return true;
+}
+
 // lsp_rename_answer's work, with `l` for the request's lookups.
 static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool *done) {
     *done = true;
@@ -4385,45 +4544,60 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
         lsp_rename_refuse(s, w->id, &r);
     } else if (!lsp_rename_others(s, l, w, programs, places, name, done)) {
         // Another program of a file it edits: waited for, or refused.
-    } else if (!w->has_new_name) {
-        Json_Writer jw = {};
-        lsp_begin_answer(&jw, w->id);
-        json_write_key(&jw, str("result"));
-        lsp_write_prepare_rename(&jw, lsp_position(place.text, word_start, s->encoding, place.from_disk),
-                                 lsp_position(place.text, word_end, s->encoding, place.from_disk), word);
-        json_end_object(&jw);
-        lsp_send_writer(s, &jw);
     } else {
-        // The new name's clashes in each program, Decision 6's order: in
-        // D's scope or among its members (or main made), in any program;
-        // then written where no check knows what it means; then a name the
-        // rename would make mean another declaration.
-        Lsp_Rename_Found clash = {};
-        clash.hit.kind = LSP_REFUSE_NONE;
-        for (s64 i = 0; i < programs.count; i++) {
-            const Lsp_Rename_Program *p = &programs.data[i];
-            Lsp_Rename_Hit hit = lsp_rename_clash(&s->scratch, p->answer->index, p->declaration, w->new_name, p->texts);
-            bool first_rules =
-                hit.kind == LSP_REFUSE_MAIN || hit.kind == LSP_REFUSE_SCOPE || hit.kind == LSP_REFUSE_MEMBER;
+        // The project's files no check read (lsp_rename_unread), walked
+        // once nothing is waited for, when D's name can mean it in any of
+        // them: the old name written there refuses at once; the new name,
+        // in its place among the clashes below.
+        Lsp_Refusal unread = {};
+        bool unread_use = lsp_rename_region(x, d).file < 0 &&
+                          lsp_rename_unread(s, l, d_path, name, w->new_name, &unread);
+        bool new_name_unread = unread_use && w->has_new_name && string_eq(unread.name, w->new_name);
+        if (unread_use && !new_name_unread) {
+            lsp_rename_refuse(s, w->id, &unread);
+        } else if (!w->has_new_name) {
+            Json_Writer jw = {};
+            lsp_begin_answer(&jw, w->id);
+            json_write_key(&jw, str("result"));
+            lsp_write_prepare_rename(&jw, lsp_position(place.text, word_start, s->encoding, place.from_disk),
+                                     lsp_position(place.text, word_end, s->encoding, place.from_disk), word);
+            json_end_object(&jw);
+            lsp_send_writer(s, &jw);
+        } else {
+            // The new name's clashes in each program, Decision 6's order:
+            // in D's scope or among its members (or main made), in any
+            // program; then written where no check knows what it means, in
+            // an #if branch, then in a file no check read; then a name the
+            // rename would make mean another declaration.
+            Lsp_Rename_Found clash = {};
+            clash.hit.kind = LSP_REFUSE_NONE;
+            for (s64 i = 0; i < programs.count; i++) {
+                const Lsp_Rename_Program *p = &programs.data[i];
+                Lsp_Rename_Hit hit =
+                    lsp_rename_clash(&s->scratch, p->answer->index, p->declaration, w->new_name, p->texts);
+                bool first_rules =
+                    hit.kind == LSP_REFUSE_MAIN || hit.kind == LSP_REFUSE_SCOPE || hit.kind == LSP_REFUSE_MEMBER;
+                bool first_rule = clash.hit.kind == LSP_REFUSE_MAIN || clash.hit.kind == LSP_REFUSE_SCOPE ||
+                                  clash.hit.kind == LSP_REFUSE_MEMBER;
+                bool better = clash.hit.kind == LSP_REFUSE_NONE || (first_rules && !first_rule);
+                if (hit.kind != LSP_REFUSE_NONE && better) clash = {p, hit};
+            }
             bool first_rule = clash.hit.kind == LSP_REFUSE_MAIN || clash.hit.kind == LSP_REFUSE_SCOPE ||
                               clash.hit.kind == LSP_REFUSE_MEMBER;
-            if (hit.kind != LSP_REFUSE_NONE && (clash.hit.kind == LSP_REFUSE_NONE || (first_rules && !first_rule))) {
-                clash = {p, hit};
+            if (first_rule) {
+                r = lsp_rename_refusal(s, l, clash.program, &clash.hit, name, w->new_name);
+            } else if (lsp_rename_first_finding(s, programs, w->new_name, false, &first)) {
+                r = lsp_rename_refusal(s, l, first.program, &first.hit, w->new_name, w->new_name);
+            } else if (new_name_unread) {
+                r = unread;
+            } else if (clash.hit.kind != LSP_REFUSE_NONE) {
+                r = lsp_rename_refusal(s, l, clash.program, &clash.hit, name, w->new_name);
             }
-        }
-        bool first_rule = clash.hit.kind == LSP_REFUSE_MAIN || clash.hit.kind == LSP_REFUSE_SCOPE ||
-                          clash.hit.kind == LSP_REFUSE_MEMBER;
-        if (first_rule) {
-            r = lsp_rename_refusal(s, l, clash.program, &clash.hit, name, w->new_name);
-        } else if (lsp_rename_first_finding(s, programs, w->new_name, false, &first)) {
-            r = lsp_rename_refusal(s, l, first.program, &first.hit, w->new_name, w->new_name);
-        } else if (clash.hit.kind != LSP_REFUSE_NONE) {
-            r = lsp_rename_refusal(s, l, clash.program, &clash.hit, name, w->new_name);
-        }
-        if (r.kind != LSP_REFUSE_NONE) {
-            lsp_rename_refuse(s, w->id, &r);
-        } else {
-            lsp_rename_edits(s, l, w, places, name);
+            if (r.kind != LSP_REFUSE_NONE) {
+                lsp_rename_refuse(s, w->id, &r);
+            } else {
+                lsp_rename_edits(s, l, w, places, name);
+            }
         }
     }
     array_free(&places);

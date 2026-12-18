@@ -25,7 +25,11 @@
 // answered after it; cancelled while it waits; past its deadline; its
 // document edited while it waits; with checking off; a check it asked for
 // that gives no index; shutdown while it waits; and params that aren't a
-// rename's, a new name that isn't one refused before any wait.
+// rename's, a new name that isn't one refused before any wait. Last, the
+// project's files no index lists: one no program reads that uses the old
+// name, or the new one, refuses, one that writes it in a comment alone
+// doesn't; one only an #if branch not taken loads refuses as that branch
+// would.
 
 #include "test.h"
 
@@ -1956,5 +1960,94 @@ TEST(lsp_rename_params) {
     rename_server_index(&t, RENAME_SERVER_EDITED);
     programs_run(t.server);
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 6, t.main, 1, 18, "extent")), rename_edited_answer(&t, 6));
+    checks_end(&t);
+}
+
+// ---------------------------------------------------------------------------
+// The project's files no check read (lsp.cpp's lsp_rename_unread): a walk
+// of the declaration's project, for a declaration whose name can mean it
+// in every project file
+
+// Begins a test of the server on the stand-in's program of main.rig and
+// world.rig (rename_server_begin), with `files` too, pairs of a relative
+// path and its text, written before the scan: each a program of its own
+// unless main.rig loads it, the stand-in giving it an empty index, which
+// lists no file.
+static void rename_unread_begin(Checks_Test *t, const char *name, const char *const *files, s64 count) {
+    checks_begin(t, name, "index", nullptr, "0");
+    programs_write(&t->arena, t->folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t->arena, t->folder, "world.rig", RENAME_SERVER_WORLD);
+    programs_write_all(&t->arena, t->folder, files, count);
+    rename_server_index(t, RENAME_SERVER_MAIN);
+    checks_initialize(t, "");
+    programs_run(t->server);
+}
+
+// The answer to request `id` renaming size to `new_name` in RENAME_SERVER_MAIN
+// and world.rig, its line break included.
+static const char *rename_main_answer(Checks_Test *t, s64 id, const char *new_name) {
+    String edits = string_printf(&t->arena,
+                                 "{\"changes\":{\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"%s\"}],\"" STR_FMT
+                                 "\":[{\"range\":%s,\"newText\":\"%s\"}]}}",
+                                 STR_ARG(lsp_uri_from_path(&t->arena, t->main)), nav_range(&t->arena, 1, 18, 1, 22),
+                                 new_name, STR_ARG(lsp_uri_from_path(&t->arena, t->world)),
+                                 nav_range(&t->arena, 0, 0, 0, 4), new_name);
+    return nav_answer(t, id, edits);
+}
+
+TEST(lsp_rename_unread_file) {
+    // main.rig's index lists main.rig and world.rig; old.rig writes size in
+    // a comment alone, which is no use of it, and stale.rig, a program of
+    // its own whose index lists nothing, uses it: a rename of size refuses,
+    // naming that use, and so does a prepareRename. With stale.rig gone
+    // from the disk, the rename's edits.
+    Checks_Test t;
+    const char *const files[] = {"old.rig", "// size\n", "stale.rig", "size + 1\n"};
+    rename_unread_begin(&t, "lsp_rename_unread_file", files, 4);
+    const char *refused = "'size' is also written at stale.rig:1, in a file no program here reads";
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")), rename_refused(&t, 3, refused));
+    String prepare = string_printf(&t.arena,
+                                   "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/prepareRename\",\"params\":"
+                                   "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":0,"
+                                   "\"character\":0}}}",
+                                   STR_ARG(lsp_uri_from_path(&t.arena, t.world)));
+    CHECK_STR(nav_ask(&t, prepare), rename_refused(&t, 4, refused));
+    CHECK(os_remove_tree(path_join(&t.arena, t.folder, str("stale.rig"))));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 5, t.main, 1, 18, "extent")), rename_main_answer(&t, 5, "extent"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_unchecked_file) {
+    // main.rig loads linux.rig in an #if branch it doesn't take, so its
+    // index lists linux.rig among its unchecked files, not its files:
+    // linux.rig's use of size refuses as one in such a branch would.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_unread_unchecked_file", "index", nullptr, "0");
+    const char *main = "#load \"world.rig\";\n#if false { #load \"linux.rig\"; }\nmain :: () { x := size; }\n";
+    programs_write(&t.arena, t.folder, "main.rig", main);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    programs_write(&t.arena, t.folder, "linux.rig", "area :: size * size;\n");
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, t.main, PROGRAM_MODE_PROGRAM));
+    String index = json_take(&t.arena, &w);
+    CHECK(contains(index, "\"unchecked_files\":[{\"path\":"));
+    checks_write_index(&t, "main", index);
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 2, 18, "extent")),
+              rename_refused(&t, 3, "'size' is also written at linux.rig:1, in an #if branch not checked here"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_new_name) {
+    // old.rig, which no program here reads, writes limit: a rename of size
+    // to limit refuses, naming it, as one to a name old.rig doesn't write
+    // doesn't.
+    Checks_Test t;
+    const char *const files[] = {"old.rig", "limit := 2;\n"};
+    rename_unread_begin(&t, "lsp_rename_unread_new_name", files, 2);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "limit")),
+              rename_refused(&t, 3, "'limit' is also written at old.rig:1, in a file no program here reads"));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.main, 1, 18, "extent")), rename_main_answer(&t, 4, "extent"));
     checks_end(&t);
 }

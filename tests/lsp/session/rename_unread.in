@@ -1,0 +1,14 @@
+// Rename in the folder rename_unread, with the exclude setting leaving
+// tests/ out: main.rig, the one program, loads shared.rig, which declares
+// size, and uses it; tests/old.rig loads shared.rig too and uses size, but
+// no program here reads it. A rename of size, and a prepareRename of it,
+// refuse, naming that use; a rename of main's local x, whose uses are in
+// its block alone, walks no file and is answered.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_unread","name":"rename_unread"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}},"initializationOptions":{"exclude":["tests/**"]}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_unread/shared.rig"},"position":{"line":0,"character":0},"newName":"extent"}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_unread/main.rig"},"position":{"line":1,"character":13},"newName":"y"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_unread/main.rig"},"position":{"line":1,"character":18}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
