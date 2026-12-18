@@ -1,6 +1,6 @@
 // Checks that editors.md's settings table lists the settings rig lsp reads,
 // no more and no fewer: the keys lsp_read_settings in src/lsp.cpp asks
-// json_get for, and the rows under editors.md's "## Settings" heading whose
+// json_get (or another call given `settings`) for, and the rows under editors.md's "## Settings" heading whose
 // first cell is a `key`. It prints each key only one of them has, or that
 // the page lists twice, and exits with status 1 if there is one, or if it
 // finds no keys in one of them, as when the function or the heading is
@@ -27,17 +27,47 @@ for (const file of [lspFile, editorsFile]) {
   }
 }
 
-// The keys the server reads: each json_get(settings, "KEY") in the body of
-// lsp_read_settings, from its first line to the next line that is a lone
-// '}', the function's end.
+// `text` with its comments taken out, its strings and characters kept, so
+// that a key named in a comment isn't taken for one the server reads.
+function withoutComments(text) {
+  let out = ''
+  for (let i = 0; i < text.length; ) {
+    if (text.startsWith('//', i)) {
+      while (i < text.length && text[i] !== '\n') i++
+    } else if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2)
+      i = end < 0 ? text.length : end + 2
+      out += ' '
+    } else if (text[i] === '"' || text[i] === "'") {
+      const quote = text[i]
+      let j = i + 1
+      while (j < text.length && text[j] !== quote && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1
+      out += text.slice(i, j + 1)
+      i = j + 1
+    } else {
+      out += text[i++]
+    }
+  }
+  return out
+}
+
+// The keys the server reads, in the body of lsp_read_settings, from its
+// first line to the next line that is a lone '}', the function's end, its
+// comments left out: the key of each json_get(OBJECT, "KEY"), and of any
+// other call that passes `settings, "KEY"`, a call written over several
+// lines too.
 function serverKeys() {
   const lines = readFileSync(lspFile, 'utf8').split(/\r?\n/)
   const start = lines.findIndex((line) => line.startsWith('static bool lsp_read_settings('))
   if (start < 0) return []
   let end = lines.indexOf('}', start)
   if (end < 0) end = lines.length
-  const body = lines.slice(start, end).join('\n')
-  return [...body.matchAll(/json_get\(settings, "([^"]*)"\)/g)].map((m) => m[1])
+  const body = withoutComments(lines.slice(start, end).join('\n'))
+  const keys = [
+    ...body.matchAll(/\bjson_get\(\s*\w+\s*,\s*"([^"]*)"\s*\)/g),
+    ...body.matchAll(/\bsettings\s*,\s*"([^"]*)"/g),
+  ].map((m) => m[1])
+  return [...new Set(keys)]
 }
 
 // The keys the page lists: the first cell of each row of the table under
