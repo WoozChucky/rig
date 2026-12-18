@@ -1,0 +1,43 @@
+// A #run whose result holds a string or a view whose data is null though
+// its count is above 0 fails (issue #325, spec 7.8): there are no bytes to
+// copy, as a zeroed one's has none once only its count is set. So does one
+// held in a struct, in an array, in a view of strings or as a tagged
+// union's member, a global's value and a #run in a body. A #modify block's
+// message and its constants are baked so too (spec 7.12). A union's bytes
+// aren't followed, a view of elements of no size reads none, and a count
+// of 0 none either: those bake.
+text :: () -> string { s: string; s.count = 3; return s; }
+view :: () -> []int { v: []int; v.count = 3; return v; }
+bytes :: () -> []u8 { v: []u8; v.count = 2; return v; }
+Holder :: struct { n: int; s: string; }
+held :: () -> Holder { h: Holder; h.s.count = 2; return h; }
+pair :: () -> [2]string { p: [2]string; p[1].count = 1; return p; }
+strings :: () -> []string { a := string.["x", "y"]; v: []string = a; v[1].data = null; return v; }
+Shape :: union #tagged { n: int; s: string; }
+tagged :: () -> Shape { s: string; s.count = 4; return .{s = s}; }
+Raw :: union { n: int; s: string; }
+raw :: () -> Raw { r: Raw; r.s.count = 4; return r; }
+Empty :: struct { }
+empties :: () -> []Empty { v: []Empty; v.count = 3; return v; }
+none :: () -> string { s: string; return s; }
+
+T :: #run text();
+V :: #run view();
+B :: #run bytes();
+H :: #run held();
+P :: #run pair();
+S :: #run strings();
+U :: #run tagged();
+R :: #run raw();
+E :: #run empties();
+N :: #run none();
+g := #run text();
+
+say :: (v: $T) #modify { m: string; m.count = 2; return false, m; } { }
+cut :: ($S: string) -> string #modify { S.data = null; return true; } { return S; }
+
+main :: () {
+    x := #run view();
+    say(1);
+    cut("x");
+}
