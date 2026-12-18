@@ -45,9 +45,27 @@
 // leave it so again. An odd number of 8-byte pushes then makes it a
 // multiple of 16; an even number needs the 8 bytes of padding first.
 // (Windows' 32 bytes of shadow space keep it so.)
+//
+// The arm64 thunk (macOS) does the same with its own instructions: it saves
+// x19 and x20 and the frame record (x29 and the return address in x30),
+// which macOS requires every function to keep, with x29 pointing at it;
+// lowers sp by the stack arguments rounded up to 16 bytes; copies them in,
+// the last word first; loads x0 to x7, v0 to v7 and x8; calls; stores x0,
+// x1 and v0 to v3; and restores sp from x29, then the saves.
 
 #include "thunk.h"
 
+#if THUNK_ARM64
+static_assert(offsetof(Thunk_Call, target) == 0);
+static_assert(offsetof(Thunk_Call, ints) == 8);
+static_assert(offsetof(Thunk_Call, floats) == 72);
+static_assert(offsetof(Thunk_Call, stack) == 136);
+static_assert(offsetof(Thunk_Call, stack_count) == 144);
+static_assert(offsetof(Thunk_Call, x8) == 152);
+static_assert(offsetof(Thunk_Call, x0) == 160);
+static_assert(offsetof(Thunk_Call, x1) == 168);
+static_assert(offsetof(Thunk_Call, v) == 176);
+#else
 static_assert(offsetof(Thunk_Call, target) == 0);
 static_assert(offsetof(Thunk_Call, ints) == 8);
 static_assert(offsetof(Thunk_Call, floats) == 56);
@@ -58,6 +76,7 @@ static_assert(offsetof(Thunk_Call, rax) == 144);
 static_assert(offsetof(Thunk_Call, xmm0) == 152);
 static_assert(offsetof(Thunk_Call, rdx) == 160);
 static_assert(offsetof(Thunk_Call, xmm1) == 168);
+#endif
 
 #ifdef _WIN32
 
@@ -187,17 +206,105 @@ rig_thunk_call:
     .popsection
 )asm");
 
-// On another processor (arm64) there's no thunk: the interpreter refuses
-// a C call there (interp_call_c).
+#elif THUNK_ARM64
+
+// The arm64 thunk, for Apple's AAPCS64. On entry x0 is the Thunk_Call.
+//
+// Unwind information on macOS is DWARF call frame information too, which
+// the assembler turns into the compact form where it can: .cfi_* after each
+// instruction that changes it. Mach-O names a C symbol with a leading _.
+// The saves are as clang lays out a function's: x19 and x20 as a pair, the
+// frame record above them, x29 pointing at it, so the frame address is
+// x29 + 16.
+asm(R"asm(
+    .text
+    .globl _rig_thunk_call
+    .p2align 2
+_rig_thunk_call:
+    .cfi_startproc                // the frame address is sp: nothing is on the stack yet
+    stp x20, x19, [sp, #-32]!     // save the caller's x19, and x20 beside it, as a pair
+    .cfi_def_cfa_offset 32        // now sp + 32
+    .cfi_offset w19, -24          // x19 is saved 24 below it
+    .cfi_offset w20, -32          // and x20 32 below
+    stp x29, x30, [sp, #16]       // the frame record: the caller's x29, and the return address
+    .cfi_offset w30, -8
+    .cfi_offset w29, -16
+    add x29, sp, #16              // x29: the frame record
+    .cfi_def_cfa w29, 16          // the frame address is x29 + 16 from here on, wherever sp goes
+    mov x19, x0                   // x19: the Thunk_Call, kept across the call
+    ldr x9, [x19, #144]           // x9: stack_count, the stack arguments' words
+    add x10, x9, #1
+    and x10, x10, #-2             // rounded up to an even number: sp stays 16-aligned
+    sub sp, sp, x10, lsl #3
+    ldr x11, [x19, #136]          // x11: stack, the stack arguments
+    cbz x9, 2f                    // none
+1:  sub x9, x9, #1                // the last word first, so the stack is touched from the top down
+    ldr x10, [x11, x9, lsl #3]
+    str x10, [sp, x9, lsl #3]
+    cbnz x9, 1b
+2:  ldp d0, d1, [x19, #72]        // floats[0..7]: the float arguments' registers, in order
+    ldp d2, d3, [x19, #88]
+    ldp d4, d5, [x19, #104]
+    ldp d6, d7, [x19, #120]
+    ldp x0, x1, [x19, #8]         // ints[0..7]: the integer arguments' registers, in order
+    ldp x2, x3, [x19, #24]
+    ldp x4, x5, [x19, #40]
+    ldp x6, x7, [x19, #56]
+    ldr x8, [x19, #152]           // x8: where C writes an aggregate result
+    ldr x9, [x19]
+    blr x9                        // call target
+    stp x0, x1, [x19, #160]       // x0 and x1: an integer result, or a struct's integer pieces
+    stp d0, d1, [x19, #176]       // v0 to v3: a float result, or an HFA's floats
+    stp d2, d3, [x19, #192]
+    sub sp, x29, #16              // drop the stack arguments, back to the saves
+    .cfi_def_cfa wsp, 32          // the frame address is sp + 32 again
+    ldp x29, x30, [sp, #16]       // restore the caller's x29 and the return address
+    ldp x20, x19, [sp], #32       // and x19 and x20
+    .cfi_def_cfa_offset 0         // sp as on entry
+    ret                           // back to the caller
+    .cfi_endproc                  // the function ends
+)asm");
+
+// On another processor (Linux on arm64) there's no thunk: the interpreter
+// refuses a C call there (interp_call_c).
+
+#endif
+
+#if THUNK_ARM64
+
+// The bytes a value of IR type `type` takes on the stack on macOS, where
+// each takes its own size: an i1 or i8 1, an i16 2, an i32 or f32 4, any
+// other 8.
+static s64 thunk_size(Ir_Type type) {
+    switch (type) {
+    case IR_I1:
+    case IR_I8: return 1;
+    case IR_I16: return 2;
+    case IR_I32:
+    case IR_F32: return 4;
+    default: return 8;
+    }
+}
+
+// Puts v's low `size` bytes on the stack at the next offset from *offset
+// aligned to `align`, the bytes skipped 0, and moves *offset past them.
+// The stack grows a word at a time, each new one 0.
+static void thunk_stack_put(Array<u64> *stack, s64 *offset, s64 align, u64 v, s64 size) {
+    s64 at = (*offset + align - 1) / align * align;
+    while (stack->count * 8 < at + size) array_add(stack, (u64)0);
+    memcpy((u8 *)stack->data + at, &v, (size_t)size);
+    *offset = at + size;
+}
 
 #endif
 
 #ifndef _WIN32
 
 // An s8 or s16 argument sign-extended to the whole register or 8-byte
-// stack slot. The backend marks such a parameter signext on Linux
-// (llvm_backend.cpp's extension_attribute), as clang does, and clang-built
-// code relies on it: a callee may use the 32-bit register as it is. An
+// stack slot. The backend marks such a parameter signext on Linux and
+// macOS (llvm_backend.cpp's extension_attribute), as clang does, and
+// clang-built code relies on it: a callee may use the 32-bit register as it
+// is. An
 // unsigned one is zero-extended already, being canonical. (v ^ sign) - sign
 // copies the top bit up in unsigned arithmetic, as interp.cpp's
 // interp_signed does.
@@ -209,13 +316,60 @@ static u64 thunk_widen(u64 v, Ir_Type type, Ir_Ext ext) {
 
 #endif
 
-void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const Ir_Ext *exts, const s64 *byvals,
-                 const u64 *values, s64 count, Array<u64> *stack) {
+void thunk_place(Thunk_Call *call, const Thunk_Argument *args, s64 count, Array<u64> *stack) {
     memset(call->ints, 0, sizeof call->ints);
     memset(call->floats, 0, sizeof call->floats);
-    call->vector_count = 0;
     stack->count = 0;
-#ifdef _WIN32
+#if THUNK_ARM64
+    // Integers and floats counted apart, eight registers each; once a kind's
+    // run out, its arguments go on the stack in order, each at its own
+    // size's alignment and taking only its size. Every variadic argument
+    // goes on the stack, at an 8-aligned offset, in 8 bytes, whatever
+    // registers are free: C's va_arg reads it there. A narrow signed integer
+    // is widened, which Apple's convention asks of the caller (to 32 bits;
+    // all 64 here). A struct by value is its pieces, or a ptr to a copy
+    // (C_PASS_REFERENCE): never a byval. The pieces C takes as one, a block
+    // (an HFA's floats, or a struct's two i64s), go in that many registers
+    // of their kind in a row when that many are left; otherwise on the stack
+    // whole, packed at their own size, and that kind's registers are all
+    // used up: no later argument of it takes one. The sret pointer goes in
+    // x8 and takes none of x0 to x7.
+    call->x8 = 0;
+    s64 ints = 0, floats = 0, offset = 0;
+    for (s64 i = 0; i < count; i++) {
+        const Thunk_Argument *arg = &args[i];
+        RIG_ASSERT(arg->byval == 0);
+        bool is_float = ir_is_float(arg->type);
+        u64 v = is_float ? arg->value : thunk_widen(arg->value, arg->type, arg->ext);
+        if (arg->sret) {
+            call->x8 = v;
+        } else if (arg->variadic) {
+            thunk_stack_put(stack, &offset, 8, v, 8);
+        } else if (arg->block > 0) {
+            RIG_ASSERT(i + arg->block <= count);
+            s64 *used = is_float ? &floats : &ints;
+            u64 *regs = is_float ? call->floats : call->ints;
+            for (s64 k = i; k < i + arg->block; k++) RIG_ASSERT(ir_is_float(args[k].type) == is_float);
+            if (*used + arg->block <= 8) {
+                for (s64 k = i; k < i + arg->block; k++) regs[(*used)++] = args[k].value;
+            } else {
+                *used = 8;
+                for (s64 k = i; k < i + arg->block; k++) {
+                    s64 size = thunk_size(args[k].type);
+                    thunk_stack_put(stack, &offset, size, args[k].value, size);
+                }
+            }
+            i += arg->block - 1;
+        } else if (is_float && floats < 8) {
+            call->floats[floats++] = v;
+        } else if (!is_float && ints < 8) {
+            call->ints[ints++] = v;
+        } else {
+            s64 size = thunk_size(arg->type);
+            thunk_stack_put(stack, &offset, size, v, size);
+        }
+    }
+#elif defined(_WIN32)
     // By position: argument i < 4 in the i-th integer register, or the i-th
     // xmm register for a float. A float goes in both: a variadic callee
     // (printf) reads it from the integer register, a fixed parameter from
@@ -224,15 +378,17 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     // go as they are. A struct is never byval here: C passes one of 1, 2, 4
     // or 8 bytes as an integer and any other as a ptr to a copy (c_abi.h).
     for (s64 i = 0; i < count; i++) {
-        RIG_ASSERT(byvals[i] == 0);
+        const Thunk_Argument *arg = &args[i];
+        RIG_ASSERT(arg->byval == 0);
         if (i < 4) {
-            call->ints[i] = values[i];
-            if (ir_is_float(types[i])) call->floats[i] = values[i];
+            call->ints[i] = arg->value;
+            if (ir_is_float(arg->type)) call->floats[i] = arg->value;
         } else {
-            array_add(stack, values[i]);
+            array_add(stack, arg->value);
         }
     }
 #else
+    call->vector_count = 0;
     // Integers and floats counted apart: each takes the next register of
     // its kind while there is one, and the stack once they run out, in the
     // order of the arguments, whatever kind went there before. A byval
@@ -243,21 +399,22 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     // above 8, so no slot needs padding before it.
     s64 ints = 0, floats = 0;
     for (s64 i = 0; i < count; i++) {
-        if (byvals[i] > 0) {
-            const u8 *bytes = (const u8 *)(uintptr_t)values[i];
-            for (s64 at = 0; at < byvals[i]; at += 8) {
+        const Thunk_Argument *arg = &args[i];
+        if (arg->byval > 0) {
+            const u8 *bytes = (const u8 *)(uintptr_t)arg->value;
+            for (s64 at = 0; at < arg->byval; at += 8) {
                 u64 slot = 0;
-                memcpy(&slot, bytes + at, (size_t)(byvals[i] - at < 8 ? byvals[i] - at : 8));
+                memcpy(&slot, bytes + at, (size_t)(arg->byval - at < 8 ? arg->byval - at : 8));
                 array_add(stack, slot);
             }
-        } else if (ir_is_float(types[i])) {
+        } else if (ir_is_float(arg->type)) {
             if (floats < 8) {
-                call->floats[floats++] = values[i];
+                call->floats[floats++] = arg->value;
             } else {
-                array_add(stack, values[i]);
+                array_add(stack, arg->value);
             }
         } else {
-            u64 v = thunk_widen(values[i], types[i], exts[i]);
+            u64 v = thunk_widen(arg->value, arg->type, arg->ext);
             if (ints < 6) {
                 call->ints[ints++] = v;
             } else {
@@ -299,14 +456,23 @@ void thunk_results(Thunk_Call *call, const Ir_Param *results, s64 count, u64 *ou
     // first integer piece in rax and its second in rdx, its first float
     // piece in xmm0 and its second in xmm1, whichever kind comes first
     // (SysV's {double, long} is xmm0 then rax). A lone result is rax or
-    // xmm0, on both conventions.
-    RIG_ASSERT(count >= 0 && count <= 2);
-    u64 ints[2] = {call->rax, call->rdx};
-    u64 floats[2] = {call->xmm0, call->xmm1};
+    // xmm0, on both conventions. On macOS: x0 and x1, and v0 to v3, an
+    // HFA's floats.
+#if THUNK_ARM64
+    u64 ints[] = {call->x0, call->x1};
+    u64 floats[] = {call->v[0], call->v[1], call->v[2], call->v[3]};
+#else
+    u64 ints[] = {call->rax, call->rdx};
+    u64 floats[] = {call->xmm0, call->xmm1};
+#endif
+    RIG_ASSERT(count >= 0 && count <= THUNK_MAX_RESULTS);
     s64 next_int = 0, next_float = 0;
     for (s64 i = 0; i < count; i++) {
         Ir_Type type = results[i].type;
-        u64 reg = ir_is_float(type) ? floats[next_float++] : ints[next_int++];
+        bool is_float = ir_is_float(type);
+        RIG_ASSERT(is_float ? next_float < (s64)(sizeof floats / sizeof floats[0])
+                            : next_int < (s64)(sizeof ints / sizeof ints[0]));
+        u64 reg = is_float ? floats[next_float++] : ints[next_int++];
         out[i] = thunk_bits(reg, type);
     }
 }

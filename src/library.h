@@ -84,8 +84,9 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
                   Library_Files *files);
 
 // A #system_library NAME's file, which is always dynamic. macOS's rules:
-// the SDK's stub of it, host->sdk/usr/lib/libNAME.tbd, which a #run can't
-// load (run_file is empty). Windows' rules: NAME.dll in
+// the SDK's stub of it, host->sdk/usr/lib/libNAME.tbd, whose install name
+// (tbd_install_name) is what a #run loads, run_file; empty when it has
+// none, or can't be read. Windows' rules: NAME.dll in
 // host->system_directory. Linux's: in each of
 // host->linux_directories in order, libNAME.so, or else libNAME.so.N, N one
 // or more digits and no more (the name ldconfig gives a library, so
@@ -97,6 +98,10 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
 // can't be read is no script: its run_file is itself, so the loader says
 // why. *files is set whole.
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
+
+// The install name a text-based stub (.tbd) gives its library: the value
+// of the first `install-name:` key, quotes removed; empty without one.
+String tbd_install_name(String text);
 
 // What was looked for, for a message saying a library wasn't found:
 // files->looked joined by "and" ("lib/raylib.lib and lib/raylib.dll"), and

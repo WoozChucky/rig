@@ -1228,9 +1228,21 @@ void os_flush_streams_on_crash() {
 // interp_c_functions.cpp gives instead. dlsym finds data too (stdout,
 // environ): the interpreter calls what a #foreign declaration names, as the
 // linker would link it.
+//
+// On macOS the C library and its maths are both libSystem.B.dylib, which
+// the compiler is linked with as every program is (10.6): one handle, and
+// dlsym on it searches what libSystem re-exports, libsystem_c's functions
+// and libsystem_m's alike. libc++, which the compiler loads too, isn't
+// among them. atexit and pthread_atfork are interp_c_functions.cpp's, as
+// on Linux.
 void *os_find_c_function(String name) {
+#ifdef __APPLE__
+    static void *libc = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    static void *libm = nullptr;
+#else
     static void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
     static void *libm = dlopen("libm.so.6", RTLD_LAZY | RTLD_NOLOAD);
+#endif
     Arena scratch = arena_make(1024);
     const char *c_name = string_cstr(&scratch, name);
     void *f = libc ? dlsym(libc, c_name) : nullptr;
