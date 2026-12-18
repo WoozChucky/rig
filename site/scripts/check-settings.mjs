@@ -1,11 +1,12 @@
 // Checks that editors.md's settings table lists the settings rig lsp reads,
 // no more and no fewer: the keys lsp_read_settings in src/lsp.cpp asks
-// json_get (or another call given `settings`) for, and the rows under editors.md's "## Settings" heading whose
-// first cell is a `key`. It prints each key only one of them has, or that
-// the page lists twice, and exits with status 1 if there is one, or if it
-// finds no keys in one of them, as when the function or the heading is
-// renamed. Run before `vitepress build`, so a server change that adds a
-// setting fails the build until the page has it.
+// json_get (or another call given `settings`) for, and the rows under
+// editors.md's "## Settings" heading whose first cell is a `key`. It
+// prints each key only one of them has, or that the page lists twice, and
+// exits with status 1 if there is one, or if it finds no keys in one of
+// them, as when the function or the heading is renamed. Run before
+// `vitepress build`, so a server change that adds a setting fails the
+// build until the page has it.
 // The two files can be given, `node scripts/check-settings.mjs [LSP_CPP]
 // [EDITORS_MD]`, to see it fail on copies of them.
 import { existsSync, readFileSync } from 'node:fs'
@@ -52,13 +53,15 @@ function withoutComments(text) {
 }
 
 // The keys the server reads, in the body of lsp_read_settings, from its
-// first line to the next line that is a lone '}', the function's end, its
-// comments left out: the key of each json_get(OBJECT, "KEY"), and of any
-// other call that passes `settings, "KEY"`, a call written over several
-// lines too.
+// first line (the definition's, not a declaration's, which ends in ';') to
+// the next line that is a lone '}', the function's end, its comments left
+// out: the key of each json_get(OBJECT, "KEY"), and of any other call that
+// passes `settings, "KEY"`, a call written over several lines too.
 function serverKeys() {
   const lines = readFileSync(lspFile, 'utf8').split(/\r?\n/)
-  const start = lines.findIndex((line) => line.startsWith('static bool lsp_read_settings('))
+  const start = lines.findIndex(
+    (line) => line.startsWith('static bool lsp_read_settings(') && !line.trimEnd().endsWith(';'),
+  )
   if (start < 0) return []
   let end = lines.indexOf('}', start)
   if (end < 0) end = lines.length
@@ -89,7 +92,7 @@ const server = serverKeys()
 const page = pageKeys()
 const problems = []
 if (server.length === 0) {
-  problems.push(`found no settings in ${lspName}: no json_get(settings, "KEY") in lsp_read_settings, or no lsp_read_settings`)
+  problems.push(`found no settings in ${lspName}: no json_get(OBJECT, "KEY") or call given settings, "KEY" in lsp_read_settings, or no lsp_read_settings`)
 }
 if (page.length === 0) {
   problems.push(`found no settings in ${editorsName}: no row starting with a \`key\` under "## Settings", or no "## Settings"`)
