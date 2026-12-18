@@ -31,3 +31,6 @@
 /editors/vscode/out/
 # Release archives (scripts/package_linux.sh, package_windows.bat)
 /dist/
+# The benchmarks' programs and data, which bench/bench.rig builds and
+# writes there
+/bench/.out/

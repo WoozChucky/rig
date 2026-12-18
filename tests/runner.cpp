@@ -402,7 +402,11 @@
 // `examples/'s programs check`: `RIG check examples/NAME.rig` must print
 // nothing and exit 0 for each, the message naming the first that doesn't.
 // They're checked, never run, as raylib_window's window stays open until
-// it's closed. Then raylib_scope_test, reported as `raylib's system
+// it's closed. Then bench/'s programs (bench_test), reported as `bench/'s
+// programs check`: `RIG check bench/NAME.rig` likewise for each, the
+// benchmarks' driver and their Rig sides, never run, and then `RIG test
+// bench/bench.rig`, the driver's tests, which must exit 0 and write nothing
+// to stderr. Then raylib_scope_test, reported as `raylib's system
 // libraries are the module's own`: `RIG check
 // .build/tests/raylib/scope.rig`, a program that imports raylib and names
 // the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
@@ -11840,6 +11844,51 @@ static String examples_test(Arena *a, String rig) {
     return why;
 }
 
+// bench/'s programs, the benchmarks' driver and each pair's Rig side, each
+// `RIG check bench/NAME.rig`, which must print nothing and exit 0, as
+// examples_test checks examples/'s, so that a change to rig or to Basic
+// that breaks one fails here rather than at the next hand run. None is
+// run, being minutes of work; but the driver's tests are, `RIG test
+// bench/bench.rig` from the root, which must exit 0 and write nothing to
+// stderr (what it prints isn't compared, so a test added there needs no
+// change here). {} when all of that holds; otherwise the first that
+// doesn't, and why.
+static String bench_test(Arena *a, String rig) {
+    Array<String> names = {};
+    if (!os_list_directory(a, str("bench"), &names)) {
+        return string_printf(a, "can't list bench: " STR_FMT, STR_ARG(os_error_message(a)));
+    }
+    String why = {};
+    s64 checked = 0;
+    for (s64 i = 0; i < names.count && !why.count; i++) {
+        String name = names[i];
+        if (!ends_with(name, ".rig")) continue;
+        checked++;
+        String file = string_printf(a, "bench/" STR_FMT, STR_ARG(name));
+        Process_Result r = {};
+        if (!run_check(a, rig, file, false, {}, {}, &r, &why)) break;
+        why = expect_result(a, string_cstr(a, string_printf(a, "rig check " STR_FMT, STR_ARG(file))), &r, 0, {}, {});
+    }
+    array_free(&names);
+    if (!why.count && !checked) return str("bench holds no .rig");
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("bench/bench.rig"));
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (started && (ran.exit_code != 0 || ran.err.count)) {
+        why = with_stderr(a,
+                          string_printf(a, "rig test bench/bench.rig exited with " STR_FMT "; its stdout:\n" STR_FMT,
+                                        STR_ARG(exit_code_text(a, ran.exit_code)), STR_ARG(ran.out)),
+                          ran.err);
+    }
+    return why;
+}
+
 // raylib's system libraries are module.rig's own, #scope_module (spec
 // 10.11), so a program that imports raylib doesn't see them: `RIG check
 // .build/tests/raylib/scope.rig`, a program naming the host's gdi32 or X11
@@ -11970,7 +12019,8 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
-// then examples/'s programs, checked (examples_test), a program naming
+// then examples/'s programs, checked (examples_test), bench/'s, checked,
+// and the benchmark driver's tests (bench_test), a program naming
 // raylib's system libraries (raylib_scope_test), and the README's PI clash
 // with Basic and its fix (raylib_basic_pi_test), which need no library's
 // files, so they're checked whatever raylib_unavailable says; on Linux,
@@ -11993,6 +12043,8 @@ static void add_raylib_tests(Job_List *list) {
     });
     add_test(list, "examples/'s programs check", "raylib",
              [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
+    add_test(list, "bench/'s programs check", "raylib",
+             [](Job *job, Arena *a) { job_report(job, bench_test(a, runner_rig)); });
     add_test(list, "raylib's system libraries are the module's own", "raylib",
              [](Job *job, Arena *a) { job_report(job, raylib_scope_test(a, runner_rig)); });
     add_test(list, "raylib's PI and Basic's clash, and R.PI names raylib's", "raylib",
