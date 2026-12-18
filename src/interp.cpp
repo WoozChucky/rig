@@ -371,9 +371,18 @@ static Arena interp_loaded_paths;
 // linker script, with no libNAME.so.N beside it to load instead:
 //   #run can't call 'f': foo's dynamic library /usr/lib/x86_64-linux-gnu/libfoo.so can't be loaded:
 //   it isn't an ELF file, and there's no libfoo.so.N beside it
-// (on one line).
+// (on one line). A macOS system library's SDK stub may name no file to
+// load (system_library_find):
+//   #run can't call 'f': foo's dynamic library SDK/usr/lib/libfoo.tbd names no file to load (it has
+//   no install-name)
 static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Library *library, String c_name,
                                  const Library_Files *files) {
+    if (files->dynamic_file.count && library->is_system && host->macos) {
+        return string_printf(a,
+                             "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
+                             " names no file to load (it has no install-name)",
+                             STR_ARG(c_name), STR_ARG(library->name), STR_ARG(files->dynamic_file));
+    }
     if (files->dynamic_file.count) {
         return string_printf(a,
                              "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT

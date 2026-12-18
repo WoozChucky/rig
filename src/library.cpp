@@ -179,10 +179,18 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
         return;
     }
     if (host->macos) {
+        // A #run loads the file the stub's install name names, which dlopen
+        // finds in the system's shared cache, though no such file is on
+        // disk. A stub that can't be read, or names none, leaves run_file
+        // empty, and a #run says so (interp_no_run_file).
         String file = string_printf(a, "lib" STR_FMT ".tbd", STR_ARG(name));
         array_add(&files->looked, file);
         String path = path_join(a, path_join(a, path_join(a, host->sdk, str("usr")), str("lib")), file);
-        if (host->sdk.count && os_is_file(path)) files->dynamic_file = path;
+        if (host->sdk.count && os_is_file(path)) {
+            files->dynamic_file = path;
+            String text = {};
+            if (os_read_file(a, path, &text)) files->run_file = tbd_install_name(text);
+        }
         return;
     }
     String plain = string_printf(a, "lib" STR_FMT ".so", STR_ARG(name));
@@ -209,6 +217,35 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
             return;
         }
     }
+}
+
+String tbd_install_name(String text) {
+    // A stub is YAML, one key to a line; a document's own keys start at
+    // the line's start. Its later documents are the libraries it
+    // re-exports, so the first install-name is its own.
+    static const char key[] = "install-name:";
+    const s64 key_count = (s64)sizeof key - 1;
+    for (s64 at = 0; at < text.count;) {
+        s64 end = at;
+        while (end < text.count && text.data[end] != '\n') end++;
+        String line = string_slice(text, at, end - at);
+        if (line.count >= key_count && memcmp(line.data, key, (size_t)key_count) == 0) {
+            s64 first = key_count, last = line.count;
+            while (first < last && (line.data[first] == ' ' || line.data[first] == '\t')) first++;
+            while (last > first && (line.data[last - 1] == ' ' || line.data[last - 1] == '\t' ||
+                                    line.data[last - 1] == '\r')) {
+                last--;
+            }
+            char quote = (char)line.data[first];
+            if (last - first >= 2 && (quote == '\'' || quote == '"') && line.data[last - 1] == quote) {
+                first++;
+                last--;
+            }
+            return string_slice(line, first, last - first);
+        }
+        at = end + 1;
+    }
+    return {};
 }
 
 String library_looked_text(Arena *a, const Library_Host *host, const Library_Files *files, bool system) {

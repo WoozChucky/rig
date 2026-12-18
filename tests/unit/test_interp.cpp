@@ -4790,6 +4790,29 @@ TEST(interp_system_library_script_only) {
     arena_free(&a);
 }
 
+TEST(interp_no_run_file_on_macos) {
+    // A macOS system library whose SDK stub names no file to load: the
+    // message names the stub and says what it lacks. macOS's rules, in a
+    // directory of the test's own, on any host.
+    Arena a = arena_make();
+    String dir = interp_test_library_directory(&a, "no_run_file_on_macos");
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk = dir;
+    String stub = path_join(&a, path_join(&a, path_join(&a, dir, str("usr")), str("lib")), str("libz.tbd"));
+    CHECK(os_make_directories(path_join(&a, path_join(&a, dir, str("usr")), str("lib"))));
+    CHECK(os_write_file(stub, str("--- !tapi-tbd\ntbd-version:     4\n")));
+    Ir_Library library = {str("z"), str("z"), true};
+    Library_Files files = {};
+    system_library_find(&a, &host, str("z"), &files);
+    String expected = string_printf(
+        &a, "#run can't call 'f': z's dynamic library " STR_FMT " names no file to load (it has no install-name)",
+        STR_ARG(stub));
+    CHECK_STR(interp_no_run_file(&a, &host, &library, str("f"), &files), string_cstr(&a, expected));
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
 #ifndef _WIN32
 TEST(interp_system_library_glibc) {
     // On Linux a system library's function that its file doesn't export is
@@ -4797,7 +4820,8 @@ TEST(interp_system_library_glibc) {
     // program's linker finds it there (spec 10.8): since glibc 2.34
     // libpthread.so.0 holds none of its functions, pthread_self among them,
     // which are libc.so.6's; m's strlen is libc's too. A name glibc doesn't
-    // have either still names the library's file.
+    // have either still names the library's file. On macOS m's and
+    // pthread's SDK stubs both name libSystem.B.dylib, which has them all.
     Arena a = arena_make();
     Library_Host host = library_host_rules(&a);
     Library_Files files = {};

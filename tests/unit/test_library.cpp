@@ -651,7 +651,31 @@ TEST(system_library_find_takes_the_sdks_tbd) {
     CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "sdk/usr/lib/libz.tbd")));
     CHECK_STR(files.run_file, "");
     array_free(&files.looked);
+    // A #run loads the file the stub's install-name names, which dlopen
+    // finds in the system's shared cache.
+    library_test_write(&a, dir, "sdk/usr/lib/libz.tbd",
+                       str("--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n"
+                           "install-name:    '/usr/lib/libz.1.dylib'\n"));
+    system_library_find(&a, &host, str("z"), &files);
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "sdk/usr/lib/libz.tbd")));
+    CHECK_STR(files.run_file, "/usr/lib/libz.1.dylib");
+    array_free(&files.looked);
     arena_free(&a);
+}
+
+TEST(tbd_install_name_takes_the_first) {
+    // The first install-name: key's value, its quotes taken off, single or
+    // double or none; a stub's later documents name the libraries it
+    // re-exports. None: empty.
+    CHECK_STR(tbd_install_name(str("--- !tapi-tbd\ntbd-version:     4\ninstall-name:    '/usr/lib/libz.1.dylib'\n")),
+              "/usr/lib/libz.1.dylib");
+    CHECK_STR(tbd_install_name(str("install-name: \"/usr/lib/a.dylib\"\n")), "/usr/lib/a.dylib");
+    CHECK_STR(tbd_install_name(str("install-name: /usr/lib/b.dylib\r\n")), "/usr/lib/b.dylib");
+    CHECK_STR(tbd_install_name(str("install-name: '/a.dylib'\n--- !tapi-tbd\ninstall-name: '/b.dylib'\n")),
+              "/a.dylib");
+    CHECK_STR(tbd_install_name(str("install-name: '/last.dylib'")), "/last.dylib");
+    CHECK_STR(tbd_install_name(str("--- !tapi-tbd\n")), "");
+    CHECK_STR(tbd_install_name(str("")), "");
 }
 
 TEST(system_library_linux) {
