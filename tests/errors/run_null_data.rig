@@ -19,6 +19,7 @@ Raw :: union { n: int; s: string; }
 raw :: () -> Raw { r: Raw; r.s.count = 4; return r; }
 Empty :: struct { }
 empties :: () -> []Empty { v: []Empty; v.count = 3; return v; }
+zeros :: () -> [][0]int { v: [][0]int; v.count = 3; return v; }
 none :: () -> string { s: string; return s; }
 
 T :: #run text();
@@ -30,6 +31,7 @@ S :: #run strings();
 U :: #run tagged();
 R :: #run raw();
 E :: #run empties();
+Z :: #run zeros();
 N :: #run none();
 g := #run text();
 

@@ -1,0 +1,22 @@
+// A #run whose result holds null data bakes when there's nothing to copy
+// (issue #325, spec 7.8): a view of elements of no size, an empty struct's
+// or a [0]T's, reads none and keeps its count; a null string with a count
+// of 0 is an empty one; a union's bytes are baked as they are, a string
+// member's count among them, its null data not followed.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Empty :: struct { }
+empties :: () -> []Empty { v: []Empty; v.count = 3; return v; }
+zeros :: () -> [][0]int { v: [][0]int; v.count = 5; return v; }
+none :: () -> string { s: string; return s; }
+Raw :: union { n: int; s: string; }
+raw :: () -> Raw { r: Raw; r.s.count = 4; return r; }
+
+E :: #run empties();
+Z :: #run zeros();
+N :: #run none();
+R :: #run raw();
+
+main :: () {
+    printf("%lld %lld %lld %lld\n", E.count, Z.count, N.count, R.s.count);
+}

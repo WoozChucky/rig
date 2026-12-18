@@ -1,35 +1,35 @@
-tests/errors/run_null_data.rig:24:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:25:6: error: #run failed: its result holds a string with a count but no data
     T :: #run text();
          ^
-tests/errors/run_null_data.rig:25:6: error: #run failed: its result holds a view with a count but no data
+tests/errors/run_null_data.rig:26:6: error: #run failed: its result holds a view with a count but no data
     V :: #run view();
          ^
-tests/errors/run_null_data.rig:26:6: error: #run failed: its result holds a view with a count but no data
+tests/errors/run_null_data.rig:27:6: error: #run failed: its result holds a view with a count but no data
     B :: #run bytes();
          ^
-tests/errors/run_null_data.rig:27:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:28:6: error: #run failed: its result holds a string with a count but no data
     H :: #run held();
          ^
-tests/errors/run_null_data.rig:28:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:29:6: error: #run failed: its result holds a string with a count but no data
     P :: #run pair();
          ^
-tests/errors/run_null_data.rig:29:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:30:6: error: #run failed: its result holds a string with a count but no data
     S :: #run strings();
          ^
-tests/errors/run_null_data.rig:30:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:31:6: error: #run failed: its result holds a string with a count but no data
     U :: #run tagged();
          ^
-tests/errors/run_null_data.rig:34:6: error: #run failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:36:6: error: #run failed: its result holds a string with a count but no data
     g := #run text();
          ^
-tests/errors/run_null_data.rig:36:16: error: #modify failed: its result holds a string with a count but no data
+tests/errors/run_null_data.rig:38:16: error: #modify failed: its result holds a string with a count but no data
     say :: (v: $T) #modify { m: string; m.count = 2; return false, m; } { }
                    ^
-    in 'say' with T = int, called at tests/errors/run_null_data.rig:41:5
-tests/errors/run_null_data.rig:37:31: error: #modify failed: its result holds a string with a count but no data
+    in 'say' with T = int, called at tests/errors/run_null_data.rig:43:5
+tests/errors/run_null_data.rig:39:31: error: #modify failed: its result holds a string with a count but no data
     cut :: ($S: string) -> string #modify { S.data = null; return true; } { return S; }
                                   ^
-    in 'cut' with S = "x", called at tests/errors/run_null_data.rig:42:5
-tests/errors/run_null_data.rig:40:10: error: #run failed: its result holds a view with a count but no data
+    in 'cut' with S = "x", called at tests/errors/run_null_data.rig:44:5
+tests/errors/run_null_data.rig:42:10: error: #run failed: its result holds a view with a count but no data
         x := #run view();
              ^

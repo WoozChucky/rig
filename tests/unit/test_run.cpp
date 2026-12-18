@@ -719,22 +719,25 @@ TEST(run_negative_counts_are_refused) {
 TEST(run_null_data_with_a_count_is_refused) {
     // A view or a string whose data is null though its count is above 0
     // has no bytes to copy (issue #325): its #run fails, where reading
-    // them crashed the compiler. A view of elements of no size reads
-    // none, and bakes, as does a null string with a count of 0.
+    // them crashed the compiler. A view of elements of no size, an empty
+    // struct's or a [0]T's, reads none, and bakes, as does a null string
+    // with a count of 0.
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
                            "text :: () -> string { s : string; s.count = 3; return s; }\n"
                            "view :: () -> []int { v : []int; v.count = 2; return v; }\n"
                            "E :: struct { }\n"
                            "empties :: () -> []E { v : []E; v.count = 3; return v; }\n"
+                           "zeros :: () -> [][0]int { v : [][0]int; v.count = 3; return v; }\n"
                            "none :: () -> string { s : string; return s; }\n"
                            "T :: #run text();\n"
                            "V :: #run view();\n"
                            "M :: #run empties();\n"
+                           "Z :: #run zeros();\n"
                            "N :: #run none();\n"
                            "main :: () { }\n"),
-              "6:6: #run failed: its result holds a string with a count but no data\n"
-              "7:6: #run failed: its result holds a view with a count but no data\n");
+              "7:6: #run failed: its result holds a string with a count but no data\n"
+              "8:6: #run failed: its result holds a view with a count but no data\n");
     arena_free(&a);
 }
 
