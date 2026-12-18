@@ -1802,6 +1802,16 @@ TEST(lsp_callees) {
     Lsp_Edit typed = {10, 10, 7};
     CHECK_EQ(lsp_callee(&a, x, 0, names, &typed, 1, &b, call.callee_last, call.open), 1);
     lsp_before_free(&b);
+    // An edit between the callee's head and its `(`, both untouched, as a
+    // member retyped in `J.json_text(` once `J.json_parse(` is: the range
+    // maps back, but what it calls may not be the check's, so by the
+    // names. Here a space typed after g.
+    text = str("x :=        g (1, ");
+    lsp_before(&a, text, text.count, &b);
+    CHECK(lsp_call_at(&b, &call));
+    Lsp_Edit spaced = {13, 13, 1};
+    CHECK_EQ(lsp_callee(&a, x, 0, names, &spaced, 1, &b, call.callee_last, call.open), 1);
+    lsp_before_free(&b);
     array_free(&names);
     lsp_index_free(x);
     arena_free(&a);
