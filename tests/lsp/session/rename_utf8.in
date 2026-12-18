@@ -1,0 +1,11 @@
+// rename_refusals.in's folder, with a client that offers UTF-8 positions:
+// prepareRename on tally, after an é, two bytes, at its start and at its
+// end, bytes 15-20 of line 22; then tally to count, both edits in bytes too.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_refusals","name":"rename_refusals"}],"capabilities":{"general":{"positionEncodings":["utf-8"]},"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":15}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":20}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":36},"newName":"count"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

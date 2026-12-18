@@ -573,8 +573,9 @@ const s64 LSP_REQUEST_CANCELLED = -32800;
 const s64 LSP_REQUEST_FAILED = -32803;
 
 // The most directories a rename's walk of a project lists
-// (lsp_rename_unread), those the exclude setting leaves out not counted
-// (walk_project). It runs on the main thread, which answers nothing
+// (lsp_rename_unread), and apart from them the most of those the exclude
+// setting leaves out (walk_project), so a project's own aren't refused
+// for an excluded tree's. It runs on the main thread, which answers nothing
 // meanwhile: a project as big as a home directory, a lone file's there,
 // refuses instead of holding every request up while it's walked.
 const s64 RENAME_MAX_DIRECTORIES = 10000;
@@ -4418,8 +4419,8 @@ struct Lsp_Rename_Unread {
 // prepareRename) refuses the same way: its refusal's name is the new
 // name's, so the caller can put it among the new name's clashes. A walk
 // that stops at the workspace's max_files, or at the server's
-// rename_max_directories (which the directories the exclude setting
-// leaves out don't count against), refuses, the old name's
+// rename_max_directories (the directories the exclude setting leaves out
+// counted apart, against the same number), refuses, the old name's
 // (TOO_MANY_FILES), naming the first directory walked: what it left unread
 // may use either. True, with *out, when it refuses.
 static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String old_name, String new_name,
@@ -4505,7 +4506,9 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
             best->key = string_copy(&s->scratch, f->key);
             best->at = -1;
             best->kind = LSP_REFUSE_UNREADABLE;
-            best->where = lsp_rename_file_name(s, best->key, f->path);
+            // Copied: under no workspace folder, the name is f->path itself,
+            // which the walk's freeing frees.
+            best->where = string_copy(&s->scratch, lsp_rename_file_name(s, best->key, f->path));
             continue;
         }
         for (s32 n = 0; n < 2; n++) {

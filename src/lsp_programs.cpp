@@ -387,28 +387,29 @@ struct Lsp_Walk {
     const s32 *stop;        // null: none
     s64 room;               // how many more files it may take
     s64 max_directories;    // the most it counts, 0 for no limit
-    // The directories it lists without counting them (walk_project's):
-    // those one of `uncounted`'s globs matches, relative to the one of
-    // `uncounted_folders` that holds them, and every one below them.
+    // The directories it counts apart (walk_project's), at most
+    // max_directories of them too: those one of `uncounted`'s globs
+    // matches, relative to the one of `uncounted_folders` that holds them,
+    // and every one below them.
     Array<String> uncounted_folders;
     Array<String> uncounted;
     Lsp_Projects *projects;
     Array<Scanned_File *> *files;
     s64 directories;          // listed
-    s64 counted;              // listed and counted
+    s64 counted;              // listed and counted, the rest counted apart
     bool capped;              // it found a file past its room
-    bool directories_capped;  // it had a directory to count past max_directories
+    bool directories_capped;  // it had a directory past max_directories, either count's
     bool stopped;             // `stop` ended it
 };
 
-// A directory a walk has left to list, on the heap, and whether it counts
-// against the walk's max_directories.
+// A directory a walk has left to list, on the heap, and whether it's
+// counted apart (Lsp_Walk's `uncounted`).
 struct Lsp_Walk_Left {
     String path;
     bool uncounted;
 };
 
-// Whether the walk lists the directory at `path` without counting it: one
+// Whether the walk counts the directory at `path` apart: one
 // of its `uncounted` globs matches it, relative to one of its
 // `uncounted_folders` that holds it.
 static bool lsp_walk_uncounted(Lsp_Walk *walk, Arena *scratch, String path) {
@@ -443,7 +444,8 @@ static void lsp_walk(Lsp_Walk *walk, String folder, String start) {
         arena_reset(&scratch);
         if (lsp_stop_asked(walk->stop)) {
             walk->stopped = true;
-        } else if (!popped.uncounted && walk->max_directories && walk->counted >= walk->max_directories) {
+        } else if (walk->max_directories &&
+                   (popped.uncounted ? walk->directories - walk->counted : walk->counted) >= walk->max_directories) {
             walk->directories_capped = true;
         } else {
             walk->directories++;

@@ -1704,6 +1704,15 @@ static String rename_request(Arena *a, s64 id, String path, s64 line, s64 charac
                          new_name);
 }
 
+// A textDocument/prepareRename, `id`, at the editor's (line, character) of
+// the file at `path`.
+static String rename_prepare_request(Arena *a, s64 id, String path, s64 line, s64 character) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/prepareRename\",\"params\":{"
+                         "\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld}}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character);
+}
+
 // The refusal of request `id`, `message`, as the server writes it, its line
 // break included.
 static const char *rename_refused(Checks_Test *t, s64 id, const char *message) {
@@ -2198,7 +2207,8 @@ TEST(lsp_rename_several_wait) {
 
 TEST(lsp_rename_params) {
     // A rename with no new name, or a prepareRename with no position, is
-    // refused as such; a new name that isn't one, at once, before any wait.
+    // refused as such; a new name that isn't one, at once, before any wait;
+    // one on a name the index links to nothing is answered null.
     Checks_Test t;
     rename_server_begin(&t, "lsp_rename_params", "0", "");
     String uri = lsp_uri_from_path(&t.arena, t.main);
@@ -2227,6 +2237,12 @@ TEST(lsp_rename_params) {
     rename_server_index(&t, RENAME_SERVER_EDITED);
     programs_run(t.server);
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 6, t.main, 1, 18, "extent")), rename_edited_answer(&t, 6));
+    // z, which the index links to nothing, isn't predeclared and is in no
+    // #if branch: nothing to rename, so null, and null to prepareRename.
+    CHECK_STR(nav_ask(&t, rename_prepare_request(&t.arena, 7, t.main, 1, 36)),
+              "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":null}\n");
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 8, t.main, 1, 36, "w")),
+              "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":null}\n");
     checks_end(&t);
 }
 
@@ -2265,15 +2281,6 @@ static void rename_unread_begin_with(Checks_Test *t, const char *name, const cha
 // with no options.
 static void rename_unread_begin(Checks_Test *t, const char *name, const char *const *files, s64 count) {
     rename_unread_begin_with(t, name, RENAME_SERVER_MAIN, RENAME_SERVER_WORLD, "", files, count);
-}
-
-// A textDocument/prepareRename, `id`, at the editor's (line, character) of
-// the file at `path`.
-static String rename_prepare_request(Arena *a, s64 id, String path, s64 line, s64 character) {
-    return string_printf(a,
-                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/prepareRename\",\"params\":{"
-                         "\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld}}}",
-                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character);
 }
 
 // The answer to request `id` renaming size to `new_name` in RENAME_SERVER_MAIN
@@ -2734,6 +2741,49 @@ TEST(lsp_rename_unread_unreadable) {
     checks_end(&t);
 }
 
+TEST(lsp_rename_unread_unreadable_outside_folders) {
+    // lsp_rename_unread_outside_folders' project, old.rig, under no
+    // workspace folder, there but unreadable (as in
+    // lsp_rename_unread_unreadable): the rename refuses, naming it by its
+    // absolute path, which outlives the walk that found it.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_unread_unreadable_outside_folders", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "rig.lock", "rig.lock 1\n");
+    programs_write(&t.arena, t.folder, "app/main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "app/world.rig", RENAME_SERVER_WORLD);
+    String app_main = programs_path(&t.arena, t.folder, "app/main.rig");
+    String app_world = programs_path(&t.arena, t.folder, "app/world.rig");
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, app_main, PROGRAM_MODE_PROGRAM));
+    checks_write_index(&t, "main", json_take(&t.arena, &w));
+    t.uri = lsp_uri_from_path(&t.arena, programs_path(&t.arena, t.folder, "app"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    String old = programs_path(&t.arena, t.folder, "old.rig");
+    programs_write(&t.arena, t.folder, "old.rig", "y :: 1;\n");
+#ifdef _WIN32
+    HANDLE holder =
+        CreateFileW(to_wide(&t.arena, old), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(holder != INVALID_HANDLE_VALUE);
+    bool refused = holder != INVALID_HANDLE_VALUE;
+#else
+    CHECK(chmod(string_cstr(&t.arena, old), 0) == 0);
+    bool refused = geteuid() != 0;
+#endif
+    if (refused) {
+        String message =
+            string_printf(&t.arena, "rename can't read " STR_FMT ", which may write 'size'", STR_ARG(old));
+        CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, app_world, 0, 0, "extent")),
+                  rename_refused(&t, 3, string_cstr(&t.arena, message)));
+    }
+#ifdef _WIN32
+    if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder);
+#else
+    CHECK(chmod(string_cstr(&t.arena, old), 0644) == 0);
+#endif
+    checks_end(&t);
+}
+
 TEST(lsp_rename_unread_too_many) {
     // A project with more .rig files than the workspace's max_files, or more
     // directories than the rename's walk lists: the rename and the
@@ -2761,21 +2811,28 @@ TEST(lsp_rename_unread_too_many) {
 
 TEST(lsp_rename_unread_excluded_directories) {
     // The directories the exclude setting leaves out, sub/ and below, are
-    // walked but don't count against the most the rename's walk lists: at
-    // one, the folder's own, sub/deeper/b.rig is still read, and its use of
-    // size refuses; another directory, other/, which counts, is past it.
+    // walked but counted apart from the rest, each count against the most
+    // the rename's walk lists: at two, three directories in all,
+    // sub/deeper/b.rig is still read, and its use of size refuses; another
+    // excluded directory, sub/deeper/deepest/, is past the excluded ones'
+    // count. Without it, two more directories that count, other/ and
+    // other/more/, are past the rest's.
     Checks_Test t;
     const char *const files[] = {"a.rig", "", "sub/deeper/b.rig", "y :: size;\n"};
     rename_unread_begin_with(&t, "lsp_rename_unread_excluded_directories", RENAME_SERVER_MAIN, RENAME_SERVER_WORLD,
                              "\"exclude\":[\"sub\"]", files, 4);
-    t.server->rename_max_directories = 1;
+    t.server->rename_max_directories = 2;
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
               rename_refused(&t, 3, "'size' is also written at sub/deeper/b.rig:1, in a file the exclude setting "
                                     "leaves out"));
-    programs_write(&t.arena, t.folder, "other/c.rig", "");
-    String refused = string_printf(&t.arena, "rename can't read every .rig file of " STR_FMT " (more than 1 directories)",
+    String refused = string_printf(&t.arena, "rename can't read every .rig file of " STR_FMT " (more than 2 directories)",
                                    STR_ARG(t.folder));
+    programs_write(&t.arena, t.folder, "sub/deeper/deepest/c.rig", "");
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.world, 0, 0, "extent")),
               rename_refused(&t, 4, string_cstr(&t.arena, refused)));
+    CHECK(os_remove_tree(programs_path(&t.arena, t.folder, "sub/deeper/deepest")));
+    programs_write(&t.arena, t.folder, "other/more/c.rig", "");
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 5, t.world, 0, 0, "extent")),
+              rename_refused(&t, 5, string_cstr(&t.arena, refused)));
     checks_end(&t);
 }
