@@ -1054,6 +1054,26 @@ TEST(lsp_rename_clash_scope) {
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 16), "x"),
               "SCOPE main.rig:6:16 other x main.rig:6:27");
     lsp_index_free(x);
+
+    // size renamed limit, which a top-level #if branch not taken declares:
+    // no clash here, but the new name's findings' WRITTEN_IF.
+    if (!rename_program(&a, "scope_if",
+                        "DEBUG :: false;\n"
+                        "#if DEBUG { limit :: 1; }\n"
+                        "size :: 4;\n"
+                        "main :: () { n := size; }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    s32 size = rename_declaration(x, texts, "main.rig", 3, 1);
+    CHECK_STR(rename_clash_text(&a, x, texts, size, "limit"), "NONE");
+    Array<Lsp_Rename_Hit> hits = {};
+    if (size >= 0) lsp_rename_findings(&a, x, size, str("limit"), false, texts, &hits);
+    CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:2:13");
+    array_free(&hits);
+    lsp_index_free(x);
     arena_free(&a);
 }
 
@@ -1118,13 +1138,15 @@ TEST(lsp_rename_clash_using) {
         return;
     }
     CHECK_EQ(x->diagnostics.count, 0);
-    // B's y renamed x: f's x, A's, comes first, but would be ambiguous.
+    // B's y renamed x: f's x, A's, comes first, but would be both A's and
+    // B's.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 15), "x"),
-              "HIDES main.rig:3:49 other x main.rig:1:15");
+              "BOTH main.rig:3:49 other x main.rig:1:15 owner A");
     // A's x renamed y: f's x, a reference to it, comes first, but would be
-    // ambiguous with B's y.
+    // both A's and B's y.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 15), "y"),
-              "HIDDEN main.rig:3:49 other y main.rig:2:15");
+              "BOTH main.rig:3:49 other y main.rig:2:15 owner B");
+    CHECK_STR(rename_name(x, lsp_field_owner(x, rename_declaration(x, texts, "main.rig", 2, 15))), "B");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1145,6 +1167,21 @@ TEST(lsp_rename_clash_hidden) {
     // would be its parameter steps, which comes before the fields.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 8, 20), "steps"),
               "HIDDEN main.rig:17:14 other steps main.rig:16:27");
+    lsp_index_free(x);
+
+    // Vec renamed T: f's signature, where its type parameter T is visible
+    // though its scope is the body's, would read w: T as the parameter.
+    if (!rename_program(&a, "hidden_signature",
+                        "Vec :: struct { x: int; }\n"
+                        "f :: (m: $T, w: Vec) -> int { return w.x; }\n"
+                        "main :: () { a: Vec; n := f(1, a); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 1), "T"),
+              "HIDDEN main.rig:2:17 other T main.rig:2:11");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1184,6 +1221,29 @@ TEST(lsp_rename_clash_hides) {
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 5), "boat"),
               "HIDES main.rig:3:10");
     lsp_index_free(x);
+
+    // A type parameter is visible in its signature and in a generic
+    // struct's fields, which its scope (the body's, or none) doesn't hold:
+    // f's T renamed Vec would take w: Vec, and Box's T renamed Vec, b: Vec,
+    // with or without a use of T in the fields.
+    if (!rename_program(&a, "hides_signature",
+                        "Vec :: struct { x: int; }\n"
+                        "f :: (m: $T, w: Vec) -> int { return w.x; }\n"
+                        "Box :: struct (T: Type) { b: Vec; }\n"
+                        "Pair :: struct (T: Type) { a: T; b: Vec; }\n"
+                        "main :: () { a: Vec; n := f(1, a); c: Box(int); p: Pair(int); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 11), "Vec"),
+              "HIDES main.rig:2:17 other Vec main.rig:1:1");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 3, 16), "Vec"),
+              "HIDES main.rig:3:30 other Vec main.rig:1:1");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 17), "Vec"),
+              "HIDES main.rig:4:37 other Vec main.rig:1:1");
+    lsp_index_free(x);
     arena_free(&a);
 }
 
@@ -1197,13 +1257,16 @@ TEST(lsp_rename_clash_none) {
     }
     // The id total's statement reads is Ship's, through using s, and is
     // read before total is visible; a local named main is no program's
-    // start.
+    // start. Members and literals' field names aren't looked up by scope:
+    // speed renamed count, though main's count is visible at ship.speed;
+    // steer renamed speed, though v.speed and Ship.{speed = 2} write it.
     struct Free {
         s32 line, col;
         const char *new_name;
     };
     const Free frees[] = {
-        {17, 5, "id"}, {36, 5, "boat"}, {37, 5, "n"}, {16, 1, "drive"}, {36, 5, "main"}, {12, 5, "heading"},
+        {17, 5, "id"},       {36, 5, "boat"},  {37, 5, "n"},     {16, 1, "drive"},
+        {36, 5, "main"},     {12, 5, "heading"}, {12, 5, "count"}, {16, 1, "speed"},
     };
     for (const Free &f : frees) {
         s32 d = rename_declaration(x, texts, "main.rig", f.line, f.col);
@@ -1232,6 +1295,20 @@ TEST(lsp_rename_clash_none) {
     // The inner y renamed x: x := x + 1 reads the outer x, as it read it
     // as y := x + 1, and z := x the renamed one, which hides the outer.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 9), "x"), "NONE");
+    lsp_index_free(x);
+
+    // f's T renamed Vec: -> T, in its signature, names the parameter still,
+    // which comes before the top-level Vec there.
+    if (!rename_program(&a, "none_signature",
+                        "Vec :: struct { x: int; }\n"
+                        "f :: (m: $T) -> T { return m; }\n"
+                        "main :: () { n := f(1); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 11), "Vec"), "NONE");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1270,6 +1347,27 @@ TEST(lsp_rename_findings_new) {
     CHECK_EQ(x->diagnostics.count, 0);
     lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 3, 5), str("n"), false, texts, &hits);
     CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:2:17");
+    lsp_index_free(x);
+
+    // Only the new name's are read from the scope's start: the n written
+    // in the branch before the local n is declared can't name it, so the
+    // old name's findings for n have none. The new name's for m renamed n
+    // still read that n, which comes before m.
+    if (!rename_program(&a, "findings_new_old",
+                        "main :: () {\n"
+                        "    #if false { k := n; }\n"
+                        "    n := 1;\n"
+                        "    m := n;\n"
+                        "}\n",
+                        &x, &texts)) {
+        array_free(&hits);
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 3, 5), &hits), "");
+    lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 4, 5), str("n"), false, texts, &hits);
+    CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:2:22");
     lsp_index_free(x);
     array_free(&hits);
     arena_free(&a);
@@ -1386,6 +1484,8 @@ TEST(lsp_rename_messages) {
          "'x' at main.rig:3 would then name the renamed 'ship', not 'x'"},
         {LSP_REFUSE_BOTH, "x", "y", "y", "b", "main.rig:3", "", "", 0, false, "a",
          "'x' at main.rig:3 would then be both a's and b's 'y'"},
+        {LSP_REFUSE_BOTH, "x", "x", "x", "A", "main.rig:3", "main.rig:1", "", 0, false, "B",
+         "'x' at main.rig:3 would then be both B's and A's 'x'"},
         {LSP_REFUSE_CHECKS_OFF, "size", "", "", "", "", "", "", 0, false, "",
          "rename reads the last checks, and checking is off"},
         {LSP_REFUSE_NO_ANSWER, "size", "", "", "", "", "", "a.rig", 0, false, "",

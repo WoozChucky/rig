@@ -89,8 +89,8 @@
 //   predeclared name (PREDECLARED); declared already in D's scope (SCOPE),
 //   a member of D's struct or enum already (MEMBER); a reference to D that
 //   another declaration of the new name would take (HIDDEN), a use of the
-//   new name that D would take (HIDES), or one two imported modules would
-//   then both name (BOTH).
+//   new name that D would take (HIDES), or one two imported modules, or
+//   two using parameters' fields, would then both name (BOTH).
 // - The checks it reads: checking is off (CHECKS_OFF), a program's last
 //   check didn't answer (NO_ANSWER) or couldn't load it (NOT_LOADED), the
 //   checks didn't end in time (TIMED_OUT), the document changed while the
@@ -129,7 +129,8 @@ enum Lsp_Refusal_Kind {
 // What one index found: `kind`, and where, `file` and `at` the place (a
 // token's start, a reference's, a declaration's name); `other` the
 // declaration it clashes with, or the generic a use is in; `owner` a
-// member clash's struct or enum. -1 for none.
+// member clash's struct or enum, or BOTH's other field's struct. -1 for
+// none.
 struct Lsp_Rename_Hit {
     Lsp_Refusal_Kind kind;
     s32 file;
@@ -253,6 +254,11 @@ bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit)
 // refusal names it.
 s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset);
 
+// The struct or union of `x` whose members hold field `field` (an anonymous
+// member's fields are its container's), the first, or -1: what a BOTH of
+// two fields names each one by (lsp_rename_clash).
+s32 lsp_field_owner(const Lsp_Index *x, s32 field);
+
 // ---------------------------------------------------------------------------
 // The new name
 
@@ -277,9 +283,10 @@ Lsp_Refusal_Kind lsp_rename_name(String name);
 //   parameter or a generic struct's field of the top-level declaration
 //   that holds a parameter; for a top-level declaration, any top-level
 //   declaration of its module, of any file and any visibility (a scope's
-//   top level is one set of names, spec 4.6), and Preload's public ones,
-//   which no top-level declaration may take. One in an #if branch not
-//   taken is left to the new name's findings.
+//   top level is one set of names, spec 4.6; two files' #scope_file
+//   names, which never meet, are refused too, stricter than the spec), and
+//   Preload's public ones, which no top-level declaration may take. One in
+//   an #if branch not taken is left to the new name's findings.
 // - MEMBER, at d's name, `other` the member, `owner` the struct or enum:
 //   for a field, any member of the new name, at any depth of `using`
 //   fields, of its struct or union or of any that reaches it through
@@ -287,21 +294,23 @@ Lsp_Refusal_Kind lsp_rename_name(String name);
 //   enum's member, any member of its enum.
 // - HIDDEN, at a reference to d written as a name (lsp_token_use): a
 //   declaration of the new name visible there comes before d
-//   (lsp_visible_named), and would take the reference once d is renamed;
-//   `other` that declaration.
+//   (lsp_visible_named, with a type or constant parameter, `$T`, and a
+//   generic struct's parameter visible through the whole procedure or
+//   struct that has it, its signature and fields too, after the blocks
+//   and the using parameters' fields, spec 4.7), and would take the
+//   reference once d is renamed; `other` that declaration.
 // - HIDES, at a use of the new name in d's region, written as a name and
-//   no declaration's own: d is visible there and comes before the
-//   declaration the new name names now, or the new name names nothing
-//   (an error), so the use would name d once renamed; `other` the
+//   no declaration's own: d is visible there (as for HIDDEN) and comes
+//   before the declaration the new name names now, or the new name names
+//   nothing (an error), so the use would name d once renamed; `other` the
 //   declaration it names now, or -1.
 // - BOTH, in either of those two places, instead: d and the other are two
 //   imported modules' (LSP_TIER_IMPORTED), whose public names of one name
-//   the checker refuses as ambiguous, whichever comes first; `other` the
-//   other module's.
-// - HIDDEN at a reference to d, HIDES at a use of the new name, whichever
-//   of the two comes first, when d and the other are two fields that one
-//   scope's `using` parameters bring at one depth, whose name the checker
-//   refuses as ambiguous too (spec 3.21).
+//   the checker refuses as ambiguous, whichever comes first, `other` the
+//   other module's; or two fields that one scope's `using` parameters
+//   bring at one depth, whose name the checker refuses as ambiguous too
+//   (spec 3.21), `other` the other field and `owner` its struct
+//   (lsp_field_owner).
 // A member's use (`a.b`, `.FAST`) and a literal's field name are only the
 // member rule's: they aren't looked up by scope. A use of the new name in
 // an #if branch not taken is the new name's findings', which the server
@@ -324,14 +333,16 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
 // - `owner`: READ_ONLY's module (empty for a library's file in none); for
 //   a read-only other declaration, which has no place a message names,
 //   its module (`Basic's 'print'`); FOREIGN's library; MEMBER's struct,
-//   union or enum; BOTH's other module;
+//   union or enum; BOTH's other module, or of two fields the other's
+//   struct;
 // - `where`: the place the refusal is at; `other_where`: the other
 //   declaration's, empty for a read-only other or none;
 // - `path`: the file, main file or project directory a refusal of the
 //   checks or of the walk names;
 // - `milliseconds`: TIMED_OUT's wait;
 // - `enum_member`: MEMBER's other is an enum's member, not a field;
-// - `renamed_owner`: BOTH's module of the renamed declaration.
+// - `renamed_owner`: BOTH's module of the renamed declaration, or of two
+//   fields its struct.
 struct Lsp_Refusal {
     Lsp_Refusal_Kind kind;
     String name, new_name, other_name, owner, where, other_where, path;

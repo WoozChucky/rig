@@ -100,6 +100,17 @@ String lsp_rename_owner(const Lsp_Index *x, s32 d) {
     return module >= 0 ? x->modules[module].name : String{};
 }
 
+s32 lsp_field_owner(const Lsp_Index *x, s32 field) {
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *s = &x->declarations[i];
+        if (s->kind != LSP_DECL_STRUCT && s->kind != LSP_DECL_UNION) continue;
+        for (s64 k = 0; k < s->members.count; k++) {
+            if (s->members[k] == field) return (s32)i;
+        }
+    }
+    return -1;
+}
+
 s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset) {
     for (s64 i = 0; i < x->declarations.count; i++) {
         const Lsp_Index_Declaration *d = &x->declarations[i];
@@ -341,7 +352,7 @@ static bool lsp_scope_clash(const Lsp_Index *x, s32 d, String name, s32 *other) 
     }
     if (decl->kind != LSP_DECL_PARAMETER) return decl->scope >= 0 && lsp_scope_holds(x, decl->scope, name, other);
     // A parameter: the scopes its procedure's parameters are in, its body's,
-    // which its locals share (spec 4.6), and its #modify block's; then the
+    // which its locals share (spec 4.7), and its #modify block's; then the
     // parameters of the declaration that holds it, and a generic struct's
     // fields, a parameter with no scope included (#foreign's).
     s32 holder = lsp_top_level_at(x, decl->file, decl->at);
@@ -475,31 +486,84 @@ static bool lsp_using_ambiguous(const Lsp_Index *x, s32 file, s64 offset, s32 d,
     return ambiguous;
 }
 
+// The procedure, struct or union that parameter `p` of `x` is a parameter
+// of: the innermost one of its file whose range holds p's name, or -1.
+static s32 lsp_parameter_holder(const Lsp_Index *x, s32 p) {
+    const Lsp_Index_Declaration *decl = &x->declarations[p];
+    s32 holder = -1;
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *h = &x->declarations[i];
+        if (h->kind != LSP_DECL_PROCEDURE && h->kind != LSP_DECL_STRUCT && h->kind != LSP_DECL_UNION) continue;
+        if (h->file != decl->file || decl->at < h->start || decl->at >= h->end) continue;
+        if (holder < 0 || h->start >= x->declarations[holder].start) holder = (s32)i;
+    }
+    return holder;
+}
+
+// lsp_visible_named's names `names` at `at` of file `file` of `x`, into
+// *out, with each type or constant parameter, `$T`, `$N: int`, and each
+// generic struct's parameter, `(T: Type)`, of those names whose holder
+// (lsp_parameter_holder) holds `at` and that the walk left out. The
+// checker reads such a parameter in its procedure's signature, #modify
+// block and body and in its struct's fields, which its scope (the body's,
+// the #modify block's, or none) doesn't all hold; it looks the parameters
+// up after the blocks and the using parameters' fields, before the top
+// level (spec 4.7), so each goes before the first name of another tier
+// than LSP_TIER_SCOPE.
+static void lsp_visible_here(const Lsp_Index *x, const String *texts, s32 file, s64 at, Array<String> names,
+                             Array<Lsp_Name> *out) {
+    lsp_visible_named(x, file, at, names, out);
+    s64 top = 0;
+    while (top < out->count && out->data[top].tier == LSP_TIER_SCOPE) top++;
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *p = &x->declarations[i];
+        if (p->kind != LSP_DECL_PARAMETER || p->file != file) continue;
+        bool named = false;
+        for (s64 k = 0; k < names.count && !named; k++) named = string_eq(p->name, names[k]);
+        bool listed = false;
+        for (s64 k = 0; k < out->count && !listed; k++) {
+            listed = out->data[k].kind == LSP_NAME_DECLARATION && out->data[k].declaration == (s32)i;
+        }
+        if (!named || listed) continue;
+        s32 holder = lsp_parameter_holder(x, (s32)i);
+        if (holder < 0 || at < x->declarations[holder].start || at >= x->declarations[holder].end) continue;
+        String text = texts[file];
+        bool dollar = p->at > 0 && p->at <= text.count && text.data[p->at - 1] == '$';
+        if (!dollar && x->declarations[holder].kind == LSP_DECL_PROCEDURE) continue;
+        Lsp_Name n = {p->name, LSP_NAME_DECLARATION, (s32)i, LSP_TIER_SCOPE, {}, -1};
+        array_add(out, n);
+        for (s64 k = out->count - 1; k > top; k--) out->data[k] = out->data[k - 1];
+        out->data[top] = n;
+    }
+}
+
 // What renaming declaration `d` to `new_name` does to a name written at
-// `at` of file `file`, from `visible`, lsp_visible_named's names there of
+// `at` of file `file`, from `visible`, lsp_visible_here's names there of
 // the old name and the new: at a `reference` to d, HIDDEN when a
 // declaration of the new name comes before d; at a use of the new name,
 // HIDES when d is visible there before the declaration it names now, or it
 // names none; BOTH when d and that declaration are two imported modules',
-// which the checker refuses in either order. Two fields that one scope's
-// using parameters bring at one depth are ambiguous in either order too:
-// HIDDEN or HIDES whichever comes first. *other the new name's declaration
-// there, or -1.
+// which the checker refuses in either order, or two fields that one
+// scope's using parameters bring at one depth, which it refuses as
+// ambiguous (spec 3.21), *owner then the other field's struct (else -1).
+// *other the new name's declaration there, or -1.
 static Lsp_Refusal_Kind lsp_name_clash(const Lsp_Index *x, s32 file, s64 at, Array<Lsp_Name> visible, s32 d,
-                                       String new_name, bool reference, s32 *other) {
+                                       String new_name, bool reference, s32 *other, s32 *owner) {
     s64 mine = -1, theirs = -1;
     for (s64 k = 0; k < visible.count; k++) {
         if (mine < 0 && visible[k].kind == LSP_NAME_DECLARATION && visible[k].declaration == d) mine = k;
         if (theirs < 0 && string_eq(visible[k].name, new_name)) theirs = k;
     }
     *other = theirs >= 0 ? visible[theirs].declaration : -1;
+    *owner = -1;
     if (mine >= 0 && theirs >= 0 && visible[mine].tier == LSP_TIER_IMPORTED &&
         visible[theirs].tier == LSP_TIER_IMPORTED) {
         return LSP_REFUSE_BOTH;
     }
     if (mine >= 0 && *other >= 0 && x->declarations[d].kind == LSP_DECL_FIELD &&
         x->declarations[*other].kind == LSP_DECL_FIELD && lsp_using_ambiguous(x, file, at, d, *other)) {
-        return reference ? LSP_REFUSE_HIDDEN : LSP_REFUSE_HIDES;
+        *owner = lsp_field_owner(x, *other);
+        return LSP_REFUSE_BOTH;
     }
     if (reference) return theirs >= 0 && (mine < 0 || theirs < mine) ? LSP_REFUSE_HIDDEN : LSP_REFUSE_NONE;
     return mine >= 0 && (theirs < 0 || mine < theirs) ? LSP_REFUSE_HIDES : LSP_REFUSE_NONE;
@@ -545,10 +609,10 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
             if (hidden.kind != LSP_REFUSE_NONE && hidden.at <= r->at) continue;
             s64 k = lsp_token_starting(tokens, r->at);
             if (k >= 0 && lsp_token_use(tokens, k) != LSP_USE_NAME) continue;
-            lsp_visible_named(x, f, r->at, names, &visible);
-            s32 other = -1;
-            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, r->at, visible, d, new_name, true, &other);
-            if (kind != LSP_REFUSE_NONE) hidden = {kind, f, r->at, other, -1};
+            lsp_visible_here(x, texts, f, r->at, names, &visible);
+            s32 other = -1, owner = -1;
+            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, r->at, visible, d, new_name, true, &other, &owner);
+            if (kind != LSP_REFUSE_NONE) hidden = {kind, f, r->at, other, owner};
         }
         if (hides.kind != LSP_REFUSE_NONE) continue;
         // Uses of the new name: in an #if branch not taken, they are the new
@@ -559,11 +623,11 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
             if (local && (t->start < region.start || t->start >= region.end)) continue;
             if (lsp_token_use(tokens, i) != LSP_USE_NAME || lsp_unchecked_at(x, f, t->start)) continue;
             if (lsp_declaration_named(x, f, t->start) >= 0) continue;
-            lsp_visible_named(x, f, t->start, names, &visible);
-            s32 other = -1;
-            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, t->start, visible, d, new_name, false, &other);
+            lsp_visible_here(x, texts, f, t->start, names, &visible);
+            s32 other = -1, owner = -1;
+            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, t->start, visible, d, new_name, false, &other, &owner);
             if (kind != LSP_REFUSE_NONE) {
-                hides = {kind, f, t->start, other, -1};
+                hides = {kind, f, t->start, other, owner};
                 break;
             }
         }
