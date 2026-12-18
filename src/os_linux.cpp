@@ -22,6 +22,9 @@
 #include <sys/event.h>    // kqueue, for os_signal_when_parent_ends
 #include <mach-o/dyld.h>  // _NSGetExecutablePath, and the images os_library_function looks through
 #include <xlocale.h>      // locale_t, newlocale, uselocale, strerror_l: <locale.h> has them on Linux
+#include <limits.h>       // MB_LEN_MAX, for os_fold_case
+#include <wchar.h>        // mbrtowc_l, wcrtomb_l, for os_fold_case
+#include <wctype.h>       // towupper_l, for os_fold_case
 #else
 #include <sys/prctl.h>  // prctl, for os_signal_when_parent_ends
 #endif
@@ -315,11 +318,86 @@ bool os_file_id(String path, u64 id[3]) {
     return true;
 }
 
+#ifdef __APPLE__
+// The volume's answer for `path`, or for its nearest ancestor that's there:
+// pathconf fails with ENOENT or ENOTDIR for one that isn't, and is asked
+// again of its directory, "." for a relative path's first name, until "/"
+// or "." answers. Any other failure (a volume that has no answer, EINVAL)
+// is taken as case mattering, so nothing is folded.
+bool os_folds_case(String path) {
+    Arena scratch = arena_make(1024);
+    String at = path.count ? path : str(".");
+    bool folds = false;
+    for (;;) {
+        errno = 0;
+        long sensitive = pathconf(string_cstr(&scratch, at), _PC_CASE_SENSITIVE);
+        if (sensitive >= 0) {
+            folds = sensitive == 0;
+            break;
+        }
+        if ((errno != ENOENT && errno != ENOTDIR) || string_eq(at, str("/")) || string_eq(at, str("."))) break;
+        s64 slash = at.count - 1;
+        while (slash >= 0 && at.data[slash] != '/') slash--;
+        at = slash < 0 ? str(".") : slash == 0 ? str("/") : string_slice(at, 0, slash);
+    }
+    arena_free(&scratch);
+    return folds;
+}
+
+// A UTF-8 locale's LC_CTYPE, for towupper_l: C.UTF-8, which macOS has
+// from 13 on, else en_US.UTF-8. Made once and kept. Null with neither:
+// then only ASCII's letters are folded.
+static locale_t os_utf8_ctype() {
+    static locale_t made = [] {
+        locale_t l = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+        return l ? l : newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nullptr);
+    }();
+    return made;
+}
+
+String os_fold_case(Arena *a, String path) {
+    if (path.count == 0 || !os_folds_case(path)) return path;
+    locale_t utf8 = os_utf8_ctype();
+    Array<u8> out = {};
+    mbstate_t in_state = {};
+    for (s64 i = 0; i < path.count;) {
+        wchar_t c = 0;
+        size_t n = utf8 ? mbrtowc_l(&c, (const char *)path.data + i, (size_t)(path.count - i), &in_state, utf8)
+                        : (size_t)-1;
+        if (n == 0 || n == (size_t)-1 || n == (size_t)-2) {
+            // Not UTF-8 here (or no locale to read it with): the byte as it
+            // is, ASCII's letters folded.
+            u8 b = path.data[i];
+            array_add(&out, (u8)(b >= 'a' && b <= 'z' ? b - 32 : b));
+            in_state = {};
+            i++;
+            continue;
+        }
+        char bytes[MB_LEN_MAX];
+        mbstate_t out_state = {};
+        size_t m = wcrtomb_l(bytes, (wchar_t)towupper_l((wint_t)c, utf8), &out_state, utf8);
+        if (m == (size_t)-1) {
+            for (size_t k = 0; k < n; k++) array_add(&out, path.data[i + (s64)k]);
+        } else {
+            for (size_t k = 0; k < m; k++) array_add(&out, (u8)bytes[k]);
+        }
+        i += (s64)n;
+    }
+    String folded = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return folded;
+}
+#else
+bool os_folds_case([[maybe_unused]] String path) {
+    return false;
+}
+
 // Linux's names are bytes, compared as they are: nothing to fold, so the
 // path itself, with nothing put in the arena.
 String os_fold_case([[maybe_unused]] Arena *a, String path) {
     return path;
 }
+#endif
 
 bool os_make_directory(String path) {
     Arena scratch = arena_make(1024);

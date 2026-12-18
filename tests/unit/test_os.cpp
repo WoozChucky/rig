@@ -1139,8 +1139,30 @@ TEST(os_read_file_reads_a_file_open_for_writing) {
 
 TEST(os_fold_case_folds_as_the_system_does) {
     // On Windows every letter's case, not only ASCII's: Ä.rig is ä.rig. On
-    // Linux, none: they're two files.
+    // Linux, none: they're two files. On macOS, as the volume compares
+    // names: on one that ignores case, as macOS's default does, every
+    // letter's, as on Windows; on one that doesn't, /dev's, none.
     Arena a = arena_make();
+#ifdef __APPLE__
+    CHECK(os_make_directories(str(".build/tests/fold_case")));
+    String dir = os_real_path(&a, str(".build/tests/fold_case"));
+    String upper = os_fold_case(&a, path_join(&a, dir, str("Sub/\xC3\x84.RIG")));
+    String lower = os_fold_case(&a, path_join(&a, dir, str("sub/\xC3\xA4.rig")));
+    if (os_folds_case(dir)) {
+        CHECK_STR(upper, string_cstr(&a, lower));
+        CHECK(os_write_file(path_join(&a, dir, str("\xC3\xA4.rig")), str("x")));
+        u64 one[3] = {}, two[3] = {};
+        CHECK(os_file_id(path_join(&a, dir, str("\xC3\xA4.rig")), one));
+        CHECK(os_file_id(path_join(&a, dir, str("\xC3\x84.RIG")), two));
+        CHECK(one[0] == two[0] && one[1] == two[1]);
+        CHECK_STR(os_fold_case(&a, path_join(&a, dir, str("\xC3\xA4.rig"))),
+                  string_cstr(&a, os_fold_case(&a, path_join(&a, dir, str("\xC3\x84.RIG")))));
+    } else {
+        CHECK(!string_eq(upper, lower));
+    }
+    CHECK_STR(os_fold_case(&a, str("/dev/Ab")), "/dev/Ab");
+    CHECK(os_remove_tree(str(".build/tests/fold_case")));
+#else
     String upper = os_fold_case(&a, str("C:/Sub/\xC3\x84.RIG"));
     String lower = os_fold_case(&a, str("c:/sub/\xC3\xA4.rig"));
 #ifdef _WIN32
@@ -1156,7 +1178,33 @@ TEST(os_fold_case_folds_as_the_system_does) {
 #else
     CHECK_STR(os_fold_case(&a, str("a/b.rig")), "a/b.rig");
 #endif
+#endif
     CHECK_EQ(os_fold_case(&a, str("")).count, 0);
+    arena_free(&a);
+}
+
+TEST(os_folds_case_asks_the_volume) {
+    // Windows ignores a name's case, Linux never does, and on macOS the
+    // volume decides: devfs (/dev) is case-sensitive on every Mac, and the
+    // build's directory is as its volume is. A path not there yet is as
+    // its nearest ancestor that is.
+    Arena a = arena_make();
+    CHECK(os_make_directories(str(".build/tests/folds_case")));
+    String dir = os_real_path(&a, str(".build/tests/folds_case"));
+    String later = path_join(&a, dir, str("not/there/yet.rig"));
+#ifdef _WIN32
+    CHECK(os_folds_case(dir));
+    CHECK(os_folds_case(later));
+#elif defined(__APPLE__)
+    CHECK(!os_folds_case(str("/dev")));
+    CHECK(!os_folds_case(str("/dev/Not-There")));
+    CHECK_EQ(os_folds_case(dir), pathconf(string_cstr(&a, dir), _PC_CASE_SENSITIVE) == 0);
+    CHECK_EQ(os_folds_case(later), os_folds_case(dir));
+#else
+    CHECK(!os_folds_case(dir));
+    CHECK(!os_folds_case(later));
+#endif
+    CHECK(os_remove_tree(str(".build/tests/folds_case")));
     arena_free(&a);
 }
 

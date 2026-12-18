@@ -318,6 +318,10 @@ String os_fold_case(Arena *a, String path) {
     return folded;
 }
 
+bool os_folds_case([[maybe_unused]] String path) {
+    return true;
+}
+
 bool os_make_directory(String path) {
     Arena scratch = arena_make(1024);
     wchar_t *wpath = to_wide_path(&scratch, path);

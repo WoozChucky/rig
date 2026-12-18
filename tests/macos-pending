@@ -7,7 +7,6 @@
 
 unit cache_install_writes_the_longest_path_on_either_host
 unit clang_api_missing
-unit command_vendor_rules
 unit crash_hook_installed_twice_flushes_and_dies_of_the_fault
 unit every_instruction_of_every_run_test_has_a_line
 unit interp_finds_c_functions_by_name
@@ -24,14 +23,11 @@ unit interpret_mode_loads_c_libraries
 unit library_files_linux_not_elf
 unit linux_names_only_the_dynamic_loader_exports_link
 unit linux_programs_need_only_libc_and_libm
-unit load_same_file_by_identity
-unit load_stdin_for_another_spelling
 unit os_loads_a_library
 unit os_reserve_inaccessible_gives_untouchable_addresses
 unit read_function_symbols
 unit system_library_linux
 unit touching_reserved_addresses_faults
-unit written_clash_compares_files
 
 test a #run whose library's stack cookie check fails ends the compiler
 test docs/rig-spec.md:2313
