@@ -183,10 +183,11 @@ bool lsp_is_predeclared(String name);
 // (`at` its name's place, `other` and `owner` -1), in this order: a
 // read-only file's (READ_ONLY), the program's main, a top-level procedure
 // named main of module 0 (MAIN); a #foreign procedure whose display names
-// no C name after its library (FOREIGN); one `everywhere_unchecked`, which
-// the server joins over the programs that read its file, each one's
-// lsp_unchecked_at (DECLARED_UNCHECKED). NONE for the rest.
-Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unchecked);
+// no C name after its library (FOREIGN). NONE for the rest. One declared in
+// an #if branch no program took (DECLARED_UNCHECKED) no one index can tell:
+// lsp.cpp's lsp_rename_read refuses it, each program that reads its file
+// having left it unchecked (lsp_unchecked_at).
+Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d);
 
 // The name of the module of declaration d's file, which a refusal of a
 // read-only declaration names (`Basic`, `Preload`, `json`); empty for the

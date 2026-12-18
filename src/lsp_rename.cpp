@@ -78,7 +78,7 @@ static bool lsp_foreign_without_c_name(String display) {
     return i >= display.count || display.data[i] != '"';
 }
 
-Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unchecked) {
+Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d) {
     const Lsp_Index_Declaration *decl = &x->declarations[d];
     Lsp_Rename_Hit hit = {LSP_REFUSE_NONE, decl->file, decl->at, -1, -1};
     bool top_level = decl->visibility != LSP_VISIBILITY_NONE;
@@ -89,8 +89,6 @@ Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unche
         hit.kind = LSP_REFUSE_MAIN;
     } else if (decl->kind == LSP_DECL_PROCEDURE && lsp_foreign_without_c_name(decl->display)) {
         hit.kind = LSP_REFUSE_FOREIGN;
-    } else if (everywhere_unchecked) {
-        hit.kind = LSP_REFUSE_DECLARED_UNCHECKED;
     }
     return hit;
 }

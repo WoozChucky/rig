@@ -1,0 +1,2 @@
+// Loaded by a.rig alone, before shared.rig.
+level :: 2;

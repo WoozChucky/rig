@@ -1,0 +1,4 @@
+#load "extra.rig";
+#load "shared.rig";
+FAST :: true;
+main :: () { n := size; }

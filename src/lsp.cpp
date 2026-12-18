@@ -190,15 +190,17 @@
 // the scan in, and each one's index holds the texts now, with no edit to
 // map through (lsp_rename_fresh). One that isn't is asked for a check, once
 // (an unsaved edit with check onSave); one still not, its check having
-// given no index, refuses, as checking off does, and so does an edit of the
-// request's document meanwhile, its deadline (checkDelay and checkTimeout
-// after it came), a $/cancelRequest and shutdown. Then, in those indexes,
-// whose offsets are the texts' own: the declaration D the first program
-// that links the name means; whether D can be renamed at all; the old
-// name's findings of each program that knows D, each dropped when another
-// one vouches for its place; for a rename, the new name's clashes and
-// findings; and the edits, D's name and every reference to it, from every
-// such program, each place once, each still the old name, whole.
+// given no index, or one of a program that couldn't be loaded, or a file
+// of it edited while that check ran, refuses, as checking off does, and so
+// does an edit of the request's document meanwhile, its deadline
+// (checkDelay and checkTimeout after it came), a $/cancelRequest and
+// shutdown. Then, in those indexes, whose offsets are the texts' own: the
+// declaration D the first program that links the name means; whether D can
+// be renamed at all; the old name's findings of each program that knows D,
+// each dropped when another one vouches for its place; for a rename, the
+// new name's clashes and findings; and the edits, D's name and every
+// reference to it, from every such program, each place once, each still
+// the old name, whole.
 
 #include "lsp.h"
 
@@ -3866,20 +3868,26 @@ static bool lsp_rename_settled(Lsp_Server *s, String path) {
     return settled;
 }
 
-// Whether `answer`'s index holds the texts now, so that its offsets are
-// theirs, with nothing to map through: it answered, its program was loaded,
-// and every project file of it maps with no edit since (lsp_lookup_map),
-// an open document's text and a closed file's on the disk alike. Its
-// read-only files aren't asked: rename edits none of them.
-static bool lsp_rename_fresh(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer) {
-    const Lsp_Index *x = answer ? answer->index : nullptr;
-    if (!x || !x->loaded) return false;
+// The first project file of `answer`'s index (it has one) that doesn't map
+// with no edit since (lsp_lookup_map), an open document's text and a closed
+// file's on the disk alike, whose text has left the index's; -1 for none.
+static s32 lsp_rename_stale_file(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer) {
+    const Lsp_Index *x = answer->index;
     for (s32 f = 0; f < (s32)x->files.count; f++) {
         if (!x->files[f].project) continue;
         const Lsp_File_Map *map = lsp_lookup_map(s, l, answer, f);
-        if (!map || map->count != 0) return false;
+        if (!map || map->count != 0) return f;
     }
-    return true;
+    return -1;
+}
+
+// Whether `answer`'s index holds the texts now, so that its offsets are
+// theirs, with nothing to map through: it answered, its program was loaded,
+// and no project file of it is stale (lsp_rename_stale_file). Its read-only
+// files aren't asked: rename edits none of them.
+static bool lsp_rename_fresh(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer) {
+    const Lsp_Index *x = answer ? answer->index : nullptr;
+    return x && x->loaded && lsp_rename_stale_file(s, l, answer) < 0;
 }
 
 // Answers the request `id` with refusal `r`'s message (lsp_rename_message),
@@ -3896,8 +3904,10 @@ static void lsp_rename_refuse(Lsp_Server *s, const Json *id, const Lsp_Refusal *
 // program that isn't fresh; and *done true once it's refused, in this
 // order: checking is off, which no check would make fresh; a program asked
 // for already still isn't, its last check having given no index, or one of
-// a program that couldn't be loaded; or it would wait past its deadline.
-// `name`, the name renamed, is what a refusal names.
+// a program that couldn't be loaded, or one of texts a file of it has left
+// since (edited while the check ran, CHANGED, naming that file); or it
+// would wait past its deadline. `name`, the name renamed, is what a
+// refusal names.
 static bool lsp_rename_ready(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, String path, String name, bool *done) {
     Lsp_Refusal r = {};
     r.name = name;
@@ -3916,9 +3926,16 @@ static bool lsp_rename_ready(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, Stri
             } else if (asked) {
                 // lsp_programs_of gives the workspace's programs alone.
                 const Lsp_Program *p = lsp_find_program(s, ids[i]);
-                bool loaded = !answer || answer->last != CHECK_ANSWERED || !answer->index || answer->index->loaded;
-                r.kind = loaded ? LSP_REFUSE_NO_ANSWER : LSP_REFUSE_NOT_LOADED;
                 r.path = lsp_rename_file_name(s, p->key, p->main);
+                if (!answer || answer->last != CHECK_ANSWERED || !answer->index) {
+                    r.kind = LSP_REFUSE_NO_ANSWER;
+                } else if (!answer->index->loaded) {
+                    r.kind = LSP_REFUSE_NOT_LOADED;
+                } else {
+                    const Lsp_Index_File *f = &answer->index->files[lsp_rename_stale_file(s, l, answer)];
+                    r.kind = LSP_REFUSE_CHANGED;
+                    r.path = lsp_rename_file_name(s, f->key, f->path);
+                }
             } else {
                 array_add(&ask, ids[i]);
             }
@@ -4037,12 +4054,14 @@ static Lsp_Refusal lsp_rename_refusal(Lsp_Server *s, Lsp_Lookups *l, const Lsp_R
             r.name = new_name;
         }
         // Two fields one scope's using parameters bring, each by its
-        // struct; or two imported modules' names, each by its module.
+        // struct; or two imported modules' names, each by its module, the
+        // project's own modules' too.
         if (hit->owner >= 0) {
             s32 mine = lsp_field_owner(x, p->declaration);
             r.owner = x->declarations[hit->owner].name;
             r.renamed_owner = mine >= 0 ? x->declarations[mine].name : String{};
         } else {
+            r.owner = lsp_rename_owner(x, hit->other);
             r.renamed_owner = lsp_rename_owner(x, p->declaration);
         }
     }
@@ -4263,7 +4282,7 @@ static void lsp_rename_read(Lsp_Server *s, Lsp_Lookups *l, Lsp_Waiting *w, bool 
 
     // D itself: a library's or rig's own, main, or a #foreign procedure's
     // name that is its C function's too.
-    Lsp_Rename_Hit refused = lsp_rename_place(x, d, false);
+    Lsp_Rename_Hit refused = lsp_rename_place(x, d);
     if (refused.kind != LSP_REFUSE_NONE) {
         r.kind = refused.kind;
         r.name = name;

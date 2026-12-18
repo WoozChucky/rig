@@ -1,0 +1,28 @@
+// Rename's refusals in the folder rename_refusals, each built from what
+// main.rig's program's index says: puts, a #foreign procedure named after
+// its library alone, refused at once, naming libc; the enum member FAST to
+// SLOW, a member of Mode already; Ship's id to key, used in getid, whose
+// v.id depends on the instance; Ship's speed to pace, used in never, which
+// no call instantiates; a's x to y and b's y to x, which x + y and k := y
+// would then read as both modules' names, each refused at a use of the old
+// name. prepareRename on it, predeclared; on depth, written in an #if
+// branch no check took; on tally, after an é, at its start and at its end,
+// in UTF-16 columns; then tally to count; and c's w, used nowhere, to y,
+// refused at k := y, a use of the new name.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_refusals","name":"rename_refusals"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":14,"character":0}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":6,"character":15},"newName":"SLOW"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":8,"character":17},"newName":"key"}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":8,"character":26},"newName":"pace"}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":19,"character":23},"newName":"y"}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":19,"character":27},"newName":"x"}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":21,"character":20}}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":4,"character":21}}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":14}}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":19}}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/main.rig"},"position":{"line":22,"character":35},"newName":"count"}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_refusals/modules/c/module.rig"},"position":{"line":0,"character":0},"newName":"y"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
