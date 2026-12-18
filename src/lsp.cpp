@@ -167,12 +167,12 @@
 // listed only then, so the editor asks again as the word grows. Each item
 // that is a declaration carries its file's URI and its name's place in the
 // text now, by which completionItem/resolve finds it in whichever index
-// knows it then (or by its name, its file's only one, once typing has
-// moved it), and gives its comment. Signature help reads its place the
-// same way: the call around the cursor and the argument it is at, from
-// the tokens before it, and the procedure called, from the same program's
-// index: the check's call at that `(` while the callee and its `(` are
-// untouched since, else by the callee's names.
+// knows it then (or by its name, its file's only one in every program that
+// knows one, once typing has moved it), and gives its comment. Signature
+// help reads its place the same way: the call around the cursor and the
+// argument it is at, from the tokens before it, and the procedure called,
+// from the same program's index: the check's call at that `(` while the
+// callee and its `(` are untouched since, else by the callee's names.
 //
 // Inlay hints (lsp_inlay_hints) are no place's: they are the types the
 // checks gave a file's `x := value` declarations, from every program whose
@@ -3490,23 +3490,26 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
 
 // The declaration named now->name in now's file of the answer's index when
 // it is the only one of that name the index has in the file and it is
-// still there now (lsp_declaration_now), else -1: completionItem/resolve's
-// way to a declaration that is no longer at its item's place. A complete
-// list is filtered by the client itself as the word grows, and its items
-// resolved then, with the data they were listed with: what is typed moves
-// every declaration below the place in the same file off its item's `at`.
+// still there now (lsp_declaration_now), its place now in *there; -1 when
+// the index has none there (or no text of the file now maps from), or its
+// one is no longer there; -2 when it has more than one, so which is
+// meant can't be told. completionItem/resolve's way to a declaration that
+// is no longer at its item's place: a complete list is filtered by the
+// client itself as the word grows, and its items resolved then, with the
+// data they were listed with, and what is typed moves every declaration
+// below the place in the same file off its item's `at`.
 static s32 lsp_declaration_alone(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer,
-                                 const Lsp_Declaration_Now *now) {
+                                 const Lsp_Declaration_Now *now, Lsp_Declaration_Now *there) {
     const Lsp_Index *x = answer->index;
     s32 file = lsp_index_file(x, now->key);
+    if (file < 0 || !lsp_lookup_map(s, l, answer, file)) return -1;
     s32 found = -1;
-    for (s64 i = 0; file >= 0 && i < x->declarations.count; i++) {
+    for (s64 i = 0; i < x->declarations.count; i++) {
         if (x->declarations[i].file != file || !string_eq(x->declarations[i].name, now->name)) continue;
-        if (found >= 0) return -1;
+        if (found >= 0) return -2;
         found = (s32)i;
     }
-    Lsp_Declaration_Now there = {};
-    return found >= 0 && lsp_declaration_now(s, l, answer, found, &there) ? found : -1;
+    return found >= 0 && lsp_declaration_now(s, l, answer, found, there) ? found : -1;
 }
 
 // completionItem/resolve (design, section 5): the item as the client gives
@@ -3514,16 +3517,17 @@ static s32 lsp_declaration_alone(Lsp_Server *s, Lsp_Lookups *l, const Program_An
 // the declaration its data names: the declaration whose name, the item's
 // label, is at data's offset in the text now of data's file, found in the
 // first of that file's programs that knows it there (lsp_declaration_in,
-// as references find a declaration in each index), or, as for one below
-// the place the item was listed at once more is typed there, that knows
-// the file's only declaration of that name (lsp_declaration_alone); its
-// comment read in the text now (lsp_comment_now). So the item resolves
-// after a newer check too, whose index has ids of its own. Markdown when
-// the client prefers it for an item's documentation, else plain text. An
-// item with no data (or data whose offset no name can be at), one whose
-// declaration is neither at its place nor its file's only one of its name,
-// or one with no comment comes back as it is. Its params must be an
-// object:
+// as references find a declaration in each index); when none does, as for
+// one below the place the item was listed at once more is typed there, by
+// its name alone: the file's only declaration of that name in each program
+// that knows one (lsp_declaration_alone), when none knows two and all of
+// theirs are at one place now. Its comment is read in the text now
+// (lsp_comment_now). So the item resolves after a newer check too, whose
+// index has ids of its own. Markdown when the client prefers it for an
+// item's documentation, else plain text. An item with no data (or data
+// whose offset no name can be at), one whose declaration is neither at its
+// place nor known by its name alone, or one with no comment comes back as
+// it is. Its params must be an object:
 //
 //   completionItem/resolve's params must be a completion item
 static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *params) {
@@ -3543,19 +3547,37 @@ static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *pa
         Lsp_Declaration_Now now = {os_fold_case(&s->scratch, path), path, label, at};
         Array<s64> ids = {};
         lsp_programs_of(s, path, &ids);
+        // At its place, in the first program that knows it there: its
+        // comment is read in the text now, so whichever finds it, it's one.
         bool found = false;
         for (s64 i = 0; i < ids.count && !found; i++) {
             const Program_Answer *answer = lsp_program_answer(s, ids[i]);
             if (!answer || !answer->index) continue;
-            // At its place; else by its name alone. Either is read in the
-            // text now, so whichever program finds it, its comment is one.
             s32 file = -1;
             s32 d = lsp_declaration_in(s, &l, answer, &now, &file);
-            if (d < 0) d = lsp_declaration_alone(s, &l, answer, &now);
             if (d < 0) continue;
             comment = lsp_comment_now(s, &l, answer, d);
             found = true;
         }
+        // Else by its name alone, unless which is the item's can't be told:
+        // a program knows two of it, or two programs' ones are at two
+        // places now.
+        const Program_Answer *alone = nullptr;
+        s32 alone_d = -1;
+        s64 alone_at = 0;
+        bool torn = false;
+        for (s64 i = 0; i < ids.count && !found && !torn; i++) {
+            const Program_Answer *answer = lsp_program_answer(s, ids[i]);
+            if (!answer || !answer->index) continue;
+            Lsp_Declaration_Now there = {};
+            s32 d = lsp_declaration_alone(s, &l, answer, &now, &there);
+            if (d == -2 || (d >= 0 && alone && there.at != alone_at)) torn = true;
+            if (d < 0 || alone) continue;
+            alone = answer;
+            alone_d = d;
+            alone_at = there.at;
+        }
+        if (!found && !torn && alone) comment = lsp_comment_now(s, &l, alone, alone_d);
         array_free(&ids);
         lsp_lookups_free(&l);
     }

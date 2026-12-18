@@ -28,7 +28,8 @@
 // index holds the file, one whose #if branch the place is in last; a
 // module's names; Preload's Context after `context.`; nothing in a string
 // or a comment; an item resolved by its declaration's place now, after a
-// newer check too, and one with nothing to add; the params refused; and
+// newer check too, and one with nothing to add; one typing has moved, by
+// its name alone, in one program and in two; the params refused; and
 // plain text for a client that prefers it. Last, signature help: a label's
 // parameters, split as written, and the one an argument fills, a ..T one's
 // for every argument from it on; the SignatureHelp's JSON, its parameters'
@@ -2524,7 +2525,7 @@ TEST(lsp_completion_resolve_moved) {
     lsp_handle(t.server, checks_edit(&t.arena, t.world, 4, 2, 5, 2, 6, ""), lsp_milliseconds());
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 6, item)), nav_answer(&t, 6, documented));
 
-    const char *twice ="x :: 1;\ngreet :: () {}\n// Says hello.\ngreet :: () {}\n";
+    const char *twice = "x :: 1;\ngreet :: () {}\n// Says hello.\ngreet :: () {}\n";
     String index = string_printf(
         &t.arena,
         "{\"files\":[" STR_FMT "," STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
@@ -2540,6 +2541,93 @@ TEST(lsp_completion_resolve_moved) {
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 7, item)), nav_answer(&t, 7, item));
+    checks_end(&t);
+}
+
+// w.rig with a comment above its top-level zebra, at 8, and f, whose body,
+// [28, 47), declares another zebra, at 34, visible from 45.
+static const char *const COMP_ZEBRAS = "// Top.\nzebra :: 1;\nf :: () {\n    zebra := 2;\n}\n";
+
+// A program's index of `main` (with `main_text`) and w.rig, at `w_path`,
+// read with the text `w_read`: the top-level zebra when `top`, f, and f's
+// zebra when `local`.
+static String comp_zebras_index(Checks_Test *t, String main, const char *main_text, String w_path,
+                                const char *w_read, bool top, bool local) {
+    return string_printf(&t->arena,
+                         "{\"files\":[" STR_FMT "," STR_FMT "],\"declarations\":[%s{\"name\":\"f\",\"kind\":"
+                         "\"procedure\",\"file\":1,\"at\":20,\"range\":[20,47],\"visibility\":\"module\","
+                         "\"display\":\"f :: ()\"}%s],\"scopes\":[{\"file\":1,\"range\":[28,47],\"parent\":-1,"
+                         "\"names\":[%s]}]}",
+                         STR_ARG(checks_index_file(&t->arena, main, main_text)),
+                         STR_ARG(checks_index_file(&t->arena, w_path, w_read)),
+                         top ? "{\"name\":\"zebra\",\"kind\":\"constant\",\"file\":1,\"at\":8,\"range\":[8,18],"
+                               "\"visibility\":\"module\",\"display\":\"zebra :: 1\",\"comment\":[0,7]},"
+                             : "",
+                         local ? ",{\"name\":\"zebra\",\"kind\":\"local\",\"file\":1,\"at\":34,\"range\":[34,44],"
+                                 "\"scope\":0,\"display\":\"zebra: int\",\"inferred\":\"int\"}"
+                               : "",
+                         local ? (top ? "[2,45]" : "[1,45]") : "");
+}
+
+TEST(lsp_completion_resolve_in_two_programs) {
+    // a.rig and b.rig both load w.rig. a's check knows its top-level zebra
+    // alone, b's f's zebra too. An item for f's zebra, at its place: b
+    // knows it there, though a comes first and knows a zebra by its name
+    // alone, the top-level one: f's has no comment, so the item comes back
+    // as it is. An item for a zebra at a place no program knows one at, as
+    // once typing has moved it: b has two, so which it is can't be told, as
+    // it is. Once b's check knows the top-level zebra alone too, both have
+    // that one, the item's: its comment. Once b's knows f's alone, each
+    // program's zebra is another: as it is. Once a's index read another
+    // text of w.rig, stale, its two zebras say nothing, and b's one, the
+    // top-level zebra again, is the item's: its comment.
+    const char *loads = "#load \"w.rig\";\nmain :: () {}\n";
+    Checks_Test t;
+    checks_begin(&t, "lsp_completion_resolve_in_two_programs", "index");
+    programs_write(&t.arena, t.folder, "a.rig", loads);
+    programs_write(&t.arena, t.folder, "b.rig", loads);
+    programs_write(&t.arena, t.folder, "w.rig", COMP_ZEBRAS);
+    String a_path = path_join(&t.arena, t.folder, str("a.rig"));
+    String b_path = path_join(&t.arena, t.folder, str("b.rig"));
+    String w_path = path_join(&t.arena, t.folder, str("w.rig"));
+    CHECK_EQ(nav_offset(COMP_ZEBRAS, 1, 0), 8);
+    CHECK_EQ(nav_offset(COMP_ZEBRAS, 2, 8), 28);
+    CHECK_EQ(nav_offset(COMP_ZEBRAS, 3, 4), 34);
+    CHECK_EQ(nav_offset(COMP_ZEBRAS, 4, 1), 47);
+    checks_write_index(&t, "a", comp_zebras_index(&t, a_path, loads, w_path, COMP_ZEBRAS, true, false));
+    checks_write_index(&t, "b", comp_zebras_index(&t, b_path, loads, w_path, COMP_ZEBRAS, true, true));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 3);  // main.rig's, a.rig's and b.rig's
+    Lsp_Completion_Item local = comp_item(&t, "zebra", LSP_ITEM_VARIABLE, "zebra: int", "0zebra", 3, 4, 9, w_path, 34);
+    String local_item = comp_item_json(&t, local);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 3, local_item)), nav_answer(&t, 3, local_item));
+    Lsp_Completion_Item moved = comp_item(&t, "zebra", LSP_ITEM_CONSTANT, "zebra :: 1", "1zebra", 3, 4, 9, w_path, 3);
+    String item = comp_item_json(&t, moved);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 4, item)), nav_answer(&t, 4, item));
+
+    checks_write_index(&t, "b", comp_zebras_index(&t, b_path, loads, w_path, COMP_ZEBRAS, true, false));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    String documented = string_printf(&t.arena, STR_FMT ",\"documentation\":{\"kind\":\"plaintext\",\"value\":"
+                                                        "\"Top.\"}}",
+                                      STR_ARG(string_slice(item, 0, item.count - 1)));
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 5, item)), nav_answer(&t, 5, documented));
+
+    checks_write_index(&t, "b", comp_zebras_index(&t, b_path, loads, w_path, COMP_ZEBRAS, false, true));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 5);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 6, item)), nav_answer(&t, 6, item));
+
+    checks_write_index(&t, "a", comp_zebras_index(&t, a_path, loads, w_path, "zebra :: 1;\n", true, true));
+    checks_write_index(&t, "b", comp_zebras_index(&t, b_path, loads, w_path, COMP_ZEBRAS, true, false));
+    programs_post(t.server, programs_watched(&t.arena, a_path, 2));
+    programs_post(t.server, programs_watched(&t.arena, b_path, 2));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 7);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 7, item)), nav_answer(&t, 7, documented));
     checks_end(&t);
 }
 
