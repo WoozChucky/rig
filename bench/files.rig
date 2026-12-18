@@ -1,0 +1,57 @@
+// files, Rig's side: writes bench/.out/files.data, 256 MiB in 64 KiB
+// chunks, chunk k filled with the byte k & 255, through Basic's file_open,
+// file_write and file_close; reads it back in 64 KiB chunks with
+// file_open, file_read and file_close, adding up its bytes by wrapping u64
+// arithmetic; and deletes it with delete_file. The program prints the
+// bytes read and the checksum. files.c makes the system calls Basic makes
+// on each host.
+#import "Basic";
+
+PATH :: "bench/.out/files.data";
+CHUNK :: 65536;
+CHUNKS :: 4096;
+
+main :: () {
+    buffer := cast(*u8) alloc(CHUNK, HEAP_ALLOCATOR);
+
+    file, opened := file_open(PATH, .WRITE);
+    if !opened {
+        print("cannot write {}\n", PATH);
+        return;
+    }
+    for k: 0..CHUNKS - 1 {
+        set_memory(buffer, cast,trunc(u8) k, CHUNK);
+        chunk : string;
+        chunk.data = buffer;
+        chunk.count = CHUNK;
+        if !file_write(file, chunk) {
+            print("write failed\n");
+            return;
+        }
+    }
+    file_close(file);
+
+    file, opened = file_open(PATH, .READ);
+    if !opened {
+        print("cannot read {}\n", PATH);
+        return;
+    }
+    view : []u8;
+    view.data = buffer;
+    view.count = CHUNK;
+    total := 0;
+    sum : u64 = 0;
+    while true {
+        n := file_read(file, view);
+        if n <= 0 { break; }
+        for i: 0..n - 1 {
+            sum += cast(u64) buffer[i];
+        }
+        total += n;
+    }
+    file_close(file);
+
+    delete_file(PATH);
+    print("{}\n", total);
+    print("{}\n", sum);
+}

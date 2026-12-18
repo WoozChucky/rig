@@ -1,0 +1,34 @@
+// strings, Rig's side: for i from 0 to N - 1 appends "item ", i in
+// decimal and "\n" to a Basic String_Builder, with append_string and
+// append_int, then makes the builder's text a string with
+// builder_to_string. The program prints the text's length in bytes and
+// its FNV-1a 64-bit hash (basis 14695981039346656037, prime
+// 1099511628211, wrapping u64 arithmetic).
+//
+// This pair is the one exception to doing the same work the same way:
+// strings.c does the usual C thing, a buffer that doubles with realloc,
+// text appended with memcpy and numbers formatted with snprintf into a
+// small stack buffer. Both produce the same bytes, which is what the
+// hash proves.
+#import "Basic";
+
+N :: 12000000;
+
+main :: () {
+    builder : String_Builder;
+    builder_init(*builder, HEAP_ALLOCATOR);
+    for i: 0..N - 1 {
+        append_string(*builder, "item ");
+        append_int(*builder, i, 10);
+        append_string(*builder, "\n");
+    }
+    text := builder_to_string(*builder, HEAP_ALLOCATOR);
+
+    hash : u64 = 14695981039346656037;
+    for i: 0..text.count - 1 {
+        hash ^= cast(u64) text.data[i];
+        hash *= 1099511628211;
+    }
+    print("{}\n", text.count);
+    print("{}\n", hash);
+}
