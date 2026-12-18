@@ -343,9 +343,10 @@ static s32 lsp_parameter_holder(const Lsp_Index *x, s32 p) {
 static bool lsp_scope_clash(const Lsp_Index *x, s32 d, String name, s32 *other) {
     const Lsp_Index_Declaration *decl = &x->declarations[d];
     *other = -1;
-    // A field of a generic struct or union: its parameters, `Box :: struct
-    // (T: Type) { v: T; }`, are declared beside its fields, so v renamed T
-    // would be T twice. Any other member's are the member rule's.
+    // A field of a generic struct, or of an anonymous member of one: its
+    // parameters, `Box :: struct (T: Type) { v: T; }`, are declared beside
+    // its fields, so v renamed T would be T twice (a union takes none).
+    // Any other member's are the member rule's.
     if (decl->kind == LSP_DECL_FIELD) {
         for (s64 i = 0; i < x->declarations.count; i++) {
             const Lsp_Index_Declaration *p = &x->declarations[i];

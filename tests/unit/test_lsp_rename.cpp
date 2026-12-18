@@ -1144,6 +1144,28 @@ TEST(lsp_rename_clash_scope) {
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 25), "it"),
               "SCOPE main.rig:1:25");
     lsp_index_free(x);
+
+    // A field against a parameter of a generic struct with several, and an
+    // anonymous member's field against its container's, the compiler's
+    // fields too; a procedure type's parameter, a non-generic struct's
+    // field, a procedure's parameter, none.
+    if (!rename_program(&a, "scope_fields",
+                        "Box :: struct (T: Type, N: int) { v: T; f: (x: int) -> int; struct { w: int; }; }\n"
+                        "S :: struct { a: int; }\n"
+                        "g :: (T: int) -> int { return T; }\n"
+                        "main :: () { b: Box(int, 2); s: S; b.v = g(s.a); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 35), "N"),
+              "SCOPE main.rig:1:35 other N main.rig:1:25");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 70), "T"),
+              "SCOPE main.rig:1:70 other T main.rig:1:16");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 35), "x"), "NONE");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 15), "T"), "NONE");
+    lsp_index_free(x);
     arena_free(&a);
 }
 
