@@ -154,9 +154,14 @@ MBEDTLS=third_party/mbedtls
 MBEDTLS_PUBLIC="-isystem $MBEDTLS/include -isystem $MBEDTLS/tf-psa-crypto/include -isystem $MBEDTLS/tf-psa-crypto/drivers/builtin/include"
 FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra $MACOS_MIN -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
 # The LLVM components Rig uses: the IR (core), the optimiser's pipelines
-# (passes), run when a build asks to be optimised, and the x86 target that
-# turns it into object files.
-LLVM_LIBS="$("$LLVM/bin/llvm-config" --link-static --libfiles core passes target x86codegen x86asmparser x86desc x86info)"
+# (passes), run when a build asks to be optimised, and the targets that turn
+# it into object files: x86-64's everywhere, and on macOS AArch64's, the
+# Mac's own (llvm_backend.cpp's target_is_built).
+TARGETS="x86codegen x86asmparser x86desc x86info"
+if [ "$SYSTEM" = Darwin ]; then
+    TARGETS="$TARGETS aarch64codegen aarch64asmparser aarch64desc aarch64info"
+fi
+LLVM_LIBS="$("$LLVM/bin/llvm-config" --link-static --libfiles core passes target $TARGETS)"
 # The system libraries LLVM uses. llvm-config --system-libs also names
 # zlib, zstd and libxml2, which would make their development packages a
 # requirement: the parts of LLVM Rig links don't need libxml2, and

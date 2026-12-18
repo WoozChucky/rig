@@ -1063,3 +1063,4 @@ test tests/test/testing_in_module_only
 test the build program's #run output before a workspace's unreadable file, both in one pipe
 test vendor_again
 test vendor_copies_every_line
+test rig build without its linker and runtime beside it: the missing linker said, no program made

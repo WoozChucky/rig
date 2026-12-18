@@ -15,24 +15,31 @@
 #include <llvm-c/Transforms/PassBuilder.h>
 
 Target target_host() {
-#ifdef _WIN32
-    return TARGET_WINDOWS_X64;
-#else
+    if (HOST_IS_WINDOWS) return TARGET_WINDOWS_X64;
+    if (HOST_IS_MACOS) return TARGET_MACOS_ARM64;
     return TARGET_LINUX_X64;
-#endif
+}
+
+bool target_is_built(Target t) {
+    return t != TARGET_MACOS_ARM64 || HOST_IS_MACOS;
 }
 
 const char *target_triple(Target t) {
     switch (t) {
     case TARGET_WINDOWS_X64: return "x86_64-pc-windows-msvc";
     case TARGET_LINUX_X64: return "x86_64-pc-linux-gnu";
+    case TARGET_MACOS_ARM64: return "arm64-apple-macosx14.0";
     }
     RIG_ASSERT(!"unknown target");
     return "";
 }
 
+const char *target_cpu(Target t) {
+    return t == TARGET_MACOS_ARM64 ? "apple-m1" : "x86-64";
+}
+
 // LLVM, set up the first time it's needed, before any target machine is
-// made: its X86 target, and its options. Rig is single-threaded, so a flag
+// made: its X86 target, and on macOS its AArch64 one, and its options. Rig is single-threaded, so a flag
 // is enough.
 //
 // One option: no DWARF name index. With DWARF 5, LLVM writes a
@@ -58,6 +65,12 @@ static void initialise_llvm() {
     LLVMInitializeX86Target();
     LLVMInitializeX86TargetMC();
     LLVMInitializeX86AsmPrinter();
+#ifdef __APPLE__
+    LLVMInitializeAArch64TargetInfo();
+    LLVMInitializeAArch64Target();
+    LLVMInitializeAArch64TargetMC();
+    LLVMInitializeAArch64AsmPrinter();
+#endif
     const char *options[] = {"rig", "-accel-tables=Disable"};
     LLVMParseCommandLineOptions(2, options, nullptr);
     done = true;
@@ -231,7 +244,7 @@ static void add_attribute_at(LLVMValueRef function_or_call, bool is_call, unsign
 // and its callee always agree on who widens.
 static const char *extension_attribute(Target t, Ir_Param param) {
     if (param.type == IR_I1) return "zeroext";
-    if (t != TARGET_LINUX_X64 || param.ext == IR_EXT_NONE) return nullptr;
+    if (t == TARGET_WINDOWS_X64 || param.ext == IR_EXT_NONE) return nullptr;
     return param.ext == IR_EXT_SIGN ? "signext" : "zeroext";
 }
 
@@ -359,7 +372,7 @@ static void add_string_attribute(LLVMContextRef c, LLVMValueRef function, const 
 // procedure for C's, so the attribute is left out.
 static void mark_definition(Backend *b, LLVMValueRef function) {
     add_string_attribute(b->context, function, "frame-pointer", "all");
-    if (b->target == TARGET_LINUX_X64) add_string_attribute(b->context, function, "probe-stack", "inline-asm");
+    if (b->target != TARGET_WINDOWS_X64) add_string_attribute(b->context, function, "probe-stack", "inline-asm");
     if (b->optimize) add_string_attribute(b->context, function, "no-builtins", "");
 }
 
@@ -2373,10 +2386,11 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
         return false;
     }
     // Position-independent code on Linux, so the object links into a PIE as
-    // well as a fixed-address executable; Windows' default is right for it.
-    LLVMRelocMode reloc = t == TARGET_LINUX_X64 ? LLVMRelocPIC : LLVMRelocDefault;
+    // well as a fixed-address executable, and on macOS, whose programs are
+    // all position-independent; Windows' default is right for it.
+    LLVMRelocMode reloc = t == TARGET_WINDOWS_X64 ? LLVMRelocDefault : LLVMRelocPIC;
     LLVMCodeGenOptLevel level = optimize ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelNone;
-    b->machine = LLVMCreateTargetMachine(target, triple, "x86-64", "", level, reloc, LLVMCodeModelDefault);
+    b->machine = LLVMCreateTargetMachine(target, triple, target_cpu(t), "", level, reloc, LLVMCodeModelDefault);
     LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(b->machine);
     LLVMSetModuleDataLayout(b->module, layout);
     LLVMDisposeTargetData(layout);

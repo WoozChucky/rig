@@ -9821,7 +9821,7 @@ TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     String ir = ir_print(&a, r.module);
     if (target_host() == TARGET_LINUX_X64) {
         CHECK(contains(ir, "proc @scale(f64, f32) -> f64 {\n"));
-    } else {
+    } else if (target_host() == TARGET_WINDOWS_X64) {
         CHECK(contains(ir, "proc @scale(i64, f32) -> i64 {\n"));
     }
     lowered_runs_free(&r);

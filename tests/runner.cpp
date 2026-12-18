@@ -6285,6 +6285,8 @@ static String version_test(Arena *a, String rig, bool verbose) {
         }
 #ifdef _WIN32
         const char *target = "x86_64-pc-windows-msvc";
+#elif defined(__APPLE__)
+        const char *target = "arm64-apple-macosx14.0";
 #else
         const char *target = "x86_64-pc-linux-gnu";
 #endif

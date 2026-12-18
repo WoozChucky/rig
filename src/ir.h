@@ -265,10 +265,16 @@
 enum Target : u8 {
     TARGET_WINDOWS_X64,
     TARGET_LINUX_X64,
+    TARGET_MACOS_ARM64,  // Apple Silicon, macOS 14 and later
 };
+const int TARGET_COUNT = 3;
 
 // The target Rig runs on (defined in llvm_backend.cpp).
 Target target_host();
+// Whether this rig has LLVM's back end for target t: x86-64's on every
+// host, AArch64's on macOS alone (build.sh links it there), so rig on Linux
+// and Windows isn't the bigger for a target it can't link for.
+bool target_is_built(Target t);
 
 enum Ir_Type : u8 {
     IR_VOID,  // no value
