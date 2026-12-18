@@ -688,6 +688,34 @@ TEST(choose_linking_not_elf) {
     arena_free(&a);
 }
 
+TEST(choose_linking_macos_install_name) {
+    // Under macOS's rules a #library's dylib is copied beside the program
+    // and found there by the program's rpath, @executable_path: so its
+    // install name must be @rpath/FILE, FILE its own name. Any other is said
+    // at its string, with how to set it.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_install_name");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    driver_test_write(&a, dir, "lib/libgreet.dylib", make_test_macho(&a, "@rpath/libgreet.dylib"));
+    Ast_File *tree = driver_test_program(&a, dir, "greet :: #library \"lib/greet\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}), "D/lib/libgreet.dylib dynamic as libgreet.dylib\n");
+    const char *names[] = {"/usr/local/lib/libgreet.dylib", "@rpath/libother.dylib", "libgreet.dylib",
+                           "@executable_path/libgreet.dylib"};
+    for (const char *name : names) {
+        driver_test_write(&a, dir, "lib/libgreet.dylib", make_test_macho(&a, name));
+        CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+                  string_cstr(&a, string_printf(&a,
+                                                "1:19: D/lib/libgreet.dylib has the install name '%s', not "
+                                                "@rpath/libgreet.dylib; set it with install_name_tool -id\n",
+                                                name)));
+    }
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(choose_linking_soname_not_a_file_name) {
     // Under Linux's rules a .so whose SONAME isn't a file's name is said at
     // its string: a copy by that name would be written elsewhere, outside

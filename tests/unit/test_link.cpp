@@ -127,6 +127,31 @@ TEST(macos_link_command) {
 }
 
 // A Link_Library, for the command lines' tests.
+static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as);
+
+TEST(macos_link_command_libraries) {
+    // A static library, a system library's stub and a dylib copied beside
+    // the program, each by its path in order, then libSystem, then the
+    // rpath that finds the copy.
+    Arena a = arena_make();
+    Array<String> objects = strings({".build/hello.o"});
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("lib/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library("/SDK/usr/lib/libz.tbd", true, true, ""));
+    array_add(&libraries, link_library("lib/libfast.dylib", true, false, "libfast.dylib"));
+    Array<String> argv = link_command_macos(&a, files, str("/SDK"), str("14.5"), objects, libraries, str("hello"));
+    CHECK_STR(joined(&a, argv),
+              "[/opt/rig/bin/ld64.lld][-arch][arm64][-platform_version][macos][14.0][14.5][-syslibroot][/SDK][-o]"
+              "[hello][.build/hello.o][lib/libgreet.a][/SDK/usr/lib/libz.tbd][lib/libfast.dylib][-lSystem][-rpath]"
+              "[@executable_path]");
+    array_free(&argv);
+    array_free(&libraries);
+    array_free(&objects);
+    array_free(&files);
+    arena_free(&a);
+}
+
 static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as) {
     Link_Library l = {};
     l.file = str(file);
@@ -628,6 +653,17 @@ TEST(atexit_and_at_quick_exit_handlers_run) {
     CHECK_STR(without_cr(&a, result.out), "main\nsecond\nfirst\n");
     CHECK_STR(without_cr(&a, result.err), "");
     CHECK_EQ(result.exit_code, 0);
+#ifdef __APPLE__
+    // macOS: quick_exit and at_quick_exit are libSystem's from the macOS 15
+    // SDK on; an older SDK's stub of it doesn't have them, so nothing links
+    // them there, C compiled by clang included.
+    String sdk = {}, version = {}, error = {};
+    if (macos_sdk(&a, &sdk, &version, &error) && atoi(string_cstr(&a, version)) < 15) {
+        test_skip("quick_exit and at_quick_exit need the macOS 15 SDK or later");
+        arena_free(&a);
+        return;
+    }
+#endif
     m = lower_source(&a, "at_quick_exit :: (f: () #c_call) -> s32 #foreign libc;\n"
                          "quick_exit :: (status: s32) #foreign libc;\n"
                          "fflush :: (stream: *void) -> s32 #foreign libc;\n"

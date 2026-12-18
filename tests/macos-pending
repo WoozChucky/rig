@@ -6,7 +6,6 @@
 # shrinks.
 
 unit a_run_has_no_command_line_arguments_until_it_saves_some
-unit atexit_and_at_quick_exit_handlers_run
 unit cache_install_writes_the_longest_path_on_either_host
 unit clang_api_missing
 unit command_vendor_rules
@@ -415,8 +414,6 @@ test names tests/run/run_tables
 test names tests/run/system_library
 test print_error's lines in order with the program's output, both in one pipe
 test rig build -o through a link to nothing: cannot create, not a directory
-test rig build links an object and two static libraries, in the order given
-test rig build links two static libraries in the other order
 test rig build refuses --dynamic with a build program
 test rig build refuses --link and --dynamic with a build program, saying --link's alone
 test rig build refuses --link with a build program
@@ -522,14 +519,11 @@ test tests/errors/run_exit_prints_errors_first
 test tests/errors/run_exit_withdraws_repeated_note
 test tests/errors/run_gives_c_a_procedure
 test tests/errors/run_top_level_exit
-test tests/libraries/ambiguous_dynamic
 test tests/libraries/bindings_per_platform
 test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields
 test tests/libraries/bindings_unnamed_bitfields
 test tests/libraries/bindings_wide_bitfields
-test tests/libraries/copied_name_clash
-test tests/libraries/copy_fails
 test tests/libraries/copy_over_program
 test tests/libraries/debug_frames
 test tests/libraries/dynamic_only
@@ -544,13 +538,6 @@ test tests/libraries/soname
 test tests/libraries/stack_protector_thread_locals
 test tests/libraries/static_needs_system
 test tests/libraries/stray_same_name
-test tests/libraries/workspace_copy_clash
-test tests/libraries/workspace_copy_fails
-test tests/libraries/workspace_dynamic
-test tests/libraries/workspace_failed_copies
-test tests/libraries/workspace_library
-test tests/libraries/workspace_shared_copy
-test tests/libraries/workspace_written_clash
 test tests/network/poll
 test tests/network/readme_example
 test tests/network/resolve
