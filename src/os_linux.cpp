@@ -1267,8 +1267,11 @@ void os_release_inaccessible(void *p, u64 size) {
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks these
 // signals. A fault inside the flush ends the process with the default
-// action.
+// action. The default action is put back here too: POSIX leaves it to the
+// system whether SA_RESETHAND does so for SIGILL, and macOS doesn't, so
+// the SIGILL raised here would come back to this handler, again and again.
 static void os_flush_on_signal(int crash) {
+    signal(crash, SIG_DFL);
     fflush(nullptr);
     raise(crash);
 }
