@@ -534,9 +534,23 @@ String os_fold_case([[maybe_unused]] Arena *a, String path) {
 }
 #endif
 
+// `path` without the '/'s at its end, though "/" stays itself. The kernel
+// takes a name followed by a '/' for a directory, following a link to
+// reach one, even for lstat and O_NOFOLLOW: "x/link/" would be what the
+// link reaches. Without them it's the entry itself, as Windows takes
+// "x\link\" to be.
+static String without_trailing_slashes(String path) {
+    s64 end = path.count;
+    while (end > 1 && path.data[end - 1] == '/') end--;
+    return string_slice(path, 0, end);
+}
+
+// Made as the entry itself, its trailing '/'s left off: given one, macOS's
+// mkdir follows a link to nothing and makes what it points at, where
+// Linux's says EEXIST.
 bool os_make_directory(String path) {
     Arena scratch = arena_make(1024);
-    const char *cpath = string_cstr(&scratch, path);
+    const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
     bool ok = path_mkdir(cpath, 0755) == 0;
     if (!ok && errno == EEXIST) {
         struct stat st;
@@ -551,22 +565,11 @@ bool os_make_directory(String path) {
 // mkdir itself refuses a name that's taken (EEXIST), whatever is there.
 bool os_make_new_directory(String path, bool *taken) {
     Arena scratch = arena_make(1024);
-    bool ok = path_mkdir(string_cstr(&scratch, path), 0755) == 0;
+    bool ok = path_mkdir(string_cstr(&scratch, without_trailing_slashes(path)), 0755) == 0;
     *taken = !ok && errno == EEXIST;
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
-}
-
-// `path` without the '/'s at its end, though "/" stays itself. The kernel
-// takes a name followed by a '/' for a directory, following a link to
-// reach one, even for lstat and O_NOFOLLOW: "x/link/" would be what the
-// link reaches. Without them it's the entry itself, as Windows takes
-// "x\link\" to be.
-static String without_trailing_slashes(String path) {
-    s64 end = path.count;
-    while (end > 1 && path.data[end - 1] == '/') end--;
-    return string_slice(path, 0, end);
 }
 
 // lstat describes the entry itself, never what a link reaches.

@@ -1309,6 +1309,28 @@ TEST(os_reaches_paths_past_path_max) {
     arena_free(&a);
 }
 
+#ifndef _WIN32
+TEST(os_make_directories_through_a_link_to_nothing) {
+    // dang is a link to a path that isn't there: a directory under it can't
+    // be made, Not a directory, nor can dang itself, asked for with a
+    // trailing '/' (as rig build names an executable's directory), and
+    // nothing is made at the link's target.
+    Arena a = arena_make();
+    String dir = str(".build/tests/os/dangling");
+    CHECK(os_remove_tree(dir));
+    CHECK(os_make_directories(dir));
+    CHECK(symlink("nowhere", ".build/tests/os/dangling/dang") == 0);
+    CHECK(!os_make_directories(str(".build/tests/os/dangling/dang/prog")));
+    CHECK_STR(os_error_message(&a), reason(&a, ENOTDIR));
+    CHECK(!os_make_directories(str(".build/tests/os/dangling/dang/")));
+    CHECK_STR(os_error_message(&a), reason(&a, ENOTDIR));
+    CHECK(os_file_kind(str(".build/tests/os/dangling/nowhere")) == FILE_KIND_NONE);
+    CHECK(os_file_kind(str(".build/tests/os/dangling/dang")) == FILE_KIND_LINK);
+    CHECK(os_remove_tree(dir));
+    arena_free(&a);
+}
+#endif
+
 TEST(os_make_directories_makes_parents) {
     Arena a = arena_make();
     CHECK(os_remove_tree(str(".build/tests/make_directories")));
