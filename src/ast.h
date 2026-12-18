@@ -737,6 +737,14 @@ struct Ast_Assign : Ast {
                             // call, made by the checker, its left operand x itself (args[0], or
                             // args[1] when reversed), read once at the place worked out for the
                             // store; its result, of x's type, is stored there. Null otherwise
+    bool unserved;          // x op= e that the checker decided with neither call, a mistake said
+                            // in the use itself, at the op= or its operand e (an ambiguity, an
+                            // operand that doesn't convert, a generic operator that makes no
+                            // instance, an operator whose result isn't of x's type), or at the
+                            // declaration that would have served it (given up on, refused, its
+                            // types unknown, in a circle) (check_expr.cpp's
+                            // choose_assign_operator). It has no code, so a #run that reaches
+                            // it doesn't run (spec 7.8)
 };
 
 // return;  return e;  return a, b;  one value per result of the procedure.

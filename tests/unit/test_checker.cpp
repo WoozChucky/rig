@@ -18503,6 +18503,61 @@ TEST(compound_operator_mistakes) {
     arena_free(&a);
 }
 
+TEST(compound_operator_unserved) {
+    // x op= e is decided with no call (spec 7.13) when the declaration that
+    // would have served it failed: the parser gave it up (+, |), its
+    // parameter's type is unknown (*), its result's type is unknown (/); or
+    // when the operator found returns another type than x's (%), said at
+    // the op=. Such an assignment is unserved, and has no code: a #run that
+    // reaches it doesn't run (issue #324). One a declared op= calls (&=), a
+    // derived one (-), a built-in one on numbers, and a flags value's |= of
+    // its own type are served.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "Box :: struct { w: float; }\n"
+                                 "operator * :: (a: Box, k: Nope) -> Box { return a; }\n"
+                                 "operator / :: (a: Box, b: Box) -> Nope { return a; }\n"
+                                 "operator - :: (a: Box, b: Box) -> Box { return a; }\n"
+                                 "operator % :: (a: Box, b: Box) -> int { return 1; }\n"
+                                 "operator &= :: (a: *Box, b: Box) { }\n"
+                                 "Look :: enum_flags { R; G; }\n"
+                                 "main :: () {\n"
+                                 "    r := Box.{1};\n"
+                                 "    r += r;\n"
+                                 "    r *= 2.0;\n"
+                                 "    r /= r;\n"
+                                 "    r %= r;\n"
+                                 "    r -= r;\n"
+                                 "    n := 1;\n"
+                                 "    n += 1;\n"
+                                 "    f := Look.R;\n"
+                                 "    f |= .G;\n"
+                                 "    f |= n;\n"
+                                 "    r &= r;\n"
+                                 "}\n"
+                                 "operator + :: (a: Box b: Box) -> Box { return a; }\n"
+                                 "operator | :: (f: Look n: int) -> Look { return f; }\n",
+                                 &tree),
+              "2:27: unknown type 'Nope'\n"
+              "3:35: unknown type 'Nope'\n"
+              "13:7: '%=' needs an operator that returns a 'Box', and 'operator%(Box, Box)' returns a 'int'\n"
+              "22:23: expected ')', found identifier 'b'\n"
+              "23:24: expected ')', found identifier 'n'\n");
+    s64 unserved[] = {1, 2, 3, 4, 10};
+    for (s64 i = 0; i < 5; i++) CHECK(main_assign(tree, unserved[i])->unserved);
+    Ast_Assign *derived = main_assign(tree, 5);
+    CHECK(!derived->unserved && derived->derived);
+    Ast_Assign *called = main_assign(tree, 11);
+    CHECK(!called->unserved && called->call);
+    s64 builtin[] = {7, 9};
+    for (s64 i = 0; i < 2; i++) {
+        Ast_Assign *assign = main_assign(tree, builtin[i]);
+        CHECK(!assign->unserved && !assign->derived && !assign->call);
+    }
+    arena_free(&a);
+}
+
 // The uses of generic operators (spec 7.13) are read against these
 // declarations, five lines: a generic struct, a generic + whose #modify
 // refuses empty vectors, and a #symmetric * of a vector and a float.

@@ -20,9 +20,11 @@
 // Any) is lowered with every type it reaches, so the walk follows those
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
-// #run with no value, a procedure that is broken or had errors, a struct
-// still being laid out, a struct field whose type is still unknown, an enum
-// described with a member whose value is unknown.
+// compound assignment a declared operator should have served but didn't
+// (Ast_Assign.unserved), a #run with no value, a procedure that is broken
+// or had errors, a struct still being laid out, a struct field whose type
+// is still unknown, an enum described with a member whose value is
+// unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -382,6 +384,11 @@ static bool walk_node(Reach *r, Ast *node) {
             array_add(nodes, assign->call ? assign->call : assign->derived);
             return true;
         }
+        // One the checker decided with neither call (Ast_Assign.unserved),
+        // unlike a built-in one, has no code: its mistake was said in the
+        // use itself (at the op= or its operand e) or at the declaration
+        // that would have served it (spec 7.13).
+        if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
         bool moves = assign->op == TOKEN_PLUS_EQUAL || assign->op == TOKEN_MINUS_EQUAL;

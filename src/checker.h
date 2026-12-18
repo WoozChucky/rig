@@ -1944,7 +1944,10 @@
 //   e: the statement is that call (Ast_Assign.call). Else x = x op e: op
 //   chosen for x and e, a #symmetric one swapped too, its result of x's
 //   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
-//   x's type. With neither, the built-in operator says what it says.
+//   x's type. With neither, the built-in operator says what it says. One
+//   decided with neither call, its operator's mistake said or its
+//   declaration failed, is unserved (Ast_Assign.unserved): it has no code,
+//   and a #run that reaches it doesn't run (check_run.cpp).
 // - A generic operator, its parameters' types declaring $T or $N, as in
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing

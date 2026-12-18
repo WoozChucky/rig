@@ -2857,7 +2857,10 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
 // declared operator, x read once (spec 7.13, check_expr.cpp's
 // choose_assign_operator); but a flags value's |=, &= and ^= of a value
 // the built-in takes stay built in. With neither matching, the built-in
-// operator says what it says.
+// operator says what it says. One decided there with neither call is
+// unserved (Ast_Assign.unserved): a mistake was said in the use itself (at
+// the op= or its operand e) or at the declaration that would have served
+// it, so it has no code, and a #run that reaches it doesn't run (spec 7.8).
 static void check_assign(Checker *c, Ast_Assign *assign) {
     if (assign->targets.count > 1) {
         check_multi_assign(c, assign);
@@ -2871,7 +2874,10 @@ static void check_assign(Checker *c, Ast_Assign *assign) {
         if (!check_convert(c, assign->value, to)) report_no_conversion(c, assign->value, to);
         return;
     }
-    if (choose_assign_operator(c, assign, to)) return;
+    if (choose_assign_operator(c, assign, to)) {
+        assign->unserved = !assign->call && !assign->derived;
+        return;
+    }
     if (value == &type_untyped_literal) {
         check_default_type(c, assign->value);  // no built-in operator takes a struct
         return;
