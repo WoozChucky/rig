@@ -907,11 +907,14 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
 // (Ast_Assign.call); else op, as x = x op e, given x and e
 // (Ast_Assign.derived), whose result must be of x's type exactly. True when
 // the assignment is decided here, both calls null after an ambiguity, an
-// operand that doesn't convert, or an op whose result is of another type
-// or unknown, said (a call that needs a context it lacks is kept, said),
-// and, nothing said, when none matches but a declaration of op= or op the
-// parser gave up on might have (Checker.operators_broken, spec 9.2);
-// false, nothing said, when no declaration matches, or the assignment
+// operand that doesn't convert, a generic one that makes no instance, or
+// an op whose result is of another type or unknown, said (a call that
+// needs a context it lacks is kept, said); and, nothing more said, when
+// none matches but one that can't be chosen would have served
+// (use_operator: refused, its operands' types unknown, or in a circle), or
+// a declaration of op= or op the parser gave up on might have
+// (Checker.operators_broken, spec 9.2); false, nothing said, when no
+// declaration matches and none would have, or the assignment
 // doesn't look for one: checker.cpp's check_assign then says what the
 // built-in says. When true with both calls null, check_assign marks the
 // assignment unserved (Ast_Assign.unserved): it has no code, and a #run
