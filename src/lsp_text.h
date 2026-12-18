@@ -211,6 +211,19 @@ bool lsp_edits_unmap(const Lsp_Edit *edits, s64 count, s64 *start, s64 *end);
 // before doesn't have.
 bool lsp_edits_unmap_end(const Lsp_Edit *edits, s64 count, s64 *offset);
 
+// The lone offset *offset mapped back as near as the text before has it,
+// for completion, whose place is almost always in text typed since
+// (lsp_completion.h): through each edit, last first, an offset at or before
+// the edit's start stays; one inside the bytes it inserted is the start of
+// the bytes it replaced, where the typing happened; one at or past their
+// end moves with the text after, so one just past them is the replaced
+// bytes' end. So a cursor in a word typed since stands where it was typed,
+// among the declarations above it and before those below. At a deletion,
+// which inserted nothing, it stays before the bytes deleted, as
+// lsp_edits_unmap_end keeps it. False, with *offset unchanged, only for a
+// negative offset: any other has a place.
+bool lsp_edits_unmap_near(const Lsp_Edit *edits, s64 count, s64 *offset);
+
 // The local path a file URI names, by this host's rules, in the arena:
 // false, with *path empty, for any other URI. Only file:// URIs are paths,
 // the scheme in any case, with no host or "localhost" for this machine, no

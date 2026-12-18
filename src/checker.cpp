@@ -5496,6 +5496,20 @@ static_assert(sizeof PREDECLARED_CONSTANTS / sizeof PREDECLARED_CONSTANTS[0] == 
 static const char *const OPERATING_SYSTEM = "Operating_System";
 static const char *const OPERATING_SYSTEM_MEANING = "the systems a program can be built for";
 
+// Operating_System's members, in their order, each with its number
+// (operating_system makes them); rig lsp's completion lists them after
+// `Operating_System.` (lsp_completion.h).
+struct Operating_System_Member {
+    const char *name;
+    System value;
+};
+
+static const Operating_System_Member OPERATING_SYSTEM_MEMBERS[] = {
+    {"WINDOWS", SYSTEM_WINDOWS},
+    {"LINUX", SYSTEM_LINUX},
+    {"MACOS", SYSTEM_MACOS},
+};
+
 // The resizable arrays' procedures (spec 3.17), built into the language
 // before Rig had generic procedures (spec 7.11) to write them in, when no
 // Rig procedure's parameter took both a *[..]int and a *[..]Vec2. They stay
@@ -5622,9 +5636,9 @@ static Ast_Enum *operating_system(Checker *c, Ast_File *file) {
     if (file->operating_system) return file->operating_system;
     Ast_Enum *e = ast_new<Ast_Enum>(c->arena, AST_ENUM, {0, 0, 0});
     e->name = str(OPERATING_SYSTEM);
-    array_add(&e->members, operating_system_member(c->arena, "WINDOWS", SYSTEM_WINDOWS));
-    array_add(&e->members, operating_system_member(c->arena, "LINUX", SYSTEM_LINUX));
-    array_add(&e->members, operating_system_member(c->arena, "MACOS", SYSTEM_MACOS));
+    for (const Operating_System_Member &member : OPERATING_SYSTEM_MEMBERS) {
+        array_add(&e->members, operating_system_member(c->arena, member.name, member.value));
+    }
     e->resolve = RESOLVE_DONE;
     declare_enum_type(c, e, &type_int);
     file->operating_system = e;

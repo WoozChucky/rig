@@ -38,7 +38,16 @@
 // the declaration's file, each place once, and document highlights, in
 // one file, from every program of that file; a file's symbols from the
 // first that holds its text now, and the workspace's from every program,
-// each once. Completion and rename are to come (issues #314, #315).
+// each once. It completes what is typed (lsp_completion.h): the text before
+// the cursor read as it is now, the names it means read in the first
+// program's index that holds the file, at the place mapped back nearest;
+// and resolves an item's documentation in whichever index knows its
+// declaration then. It shows the signature of the call the cursor is in,
+// found the same way, with the parameter being written. It shows the type of
+// each `x := value` declaration as an inlay hint, from every program that
+// holds the file, where the declaration is as the check read it, and asks
+// the editor to show them again after each check. Rename is to come (issue
+// #315).
 
 #pragma once
 

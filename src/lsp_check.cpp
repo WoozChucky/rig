@@ -667,6 +667,26 @@ static void write_range(Json_Writer *w, s64 start, s64 end) {
     json_end_array(w);
 }
 
+// The declaration a parameter's type peels to, as "type_declaration"
+// peels it, or -1: for its type unknown too (a generic's own, a $T: Type).
+static s32 parameter_type(Index_Names *x, Ast_Param *param) {
+    return known_type(param->type) ? index_id(x, peeled_declaration(param->type)) : -1;
+}
+
+// A procedure's "parameter_types", one for each of its "parameters", when
+// one of them is a struct's, a union's or an enum's the index declares: a
+// library's parameters aren't declarations of the index, so this is what
+// tells what type an argument is, an enum's for a bare '.'.
+static void write_parameter_types(Json_Writer *w, Index_Names *x, Ast_Proc *proc) {
+    bool any = false;
+    for (s64 i = 0; i < proc->params.count && !any; i++) any = parameter_type(x, proc->params[i]) >= 0;
+    if (!any) return;
+    json_write_key(w, str("parameter_types"));
+    json_begin_array(w);
+    for (s64 i = 0; i < proc->params.count; i++) json_write_s64(w, parameter_type(x, proc->params[i]));
+    json_end_array(w);
+}
+
 static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *d) {
     Names *n = x->n;
     Ast *decl = d->decl;
@@ -745,7 +765,60 @@ static void write_declaration(Json_Writer *w, Index_Names *x, Name_Declaration *
         }
         json_end_array(w);
     }
+    // What completion reads (issue #314): whether a field's or a
+    // parameter's struct's fields are reached by their names alone (a
+    // using's), what a call of a procedure is, and what each of its
+    // arguments is, an enum's for a bare '.'.
+    if ((decl->kind == AST_FIELD && ((Ast_Field *)decl)->is_using) ||
+        (decl->kind == AST_PARAM && ((Ast_Param *)decl)->is_using)) {
+        json_write_key(w, str("using"));
+        json_write_bool(w, true);
+    }
+    if (decl->kind == AST_PROC && known_type(decl->type) && decl->type->kind == TYPE_PROC &&
+        decl->type->result_count > 0 && known_type(decl->type->results[0])) {
+        Type *result = decl->type->results[0];
+        json_write_key(w, str("result"));
+        json_write_string(w, type_name(x->a, result));
+        s32 result_type = index_id(x, peeled_declaration(result));
+        if (result_type >= 0) {
+            json_write_key(w, str("result_declaration"));
+            json_write_s64(w, result_type);
+        }
+    }
+    if (decl->kind == AST_PROC) write_parameter_types(w, x, (Ast_Proc *)decl);
     json_end_object(w);
+}
+
+// The variable a scope's name is when it is an implicit one (the header's
+// "implicit"): one index_keeps leaves out, as no declaration's name is
+// written at its place, that a body still names (a for's it and it_index,
+// a tagged case's it), its type known. Null for any other.
+static Ast_Var *implicit_name(Index_Names *x, Name_Visible *name) {
+    if (x->declarations[name->declaration] >= 0) return nullptr;
+    Ast *decl = x->n->declarations[name->declaration].decl;
+    if (decl->kind != AST_VAR || !known_type(decl->type)) return nullptr;
+    Ast_Var *var = (Ast_Var *)decl;
+    return var->is_iterator || var->is_case_member ? var : nullptr;
+}
+
+// A scope's "implicit", when it holds any: each implicit name with its
+// type, so completion knows what `it.` is.
+static void write_implicit(Json_Writer *w, Index_Names *x, Name_Scope *s) {
+    bool any = false;
+    for (s64 v = 0; v < s->names.count && !any; v++) any = implicit_name(x, &s->names[v]) != nullptr;
+    if (!any) return;
+    json_write_key(w, str("implicit"));
+    json_begin_array(w);
+    for (s64 v = 0; v < s->names.count; v++) {
+        Ast_Var *var = implicit_name(x, &s->names[v]);
+        if (!var) continue;
+        json_begin_array(w);
+        json_write_string(w, var->name);
+        json_write_string(w, type_name(x->a, var->type));
+        json_write_s64(w, index_id(x, peeled_declaration(var->type)));
+        json_end_array(w);
+    }
+    json_end_array(w);
 }
 
 // The declarations, references, strings and scopes (the header's), from
@@ -814,6 +887,7 @@ static void write_names(Json_Writer *w, Index_Names *x) {
             json_end_array(w);
         }
         json_end_array(w);
+        write_implicit(w, x, s);
         json_end_object(w);
     }
     json_end_array(w);

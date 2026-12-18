@@ -1,0 +1,76 @@
+// Completion in the folder completion, with check onSave, so that no
+// edit is checked: each probe is typed, asked and taken out again. Just
+// past .FAST's '.', untouched, Mode's members, the argument's type by the
+// check's call. In a line typed since: ships[0]. lists Ship's fields, its
+// own in order and then the one its using field brings; next. the same,
+// through the pointer; steer(ships[0], . the enum steer's second
+// parameter is, by steer's name; sh at a statement's start, the names
+// visible where the line was typed, by their tiers, and push_context,
+// the one keyword that holds an s then an
+// h; a case's bare . the tagged union's members, all of them; context. the
+// fields of Preload's Context, data in Preload's module.rig; #lo the
+// directive that starts a declaration there. Inside a comment, nothing.
+// Then, #lo taken out again: it_ind in the for's body, the implicit
+// it_index, with its type; ships. the built-in members of a resizable
+// array; Operating_System. its members; x := cas, a value's place, the
+// keyword cast, a value, not case; steer(#ca the directives that match,
+// not only those that start a statement; sh after a string with an é,
+// its range in UTF-16 units, the é one; and coun typed on a line before
+// count's statement, nothing, as count is declared below it, and on a
+// line after it, count; it on a line typed after case .circle's last
+// token, the case's it, a float32, as the case runs on to the next one.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{"textDocument":{"completion":{"completionItem":{"documentationFormat":["markdown","plaintext"]}}}},"initializationOptions":{"check":"onSave"}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","languageId":"rig","version":1,"text":"// How fast a ship goes.\nMode :: enum { FAST; SLOW; }\n\nEntity :: struct { id: int; }\n\n// A ship of a fleet.\nShip :: struct {\n    using entity: Entity;\n    mode: Mode;\n    // The next in its fleet.\n    next: *Ship;\n}\n\nShape :: union #tagged { circle: float32; empty: void; }\n\n// Moves s, steps times.\nsteer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship {\n    id = steps;\n    return s.next;\n}\n\nmain :: () {\n    ships: [..]Ship;\n    for * ships { steer(it, .FAST); }\n    shape: Shape;\n    count := ships.count;\n    if shape == {\n        case .circle;\n        case;\n    }\n}\n"}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":23,"character":29}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":2},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    ships[0]."}]}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":13}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":3},"contentChanges":[{"range":{"start":{"line":25,"character":13},"end":{"line":25,"character":13}},"text":"next."}]}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":18}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":4},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":18}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":5},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    steer(ships[0], ."}]}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":21}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":6},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":21}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":7},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    sh"}]}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":6}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":8},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":6}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":9},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":27,"character":21}},"text":"\n        case ."}]}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":28,"character":14}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":10},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":28,"character":14}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":11},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    context."}]}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":12}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":12},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":12}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":13},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"text":"#lo\n"}]}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":0,"character":3}}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":1,"character":5}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":14},"contentChanges":[{"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":0}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":15},"contentChanges":[{"range":{"start":{"line":23,"character":35},"end":{"line":23,"character":35}},"text":" it_ind"}]}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":23,"character":42}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":16},"contentChanges":[{"range":{"start":{"line":23,"character":35},"end":{"line":23,"character":42}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":17},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    ships."}]}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":10}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":18},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":10}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":19},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    Operating_System."}]}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":21}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":20},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":21}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":21},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    x := cas"}]}}
+{"jsonrpc":"2.0","id":15,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":12}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":22},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":12}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":23},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    steer(#ca"}]}}
+{"jsonrpc":"2.0","id":16,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":13}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":24},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":13}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":25},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    x := \"\u00e9\"; sh"}]}}
+{"jsonrpc":"2.0","id":17,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":16}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":26},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":16}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":27},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":24,"character":17}},"text":"\n    coun"}]}}
+{"jsonrpc":"2.0","id":18,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":25,"character":8}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":28},"contentChanges":[{"range":{"start":{"line":24,"character":17},"end":{"line":25,"character":8}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":29},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":25,"character":25}},"text":"\n    coun"}]}}
+{"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":26,"character":8}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":30},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":26,"character":8}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":31},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":27,"character":21}},"text":"\n            it"}]}}
+{"jsonrpc":"2.0","id":20,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":28,"character":14}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":32},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":28,"character":14}},"text":""}]}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

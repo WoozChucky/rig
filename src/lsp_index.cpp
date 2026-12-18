@@ -349,6 +349,25 @@ static bool decode_parameters(Decoder *r, Decode_Place p, const Json *e, Lsp_Sli
     return true;
 }
 
+// A procedure's parameters' types: one for each of its parameters, the
+// declaration of each or -1.
+static bool decode_parameter_types(Decoder *r, Decode_Place p, const Json *e, Lsp_Index_Declaration *d) {
+    const Json *list = json_get(e, "parameter_types");
+    if (!list) return true;
+    if (list->kind != JSON_ARRAY) return decode_refuse(r, p, str(".parameter_types must be a list"));
+    if (list->count != d->parameters.count) {
+        return decode_refuse(r, p, str(".parameter_types must have one per parameter"));
+    }
+    d->parameter_types = decode_slice<s32>(r, list->count);
+    for (s64 k = 0; k < list->count; k++) {
+        Decode_Place at = {p.section, p.i, "parameter_types", k};
+        s64 id = 0;
+        if (!json_s64(list->items[k], &id)) return decode_refuse(r, at, str(" must be a whole number"));
+        if (!decode_names(r, at, id, r->declarations, "declaration", true, &d->parameter_types[k])) return false;
+    }
+    return true;
+}
+
 static bool decode_read_declarations(Decoder *r, const Json *list) {
     Lsp_Index *x = r->x;
     x->declarations = decode_slice<Lsp_Index_Declaration>(r, decode_count(list));
@@ -359,6 +378,7 @@ static bool decode_read_declarations(Decoder *r, const Json *list) {
         d->scope = -1;
         d->comment_start = d->comment_end = -1;
         d->type_declaration = -1;
+        d->result_declaration = -1;
         if (!decode_object(r, p, e) || !decode_string(r, p, e, "name", true, &d->name) ||
             !decode_kind(r, p, e, &d->kind) ||
             !decode_id(r, p, e, "file", true, r->files, "files", false, &d->file) ||
@@ -370,7 +390,11 @@ static bool decode_read_declarations(Decoder *r, const Json *list) {
                        &d->type_declaration) ||
             !decode_string(r, p, e, "inferred", false, &d->inferred) ||
             !decode_ids(r, p, e, "members", r->declarations, "declaration", &d->members) ||
-            !decode_parameters(r, p, e, &d->parameters)) {
+            !decode_parameters(r, p, e, &d->parameters) || !decode_bool(r, p, e, "using", false, &d->is_using) ||
+            !decode_string(r, p, e, "result", false, &d->result) ||
+            !decode_id(r, p, e, "result_declaration", false, r->declarations, "declarations", false,
+                       &d->result_declaration) ||
+            !decode_parameter_types(r, p, e, d)) {
             return false;
         }
     }
@@ -444,6 +468,32 @@ static bool decode_scope_names(Decoder *r, Decode_Place p, const Json *e, Lsp_In
     return true;
 }
 
+// A scope's implicit names: each [name, type, declaration], the
+// declaration -1 for none.
+static bool decode_scope_implicit(Decoder *r, Decode_Place p, const Json *e, Lsp_Index_Scope *scope) {
+    const Json *list = json_get(e, "implicit");
+    if (!list) return true;
+    if (list->kind != JSON_ARRAY) return decode_refuse(r, p, str(".implicit must be a list"));
+    scope->implicit = decode_slice<Lsp_Index_Implicit>(r, list->count);
+    for (s64 k = 0; k < list->count; k++) {
+        const Json *item = list->items[k];
+        Decode_Place at = {p.section, p.i, "implicit", k};
+        Lsp_Index_Implicit *implicit = &scope->implicit[k];
+        String name = {}, type = {};
+        s64 declaration = 0;
+        if (item->kind != JSON_ARRAY || item->count != 3 || !json_string(item->items[0], &name) ||
+            !json_string(item->items[1], &type) || !json_s64(item->items[2], &declaration)) {
+            return decode_refuse(r, at, str(" must be [name, type, declaration]"));
+        }
+        if (!decode_names(r, at, declaration, r->declarations, "declaration", true, &implicit->declaration)) {
+            return false;
+        }
+        implicit->name = decode_copy(r, name);
+        implicit->type = decode_copy(r, type);
+    }
+    return true;
+}
+
 static bool decode_read_scopes(Decoder *r, const Json *list) {
     Lsp_Index *x = r->x;
     x->scopes = decode_slice<Lsp_Index_Scope>(r, decode_count(list));
@@ -461,7 +511,7 @@ static bool decode_read_scopes(Decoder *r, const Json *list) {
             return decode_refuse(r, p, str(".parent must be an earlier scope or -1"));
         }
         scope->parent = (s32)parent;
-        if (!decode_scope_names(r, p, e, scope)) return false;
+        if (!decode_scope_names(r, p, e, scope) || !decode_scope_implicit(r, p, e, scope)) return false;
     }
     return true;
 }

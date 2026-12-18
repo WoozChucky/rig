@@ -1,0 +1,12 @@
+// Inlay hints in the folder completion, read from the disk, once its check
+// is in: count := ships.count, the one := declaration, shows `: int` just
+// past its name, at (25,9). A range that ends before it holds none, and an
+// empty range at the hint's place holds it: both ends count.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"range":{"start":{"line":0,"character":0},"end":{"line":31,"character":0}}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"range":{"start":{"line":25,"character":9},"end":{"line":25,"character":9}}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
