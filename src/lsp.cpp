@@ -167,7 +167,8 @@
 // listed only then, so the editor asks again as the word grows. Each item
 // that is a declaration carries its file's URI and its name's place in the
 // text now, by which completionItem/resolve finds it in whichever index
-// knows it then, and gives its comment. Signature help reads its place the
+// knows it then (or by its name, its file's only one, once typing has
+// moved it), and gives its comment. Signature help reads its place the
 // same way: the call around the cursor and the argument it is at, from
 // the tokens before it, and the procedure called, from the same program's
 // index: the check's call at that `(` while the callee and its `(` are
@@ -3487,17 +3488,41 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
     lsp_lookups_free(&l);
 }
 
+// The declaration named now->name in now's file of the answer's index when
+// it is the only one of that name the index has in the file and it is
+// still there now (lsp_declaration_now), else -1: completionItem/resolve's
+// way to a declaration that is no longer at its item's place. A complete
+// list is filtered by the client itself as the word grows, and its items
+// resolved then, with the data they were listed with: what is typed moves
+// every declaration below the place in the same file off its item's `at`.
+static s32 lsp_declaration_alone(Lsp_Server *s, Lsp_Lookups *l, const Program_Answer *answer,
+                                 const Lsp_Declaration_Now *now) {
+    const Lsp_Index *x = answer->index;
+    s32 file = lsp_index_file(x, now->key);
+    s32 found = -1;
+    for (s64 i = 0; file >= 0 && i < x->declarations.count; i++) {
+        if (x->declarations[i].file != file || !string_eq(x->declarations[i].name, now->name)) continue;
+        if (found >= 0) return -1;
+        found = (s32)i;
+    }
+    Lsp_Declaration_Now there = {};
+    return found >= 0 && lsp_declaration_now(s, l, answer, found, &there) ? found : -1;
+}
+
 // completionItem/resolve (design, section 5): the item as the client gives
 // it, every key of it in its order, then its documentation, the comment of
 // the declaration its data names: the declaration whose name, the item's
 // label, is at data's offset in the text now of data's file, found in the
 // first of that file's programs that knows it there (lsp_declaration_in,
-// as references find a declaration in each index), its comment read in
-// the text now (lsp_comment_now). So the item resolves after a newer check
-// too, whose index has ids of its own. Markdown when the client prefers it
-// for an item's documentation, else plain text. An item with no data (or
-// data whose offset no name can be at), one whose declaration is no longer
-// there, or one with no comment comes back as it is. Its params must be an
+// as references find a declaration in each index), or, as for one below
+// the place the item was listed at once more is typed there, that knows
+// the file's only declaration of that name (lsp_declaration_alone); its
+// comment read in the text now (lsp_comment_now). So the item resolves
+// after a newer check too, whose index has ids of its own. Markdown when
+// the client prefers it for an item's documentation, else plain text. An
+// item with no data (or data whose offset no name can be at), one whose
+// declaration is neither at its place nor its file's only one of its name,
+// or one with no comment comes back as it is. Its params must be an
 // object:
 //
 //   completionItem/resolve's params must be a completion item
@@ -3522,8 +3547,11 @@ static void lsp_completion_resolve(Lsp_Server *s, const Json *id, const Json *pa
         for (s64 i = 0; i < ids.count && !found; i++) {
             const Program_Answer *answer = lsp_program_answer(s, ids[i]);
             if (!answer || !answer->index) continue;
+            // At its place; else by its name alone. Either is read in the
+            // text now, so whichever program finds it, its comment is one.
             s32 file = -1;
             s32 d = lsp_declaration_in(s, &l, answer, &now, &file);
+            if (d < 0) d = lsp_declaration_alone(s, &l, answer, &now);
             if (d < 0) continue;
             comment = lsp_comment_now(s, &l, answer, d);
             found = true;

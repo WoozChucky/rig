@@ -2456,12 +2456,14 @@ TEST(lsp_completion_resolve_after_a_check) {
     CHECK_EQ(t.seen.count, 2);
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 5, item)), nav_answer(&t, 5, documented));
 
-    // x has no comment; at 3 is no declaration; and an item with no data.
+    // x has no comment; at 3 is no declaration, and world.rig declares no
+    // gone; and an item with no data. (At 3 greet would be found by its
+    // name alone: lsp_completion_resolve_moved.)
     Lsp_Completion_Item x = comp_item(&t, "x", LSP_ITEM_CONSTANT, "x :: 1", "1x", 1, 13, 14, t.world, 0);
     String x_item = comp_item_json(&t, x);
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 6, x_item)), nav_answer(&t, 6, x_item));
-    greet.at = 3;
-    String nowhere = comp_item_json(&t, greet);
+    Lsp_Completion_Item gone = comp_item(&t, "gone", LSP_ITEM_FUNCTION, "gone :: ()", "1gone", 1, 13, 15, t.world, 3);
+    String nowhere = comp_item_json(&t, gone);
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 7, nowhere)), nav_answer(&t, 7, nowhere));
     String keyword = str("{\"label\":\"push_context\",\"kind\":14}");
     CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 8, keyword)), nav_answer(&t, 8, keyword));
@@ -2476,6 +2478,58 @@ TEST(lsp_completion_resolve_after_a_check) {
         String nameless = comp_item_json(&t, greet);
         CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 10 + i, nameless)), nav_answer(&t, 10 + i, nameless));
     }
+    checks_end(&t);
+}
+
+TEST(lsp_completion_resolve_moved) {
+    // Completion in main.rig lists greet, its data its place in world.rig's
+    // text then, 15. Then a line is typed above it, as typing on moves a
+    // declaration below the place in the place's own file, while the
+    // client filters the list it has and resolves its items later: greet
+    // is at 23 now, and no program knows a declaration at 15. world.rig's
+    // only greet, still there, is the item's: its comment. Then a greet
+    // with no comment is typed above it, and checked: which of the two the
+    // item is can't be told, so it comes back as it is.
+    Checks_Test t;
+    checks_begin(&t, "lsp_completion_resolve_moved", "index");
+    programs_write(&t.arena, t.folder, "main.rig", COMP_GREET_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", COMP_GREET_WORLD);
+    checks_write_index(&t, "main", comp_greet_index(&t, COMP_GREET_WORLD, false));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.world, COMP_GREET_WORLD), lsp_milliseconds());
+    Lsp_Completion_Item greet = comp_item(&t, "greet", LSP_ITEM_FUNCTION, "greet :: ()", "1greet", 1, 13, 15, t.world, 15);
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 15)), nav_answer(&t, 3, comp_list(&t, false, &greet, 1)));
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 2, 0, 0, 0, 0, "x :: 1;\n"), lsp_milliseconds());
+    String item = comp_item_json(&t, greet);
+    String documented = string_printf(&t.arena, STR_FMT ",\"documentation\":{\"kind\":\"plaintext\",\"value\":"
+                                                        "\"Says hello.\"}}",
+                                      STR_ARG(string_slice(item, 0, item.count - 1)));
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 4, item)), nav_answer(&t, 4, documented));
+    // Its name typed on, greets: no greet is there, so the comment above
+    // greets isn't the item's. Taken out again, it is.
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 3, 2, 5, 2, 5, "s"), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 5, item)), nav_answer(&t, 5, item));
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 4, 2, 5, 2, 6, ""), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 6, item)), nav_answer(&t, 6, documented));
+
+    const char *twice ="x :: 1;\ngreet :: () {}\n// Says hello.\ngreet :: () {}\n";
+    String index = string_printf(
+        &t.arena,
+        "{\"files\":[" STR_FMT "," STR_FMT "],\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
+        "\"declarations\":[{\"name\":\"greet\",\"kind\":\"procedure\",\"file\":1,\"at\":8,\"range\":[8,22],"
+        "\"visibility\":\"module\",\"display\":\"greet :: ()\"},"
+        "{\"name\":\"greet\",\"kind\":\"procedure\",\"file\":1,\"at\":38,\"range\":[38,52],"
+        "\"visibility\":\"module\",\"display\":\"greet :: ()\",\"comment\":[23,37]}]}",
+        STR_ARG(comp_index_file(&t.arena, t.main, COMP_GREET_MAIN, true, 0)),
+        STR_ARG(comp_index_file(&t.arena, t.world, twice, true, 0)));
+    checks_write_index(&t, "main", index);
+    lsp_handle(t.server, checks_edit(&t.arena, t.world, 5, 1, 0, 1, 0, "greet :: () {}\n"), lsp_milliseconds());
+    programs_post(t.server, checks_save(&t.arena, t.world));
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 7, item)), nav_answer(&t, 7, item));
     checks_end(&t);
 }
 
