@@ -647,7 +647,11 @@
 // workspaces whose bounds checks are left on by default, unoptimised and
 // optimised, stop at their index past the end, and the one optimised with
 // bounds_checks false at its failing assert (checked_workspace_test), rig
-// build's report, without --quiet, checked by its shape, its times adding up
+// build --optimize of a file, whose report has an optimising line
+// (optimize_flag_test), with --no-bounds-checks, its index past the end
+// unchecked (optimize_unchecked_test), and alone, still checked
+// (optimize_checked_test), rig test --optimize, whose test program's object
+// is smaller (test_optimize_object_test), rig build's report, without --quiet, checked by its shape, its times adding up
 // and its lines counted: of tests/run/hello.rig, its lines and Preload's
 // (hello_report_test), of tests/run/run_slow.rig, whose slow constant's #run
 // is counted once, in #run and not in checking too (slow_run_report_test), of
@@ -664,8 +668,8 @@
 // rig build refuses it, with nothing run), of a build program with errors
 // (said as rig build says them), and of one without (which it refuses on
 // stderr before its top-level #runs: there's no main to run), rig build of a
-// build program with -o, --no-bounds-checks, --link, --dynamic or two of
-// them (refused on stderr before its top-level #runs, the first one's refusal
+// build program with -o, --no-bounds-checks, --optimize, --link, --dynamic or
+// two of them (refused on stderr before its top-level #runs, the first one's refusal
 // alone, in that order, but after its errors), a failed top-level #run's error
 // after the runs' output, and after a later run's exit(), when stdout and
 // stderr are one pipe (run_output_order_test), rig check's output of a
@@ -4398,6 +4402,80 @@ static String optimize_unchecked_test(Arena *a, String rig) {
         build_flagged(a, rig, str("tests/build/options/past_the_end.rig"), dir, str("unchecked"), flags, 2, true);
     if (why.count) return why;
     return built_program_test(a, program, {}, str("tests/build/options/past_the_end.out"));
+}
+
+static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
+                            String err);
+
+// tests/build/options/checked.rig built with --optimize alone in
+// .build/tests/optimize-checked: --optimize keeps the bounds checks, as a
+// workspace's optimize does (checked_workspace_test's checked_fast), so its
+// index one past the end stops it: exit 101, nothing on stdout, and
+// checked.err on stderr. {} when it does, otherwise why not.
+static String optimize_checked_test(Arena *a, String rig) {
+    String dir = str(".build/tests/optimize-checked");
+    const char *flags[] = {"--optimize"};
+    String why = build_flagged(a, rig, str("tests/build/options/checked.rig"), dir, str("checked"), flags, 1, true);
+    if (why.count) return why;
+    String expected_err = {};
+    if (!os_read_file(a, str("tests/build/options/checked.err"), &expected_err)) {
+        return str("can't read tests/build/options/checked.err");
+    }
+    Array<String> command = {};
+    array_add(&command, string_printf(a, STR_FMT "/checked%s", STR_ARG(dir), EXE));
+    Process_Result ran = {};
+    bool started = run(a, command, dir, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    return expect_result(a, "checked, built with --optimize", &ran, 101, {}, expected_err);
+}
+
+// tests/test/optimize/main.rig tested by `RIG test main.rig` in
+// .build/tests/test-optimize/plain, and by `RIG test main.rig --optimize` in
+// .build/tests/test-optimize/optimised: each must exit 0, write nothing to
+// stderr and print the case's expected.out, and the optimised test
+// program's object, .build/main-test.obj (main-test.o on Linux), must be
+// smaller than the plain one's by a tenth at least, as LLVM's O2 pipeline
+// makes it. The case's own run can't tell a rig test that drops --optimize
+// from one that keeps it; this can. {} when it all holds, otherwise why
+// not.
+static String test_optimize_object_test(Arena *a, String rig) {
+    String source = str("tests/test/optimize");
+    String text = {}, expected_out = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/main.rig", STR_ARG(source)), &text) ||
+        !os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out)) {
+        return string_printf(a, "can't read " STR_FMT "'s main.rig and expected.out", STR_ARG(source));
+    }
+    const char *kinds[] = {"plain", "optimised"};
+    String objects[2] = {};
+    for (int i = 0; i < 2; i++) {
+        String dir = string_printf(a, ".build/tests/test-optimize/%s", kinds[i]);
+        os_remove_tree(dir);
+        String copy = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+        if (!os_make_directories(dir) || !os_write_file(copy, text)) {
+            return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(copy),
+                                 STR_ARG(os_error_message(a)));
+        }
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("test"));
+        array_add(&argv, str("main.rig"));
+        if (i == 1) array_add(&argv, str("--optimize"));
+        Process_Result ran = {};
+        String why = {};
+        bool started = run(a, argv, dir, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        why = expect_result(a, i == 1 ? "rig test --optimize" : "rig test", &ran, 0, expected_out, {});
+        if (why.count) return why;
+        String object = string_printf(a, STR_FMT "/.build/main-test%s", STR_ARG(dir), OBJ);
+        if (!os_read_file(a, object, &objects[i])) return string_printf(a, "can't read " STR_FMT, STR_ARG(object));
+    }
+    if (objects[1].count * 10 > objects[0].count * 9) {
+        return string_printf(a, "rig test --optimize's object is %lld bytes and rig test's %lld: is it optimised?",
+                             (long long)objects[1].count, (long long)objects[0].count);
+    }
+    return {};
 }
 
 // Runs the program at `program` (a path from here) in `directory`: it must
@@ -17096,6 +17174,10 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, optimize_flag_test(a, runner_rig)); });
     add_test(&list, "--optimize with --no-bounds-checks", "one-off",
              [](Job *job, Arena *a) { job_report(job, optimize_unchecked_test(a, runner_rig)); });
+    add_test(&list, "rig build --optimize keeps the bounds checks", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_checked_test(a, runner_rig)); });
+    add_test(&list, "rig test --optimize optimises the test program: its object is smaller", "one-off",
+             [](Job *job, Arena *a) { job_report(job, test_optimize_object_test(a, runner_rig)); });
     add_test(&list, "rig build refuses --link with a build program", "one-off", [](Job *job, Arena *a) {
         job_report(job, build_program_options_test(a, runner_rig, false, false, false, true));
     });

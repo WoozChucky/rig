@@ -1,7 +1,9 @@
 #import "Testing";
 
 // With --optimize the test program is optimised, as rig build --optimize
-// would build it, and its tests pass as they do unoptimised.
+// would build it, and its tests pass as they do unoptimised. The runner
+// tests it again with and without --optimize, and compares the two test
+// programs' objects (test_optimize_object_test, tests/runner.cpp).
 test_sum :: (t: *Test_State) #test {
     total := 0;
     for 1..10 { total += it; }
