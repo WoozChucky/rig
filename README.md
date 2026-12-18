@@ -170,6 +170,7 @@ bin/rig build hello.rig
 
 - [The specification website](https://woozchucky.github.io/rig/): the specification to read, with search, built from docs/rig-spec.md.
 - [docs/rig-spec.md](docs/rig-spec.md): the language specification, Rig as the compiler implements it. It is the source of truth.
+- [bench/](bench/README.md): benchmarks of Rig's code and build times against C's, with a run from each host.
 - [The roadmap](https://github.com/WoozChucky/rig/issues/85): the milestones, in order.
 
 ## Editor support

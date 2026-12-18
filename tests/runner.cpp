@@ -402,7 +402,11 @@
 // `examples/'s programs check`: `RIG check examples/NAME.rig` must print
 // nothing and exit 0 for each, the message naming the first that doesn't.
 // They're checked, never run, as raylib_window's window stays open until
-// it's closed. Then raylib_scope_test, reported as `raylib's system
+// it's closed. Then bench/'s programs (bench_test), reported as `bench/'s
+// programs check`: `RIG check bench/NAME.rig` likewise for each, the
+// benchmarks' driver and their Rig sides, never run, and then `RIG test
+// bench/bench.rig`, the driver's tests, which must exit 0 and write nothing
+// to stderr. Then raylib_scope_test, reported as `raylib's system
 // libraries are the module's own`: `RIG check
 // .build/tests/raylib/scope.rig`, a program that imports raylib and names
 // the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
@@ -643,9 +647,14 @@
 // workspaces whose bounds checks are left on by default, unoptimised and
 // optimised, stop at their index past the end, and the one optimised with
 // bounds_checks false at its failing assert (checked_workspace_test), rig
-// build's report, without --quiet, checked by its shape, its times adding up
-// and its lines counted: of tests/run/hello.rig, its lines and Preload's
-// (hello_report_test), of tests/run/run_slow.rig, whose slow constant's #run
+// build --optimize of a file, whose report has an optimising line
+// (optimize_flag_test), with --no-bounds-checks, its index past the end
+// unchecked (optimize_unchecked_test), and alone, still checked
+// (optimize_checked_test), rig test --optimize, whose test program's object
+// is smaller (test_optimize_object_test), rig build's report, without
+// --quiet, checked by its shape, its times adding up and its lines counted:
+// of tests/run/hello.rig, its lines and Preload's (hello_report_test), of
+// tests/run/run_slow.rig, whose slow constant's #run
 // is counted once, in #run and not in checking too (slow_run_report_test), of
 // tests/run/basic_string.rig, whose Basic makes checking and lowering take
 // measurable time (basic_report_test), of tests/build/two_workspaces, after
@@ -660,13 +669,13 @@
 // rig build refuses it, with nothing run), of a build program with errors
 // (said as rig build says them), and of one without (which it refuses on
 // stderr before its top-level #runs: there's no main to run), rig build of a
-// build program with -o, --no-bounds-checks, --link, --dynamic or two of
-// them (refused on stderr before its top-level #runs, the first one's refusal
-// alone, in that order, but after its errors), a failed top-level #run's error
-// after the runs' output, and after a later run's exit(), when stdout and
-// stderr are one pipe (run_output_order_test), rig check's output of a
-// constant's #run and of a #modify block before its diagnostics, in one pipe
-// (check_run_output_test), a .build/ or an object file rig can't write, a
+// build program with -o, --no-bounds-checks, --optimize, --link, --dynamic or
+// two of them (refused on stderr before its top-level #runs, the first one's
+// refusal alone, in that order, but after its errors), a failed top-level
+// #run's error after the runs' output, and after a later run's exit(), when
+// stdout and stderr are one pipe (run_output_order_test), rig check's output
+// of a constant's #run and of a #modify block before its diagnostics, in one
+// pipe (check_run_output_test), a .build/ or an object file rig can't write, a
 // workspace's .build/ that it can't make, said after what the workspace's #run
 // printed when both are in one pipe (workspace_unwritable_test), paths joined
 // in the separator of the path they're joined to: a missing library's in a
@@ -4234,20 +4243,21 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
 // `output`), then --no-bounds-checks (when `no_bounds_checks`), then
-// --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
-// build options decide what -o, --no-bounds-checks and --dynamic would, and
+// --optimize (when `optimize`), then --link NOT_LINKED (when `link`), then
+// --dynamic NAME (when `dynamic`): its build options decide what -o,
+// --no-bounds-checks, --optimize and --dynamic would, and
 // a workspace can't be given an object to link yet, so rig refuses them,
 // once the program has checked. PRINTING_BUILD_PROGRAM, which checks
 // clean, must be refused before its top-level #run runs, exit 2: its
 // stdout and stderr in one pipe are the line its expression #run printed
 // while checking, then the first given's refusal: -o's, else
-// --no-bounds-checks', else --link's, else --dynamic's. With `has_errors`,
+// --no-bounds-checks', else --optimize's, else --link's, else --dynamic's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was
 // printed while checking alone and stderr the rest (separate_streams_test).
 // Either way rig writes no program. {} when it does, otherwise why not.
 static String build_program_options_test(Arena *a, String rig, bool has_errors, bool output, bool no_bounds_checks,
-                                         bool link = false, bool dynamic = false) {
+                                         bool link = false, bool dynamic = false, bool optimize = false) {
     String source = str("tests/errors/build_type_error.rig");
     String expected_out = {}, expected_err = {};
     s32 status = 1;
@@ -4264,6 +4274,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
                                                 "set the output\n"
                            : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
                                                 "its build options set the bounds checks\n"
+                           : optimize         ? "rig: error: --optimize can't be used with a build program; its build "
+                                                "options set optimize\n"
                            : link             ? "rig: error: --link can't be used with a build program, for now\n"
                                               : "rig: error: --dynamic can't be used with a build program; its "
                                                 "build options choose the dynamic libraries\n");
@@ -4281,6 +4293,7 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         array_add(&argv, str(".build/tests/output"));
     }
     if (no_bounds_checks) array_add(&argv, str("--no-bounds-checks"));
+    if (optimize) array_add(&argv, str("--optimize"));
     if (link) {
         // A file that can be read, as --link's must be before anything is
         // loaded; never linked, as the build program is refused.
@@ -4320,6 +4333,149 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
     array_free(&argv);
     if (why.count) return why;
     if (os_file_exists(program)) return string_printf(a, "rig build wrote " STR_FMT, STR_ARG(program));
+    return {};
+}
+
+static String built_program_test(Arena *a, String program, String directory, String out_file);
+
+// rig build of `source`, copied into `dir` (made if need be) as NAME.rig
+// and built there, with `flags` after the program's name, not quiet: its
+// object, in dir's own .build, can't then be written by another test
+// building the same file at the same time. The program is `dir`/NAME (with
+// the host's suffix). rig must exit 0, and, when `optimised`, its report
+// must have an optimising line, and otherwise none. {} when it does,
+// otherwise why not.
+static String build_flagged(Arena *a, String rig, String source, String dir, String name, const char *flags[],
+                            s64 flag_count, bool optimised) {
+    String text = {};
+    if (!os_read_file(a, source, &text)) return string_printf(a, "can't read " STR_FMT, STR_ARG(source));
+    String copy = string_printf(a, STR_FMT "/" STR_FMT ".rig", STR_ARG(dir), STR_ARG(name));
+    if (!os_make_directories(dir) || !os_write_file(copy, text)) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(copy), STR_ARG(os_error_message(a)));
+    }
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, string_printf(a, STR_FMT ".rig", STR_ARG(name)));
+    array_add(&argv, str("-o"));
+    array_add(&argv, name);
+    for (s64 i = 0; i < flag_count; i++) array_add(&argv, str(flags[i]));
+    Process_Result built = {};
+    String why = {};
+    bool started = run(a, argv, dir, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (built.exit_code != 0) {
+        return with_stderr(
+            a, string_printf(a, "rig build exited with " STR_FMT, STR_ARG(exit_code_text(a, built.exit_code))), built.err);
+    }
+    bool has_line = find_from(built.out, 0, str(" optimising ")) >= 0;
+    if (has_line != optimised) {
+        return with_stderr(a, string_printf(a, "the report %s an optimising line", optimised ? "has no" : "has"),
+                           built.out);
+    }
+    return {};
+}
+
+// tests/run/hello.rig built with --optimize in .build/tests/optimize-flag:
+// its report has an optimising line, and its program prints what hello.out
+// holds; then built without it, the report has none.
+static String optimize_flag_test(Arena *a, String rig) {
+    String dir = str(".build/tests/optimize-flag");
+    String optimised = string_printf(a, STR_FMT "/optimised%s", STR_ARG(dir), EXE);
+    const char *flags[] = {"--optimize"};
+    String why = build_flagged(a, rig, str("tests/run/hello.rig"), dir, str("optimised"), flags, 1, true);
+    if (why.count) return why;
+    why = built_program_test(a, optimised, {}, str("tests/run/hello.out"));
+    if (why.count) return why;
+    return build_flagged(a, rig, str("tests/run/hello.rig"), dir, str("plain"), flags, 0, false);
+}
+
+// tests/build/options/past_the_end.rig built with --optimize and
+// --no-bounds-checks in .build/tests/optimize-unchecked: its index one past
+// the end isn't checked, as in the workspace of the same options
+// (checked_workspace_test), so it prints what past_the_end.out holds.
+static String optimize_unchecked_test(Arena *a, String rig) {
+    String dir = str(".build/tests/optimize-unchecked");
+    String program = string_printf(a, STR_FMT "/unchecked%s", STR_ARG(dir), EXE);
+    const char *flags[] = {"--optimize", "--no-bounds-checks"};
+    String why =
+        build_flagged(a, rig, str("tests/build/options/past_the_end.rig"), dir, str("unchecked"), flags, 2, true);
+    if (why.count) return why;
+    return built_program_test(a, program, {}, str("tests/build/options/past_the_end.out"));
+}
+
+static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
+                            String err);
+
+// tests/build/options/checked.rig built with --optimize alone in
+// .build/tests/optimize-checked: --optimize keeps the bounds checks, as a
+// workspace's optimize does (checked_workspace_test's checked_fast), so its
+// index one past the end stops it: exit 101, nothing on stdout, and
+// checked.err on stderr. {} when it does, otherwise why not.
+static String optimize_checked_test(Arena *a, String rig) {
+    String dir = str(".build/tests/optimize-checked");
+    const char *flags[] = {"--optimize"};
+    String why = build_flagged(a, rig, str("tests/build/options/checked.rig"), dir, str("checked"), flags, 1, true);
+    if (why.count) return why;
+    String expected_err = {};
+    if (!os_read_file(a, str("tests/build/options/checked.err"), &expected_err)) {
+        return str("can't read tests/build/options/checked.err");
+    }
+    Array<String> command = {};
+    array_add(&command, string_printf(a, STR_FMT "/checked%s", STR_ARG(dir), EXE));
+    Process_Result ran = {};
+    bool started = run(a, command, dir, &ran, &why);
+    array_free(&command);
+    if (!started) return why;
+    return expect_result(a, "checked, built with --optimize", &ran, 101, {}, expected_err);
+}
+
+// tests/test/optimize/main.rig tested by `RIG test main.rig` in
+// .build/tests/test-optimize/plain, and by `RIG test main.rig --optimize` in
+// .build/tests/test-optimize/optimised: each must exit 0, write nothing to
+// stderr and print the case's expected.out, and the optimised test
+// program's object, .build/main-test.obj (main-test.o on Linux), must be
+// smaller than the plain one's by a tenth at least, as LLVM's O2 pipeline
+// makes it. The case's own run can't tell a rig test that drops --optimize
+// from one that keeps it; this can. {} when it all holds, otherwise why
+// not.
+static String test_optimize_object_test(Arena *a, String rig) {
+    String source = str("tests/test/optimize");
+    String text = {}, expected_out = {};
+    if (!os_read_file(a, string_printf(a, STR_FMT "/main.rig", STR_ARG(source)), &text) ||
+        !os_read_file(a, string_printf(a, STR_FMT "/expected.out", STR_ARG(source)), &expected_out)) {
+        return string_printf(a, "can't read " STR_FMT "'s main.rig and expected.out", STR_ARG(source));
+    }
+    const char *kinds[] = {"plain", "optimised"};
+    String objects[2] = {};
+    for (int i = 0; i < 2; i++) {
+        String dir = string_printf(a, ".build/tests/test-optimize/%s", kinds[i]);
+        os_remove_tree(dir);
+        String copy = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+        if (!os_make_directories(dir) || !os_write_file(copy, text)) {
+            return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(copy),
+                                 STR_ARG(os_error_message(a)));
+        }
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("test"));
+        array_add(&argv, str("main.rig"));
+        if (i == 1) array_add(&argv, str("--optimize"));
+        Process_Result ran = {};
+        String why = {};
+        bool started = run(a, argv, dir, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        why = expect_result(a, i == 1 ? "rig test --optimize" : "rig test", &ran, 0, expected_out, {});
+        if (why.count) return why;
+        String object = string_printf(a, STR_FMT "/.build/main-test%s", STR_ARG(dir), OBJ);
+        if (!os_read_file(a, object, &objects[i])) return string_printf(a, "can't read " STR_FMT, STR_ARG(object));
+    }
+    if (objects[1].count * 10 > objects[0].count * 9) {
+        return string_printf(a, "rig test --optimize's object is %lld bytes and rig test's %lld: is it optimised?",
+                             (long long)objects[1].count, (long long)objects[0].count);
+    }
     return {};
 }
 
@@ -5740,9 +5896,11 @@ struct Command_Case {
 
 // rig's usage, whole, every command's line, as spec 10.1 gives it: what a
 // malformed command line prints.
-#define WHOLE_USAGE                                                                                                   \
-    "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
-    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"                \
+#define WHOLE_USAGE                                                                                      \
+    "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... " \
+    "[--dynamic NAME]...\n"                                                                                  \
+    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--optimize] [--link FILE]... "             \
+    "[--dynamic NAME]...\n"                                                                                  \
     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
     "       rig lsp [--stdio]\n"                                                                                       \
     "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
@@ -5756,11 +5914,13 @@ static const Command_Case COMMAND_CASES[] = {
     {"no command",
      {nullptr},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"},
     {"an unknown command",
      {"frob"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"},
     // Run in the repository's root, which has no build.rig.
     {"rig build with no file", {"build"}, 1, "rig: error: no file given and no build.rig in the current directory\n"},
     {"--no-bounds-checks twice", {"build", "tests/run/hello.rig", "--no-bounds-checks", "--no-bounds-checks"}, 2,
@@ -5770,6 +5930,8 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: no file given and no build.rig in the current directory\n"},
     {"rig check with --no-bounds-checks", {"check", "--no-bounds-checks", "tests/run/hello.rig"}, 2, "usage: "},
+    {"--optimize twice", {"build", "tests/run/hello.rig", "--optimize", "--optimize"}, 2, WHOLE_USAGE},
+    {"rig check with --optimize", {"check", "--optimize", "tests/run/hello.rig"}, 2, "usage: "},
     {"--quiet twice", {"build", "tests/run/hello.rig", "--quiet", "--quiet"}, 2, "usage: "},
     {"rig build with two files", {"build", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"-o with no name", {"build", "tests/run/hello.rig", "-o"}, 2, "usage: "},
@@ -5857,6 +6019,8 @@ static const Command_Case COMMAND_CASES[] = {
     // of these builds or runs a test program.
     {"rig test with no target", {"test"}, 2, WHOLE_USAGE},
     {"rig test with a second filter", {"test", "tests/test/pass/main.rig", "add", "min"}, 2, WHOLE_USAGE},
+    {"rig test with --optimize twice", {"test", "tests/test/pass/main.rig", "--optimize", "--optimize"}, 2,
+     WHOLE_USAGE},
     {"rig test with -o", {"test", "tests/test/pass/main.rig", "-o", ".build/tests/test_o"}, 2,
      "rig: error: rig test takes no -o\n"},
     {"rig test with --quiet", {"test", "tests/test/pass/main.rig", "--quiet"}, 2,
@@ -7908,10 +8072,10 @@ static const char *ALL_SHAPE = "all T ms  L lines, R lines/s\n";
 // rig build tests/run/NAME.rig -o .build/tests/report-NAME, NAME a program
 // that imports nothing, or, when `basic`, Basic alone: exit 0, nothing on
 // stderr, and stdout the report alone: one block, every phase but
-// optimising (rig build of a file is never optimised), adding up, its #run
-// time at least `least_run` hundredths of a millisecond, and its lines
-// NAME.rig's and Preload's, which every program imports (spec 2.14), and
-// Basic's when it imports it. Basic's thousands of lines make the program
+// optimising (rig build of a file is not optimised without --optimize),
+// adding up, its #run time at least `least_run` hundredths of a millisecond,
+// and its lines NAME.rig's and Preload's, which every program imports (spec
+// 2.14), and Basic's when it imports it. Basic's thousands of lines make the program
 // large (report_read's `large`). {} when it is, otherwise why not.
 static String report_test(Arena *a, String rig, const char *name, s64 least_run, bool basic) {
     String source = string_printf(a, "tests/run/%s.rig", name);
@@ -9592,8 +9756,10 @@ static const Command_Case CHECK_CASES[] = {
     {"rig check with no file",
      {"check"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
-     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"
+     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--optimize] [--link FILE]... "
+     "[--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
@@ -11802,17 +11968,14 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     return {};
 }
 
-// examples/'s programs, each `RIG check examples/NAME.rig`, which must
-// print nothing and exit 0, so an example a change to rig breaks fails
-// here. They're checked, never run: raylib_window loops until its window
-// is closed. A check needs no library's files (spec 7.6, 10.11), so this
-// runs on a checkout get_raylib hasn't been run in, and on a Linux without
-// X11. {} when every one checks; otherwise the first that doesn't, and
-// rig's diagnostic, or that examples/ holds no .rig at all.
-static String examples_test(Arena *a, String rig) {
+// Every DIR/NAME.rig, each `RIG check DIR/NAME.rig`, which must print
+// nothing and exit 0. {} when every one checks; otherwise the first that
+// doesn't, and rig's diagnostic, or that DIR can't be listed or holds no
+// .rig at all.
+static String check_directory_programs(Arena *a, String rig, String dir) {
     Array<String> names = {};
-    if (!os_list_directory(a, str("examples"), &names)) {
-        return string_printf(a, "can't list examples: " STR_FMT, STR_ARG(os_error_message(a)));
+    if (!os_list_directory(a, dir, &names)) {
+        return string_printf(a, "can't list " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
     }
     String why = {};
     s64 checked = 0;
@@ -11820,13 +11983,50 @@ static String examples_test(Arena *a, String rig) {
         String name = names[i];
         if (!ends_with(name, ".rig")) continue;
         checked++;
-        String file = string_printf(a, "examples/" STR_FMT, STR_ARG(name));
+        String file = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name));
         Process_Result r = {};
         if (!run_check(a, rig, file, false, {}, {}, &r, &why)) break;
         why = expect_result(a, string_cstr(a, string_printf(a, "rig check " STR_FMT, STR_ARG(file))), &r, 0, {}, {});
     }
     array_free(&names);
-    if (!why.count && !checked) return str("examples holds no .rig");
+    if (!why.count && !checked) return string_printf(a, STR_FMT " holds no .rig", STR_ARG(dir));
+    return why;
+}
+
+// examples/'s programs, checked (check_directory_programs), so an example
+// a change to rig breaks fails here. They're checked, never run:
+// raylib_window loops until its window is closed. A check needs no
+// library's files (spec 7.6, 10.11), so this runs on a checkout get_raylib
+// hasn't been run in, and on a Linux without X11.
+static String examples_test(Arena *a, String rig) {
+    return check_directory_programs(a, rig, str("examples"));
+}
+
+// bench/'s programs, the benchmarks' driver and each pair's Rig side,
+// checked (check_directory_programs), as examples/'s are, so that a change
+// to rig or to Basic that breaks one fails here rather than at the next
+// hand run. None is run, being minutes of work; but the driver's tests
+// are, `RIG test bench/bench.rig` from the root, which must exit 0 and
+// write nothing to stderr (what it prints isn't compared, so a test added
+// there needs no change here). {} when all of that holds; otherwise the
+// first that doesn't, and why.
+static String bench_test(Arena *a, String rig) {
+    String why = check_directory_programs(a, rig, str("bench"));
+    if (why.count) return why;
+
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("test"));
+    array_add(&argv, str("bench/bench.rig"));
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (started && (ran.exit_code != 0 || ran.err.count)) {
+        why = with_stderr(a,
+                          string_printf(a, "rig test bench/bench.rig exited with " STR_FMT "; its stdout:\n" STR_FMT,
+                                        STR_ARG(exit_code_text(a, ran.exit_code)), STR_ARG(ran.out)),
+                          ran.err);
+    }
     return why;
 }
 
@@ -11960,7 +12160,8 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
 // The raylib section: the module's two committed bindings files, each
 // written again for its own system on either host, since one host's clang
 // writes the other's with --target (spec 10.10), and the check's own check;
-// then examples/'s programs, checked (examples_test), a program naming
+// then examples/'s programs, checked (examples_test), bench/'s, checked,
+// and the benchmark driver's tests (bench_test), a program naming
 // raylib's system libraries (raylib_scope_test), and the README's PI clash
 // with Basic and its fix (raylib_basic_pi_test), which need no library's
 // files, so they're checked whatever raylib_unavailable says; on Linux,
@@ -11983,6 +12184,8 @@ static void add_raylib_tests(Job_List *list) {
     });
     add_test(list, "examples/'s programs check", "raylib",
              [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
+    add_test(list, "bench/'s programs check", "raylib",
+             [](Job *job, Arena *a) { job_report(job, bench_test(a, runner_rig)); });
     add_test(list, "raylib's system libraries are the module's own", "raylib",
              [](Job *job, Arena *a) { job_report(job, raylib_scope_test(a, runner_rig)); });
     add_test(list, "raylib's PI and Basic's clash, and R.PI names raylib's", "raylib",
@@ -16961,6 +17164,21 @@ int main(int argc, char **argv) {
     });
     add_test(&list, "rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone", "one-off",
              [](Job *job, Arena *a) { job_report(job, build_program_options_test(a, runner_rig, false, true, true)); });
+    add_test(&list, "rig build refuses --optimize with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, false, false, false, false, true));
+    });
+    add_test(&list, "rig build refuses --optimize and --link with a build program, saying --optimize's alone",
+             "one-off", [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, false, false, false, true, false, true));
+             });
+    add_test(&list, "rig build --optimize optimises a file's program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_flag_test(a, runner_rig)); });
+    add_test(&list, "--optimize with --no-bounds-checks", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_unchecked_test(a, runner_rig)); });
+    add_test(&list, "rig build --optimize keeps the bounds checks", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_checked_test(a, runner_rig)); });
+    add_test(&list, "rig test --optimize optimises the test program: its object is smaller", "one-off",
+             [](Job *job, Arena *a) { job_report(job, test_optimize_object_test(a, runner_rig)); });
     add_test(&list, "rig build refuses --link with a build program", "one-off", [](Job *job, Arena *a) {
         job_report(job, build_program_options_test(a, runner_rig, false, false, false, true));
     });
