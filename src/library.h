@@ -31,6 +31,7 @@ struct Library_Host {
     bool macos = false;               // macOS's rules (libBASE.a, libBASE.dylib, the SDK's .tbd);
                                       // never with windows
     String sdk = {};                  // macOS: the SDK macos_sdk names (link.h); empty when it has none
+    String sdk_error = {};            // macOS: why there's no SDK, macos_sdk's error; empty with one
 };
 
 // The rules the host rig runs on finds libraries by: its own, with

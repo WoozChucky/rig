@@ -716,6 +716,26 @@ TEST(choose_linking_macos_install_name) {
     arena_free(&a);
 }
 
+TEST(choose_linking_macos_system_library_without_the_sdk) {
+    // Under macOS's rules a system library is the SDK's stub: with no SDK,
+    // as without Apple's Command Line Tools, the #system_library is said at
+    // its string with why there's none, not as one looked for and missing.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_system_library_without_the_sdk");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    macos.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    Ast_File *tree = driver_test_program(&a, dir, "z :: #system_library \"z\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:22: there's no system library 'z': rig needs Apple's Command Line Tools to link on macOS; "
+              "install them with xcode-select --install (xcrun said: xcrun: error: invalid active developer "
+              "path)\n");
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(choose_linking_soname_not_a_file_name) {
     // Under Linux's rules a .so whose SONAME isn't a file's name is said at
     // its string: a copy by that name would be written elsewhere, outside

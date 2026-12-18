@@ -133,6 +133,9 @@ static C_Part c_sysv_part(Type *t, s32 *ints, s32 *sses) {
 // union's members each are one of the same type, and it counts as its
 // largest; a tagged union has its integer tag. Past 4 it is no HFA either.
 static bool c_hfa_leaves(Type *t, Type **base, s32 *count) {
+    // A zero-length array, at any depth, makes no HFA, as in clang's
+    // isHomogeneousAggregate; anything else of no size adds nothing.
+    if (t && t->kind == TYPE_ARRAY && t->count == 0) return false;
     if (!t || t->size == 0) return true;  // a field's type null: its own mistake, reported
     switch (t->kind) {
     case TYPE_FLOAT:

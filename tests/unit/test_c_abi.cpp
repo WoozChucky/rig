@@ -61,6 +61,7 @@ static const char *const C_ABI_TYPES =
     "F4 :: struct { f: [4]float32; }\n"
     "BF :: struct { b: bool; f: float32; }\n"
     "ZA :: struct { i: s32; z: [0]s64; }\n"
+    "FZ :: struct { a: float32; b: float32; z: [0]float32; }\n"
     "Names :: struct { s: string; }\n"
     "Flagged :: struct { k: Kind; f: float32; }\n"
     "Shape :: union #tagged { on: void; off: void; }\n"
@@ -266,6 +267,9 @@ TEST(c_abi_classifies_like_clang_on_macos) {
         {"Tagged16", "pieces i64 i64 block"},
         {"F3I", "pieces i64 i64 block"},
         {"VW", "pieces i64 i64 block"},
+        // A zero-length array makes a struct no HFA, as in clang's
+        // isHomogeneousAggregate, though it adds no float: an i64.
+        {"FZ", "pieces i64 block"},
     };
     check_c_abi_rows(&a, f, TARGET_MACOS_ARM64, rows, sizeof rows / sizeof rows[0]);
     // A scalar is as Rig passes it, however many came before.

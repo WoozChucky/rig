@@ -17,9 +17,10 @@ Library_Host library_host_rules(Arena *a) {
         host.linux_directories = linux_libc_candidates();
     }
 #ifdef __APPLE__
-    // Without the SDK no system library is found, and linking says why.
-    String version = {}, error = {};
-    if (!macos_sdk(a, &host.sdk, &version, &error)) host.sdk = {};
+    // Without the SDK no system library is found: sdk_error says why, at
+    // each #system_library, and linking says it too.
+    String version = {};
+    if (!macos_sdk(a, &host.sdk, &version, &host.sdk_error)) host.sdk = {};
 #endif
     return host;
 }

@@ -675,7 +675,10 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         l.decl = (Ast_Library *)declarations[i];
         l.scope = scope_name(tree, l.decl->pos.file);
         Library_Files *f = &l.files;
-        if (l.decl->is_system) {
+        if (l.decl->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
+            diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "': " STR_FMT,
+                       STR_ARG(l.decl->path), STR_ARG(host->sdk_error));
+        } else if (l.decl->is_system) {
             system_library_find(a, host, l.decl->path, f);
             if (!f->dynamic_file.count) {
                 diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "' (looked for " STR_FMT ")",
