@@ -474,8 +474,6 @@ test rig lsp-check tests/run/run_globals
 test rig lsp-check tests/run/run_tables
 test rig lsp-check tests/run/system_library
 test rig test links a --link file into the test program
-test rig with a broken libclang beside it: rig bindings says the system's reason
-test rig without libclang beside it builds, and rig bindings says what's missing
 test tests/bindings/absolute_path
 test tests/bindings/anonymous_named
 test tests/bindings/anonymous_named_clash
@@ -618,4 +616,3 @@ test tests/run/using_conversions
 test tests/run/using_run
 test tests/run/using_type_info
 test the build program's #run output before a workspace's unreadable file, both in one pipe
-test rig build without its linker and runtime beside it: the missing linker said, no program made

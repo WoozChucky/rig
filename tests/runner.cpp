@@ -5493,6 +5493,8 @@ static String no_runtime_test(Arena *a, String rig) {
     String copy_dir = string_slice(bin_modules, 0, bin_modules.count - (s64)strlen("/modules"));
 #ifdef _WIN32
     const char *linker = "\\lld-link.exe", *script = "build.bat";
+#elif defined(__APPLE__)
+    const char *linker = "/ld64.lld", *script = "build.sh";
 #else
     const char *linker = "/ld.lld", *script = "build.sh";
 #endif
@@ -5546,6 +5548,8 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
     String rig_dir = string_slice(rig, 0, rig.count - path_last_name(rig, HOST_IS_WINDOWS).count);
 #ifdef _WIN32
     const char *beside[] = {"lld-link.exe", "rig_runtime.lib", "ucrtbase.lib", "kernel32.lib"};
+#elif defined(__APPLE__)
+    const char *beside[] = {"ld64.lld"};
 #else
     const char *beside[] = {"ld.lld", "rig_runtime.o"};
 #endif
