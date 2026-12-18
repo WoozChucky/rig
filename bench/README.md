@@ -11,7 +11,7 @@ bin/rig build bench/bench.rig -o bench/.out/bench
 bench/.out/bench [FILTER] [--runs N] [--rig PATH]
 ```
 
-(`bin\rig.exe` and `bench\.out\bench.exe` on Windows.) `FILTER` keeps the pairs whose names contain it; `--runs N` sets the number of timed runs (5 without it); `--rig PATH` is the rig to build with (`bin/rig` without it). The programs are built in `bench/.out/`, which git ignores. The driver exits with 1 if a build or a run failed, a pair's programs printed different things, a tool it needs is missing, or `FILTER` matches no pair, 2 for a command line it doesn't take or when it isn't run from the repository's root, and 0 otherwise. A full run takes a few minutes.
+(`bin\rig.exe` and `bench\.out\bench.exe` on Windows.) `FILTER` keeps the pairs whose names contain it; `--runs N` sets the number of timed runs (5 without it); `--rig PATH` is the rig to build with (`bin/rig` without it), whose linker and runtime the C side links with too, from beside it, as rig looks for them: through a link to rig, beside the file the link leads to on Linux, and beside the link itself on Windows. C is compiled with the pinned clang, from `$RIG_LLVM_DIR/bin` when `RIG_LLVM_DIR` is set, as the build scripts and the tests take it (CONTRIBUTING), and otherwise from `deps/llvm-windows/bin` or `deps/llvm-linux/bin`: in a worktree without its own `deps/`, set `RIG_LLVM_DIR`. The programs are built in `bench/.out/`, which git ignores. The driver exits with 1 if a build or a run failed, a pair's programs printed different things, a tool it needs is missing, `bench/.out` can't be made, or `FILTER` matches no pair, 2 for a command line it doesn't take or when it isn't run from the repository's root, and 0 otherwise. A full run takes a few minutes.
 
 For each pair, the driver builds three programs:
 
@@ -19,7 +19,7 @@ For each pair, the driver builds three programs:
 - `NAME-rig-nbc`: the same with `--no-bounds-checks` added.
 - `NAME-c`: `NAME.c`, compiled by the pinned clang at `-O2` and linked exactly as a Rig program is, with rig's own linker and the runtime files and C library rig links with (the command line is rig's, from `src/link.cpp`). So both sides use the same C runtime.
 
-Each build is timed three times and its mean taken; C's build time is the compile and the link. Each program is then run once, untimed, and `--runs` times timed, the three programs taking turns, so that a machine that slows as it warms slows each alike. The three programs' output must be the same, but for line endings and a `time` line; if it isn't, the pair's row says `MISMATCH` and shows the first lines that differ.
+Each build is timed three times and its mean taken; C's build time is the compile and the link. Each program is then run once, untimed, and `--runs` times timed, in rounds: each program runs once a round, and each round starts at the next program (`rig`, `rig-nbc`, `c`; then `rig-nbc`, `c`, `rig`; and so on), so that a machine that slows as it warms, or a program helped or hindered by the one run before it, weighs on each alike. The three programs' output must be the same, but for line endings and a `time` line; if it isn't, the pair's row says `MISMATCH` and shows the first lines that differ.
 
 ## The pairs
 
@@ -28,7 +28,7 @@ Each pair's size is fixed in its source, so that C runs for about a second on th
 | pair | what it does |
 |---|---|
 | `nbody` | The n-body simulation of five bodies, 20,000,000 steps, in floating point: structs, arrays, arithmetic, `sqrt`. |
-| `sort` | A merge sort with an insertion-sort cutoff, comparing through a procedure pointer, of 12,000,000 ints. |
+| `sort` | A merge sort with an insertion-sort cutoff, of 12,000,000 ints. The source passes it a compare procedure; at `-O2` the optimiser inlines that compare on both sides, so neither makes an indirect call. |
 | `table` | 4,800,000 inserts into a hash table, then 4,800,000 lookups, about half of which find their key: open addressing, FNV-1a hashing. |
 | `strings` | 12,000,000 appends of `item N\n` to a string builder. |
 | `files` | Writes 256 MiB to a file in 64 KiB chunks, reads it back in 64 KiB chunks adding up its bytes, and deletes it. |
@@ -46,7 +46,7 @@ The C half of `nbody`, `sort` and `table` copies what Basic does: the algorithm,
 pair       rig     c        rig           rig -nbc      c            run   -nbc  build
 ```
 
-- **build, rig and c**: the mean time to build the Rig program and the C one. The two are not like for like: rig always writes debug information (spec 10.7), where the C side is compiled without `-g`, and the C side starts two processes, the compile and then the link, where rig starts one.
+- **build, rig and c**: the mean time to build the Rig program and the C one. The two are not like for like: rig always writes debug information (spec 10.7), where the C side is compiled without `-g`, and the C side starts four processes, a shell and clang for the compile and a shell and the linker for the link, where the Rig side starts three: a shell, rig, and the linker rig starts.
 - **run**: the mean time, in milliseconds, of a run of the Rig program, of the one built with `--no-bounds-checks`, and of the C one, each with its spread: the population standard deviation as a percentage of the mean.
 - **Rig / C**: the ratios, Rig's over C's: of the runs, of the `-nbc` runs, and of the builds. Below 1 means Rig is faster, above 1 slower.
 
@@ -54,8 +54,8 @@ When a program prints a line `time MILLISECONDS` of its own, the time of its hot
 
 ## How far to trust it
 
-- A run is timed from outside, as a whole process started through the system's shell (`cmd.exe` or `sh`). A time holds the shell's start-up and the program's, the same on both sides. At about a second that pulls a ratio toward 1 by roughly 1 to 3%, and more for a shorter program.
-- A laptop throttles as it heats, and shares its power; the turns the driver takes are there to spread that evenly, not to remove it.
+- A run is timed from outside, as a whole process started through the system's shell (`cmd.exe` or `sh`), by the system's monotonic clock (`QueryPerformanceCounter` on Windows, `clock_gettime`'s `CLOCK_MONOTONIC` on Linux), which setting the time of day doesn't move. A time holds the shell's start-up and the program's, the same on both sides. At about a second that pulls a ratio toward 1 by roughly 1 to 3%, and more for a shorter program.
+- A laptop throttles as it heats, and shares its power; the rounds, and their changing order, are there to spread that evenly, not to remove it.
 - WSL is a virtual machine; its timings are not those of Linux on the machine itself.
 - The spreads in the two runs below differ. Under Windows they range from 1.7% to 16.6%; the highest of each pair are `files` 16.6% (C), `strings` 12.1% (Rig with `-nbc`), `nbody` 9.4% (Rig) and `table` 7.6% (C), while `sort`'s are 1.7 to 2.7%. Under WSL they range from 0.4% to 10.4%: `files`' Rig run is 10.4% and `strings`' Rig run 6.4%, and every other is 3.7% or less. Earlier runs, not kept, showed `sort` under WSL much noisier, with spreads of 37 to 48%, plausibly from first-touch page faults on its 144 MB.
 - Part of a ratio may not come from code generation. Rig's optimised code is marked as knowing none of the C library's functions, as clang's `-fno-builtin` does (spec 10.2), and Basic's `sqrt` is a call into C; clang keeps its library builtins, so `sqrt` in `nbody` can be one instruction, and a loop that zeroes bytes can become a `memset`.
@@ -65,7 +65,7 @@ When a program prints a line `time MILLISECONDS` of its own, the time of its hot
 
 ## One run from each host
 
-Both on the same laptop, each after a fresh build of rig, with `--runs` unset (5). In both, `nbody` ran slower without bounds checks than with them, and `sort` was about twice C's time; `strings` ran faster than C's.
+Both on the same laptop, each after a fresh build of rig, with `--runs` unset (5). They were made by an earlier driver, which timed by the wall clock (Basic's `Timer`) and ran each round in the same order, `rig`, `rig-nbc`, `c`. In both, `nbody` ran slower without bounds checks than with them, and `sort` was about twice C's time; `strings` ran faster than C's.
 
 Windows 11, Intel Core i7-13850HX, `rig 0.6.0 (03a060948e58 2026-12-18) LLVM 23.1.5`:
 

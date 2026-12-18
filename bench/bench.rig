@@ -13,13 +13,22 @@
 // --optimize; NAME-rig-nbc, the same with --no-bounds-checks; and NAME-c,
 // compiled by the pinned clang with -O2 and linked by the linker rig
 // links with, against the runtime and C library rig links a program
-// against, with rig's own command line (src/link.cpp). Each build is done
-// three times and its mean taken. Each program then runs once untimed,
-// and --runs times (5 unless given) timed, all three taking turns, so
-// that a machine slowing down as it warms up slows each alike.
+// against, with rig's own command line (src/link.cpp). The pinned clang
+// is looked for in $RIG_LLVM_DIR/bin, when RIG_LLVM_DIR is set, as the
+// build scripts and the tests look for it, and then in deps/llvm-windows/bin
+// or deps/llvm-linux/bin. rig's linker and runtime are looked for beside
+// rig, as rig looks for them: beside the file a link to rig leads to, on
+// Linux, and beside the link itself on Windows. Each build is done three
+// times and its mean taken. Each program then runs once untimed, and
+// --runs times (5 unless given) timed, in rounds, each program once a
+// round, each round starting at the next program (rig, rig-nbc, c; then
+// rig-nbc, c, rig; ...), so that a machine slowing down as it warms up,
+// or a program that gains or loses by the one before it, weighs on each
+// alike.
 //
 // Everything is timed from outside, as a whole process started through
-// the system's shell, so a time holds the shell's start-up and the
+// the system's shell, by the system's monotonic clock, which no change to
+// the time of day moves, so a time holds the shell's start-up and the
 // program's. A program may print one line `time MILLISECONDS` of its own,
 // the time of its hot loop; the table shows the mean of those too, in a
 // column of its own, when any program printed one.
@@ -29,8 +38,10 @@
 // lines that differ. A build that fails or a program that exits with a
 // status other than 0 is said in its pair's row, with what the command
 // printed above the table, and the driver goes on to the next pair. It
-// exits with 1 when any pair failed or mismatched, 2 for a command line
-// it doesn't take, and 0 otherwise.
+// exits with 1 when a build or a run failed, a pair's programs printed
+// different things, a tool it needs is missing, bench/.out can't be made
+// or FILTER matches no pair; 2 for a command line it doesn't take or when
+// it isn't run from the repository's root; and 0 otherwise.
 //
 // rig test bench/bench.rig runs the tests of its parts that do no I/O, at
 // the end of this file.
@@ -45,6 +56,7 @@ exit :: (status: s32) #foreign libc;
     EXE :: ".exe";
     OBJECT :: ".obj";
     DEFAULT_RIG :: "bin/rig.exe";
+    CLANG_NAME :: "clang++.exe";
     CLANG :: "deps/llvm-windows/bin/clang++.exe";
     // clang++ compiles C when told to with -x c.
     CLANG_OPTIONS :: "-x c -O2";
@@ -57,8 +69,25 @@ exit :: (status: s32) #foreign libc;
     EXE :: "";
     OBJECT :: ".o";
     DEFAULT_RIG :: "bin/rig";
+    CLANG_NAME :: "clang";
     CLANG :: "deps/llvm-linux/bin/clang";
     CLANG_OPTIONS :: "-O2";
+
+    // realpath(3), which gives a path with every link in it followed, in
+    // memory from C's malloc when given no buffer, or null.
+    c_realpath :: (path: *u8, resolved: *u8) -> *u8 #foreign libc "realpath";
+}
+
+// The system's monotonic clock, which only goes forward, and which setting
+// the time of day doesn't move: QueryPerformanceCounter on Windows, and
+// clock_gettime's CLOCK_MONOTONIC on Linux. Basic's Timer has only the
+// wall clock (Basic's README, time).
+#if OS == .WINDOWS {
+    query_performance_counter :: (count: *s64) -> s32 #foreign libc "QueryPerformanceCounter";
+    query_performance_frequency :: (frequency: *s64) -> s32 #foreign libc "QueryPerformanceFrequency";
+} else {
+    CLOCK_MONOTONIC :: 1;
+    clock_gettime :: (clock: s32, time: *C_Timespec) -> s32 #foreign libc;
 }
 
 USAGE :: "usage: bench [FILTER] [--runs N] [--rig PATH]\n";
@@ -221,12 +250,20 @@ find_tools :: (rig: string) -> Tools, string {
     tools : Tools;
     tools.rig = rig;
     if rig.count == 0 { tools.rig = DEFAULT_RIG; }
-    tools.clang = CLANG;
     if !file_exists(tools.rig) { return tools, tools.rig; }
-    if !file_exists(tools.clang) { return tools, tools.clang; }
+    llvm_dir := get_environment("RIG_LLVM_DIR", TEMPORARY_ALLOCATOR);
+    from_llvm_dir, from_deps := clang_paths(llvm_dir);
+    tools.clang = from_deps;
+    if from_llvm_dir.count > 0 && file_exists(from_llvm_dir) { tools.clang = from_llvm_dir; }
+    if !file_exists(tools.clang) {
+        if from_llvm_dir.count > 0 { return tools, tprint("{} or {}", from_llvm_dir, from_deps); }
+        return tools, from_deps;
+    }
 
-    // Beside rig, as rig looks for them (src/link.cpp).
-    beside := path_directory(tools.rig);
+    // Beside rig, as rig looks for them (src/link.cpp): beside the file it
+    // is, where a link to it leads, on Linux, where rig finds itself by
+    // /proc/self/exe.
+    beside := path_directory(real_path(tools.rig));
     if beside.count == 0 { beside = "."; }
     #if OS == .WINDOWS {
         tools.linker = path_join(beside, "lld-link.exe");
@@ -259,6 +296,61 @@ find_tools :: (rig: string) -> Tools, string {
         }
     }
     return tools, "";
+}
+
+// The places to look for the pinned clang, in order: in llvm_dir's bin,
+// llvm_dir RIG_LLVM_DIR's value, as the build scripts and the tests look
+// for it, or "" when llvm_dir is ""; then in the repository's deps.
+clang_paths :: (llvm_dir: string) -> string, string {
+    if llvm_dir.count == 0 { return "", CLANG; }
+    return path_join(llvm_dir, tprint("bin/{}", CLANG_NAME), TEMPORARY_ALLOCATOR), CLANG;
+}
+
+// path with every link in it followed, in the temporary storage, on Linux,
+// as rig finds itself (/proc/self/exe); path itself when that can't be
+// done, and on Windows, where rig finds itself by the path it was started
+// by (GetModuleFileNameW), a link's own.
+real_path :: (path: string) -> string {
+    #if OS == .LINUX {
+        resolved := c_realpath(to_c_string(path, TEMPORARY_ALLOCATOR), null);
+        if resolved == null { return path; }
+        text : string;
+        text.data = resolved;
+        while (resolved + text.count).* != 0 { text.count += 1; }
+        copy := tprint("{}", text);
+        c_free(resolved);
+        return copy;
+    }
+    return path;
+}
+
+// The system's monotonic clock (above), in nanoseconds from a start of its
+// own: only the difference of two means anything.
+monotonic_ns :: () -> int {
+    #if OS == .WINDOWS {
+        count : s64;
+        frequency : s64;
+        query_performance_counter(*count);
+        query_performance_frequency(*frequency);
+        // count / frequency seconds, the whole ones and the rest apart, so
+        // that the nanoseconds don't overflow.
+        return count / frequency * 1000000000 + count % frequency * 1000000000 / frequency;
+    } else {
+        time : C_Timespec;
+        clock_gettime(CLOCK_MONOTONIC, *time);
+        return time.seconds * 1000000000 + time.nanoseconds;
+    }
+}
+
+// Milliseconds since start, a monotonic_ns.
+milliseconds_since :: (start: int) -> float64 {
+    return cast(float64) (monotonic_ns() - start) / 1000000;
+}
+
+// Which of a pair's programs, RIG, RIG_NBC or C, runs turn's place (0 to 2)
+// in round: each round starts at the next program.
+turn_kind :: (round: int, turn: int) -> int {
+    return (round + turn) % KINDS.count;
 }
 
 // The pairs' names, in order: each bench/NAME.rig but bench.rig with a
@@ -322,14 +414,16 @@ run_pair :: (tools: Tools, name: string, runs: int) -> Row {
         }
     }
 
-    // The timed runs, the three programs taking turns.
+    // The timed runs, in rounds, each program once a round, each round
+    // starting at the next (turn_kind).
     times : [3][..]float64;
     hots : [3][..]float64;
-    for 1..runs {
-        for kind: 0..2 {
-            timer := timer_start();
+    for round: 0..runs - 1 {
+        for turn: 0..2 {
+            kind := turn_kind(round, turn);
+            start := monotonic_ns();
             output, status := run_shell(shell_word(program_path(name, kind)));
-            elapsed := cast(float64) timer_elapsed_ns(timer) / 1000000;
+            elapsed := milliseconds_since(start);
             if status != 0 {
                 row.failure = run_failure(name, kind, status, output);
                 return row;
@@ -391,7 +485,7 @@ c_commands :: (tools: Tools, name: string) -> string, string {
 time_build :: (command: string, second: string, name: string, label: string) -> float64, bool {
     total : float64 = 0;
     for 1..BUILDS {
-        timer := timer_start();
+        start := monotonic_ns();
         for step: string.[command, second] {
             if step.count == 0 { continue; }
             output, status := run_shell(tprint("{} 2>&1", step));
@@ -401,7 +495,7 @@ time_build :: (command: string, second: string, name: string, label: string) -> 
                 return 0, true;
             }
         }
-        total += cast(float64) timer_elapsed_ns(timer) / 1000000;
+        total += milliseconds_since(start);
     }
     return total / BUILDS, false;
 }
@@ -734,6 +828,32 @@ test_exit_code_text :: (t: *Test_State) #test {
         expect_equal(t, exit_code_text(3 * 256), "3");
         expect_equal(t, exit_code_text(11), "139");
     }
+}
+
+test_clang_paths :: (t: *Test_State) #test {
+    from_llvm_dir, from_deps := clang_paths("");
+    expect_equal(t, from_llvm_dir, "");
+    expect_equal(t, from_deps, CLANG);
+    from_llvm_dir, from_deps = clang_paths("llvm");
+    expect_equal(t, from_llvm_dir, tprint("llvm/bin/{}", CLANG_NAME));
+    expect_equal(t, from_deps, CLANG);
+}
+
+test_turn_kind :: (t: *Test_State) #test {
+    for round: 0..2 {
+        expect_equal(t, int.[turn_kind(round, 0), turn_kind(round, 1), turn_kind(round, 2)],
+                     int.[round, (round + 1) % 3, (round + 2) % 3]);
+    }
+    expect_equal(t, turn_kind(3, 0), RIG);
+    expect_equal(t, turn_kind(1, 0), RIG_NBC);
+    expect_equal(t, turn_kind(2, 0), C);
+}
+
+test_monotonic_ns :: (t: *Test_State) #test {
+    start := monotonic_ns();
+    sleep_milliseconds(5);
+    elapsed := monotonic_ns() - start;
+    expect_in_range(t, elapsed, 1000000, 10000000000);
 }
 
 test_parse_arguments :: (t: *Test_State) #test {
