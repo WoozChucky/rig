@@ -138,6 +138,10 @@ Otherwise it stays alone, the default. The runner's header comment says which gr
 
 The debugger tests need a debugger: on Debian and Ubuntu, `sudo apt install gdb`; on Windows, the Windows SDK's "Debugging Tools for Windows" (an option of its installer, or of Visual Studio's). cdb is the SDK's unless `RIG_CDB` names another. A debugger that isn't installed skips those tests (`SKIP`, counted in the summary) unless `RIG_DEBUGGER_TESTS=required`, as on CI. The network cases (above) are skipped likewise unless `RIG_NETWORK_TESTS=required`, which CI sets too, and so are the raylib programs, without raylib's libraries (or, on Linux, `libX11` and `libGL`), and the window program without Mesa on Windows or a `DISPLAY` and Mesa's GLX on Linux, unless `RIG_RAYLIB_TESTS=required`; set all three before a push, `RIG_DEBUGGER_TESTS=required RIG_NETWORK_TESTS=required RIG_RAYLIB_TESTS=required bin/run-tests`, once `scripts/get_raylib.sh` or `scripts\get_raylib.bat` has built raylib's libraries (and on Windows `scripts\get_mesa.bat` has fetched Mesa, with `RIG_MESA_DIR` if it put Mesa elsewhere).
 
+## Benchmarks
+
+[bench/](bench/README.md) holds five pairs of programs, Rig and C, and a driver that times them; [its README](bench/README.md) says how to run it. `bin/run-tests` checks that they compile, and nothing is timed in CI.
+
 ## Working in VS Code
 
 Open the repository's folder: on Windows, or in WSL through VS Code's WSL extension. The extensions it needs (C/C++, and WSL) are recommended when the folder opens.
