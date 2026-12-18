@@ -1,6 +1,8 @@
 // table, C's side: inserts COUNT keys into a hand copy of Basic's Table
 // (modules/Basic/table.rig), as table.rig does, each key's value its
-// index, and then looks up COUNT keys. It copies hash_bytes, hash for an
+// index, and then looks up COUNT keys, half of them keys it set: an even
+// lookup is the next key of the seed-42 stream restarted, an odd one the
+// next of the seed-7 stream, mostly not there. It copies hash_bytes, hash for an
 // int key (the 64-bit FNV-1a of the key's 8 bytes, in memory's order),
 // Table_Entry, table_probe, table_make_room, table_set and table_find,
 // with the same constants and steps: open addressing with linear probing,
@@ -41,11 +43,17 @@ struct entry {
     s64 value;
 };
 
+// A Table(int, int): count, removed, capacity, entries and the allocator,
+// a procedure and its data, 48 bytes as in Rig, passed by value as Rig
+// passes it. The allocator's two pointers stay zero: C's malloc stands for
+// the context's allocator, which Rig's first set takes.
 struct table {
     s64 count;
     s64 removed;
     s64 capacity;
     struct entry *entries;
+    void *allocator_proc;
+    void *allocator_data;
 };
 
 // The 64-bit FNV-1a hash of count bytes from data.
@@ -167,7 +175,7 @@ static s64 *table_find(struct table table, s64 key) {
 }
 
 int main(void) {
-    struct table table = {0, 0, 0, 0};
+    struct table table = {0, 0, 0, 0, 0, 0};
 
     u64 x = 42;
     for (s64 i = 0; i < COUNT; i++) {
@@ -177,10 +185,18 @@ int main(void) {
 
     s64 hits = 0;
     u64 sum = 0;
-    x = 7;
-    for (s64 n = 1; n <= COUNT; n++) {
-        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
-        s64 *found = table_find(table, (s64)(x >> 33));
+    x = 42;
+    u64 y = 7;
+    for (s64 i = 0; i < COUNT; i++) {
+        s64 key;
+        if (i % 2 == 0) {
+            x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+            key = (s64)(x >> 33);
+        } else {
+            y = y * 6364136223846793005ULL + 1442695040888963407ULL;
+            key = (s64)(y >> 33);
+        }
+        s64 *found = table_find(table, key);
         if (found != 0) {
             hits += 1;
             sum += (u64)*found;
