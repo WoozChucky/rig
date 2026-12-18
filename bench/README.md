@@ -57,10 +57,10 @@ When a program prints a line `time MILLISECONDS` of its own, the time of its hot
 - A run is timed from outside, as a whole process started through the system's shell (`cmd.exe` or `sh`). A time holds the shell's start-up and the program's, the same on both sides. At about a second that pulls a ratio toward 1 by roughly 1 to 3%, and more for a shorter program.
 - A laptop throttles as it heats, and shares its power; the turns the driver takes are there to spread that evenly, not to remove it.
 - WSL is a virtual machine; its timings are not those of Linux on the machine itself.
-- Windows timings on the machine below were noisy, with spreads of 6 to 13%, while WSL's were steady, about 1%. The exception is `sort` under WSL, which has been very noisy (spreads of 37 to 48% in some runs), perhaps from first-touch page faults on its 144 MB.
+- The spreads in the two runs below differ. Under Windows they range from 1.7% to 16.6% (the noisiest rows are `files` and `strings`, up to 16.6%, and `nbody` and `table`, about 9%; `sort` is steady, 1.7 to 2.7%). Under WSL they range from 0.4% to 10.4% (`files`' Rig run, 10.4%, and `strings`' Rig run, 6.4%, are the noisiest; most are 1 to 4%). Earlier runs, not kept, showed `sort` under WSL much noisier, with spreads of 37 to 48%, plausibly from first-touch page faults on its 144 MB.
 - Treat a difference of a few percent, and a ratio next to a spread of the same size, as nothing. Run it again, with more `--runs`.
 
-`bench_test`, in the test runner, checks that every `bench/*.rig` compiles, and runs the driver's own `#test`s. Nothing is run or timed in CI.
+`bench_test`, in the test runner, runs `rig check` on every `bench/*.rig`, which type-checks it and builds and runs nothing, and then `rig test bench/bench.rig`, which builds the driver's own `#test`s and runs them. The C halves are not checked. Nothing is run or timed in CI.
 
 ## One run from each host
 
