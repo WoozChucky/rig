@@ -16,7 +16,7 @@
 - Target `arm64-apple-macosx14.0`; Apple's AAPCS64 (DarwinPCS), as clang lowers it for that target.
 - "The specification is the authority: every macOS behaviour is written into `docs/rig-spec.md` in the part that adds it, as Windows' and Linux's are."
 - "any regression on Windows or Linux" is an anti-goal: every task that touches shared code (`thunk.cpp`, `interp.cpp`, `library.cpp`, the tests) runs Windows' whole suite before it's pushed; Linux and macOS run in CI.
-- Full macOS suites run in CI; the Mac (`ssh mac-arm`, `~/rig-port`) runs builds and targeted tests only.
+- Full macOS suites run in CI; an Apple Silicon Mac runs builds and targeted tests only.
 - `tests/macos-pending` shrinks as tests pass: a listed test that passes is a failure.
 - Public repository: no personal or local-setup details, and no references to this plan's parts, the design or milestones in code, comments or commit messages.
 - LF line endings in every committed file.
@@ -99,7 +99,7 @@ TEST(os_finds_the_c_librarys_functions) {
 
 - [ ] **Step 2: Run it on the Mac to see it fail**
 
-Run: `ssh mac-arm 'cd ~/rig-port/rig && bin/unit-tests os_finds_the_c_librarys_functions'` (after syncing and building)
+Run on the Mac: `bin/unit-tests os_finds_the_c_librarys_functions` (after building)
 Expected: FAIL at the `strlen` CHECK.
 
 - [ ] **Step 3: Implement the macOS branch of `os_find_c_function`**
@@ -182,13 +182,13 @@ TEST(thunk_packs_narrow_stack_arguments) {
 
 - [ ] **Step 2: Run them on the Mac to see them fail**
 
-Run: `ssh mac-arm 'cd ~/rig-port/rig && bin/unit-tests thunk'`
+Run on the Mac: `bin/unit-tests thunk`
 Expected: the link fails, or the tests fail: arm64 macOS has no `rig_thunk_call` yet (the stand-in asserts).
 
 - [ ] **Step 3: Implement the thunk, the placement, the results and `interp_call_c`'s arm64 path**
 - [ ] **Step 4: Run the thunk tests on the Mac, then Windows' whole suite**
 
-Run: `ssh mac-arm 'cd ~/rig-port/rig && bin/unit-tests thunk && bin/unit-tests interp_calls_c'`; Windows: build, `.\bin\unit-tests.exe`, `.\bin\run-tests.exe`.
+Run on the Mac: `bin/unit-tests thunk && bin/unit-tests interp_calls_c`; Windows: build, `.\bin\unit-tests.exe`, `.\bin\run-tests.exe`.
 Expected: the Mac's pass, but for the aggregate cases Task 4 owns (a struct by value, two results), which may still fail; Windows 0 failed, 0 warnings.
 
 - [ ] **Step 5: Commit** — `git commit -m "An arm64 call thunk for #run on macOS"`
@@ -257,7 +257,7 @@ The `...` bodies build the arguments and call as `thunk_passes_structs_by_value`
 
 - [ ] **Step 2: Run them on the Mac to see them fail**
 
-Run: `ssh mac-arm 'cd ~/rig-port/rig && bin/unit-tests thunk'`
+Run on the Mac: `bin/unit-tests thunk`
 Expected: the four new tests and `thunk_passes_structs_by_value`, `thunk_returns_two_registers` fail on the Mac.
 
 - [ ] **Step 3: Implement blocks, sret and four results**
@@ -284,7 +284,7 @@ As the x86-64 ones do, from inline assembly: `thunk_unwinds_the_callers_register
 
 - [ ] **Step 2: Run them on the Mac**
 
-Run: `ssh mac-arm 'cd ~/rig-port/rig && bin/unit-tests thunk_unwinds && bin/unit-tests thunk_keeps'`
+Run on the Mac: `bin/unit-tests thunk_unwinds && bin/unit-tests thunk_keeps`
 Expected: PASS. A failure means the `.cfi_` directives or the saves are wrong: fix the thunk (superpowers:systematic-debugging), not the test.
 
 - [ ] **Step 3: Windows' whole suite** — Expected: 0 failed, 0 warnings.
