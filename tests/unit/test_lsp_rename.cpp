@@ -14,7 +14,12 @@
 // its name, and in a statement the check dropped, a local's only where
 // it's a name, and the new name's;
 // a finding another program's index settles, or doesn't; and the
-// top-level declaration that holds a place.
+// top-level declaration that holds a place. Then the new name: whether it
+// is one, a keyword or predeclared; each clash, in the scope, among the
+// members, a reference the new name's declaration would take, a use of
+// the new name the renamed one would, one two imports would both name;
+// the new name's findings; each refusal's message; and the JSON of the
+// edits and of prepareRename's answer.
 
 #include "test.h"
 
@@ -154,12 +159,11 @@ static const char *const RENAME_KINDS[] = {
 static_assert(sizeof RENAME_KINDS / sizeof RENAME_KINDS[0] == LSP_REFUSE_TOO_MANY_FILES + 1,
               "a name for each refusal");
 
-// A hit as `KIND FILE:L:C`, its file's last name and its 1-based place.
-static String rename_hit_text(Arena *a, const Lsp_Index *x, const String *texts, const Lsp_Rename_Hit *h) {
-    if (h->file < 0) return string_printf(a, "%s", RENAME_KINDS[h->kind]);
-    String text = texts[h->file];
+// A place as `FILE:L:C`, its file's last name and its 1-based place.
+static String rename_place_text(Arena *a, const Lsp_Index *x, const String *texts, s32 file, s64 at) {
+    String text = texts[file];
     s64 line = 1, col = 1;
-    for (s64 i = 0; i < h->at && i < text.count; i++) {
+    for (s64 i = 0; i < at && i < text.count; i++) {
         if (text.data[i] == '\n') {
             line++;
             col = 1;
@@ -167,9 +171,16 @@ static String rename_hit_text(Arena *a, const Lsp_Index *x, const String *texts,
             col++;
         }
     }
-    String name = path_last_name(x->files[h->file].path, HOST_IS_WINDOWS);
-    return string_printf(a, "%s " STR_FMT ":%lld:%lld", RENAME_KINDS[h->kind], STR_ARG(name), (long long)line,
-                         (long long)col);
+    String name = path_last_name(x->files[file].path, HOST_IS_WINDOWS);
+    return string_printf(a, STR_FMT ":%lld:%lld", STR_ARG(name), (long long)line, (long long)col);
+}
+
+// A hit as `KIND FILE:L:C` (rename_place_text), or `KIND` for one with no
+// place.
+static String rename_hit_text(Arena *a, const Lsp_Index *x, const String *texts, const Lsp_Rename_Hit *h) {
+    if (h->file < 0) return string_printf(a, "%s", RENAME_KINDS[h->kind]);
+    return string_printf(a, "%s " STR_FMT, RENAME_KINDS[h->kind],
+                         STR_ARG(rename_place_text(a, x, texts, h->file, h->at)));
 }
 
 // The hits, each as rename_hit_text writes it, joined by ", "; empty for
@@ -933,5 +944,411 @@ TEST(lsp_rename_top_level) {
     CHECK_EQ(lsp_top_level_at(x, main, rename_at(x, texts, "main.rig", 3, 1)), -1);
     CHECK_EQ(lsp_top_level_at(x, main, rename_at(x, texts, "main.rig", 24, 1)), -1);
     lsp_index_free(x);
+    arena_free(&a);
+}
+TEST(lsp_rename_names) {
+    static const char *const names[] = {"extent", "_", "__x", "x1", "Vec2"};
+    for (const char *n : names) {
+        if (lsp_rename_name(str(n)) != LSP_REFUSE_NONE) test_fail(__FILE__, __LINE__, n);
+    }
+    struct Refused {
+        const char *name;
+        Lsp_Refusal_Kind kind;
+    };
+    const Refused refused[] = {
+        {"2x", LSP_REFUSE_NOT_A_NAME},       {"", LSP_REFUSE_NOT_A_NAME},
+        {"a-b", LSP_REFUSE_NOT_A_NAME},      {"\xc3\xa4", LSP_REFUSE_NOT_A_NAME},
+        {"a b", LSP_REFUSE_NOT_A_NAME},      {"if", LSP_REFUSE_KEYWORD},
+        {"context", LSP_REFUSE_KEYWORD},     {"int", LSP_REFUSE_PREDECLARED},
+        {"it", LSP_REFUSE_PREDECLARED},      {"OS", LSP_REFUSE_PREDECLARED},
+        {"array_add", LSP_REFUSE_PREDECLARED},
+    };
+    for (const Refused &r : refused) {
+        Lsp_Refusal_Kind kind = lsp_rename_name(str(r.name));
+        if (kind != r.kind) test_fail(__FILE__, __LINE__, RENAME_KINDS[kind]);
+    }
+}
+
+// Declaration `d` as `NAME FILE:L:C`, or `NAME MODULE` for a read-only
+// file's, whose place a library's edit would move.
+static String rename_declaration_text(Arena *a, const Lsp_Index *x, const String *texts, s32 d) {
+    const Lsp_Index_Declaration *decl = &x->declarations[d];
+    if (!x->files[decl->file].project) {
+        return string_printf(a, STR_FMT " " STR_FMT, STR_ARG(decl->name), STR_ARG(lsp_rename_owner(x, d)));
+    }
+    return string_printf(a, STR_FMT " " STR_FMT, STR_ARG(decl->name),
+                         STR_ARG(rename_place_text(a, x, texts, decl->file, decl->at)));
+}
+
+// The clash of renaming declaration `d` to `new_name`: its hit as
+// rename_hit_text writes it, then ` other ` and the declaration it clashes
+// with (rename_declaration_text), then ` owner ` and the struct or enum of
+// a member clash.
+static String rename_clash_text(Arena *a, const Lsp_Index *x, const String *texts, s32 d, const char *new_name) {
+    CHECK(d >= 0);
+    if (d < 0) return str("(no declaration)");
+    Lsp_Rename_Hit hit = lsp_rename_clash(a, x, d, str(new_name), texts);
+    String out = rename_hit_text(a, x, texts, &hit);
+    if (hit.other >= 0) {
+        out = string_printf(a, STR_FMT " other " STR_FMT, STR_ARG(out),
+                            STR_ARG(rename_declaration_text(a, x, texts, hit.other)));
+    }
+    if (hit.owner >= 0) {
+        out = string_printf(a, STR_FMT " owner " STR_FMT, STR_ARG(out), STR_ARG(rename_name(x, hit.owner)));
+    }
+    return out;
+}
+
+TEST(lsp_rename_clash_scope) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // A parameter in its body's scope; a local declared below in the same
+    // block; a top-level declaration of another file of the module, and of
+    // its own; Preload's public Allocator, which no top-level declaration
+    // may take.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 17, 5), "steps"),
+              "SCOPE main.rig:17:5 other steps main.rig:16:27");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 36, 5), "count"),
+              "SCOPE main.rig:36:5 other count main.rig:37:5");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "world.rig", 2, 1), "limit"),
+              "SCOPE world.rig:2:1 other limit world.rig:3:1");
+    s32 steer = rename_declaration(x, texts, "main.rig", 16, 1);
+    CHECK_STR(rename_clash_text(&a, x, texts, steer, "DEBUG"), "SCOPE main.rig:16:1 other DEBUG main.rig:4:1");
+    CHECK_STR(rename_clash_text(&a, x, texts, steer, "Allocator"), "SCOPE main.rig:16:1 other Allocator Preload");
+    // A parameter and the other parameter; one with no scope, #foreign's,
+    // and a name nothing in its procedure has.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 16, 17), "steps"),
+              "SCOPE main.rig:16:17 other steps main.rig:16:27");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 29, 10), "t"), "NONE");
+    // A top-level declaration of the program's module renamed main would be
+    // where it starts.
+    CHECK_STR(rename_clash_text(&a, x, texts, steer, "main"), "MAIN main.rig:16:1");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_clash_members) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // Ship's mode: Entity's id, which Ship's using entity brings; Ship's own
+    // speed; a name no member has.
+    s32 mode = rename_declaration(x, texts, "main.rig", 13, 5);
+    CHECK_STR(rename_clash_text(&a, x, texts, mode, "id"), "MEMBER main.rig:13:5 other id main.rig:8:20 owner Ship");
+    CHECK_STR(rename_clash_text(&a, x, texts, mode, "speed"),
+              "MEMBER main.rig:13:5 other speed main.rig:12:5 owner Ship");
+    CHECK_STR(rename_clash_text(&a, x, texts, mode, "heading"), "NONE");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 16), "SLOW"),
+              "MEMBER main.rig:6:16 other SLOW main.rig:6:22 owner Mode");
+    // Entity's id renamed speed: Ship, whose using entity reaches Entity,
+    // has a speed of its own, which ship.id written id would then miss.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 8, 20), "speed"),
+              "MEMBER main.rig:8:20 other speed main.rig:12:5 owner Ship");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_clash_hidden) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // total, renamed speed: the block's speed would take total += speed's
+    // total.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 17, 5), "speed"),
+              "HIDDEN main.rig:20:9 other speed main.rig:19:9");
+    // Entity's id, renamed steps: steer's id, which its using s brings,
+    // would be its parameter steps, which comes before the fields.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 8, 20), "steps"),
+              "HIDDEN main.rig:17:14 other steps main.rig:16:27");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_clash_hides) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // The block's speed renamed total would take total += speed's total;
+    // ship renamed print, print's call.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 19, 9), "total"),
+              "HIDES main.rig:20:9 other total main.rig:17:5");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 36, 5), "print"),
+              "HIDES main.rig:39:5 other print Basic");
+    lsp_index_free(x);
+
+    // A use of the new name that names nothing now, an error, would name the
+    // renamed one.
+    if (!rename_program(&a, "hides",
+                        "main :: () {\n"
+                        "    ship := 1;\n"
+                        "    n := boat + ship;\n"
+                        "}\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK(x->diagnostics.count > 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 5), "boat"),
+              "HIDES main.rig:3:10");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_clash_none) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // The id total's statement reads is Ship's, through using s, and is
+    // read before total is visible; a local named main is no program's
+    // start.
+    struct Free {
+        s32 line, col;
+        const char *new_name;
+    };
+    const Free frees[] = {
+        {17, 5, "id"}, {36, 5, "boat"}, {37, 5, "n"}, {16, 1, "drive"}, {36, 5, "main"}, {12, 5, "heading"},
+    };
+    for (const Free &f : frees) {
+        s32 d = rename_declaration(x, texts, "main.rig", f.line, f.col);
+        String text = rename_clash_text(&a, x, texts, d, f.new_name);
+        if (!string_eq(text, str("NONE"))) test_fail(__FILE__, __LINE__, f.new_name);
+    }
+    lsp_index_free(x);
+
+    // x renamed y, where an inner y := x + 1 reads it: the right side is
+    // the outer one still (the inner y is visible from its statement's
+    // end), and z := y reads the inner one still.
+    if (!rename_program(&a, "none",
+                        "main :: () {\n"
+                        "    x := 1;\n"
+                        "    {\n"
+                        "        y := x + 1;\n"
+                        "        z := y;\n"
+                        "    }\n"
+                        "}\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 5), "y"), "NONE");
+    // The inner y renamed x: x := x + 1 reads the outer x, as it read it
+    // as y := x + 1, and z := x the renamed one, which hides the outer.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 9), "x"), "NONE");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_findings_new) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_fixture(&a, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    // print, written in report's #if branch not taken, which steer's region,
+    // the project's files, holds and ship's, main's body, doesn't.
+    Array<Lsp_Rename_Hit> hits = {};
+    lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 16, 1), str("print"), false, texts, &hits);
+    CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:32:17");
+    lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 36, 5), str("print"), false, texts, &hits);
+    CHECK_STR(rename_hits_text(&a, x, texts, hits), "");
+    lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_clash_both) {
+    Arena a = arena_make();
+    String dir = rename_directory(&a, "both");
+    index_test_file(&a, dir, "modules/a/module.rig", str("x :: 1;\n"));
+    index_test_file(&a, dir, "modules/b/module.rig", str("y :: 2;\n"));
+    String path = index_test_file(&a, dir, "main.rig",
+                                  str("#import \"a\";\n"
+                                      "#import \"b\";\n"
+                                      "main :: () { n := x + y; }\n"));
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_index(&a, path, &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    // a's x renamed y: x + y would read both a's y and b's.
+    s32 a_x = rename_declaration(x, texts, "main.rig", 3, 19);
+    CHECK_STR(rename_name(x, a_x), "x");
+    Lsp_Rename_Hit hit = a_x >= 0 ? lsp_rename_clash(&a, x, a_x, str("y"), texts) : Lsp_Rename_Hit{};
+    CHECK_STR(rename_hit_text(&a, x, texts, &hit), "BOTH main.rig:3:19");
+    CHECK_STR(rename_name(x, hit.other), "y");
+    CHECK_STR(hit.other >= 0 ? lsp_rename_owner(x, hit.other) : str("(none)"), "b");
+    // b's y renamed x: the same, at y, where a's x comes first in the walk
+    // and would hide it were they one tier apart: two imports' are both.
+    s32 b_y = rename_declaration(x, texts, "main.rig", 3, 23);
+    hit = b_y >= 0 ? lsp_rename_clash(&a, x, b_y, str("x"), texts) : Lsp_Rename_Hit{};
+    CHECK_STR(rename_hit_text(&a, x, texts, &hit), "BOTH main.rig:3:23");
+    CHECK_STR(hit.other >= 0 ? lsp_rename_owner(x, hit.other) : str("(none)"), "a");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_rename_messages) {
+    Arena a = arena_make();
+    // Each kind's message, from the fields it reads.
+    struct Message {
+        Lsp_Refusal_Kind kind;
+        const char *name, *new_name, *other_name, *owner, *where, *other_where, *path;
+        s64 milliseconds;
+        bool enum_member;
+        const char *renamed_owner;
+        const char *text;
+    };
+    const Message messages[] = {
+        {LSP_REFUSE_NONE, "size", "", "", "", "", "", "", 0, false, "", ""},
+        {LSP_REFUSE_READ_ONLY, "print", "", "", "Basic", "", "", "", 0, false, "",
+         "'print' is Basic's; only the project's own names can be renamed"},
+        {LSP_REFUSE_READ_ONLY, "x", "", "", "", "", "", "", 0, false, "",
+         "'x' is a library's; only the project's own names can be renamed"},
+        {LSP_REFUSE_PREDECLARED_AT, "it", "", "", "", "", "", "", 0, false, "",
+         "'it' is predeclared; only the project's own names can be renamed"},
+        {LSP_REFUSE_MAIN, "main", "", "", "", "", "", "", 0, false, "",
+         "'main' is where the program starts; it can't be renamed"},
+        {LSP_REFUSE_FOREIGN, "puts", "", "", "libc", "", "", "", 0, false, "",
+         "'puts' is also its C function's name; write that after its library, #foreign libc \"puts\", to rename it"},
+        {LSP_REFUSE_DECLARED_UNCHECKED, "limit", "", "", "", "", "", "", 0, false, "",
+         "'limit' is declared in an #if branch not checked here"},
+        {LSP_REFUSE_WRITTEN_IF, "limit", "", "", "", "main.rig:32", "", "", 0, false, "",
+         "'limit' is also written at main.rig:32, in an #if branch not checked here"},
+        {LSP_REFUSE_WRITTEN_EXCLUDED, "count", "", "", "", "tests/parse.rig:12", "", "", 0, false, "",
+         "'count' is also written at tests/parse.rig:12, in a file the exclude setting leaves out"},
+        {LSP_REFUSE_WRITTEN_UNREAD, "count", "", "", "", "old/main.rig:3", "", "", 0, false, "",
+         "'count' is also written at old/main.rig:3, in a file no program here reads"},
+        {LSP_REFUSE_WRITTEN_UNLINKED, "count", "", "", "", "main.rig:12", "", "", 0, false, "",
+         "'count' is also written at main.rig:12, where the last check couldn't tell what it names"},
+        {LSP_REFUSE_DEPENDENT, "id", "", "getid", "", "main.rig:25", "", "", 0, false, "",
+         "'id' is used in generic 'getid' at main.rig:25, where what it names depends on the instance; rename it "
+         "by hand"},
+        {LSP_REFUSE_GENERIC_UNCHECKED, "speed", "", "never", "", "main.rig:27", "", "", 0, false, "",
+         "'speed' is used in generic 'never' at main.rig:27, which no call instantiates, so what it names there "
+         "isn't known; rename it by hand"},
+        {LSP_REFUSE_NOT_A_NAME, "size", "2x", "", "", "", "", "", 0, false, "",
+         "'2x' isn't a name: a name is ASCII letters, digits and '_', not starting with a digit"},
+        {LSP_REFUSE_KEYWORD, "size", "if", "", "", "", "", "", 0, false, "", "'if' is a keyword"},
+        {LSP_REFUSE_PREDECLARED, "size", "int", "", "", "", "", "", 0, false, "", "'int' is predeclared"},
+        {LSP_REFUSE_SCOPE, "total", "steps", "steps", "", "", "main.rig:16", "", 0, false, "",
+         "'steps' is already declared in this scope, at main.rig:16"},
+        {LSP_REFUSE_SCOPE, "steer", "Allocator", "Allocator", "Preload", "", "", "", 0, false, "",
+         "'Allocator' is already declared in this scope, as Preload's 'Allocator'"},
+        {LSP_REFUSE_MEMBER, "mode", "id", "id", "Ship", "", "main.rig:8", "", 0, false, "",
+         "'id' is already a field of Ship, at main.rig:8"},
+        {LSP_REFUSE_MEMBER, "FAST", "SLOW", "SLOW", "Mode", "", "main.rig:6", "", 0, true, "",
+         "'SLOW' is already a member of Mode, at main.rig:6"},
+        {LSP_REFUSE_HIDDEN, "total", "speed", "speed", "", "main.rig:20", "main.rig:19", "", 0, false, "",
+         "'total' at main.rig:20 would then name the 'speed' declared at main.rig:19"},
+        {LSP_REFUSE_HIDDEN, "total", "print", "print", "Basic", "main.rig:20", "", "", 0, false, "",
+         "'total' at main.rig:20 would then name Basic's 'print'"},
+        {LSP_REFUSE_HIDES, "speed", "total", "total", "", "main.rig:20", "main.rig:17", "", 0, false, "",
+         "'total' at main.rig:20 would then name the renamed 'speed', not the 'total' declared at main.rig:17"},
+        {LSP_REFUSE_HIDES, "ship", "print", "print", "Basic", "main.rig:39", "", "", 0, false, "",
+         "'print' at main.rig:39 would then name the renamed 'ship', not Basic's 'print'"},
+        {LSP_REFUSE_HIDES, "ship", "x", "", "", "main.rig:3", "", "", 0, false, "",
+         "'x' at main.rig:3 would then name the renamed 'ship'"},
+        {LSP_REFUSE_BOTH, "x", "y", "y", "b", "main.rig:3", "", "", 0, false, "a",
+         "'x' at main.rig:3 would then be both a's and b's 'y'"},
+        {LSP_REFUSE_CHECKS_OFF, "size", "", "", "", "", "", "", 0, false, "",
+         "rename reads the last checks, and checking is off"},
+        {LSP_REFUSE_NO_ANSWER, "size", "", "", "", "", "", "a.rig", 0, false, "",
+         "rename can't know a.rig's program's uses of 'size': its last check didn't answer"},
+        {LSP_REFUSE_NOT_LOADED, "size", "", "", "", "", "", "a.rig", 0, false, "",
+         "rename can't know a.rig's program's uses of 'size': it couldn't be loaded"},
+        {LSP_REFUSE_TIMED_OUT, "size", "", "", "", "", "", "shared.rig", 10000, false, "",
+         "rename waited 10 s for the checks of shared.rig's programs; try again once they've ended"},
+        {LSP_REFUSE_TIMED_OUT, "size", "", "", "", "", "", "main.rig", 210, false, "",
+         "rename waited 0.21 s for the checks of main.rig's programs; try again once they've ended"},
+        {LSP_REFUSE_CHANGED, "size", "", "", "", "", "", "a.rig", 0, false, "",
+         "a.rig changed while rename waited for its checks; try again"},
+        {LSP_REFUSE_MOVED, "size", "", "", "", "a.rig:2", "", "", 0, false, "",
+         "'size' at a.rig:2 isn't where the last check saw it; try again after the next check"},
+        {LSP_REFUSE_TOO_MANY_FILES, "size", "", "", "", "", "", "C:/work/game", 0, false, "",
+         "rename can't read every .rig file of C:/work/game (more than 10000)"},
+    };
+    bool seen[LSP_REFUSE_TOO_MANY_FILES + 1] = {};
+    for (const Message &m : messages) {
+        Lsp_Refusal r = {m.kind,          str(m.name),  str(m.new_name),    str(m.other_name),
+                         str(m.owner),    str(m.where), str(m.other_where), str(m.path),
+                         m.milliseconds,  m.enum_member, str(m.renamed_owner)};
+        CHECK_STR(lsp_rename_message(&a, &r), m.text);
+        seen[m.kind] = true;
+    }
+    for (s32 k = 0; k <= LSP_REFUSE_TOO_MANY_FILES; k++) {
+        if (!seen[k]) test_fail(__FILE__, __LINE__, RENAME_KINDS[k]);
+    }
+    arena_free(&a);
+}
+
+TEST(lsp_rename_json) {
+    Arena a = arena_make();
+    Array<Lsp_File_Edits> files = {};
+    Lsp_File_Edits first = {str("file:///a.rig"), 7, true, {}};
+    array_add(&first.edits, Lsp_Text_Edit{{1, 18}, {1, 22}});
+    array_add(&first.edits, Lsp_Text_Edit{{1, 25}, {1, 29}});
+    Lsp_File_Edits second = {str("file:///b.rig"), 0, false, {}};
+    array_add(&second.edits, Lsp_Text_Edit{{0, 0}, {0, 4}});
+    array_add(&files, first);
+    array_add(&files, second);
+    const char *r1 = "{\"start\":{\"line\":1,\"character\":18},\"end\":{\"line\":1,\"character\":22}}";
+    const char *r2 = "{\"start\":{\"line\":1,\"character\":25},\"end\":{\"line\":1,\"character\":29}}";
+    const char *r3 = "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":4}}";
+    String expected = string_printf(&a,
+                                    "{\"documentChanges\":["
+                                    "{\"textDocument\":{\"uri\":\"file:///a.rig\",\"version\":7},\"edits\":["
+                                    "{\"range\":%s,\"newText\":\"extent\"},{\"range\":%s,\"newText\":\"extent\"}]},"
+                                    "{\"textDocument\":{\"uri\":\"file:///b.rig\",\"version\":null},\"edits\":["
+                                    "{\"range\":%s,\"newText\":\"extent\"}]}]}",
+                                    r1, r2, r3);
+    Json_Writer w = {};
+    lsp_write_workspace_edit(&w, files, str("extent"), true);
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+    expected = string_printf(&a,
+                             "{\"changes\":{\"file:///a.rig\":["
+                             "{\"range\":%s,\"newText\":\"extent\"},{\"range\":%s,\"newText\":\"extent\"}],"
+                             "\"file:///b.rig\":[{\"range\":%s,\"newText\":\"extent\"}]}}",
+                             r1, r2, r3);
+    lsp_write_workspace_edit(&w, files, str("extent"), false);
+    CHECK_STR(json_take(&a, &w), string_cstr(&a, expected));
+    // No files: the old name itself, an empty edit.
+    lsp_write_workspace_edit(&w, {}, str("size"), false);
+    CHECK_STR(json_take(&a, &w), "{\"changes\":{}}");
+    lsp_write_workspace_edit(&w, {}, str("size"), true);
+    CHECK_STR(json_take(&a, &w), "{\"documentChanges\":[]}");
+
+    lsp_write_prepare_rename(&w, {1, 0}, {1, 4}, str("size"));
+    CHECK_STR(json_take(&a, &w),
+              "{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":4}},"
+              "\"placeholder\":\"size\"}");
+    array_free(&first.edits);
+    array_free(&second.edits);
+    array_free(&files);
     arena_free(&a);
 }

@@ -44,6 +44,20 @@
 // server drops one another program that reads the file vouches for
 // (lsp_rename_settles), and refuses with the first left.
 //
+// The new name (lsp_rename_name, lsp_rename_clash): a name, no keyword,
+// nothing predeclared; and no clash, the language's rules of names (spec
+// 4.6-4.7) kept: not declared already in d's scope, nor a member of d's
+// struct or enum; no reference to d that a declaration of the new name
+// would take once renamed (hidden), no use of the new name that d would
+// take (hides), and no name two imported modules would then both declare.
+// The new name's findings are the old name's rule for #if branches, read
+// for the new name: a use there may be one the rename would take.
+//
+// Then the messages, one for each refusal, with the places the server
+// names (lsp_rename_message), and the JSON of the answers: the
+// WorkspaceEdit (lsp_write_workspace_edit) and prepareRename's range and
+// placeholder.
+//
 // Nothing here knows of the server: an Lsp_Index, a declaration and the
 // texts the index's check read come in, hits go out, and lsp.cpp, which
 // has the programs' answers and the open documents, joins them over every
@@ -52,8 +66,10 @@
 #pragma once
 
 #include "base.h"
+#include "json.h"
 #include "lsp_completion.h"
 #include "lsp_index.h"
+#include "lsp_text.h"
 
 // Why rename refuses, one message each (the server's design, section 5):
 //
@@ -234,3 +250,131 @@ bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit)
 // `offset` (start <= offset < end), or -1: the generic a use is in, as a
 // refusal names it.
 s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset);
+
+// ---------------------------------------------------------------------------
+// The new name
+
+// Whether `name` can be a declaration's new name: NOT_A_NAME when it isn't
+// a name at all (spec 2.5: ASCII letters, digits and '_', not starting
+// with a digit, and not empty); KEYWORD for a keyword; PREDECLARED for a
+// predeclared name (lsp_is_predeclared), which the language lets a local
+// hide and a top-level declaration take when it is a built-in type's, but
+// which rename refuses everywhere: a written type looks a built-in type
+// up apart from the scopes, which no rule here models. NONE for a name.
+Lsp_Refusal_Kind lsp_rename_name(String name);
+
+// The first clash of renaming declaration `d` of `x` to `new_name` (a name,
+// lsp_rename_name's NONE, not d's own), in this order, `texts` as for
+// lsp_rename_findings:
+// - MAIN, at d's name: a top-level declaration of the program's module
+//   renamed main would be where the program starts.
+// - SCOPE, at d's name, `other` the declaration of the new name: in d's
+//   scope, any one, wherever it is visible from (a local's, or a
+//   parameter's, the scopes its procedure's parameters are in: its body's
+//   and its #modify block's), or an implicit name of it (`other` -1); a
+//   parameter or a generic struct's field of the top-level declaration
+//   that holds a parameter; for a top-level declaration, any top-level
+//   declaration of its module, of any file and any visibility (a scope's
+//   top level is one set of names, spec 4.6), and Preload's public ones,
+//   which no top-level declaration may take. One in an #if branch not
+//   taken is left to the new name's findings.
+// - MEMBER, at d's name, `other` the member, `owner` the struct or enum:
+//   for a field, any member of the new name, at any depth of `using`
+//   fields, of its struct or union or of any that reaches it through
+//   `using` fields, where `a.NEW` would then mean two things; for an
+//   enum's member, any member of its enum.
+// - HIDDEN, at a reference to d written as a name (lsp_token_use): a
+//   declaration of the new name visible there comes before d
+//   (lsp_visible_named), and would take the reference once d is renamed;
+//   `other` that declaration.
+// - HIDES, at a use of the new name in d's region, written as a name and
+//   no declaration's own: d is visible there and comes before the
+//   declaration the new name names now, or the new name names nothing
+//   (an error), so the use would name d once renamed; `other` the
+//   declaration it names now, or -1.
+// - BOTH, in either of those two places, instead: d and the other are two
+//   imported modules' (LSP_TIER_IMPORTED), whose public names of one name
+//   the checker refuses as ambiguous, whichever comes first; `other` the
+//   other module's.
+// A member's use (`a.b`, `.FAST`) and a literal's field name are only the
+// member rule's: they aren't looked up by scope. A use of the new name in
+// an #if branch not taken is the new name's findings', which the server
+// asks between the member rule and the hidden one, and isn't read here.
+// NONE, with file -1, for none.
+Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_name, const String *texts);
+
+// ---------------------------------------------------------------------------
+// Messages
+
+// A refusal, the server's join of the programs' hits: its kind and what
+// its message names. A place, `where` and `other_where`, is `FILE:LINE`,
+// FILE relative to the workspace folder that holds it, else absolute.
+// - `name`: the name renamed, the old one (BOTH: the name written at
+//   `where`, the old one at a reference to the renamed declaration, the
+//   new one at a use of it);
+// - `new_name`: the name asked for;
+// - `other_name`: the other declaration's name, the generic's for
+//   DEPENDENT and GENERIC_UNCHECKED;
+// - `owner`: READ_ONLY's module (empty for a library's file in none); for
+//   a read-only other declaration, which has no place a message names,
+//   its module (`Basic's 'print'`); FOREIGN's library; MEMBER's struct,
+//   union or enum; BOTH's other module;
+// - `where`: the place the refusal is at; `other_where`: the other
+//   declaration's, empty for a read-only other or none;
+// - `path`: the file, main file or project directory a refusal of the
+//   checks or of the walk names;
+// - `milliseconds`: TIMED_OUT's wait;
+// - `enum_member`: MEMBER's other is an enum's member, not a field;
+// - `renamed_owner`: BOTH's module of the renamed declaration.
+struct Lsp_Refusal {
+    Lsp_Refusal_Kind kind;
+    String name, new_name, other_name, owner, where, other_where, path;
+    s64 milliseconds;
+    bool enum_member;
+    String renamed_owner;
+};
+
+// The message of refusal `r`, in `a`, the server's design's (section 5) and
+// its plan's, one each:
+//
+//   'print' is Basic's; only the project's own names can be renamed
+//   'limit' is also written at main.rig:32, in an #if branch not checked here
+//   'total' at main.rig:20 would then name the 'speed' declared at main.rig:19
+//   rename waited 10 s for the checks of shared.rig's programs; try again once they've ended
+//
+// and so on for each kind; empty for NONE.
+String lsp_rename_message(Arena *a, const Lsp_Refusal *r);
+
+// Seconds from milliseconds, as few digits as they need: 10, 0.3, 1.25,
+// 0.21 (a check's time limit in the server's log, a rename's wait).
+String lsp_seconds(Arena *a, s64 milliseconds);
+
+// ---------------------------------------------------------------------------
+// JSON
+
+// One edit: a name's range, which the new name replaces.
+struct Lsp_Text_Edit {
+    Lsp_Position start, end;
+};
+
+// The edits of one file: its URI, its open document's version
+// (`versioned`) or none, a closed file's, and its edits, in order.
+struct Lsp_File_Edits {
+    String uri;
+    s64 version;
+    bool versioned;
+    Array<Lsp_Text_Edit> edits;
+};
+
+// Writes rename's WorkspaceEdit into `w`, the files in order, each edit
+// {"range":R,"newText":NEW}. With `document_changes` (the client's
+// workspace.workspaceEdit.documentChanges), {"documentChanges":[
+// {"textDocument":{"uri":U,"version":V},"edits":[...]},...]}, V null for a
+// file that isn't open, so that a client refuses an edit of an open
+// document that changed since; otherwise {"changes":{U:[...],...}}. No
+// files is an empty edit: {"changes":{}} or {"documentChanges":[]}.
+void lsp_write_workspace_edit(Json_Writer *w, Array<Lsp_File_Edits> files, String new_name, bool document_changes);
+
+// Writes prepareRename's answer into `w`: {"range":R,"placeholder":NAME}, the
+// range of the name at the place and the name as written.
+void lsp_write_prepare_rename(Json_Writer *w, Lsp_Position start, Lsp_Position end, String placeholder);

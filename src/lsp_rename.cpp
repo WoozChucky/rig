@@ -273,3 +273,434 @@ bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit)
     default: return false;
     }
 }
+
+// ---------------------------------------------------------------------------
+// The new name
+
+Lsp_Refusal_Kind lsp_rename_name(String name) {
+    if (name.count == 0 || (name.data[0] >= '0' && name.data[0] <= '9')) return LSP_REFUSE_NOT_A_NAME;
+    for (s64 i = 0; i < name.count; i++) {
+        if (!lsp_name_byte(name.data[i])) return LSP_REFUSE_NOT_A_NAME;
+    }
+    if (lsp_is_keyword(name)) return LSP_REFUSE_KEYWORD;
+    if (lsp_is_predeclared(name)) return LSP_REFUSE_PREDECLARED;
+    return LSP_REFUSE_NONE;
+}
+
+// Whether scope `scope` of `x` holds a name `name`: a declaration, *other,
+// wherever it is visible from (one block's names are one set, though a
+// name is visible only from its statement's end), or an implicit name,
+// *other -1.
+static bool lsp_scope_holds(const Lsp_Index *x, s32 scope, String name, s32 *other) {
+    const Lsp_Index_Scope *s = &x->scopes[scope];
+    for (s64 k = 0; k < s->names.count; k++) {
+        if (string_eq(x->declarations[s->names[k].declaration].name, name)) {
+            *other = s->names[k].declaration;
+            return true;
+        }
+    }
+    for (s64 k = 0; k < s->implicit.count; k++) {
+        if (string_eq(s->implicit[k].name, name)) {
+            *other = -1;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether `name` is declared already where declaration `d` is (the SCOPE
+// rule, lsp_rename_clash), *other the declaration, or -1 for an implicit
+// name.
+static bool lsp_scope_clash(const Lsp_Index *x, s32 d, String name, s32 *other) {
+    const Lsp_Index_Declaration *decl = &x->declarations[d];
+    *other = -1;
+    // A field's and an enum's member's are the member rule's.
+    if (decl->kind == LSP_DECL_FIELD || decl->kind == LSP_DECL_ENUM_MEMBER) return false;
+    if (decl->visibility != LSP_VISIBILITY_NONE) {
+        // The module's top level, every file's, and Preload's public names,
+        // which no top-level declaration may take. One in an #if branch not
+        // taken is declared too, but the new name's findings say where.
+        s32 module = lsp_module_of(x, decl);
+        for (s64 i = 0; i < x->declarations.count; i++) {
+            const Lsp_Index_Declaration *o = &x->declarations[i];
+            if (o->visibility == LSP_VISIBILITY_NONE || !string_eq(o->name, name)) continue;
+            if (lsp_branch_at(x, o->file, o->at) >= 0) continue;
+            s32 m = lsp_module_of(x, o);
+            if (m == module || (x->preload >= 0 && m == x->preload && lsp_public(x, o, true))) {
+                *other = (s32)i;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (decl->kind != LSP_DECL_PARAMETER) return decl->scope >= 0 && lsp_scope_holds(x, decl->scope, name, other);
+    // A parameter: the scopes its procedure's parameters are in, its body's,
+    // which its locals share (spec 4.6), and its #modify block's; then the
+    // parameters of the declaration that holds it, and a generic struct's
+    // fields, a parameter with no scope included (#foreign's).
+    s32 holder = lsp_top_level_at(x, decl->file, decl->at);
+    if (holder < 0) return decl->scope >= 0 && lsp_scope_holds(x, decl->scope, name, other);
+    const Lsp_Index_Declaration *h = &x->declarations[holder];
+    bool fields = h->kind == LSP_DECL_STRUCT || h->kind == LSP_DECL_UNION;
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *p = &x->declarations[i];
+        if (p->file != decl->file || p->at < h->start || p->at >= h->end) continue;
+        if (p->kind == LSP_DECL_PARAMETER && p->scope >= 0 && lsp_scope_holds(x, p->scope, name, other)) return true;
+    }
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *p = &x->declarations[i];
+        if (p->file != decl->file || p->at < h->start || p->at >= h->end || !string_eq(p->name, name)) continue;
+        if (p->kind == LSP_DECL_PARAMETER || (fields && p->kind == LSP_DECL_FIELD)) {
+            *other = (s32)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a member named `name` is where declaration `d`, a field or an
+// enum's member, is (the MEMBER rule, lsp_rename_clash): *other the member,
+// *owner the struct, union or enum that has it.
+static bool lsp_member_clash(const Lsp_Index *x, s32 d, String name, s32 *other, s32 *owner) {
+    const Lsp_Index_Declaration *decl = &x->declarations[d];
+    *other = -1;
+    *owner = -1;
+    if (decl->kind != LSP_DECL_FIELD && decl->kind != LSP_DECL_ENUM_MEMBER) return false;
+    // The structs, unions or enum whose members hold d (an anonymous
+    // member's fields are its container's too); then, for a field, every
+    // struct or union whose using fields reach one of them, at any depth:
+    // `a.NEW` written on any of them would mean both.
+    Array<s32> reached = {};
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *s = &x->declarations[i];
+        if (s->kind != LSP_DECL_STRUCT && s->kind != LSP_DECL_UNION && s->kind != LSP_DECL_ENUM) continue;
+        for (s64 k = 0; k < s->members.count; k++) {
+            if (s->members[k] == d) {
+                array_add(&reached, (s32)i);
+                break;
+            }
+        }
+    }
+    for (s64 r = 0; decl->kind == LSP_DECL_FIELD && r < reached.count; r++) {
+        for (s64 i = 0; i < x->declarations.count; i++) {
+            const Lsp_Index_Declaration *s = &x->declarations[i];
+            if (s->kind != LSP_DECL_STRUCT && s->kind != LSP_DECL_UNION) continue;
+            bool seen = false;
+            for (s64 k = 0; k < reached.count && !seen; k++) seen = reached[k] == (s32)i;
+            for (s64 k = 0; k < s->members.count && !seen; k++) {
+                const Lsp_Index_Declaration *m = &x->declarations[s->members[k]];
+                if (m->is_using && m->type_declaration == reached[r]) {
+                    array_add(&reached, (s32)i);
+                    seen = true;
+                }
+            }
+        }
+    }
+    // Each one's members, its own and those its using fields bring, at any
+    // depth (an enum's are its own).
+    Array<Lsp_Member> members = {};
+    for (s64 r = 0; r < reached.count && *other < 0; r++) {
+        members.count = 0;
+        lsp_struct_members(x, &reached.data[r], 1, true, &members);
+        for (s64 k = 0; k < members.count; k++) {
+            if (string_eq(members[k].name, name)) {
+                *other = members[k].declaration;
+                *owner = reached[r];
+                break;
+            }
+        }
+    }
+    array_free(&members);
+    array_free(&reached);
+    return *other >= 0;
+}
+
+// What renaming declaration `d` to `new_name` does to a name written at a
+// place, from `visible`, lsp_visible_named's names there of the old name
+// and the new: at a `reference` to d, HIDDEN when a declaration of the new
+// name comes before d; at a use of the new name, HIDES when d is visible
+// there before the declaration it names now, or it names none; BOTH when
+// d and that declaration are two imported modules', which the checker
+// refuses in either order. *other the new name's declaration there, or -1.
+static Lsp_Refusal_Kind lsp_name_clash(Array<Lsp_Name> visible, s32 d, String new_name, bool reference, s32 *other) {
+    s64 mine = -1, theirs = -1;
+    for (s64 k = 0; k < visible.count; k++) {
+        if (mine < 0 && visible[k].kind == LSP_NAME_DECLARATION && visible[k].declaration == d) mine = k;
+        if (theirs < 0 && string_eq(visible[k].name, new_name)) theirs = k;
+    }
+    *other = theirs >= 0 ? visible[theirs].declaration : -1;
+    if (mine >= 0 && theirs >= 0 && visible[mine].tier == LSP_TIER_IMPORTED &&
+        visible[theirs].tier == LSP_TIER_IMPORTED) {
+        return LSP_REFUSE_BOTH;
+    }
+    if (reference) return theirs >= 0 && (mine < 0 || theirs < mine) ? LSP_REFUSE_HIDDEN : LSP_REFUSE_NONE;
+    return mine >= 0 && (theirs < 0 || mine < theirs) ? LSP_REFUSE_HIDES : LSP_REFUSE_NONE;
+}
+
+Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_name, const String *texts) {
+    const Lsp_Index_Declaration *decl = &x->declarations[d];
+    Lsp_Rename_Hit hit = {LSP_REFUSE_NONE, decl->file, decl->at, -1, -1};
+    if (decl->visibility != LSP_VISIBILITY_NONE && lsp_module_of(x, decl) == 0 && string_eq(new_name, str("main"))) {
+        hit.kind = LSP_REFUSE_MAIN;
+        return hit;
+    }
+    if (lsp_scope_clash(x, d, new_name, &hit.other)) {
+        hit.kind = LSP_REFUSE_SCOPE;
+        return hit;
+    }
+    if (lsp_member_clash(x, d, new_name, &hit.other, &hit.owner)) {
+        hit.kind = LSP_REFUSE_MEMBER;
+        return hit;
+    }
+
+    // Where the old name and the new one are written as names, in d's
+    // region, each file's text lexed once: every reference to d for the
+    // hidden rule, every use of the new name for the hides one. The first
+    // of each, by file and place, and a hidden one before any hides.
+    Lsp_Region region = lsp_rename_region(x, d);
+    bool local = region.file >= 0;
+    Lsp_Rename_Hit hidden = {LSP_REFUSE_NONE, -1, -1, -1, -1}, hides = hidden;
+    Array<Lsp_Token> tokens = {};
+    Array<Lsp_Name> visible = {};
+    Array<String> names = {};
+    array_add(&names, decl->name);
+    array_add(&names, new_name);
+    for (s32 f = 0; f < (s32)x->files.count && hidden.kind == LSP_REFUSE_NONE; f++) {
+        if (local ? f != region.file : !x->files[f].project) continue;
+        lsp_tokens(a, texts[f], &tokens);
+        // References to d: a dependent one is refused by the old name's
+        // findings anyway, and a member's or a field name's isn't looked
+        // up by scope.
+        for (s64 i = 0; i < x->references.count; i++) {
+            const Lsp_Index_Reference *r = &x->references[i];
+            if (r->file != f || r->declaration != d || (r->flags & 1)) continue;
+            if (hidden.kind != LSP_REFUSE_NONE && hidden.at <= r->at) continue;
+            s64 k = lsp_token_starting(tokens, r->at);
+            if (k >= 0 && lsp_token_use(tokens, k) != LSP_USE_NAME) continue;
+            lsp_visible_named(x, f, r->at, names, &visible);
+            s32 other = -1;
+            Lsp_Refusal_Kind kind = lsp_name_clash(visible, d, new_name, true, &other);
+            if (kind != LSP_REFUSE_NONE) hidden = {kind, f, r->at, other, -1};
+        }
+        if (hides.kind != LSP_REFUSE_NONE) continue;
+        // Uses of the new name: in an #if branch not taken, they are the new
+        // name's findings; a declaration's own name is the scope rule's.
+        for (s64 i = 0; i < tokens.count; i++) {
+            const Lsp_Token *t = &tokens.data[i];
+            if (t->kind != TOKEN_IDENT || !string_eq(t->text, new_name)) continue;
+            if (local && (t->start < region.start || t->start >= region.end)) continue;
+            if (lsp_token_use(tokens, i) != LSP_USE_NAME || lsp_unchecked_at(x, f, t->start)) continue;
+            if (lsp_declaration_named(x, f, t->start) >= 0) continue;
+            lsp_visible_named(x, f, t->start, names, &visible);
+            s32 other = -1;
+            Lsp_Refusal_Kind kind = lsp_name_clash(visible, d, new_name, false, &other);
+            if (kind != LSP_REFUSE_NONE) {
+                hides = {kind, f, t->start, other, -1};
+                break;
+            }
+        }
+    }
+    array_free(&tokens);
+    array_free(&visible);
+    array_free(&names);
+    if (hidden.kind != LSP_REFUSE_NONE) return hidden;
+    if (hides.kind != LSP_REFUSE_NONE) return hides;
+    return {LSP_REFUSE_NONE, -1, -1, -1, -1};
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+
+String lsp_seconds(Arena *a, s64 milliseconds) {
+    String text = string_printf(a, "%lld.%03lld", (long long)(milliseconds / 1000), (long long)(milliseconds % 1000));
+    while (text.data[text.count - 1] == '0') text.count--;
+    if (text.data[text.count - 1] == '.') text.count--;
+    return text;
+}
+
+// The other declaration as a message names it: a project one by its place,
+// `the 'total' declared at main.rig:17`; a read-only one by its module,
+// `Basic's 'print'`.
+static String lsp_other_text(Arena *a, const Lsp_Refusal *r) {
+    if (r->other_where.count > 0) {
+        return string_printf(a, "the '" STR_FMT "' declared at " STR_FMT, STR_ARG(r->other_name),
+                             STR_ARG(r->other_where));
+    }
+    if (r->owner.count > 0) {
+        return string_printf(a, STR_FMT "'s '" STR_FMT "'", STR_ARG(r->owner), STR_ARG(r->other_name));
+    }
+    return string_printf(a, "'" STR_FMT "'", STR_ARG(r->other_name));
+}
+
+String lsp_rename_message(Arena *a, const Lsp_Refusal *r) {
+    String name = r->name, new_name = r->new_name;
+    switch (r->kind) {
+    case LSP_REFUSE_NONE: return {};
+    case LSP_REFUSE_READ_ONLY:
+        if (r->owner.count == 0) {
+            return string_printf(a, "'" STR_FMT "' is a library's; only the project's own names can be renamed",
+                                 STR_ARG(name));
+        }
+        return string_printf(a, "'" STR_FMT "' is " STR_FMT "'s; only the project's own names can be renamed",
+                             STR_ARG(name), STR_ARG(r->owner));
+    case LSP_REFUSE_PREDECLARED_AT:
+        return string_printf(a, "'" STR_FMT "' is predeclared; only the project's own names can be renamed",
+                             STR_ARG(name));
+    case LSP_REFUSE_MAIN:
+        return string_printf(a, "'" STR_FMT "' is where the program starts; it can't be renamed", STR_ARG(name));
+    case LSP_REFUSE_FOREIGN:
+        return string_printf(a,
+                             "'" STR_FMT "' is also its C function's name; write that after its library, "
+                             "#foreign " STR_FMT " \"" STR_FMT "\", to rename it",
+                             STR_ARG(name), STR_ARG(r->owner), STR_ARG(name));
+    case LSP_REFUSE_DECLARED_UNCHECKED:
+        return string_printf(a, "'" STR_FMT "' is declared in an #if branch not checked here", STR_ARG(name));
+    case LSP_REFUSE_WRITTEN_IF:
+        return string_printf(a, "'" STR_FMT "' is also written at " STR_FMT ", in an #if branch not checked here",
+                             STR_ARG(name), STR_ARG(r->where));
+    case LSP_REFUSE_WRITTEN_EXCLUDED:
+        return string_printf(a,
+                             "'" STR_FMT "' is also written at " STR_FMT ", in a file the exclude setting leaves out",
+                             STR_ARG(name), STR_ARG(r->where));
+    case LSP_REFUSE_WRITTEN_UNREAD:
+        return string_printf(a, "'" STR_FMT "' is also written at " STR_FMT ", in a file no program here reads",
+                             STR_ARG(name), STR_ARG(r->where));
+    case LSP_REFUSE_WRITTEN_UNLINKED:
+        return string_printf(a,
+                             "'" STR_FMT "' is also written at " STR_FMT
+                             ", where the last check couldn't tell what it names",
+                             STR_ARG(name), STR_ARG(r->where));
+    case LSP_REFUSE_DEPENDENT:
+    case LSP_REFUSE_GENERIC_UNCHECKED: {
+        String generic = r->other_name.count > 0 ? string_printf(a, "generic '" STR_FMT "'", STR_ARG(r->other_name))
+                                                 : str("a generic");
+        const char *why = r->kind == LSP_REFUSE_DEPENDENT
+                              ? "where what it names depends on the instance"
+                              : "which no call instantiates, so what it names there isn't known";
+        return string_printf(a, "'" STR_FMT "' is used in " STR_FMT " at " STR_FMT ", %s; rename it by hand",
+                             STR_ARG(name), STR_ARG(generic), STR_ARG(r->where), why);
+    }
+    case LSP_REFUSE_NOT_A_NAME:
+        return string_printf(a,
+                             "'" STR_FMT "' isn't a name: a name is ASCII letters, digits and '_', not starting "
+                             "with a digit",
+                             STR_ARG(new_name));
+    case LSP_REFUSE_KEYWORD: return string_printf(a, "'" STR_FMT "' is a keyword", STR_ARG(new_name));
+    case LSP_REFUSE_PREDECLARED: return string_printf(a, "'" STR_FMT "' is predeclared", STR_ARG(new_name));
+    case LSP_REFUSE_SCOPE: {
+        // The other by its place, or a read-only one by its module; an
+        // implicit name has neither.
+        String other = {};
+        if (r->other_where.count > 0) {
+            other = string_printf(a, ", at " STR_FMT, STR_ARG(r->other_where));
+        } else if (r->owner.count > 0) {
+            other = string_printf(a, ", as " STR_FMT "'s '" STR_FMT "'", STR_ARG(r->owner), STR_ARG(r->other_name));
+        }
+        return string_printf(a, "'" STR_FMT "' is already declared in this scope" STR_FMT, STR_ARG(new_name),
+                             STR_ARG(other));
+    }
+    case LSP_REFUSE_MEMBER: {
+        String at = r->other_where.count > 0 ? string_printf(a, ", at " STR_FMT, STR_ARG(r->other_where)) : String{};
+        return string_printf(a, "'" STR_FMT "' is already a %s of " STR_FMT STR_FMT, STR_ARG(new_name),
+                             r->enum_member ? "member" : "field", STR_ARG(r->owner), STR_ARG(at));
+    }
+    case LSP_REFUSE_HIDDEN:
+        return string_printf(a, "'" STR_FMT "' at " STR_FMT " would then name " STR_FMT, STR_ARG(name),
+                             STR_ARG(r->where), STR_ARG(lsp_other_text(a, r)));
+    case LSP_REFUSE_HIDES: {
+        // What the new name names there now, when it names anything.
+        String now = r->other_name.count > 0 ? string_printf(a, ", not " STR_FMT, STR_ARG(lsp_other_text(a, r)))
+                                             : String{};
+        return string_printf(a, "'" STR_FMT "' at " STR_FMT " would then name the renamed '" STR_FMT "'" STR_FMT,
+                             STR_ARG(new_name), STR_ARG(r->where), STR_ARG(name), STR_ARG(now));
+    }
+    case LSP_REFUSE_BOTH:
+        return string_printf(a,
+                             "'" STR_FMT "' at " STR_FMT " would then be both " STR_FMT "'s and " STR_FMT
+                             "'s '" STR_FMT "'",
+                             STR_ARG(name), STR_ARG(r->where), STR_ARG(r->renamed_owner), STR_ARG(r->owner),
+                             STR_ARG(new_name));
+    case LSP_REFUSE_CHECKS_OFF: return str("rename reads the last checks, and checking is off");
+    case LSP_REFUSE_NO_ANSWER:
+    case LSP_REFUSE_NOT_LOADED:
+        return string_printf(a, "rename can't know " STR_FMT "'s program's uses of '" STR_FMT "': %s",
+                             STR_ARG(r->path), STR_ARG(name),
+                             r->kind == LSP_REFUSE_NO_ANSWER ? "its last check didn't answer"
+                                                             : "it couldn't be loaded");
+    case LSP_REFUSE_TIMED_OUT:
+        return string_printf(a,
+                             "rename waited " STR_FMT " s for the checks of " STR_FMT
+                             "'s programs; try again once they've ended",
+                             STR_ARG(lsp_seconds(a, r->milliseconds)), STR_ARG(r->path));
+    case LSP_REFUSE_CHANGED:
+        return string_printf(a, STR_FMT " changed while rename waited for its checks; try again", STR_ARG(r->path));
+    case LSP_REFUSE_MOVED:
+        return string_printf(a,
+                             "'" STR_FMT "' at " STR_FMT
+                             " isn't where the last check saw it; try again after the next check",
+                             STR_ARG(name), STR_ARG(r->where));
+    case LSP_REFUSE_TOO_MANY_FILES:
+        return string_printf(a, "rename can't read every .rig file of " STR_FMT " (more than %lld)", STR_ARG(r->path),
+                             (long long)SCAN_MAX_FILES);
+    }
+    return {};
+}
+
+// ---------------------------------------------------------------------------
+// JSON
+
+// One file's edits: [{"range":R,"newText":NEW},...].
+static void lsp_write_text_edits(Json_Writer *w, const Lsp_File_Edits *f, String new_name) {
+    json_begin_array(w);
+    for (s64 i = 0; i < f->edits.count; i++) {
+        json_begin_object(w);
+        json_write_key(w, str("range"));
+        lsp_write_range(w, f->edits.data[i].start, f->edits.data[i].end);
+        json_write_key(w, str("newText"));
+        json_write_string(w, new_name);
+        json_end_object(w);
+    }
+    json_end_array(w);
+}
+
+void lsp_write_workspace_edit(Json_Writer *w, Array<Lsp_File_Edits> files, String new_name, bool document_changes) {
+    json_begin_object(w);
+    if (document_changes) {
+        json_write_key(w, str("documentChanges"));
+        json_begin_array(w);
+        for (s64 i = 0; i < files.count; i++) {
+            const Lsp_File_Edits *f = &files.data[i];
+            json_begin_object(w);
+            json_write_key(w, str("textDocument"));
+            json_begin_object(w);
+            json_write_key(w, str("uri"));
+            json_write_string(w, f->uri);
+            json_write_key(w, str("version"));
+            if (f->versioned) json_write_s64(w, f->version);
+            else json_write_null(w);
+            json_end_object(w);
+            json_write_key(w, str("edits"));
+            lsp_write_text_edits(w, f, new_name);
+            json_end_object(w);
+        }
+        json_end_array(w);
+    } else {
+        json_write_key(w, str("changes"));
+        json_begin_object(w);
+        for (s64 i = 0; i < files.count; i++) {
+            json_write_key(w, files[i].uri);
+            lsp_write_text_edits(w, &files.data[i], new_name);
+        }
+        json_end_object(w);
+    }
+    json_end_object(w);
+}
+
+void lsp_write_prepare_rename(Json_Writer *w, Lsp_Position start, Lsp_Position end, String placeholder) {
+    json_begin_object(w);
+    json_write_key(w, str("range"));
+    lsp_write_range(w, start, end);
+    json_write_key(w, str("placeholder"));
+    json_write_string(w, placeholder);
+    json_end_object(w);
+}

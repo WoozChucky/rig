@@ -185,6 +185,7 @@
 
 #include "lsp_completion.h"
 #include "lsp_navigation.h"
+#include "lsp_rename.h"
 #include "names.h"
 #include "version.h"
 
@@ -1468,14 +1469,6 @@ static void lsp_check_thread(void *data) {
     }
     arena_free(&child);
     lsp_post(run->server, {LSP_EVENT_CHECKED, {}, {}, run});
-}
-
-// Seconds from milliseconds, as few digits as they need: 10, 0.3, 1.25.
-static String lsp_seconds(Arena *a, s64 milliseconds) {
-    String text = string_printf(a, "%lld.%03lld", (long long)(milliseconds / 1000), (long long)(milliseconds % 1000));
-    while (text.data[text.count - 1] == '0') text.count--;
-    if (text.data[text.count - 1] == '.') text.count--;
-    return text;
 }
 
 // A child's exit status, as the system writes it: on Windows one of
