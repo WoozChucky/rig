@@ -384,8 +384,9 @@ static bool walk_node(Reach *r, Ast *node) {
             array_add(nodes, assign->call ? assign->call : assign->derived);
             return true;
         }
-        // One decided with neither call has no code: its mistake was said in
-        // the use itself (at the op= or its operand e) or at the declaration
+        // One the checker decided with neither call (Ast_Assign.unserved),
+        // unlike a built-in one, has no code: its mistake was said in the
+        // use itself (at the op= or its operand e) or at the declaration
         // that would have served it (spec 7.13).
         if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
