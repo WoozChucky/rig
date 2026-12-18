@@ -11816,17 +11816,14 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     return {};
 }
 
-// examples/'s programs, each `RIG check examples/NAME.rig`, which must
-// print nothing and exit 0, so an example a change to rig breaks fails
-// here. They're checked, never run: raylib_window loops until its window
-// is closed. A check needs no library's files (spec 7.6, 10.11), so this
-// runs on a checkout get_raylib hasn't been run in, and on a Linux without
-// X11. {} when every one checks; otherwise the first that doesn't, and
-// rig's diagnostic, or that examples/ holds no .rig at all.
-static String examples_test(Arena *a, String rig) {
+// Every DIR/NAME.rig, each `RIG check DIR/NAME.rig`, which must print
+// nothing and exit 0. {} when every one checks; otherwise the first that
+// doesn't, and rig's diagnostic, or that DIR can't be listed or holds no
+// .rig at all.
+static String check_directory_programs(Arena *a, String rig, String dir) {
     Array<String> names = {};
-    if (!os_list_directory(a, str("examples"), &names)) {
-        return string_printf(a, "can't list examples: " STR_FMT, STR_ARG(os_error_message(a)));
+    if (!os_list_directory(a, dir, &names)) {
+        return string_printf(a, "can't list " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
     }
     String why = {};
     s64 checked = 0;
@@ -11834,43 +11831,35 @@ static String examples_test(Arena *a, String rig) {
         String name = names[i];
         if (!ends_with(name, ".rig")) continue;
         checked++;
-        String file = string_printf(a, "examples/" STR_FMT, STR_ARG(name));
+        String file = string_printf(a, STR_FMT "/" STR_FMT, STR_ARG(dir), STR_ARG(name));
         Process_Result r = {};
         if (!run_check(a, rig, file, false, {}, {}, &r, &why)) break;
         why = expect_result(a, string_cstr(a, string_printf(a, "rig check " STR_FMT, STR_ARG(file))), &r, 0, {}, {});
     }
     array_free(&names);
-    if (!why.count && !checked) return str("examples holds no .rig");
+    if (!why.count && !checked) return string_printf(a, STR_FMT " holds no .rig", STR_ARG(dir));
     return why;
 }
 
-// bench/'s programs, the benchmarks' driver and each pair's Rig side, each
-// `RIG check bench/NAME.rig`, which must print nothing and exit 0, as
-// examples_test checks examples/'s, so that a change to rig or to Basic
-// that breaks one fails here rather than at the next hand run. None is
-// run, being minutes of work; but the driver's tests are, `RIG test
-// bench/bench.rig` from the root, which must exit 0 and write nothing to
-// stderr (what it prints isn't compared, so a test added there needs no
-// change here). {} when all of that holds; otherwise the first that
-// doesn't, and why.
+// examples/'s programs, checked (check_directory_programs), so an example
+// a change to rig breaks fails here. They're checked, never run:
+// raylib_window loops until its window is closed. A check needs no
+// library's files (spec 7.6, 10.11), so this runs on a checkout get_raylib
+// hasn't been run in, and on a Linux without X11.
+static String examples_test(Arena *a, String rig) {
+    return check_directory_programs(a, rig, str("examples"));
+}
+
+// bench/'s programs, the benchmarks' driver and each pair's Rig side,
+// checked (check_directory_programs), as examples/'s are, so that a change
+// to rig or to Basic that breaks one fails here rather than at the next
+// hand run. None is run, being minutes of work; but the driver's tests
+// are, `RIG test bench/bench.rig` from the root, which must exit 0 and
+// write nothing to stderr (what it prints isn't compared, so a test added
+// there needs no change here). {} when all of that holds; otherwise the
+// first that doesn't, and why.
 static String bench_test(Arena *a, String rig) {
-    Array<String> names = {};
-    if (!os_list_directory(a, str("bench"), &names)) {
-        return string_printf(a, "can't list bench: " STR_FMT, STR_ARG(os_error_message(a)));
-    }
-    String why = {};
-    s64 checked = 0;
-    for (s64 i = 0; i < names.count && !why.count; i++) {
-        String name = names[i];
-        if (!ends_with(name, ".rig")) continue;
-        checked++;
-        String file = string_printf(a, "bench/" STR_FMT, STR_ARG(name));
-        Process_Result r = {};
-        if (!run_check(a, rig, file, false, {}, {}, &r, &why)) break;
-        why = expect_result(a, string_cstr(a, string_printf(a, "rig check " STR_FMT, STR_ARG(file))), &r, 0, {}, {});
-    }
-    array_free(&names);
-    if (!why.count && !checked) return str("bench holds no .rig");
+    String why = check_directory_programs(a, rig, str("bench"));
     if (why.count) return why;
 
     Array<String> argv = {};
