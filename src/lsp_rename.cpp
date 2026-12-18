@@ -775,8 +775,8 @@ String lsp_rename_message(Arena *a, const Lsp_Refusal *r) {
                              " isn't where the last check saw it; try again after the next check",
                              STR_ARG(name), STR_ARG(r->where));
     case LSP_REFUSE_TOO_MANY_FILES:
-        return string_printf(a, "rename can't read every .rig file of " STR_FMT " (more than %lld)", STR_ARG(r->path),
-                             (long long)SCAN_MAX_FILES);
+        return string_printf(a, "rename can't read every .rig file of " STR_FMT " (more than %lld%s)",
+                             STR_ARG(r->path), (long long)r->most, r->directories ? " directories" : "");
     }
     return {};
 }

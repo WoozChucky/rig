@@ -1507,17 +1507,26 @@ TEST(lsp_rename_messages) {
          "a.rig changed while rename waited for its checks; try again"},
         {LSP_REFUSE_MOVED, "size", "", "", "", "a.rig:2", "", "", 0, false, "",
          "'size' at a.rig:2 isn't where the last check saw it; try again after the next check"},
-        {LSP_REFUSE_TOO_MANY_FILES, "size", "", "", "", "", "", "C:/work/game", 0, false, "",
-         "rename can't read every .rig file of C:/work/game (more than 10000)"},
     };
     bool seen[LSP_REFUSE_TOO_MANY_FILES + 1] = {};
     for (const Message &m : messages) {
         Lsp_Refusal r = {m.kind,          str(m.name),  str(m.new_name),    str(m.other_name),
                          str(m.owner),    str(m.where), str(m.other_where), str(m.path),
-                         m.milliseconds,  m.enum_member, str(m.renamed_owner)};
+                         m.milliseconds,  m.enum_member, str(m.renamed_owner), 0, false};
         CHECK_STR(lsp_rename_message(&a, &r), m.text);
         seen[m.kind] = true;
     }
+    // A walk that stopped at its most files, or its most directories.
+    Lsp_Refusal many = {};
+    many.kind = LSP_REFUSE_TOO_MANY_FILES;
+    many.name = str("size");
+    many.path = str("C:/work/game");
+    many.most = 10000;
+    CHECK_STR(lsp_rename_message(&a, &many), "rename can't read every .rig file of C:/work/game (more than 10000)");
+    many.directories = true;
+    CHECK_STR(lsp_rename_message(&a, &many),
+              "rename can't read every .rig file of C:/work/game (more than 10000 directories)");
+    seen[LSP_REFUSE_TOO_MANY_FILES] = true;
     for (s32 k = 0; k <= LSP_REFUSE_TOO_MANY_FILES; k++) {
         if (!seen[k]) test_fail(__FILE__, __LINE__, RENAME_KINDS[k]);
     }
@@ -1968,19 +1977,45 @@ TEST(lsp_rename_params) {
 // of the declaration's project, for a declaration whose name can mean it
 // in every project file
 
-// Begins a test of the server on the stand-in's program of main.rig and
-// world.rig (rename_server_begin), with `files` too, pairs of a relative
-// path and its text, written before the scan: each a program of its own
-// unless main.rig loads it, the stand-in giving it an empty index, which
-// lists no file.
-static void rename_unread_begin(Checks_Test *t, const char *name, const char *const *files, s64 count) {
-    checks_begin(t, name, "index", nullptr, "0");
-    programs_write(&t->arena, t->folder, "main.rig", RENAME_SERVER_MAIN);
-    programs_write(&t->arena, t->folder, "world.rig", RENAME_SERVER_WORLD);
-    programs_write_all(&t->arena, t->folder, files, count);
-    rename_server_index(t, RENAME_SERVER_MAIN);
-    checks_initialize(t, "");
+// Starts the server of a test begun in mode index (checks_begin) on the
+// stand-in's program of main.rig and world.rig, their texts `main` and
+// `world`, its index main.rig's program's, checked in this process from
+// the disk: initializes it with `options` and runs it until its checks
+// have ended.
+static void rename_unread_start(Checks_Test *t, const char *main, const char *world, const char *options) {
+    programs_write(&t->arena, t->folder, "main.rig", main);
+    programs_write(&t->arena, t->folder, "world.rig", world);
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t->arena, t->main, PROGRAM_MODE_PROGRAM));
+    checks_write_index(t, "main", json_take(&t->arena, &w));
+    checks_initialize(t, options);
     programs_run(t->server);
+}
+
+// Begins a test of the server (rename_unread_start) on `main` and `world`,
+// with `options`; then writes `files`, pairs of a relative path and its
+// text, once the scan is in: the workspace holds none of them, so no
+// program does.
+static void rename_unread_begin_with(Checks_Test *t, const char *name, const char *main, const char *world,
+                                     const char *options, const char *const *files, s64 count) {
+    checks_begin(t, name, "index", nullptr, "0");
+    rename_unread_start(t, main, world, options);
+    programs_write_all(&t->arena, t->folder, files, count);
+}
+
+// rename_unread_begin_with on RENAME_SERVER_MAIN and RENAME_SERVER_WORLD,
+// with no options.
+static void rename_unread_begin(Checks_Test *t, const char *name, const char *const *files, s64 count) {
+    rename_unread_begin_with(t, name, RENAME_SERVER_MAIN, RENAME_SERVER_WORLD, "", files, count);
+}
+
+// A textDocument/prepareRename, `id`, at the editor's (line, character) of
+// the file at `path`.
+static String rename_prepare_request(Arena *a, s64 id, String path, s64 line, s64 character) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/prepareRename\",\"params\":{"
+                         "\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld}}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character);
 }
 
 // The answer to request `id` renaming size to `new_name` in RENAME_SERVER_MAIN
@@ -1997,8 +2032,8 @@ static const char *rename_main_answer(Checks_Test *t, s64 id, const char *new_na
 
 TEST(lsp_rename_unread_file) {
     // main.rig's index lists main.rig and world.rig; old.rig writes size in
-    // a comment alone, which is no use of it, and stale.rig, a program of
-    // its own whose index lists nothing, uses it: a rename of size refuses,
+    // a comment alone, which is no use of it, and stale.rig, made after the
+    // scan, which no program holds, uses it: a rename of size refuses,
     // naming that use, and so does a prepareRename. With stale.rig gone
     // from the disk, the rename's edits.
     Checks_Test t;
@@ -2006,14 +2041,45 @@ TEST(lsp_rename_unread_file) {
     rename_unread_begin(&t, "lsp_rename_unread_file", files, 4);
     const char *refused = "'size' is also written at stale.rig:1, in a file no program here reads";
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")), rename_refused(&t, 3, refused));
-    String prepare = string_printf(&t.arena,
-                                   "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/prepareRename\",\"params\":"
-                                   "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":0,"
-                                   "\"character\":0}}}",
-                                   STR_ARG(lsp_uri_from_path(&t.arena, t.world)));
-    CHECK_STR(nav_ask(&t, prepare), rename_refused(&t, 4, refused));
+    CHECK_STR(nav_ask(&t, rename_prepare_request(&t.arena, 4, t.world, 0, 0)), rename_refused(&t, 4, refused));
     CHECK(os_remove_tree(path_join(&t.arena, t.folder, str("stale.rig"))));
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 5, t.main, 1, 18, "extent")), rename_main_answer(&t, 5, "extent"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_other_program) {
+    // other.rig, a program of its own that declares a size of its own and
+    // uses it, whose check has given no index (as before its first check
+    // answers), so no index lists it: it doesn't read world.rig, so its
+    // size can't be the one renamed, and the rename's edits come, as they
+    // do once its check has answered.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_unread_other_program", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    programs_write(&t.arena, t.folder, "other.rig", "size :: 7;\nmain :: () { y := size; }\n");
+    rename_server_index(&t, RENAME_SERVER_MAIN);
+    checks_write_index(&t, "other", str("not JSON"));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    s64 other = checks_program(&t, path_join(&t.arena, t.folder, str("other.rig")));
+    CHECK(other >= 0);
+    const Program_Answer *answer = lsp_program_answer(t.server, other);
+    CHECK(!answer || !answer->index);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")), rename_main_answer(&t, 3, "extent"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_first_use) {
+    // a.rig and b.rig, which no program holds, both use size, a.rig on
+    // lines 1 and 3, as does limit on line 1: the refusal names the first
+    // use in the first file by key, and the old name's before the new
+    // one's, whatever order the directory is listed in.
+    Checks_Test t;
+    const char *const files[] = {"b.rig", "z :: size;\n", "a.rig", "limit :: size;\nx :: 1;\ny :: size;\n"};
+    rename_unread_begin(&t, "lsp_rename_unread_first_use", files, 4);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "limit")),
+              rename_refused(&t, 3, "'size' is also written at a.rig:1, in a file no program here reads"));
     checks_end(&t);
 }
 
@@ -2049,5 +2115,174 @@ TEST(lsp_rename_unread_new_name) {
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "limit")),
               rename_refused(&t, 3, "'limit' is also written at old.rig:1, in a file no program here reads"));
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.main, 1, 18, "extent")), rename_main_answer(&t, 4, "extent"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_new_name_after_scope) {
+    // world.rig declares limit too, and old.rig, which no program here
+    // reads, writes it: a rename of size to limit refuses as declared in
+    // its scope, which comes first. With older.rig writing size, the old
+    // name's use there refuses before any clash of the new name.
+    Checks_Test t;
+    const char *const files[] = {"old.rig", "y :: limit;\n"};
+    rename_unread_begin_with(&t, "lsp_rename_unread_new_name_after_scope", RENAME_SERVER_MAIN,
+                             "size :: 4;\nlimit :: 9;\n", "", files, 2);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "limit")),
+              rename_refused(&t, 3, "'limit' is already declared in this scope, at world.rig:2"));
+    programs_write(&t.arena, t.folder, "older.rig", "z :: size;\n");
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.world, 0, 0, "limit")),
+              rename_refused(&t, 4, "'size' is also written at older.rig:1, in a file no program here reads"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_new_name_after_if) {
+    // main.rig writes limit in an #if branch it doesn't take, and old.rig,
+    // which no program here reads, writes it too: a rename of size to
+    // limit refuses naming the branch's, which comes first.
+    Checks_Test t;
+    const char *main = "#load \"world.rig\";\nmain :: () { x := size; }\n"
+                       "#if false { f :: () -> int { return limit; } }\n";
+    const char *const files[] = {"old.rig", "y :: limit;\n"};
+    rename_unread_begin_with(&t, "lsp_rename_unread_new_name_after_if", main, RENAME_SERVER_WORLD, "", files, 2);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "limit")),
+              rename_refused(&t, 3, "'limit' is also written at main.rig:3, in an #if branch not checked here"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_new_name_before_hidden) {
+    // main.rig declares a local limit before its use of size, which a
+    // rename of size to limit would make name the local: refused so. With
+    // old.rig, which no program here reads, writing limit, its use refuses
+    // first.
+    Checks_Test t;
+    const char *main = "#load \"world.rig\";\nmain :: () { limit := 1; x := size; }\n";
+    rename_unread_begin_with(&t, "lsp_rename_unread_new_name_before_hidden", main, RENAME_SERVER_WORLD, "", nullptr, 0);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "limit")),
+              rename_refused(&t, 3, "'size' at main.rig:2 would then name the 'limit' declared at main.rig:2"));
+    programs_write(&t.arena, t.folder, "old.rig", "y :: limit;\n");
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.world, 0, 0, "limit")),
+              rename_refused(&t, 4, "'limit' is also written at old.rig:1, in a file no program here reads"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_excluded) {
+    // The exclude setting's bare tests, which leaves out the directory and
+    // so every file in it: tests/old.rig's use of size refuses as one in a
+    // file it leaves out. And one that only an #if branch not taken loads,
+    // excluded too, refuses as one in such a branch.
+    Checks_Test t;
+    const char *const files[] = {"tests/old.rig", "y :: size;\n"};
+    rename_unread_begin_with(&t, "lsp_rename_unread_excluded", RENAME_SERVER_MAIN, RENAME_SERVER_WORLD,
+                             "\"exclude\":[\"tests\"]", files, 2);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
+              rename_refused(&t, 3, "'size' is also written at tests/old.rig:1, in a file the exclude setting leaves "
+                                    "out"));
+    checks_end(&t);
+
+    Checks_Test u;
+    const char *main = "#load \"world.rig\";\n#if false { #load \"tests/linux.rig\"; }\nmain :: () { x := size; }\n";
+    checks_begin(&u, "lsp_rename_unread_excluded_if", "index", nullptr, "0");
+    programs_write(&u.arena, u.folder, "tests/linux.rig", "area :: size;\n");
+    rename_unread_start(&u, main, RENAME_SERVER_WORLD, "\"exclude\":[\"tests/**\"]");
+    CHECK_STR(nav_ask(&u, rename_request(&u.arena, 3, u.world, 0, 0, "extent")),
+              rename_refused(&u, 3, "'size' is also written at tests/linux.rig:1, in an #if branch not checked "
+                                    "here"));
+    checks_end(&u);
+}
+
+TEST(lsp_rename_unread_nested_folders) {
+    // Two workspace folders, the test's and its sub/, the exclude setting
+    // leaving sub/ out of the first: sub/x.rig, made after the scan, is
+    // one the second folder's scan would take, so its use of size refuses
+    // as one in a file no program reads, not one the setting leaves out.
+    Checks_Test t;
+    const char *const files[] = {"sub/notes.txt", ""};
+    rename_unread_begin_with(&t, "lsp_rename_unread_nested_folders", RENAME_SERVER_MAIN, RENAME_SERVER_WORLD,
+                             "\"exclude\":[\"sub/**\"]", files, 2);
+    String sub = lsp_uri_from_path(&t.arena, path_join(&t.arena, t.folder, str("sub")));
+    programs_post(t.server, string_printf(&t.arena,
+                                          "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWorkspaceFolders\","
+                                          "\"params\":{\"event\":{\"removed\":[],\"added\":[{\"uri\":\"" STR_FMT
+                                          "\",\"name\":\"sub\"}]}}}",
+                                          STR_ARG(sub)));
+    programs_run(t.server);
+    CHECK_EQ(t.server->folders.count, 2);
+    programs_write(&t.arena, t.folder, "sub/x.rig", "y :: size;\n");
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
+              rename_refused(&t, 3, "'size' is also written at sub/x.rig:1, in a file no program here reads"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_open_document) {
+    // main.rig loads linux.rig in an #if branch it doesn't take; on the
+    // disk linux.rig doesn't use size, but its open document does: the
+    // rename refuses, naming that use. Then the other way round: the disk
+    // uses it, the document no longer does, and the rename's edits come.
+    Checks_Test t;
+    const char *main = "#load \"world.rig\";\n#if false { #load \"linux.rig\"; }\nmain :: () { x := size; }\n";
+    checks_begin(&t, "lsp_rename_unread_open_document", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "linux.rig", "area :: 4;\n");
+    rename_unread_start(&t, main, RENAME_SERVER_WORLD, "");
+    String linux = path_join(&t.arena, t.folder, str("linux.rig"));
+    programs_post(t.server, programs_document(&t.arena, "didOpen", linux, "area :: size;\n"));
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
+              rename_refused(&t, 3, "'size' is also written at linux.rig:1, in an #if branch not checked here"));
+    programs_write(&t.arena, t.folder, "linux.rig", "area :: size;\n");
+    programs_post(t.server, checks_change(&t.arena, linux, 2, "area :: 4;\n"));
+    programs_run(t.server);
+    String edits = string_printf(&t.arena,
+                                 "{\"changes\":{\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"extent\"}],\"" STR_FMT
+                                 "\":[{\"range\":%s,\"newText\":\"extent\"}]}}",
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.main)), nav_range(&t.arena, 2, 18, 2, 22),
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.world)), nav_range(&t.arena, 0, 0, 0, 4));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 4, t.world, 0, 0, "extent")), nav_answer(&t, 4, edits));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_project_directory) {
+    // A rig.lock at the folder's root, size declared in src/shared.rig,
+    // which the root's main.rig loads: the walk is of the project, from
+    // the lock's directory, not from src/, so old/x.rig, made after the
+    // scan, is read, and its use of size refuses.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_unread_project_directory", "index", nullptr, "0");
+    programs_write(&t.arena, t.folder, "rig.lock", "rig.lock 1\n");
+    programs_write(&t.arena, t.folder, "main.rig", "#load \"src/shared.rig\";\nmain :: () { x := size; }\n");
+    programs_write(&t.arena, t.folder, "src/shared.rig", RENAME_SERVER_WORLD);
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, t.main, PROGRAM_MODE_PROGRAM));
+    checks_write_index(&t, "main", json_take(&t.arena, &w));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    programs_write(&t.arena, t.folder, "old/x.rig", "y :: size;\n");
+    String shared = path_join(&t.arena, t.folder, str("src/shared.rig"));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, shared, 0, 0, "extent")),
+              rename_refused(&t, 3, "'size' is also written at old/x.rig:1, in a file no program here reads"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_too_many) {
+    // A project with more .rig files than the workspace's max_files, or more
+    // directories than the rename's walk lists: the rename and the
+    // prepareRename refuse, saying which.
+    Checks_Test t;
+    const char *const files[] = {"a.rig", "", "sub/deeper/b.rig", ""};
+    rename_unread_begin(&t, "lsp_rename_unread_too_many", files, 4);
+    t.server->workspace.max_files = 3;
+    String files_refused = string_printf(&t.arena, "rename can't read every .rig file of " STR_FMT " (more than 3)",
+                                         STR_ARG(t.folder));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.world, 0, 0, "extent")),
+              rename_refused(&t, 3, string_cstr(&t.arena, files_refused)));
+    CHECK_STR(nav_ask(&t, rename_prepare_request(&t.arena, 4, t.world, 0, 0)),
+              rename_refused(&t, 4, string_cstr(&t.arena, files_refused)));
+    t.server->workspace.max_files = SCAN_MAX_FILES;
+    t.server->rename_max_directories = 2;
+    String directories_refused = string_printf(
+        &t.arena, "rename can't read every .rig file of " STR_FMT " (more than 2 directories)", STR_ARG(t.folder));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 5, t.world, 0, 0, "extent")),
+              rename_refused(&t, 5, string_cstr(&t.arena, directories_refused)));
+    t.server->rename_max_directories = 3;
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 6, t.world, 0, 0, "extent")), rename_main_answer(&t, 6, "extent"));
     checks_end(&t);
 }

@@ -98,7 +98,8 @@
 //   checks didn't end in time (TIMED_OUT), a file the request reads changed
 //   while it waited, its own document or one a check it asked for read
 //   before the edit (CHANGED), a place isn't where the check saw it
-//   (MOVED), or the project has too many files to read (TOO_MANY_FILES).
+//   (MOVED), or the project has too many files, or directories, to read
+//   (TOO_MANY_FILES).
 enum Lsp_Refusal_Kind {
     LSP_REFUSE_NONE,
     LSP_REFUSE_READ_ONLY,
@@ -347,13 +348,17 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
 // - `milliseconds`: TIMED_OUT's wait;
 // - `enum_member`: MEMBER's other is an enum's member, not a field;
 // - `renamed_owner`: BOTH's module of the renamed declaration, or of two
-//   fields its struct.
+//   fields its struct;
+// - `most`: TOO_MANY_FILES's most files the walk reads, or with
+//   `directories` the most directories it lists.
 struct Lsp_Refusal {
     Lsp_Refusal_Kind kind;
     String name, new_name, other_name, owner, where, other_where, path;
     s64 milliseconds;
     bool enum_member;
     String renamed_owner;
+    s64 most;
+    bool directories;
 };
 
 // The message of refusal `r`, in `a`, the server's design's (section 5) and

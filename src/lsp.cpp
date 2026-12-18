@@ -202,7 +202,8 @@
 // every reference to it, from every such program, each place once, where
 // no other program of their files, settled and fresh too, links a name to
 // another declaration; for a name not a local's, the project's .rig files
-// no index lists, walked from its directory, none of which may write it
+// no index lists, walked from its directory, but those only programs that
+// don't read D's file hold, none of which may write it
 // (lsp_rename_unread); for a rename, the new name's clashes and findings,
 // those files' uses of it among them; and the edits, each place still the
 // old name, whole.
@@ -542,10 +543,13 @@ struct Lsp_Server {
     // (capabilities.textDocument.rename.prepareSupport), and takes a
     // WorkspaceEdit's changes as documentChanges, each file's with its
     // version (capabilities.workspace.workspaceEdit.documentChanges); and
-    // the requests that wait for the checks, in the order they came.
+    // the requests that wait for the checks, in the order they came; the
+    // most directories its walk of a project lists (lsp_rename_unread):
+    // RENAME_MAX_DIRECTORIES (the tests set fewer).
     bool rename_prepare;
     bool document_changes;
     Array<Lsp_Waiting> waiting;
+    s64 rename_max_directories;
     // The time the main thread is at, set when it starts to handle an event
     // (a message: lsp_handle's `now`) or to run the checks (lsp_milliseconds'
     // clock).
@@ -564,6 +568,12 @@ const s64 LSP_SERVER_NOT_INITIALIZED = -32002;
 // modified, VS Code drops without a word).
 const s64 LSP_REQUEST_CANCELLED = -32800;
 const s64 LSP_REQUEST_FAILED = -32803;
+
+// The most directories a rename's walk of a project lists
+// (lsp_rename_unread). It runs on the main thread, which answers nothing
+// meanwhile: a project as big as a home directory, a lone file's there,
+// refuses instead of holding every request up while it's walked.
+const s64 RENAME_MAX_DIRECTORIES = 10000;
 
 // A line of the log: "rig lsp: ", `message` and a line break.
 static void lsp_log(Lsp_Server *s, String message) {
@@ -585,6 +595,7 @@ Lsp_Server *lsp_server_make(const Lsp_Setup *setup) {
     s->settings.check_delay = 150;
     workspace_make(&s->workspace);
     s->checks.limit = setup->max_children > 0 ? setup->max_children : 1;
+    s->rename_max_directories = RENAME_MAX_DIRECTORIES;
     return s;
 }
 
@@ -4290,23 +4301,17 @@ static s64 lsp_rename_first_use(Arena *a, String text, String name) {
     return at;
 }
 
-// Whether the file at `path`, whose key is `key`, is under a workspace
-// folder where an exclude glob (lsp_glob_match) matches it or a directory
-// on its way from the folder: the exclude setting leaves it out.
+// Whether the file at `path`, whose key is `key`, a .rig file the walk of
+// lsp_rename_unread took, is under a workspace folder and the scan doesn't
+// take it (workspace_takes): the walk has left out what the scan's own
+// rules leave out, so that's the exclude setting, under every folder that
+// holds it.
 static bool lsp_rename_excluded(Lsp_Server *s, String key, String path) {
-    Array<String> folders = s->workspace.folders, exclude = s->workspace.exclude;
-    for (s64 i = 0; i < folders.count; i++) {
-        String folder = os_fold_case(&s->scratch, folders[i]);
-        if (key.count == folder.count || !lsp_path_within(key, folder)) continue;
-        String relative = lsp_relative(path, folders[i]);
-        for (s64 end = 1; end <= relative.count; end++) {
-            if (end < relative.count && !lsp_is_separator(relative.data[end], HOST_IS_WINDOWS)) continue;
-            for (s64 k = 0; k < exclude.count; k++) {
-                if (lsp_glob_match(exclude[k], string_slice(relative, 0, end), HOST_IS_WINDOWS)) return true;
-            }
-        }
+    bool within = false;
+    for (s64 i = 0; i < s->workspace.folders.count && !within; i++) {
+        within = lsp_path_within(key, os_fold_case(&s->scratch, s->workspace.folders[i]));
     }
-    return false;
+    return within && !workspace_takes(&s->workspace, path);
 }
 
 // A use the walk of lsp_rename_unread found: its file's key, its place,
@@ -4325,20 +4330,23 @@ struct Lsp_Rename_Unread {
 // file (lsp_rename_region's third case). Every .rig file of D's project,
 // the one its scanned file looks for its imports in (Scanned_File's
 // `project`), else project_find's, as the scan walks a folder
-// (scan_folders, with no exclude: dot directories, vendored libraries,
-// rig's module places and the cache left out), that no answer's index
-// lists: its text, an open document's or the disk's, holding `old_name`
-// as a name (lsp_rename_first_use) refuses. The refusal names the first
-// such use, by file key and place: one in a file an answer lists among its
-// unchecked files, which only an #if branch not taken loads, WRITTEN_IF;
-// one the exclude setting leaves out (lsp_rename_excluded),
-// WRITTEN_EXCLUDED; any other, under no workspace folder or a scanned
-// program's whose check hasn't read it, WRITTEN_UNREAD. With no such use
-// of `old_name`, one of `new_name` (empty for none, a prepareRename)
-// refuses the same way: its refusal's name is the new name's, so the
-// caller can put it among the new name's clashes. A walk that stops at
-// SCAN_MAX_FILES refuses, the old name's (TOO_MANY_FILES): what it left
-// unread may use either. True, with *out, when it refuses.
+// (walk_directories, with no exclude: dot directories, vendored
+// libraries, rig's module places and the cache left out), that no
+// answer's index lists, but one that only workspace programs that don't
+// read D's file hold, whose uses can't mean D, their checks answered or
+// not: its text, an open document's or the disk's,
+// holding `old_name` as a name (lsp_rename_first_use) refuses. The
+// refusal names the first such use, by file key and place: one in a file
+// an answer lists among its unchecked files, which only an #if branch
+// not taken loads, WRITTEN_IF; one the exclude setting leaves out
+// (lsp_rename_excluded), WRITTEN_EXCLUDED; any other, under no workspace
+// folder or one of a program whose check hasn't read it, WRITTEN_UNREAD.
+// With no such use of `old_name`, one of `new_name` (empty for none, a
+// prepareRename) refuses the same way: its refusal's name is the new
+// name's, so the caller can put it among the new name's clashes. A walk
+// that stops at the workspace's max_files, or at the server's
+// rename_max_directories, refuses, the old name's (TOO_MANY_FILES): what
+// it left unread may use either. True, with *out, when it refuses.
 static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String old_name, String new_name,
                               Lsp_Refusal *out) {
     // D's project's directory.
@@ -4356,21 +4364,25 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     Array<String> folders = {};
     array_add(&folders, directory);
     Scan_Result walked = {};
-    scan_folders(folders, {}, &s->workspace.places, s->workspace.cache, SCAN_MAX_FILES, nullptr, &walked);
+    walk_directories(folders, folders, {}, &s->workspace.places, s->workspace.cache, s->workspace.max_files,
+                     s->rename_max_directories, nullptr, &walked);
     array_free(&folders);
     *out = {};
     out->new_name = new_name;
-    if (walked.capped) {
+    if (walked.capped || walked.directories_capped) {
         out->kind = LSP_REFUSE_TOO_MANY_FILES;
         out->name = old_name;
         out->path = lsp_rename_file_name(s, os_fold_case(&s->scratch, directory), directory);
+        out->most = walked.capped ? s->workspace.max_files : s->rename_max_directories;
+        out->directories = !walked.capped;
         scan_result_free(&walked);
         return true;
     }
 
     // The files the answers' indexes list, and those they list as
-    // unchecked, by key.
-    Table<bool> listed = {}, unchecked = {};
+    // unchecked, by key; the files of the workspace's programs that read
+    // D's file, and of those that don't.
+    Table<bool> listed = {}, unchecked = {}, readers = {}, others = {};
     for (s64 i = 0; i < s->answers.count; i++) {
         const Lsp_Index *x = s->answers[i].index;
         if (!x) continue;
@@ -4379,6 +4391,15 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
             table_put(&unchecked, os_fold_case(&s->scratch, x->unchecked_files[f].path), true);
         }
     }
+    Array<s64> ids = {};
+    lsp_programs_of(s, path, &ids);
+    for (s64 i = 0; i < s->workspace.programs.count; i++) {
+        Lsp_Program *p = &s->workspace.programs[i];
+        bool reads = false;
+        for (s64 k = 0; k < ids.count && !reads; k++) reads = ids[k] == p->id;
+        for (s64 f = 0; f < p->files.count; f++) table_put(reads ? &readers : &others, p->files[f], true);
+    }
+    array_free(&ids);
     // The first use of each name in the files left, each file's text read
     // into an arena of its own, reset for the next.
     Lsp_Rename_Unread found[2] = {{{}, -1, LSP_REFUSE_NONE, {}}, {{}, -1, LSP_REFUSE_NONE, {}}};
@@ -4386,7 +4407,7 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     Arena texts = arena_make();
     for (s64 i = 0; i < walked.files.count; i++) {
         const Scanned_File *f = walked.files[i];
-        if (table_get(&listed, f->key)) continue;
+        if (table_get(&listed, f->key) || (table_get(&others, f->key) && !table_get(&readers, f->key))) continue;
         arena_reset(&texts);
         String text = {};
         s64 d = lsp_document_of_key(s, f->key);
@@ -4416,6 +4437,8 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     arena_free(&texts);
     table_free(&listed);
     table_free(&unchecked);
+    table_free(&readers);
+    table_free(&others);
     scan_result_free(&walked);
     s32 n = found[0].kind != LSP_REFUSE_NONE ? 0 : 1;
     if (found[n].kind == LSP_REFUSE_NONE) return false;
