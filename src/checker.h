@@ -800,9 +800,11 @@
 //   but in a union's bytes, which are baked as they are, "#run's result
 //   holds a pointer, which can't be baked, for now", a view or a string
 //   whose count is below zero, "#run failed: its result holds a view with a
-//   negative count" ("a string"), or a tagged union whose tag names no
-//   member, "#run failed: its result holds a tagged union whose tag names
-//   no member" (spec 3.20).
+//   negative count" ("a string"), one whose data is null though its count
+//   is above zero (a view's elements taking bytes), "#run failed: its
+//   result holds a view with a count but no data" ("a string"), or a
+//   tagged union whose tag names no member, "#run failed: its result holds
+//   a tagged union whose tag names no member" (spec 3.20).
 // - A baked string is a string literal's bytes: it converts to a *u8 and
 //   passes C's '...' as a literal does (is_literal_string). A constant may
 //   hold a baked view, its elements read-only data, as the #run's value or
