@@ -307,7 +307,11 @@ bool os_file_id(String path, u64 id[3]) {
 // stays as it is: its names in another case would then count as other
 // files, which is no worse than not folding.
 String os_fold_case(Arena *a, String path) {
-    if (path.count == 0) return path;
+    return os_fold_case_as(a, path, true);
+}
+
+String os_fold_case_as(Arena *a, String path, bool folds) {
+    if (path.count == 0 || !folds) return path;
     Arena scratch = arena_make(1024);
     wchar_t *wide = to_wide(&scratch, path);
     int n = (int)wcslen(wide);
@@ -316,6 +320,10 @@ String os_fold_case(Arena *a, String path) {
     String folded = done > 0 ? from_wide(a, upper, done) : path;
     arena_free(&scratch);
     return folded;
+}
+
+bool os_folds_case([[maybe_unused]] String path) {
+    return true;
 }
 
 bool os_make_directory(String path) {

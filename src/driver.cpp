@@ -1194,7 +1194,9 @@ static Written_Place written_place_of(Arena *a, String path, bool follow) {
     String directory = path_directory(place, HOST_IS_WINDOWS);
     p.has_id = os_file_id(directory, p.id);
     p.directory = os_fold_case(a, directory);
-    p.name = os_fold_case(a, path_last_name(place, HOST_IS_WINDOWS));
+    // The name alone, folded as its own volume folds names, not as the
+    // volume rig runs from does.
+    p.name = os_fold_case_as(a, path_last_name(place, HOST_IS_WINDOWS), os_folds_case(place));
     return p;
 }
 

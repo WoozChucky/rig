@@ -72,9 +72,26 @@ bool os_file_id(String path, u64 id[3]);
 // Windows, where a name's case doesn't matter, every letter in upper case
 // (ä as Ä, not only a as A), as the invariant locale has it, close to the
 // table NTFS compares names by; on Linux, where case does matter, `path`
-// itself. For knowing a file with no id (os_file_id) by its path: two
+// itself; on macOS, as on Windows where its volume ignores case
+// (os_folds_case), each character in upper case as a UTF-8 locale has it
+// (a byte that isn't UTF-8 kept as it is), and `path` itself where it
+// doesn't. For knowing a file with no id (os_file_id) by its path: two
 // names of one file that differ in case alone fold to one.
 String os_fold_case(Arena *a, String path);
+
+// `text` folded as os_fold_case folds a path on a volume that ignores case
+// when `folds` (os_folds_case), else itself: for a name whose volume is
+// its directory's, not the one rig runs from, or a part of a path. On
+// Linux always itself.
+String os_fold_case_as(Arena *a, String text, bool folds);
+
+// True when the volume `path` is on compares names without their case:
+// always on Windows, never on Linux, and on macOS as the volume says
+// (pathconf's _PC_CASE_SENSITIVE), which ignores case by default and may
+// not. A path that isn't there is on its nearest ancestor's volume that
+// is, a relative one with none the current directory's. A volume that
+// can't say is taken to compare names exactly.
+bool os_folds_case(String path);
 
 // Creates one directory (not its parents). True if it exists already.
 bool os_make_directory(String path);

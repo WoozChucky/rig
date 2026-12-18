@@ -1133,23 +1133,34 @@ TEST(http_read_answer_headers_a_line_a_read) {
 
 TEST(ca_bundle_candidates_order) {
     Arena a = arena_make();
-    // Go's six files, in its order, then the directory.
     Array<String> candidates = ca_bundle_candidates(str(""));
+#ifdef __APPLE__
+    // macOS's own file, which the system keeps from its keychain's roots.
+    CHECK_STR(string_list(&a, candidates, " and "), "/etc/ssl/cert.pem");
+#else
+    // Go's six files, in its order, then the directory.
     CHECK_STR(string_list(&a, candidates, " and "),
               "/etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, "
               "/etc/pki/tls/cacert.pem, /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem, /etc/ssl/cert.pem and "
               "/etc/ssl/certs");
+#endif
     array_free(&candidates);
     // SSL_CERT_FILE alone, when it's set.
     candidates = ca_bundle_candidates(str("/x.pem"));
     CHECK_STR(string_list(&a, candidates, " and "), "/x.pem");
     array_free(&candidates);
     // What a fetch says when none holds a certificate.
+#ifdef __APPLE__
+    CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str(""))),
+              "TLS: a TLS failure: there are no CA certificates to check github.com's with; rig looked in "
+              "/etc/ssl/cert.pem (set SSL_CERT_FILE)");
+#else
     CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str(""))),
               "TLS: a TLS failure: there are no CA certificates to check github.com's with; rig looked in "
               "/etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, "
               "/etc/pki/tls/cacert.pem, /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem, /etc/ssl/cert.pem and "
               "/etc/ssl/certs (install ca-certificates, or set SSL_CERT_FILE)");
+#endif
     CHECK_STR(failure_text(&a, ca_bundle_failure(&a, str("github.com"), str("/x.pem"))),
               "TLS: a TLS failure: SSL_CERT_FILE names '/x.pem', which holds no certificate rig can read");
     // Its control bytes escaped, so the message stays one line.

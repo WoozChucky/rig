@@ -16,7 +16,7 @@
 #ifndef _WIN32
 #include <errno.h>         // errno, EEXIST, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
 #include <fcntl.h>         // O_WRONLY, for the crash hook's child
-#include <signal.h>        // SIGSEGV, the touched reservation's death
+#include <signal.h>        // SIGSEGV and SIGBUS, the touched reservation's death
 #include <spawn.h>         // posix_spawn, for the crash hook's child
 #include <stdlib.h>        // realpath, setenv, unsetenv
 #include <sys/mman.h>      // mincore
@@ -1139,8 +1139,30 @@ TEST(os_read_file_reads_a_file_open_for_writing) {
 
 TEST(os_fold_case_folds_as_the_system_does) {
     // On Windows every letter's case, not only ASCII's: Ä.rig is ä.rig. On
-    // Linux, none: they're two files.
+    // Linux, none: they're two files. On macOS, as the volume compares
+    // names: on one that ignores case, as macOS's default does, every
+    // letter's, as on Windows; on one that doesn't, /dev's, none.
     Arena a = arena_make();
+#ifdef __APPLE__
+    CHECK(os_make_directories(str(".build/tests/fold_case")));
+    String dir = os_real_path(&a, str(".build/tests/fold_case"));
+    String upper = os_fold_case(&a, path_join(&a, dir, str("Sub/\xC3\x84.RIG")));
+    String lower = os_fold_case(&a, path_join(&a, dir, str("sub/\xC3\xA4.rig")));
+    if (os_folds_case(dir)) {
+        CHECK_STR(upper, string_cstr(&a, lower));
+        CHECK(os_write_file(path_join(&a, dir, str("\xC3\xA4.rig")), str("x")));
+        u64 one[3] = {}, two[3] = {};
+        CHECK(os_file_id(path_join(&a, dir, str("\xC3\xA4.rig")), one));
+        CHECK(os_file_id(path_join(&a, dir, str("\xC3\x84.RIG")), two));
+        CHECK(one[0] == two[0] && one[1] == two[1]);
+        CHECK_STR(os_fold_case(&a, path_join(&a, dir, str("\xC3\xA4.rig"))),
+                  string_cstr(&a, os_fold_case(&a, path_join(&a, dir, str("\xC3\x84.RIG")))));
+    } else {
+        CHECK(!string_eq(upper, lower));
+    }
+    CHECK_STR(os_fold_case(&a, str("/dev/Ab")), "/dev/Ab");
+    CHECK(os_remove_tree(str(".build/tests/fold_case")));
+#else
     String upper = os_fold_case(&a, str("C:/Sub/\xC3\x84.RIG"));
     String lower = os_fold_case(&a, str("c:/sub/\xC3\xA4.rig"));
 #ifdef _WIN32
@@ -1156,7 +1178,51 @@ TEST(os_fold_case_folds_as_the_system_does) {
 #else
     CHECK_STR(os_fold_case(&a, str("a/b.rig")), "a/b.rig");
 #endif
+#endif
     CHECK_EQ(os_fold_case(&a, str("")).count, 0);
+    arena_free(&a);
+}
+
+TEST(os_fold_case_as_folds_as_told) {
+    // The text folded as os_fold_case folds a path on a volume that ignores
+    // case, or left as it is, whatever volume the text would name.
+    Arena a = arena_make();
+    CHECK_STR(os_fold_case_as(&a, str("Game"), false), "Game");
+#ifdef __linux__
+    CHECK_STR(os_fold_case_as(&a, str("Game"), true), "Game");  // Linux has no fold
+#else
+    CHECK_STR(os_fold_case_as(&a, str("Game"), true), "GAME");
+    CHECK_STR(os_fold_case_as(&a, str("\xC3\xA4"), true), "\xC3\x84");  // ä as Ä
+#endif
+#ifdef __APPLE__
+    // The dotless ı, which APFS keeps apart from i, isn't taken for I.
+    CHECK(!string_eq(os_fold_case_as(&a, str("\xC4\xB1.rig"), true), os_fold_case_as(&a, str("i.rig"), true)));
+#endif
+    arena_free(&a);
+}
+
+TEST(os_folds_case_asks_the_volume) {
+    // Windows ignores a name's case, Linux never does, and on macOS the
+    // volume decides: devfs (/dev) is case-sensitive on every Mac, and the
+    // build's directory is as its volume is. A path not there yet is as
+    // its nearest ancestor that is.
+    Arena a = arena_make();
+    CHECK(os_make_directories(str(".build/tests/folds_case")));
+    String dir = os_real_path(&a, str(".build/tests/folds_case"));
+    String later = path_join(&a, dir, str("not/there/yet.rig"));
+#ifdef _WIN32
+    CHECK(os_folds_case(dir));
+    CHECK(os_folds_case(later));
+#elif defined(__APPLE__)
+    CHECK(!os_folds_case(str("/dev")));
+    CHECK(!os_folds_case(str("/dev/Not-There")));
+    CHECK_EQ(os_folds_case(dir), pathconf(string_cstr(&a, dir), _PC_CASE_SENSITIVE) == 0);
+    CHECK_EQ(os_folds_case(later), os_folds_case(dir));
+#else
+    CHECK(!os_folds_case(dir));
+    CHECK(!os_folds_case(later));
+#endif
+    CHECK(os_remove_tree(str(".build/tests/folds_case")));
     arena_free(&a);
 }
 
@@ -1225,6 +1291,102 @@ TEST(os_file_kind_of_each) {
     CHECK(os_remove_tree(str(".build/tests/file_kind")));
     arena_free(&a);
 }
+
+TEST(os_reaches_paths_past_path_max) {
+    // A path of 3300 bytes, past macOS's PATH_MAX of 1024 (Linux's 4096 is
+    // past it), as a library's files in the cache can be: made, written,
+    // read, listed, renamed and removed, the same on every system.
+    Arena a = arena_make();
+    String top = str(".build/tests/os/long");
+    CHECK(os_remove_tree(top));
+    String dir = top;
+    char segment[100];
+    memset(segment, 'd', 99);
+    segment[99] = 0;
+    while (dir.count < 3200) dir = string_printf(&a, STR_FMT "/%s", STR_ARG(dir), segment);
+    String file = string_printf(&a, STR_FMT "/f.txt", STR_ARG(dir));
+    CHECK(file.count > 3200);
+    CHECK(os_make_directories(dir));
+    CHECK(os_write_file(file, str("long\n")));
+    CHECK(os_file_kind(file) == FILE_KIND_FILE);
+    String read = {};
+    CHECK(os_read_file(&a, file, &read));
+    CHECK_STR(read, "long\n");
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, dir, &names));
+    CHECK_EQ(names.count, 1);
+    if (names.count == 1) CHECK_STR(names[0], "f.txt");
+    array_free(&names);
+    String moved = string_printf(&a, STR_FMT "x", STR_ARG(dir));
+    CHECK(os_rename_directory(dir, moved));
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved)), &read));
+    CHECK_STR(read, "long\n");
+#ifndef _WIN32
+    // Through a directory that can be searched and not read (0311), as a
+    // path short enough is: the last one before a piece of PATH_MAX (1024
+    // on macOS) would end, which a path longer than that is opened to.
+    s64 cut = 0;
+    for (s64 i = 1; i < 1022; i++) {
+        if (moved.data[i] == '/') cut = i;
+    }
+    String middle = string_slice(moved, 0, cut);
+    CHECK(chmod(string_cstr(&a, middle), 0311) == 0);
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved)), &read));
+    CHECK_STR(read, "long\n");
+    CHECK(os_folds_case(string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved))) == os_folds_case(top));
+    CHECK(chmod(string_cstr(&a, middle), 0755) == 0);
+    // Absolute, with "//" across the place a piece is cut (1022 bytes in)
+    // and a ".." piece past it.
+    String absolute = os_real_path(&a, top);
+    String spaced = absolute;
+    while (spaced.count < 1021) spaced = string_printf(&a, STR_FMT "/e", STR_ARG(spaced));
+    String deep = string_printf(&a, STR_FMT "//%s", STR_ARG(spaced), segment);
+    String twice = string_printf(&a, STR_FMT "/%s/%s/%s", STR_ARG(deep), segment, segment, segment);
+    CHECK(os_make_directories(twice));
+    String back = string_printf(&a, STR_FMT "/../g.txt", STR_ARG(twice));
+    CHECK(back.count > 1024);
+    CHECK(os_write_file(back, str("back\n")));
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/%s/%s/g.txt", STR_ARG(deep), segment, segment), &read));
+    CHECK_STR(read, "back\n");
+#endif
+    CHECK(os_remove_tree(top));
+    CHECK(os_file_kind(top) == FILE_KIND_NONE);
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+TEST(os_make_directories_through_a_link_to_nothing) {
+    // dang is a link to a path that isn't there: a directory under it can't
+    // be made, Not a directory, nor can dang itself, asked for with a
+    // trailing '/' (as rig build names an executable's directory), and
+    // nothing is made at the link's target.
+    Arena a = arena_make();
+    String dir = str(".build/tests/os/dangling");
+    CHECK(os_remove_tree(dir));
+    CHECK(os_make_directories(dir));
+    CHECK(symlink("nowhere", ".build/tests/os/dangling/dang") == 0);
+    CHECK(!os_make_directories(str(".build/tests/os/dangling/dang/prog")));
+    CHECK_STR(os_error_message(&a), reason(&a, ENOTDIR));
+    CHECK(!os_make_directories(str(".build/tests/os/dangling/dang/")));
+    CHECK_STR(os_error_message(&a), reason(&a, ENOTDIR));
+    CHECK(os_file_kind(str(".build/tests/os/dangling/nowhere")) == FILE_KIND_NONE);
+    CHECK(os_file_kind(str(".build/tests/os/dangling/dang")) == FILE_KIND_LINK);
+    CHECK(os_remove_tree(dir));
+    arena_free(&a);
+}
+#endif
+
+#ifndef _WIN32
+TEST(os_make_directory_of_the_root) {
+    // "/" is there, a directory: made already, as "//" is.
+    CHECK(os_make_directory(str("/")));
+    CHECK(os_make_directory(str("//")));
+    CHECK(os_make_directories(str("/")));
+}
+#endif
 
 TEST(os_make_directories_makes_parents) {
     Arena a = arena_make();
@@ -1774,15 +1936,16 @@ TEST(os_reserve_inaccessible_gives_untouchable_addresses) {
         CHECK(VirtualQuery(first + SIZE - 1, &info, sizeof info) == sizeof info);
         CHECK_EQ(info.State, MEM_FREE);
 #else
-        CHECK(mincore(first, 1, &resident) == -1 && errno == ENOMEM);
-        CHECK(mincore(last_page, 1, &resident) == -1 && errno == ENOMEM);
+        CHECK(test_range_is_free(first));
+        CHECK(test_range_is_free(last_page));
 #endif
     }
 }
 
 TEST(touching_reserved_addresses_faults) {
     // A child reads a byte of a reservation and dies of it: an access
-    // violation on Windows, SIGSEGV on Linux (os_run's 128 + the signal). A
+    // violation on Windows, SIGSEGV on Linux, SIGBUS on macOS
+    // (TEST_FAULT_SIGNAL; os_run's 128 + the signal). A
     // reservation that could be read, plain memory, would print "survived"
     // and exit 0; then a Rig procedure's value C read through would give
     // bytes instead of stopping it. One that failed would say why on
@@ -1796,7 +1959,7 @@ TEST(touching_reserved_addresses_faults) {
 #ifdef _WIN32
     CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
 #else
-    CHECK_EQ(result.exit_code, 128 + SIGSEGV);
+    CHECK_EQ(result.exit_code, 128 + TEST_FAULT_SIGNAL);
 #endif
     CHECK_STR(result.out, "");
     CHECK_STR(result.err, "");
@@ -1826,7 +1989,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     CHECK_EQ(result.exit_code, (s32)EXCEPTION_ACCESS_VIOLATION);
     CHECK_STR(result.out, "kept\nprevious\n");
 #else
-    CHECK_EQ(result.exit_code, 128 + SIGSEGV);
+    CHECK_EQ(result.exit_code, 128 + TEST_FAULT_SIGNAL);
     CHECK_STR(result.out, "kept\n");
 #endif
     CHECK_STR(result.err, "");
@@ -1836,7 +1999,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
     // the same as an exit with that status, so the child is run again here
     // to see how it ended: the hook raises the signal again, and the
     // process dies of it, as with no hook (a core file where allowed, the
-    // shell's "Segmentation fault"), rather than exiting with 128 + it.
+    // shell's "Segmentation fault", or "Bus error" on macOS), rather than exiting with 128 + it.
     // Its stdout is /dev/null, so "kept" doesn't land in this one's. Only
     // once the first run ended: waitpid has no time limit.
     if (!result.timed_out) {
@@ -1850,7 +2013,7 @@ TEST(crash_hook_installed_twice_flushes_and_dies_of_the_fault) {
         CHECK(spawned);
         CHECK(spawned && waitpid(pid, &status, 0) == pid);
         CHECK(WIFSIGNALED(status));
-        CHECK_EQ(WTERMSIG(status), SIGSEGV);
+        CHECK_EQ(WTERMSIG(status), TEST_FAULT_SIGNAL);
         posix_spawn_file_actions_destroy(&actions);
     }
 #endif
@@ -1959,7 +2122,8 @@ TEST(os_loads_a_library) {
     // alone. A system library by its bare name is searched for as the
     // system searches, and its function, called, is the system's: on Windows
     // kernel32.dll's GetCurrentProcessId gives this process's id, on Linux
-    // libm.so.6's cos gives 1 for 0.
+    // libm.so.6's cos gives 1 for 0, on macOS libz.1.dylib's zlibVersion,
+    // from the shared cache, gives a version.
     Arena a = arena_make();
     void *library = nullptr;
     String error = {};
@@ -1967,6 +2131,11 @@ TEST(os_loads_a_library) {
     CHECK(library == nullptr);
 #ifdef _WIN32
     CHECK_STR(error, reason(&a, ERROR_MOD_NOT_FOUND));
+#elif defined(__APPLE__)
+    // dlopen's own sentence, which names the path and each place it
+    // looked: "dlopen(PATH, 0x0006): tried: 'PATH' (no such file), ...".
+    CHECK(strstr(string_cstr(&a, error), ".build/tests/no-such-library.so") != nullptr);
+    CHECK(strstr(string_cstr(&a, error), "no such file") != nullptr);
 #else
     // dlerror's sentence without the path it starts with, which the
     // caller says already.
@@ -1990,6 +2159,13 @@ TEST(os_loads_a_library) {
     DWORD (*process_id)() = (DWORD (*)())os_library_function(library, str("GetCurrentProcessId"));
     CHECK(process_id != nullptr);
     if (process_id) CHECK_EQ((s64)process_id(), (s64)GetCurrentProcessId());
+#elif defined(__APPLE__)
+    error = {};
+    CHECK(os_load_library(&a, str("libz.1.dylib"), &library, &error));
+    CHECK_STR(error, "");
+    const char *(*version)() = (const char *(*)())os_library_function(library, str("zlibVersion"));
+    CHECK(version != nullptr);
+    if (version) CHECK(version()[0] == '1');
 #else
     error = {};
     CHECK(os_load_library(&a, str("libm.so.6"), &library, &error));

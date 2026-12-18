@@ -22,6 +22,9 @@
 #include <sys/event.h>    // kqueue, for os_signal_when_parent_ends
 #include <mach-o/dyld.h>  // _NSGetExecutablePath, and the images os_library_function looks through
 #include <xlocale.h>      // locale_t, newlocale, uselocale, strerror_l: <locale.h> has them on Linux
+#include <limits.h>       // MB_LEN_MAX, for os_fold_case
+#include <wchar.h>        // mbrtowc_l, wcrtomb_l, for os_fold_case
+#include <wctype.h>       // towupper_l, for os_fold_case
 #else
 #include <sys/prctl.h>  // prctl, for os_signal_when_parent_ends
 #endif
@@ -97,6 +100,131 @@ static bool os_fail() {
     return false;
 }
 
+// Paths longer than the system takes in one call. Linux takes 4096 bytes,
+// more than a path rig makes can be (a library's files in the cache are at
+// most 3072 bytes below it). macOS takes 1024 (PATH_MAX), so there a longer
+// path is reached a piece at a time: os_at opens its leading directories,
+// in pieces shorter than PATH_MAX, each with openat from the last, and
+// gives that directory and the rest of the path, which is shorter, for the
+// *at calls below to take from there. A path short enough is AT_FDCWD and
+// itself, and so is every path on Linux. -1 with errno when a piece can't
+// be opened (ENAMETOOLONG for one name longer than PATH_MAX).
+static int os_at(const char *path, const char **rest) {
+    *rest = path;
+#ifdef __APPLE__
+    int dir = AT_FDCWD;
+    while (strlen(*rest) >= PATH_MAX) {
+        const char *at = *rest;
+        size_t cut = 0;  // the last '/' in reach, which ends the piece
+        for (size_t i = 1; i < PATH_MAX - 1; i++) {
+            if (at[i] == '/') cut = i;
+        }
+        if (cut == 0 && at[0] != '/') {
+            if (dir != AT_FDCWD) close(dir);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char piece[PATH_MAX];
+        size_t length = cut == 0 ? 1 : cut;  // "/" alone, for an absolute path's root
+        memcpy(piece, at, length);
+        piece[length] = 0;
+        // O_SEARCH: a directory on the way need only be searched, as when
+        // the path is looked up in one call, not read.
+        int next = openat(dir, piece, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+        int error = errno;
+        if (dir != AT_FDCWD) close(dir);
+        if (next < 0) {
+            errno = error;
+            return -1;
+        }
+        dir = next;
+        at += length;
+        while (*at == '/') at++;
+        *rest = *at ? at : ".";
+    }
+    return dir;
+#else
+    return AT_FDCWD;
+#endif
+}
+
+// Closes os_at's directory, keeping errno: the call made from it failed or
+// didn't, and that's what the caller reports.
+static void os_close_at(int dir) {
+    if (dir < 0) return;  // AT_FDCWD, or none opened
+    int error = errno;
+    close(dir);
+    errno = error;
+}
+
+static int path_open(const char *path, int flags, mode_t mode = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int fd = openat(dir, rest, flags, mode);
+    os_close_at(dir);
+    return fd;
+}
+
+// stat, or with AT_SYMLINK_NOFOLLOW lstat.
+static int path_stat(const char *path, struct stat *st, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fstatat(dir, rest, st, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_mkdir(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = mkdirat(dir, rest, mode);
+    os_close_at(dir);
+    return result;
+}
+
+// unlink, or with AT_REMOVEDIR rmdir.
+static int path_unlink(const char *path, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = unlinkat(dir, rest, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_chmod(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fchmodat(dir, rest, mode, 0);
+    os_close_at(dir);
+    return result;
+}
+
+// renameat, or on macOS with flags renameatx_np (RENAME_EXCL).
+static int path_rename(const char *from, const char *to, [[maybe_unused]] unsigned flags = 0) {
+    const char *from_rest, *to_rest;
+    int from_dir = os_at(from, &from_rest);
+    if (from_dir == -1) return -1;
+    int to_dir = os_at(to, &to_rest);
+    if (to_dir == -1) {
+        os_close_at(from_dir);
+        return -1;
+    }
+#ifdef __APPLE__
+    int result = flags ? renameatx_np(from_dir, from_rest, to_dir, to_rest, flags)
+                       : renameat(from_dir, from_rest, to_dir, to_rest);
+#else
+    int result = renameat(from_dir, from_rest, to_dir, to_rest);
+#endif
+    os_close_at(from_dir);
+    os_close_at(to_dir);
+    return result;
+}
+
 // Has `signal` sent to this process when its parent ends, however that ends:
 // for a child that has no use once nobody reads it. Linux sends it itself
 // (PR_SET_PDEATHSIG). macOS has no such signal: there a thread of the
@@ -157,7 +285,7 @@ static bool os_signal_when_parent_ends(int signal) {
 // *st, or -1 with the reason remembered: for os_read_file and
 // os_file_readable.
 static int open_to_read(Arena *a, String path, struct stat *st) {
-    int fd = open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = path_open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         os_fail();
         return -1;
@@ -255,7 +383,7 @@ bool os_read_stdin(Arena *a, String *out) {
 
 bool os_write_file(String path, String data) {
     Arena scratch = arena_make(1024);
-    int fd = open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = path_open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     arena_free(&scratch);
     if (fd < 0) return os_fail();
     s64 done = 0;
@@ -276,7 +404,7 @@ bool os_write_file(String path, String data) {
 bool os_file_exists(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool exists = stat(string_cstr(&scratch, path), &st) == 0;
+    bool exists = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!exists) os_fail();
     arena_free(&scratch);
     return exists;
@@ -286,7 +414,7 @@ bool os_file_exists(String path) {
 bool os_is_file(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = stat(string_cstr(&scratch, path), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     return there && S_ISREG(st.st_mode);
@@ -301,7 +429,7 @@ bool os_is_file(String path) {
 bool os_file_id(String path, u64 id[3]) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = stat(string_cstr(&scratch, path), &st) == 0;
+    bool ok = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     if (!ok) return false;
@@ -315,35 +443,136 @@ bool os_file_id(String path, u64 id[3]) {
     return true;
 }
 
+#ifdef __APPLE__
+// The volume's answer for `path`, or for its nearest ancestor that's there:
+// pathconf fails with ENOENT or ENOTDIR for one that isn't, and is asked
+// again of its directory, "." for a relative path's first name, until "/"
+// or "." answers. Any other failure (a volume that has no answer, EINVAL)
+// is taken as case mattering, so nothing is folded.
+// An absolute path's answer is kept, once found, for the process's life:
+// the volume a path is on stays (a volume mounted over it later aside), and
+// the editor's server asks of the same paths again and again. A relative
+// path's depends on the directory rig runs in, so it's asked each time.
+static pthread_mutex_t os_folds_lock = PTHREAD_MUTEX_INITIALIZER;
+static Table<bool> os_folds_known;
+static Arena os_folds_keys;
+
+bool os_folds_case(String path) {
+    bool absolute = path.count && path.data[0] == '/';
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        bool *known = table_get(&os_folds_known, path);
+        bool answer = known && *known;
+        pthread_mutex_unlock(&os_folds_lock);
+        if (known) return answer;
+    }
+    Arena scratch = arena_make(1024);
+    String at = path.count ? path : str(".");
+    bool folds = false;
+    for (;;) {
+        errno = 0;
+        const char *rest;
+        int dir = os_at(string_cstr(&scratch, at), &rest);  // pathconf has no *at call
+        long sensitive = -1;
+        if (dir == AT_FDCWD) {
+            sensitive = pathconf(rest, _PC_CASE_SENSITIVE);
+        } else if (dir >= 0) {
+            // A directory, searched; a file is ENOTDIR, and its directory,
+            // on its volume, is asked.
+            int fd = openat(dir, rest, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+            if (fd >= 0) {
+                sensitive = fpathconf(fd, _PC_CASE_SENSITIVE);
+                os_close_at(fd);
+            }
+            os_close_at(dir);
+        }
+        if (sensitive >= 0) {
+            folds = sensitive == 0;
+            break;
+        }
+        // Not there, or not to be looked in (EACCES): its directory's volume.
+        if ((errno != ENOENT && errno != ENOTDIR && errno != EACCES) || string_eq(at, str("/")) ||
+            string_eq(at, str("."))) {
+            break;
+        }
+        s64 slash = at.count - 1;
+        while (slash >= 0 && at.data[slash] != '/') slash--;
+        at = slash < 0 ? str(".") : slash == 0 ? str("/") : string_slice(at, 0, slash);
+    }
+    arena_free(&scratch);
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        if (!table_get(&os_folds_known, path)) table_put(&os_folds_known, string_copy(&os_folds_keys, path), folds);
+        pthread_mutex_unlock(&os_folds_lock);
+    }
+    return folds;
+}
+
+// A UTF-8 locale's LC_CTYPE, for towupper_l: C.UTF-8, which macOS has
+// from 13 on, else en_US.UTF-8. Made once and kept. Null with neither:
+// then only ASCII's letters are folded.
+static locale_t os_utf8_ctype() {
+    static locale_t made = [] {
+        locale_t l = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+        return l ? l : newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nullptr);
+    }();
+    return made;
+}
+
+String os_fold_case_as(Arena *a, String path, bool folds) {
+    if (path.count == 0 || !folds) return path;
+    locale_t utf8 = os_utf8_ctype();
+    Array<u8> out = {};
+    mbstate_t in_state = {};
+    for (s64 i = 0; i < path.count;) {
+        wchar_t c = 0;
+        size_t n = utf8 ? mbrtowc_l(&c, (const char *)path.data + i, (size_t)(path.count - i), &in_state, utf8)
+                        : (size_t)-1;
+        if (n == 0 || n == (size_t)-1 || n == (size_t)-2) {
+            // Not UTF-8 here (or no locale to read it with): the byte as it
+            // is, ASCII's letters folded.
+            u8 b = path.data[i];
+            array_add(&out, (u8)(b >= 'a' && b <= 'z' ? b - 32 : b));
+            in_state = {};
+            i++;
+            continue;
+        }
+        // The dotless ı is kept: its upper case is I, but APFS, folding
+        // names by Unicode's case folding, keeps ı.rig and i.rig apart.
+        wchar_t upper = c == 0x131 ? c : (wchar_t)towupper_l((wint_t)c, utf8);
+        char bytes[MB_LEN_MAX];
+        mbstate_t out_state = {};
+        size_t m = wcrtomb_l(bytes, upper, &out_state, utf8);
+        if (m == (size_t)-1) {
+            for (size_t k = 0; k < n; k++) array_add(&out, path.data[i + (s64)k]);
+        } else {
+            for (size_t k = 0; k < m; k++) array_add(&out, (u8)bytes[k]);
+        }
+        i += (s64)n;
+    }
+    String folded = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return folded;
+}
+
+String os_fold_case(Arena *a, String path) {
+    return path.count ? os_fold_case_as(a, path, os_folds_case(path)) : path;
+}
+#else
+bool os_folds_case([[maybe_unused]] String path) {
+    return false;
+}
+
 // Linux's names are bytes, compared as they are: nothing to fold, so the
 // path itself, with nothing put in the arena.
 String os_fold_case([[maybe_unused]] Arena *a, String path) {
     return path;
 }
 
-bool os_make_directory(String path) {
-    Arena scratch = arena_make(1024);
-    const char *cpath = string_cstr(&scratch, path);
-    bool ok = mkdir(cpath, 0755) == 0;
-    if (!ok && errno == EEXIST) {
-        struct stat st;
-        ok = stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
-        if (!ok) errno = ENOTDIR;
-    }
-    if (!ok) os_fail();
-    arena_free(&scratch);
-    return ok;
+String os_fold_case_as([[maybe_unused]] Arena *a, String text, [[maybe_unused]] bool folds) {
+    return text;
 }
-
-// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
-bool os_make_new_directory(String path, bool *taken) {
-    Arena scratch = arena_make(1024);
-    bool ok = mkdir(string_cstr(&scratch, path), 0755) == 0;
-    *taken = !ok && errno == EEXIST;
-    if (!ok) os_fail();
-    arena_free(&scratch);
-    return ok;
-}
+#endif
 
 // `path` without the '/'s at its end, though "/" stays itself. The kernel
 // takes a name followed by a '/' for a directory, following a link to
@@ -356,11 +585,38 @@ static String without_trailing_slashes(String path) {
     return string_slice(path, 0, end);
 }
 
+// Made as the entry itself, its trailing '/'s left off: given one, macOS's
+// mkdir follows a link to nothing and makes what it points at, where
+// Linux's says EEXIST.
+bool os_make_directory(String path) {
+    Arena scratch = arena_make(1024);
+    const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
+    bool ok = path_mkdir(cpath, 0755) == 0;
+    if (!ok && errno == EEXIST) {
+        struct stat st;
+        ok = path_stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
+        if (!ok) errno = ENOTDIR;
+    }
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
+// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
+bool os_make_new_directory(String path, bool *taken) {
+    Arena scratch = arena_make(1024);
+    bool ok = path_mkdir(string_cstr(&scratch, without_trailing_slashes(path)), 0755) == 0;
+    *taken = !ok && errno == EEXIST;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
 // lstat describes the entry itself, never what a link reaches.
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = lstat(string_cstr(&scratch, without_trailing_slashes(path)), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, without_trailing_slashes(path)), &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     if (!there) return FILE_KIND_NONE;
@@ -392,11 +648,11 @@ bool os_make_directories(String path) {
 // without RENAME_NOREPLACE.
 static int rename_unless_there(const char *from, const char *to) {
     struct stat st;
-    if (lstat(to, &st) == 0) {
+    if (path_stat(to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         errno = EEXIST;
         return -1;
     }
-    return rename(from, to);
+    return path_rename(from, to);
 }
 
 // renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
@@ -408,7 +664,7 @@ bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
 #ifdef __APPLE__
-    int result = renameatx_np(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_EXCL);
+    int result = path_rename(cfrom, cto, RENAME_EXCL);
     if (result != 0 && (errno == ENOTSUP || errno == EINVAL)) result = rename_unless_there(cfrom, cto);
 #else
     int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
@@ -425,8 +681,8 @@ bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *c_from = string_cstr(&scratch, from), *c_to = string_cstr(&scratch, to);
     struct stat st;
-    if (stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) chmod(c_from, st.st_mode & 07777);
-    bool ok = rename(c_from, c_to) == 0;
+    if (path_stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) path_chmod(c_from, st.st_mode & 07777);
+    bool ok = path_rename(c_from, c_to) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
@@ -511,15 +767,15 @@ bool os_remove_tree(String path) {
     const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
     struct stat st;
     bool ok = true;
-    if (lstat(cpath, &st) != 0) {
+    if (path_stat(cpath, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         ok = errno == ENOENT ? true : os_fail();
     } else if (!S_ISDIR(st.st_mode)) {
-        ok = (unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        ok = (path_unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
     } else {
-        int fd = open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = path_open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ok = fd >= 0 ? empty_directory(&fd) : os_fail();
         if (fd >= 0) close(fd);
-        if (ok) ok = (rmdir(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        if (ok) ok = (path_unlink(cpath, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
     }
     arena_free(&scratch);
     return ok;
@@ -547,7 +803,7 @@ String os_host_name(Arena *a) {
 bool os_file_age(String path, s64 *seconds) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = lstat(string_cstr(&scratch, path), &st) == 0 || os_fail();
+    bool ok = path_stat(string_cstr(&scratch, path), &st, AT_SYMLINK_NOFOLLOW) == 0 || os_fail();
     arena_free(&scratch);
     if (!ok) return false;
     struct timespec now;
@@ -569,8 +825,13 @@ static int compare_strings(const void *x, const void *y) {
 }
 
 bool os_list_directory(Arena *a, String dir, Array<String> *names) {
-    DIR *d = opendir(string_cstr(a, dir));
-    if (!d) return os_fail();
+    int fd = path_open(string_cstr(a, dir), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = fd >= 0 ? fdopendir(fd) : nullptr;
+    if (!d) {
+        os_fail();
+        if (fd >= 0) close(fd);
+        return false;
+    }
     s64 first = names->count;
     while (struct dirent *e = readdir(d)) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
@@ -1189,8 +1450,11 @@ void os_release_inaccessible(void *p, u64 size) {
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks these
 // signals. A fault inside the flush ends the process with the default
-// action.
+// action. The default action is put back here too: POSIX leaves it to the
+// system whether SA_RESETHAND does so for SIGILL, and macOS doesn't, so
+// the SIGILL raised here would come back to this handler, again and again.
 static void os_flush_on_signal(int crash) {
+    signal(crash, SIG_DFL);
     fflush(nullptr);
     raise(crash);
 }

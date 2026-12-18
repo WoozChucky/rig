@@ -57,7 +57,13 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <errno.h>         // ENOMEM, mincore's, for test_range_is_free
+#include <sys/mman.h>      // mincore, for test_range_is_free
 #include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
+#ifdef __APPLE__
+#include <mach/mach.h>     // mach_task_self, for test_range_is_free
+#include <mach/mach_vm.h>  // mach_vm_region, for test_range_is_free
+#endif
 #endif
 
 static const int MAX_TESTS = 4096;
@@ -112,6 +118,24 @@ int test_sprintf(char *at, const char *format, ...) {
     va_end(args);
     return n;
 }
+
+#ifndef _WIN32
+bool test_range_is_free(const void *address) {
+#ifdef __APPLE__
+    mach_vm_address_t at = (mach_vm_address_t)(uintptr_t)address;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info = {};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t found = mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64,
+                                         (vm_region_info_t)&info, &count, &object);
+    return found != KERN_SUCCESS || at > (mach_vm_address_t)(uintptr_t)address;
+#else
+    Mincore_Vector resident;
+    return mincore((void *)address, 1, &resident) == -1 && errno == ENOMEM;
+#endif
+}
+#endif
 
 void test_skip(const char *why) {
     current_test_skip = why;
