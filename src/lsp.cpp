@@ -3310,13 +3310,14 @@ static void lsp_add_names(Lsp_Completion *c, Array<Lsp_Name> names, bool stateme
         switch (n->kind) {
         case LSP_NAME_DECLARATION: {
             const Lsp_Index_Declaration *d = &x->declarations[n->declaration];
-            // A declaration whose name, untouched since, starts where the
-            // word does is the word itself, as a check of it typed alone on
-            // its line declared it (the parser's recovery): not a name the
-            // word may mean.
+            // A declaration whose name, untouched since, is just where the
+            // word is, [word_start, the cursor), is the word itself, as a
+            // check of it typed alone on its line declared it (the
+            // parser's recovery): not a name the word may mean. One that
+            // only starts there, with no word typed, is listed.
             s64 start = d->at, end = d->at + d->name.count;
             if (d->file == c->at->file && lsp_still_there(&c->at->map, LSP_STILL_NAME, &start, &end) &&
-                start == c->word_start) {
+                start == c->word_start && end == c->word_start + c->word.count) {
                 break;
             }
             lsp_add_item(c, n->name, lsp_completion_kind(d->kind), d->display, sort, n->declaration);
@@ -3442,7 +3443,7 @@ static void lsp_completion(Lsp_Server *s, const Json *id, const Json *params) {
                 // typed in full, and the word is the member's.
                 lsp_visible_names(x, file, at.offset, true, &names);
                 Array<Lsp_Step> steps = {};
-                Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1, false};
+                Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1};
                 bool known = false;
                 if (what.kind == LSP_COMPLETE_MEMBERS) {
                     known = lsp_chain(&b, what.dot - 1, &steps) &&

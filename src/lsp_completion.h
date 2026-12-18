@@ -194,14 +194,11 @@ enum Lsp_Expected_Kind {
 
 // lsp_expected_at's answer: `last` is the last token of the chain the kind
 // names (the type, the value, the switch's subject or the callee), -1 for
-// NONE and RETURN; `argument` an ARGUMENT's index, from 0, else -1;
-// `in_case`: the place is a case's value, where a tagged union's members
-// all are, not only those that hold nothing.
+// NONE and RETURN; `argument` an ARGUMENT's index, from 0, else -1.
 struct Lsp_Expected {
     Lsp_Expected_Kind kind;
     s32 last;
     s32 argument;
-    bool in_case;
 };
 
 // Where the bare `.` at token `dot` takes its type from, by the tokens
@@ -235,7 +232,8 @@ struct Lsp_Call_At {
 // search (a block or a literal: no call), a `(` after a name, `)`, `]`,
 // the `*` of `.*` or `context` is the call (false when no chain ends
 // there), and a `(` after anything else (a keyword, an operator, `::`, a
-// cast's `cast(T)` or `cast,trunc(T)`) is a group or a parameter list,
+// cast's `cast(T)` or `cast,trunc(T)`, or the modifier of `cast,trunc(`,
+// which opens the type) is a group, a cast's type or a parameter list,
 // passed. False with no call.
 bool lsp_call_at(const Lsp_Before *b, Lsp_Call_At *out);
 

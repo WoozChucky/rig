@@ -838,6 +838,27 @@ TEST(a_switchs_cases_keep_their_scopes) {
     arena_free(&a);
 }
 
+TEST(an_unclosed_switchs_last_case_ends_where_it_does) {
+    // A switch whose '}' was never read, nor its body's, as text being
+    // typed is: the parser resumes at the declaration on column 1. The
+    // last case's scope ends where the case does, inside its body's, not
+    // at the token the top level resumes at.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "main :: () {\n"
+            "    n := 1;\n"
+            "    if n == {\n"
+            "        case 1; k := n;\n"
+            "other :: () {}\n",
+            &x, "5:1: expected '}', found identifier 'other'\n");
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:12-4:24 in the top level: n from 2:12\n"
+                                              "4:9-4:24 in 1:12-4:24: k from 4:24\n"
+                                              "5:13-5:15 in the top level: (none)\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(instances_keep_no_scopes) {
     // An instance's body is its generic's, which its shadow stands for: the
     // checker keeps no scope and no declaration of it, only the shadow's

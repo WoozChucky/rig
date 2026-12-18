@@ -328,9 +328,13 @@ static bool lsp_call_before(const Lsp_Before *b, s32 end, Lsp_Call_At *out) {
         if (k == TOKEN_LBRACE) return false;
         if (k == TOKEN_LPAREN && lsp_chain_end(b, open - 1)) {
             // The `(` after a cast's type, `cast(s32) (n % ` or
-            // `cast,trunc(s32) (n % `, is a group's, passed as one after a
-            // keyword is.
-            if (lsp_cast_type_end(b, open - 1)) continue;
+            // `cast,trunc(s32) (n % `, is a group's, and the one after the
+            // modifier of `cast,trunc(` opens the type: each passed as one
+            // after a keyword is.
+            const Lsp_Token *t = b->tokens.data;
+            bool modifier = open >= 3 && t[open - 1].kind == TOKEN_IDENT && t[open - 2].kind == TOKEN_COMMA &&
+                            t[open - 3].kind == TOKEN_CAST;
+            if (modifier || lsp_cast_type_end(b, open - 1)) continue;
             // A call of something that is no chain, `(f)(x, `, has no
             // callee to name: the calls around it are no answer either.
             if (lsp_chain_head(b, open - 1) < 0) return false;
@@ -346,7 +350,7 @@ bool lsp_call_at(const Lsp_Before *b, Lsp_Call_At *out) {
 }
 
 Lsp_Expected lsp_expected_at(const Lsp_Before *b, s32 dot) {
-    Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1, false};
+    Lsp_Expected e = {LSP_EXPECT_NONE, -1, -1};
     if (dot <= 0 || dot >= (s32)b->tokens.count) return e;
     s32 p = dot - 1;
     Token_Kind k = b->tokens.data[p].kind;
@@ -388,7 +392,6 @@ Lsp_Expected lsp_expected_at(const Lsp_Before *b, s32 dot) {
         if (before < 0 || b->tokens.data[before].kind != TOKEN_IF) return e;
         e.kind = LSP_EXPECT_CASE;
         e.last = brace - 2;
-        e.in_case = true;
         return e;
     }
     if (k == TOKEN_RETURN) {

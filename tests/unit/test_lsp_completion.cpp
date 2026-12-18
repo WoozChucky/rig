@@ -362,7 +362,6 @@ static void check_expected(const char *marked, Lsp_Expected_Kind kind, const cha
     if (e.kind != kind) fprintf(stderr, "  expected at %s\n", marked);
     CHECK_EQ(e.kind, kind);
     CHECK_EQ(e.argument, argument);
-    CHECK(e.in_case == (kind == LSP_EXPECT_CASE));
     if (chain) {
         Array<Lsp_Step> steps = {};
         CHECK(lsp_chain(&b, e.last, &steps));
@@ -455,6 +454,9 @@ TEST(lsp_calls_at) {
     check_call("putchar(cast(s32) (n % |", "putchar", 0);
     check_call("f(a, cast(int) (b + |", "f", 1);
     check_call("f(a, cast,trunc(int) (b + |", "f", 1);
+    // The `(` of `cast,trunc(` opens the cast's type: no call of trunc.
+    check_call("x := cast,trunc(|", nullptr);
+    check_call("f(a, cast,trunc(|", "f", 1);
     check_call("f :: (a: int, |", nullptr);
     // A call is closed by its ): the one around it answers.
     check_call("f(g(1), x|", "f", 1);
@@ -2397,6 +2399,25 @@ static String comp_greet_index(Checks_Test *t, const char *world, bool before) {
                                 : "",
                          (long long)at + 15, (long long)at + 15, (long long)at + 29, (long long)at,
                          (long long)at + 14);
+}
+
+TEST(lsp_completion_lists_a_declaration_at_the_cursor) {
+    // With no word typed, at the start of greet's line in world.rig,
+    // greet's declaration starts where the (empty) word does, but its name
+    // isn't the word, as a local the parser's recovery declared from it is
+    // (lsp_completion_not_the_word_itself): greet is listed, as anywhere
+    // else in the file.
+    Checks_Test t;
+    checks_begin(&t, "lsp_completion_lists_a_declaration_at_the_cursor", "index");
+    programs_write(&t.arena, t.folder, "main.rig", COMP_GREET_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", COMP_GREET_WORLD);
+    checks_write_index(&t, "main", comp_greet_index(&t, COMP_GREET_WORLD, false));
+    checks_initialize(&t, "\"check\":\"onSave\"");
+    programs_run(t.server);
+    Lsp_Completion_Item greet = comp_item(&t, "greet", LSP_ITEM_FUNCTION, "greet :: ()", "1greet", 1, 0, 0, t.world, 15);
+    CHECK(contains(str(nav_ask(&t, comp_request(&t.arena, 3, t.world, 1, 0))),
+                   string_cstr(&t.arena, comp_item_json(&t, greet))));
+    checks_end(&t);
 }
 
 TEST(lsp_completion_resolve_after_a_check) {
