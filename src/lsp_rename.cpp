@@ -184,8 +184,9 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
     const Lsp_Index_Declaration *decl = &x->declarations[d];
     Lsp_Region region = lsp_rename_region(x, d);
     bool local = region.file >= 0;
-    // Only a member names a field or an enum's member through a generic's
-    // value, `v.id`; a name, `id`, may name either (a using's field).
+    // A member, `v.id`, and a literal's field name, `T.{id = 1}`, name only
+    // a field or an enum's member; a name, `id`, may name either (a using's
+    // field) or anything else.
     bool member = decl->kind == LSP_DECL_FIELD || decl->kind == LSP_DECL_ENUM_MEMBER;
     Array<Lsp_Token> tokens = {};
     Array<Lsp_Name> visible = {};
@@ -231,7 +232,7 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
             if (local && (r->at < region.start || r->at >= region.end)) continue;
             s64 k = lsp_token_starting(tokens, r->at);
             if (k < 0 || tokens[k].kind != TOKEN_IDENT || !string_eq(tokens[k].text, name)) continue;
-            if (!member && lsp_token_use(tokens, k) == LSP_USE_MEMBER) continue;
+            if (!member && lsp_token_use(tokens, k) != LSP_USE_NAME) continue;
             array_add(out, Lsp_Rename_Hit{LSP_REFUSE_DEPENDENT, f, r->at, lsp_top_level_at(x, f, r->at), -1});
         }
     }

@@ -156,7 +156,8 @@ bool lsp_is_keyword(String name);
 // NAMED_TYPES, `float` and `Type` among them), a built-in procedure's
 // (checker.cpp's BUILTIN_PROCEDURES, the nine `array_*`), `size_of` and
 // `type_info`, which the parser reads, the predeclared OS and
-// Operating_System, or a for's or a case's implicit `it` and `it_index`.
+// Operating_System, or a for's implicit `it` and `it_index` and a case's
+// `it`.
 // None of them is a declaration of an index, so rename never renames them,
 // and refuses them as a new name.
 bool lsp_is_predeclared(String name);
@@ -209,11 +210,12 @@ Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
 //     d.
 // And, with `old_name`, every dependent reference that links d, wherever it
 // is, and every one in a project file of the region whose text is `name`
-// (a member one only when d is a field or an enum's member, which only a
-// member names): DEPENDENT, `other` the top-level declaration that holds
-// it. The new name (`old_name` false) has the WRITTEN_IF findings alone: a
-// name in a generic's body that doesn't depend on its type parameters is
-// linked by its shadow, and the clash rules read it.
+// (a member or a literal's field name only when d is a field or an enum's
+// member, which are all they name): DEPENDENT, `other` the top-level
+// declaration that holds it. The new name (`old_name` false) has the
+// WRITTEN_IF findings alone: a name in a generic's body that doesn't
+// depend on its type parameters is linked by its shadow, and the clash
+// rules read it.
 void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool old_name, const String *texts,
                          Array<Lsp_Rename_Hit> *out);
 
@@ -221,9 +223,11 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
 // lsp_rename_findings'), as `file` among its files (-1, lsp_index_file's
 // for a file it doesn't hold, vouches for nothing), vouches for the place:
 // it has a reference there (WRITTEN_IF, GENERIC_UNCHECKED,
-// WRITTEN_UNLINKED), or, for WRITTEN_IF, its check took the branch, the
-// place is in none of its #if branches not taken. A DEPENDENT one, or any
-// other kind, never is.
+// WRITTEN_UNLINKED), or, for WRITTEN_IF in a file that is its project's,
+// its check took the branch (the place is in none of its #if branches not
+// taken); a read-only file's index has no such ranges to tell, so only a
+// reference there settles it. A DEPENDENT one, or any other kind, never
+// is.
 bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit);
 
 // The top-level declaration of file `file` of `x` whose whole range holds

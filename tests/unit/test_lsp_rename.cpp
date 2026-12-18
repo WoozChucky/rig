@@ -11,7 +11,8 @@
 // those that are free; each kind of declaration's region, a type
 // parameter's with #modify too; the old name's findings, in an #if branch,
 // in a generic's body, through a generic's dependent use, by its link or
-// its name, and in a statement the check dropped, and the new name's;
+// its name, and in a statement the check dropped, a local's only where
+// it's a name, and the new name's;
 // a finding another program's index settles, or doesn't; and the
 // top-level declaration that holds a place.
 
@@ -246,9 +247,10 @@ TEST(lsp_rename_token_uses) {
     Arena a = arena_make();
     // A name before an `=` in a block, a body's, an if's, is a name; one
     // after a closed bracket in a literal is a field's; a name before a `:`
-    // inside a `(` is a parameter's, inside a `{` a name.
-    String text = str("x := a.b; T.{c = 1}; d == e; .{f = 2}; g = 3; { h = 4; } if d { k = 5; } "
-                      "T.{p = r(1), q = 2}; { y: int; } F :: #type (m: int, n: (o: int) -> int) -> int;");
+    // inside a `(` is a parameter's, inside a `{` a name. Each name is
+    // written once, so the one classed is the case's.
+    String text = str("x := a.b; T.{c = 1}; d == e; .{f = 2}; g = 3; { h = 4; } if j { k = 5; } "
+                      "U.{p = r(1), q = 2}; { y: int; } F :: #type (m: int, n: (o: int) -> int) -> int;");
     Array<Lsp_Token> tokens = {};
     lsp_tokens(&a, text, &tokens);
     struct Use {
@@ -262,6 +264,7 @@ TEST(lsp_rename_token_uses) {
         {"h", LSP_USE_NAME},           {"k", LSP_USE_NAME},           {"p", LSP_USE_FIELD_NAME},
         {"q", LSP_USE_FIELD_NAME},     {"r", LSP_USE_NAME},           {"y", LSP_USE_NAME},
         {"m", LSP_USE_PARAMETER_NAME}, {"n", LSP_USE_PARAMETER_NAME}, {"o", LSP_USE_PARAMETER_NAME},
+        {"j", LSP_USE_NAME},           {"U", LSP_USE_NAME},
     };
     for (const Use &u : uses) {
         s64 at = -1;
@@ -350,7 +353,8 @@ TEST(lsp_rename_places) {
 
 // What is free though like a refused place: a #foreign procedure with a C
 // name after its library, a #c_call one, and a main that isn't the
-// program's (a field's, a local's, a module's top-level procedure).
+// program's (a field's, a local's, a module's top-level procedure, a
+// procedure that isn't top-level).
 TEST(lsp_rename_places_free) {
     Arena a = arena_make();
     String dir = rename_directory(&a, "places");
@@ -388,8 +392,22 @@ TEST(lsp_rename_places_free) {
         Lsp_Rename_Hit hit = lsp_rename_place(x, d, false);
         CHECK_STR(RENAME_KINDS[hit.kind], "NONE");
     }
-    Lsp_Rename_Hit hit = lsp_rename_place(x, rename_declaration(x, texts, "main.rig", 6, 1), false);
+    s32 main = rename_declaration(x, texts, "main.rig", 6, 1);
+    Lsp_Rename_Hit hit = lsp_rename_place(x, main, false);
     CHECK_STR(rename_hit_text(&a, x, texts, &hit), "MAIN main.rig:6:1");
+    // A procedure named main that isn't top-level, which Rig doesn't
+    // declare yet (a nested procedure is an error, and the index has it a
+    // constant): the same main with no visibility, in a stand-in index.
+    if (main >= 0) {
+        Lsp_Index_Declaration nested = x->declarations[main];
+        nested.visibility = LSP_VISIBILITY_NONE;
+        Lsp_Index stand_in = {};
+        stand_in.files = x->files;
+        stand_in.declarations = {&nested, 1};
+        CHECK_STR(RENAME_KINDS[lsp_rename_place(&stand_in, 0, false).kind], "NONE");
+        nested.visibility = x->declarations[main].visibility;
+        CHECK_STR(RENAME_KINDS[lsp_rename_place(&stand_in, 0, false).kind], "MAIN");
+    }
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -607,10 +625,11 @@ TEST(lsp_rename_findings_unlinked) {
 
 // A dependent reference in a project file written as the name is a finding
 // though it links another declaration (getx called with a V, then a W,
-// links V's x alone), and a member one only for a field or an enum's
-// member; one in a read-only file only when it links the declaration
-// (Basic's Table's own `value`). A procedure type's parameter's name names
-// nothing.
+// links V's x alone), and a member one or a literal's field name only for
+// a field or an enum's member; one in a read-only file only when it links
+// the declaration (Basic's Table's own `value`); one written as a local's
+// name only in the local's region. A procedure type's parameter's name
+// names nothing.
 TEST(lsp_rename_findings_dependent) {
     Arena a = arena_make();
     Lsp_Index *x = nullptr;
@@ -628,6 +647,8 @@ TEST(lsp_rename_findings_dependent) {
                         "getx :: (v: $T) -> int { return v.x; }\n"
                         "\n"
                         "apply :: (f: (count: int) -> int) -> int { return f(count); }\n"
+                        "make :: ($T: Type) -> T { return T.{x = 1}; }\n"
+                        "build :: (x: int, v: $T) -> T { return T.{x = x}; }\n"
                         "\n"
                         "main :: () {\n"
                         "    a := V.{x = 1};\n"
@@ -635,7 +656,8 @@ TEST(lsp_rename_findings_dependent) {
                         "    t: Table(string, int);\n"
                         "    table_set(*t, \"a\", 1);\n"
                         "    i := Item.{value = 3};\n"
-                        "    print(\"%\\n\", getx(a) + getx(b) + x + i.value + table_find(t, \"a\").*);\n"
+                        "    c := build(4, make(V));\n"
+                        "    print(\"%\\n\", getx(a) + getx(b) + x + i.value + c.x + table_find(t, \"a\").*);\n"
                         "}\n",
                         &x, &texts)) {
         arena_free(&a);
@@ -643,14 +665,17 @@ TEST(lsp_rename_findings_dependent) {
     }
     CHECK_EQ(x->diagnostics.count, 0);
     Array<Lsp_Rename_Hit> hits = {};
-    // W's x, by its name; V's, which v.x links.
+    // W's x, by its name; V's, which v.x and the literals' x link.
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 15), &hits),
-              "DEPENDENT main.rig:10:35");
-    CHECK_STR(rename_name(x, hits.count == 1 ? hits[0].other : -1), "getx");
+              "DEPENDENT main.rig:10:35, DEPENDENT main.rig:13:37, DEPENDENT main.rig:14:43");
+    CHECK_STR(rename_name(x, hits.count == 3 ? hits[0].other : -1), "getx");
+    CHECK_STR(rename_name(x, hits.count == 3 ? hits[1].other : -1), "make");
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 3, 15), &hits),
-              "DEPENDENT main.rig:10:35");
-    // The constant x, which no member names.
+              "DEPENDENT main.rig:10:35, DEPENDENT main.rig:13:37, DEPENDENT main.rig:14:43");
+    // The constant x, and build's parameter x, which no member and no
+    // literal's field name names.
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 1), &hits), "");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 14, 11), &hits), "");
     // Item's value, though Basic's table.rig has dependent references
     // written `value` that link its own field.
     s32 item_value = rename_declaration(x, texts, "main.rig", 5, 18);
@@ -664,6 +689,66 @@ TEST(lsp_rename_findings_dependent) {
     CHECK_STR(rename_findings_text(&a, x, texts, item_value, &hits), "");
     // count, written as the parameters' names of two procedure types.
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 7, 1), &hits), "");
+    lsp_index_free(x);
+
+    // fast called with a Car, then a Bike, links Mode's FAST alone, and
+    // getid's id, a using parameter's field, Car's.
+    if (!rename_program(&a, "dependent_names",
+                        "Mode :: enum { FAST; SLOW; }\n"
+                        "Gear :: enum { FAST; LOW; }\n"
+                        "Car :: struct { id: int; m: Mode; }\n"
+                        "Bike :: struct { id: int; m: Gear; }\n"
+                        "fast :: (v: $T) -> bool { return v.m == .FAST; }\n"
+                        "getid :: (using v: $T) -> int { return id; }\n"
+                        "main :: () {\n"
+                        "    c: Car;\n"
+                        "    b: Bike;\n"
+                        "    id := getid(c) + getid(b);\n"
+                        "    f := fast(c) || fast(b);\n"
+                        "    n := id + 1;\n"
+                        "}\n",
+                        &x, &texts)) {
+        array_free(&hits);
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    // Gear's FAST, by its name, a member's; Bike's id, by its name.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 16), &hits),
+              "DEPENDENT main.rig:5:42");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 18), &hits),
+              "DEPENDENT main.rig:6:40");
+    // main's local id, whose region getid's id is outside.
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 10, 5), &hits), "");
+    lsp_index_free(x);
+    array_free(&hits);
+    arena_free(&a);
+}
+
+// A local's region holds only its names: a member and a literal's field
+// name written as the local's, in an #if branch not taken, are the field's
+// findings, not the local's.
+TEST(lsp_rename_findings_local) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_program(&a, "local",
+                        "Ship :: struct { speed: int; }\n"
+                        "main :: () {\n"
+                        "    s: Ship;\n"
+                        "    speed := 2;\n"
+                        "    #if false { s.speed = 1; t := Ship.{speed = 1}; }\n"
+                        "    s.speed = speed;\n"
+                        "}\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    Array<Lsp_Rename_Hit> hits = {};
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 5), &hits), "");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 18), &hits),
+              "WRITTEN_IF main.rig:5:19, WRITTEN_IF main.rig:5:41");
     lsp_index_free(x);
     array_free(&hits);
     arena_free(&a);
@@ -698,22 +783,26 @@ TEST(lsp_rename_findings_modify) {
 }
 
 // A place two references share is one finding: the index doesn't promise
-// one reference a place, so the findings make sure.
+// one reference a place, so the findings make sure. And the findings come
+// by place, whatever the references' order: the server refuses with the
+// first.
 TEST(lsp_rename_findings_once) {
     Arena a = arena_make();
     Lsp_Index_Declaration field = {};
     field.name = str("x");
     field.kind = LSP_DECL_FIELD;
     field.scope = -1;
-    Lsp_Index_Reference references[] = {{0, 0, 7, 1, 1}, {0, 0, 7, 1, 1}};
+    Lsp_Index_Reference references[] = {{0, 0, 9, 1, 1}, {0, 0, 7, 1, 1}, {0, 0, 7, 1, 1}};
     Lsp_Index stand_in = {};
     stand_in.declarations = {&field, 1};
-    stand_in.references = {references, 2};
+    stand_in.references = {references, 3};
     Array<Lsp_Rename_Hit> hits = {};
     lsp_rename_findings(&a, &stand_in, 0, field.name, true, nullptr, &hits);
-    CHECK_EQ(hits.count, 1);
-    CHECK_EQ(hits.count == 1 ? hits[0].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
-    CHECK_EQ(hits.count == 1 ? hits[0].at : -1, 7);
+    CHECK_EQ(hits.count, 2);
+    CHECK_EQ(hits.count == 2 ? hits[0].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
+    CHECK_EQ(hits.count == 2 ? hits[0].at : -1, 7);
+    CHECK_EQ(hits.count == 2 ? hits[1].kind : LSP_REFUSE_NONE, LSP_REFUSE_DEPENDENT);
+    CHECK_EQ(hits.count == 2 ? hits[1].at : -1, 9);
     array_free(&hits);
     arena_free(&a);
 }
@@ -810,6 +899,18 @@ TEST(lsp_rename_settled) {
         // A file the index doesn't hold, -1, vouches for nothing.
         CHECK(!lsp_rename_settles(&stand_in, -1, &branch));
         CHECK(!lsp_rename_settles(other, -1, &branch));
+        // In a project file with no reference there (a member's, a field's
+        // name): a check that took the branch, the place in none of its #if
+        // branches not taken, settles it; one that didn't, the place in one
+        // of them, doesn't, and a generic's body is no such branch.
+        file.project = true;
+        reference.at++;
+        CHECK(lsp_rename_settles(&stand_in, 0, &branch));
+        Lsp_Index_Unchecked range = {0, false, branch.at - 1, branch.at + 5};
+        stand_in.unchecked = {&range, 1};
+        CHECK(!lsp_rename_settles(&stand_in, 0, &branch));
+        range.generic = true;
+        CHECK(lsp_rename_settles(&stand_in, 0, &branch));
     }
     lsp_index_free(one);
     lsp_index_free(other);
