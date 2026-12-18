@@ -454,6 +454,7 @@ TEST(lsp_calls_at) {
     // So is the one a cast's type is followed by.
     check_call("putchar(cast(s32) (n % |", "putchar", 0);
     check_call("f(a, cast(int) (b + |", "f", 1);
+    check_call("f(a, cast,trunc(int) (b + |", "f", 1);
     check_call("f :: (a: int, |", nullptr);
     // A call is closed by its ): the one around it answers.
     check_call("f(g(1), x|", "f", 1);
@@ -715,8 +716,8 @@ static const char *const COMP_INDEX =
     "{\"file\":0,\"range\":[M(19,11),M(27,1)],\"parent\":-1,\"names\":[[18,M(20,20)],[19,M(22,17)]]},"
     "{\"file\":0,\"range\":[M(21,16),M(21,37)],\"parent\":2,\"names\":[],"
     "\"implicit\":[[\"it\",\"*Ship\",6],[\"it_index\",\"int\",-1]]},"
-    "{\"file\":0,\"range\":[M(24,8),M(24,39)],\"parent\":2,\"names\":[],\"implicit\":[[\"it\",\"float32\",-1]]},"
-    "{\"file\":0,\"range\":[M(25,8),M(25,13)],\"parent\":2,\"names\":[]},"
+    "{\"file\":0,\"range\":[M(24,8),M(25,8)],\"parent\":2,\"names\":[],\"implicit\":[[\"it\",\"float32\",-1]]},"
+    "{\"file\":0,\"range\":[M(25,8),M(26,4)],\"parent\":2,\"names\":[]},"
     "{\"file\":0,\"range\":[M(31,63),M(34,1)],\"parent\":-1,"
     "\"names\":[[21,M(31,63)],[22,M(31,63)],[23,M(31,63)]]},"
     "{\"file\":0,\"range\":[M(32,17),M(32,32)],\"parent\":6,\"names\":[[24,M(32,17)]],"
@@ -859,6 +860,20 @@ TEST(lsp_visible_names_scopes) {
         CHECK_EQ(names[6].tier, LSP_TIER_TOP);
     }
     CHECK_EQ(comp_count(names, "mode"), 1);
+
+    // Just past the last statement of case .circle, where the next line's
+    // typing maps back to: still in the case, which runs on to the next
+    // 'case', its it the circle's.
+    lsp_visible_names(x, 0, comp_at(24, 39), false, &names);
+    CHECK(names.count > 0);
+    if (names.count > 0) {
+        CHECK_STR(names[0].name, "it");
+        CHECK_EQ(names[0].kind, LSP_NAME_IMPLICIT);
+        CHECK_STR(names[0].type, "float32");
+    }
+    // Before the switch's '}', the last case's, which has no it.
+    lsp_visible_names(x, 0, comp_at(25, 13), false, &names);
+    CHECK_EQ(comp_find(names, "it"), -1);
 
     // A local Mode hides the top level's; n isn't visible before its ';'.
     lsp_visible_names(x, 0, comp_at(38, 9), false, &names);
@@ -2041,7 +2056,10 @@ TEST(lsp_completion_not_the_word_itself) {
     // A check of `zeb`, typed alone on its line, declares a local zeb there
     // (the parser's recovery), its name the word itself: what the check
     // made of the word as typed, not a name it means. At its end, zebra
-    // alone, which the word matches.
+    // alone, which the word matches. The same once main.rig is opened
+    // (onSave: never checked) and a line typed above both: zeb's
+    // declaration, mapped to the text now, still starts where the word
+    // does, and zebra's data is at its place now.
     const char *main_text = "main :: () {\n    zebra := 1;\n    zeb\n}\n";
     Checks_Test t;
     checks_begin(&t, "lsp_completion_not_the_word_itself", "index");
@@ -2059,10 +2077,14 @@ TEST(lsp_completion_not_the_word_itself) {
                                      "\"at\":33,\"range\":[33,36],\"scope\":0,\"display\":\"zeb\"}],\"scopes\":["
                                      "{\"file\":0,\"range\":[11,38],\"parent\":-1,\"names\":[[1,28],[2,36]]}]}",
                                      STR_ARG(checks_index_file(&t.arena, t.main, main_text))));
-    checks_initialize(&t, "");
+    checks_initialize(&t, "\"check\":\"onSave\"");
     programs_run(t.server);
     Lsp_Completion_Item zebra = comp_item(&t, "zebra", LSP_ITEM_VARIABLE, "zebra: int", "0zebra", 2, 4, 7, t.main, 17);
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 2, 7)), nav_answer(&t, 3, comp_list(&t, false, &zebra, 1)));
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, main_text), lsp_milliseconds());
+    lsp_handle(t.server, checks_edit(&t.arena, t.main, 2, 1, 0, 1, 0, "    x := 2;\n"), lsp_milliseconds());
+    zebra = comp_item(&t, "zebra", LSP_ITEM_VARIABLE, "zebra: int", "0zebra", 3, 4, 7, t.main, 29);
+    CHECK_STR(nav_ask(&t, comp_request(&t.arena, 4, t.main, 3, 7)), nav_answer(&t, 4, comp_list(&t, true, &zebra, 1)));
     checks_end(&t);
 }
 
@@ -2211,10 +2233,12 @@ TEST(lsp_completion_module) {
 
 // Preload's module.rig as the server's tests have it: Allocator and
 // Context, with their fields, Preload's own (COMP_PRELOAD's first six
-// lines), and __state, an exported global whose name is the runtime's.
+// lines), allocator's with a comment, and __state, an exported global
+// whose name is the runtime's.
 static const char *const COMP_PRELOAD_FILE =
     "Allocator :: struct { proc: int; data: *void; }\n"
     "Context :: struct {\n"
+    "    // The allocator.\n"
     "    allocator: Allocator;\n"
     "    temporary_storage: *Temporary_Storage;\n"
     "    allocation_location: Source_Code_Location;\n"
@@ -2254,7 +2278,7 @@ TEST(lsp_completion_context) {
                       "temporary_storage: *Temporary_Storage; allocation_location: Source_Code_Location; }\","
                       "\"members\":[4,5,6]},"
                       "{\"name\":\"allocator\",\"kind\":\"field\",\"file\":1,\"at\":%lld,\"range\":[%lld,%lld],"
-                      "\"display\":\"allocator: Allocator\",\"type_declaration\":0},"
+                      "\"display\":\"allocator: Allocator\",\"comment\":[%lld,%lld],\"type_declaration\":0},"
                       "{\"name\":\"temporary_storage\",\"kind\":\"field\",\"file\":1,\"at\":%lld,"
                       "\"range\":[%lld,%lld],\"display\":\"temporary_storage: *Temporary_Storage\"},"
                       "{\"name\":\"allocation_location\",\"kind\":\"field\",\"file\":1,\"at\":%lld,"
@@ -2265,20 +2289,27 @@ TEST(lsp_completion_context) {
                       "\"visibility\":\"module\",\"display\":\"alloc :: 1\"}]}",
                       STR_ARG(comp_index_file(&t.arena, t.main, main_text, true, 0)),
                       STR_ARG(comp_index_file(&t.arena, preload, COMP_PRELOAD_FILE, false, 1)), p(0, 22), p(0, 22),
-                      p(0, 31), p(0, 33), p(0, 33), p(0, 44), p(1, 0), p(1, 0), p(5, 1), p(2, 4), p(2, 4), p(2, 24),
-                      p(3, 4), p(3, 4), p(3, 41), p(4, 4), p(4, 4), p(4, 45), p(6, 0), p(6, 0), p(6, 18), alloc_at,
-                      alloc_at, alloc_at + 10));
+                      p(0, 31), p(0, 33), p(0, 33), p(0, 44), p(1, 0), p(1, 0), p(6, 1), p(3, 4), p(3, 4), p(3, 24),
+                      p(2, 4), p(2, 21), p(4, 4), p(4, 4), p(4, 41), p(5, 4), p(5, 4), p(5, 45), p(7, 0), p(7, 0),
+                      p(7, 18), alloc_at, alloc_at, alloc_at + 10));
     checks_initialize(&t, "");
     programs_run(t.server);
     Lsp_Completion_Item fields[] = {
         comp_item(&t, "allocator", LSP_ITEM_FIELD, "allocator: Allocator", "00000000000", 1, 12, 12, preload,
-                  p(2, 4)),
+                  p(3, 4)),
         comp_item(&t, "temporary_storage", LSP_ITEM_FIELD, "temporary_storage: *Temporary_Storage", "00000000001", 1,
-                  12, 12, preload, p(3, 4)),
+                  12, 12, preload, p(4, 4)),
         comp_item(&t, "allocation_location", LSP_ITEM_FIELD, "allocation_location: Source_Code_Location", "00000000002",
-                  1, 12, 12, preload, p(4, 4)),
+                  1, 12, 12, preload, p(5, 4)),
     };
     CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 12)), nav_answer(&t, 3, comp_list(&t, false, fields, 3)));
+    // Resolving allocator, in Preload's module.rig, a read-only file the
+    // index lists, gives its comment, read there, as documentation.
+    String item = comp_item_json(&t, fields[0]);
+    CHECK_STR(nav_ask(&t, comp_resolve(&t.arena, 11, item)),
+              nav_answer(&t, 11, string_printf(&t.arena, STR_FMT ",\"documentation\":{\"kind\":\"plaintext\","
+                                                         "\"value\":\"The allocator.\"}}",
+                                               STR_ARG(string_slice(item, 0, item.count - 1)))));
     Lsp_Completion_Item allocator[] = {
         comp_item(&t, "proc", LSP_ITEM_FIELD, "proc: int", "00000000000", 2, 22, 22, preload, p(0, 22)),
         comp_item(&t, "data", LSP_ITEM_FIELD, "data: *void", "00000000001", 2, 22, 22, preload, p(0, 33)),
@@ -2309,7 +2340,7 @@ TEST(lsp_completion_context) {
     CHECK(!contains(str(underscore), "__state"));
     const char *built_in = "built into the language, for resizable arrays";
     Lsp_Completion_Item two[] = {
-        comp_item(&t, "__state", LSP_ITEM_VARIABLE, "__state: Allocator", "3__state", 3, 4, 6, preload, p(6, 0)),
+        comp_item(&t, "__state", LSP_ITEM_VARIABLE, "__state: Allocator", "3__state", 3, 4, 6, preload, p(7, 0)),
         comp_item(&t, "array_remove_ordered", LSP_ITEM_FUNCTION, built_in, "4array_remove_ordered", 3, 4, 6),
         comp_item(&t, "array_remove_unordered", LSP_ITEM_FUNCTION, built_in, "4array_remove_unordered", 3, 4, 6),
     };
@@ -2740,6 +2771,33 @@ TEST(lsp_signature_help_encodings) {
                              label);
     CHECK_STR(sig_encoded(&a, "lsp_signature_help_texts", "{}"), string_cstr(&a, expected));
     arena_free(&a);
+}
+
+TEST(lsp_completion_encodings) {
+    // An item's range, the word it replaces, in the units agreed: UTF-16's
+    // by default, where é is one, so sh, after it, is at characters 14 to
+    // 16; UTF-8's when the client offers them, where é is two, at 15 to 17.
+    const char *main_text = "main :: () {\n    s := \"\xc3\xa9\"; sh\n}\n";
+    const char *capabilities[] = {"{}", "{\"general\":{\"positionEncodings\":[\"utf-8\"]}}"};
+    for (s64 i = 0; i < 2; i++) {
+        Checks_Test t;
+        checks_begin(&t, "lsp_completion_encodings", "index");
+        programs_write(&t.arena, t.folder, "main.rig", main_text);
+        CHECK_EQ(nav_offset(main_text, 2, 1), 32);  // main's '}' ends there
+        checks_write_index(&t, "main",
+                           string_printf(&t.arena,
+                                         "{\"files\":[" STR_FMT "],\"declarations\":[{\"name\":\"main\",\"kind\":"
+                                         "\"procedure\",\"file\":0,\"at\":0,\"range\":[0,32],\"visibility\":"
+                                         "\"module\",\"display\":\"main :: ()\"}]}",
+                                         STR_ARG(checks_index_file(&t.arena, t.main, main_text))));
+        sig_initialize(&t, capabilities[i], "onSave");
+        programs_run(t.server);
+        Lsp_Completion_Item push =
+            comp_item(&t, "push_context", LSP_ITEM_KEYWORD, "", "5push_context", 1, 14 + i, 16 + i);
+        CHECK_STR(nav_ask(&t, comp_request(&t.arena, 3, t.main, 1, 16 + i)),
+                  nav_answer(&t, 3, comp_list(&t, false, &push, 1)));
+        checks_end(&t);
+    }
 }
 
 TEST(lsp_signature_help_value) {

@@ -294,7 +294,8 @@ static s32 lsp_open_before(const Lsp_Before *b, s32 from, s32 end) {
 
 // The commas at the depth of the `(` at `open` between it and token `end`:
 // a closed bracket inside is passed whole, and one open inside ends the
-// count, its commas being deeper.
+// count, its commas being deeper. The comma of `cast,trunc` is no
+// argument's.
 static s32 lsp_commas(const Lsp_Before *b, s32 open, s32 end) {
     s32 commas = 0;
     for (s32 i = open + 1; i < end; i++) {
@@ -302,11 +303,22 @@ static s32 lsp_commas(const Lsp_Before *b, s32 open, s32 end) {
         if (lsp_opens(t->kind)) {
             if (t->match < 0 || t->match >= end) break;
             i = t->match;
-        } else if (t->kind == TOKEN_COMMA) {
+        } else if (t->kind == TOKEN_COMMA && b->tokens.data[i - 1].kind != TOKEN_CAST) {
             commas++;
         }
     }
     return commas;
+}
+
+// Whether the `)` at `rparen` closes a cast's type: `cast(T)`, or
+// `cast,trunc(T)`, its modifier a name.
+static bool lsp_cast_type_end(const Lsp_Before *b, s32 rparen) {
+    const Lsp_Token *p = &b->tokens.data[rparen];
+    if (p->kind != TOKEN_RPAREN || p->match < 1) return false;
+    const Lsp_Token *t = b->tokens.data;
+    if (t[p->match - 1].kind == TOKEN_CAST) return true;
+    return p->match >= 3 && t[p->match - 1].kind == TOKEN_IDENT && t[p->match - 2].kind == TOKEN_COMMA &&
+           t[p->match - 3].kind == TOKEN_CAST;
 }
 
 // lsp_call_at for a cursor just before token `end`.
@@ -315,10 +327,10 @@ static bool lsp_call_before(const Lsp_Before *b, s32 end, Lsp_Call_At *out) {
         Token_Kind k = b->tokens.data[open].kind;
         if (k == TOKEN_LBRACE) return false;
         if (k == TOKEN_LPAREN && lsp_chain_end(b, open - 1)) {
-            // The `(` after a cast's type, `cast(s32) (n % `, is a group's,
-            // passed as one after a keyword is.
-            const Lsp_Token *p = &b->tokens.data[open - 1];
-            if (p->kind == TOKEN_RPAREN && p->match > 0 && b->tokens.data[p->match - 1].kind == TOKEN_CAST) continue;
+            // The `(` after a cast's type, `cast(s32) (n % ` or
+            // `cast,trunc(s32) (n % `, is a group's, passed as one after a
+            // keyword is.
+            if (lsp_cast_type_end(b, open - 1)) continue;
             // A call of something that is no chain, `(f)(x, `, has no
             // callee to name: the calls around it are no answer either.
             if (lsp_chain_head(b, open - 1) < 0) return false;

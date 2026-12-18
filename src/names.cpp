@@ -94,6 +94,11 @@ static String place_key(Position at, s32 bytes[3]) {
     return {(u8 *)bytes, 3 * (s64)sizeof(s32)};
 }
 
+// Whether place a is before place b, both in one file.
+static bool position_before(Position a, Position b) {
+    return a.line != b.line ? a.line < b.line : a.col < b.col;
+}
+
 // Declarations.
 
 // The name declaration `decl` declares, and its place in *at; {} for a node
@@ -237,6 +242,9 @@ struct Names_Walk {
     // visible from its scope's start. A clone's (a shadow's) variable is at
     // its generic's place, so it finds its generic's.
     Table<Position> statement_ends;
+    // Where each case's scope ends, by the case's place (place_key), as the
+    // second pass notes it (note_case_ends).
+    Table<Position> case_ends;
 };
 
 // Records a reference to `decl` where `name` is written at `at`, in the
@@ -522,6 +530,23 @@ static void load_string(Names *n, Ast_Load *load, Ast_File *file) {
     array_add(&n->strings, Name_String{load->path_pos, end - load->path_pos.col, target});
 }
 
+// Notes where the scope of each case of switch `s` ends, in the second pass
+// (Names_Walk.case_ends): at the next case's 'case', the last case's at the
+// switch's '}', so text typed after a case's last statement is in the
+// case's scope, as the language server's completion asks there. A switch
+// whose '}' was never read (Ast_Switch.end) ends its last case where the
+// case ends.
+static void note_case_ends(Names_Walk *w, Ast_Switch *s) {
+    bool closed = s->end.line && position_before(s->end, s->span_end);
+    for (s64 i = 0; i < s->cases.count; i++) {
+        Ast_Case *k = s->cases[i];
+        Position end = i + 1 < s->cases.count ? s->cases[i + 1]->start : closed ? s->end : k->span_end;
+        s32 bytes[3];
+        String key = place_key(k->pos, bytes);
+        if (!table_get(&w->case_ends, key)) table_put(&w->case_ends, string_copy(&w->n->arena, key), end);
+    }
+}
+
 // The references node itself makes, in the second pass.
 static void refer_node(Names_Walk *w, Ast *node) {
     switch (node->kind) {
@@ -605,6 +630,7 @@ static void refer_node(Names_Walk *w, Ast *node) {
         // A tagged union's case names its member (Ast_Case.member): .circle,
         // or Shape.circle, which links as any member.
         Ast_Switch *s = (Ast_Switch *)node;
+        note_case_ends(w, s);
         Ast_Struct *tagged = s->value ? struct_of(s->value->type) : nullptr;
         if (!tagged || !tagged->is_tagged) break;
         for (s64 i = 0; i < s->cases.count; i++) {
@@ -712,9 +738,11 @@ static void walk_program(Names_Walk *w, Ast_File *file) {
 // Scopes.
 
 // The range of the scope `owner` owns (names.h's Scopes): its body's for a
-// procedure with one, a for or a while, its statement's for a defer, its
-// own for any other. False for a node with no range.
-static bool scope_range(Ast *owner, Position *start, Position *end) {
+// procedure with one, a for or a while, its statement's for a defer, a
+// case's own, or its block's (a tagged union's `case;` scopes its block,
+// which starts at the 'case' too), on to where `case_ends` has it end
+// (note_case_ends), its own for any other. False for a node with no range.
+static bool scope_range(Table<Position> *case_ends, Ast *owner, Position *start, Position *end) {
     Ast *range = owner;
     switch (owner->kind) {
     case AST_PROC:
@@ -728,6 +756,11 @@ static bool scope_range(Ast *owner, Position *start, Position *end) {
     if (!range || range->start.line < 1 || range->span_end.line < 1) return false;
     *start = range->start;
     *end = range->span_end;
+    if (owner->kind == AST_CASE || owner->kind == AST_BLOCK) {
+        s32 bytes[3];
+        Position *noted = table_get(case_ends, place_key(owner->pos, bytes));
+        if (noted) *end = *noted;
+    }
     return true;
 }
 
@@ -736,6 +769,7 @@ static bool scope_range(Ast *owner, Position *start, Position *end) {
 // owners of one range are one scope.
 struct Scopes_Made {
     Names *n;
+    Table<Position> *case_ends;  // Names_Walk.case_ends
     Table<s32> by_range;
 };
 
@@ -752,7 +786,7 @@ static String range_key(Position start, Position end, s32 bytes[5]) {
 // range.
 static s32 scope_owned_by(Scopes_Made *made, Ast *owner) {
     Position start, end;
-    if (!owner || !scope_range(owner, &start, &end)) return -1;
+    if (!owner || !scope_range(made->case_ends, owner, &start, &end)) return -1;
     s32 bytes[5];
     s32 *found = table_get(&made->by_range, range_key(start, end, bytes));
     return found ? *found : -1;
@@ -764,7 +798,7 @@ static s32 scope_owned_by(Scopes_Made *made, Ast *owner) {
 static void make_scope(Scopes_Made *made, Kept_Scope kept) {
     Names *n = made->n;
     Position start, end;
-    if (!scope_range(kept.owner, &start, &end)) return;
+    if (!scope_range(made->case_ends, kept.owner, &start, &end)) return;
     s32 bytes[5];
     String key = range_key(start, end, bytes);
     if (table_get(&made->by_range, key)) return;
@@ -797,7 +831,7 @@ static Position visible_from(Names_Walk *w, Ast *decl, Position start) {
 // own scope (Name_Declaration.scope) is the first.
 static void make_scopes(Names_Walk *w, Ast_File *file) {
     Names *n = w->n;
-    Scopes_Made made = {n, {}};
+    Scopes_Made made = {n, &w->case_ends, {}};
     Table<bool> listed = {};  // each scope's declarations so far, by scope and declaration
     for (s64 i = 0; i < file->kept_scopes.count; i++) make_scope(&made, file->kept_scopes[i]);
     for (s64 i = 0; i < file->kept_declarations.count; i++) {
@@ -927,7 +961,7 @@ static void find_unchecked(Names *n, Ast_File *file) {
 
 void names_build(Names *n, Ast_File *file, Diagnostics *d) {
     n->d = d;
-    Names_Walk w = {n, false, 0, {}};
+    Names_Walk w = {n, false, 0, {}, {}};
     walk_program(&w, file);
     for (s64 i = 0; i < file->loads.count; i++) load_string(n, file->loads[i], file);
     w.references = true;
@@ -935,6 +969,7 @@ void names_build(Names *n, Ast_File *file, Diagnostics *d) {
     make_scopes(&w, file);
     find_unchecked(n, file);
     table_free(&w.statement_ends);
+    table_free(&w.case_ends);
 }
 
 s32 names_declaration_at(Names *n, Position at) {
@@ -1151,10 +1186,6 @@ struct Scope_Order {
     Names *n;
     s32 index;
 };
-
-static bool position_before(Position a, Position b) {
-    return a.line != b.line ? a.line < b.line : a.col < b.col;
-}
 
 static int compare_scopes(const void *x, const void *y) {
     const Scope_Order *a = (const Scope_Order *)x, *b = (const Scope_Order *)y;

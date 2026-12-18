@@ -17,7 +17,8 @@
 // not only those that start a statement; sh after a string with an é,
 // its range in UTF-16 units, the é one; and coun typed on a line before
 // count's statement, nothing, as count is declared below it, and on a
-// line after it, count.
+// line after it, count; it on a line typed after case .circle's last
+// token, the case's it, a float32, as the case runs on to the next one.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{"textDocument":{"completion":{"completionItem":{"documentationFormat":["markdown","plaintext"]}}}},"initializationOptions":{"check":"onSave"}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
@@ -68,5 +69,8 @@
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":29},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":25,"character":25}},"text":"\n    coun"}]}}
 {"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":26,"character":8}}}
 {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":30},"contentChanges":[{"range":{"start":{"line":25,"character":25},"end":{"line":26,"character":8}},"text":""}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":31},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":27,"character":21}},"text":"\n            it"}]}}
+{"jsonrpc":"2.0","id":20,"method":"textDocument/completion","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig"},"position":{"line":28,"character":14}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/completion/main.rig","version":32},"contentChanges":[{"range":{"start":{"line":27,"character":21},"end":{"line":28,"character":14}},"text":""}]}}
 {"jsonrpc":"2.0","id":99,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}

@@ -778,8 +778,10 @@ TEST(each_owner_keeps_its_scope) {
     // a for's (its iterator and it_index, from its body's start), a
     // defer's, one scope with its block's (one range), a while's, a
     // tagged case's (its it from the case's start, a local after its
-    // statement), and a generic's, by its shadow (its parameter and T from
-    // its body's start); a multiple declaration's names from its end.
+    // statement; it runs on to the next case's 'case', the last case's to
+    // the switch's '}'), and a generic's, by its shadow (its parameter and
+    // T from its body's start); a multiple declaration's names from its
+    // end.
     Arena a = arena_make();
     Indexed x;
     indexed(&a, "Mode :: enum { A; B :: A + 2; }\n"
@@ -806,8 +808,8 @@ TEST(each_owner_keeps_its_scope) {
               "7:17-7:38 in 5:12-15:2: i from 7:17, it_index from 7:17\n"
               "7:25-7:36 in 7:17-7:38: d from 7:34\n"
               "8:17-8:28 in 5:12-15:2: (none)\n"
-              "11:9-11:31 in 5:12-15:2: it from 11:9, k from 11:31\n"
-              "12:9-12:21 in 5:12-15:2: (none)\n");
+              "11:9-12:9 in 5:12-15:2: it from 11:9, k from 11:31\n"
+              "12:9-13:5 in 5:12-15:2: (none)\n");
     indexed_free(&x);
     arena_free(&a);
 }
@@ -815,7 +817,9 @@ TEST(each_owner_keeps_its_scope) {
 TEST(a_switchs_cases_keep_their_scopes) {
     // A switch that isn't tagged keeps a scope for each case, as a tagged
     // one does, a local in it visible from its statement's end, the switch
-    // itself none.
+    // itself none. Each case's runs on to the next case's 'case', the
+    // last's to the switch's '}': text typed after a case's last statement
+    // is in the case.
     Arena a = arena_make();
     Indexed x;
     indexed(&a,
@@ -828,8 +832,8 @@ TEST(a_switchs_cases_keep_their_scopes) {
             "}\n",
             &x);
     CHECK_STR(names_scopes_dump(&a, &x.n, 0), "1:12-7:2 in the top level: n from 2:12\n"
-                                              "4:9-4:24 in 1:12-7:2: k from 4:24\n"
-                                              "5:9-5:16 in 1:12-7:2: (none)\n");
+                                              "4:9-5:9 in 1:12-7:2: k from 4:24\n"
+                                              "5:9-6:5 in 1:12-7:2: (none)\n");
     indexed_free(&x);
     arena_free(&a);
 }

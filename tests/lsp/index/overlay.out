@@ -52,8 +52,8 @@ scope overlay/main.rig:19:16-19:27 parent 17:26 z 19:18 from 19:25
 scope overlay/main.rig:25:32-29:2 parent - xs 25:14 from 25:32, t 26:5 from 26:12
 scope overlay/main.rig:27:12-27:35 parent 25:32 implicit it "int", it_index "int"
 scope overlay/main.rig:33:34-39:2 parent - s 33:13 from 33:34
-scope overlay/main.rig:35:9-35:33 parent 33:34 implicit it "float32"
-scope overlay/main.rig:36:9-36:32 parent 33:34 implicit it "int"
+scope overlay/main.rig:35:9-36:9 parent 33:34 implicit it "float32"
+scope overlay/main.rig:36:9-37:5 parent 33:34 implicit it "int"
 type overlay/main.rig:11:5-11:8 "float32"
 type overlay/main.rig:19:8-19:11 "float32"
 type overlay/main.rig:20:12-20:20 "float32"

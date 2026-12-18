@@ -235,8 +235,8 @@ struct Lsp_Call_At {
 // search (a block or a literal: no call), a `(` after a name, `)`, `]`,
 // the `*` of `.*` or `context` is the call (false when no chain ends
 // there), and a `(` after anything else (a keyword, an operator, `::`, a
-// cast's `cast(T)`) is a group or a parameter list, passed. False with no
-// call.
+// cast's `cast(T)` or `cast,trunc(T)`) is a group or a parameter list,
+// passed. False with no call.
 bool lsp_call_at(const Lsp_Before *b, Lsp_Call_At *out);
 
 // Rig's directives (spec 2.7), with their '#', in the spec's order.
