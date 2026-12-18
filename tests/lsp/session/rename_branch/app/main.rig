@@ -1,0 +1,4 @@
+#load "../lib/x.rig";
+PLAT :: false;
+#if PLAT { #load "../plat/x.rig"; }
+main :: () { n := depth + width; }

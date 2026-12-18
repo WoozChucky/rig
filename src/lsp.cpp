@@ -4391,6 +4391,51 @@ struct Lsp_Rename_Unread {
     String where;
 };
 
+// lsp_rename_unread's reading of one file, `key` and `path` its own: its
+// text, an open document's or the disk's (read into `texts`, which the
+// caller resets), and in it the first use of each of `names` (the old name,
+// then the new one, empty for none), kept in found[n] when its file comes
+// first by key; `branch`, whether an answer lists it among its unchecked
+// files (WRITTEN_IF). A file gone since holds no use; one that's there but
+// can't be read may use either name: UNREADABLE, among the old name's.
+static void lsp_rename_unread_file(Lsp_Server *s, Lsp_Lookups *l, Arena *texts, String key, String path, bool branch,
+                                   const String names[2], Lsp_Rename_Unread found[2]) {
+    String text = {};
+    s64 d = lsp_document_of_key(s, key);
+    if (d >= 0) {
+        text = String{s->documents[d].text.data, s->documents[d].text.count};
+    } else if (!os_read_file(texts, path, &text)) {
+        File_Kind kind = os_file_kind(path);
+        if (kind != FILE_KIND_FILE && !(kind == FILE_KIND_LINK && os_is_file(path))) return;
+        Lsp_Rename_Unread *best = &found[0];
+        if (best->kind != LSP_REFUSE_NONE && lsp_key_order(key, best->key) > 0) return;
+        best->key = string_copy(&s->scratch, key);
+        best->at = -1;
+        best->kind = LSP_REFUSE_UNREADABLE;
+        // Copied: under no workspace folder, the name is the path itself,
+        // which the caller's freeing may free.
+        best->where = string_copy(&s->scratch, lsp_rename_file_name(s, best->key, path));
+        return;
+    }
+    for (s32 n = 0; n < 2; n++) {
+        if (names[n].count == 0) continue;
+        s64 at = lsp_rename_first_use(texts, text, names[n]);
+        if (at < 0) continue;
+        Lsp_Rename_Unread *best = &found[n];
+        if (best->kind != LSP_REFUSE_NONE && lsp_key_order(key, best->key) > 0) continue;
+        best->key = string_copy(&s->scratch, key);
+        best->at = at;
+        if (branch) {
+            best->kind = LSP_REFUSE_WRITTEN_IF;
+        } else if (lsp_rename_excluded(s, path)) {
+            best->kind = LSP_REFUSE_WRITTEN_EXCLUDED;
+        } else {
+            best->kind = LSP_REFUSE_WRITTEN_UNREAD;
+        }
+        best->where = lsp_rename_where(s, l, best->key, path, text, at);
+    }
+}
+
 // The project's .rig files no check read (design, section 5: a name
 // "written where no check knows what it means"), for a rename of D,
 // declared in the file at `path`, whose name can mean it in every project
@@ -4406,11 +4451,15 @@ struct Lsp_Rename_Unread {
 // can't mean D; and one that the answer of a program that reads D's file
 // lists among its unchecked files and none of theirs among its files,
 // whatever other programs read it, as only an #if branch not taken loads
-// it there: its text, an open document's or the disk's, holding
-// `old_name` as a name (lsp_rename_first_use) refuses. The refusal names
-// the first such use, by file key and place: one in a file an answer lists
-// among its unchecked files, which only an #if branch not taken loads,
-// WRITTEN_IF; one the exclude setting leaves out (lsp_rename_excluded),
+// it there; and, outside those projects, each file of the closure of a
+// program that reads D's file, as the scan has it, that none of their
+// answers lists (`#load "../plat/linux.rig";` in a branch not taken,
+// which an index's unchecked files leave out, being outside its project).
+// Its text, an open document's or the disk's, holding `old_name` as a name
+// (lsp_rename_first_use) refuses. The refusal names the first such use,
+// by file key and place: one in a file an answer lists among its unchecked
+// files, or outside the projects in such a closure, which only an #if
+// branch not taken loads, WRITTEN_IF; one the exclude setting leaves out (lsp_rename_excluded),
 // WRITTEN_EXCLUDED; any other, under no workspace folder or one of a
 // program whose check hasn't read it, WRITTEN_UNREAD. A file that's there
 // but can't be read may use either name: it refuses as the old name's
@@ -4479,56 +4528,41 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
         if (!reads && !lsp_rename_closure_known(s, p)) continue;
         for (s64 f = 0; f < p->files.count; f++) table_put(reads ? &readers : &others, p->files[f], true);
     }
-    array_free(&ids);
     // The first use of each name in the files left, each file's text read
     // into an arena of its own, reset for the next.
     Lsp_Rename_Unread found[2] = {{{}, -1, LSP_REFUSE_NONE, {}}, {{}, -1, LSP_REFUSE_NONE, {}}};
     String names[2] = {old_name, new_name};
     Arena texts = arena_make();
+    Table<bool> walked_keys = {};
     for (s64 i = 0; i < walked.files.count; i++) {
         // One a reader's #if branch not taken loads, which no reader's
         // index lists, no rule reads, though another program's index lists
         // it or only other programs hold it.
         const Scanned_File *f = walked.files[i];
+        table_put(&walked_keys, f->key, true);
         bool held = table_get(&listed, f->key) || (table_get(&others, f->key) && !table_get(&readers, f->key));
         if (held && (!table_get(&branch, f->key) || table_get(&read, f->key))) continue;
         arena_reset(&texts);
-        String text = {};
-        s64 d = lsp_document_of_key(s, f->key);
-        if (d >= 0) {
-            text = String{s->documents[d].text.data, s->documents[d].text.count};
-        } else if (!os_read_file(&texts, f->path, &text)) {
-            // One gone since the walk holds no use; one still there may.
-            File_Kind kind = os_file_kind(f->path);
-            if (kind != FILE_KIND_FILE && !(kind == FILE_KIND_LINK && os_is_file(f->path))) continue;
-            Lsp_Rename_Unread *best = &found[0];
-            if (best->kind != LSP_REFUSE_NONE && lsp_key_order(f->key, best->key) > 0) continue;
-            best->key = string_copy(&s->scratch, f->key);
-            best->at = -1;
-            best->kind = LSP_REFUSE_UNREADABLE;
-            // Copied: under no workspace folder, the name is f->path itself,
-            // which the walk's freeing frees.
-            best->where = string_copy(&s->scratch, lsp_rename_file_name(s, best->key, f->path));
-            continue;
-        }
-        for (s32 n = 0; n < 2; n++) {
-            if (names[n].count == 0) continue;
-            s64 at = lsp_rename_first_use(&texts, text, names[n]);
-            if (at < 0) continue;
-            Lsp_Rename_Unread *best = &found[n];
-            if (best->kind != LSP_REFUSE_NONE && lsp_key_order(f->key, best->key) > 0) continue;
-            best->key = string_copy(&s->scratch, f->key);
-            best->at = at;
-            if (table_get(&unchecked, f->key)) {
-                best->kind = LSP_REFUSE_WRITTEN_IF;
-            } else if (lsp_rename_excluded(s, f->path)) {
-                best->kind = LSP_REFUSE_WRITTEN_EXCLUDED;
-            } else {
-                best->kind = LSP_REFUSE_WRITTEN_UNREAD;
-            }
-            best->where = lsp_rename_where(s, l, best->key, f->path, text, at);
+        lsp_rename_unread_file(s, l, &texts, f->key, f->path, table_get(&unchecked, f->key) != nullptr, names,
+                               found);
+    }
+    // And a file of a reader's closure, as the scan has it, that the walk
+    // didn't reach and no reader's index lists: one an #if branch not taken
+    // loads from outside the projects walked (`#load "../plat/linux.rig";`),
+    // which the index's unchecked files leave out too.
+    for (s64 i = 0; i < ids.count; i++) {
+        const Lsp_Program *p = lsp_find_program(s, ids[i]);
+        for (s64 f = 0; p && f < p->files.count; f++) {
+            String key = p->files.data[f];
+            Scanned_File **file = table_get(&s->workspace.files, key);
+            if (!file || !*file || table_get(&walked_keys, key) || table_get(&read, key)) continue;
+            table_put(&walked_keys, key, true);
+            arena_reset(&texts);
+            lsp_rename_unread_file(s, l, &texts, key, (*file)->path, true, names, found);
         }
     }
+    table_free(&walked_keys);
+    array_free(&ids);
     arena_free(&texts);
     table_free(&listed);
     table_free(&unchecked);

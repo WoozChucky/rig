@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"inlayHintProvider":true,"renameProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":2,"result":null}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"'depth' is also written at plat/x.rig:1, in an #if branch not checked here"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32803,"message":"'plat_depth' is also written at plat/x.rig:1, in an #if branch not checked here"}}
+{"jsonrpc":"2.0","id":5,"result":{"changes":{"@SESSIONS@/rename_branch/app/main.rig":[{"range":{"start":{"line":3,"character":26},"end":{"line":3,"character":31}},"newText":"extent"}],"@SESSIONS@/rename_branch/lib/x.rig":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":5}},"newText":"extent"}]}}}
+{"jsonrpc":"2.0","id":99,"result":null}
