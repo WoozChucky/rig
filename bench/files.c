@@ -38,8 +38,8 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned short u16;
 
+// An open file: the handle alone, as Basic's File holds only it.
 typedef struct {
-    int write;
     void *handle;
 } file_t;
 
@@ -84,7 +84,7 @@ static s64 string_length(const char *s) {
 }
 
 static file_t file_open(const char *path, int write) {
-    file_t file = {write, 0};
+    file_t file = {0};
     u16 *wide = to_wide_path(path, string_length(path));
     if (wide == 0) return file;
     u32 access = GENERIC_READ;
@@ -171,7 +171,7 @@ static char *to_c_string(const char *path) {
 }
 
 static file_t file_open(const char *path, int write) {
-    file_t file = {write, 0};
+    file_t file = {0};
     char *c_path = to_c_string(path);
     if (c_path == 0) return file;
     void *handle = fopen(c_path, write ? "wb" : "rb");
@@ -255,7 +255,10 @@ int main(void) {
     }
     file_close(file);
 
-    delete_file(PATH);
+    if (!delete_file(PATH)) {
+        printf("delete failed\n");
+        return 1;
+    }
     printf("%lld\n", total);
     printf("%llu\n", sum);
     return 0;

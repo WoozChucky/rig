@@ -7,6 +7,9 @@
 // on each host.
 #import "Basic";
 
+// C's exit, which ends the program at once with status.
+exit :: (status: s32) #foreign libc;
+
 PATH :: "bench/.out/files.data";
 CHUNK :: 65536;
 CHUNKS :: 4096;
@@ -17,7 +20,7 @@ main :: () {
     file, opened := file_open(PATH, .WRITE);
     if !opened {
         print("cannot write {}\n", PATH);
-        return;
+        exit(1);
     }
     for k: 0..CHUNKS - 1 {
         set_memory(buffer, cast,trunc(u8) k, CHUNK);
@@ -26,7 +29,7 @@ main :: () {
         chunk.count = CHUNK;
         if !file_write(file, chunk) {
             print("write failed\n");
-            return;
+            exit(1);
         }
     }
     file_close(file);
@@ -34,7 +37,7 @@ main :: () {
     file, opened = file_open(PATH, .READ);
     if !opened {
         print("cannot read {}\n", PATH);
-        return;
+        exit(1);
     }
     view : []u8;
     view.data = buffer;
@@ -51,7 +54,10 @@ main :: () {
     }
     file_close(file);
 
-    delete_file(PATH);
+    if !delete_file(PATH) {
+        print("delete failed\n");
+        exit(1);
+    }
     print("{}\n", total);
     print("{}\n", sum);
 }
