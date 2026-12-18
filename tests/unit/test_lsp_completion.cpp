@@ -2,7 +2,8 @@
 // inlay hints read (src/lsp_completion.h, issue #314), apart from the
 // server. The text before the cursor, lexed: whether the cursor is in a
 // comment (a nested one too) or a string, the word typed and a directive's
-// '#', the tokens' offsets past a byte-order mark, and brackets matched.
+// '#', the tokens' offsets past a byte-order mark, and brackets matched;
+// and a whole text lexed, as rename reads it (issue #315).
 // What is completed there, as the lexer sees it: a statement's start, the
 // names, the members after a chain's `.` (one on the line before the word
 // too, after `.*` and `context`), nothing after `1.`, in a number or in a
@@ -15,7 +16,8 @@
 // for's implicit names, the members a using parameter brings, a local
 // hiding a top-level name; the top level's tiers, a module's names hidden
 // from its importers, the runtime's `__` names, the built-in names; an #if
-// branch not taken; declarations' types; chains' types by name and by the
+// branch not taken; every declaration of chosen names, none hidden, a
+// using field's at each depth; declarations' types; chains' types by name and by the
 // check's evidence, untouched or not; members of structs through using, of
 // arrays and strings, of enums and tagged unions as a `.` after a name and
 // a bare `.` list them, of Operating_System and of a module; the procedure
@@ -228,6 +230,62 @@ TEST(lsp_before_brackets) {
         CHECK_EQ(b.tokens[4].match, -1);
     }
     lsp_before_free(&b);
+    arena_free(&a);
+}
+
+// Checks token `i` of `tokens`: its kind, its bytes [start, end), and its
+// partner (-1 for none).
+static void check_token(Array<Lsp_Token> tokens, s64 i, Token_Kind kind, s64 start, s64 end, s32 match = -1) {
+    CHECK(i < tokens.count);
+    if (i >= tokens.count) return;
+    CHECK_EQ(tokens[i].kind, kind);
+    CHECK_EQ(tokens[i].start, start);
+    CHECK_EQ(tokens[i].end, end);
+    CHECK_EQ(tokens[i].match, match);
+}
+
+TEST(lsp_tokens_whole_text) {
+    Arena a = arena_make();
+    Array<Lsp_Token> tokens = {};
+
+    // Every token, none for the comment, brackets matched; a string's
+    // bytes are its quotes' too.
+    lsp_tokens(&a, str("a.b(c) // d\n\"e\" f"), &tokens);
+    CHECK_EQ(tokens.count, 8);
+    check_token(tokens, 0, TOKEN_IDENT, 0, 1);
+    check_token(tokens, 1, TOKEN_DOT, 1, 2);
+    check_token(tokens, 2, TOKEN_IDENT, 2, 3);
+    check_token(tokens, 3, TOKEN_LPAREN, 3, 4, 5);
+    check_token(tokens, 4, TOKEN_IDENT, 4, 5);
+    check_token(tokens, 5, TOKEN_RPAREN, 5, 6, 3);
+    check_token(tokens, 6, TOKEN_STRING, 12, 15);
+    check_token(tokens, 7, TOKEN_IDENT, 16, 17);
+    if (tokens.count == 8) {
+        CHECK_STR(tokens[2].text, "b");
+        CHECK_STR(tokens[7].text, "f");
+    }
+
+    // A text that ends in a name, with no line break after it: the name is
+    // a token, not a word typed as lsp_before takes it. The tokens are
+    // cleared first.
+    lsp_tokens(&a, str("x := count"), &tokens);
+    CHECK_EQ(tokens.count, 3);
+    check_token(tokens, 2, TOKEN_IDENT, 5, 10);
+    if (tokens.count == 3) CHECK_STR(tokens[2].text, "count");
+
+    // A byte-order mark: every offset counts its three bytes.
+    lsp_tokens(&a, str("\xEF\xBB\xBF" "a.b(c) // d\n\"e\" f"), &tokens);
+    CHECK_EQ(tokens.count, 8);
+    check_token(tokens, 0, TOKEN_IDENT, 3, 4);
+    check_token(tokens, 3, TOKEN_LPAREN, 6, 7, 5);
+    check_token(tokens, 6, TOKEN_STRING, 15, 18);
+    check_token(tokens, 7, TOKEN_IDENT, 19, 20);
+
+    // An empty text has none.
+    lsp_tokens(&a, str(""), &tokens);
+    CHECK_EQ(tokens.count, 0);
+
+    array_free(&tokens);
     arena_free(&a);
 }
 
@@ -1129,6 +1187,133 @@ TEST(lsp_visible_names_untaken_branch) {
     check_name(names, "h", LSP_TIER_TOP, LSP_NAME_DECLARATION, 3);
     check_name(names, "g", LSP_TIER_TOP, LSP_NAME_DECLARATION, 0);
     CHECK(comp_find(names, "h") < comp_find(names, "g"));
+    array_free(&names);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+// Checks name `i` of `names`: its name, tier, kind and declaration.
+static void check_named(Array<Lsp_Name> names, s64 i, const char *name, Lsp_Tier tier, Lsp_Name_Kind kind,
+                        s32 declaration) {
+    CHECK(i < names.count);
+    if (i >= names.count) return;
+    CHECK_STR(names[i].name, name);
+    CHECK_EQ(names[i].tier, tier);
+    CHECK_EQ(names[i].kind, kind);
+    CHECK_EQ(names[i].declaration, declaration);
+}
+
+TEST(lsp_visible_named_every_declaration) {
+    Arena a = arena_make();
+    Lsp_Index *x = comp_index(&a);
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Array<Lsp_Name> names = {};
+    Array<String> wanted = {};
+
+    // In shadow's body, where a local Mode hides the top level's: both,
+    // the local first.
+    array_add(&wanted, str("Mode"));
+    lsp_visible_named(x, 0, comp_at(38, 9), wanted, &names);
+    CHECK_EQ(names.count, 2);
+    check_named(names, 0, "Mode", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 26);
+    check_named(names, 1, "Mode", LSP_TIER_TOP, LSP_NAME_DECLARATION, 1);
+
+    // Two names at once: the three in the walk's order.
+    array_add(&wanted, str("steer"));
+    lsp_visible_named(x, 0, comp_at(38, 9), wanted, &names);
+    CHECK_EQ(names.count, 3);
+    check_named(names, 0, "Mode", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 26);
+    check_named(names, 1, "Mode", LSP_TIER_TOP, LSP_NAME_DECLARATION, 1);
+    check_named(names, 2, "steer", LSP_TIER_TOP, LSP_NAME_DECLARATION, 13);
+
+    // A name nothing there declares: none, the names cleared first.
+    wanted.count = 0;
+    array_add(&wanted, str("nothing"));
+    lsp_visible_named(x, 0, comp_at(38, 9), wanted, &names);
+    CHECK_EQ(names.count, 0);
+
+    // A built-in name.
+    wanted.count = 0;
+    array_add(&wanted, str("int"));
+    lsp_visible_named(x, 0, comp_at(38, 9), wanted, &names);
+    CHECK_EQ(names.count, 1);
+    check_named(names, 0, "int", LSP_TIER_BUILT_IN, LSP_NAME_BUILT_IN_TYPE, -1);
+
+    // The program's Entity and Preload's, which it hides, both; and
+    // Preload's `__` names, which lsp_visible_names leaves out unless asked;
+    // in the walk's order, Preload's in its declarations'.
+    wanted.count = 0;
+    array_add(&wanted, str("Entity"));
+    array_add(&wanted, str("__malloc"));
+    lsp_visible_named(x, 0, comp_at(18, 0), wanted, &names);
+    CHECK_EQ(names.count, 3);
+    check_named(names, 0, "Entity", LSP_TIER_TOP, LSP_NAME_DECLARATION, 4);
+    check_named(names, 1, "__malloc", LSP_TIER_PRELOAD, LSP_NAME_DECLARATION, 33);
+    check_named(names, 2, "Entity", LSP_TIER_PRELOAD, LSP_NAME_DECLARATION, 34);
+
+    // In steer's body, its parameter mode and Ship's field mode, which the
+    // parameter hides (spec 3.21): both, the parameter first.
+    wanted.count = 0;
+    array_add(&wanted, str("mode"));
+    lsp_visible_named(x, 0, comp_at(15, 4), wanted, &names);
+    CHECK_EQ(names.count, 2);
+    check_named(names, 0, "mode", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 15);
+    check_named(names, 1, "mode", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 8);
+
+    // lsp_visible_names at the same place still gives one Mode.
+    lsp_visible_names(x, 0, comp_at(38, 9), false, &names);
+    check_name(names, "Mode", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 26);
+
+    array_free(&wanted);
+    array_free(&names);
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+TEST(lsp_visible_named_using_depths) {
+    // f :: (using a: *A) with A :: struct { x: int; using e: E; } and
+    // E :: struct { x: float; }, its body [50, 100): A's own x hides E's,
+    // one using away (spec 3.21); both are listed, the nearer first.
+    Arena a = arena_make();
+    Lsp_Index *x = nav_read(&a, str("{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,"
+                                    "\"module\":0}],"
+                                    "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
+                                    "\"declarations\":["
+                                    "{\"name\":\"A\",\"kind\":\"struct\",\"file\":0,\"at\":0,\"range\":[0,9],"
+                                    "\"visibility\":\"export\",\"display\":\"A :: struct { x: int; using e: E; }\","
+                                    "\"members\":[1,2]},"
+                                    "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":1,\"range\":[1,2],"
+                                    "\"display\":\"x: int\"},"
+                                    "{\"name\":\"e\",\"kind\":\"field\",\"file\":0,\"at\":3,\"range\":[3,4],"
+                                    "\"display\":\"e: E\",\"type_declaration\":3,\"using\":true},"
+                                    "{\"name\":\"E\",\"kind\":\"struct\",\"file\":0,\"at\":10,\"range\":[10,19],"
+                                    "\"visibility\":\"export\",\"display\":\"E :: struct { x: float; }\","
+                                    "\"members\":[4]},"
+                                    "{\"name\":\"x\",\"kind\":\"field\",\"file\":0,\"at\":11,\"range\":[11,12],"
+                                    "\"display\":\"x: float\"},"
+                                    "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,100],"
+                                    "\"visibility\":\"export\",\"display\":\"f :: (using a: *A)\"},"
+                                    "{\"name\":\"a\",\"kind\":\"parameter\",\"file\":0,\"at\":38,\"range\":[36,42],"
+                                    "\"scope\":0,\"display\":\"a: *A\",\"type_declaration\":0,\"using\":true}],"
+                                    "\"scopes\":[{\"file\":0,\"range\":[50,100],\"parent\":-1,\"names\":[[6,50]]}]}"));
+    if (!x) {
+        arena_free(&a);
+        return;
+    }
+    Array<Lsp_Name> names = {};
+    Array<String> wanted = {};
+    array_add(&wanted, str("x"));
+    lsp_visible_named(x, 0, 60, wanted, &names);
+    CHECK_EQ(names.count, 2);
+    check_named(names, 0, "x", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 1);
+    check_named(names, 1, "x", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 4);
+    // lsp_visible_names gives the nearer alone.
+    lsp_visible_names(x, 0, 60, false, &names);
+    check_name(names, "x", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 1);
+    array_free(&wanted);
     array_free(&names);
     lsp_index_free(x);
     arena_free(&a);

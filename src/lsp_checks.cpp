@@ -148,6 +148,11 @@ bool checks_idle(const Checks *c) {
     return true;
 }
 
+Check_State checks_state(const Checks *c, s64 program) {
+    s64 i = checks_find(c, program);
+    return i < 0 ? CHECK_IDLE : c->programs.data[i].state;
+}
+
 void checks_free(Checks *c) {
     array_free(&c->programs);
     array_free(&c->actions);

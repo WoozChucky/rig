@@ -54,6 +54,12 @@
 // And inlay hints' JSON. They read no text before a cursor: lsp.cpp finds
 // each `x := value` declaration the index has a type for (its "inferred"),
 // still as the check read it, and gives its type and place here.
+//
+// Rename (issue #315) reads two of these too: a whole text's tokens
+// (lsp_tokens), where a name written in a comment or a string is none, and
+// the declarations of chosen names visible at a place, none hidden
+// (lsp_visible_named), to see what a name means there and what it would
+// mean once another is renamed.
 
 #pragma once
 
@@ -72,12 +78,13 @@ enum Lsp_Inside {
     LSP_IN_STRING,
 };
 
-// One token before the cursor: its kind, its bytes [start, end) in the text
-// (text: those bytes, a directive's with its '#'), and, for a bracket ( )
-// [ ] { }, the index of its partner among the tokens: -1 for one with
-// none, an opening one not closed before the word (or given up, see
-// lsp_before), or a closing one with no opening one of its kind still open
-// before it.
+// One token of a text (before the cursor, or the whole text, lsp_tokens):
+// its kind, its bytes [start, end) in the text (text: those bytes, a
+// directive's with its '#', a string's with its quotes), and, for a bracket
+// ( ) [ ] { }, the index of its partner among the tokens: -1 for one with
+// none, an opening one not closed before the word or the text's end (or
+// given up, see lsp_before), or a closing one with no opening one of its
+// kind still open before it.
 struct Lsp_Token {
     Token_Kind kind;
     s64 start, end;
@@ -122,6 +129,17 @@ struct Lsp_Before {
 // strings are allocated in `a`.
 void lsp_before(Arena *a, String text, s64 offset, Lsp_Before *out);
 void lsp_before_free(Lsp_Before *b);
+
+// Every token of `text`, the whole of it, into *out (cleared first), as
+// lsp_before reads the text before the word: Rig's lexer's tokens,
+// TOKEN_ERRORs included, the end of the file left out, so a comment is in
+// none and a string is one; each [start, end) by Rig's lines, a byte-order
+// mark's three bytes counted; brackets matched. A name that ends the text
+// is a token like any other. Rename (issue #315) reads a file's names
+// this way, never one in a comment or a string. Their texts point into
+// `text`; *out is on the heap, the caller's to free. Decoded strings are
+// allocated in `a`.
+void lsp_tokens(Arena *a, String text, Array<Lsp_Token> *out);
 
 // What completion lists at the cursor.
 enum Lsp_Completion_Kind {
@@ -318,6 +336,20 @@ struct Lsp_Name {
 //   (types.cpp's NAMED_TYPES), the built-in procedures (checker.cpp's
 //   BUILTIN_PROCEDURES, size_of and type_info), OS and Operating_System.
 void lsp_visible_names(const Lsp_Index *x, s32 file, s64 offset, bool with_double_underscore, Array<Lsp_Name> *out);
+
+// The declarations of `names` visible at `offset` of file `file` of `x`
+// into *out (cleared first): lsp_visible_names' walk, the `__` names
+// included, keeping only the names among `names`, every one of them, none
+// hidden: a scope's `x` and an outer scope's both, the inner first; a
+// parameter and the field of its name a `using` parameter brings, and a
+// field reached at each depth of `using` fields; the file's `Entity` and
+// Preload's; two imported modules' `y` both, in the walk's order. So the
+// first of each name is the one lsp_visible_names gives, what the name
+// means there, and the rest what it would mean were the nearer ones gone
+// or renamed (rename, issue #315, asks this for the old name and the new
+// one at once). Implicit and built-in names are listed as
+// lsp_visible_names lists them.
+void lsp_visible_named(const Lsp_Index *x, s32 file, s64 offset, Array<String> names, Array<Lsp_Name> *out);
 
 // The first of `names` named `name`, the nearest; null for none.
 const Lsp_Name *lsp_find_name(Array<Lsp_Name> names, String name);
