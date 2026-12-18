@@ -113,11 +113,10 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         // says why it can't load it. One that can't be read is taken as it
         // is, its copy saying why with the system's reason (link.cpp), as
         // a #run's loader does.
-        // macOS: no #run loads a library there yet, so run_file is empty.
         bool read = true;
         files->not_elf = !host->windows && !host->macos && !is_elf_file(dynamic_path, &read) && read;
         if (!files->not_elf) files->dynamic_file = dynamic_path;
-        if (!host->macos) files->run_file = dynamic_path;
+        files->run_file = dynamic_path;
     }
 }
 

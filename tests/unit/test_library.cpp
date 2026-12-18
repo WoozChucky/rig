@@ -608,7 +608,7 @@ TEST(system_library_windows) {
 
 TEST(library_find_takes_macos_names) {
     // macOS's names: DIR/libBASE.a and DIR/libBASE.dylib, a .so beside them
-    // no matter. Nothing a #run loads yet.
+    // no matter. A #run loads the dylib.
     Arena a = arena_make();
     String dir = library_test_directory(&a, "library_find_takes_macos_names");
     Library_Host host = {};
@@ -627,7 +627,7 @@ TEST(library_find_takes_macos_names) {
     CHECK_STR(files.static_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.a")));
     CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.dylib")));
     CHECK(!files.not_elf);
-    CHECK_STR(files.run_file, "");
+    CHECK_STR(files.run_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.dylib")));
     array_free(&files.looked);
     arena_free(&a);
 }
