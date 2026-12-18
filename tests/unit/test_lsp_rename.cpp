@@ -23,7 +23,8 @@
 // server, with test_lsp_checks.cpp's stand-in child answering indexes
 // checked here: a rename waits for the check an edit asked for, and is
 // answered after it; cancelled while it waits; past its deadline; its
-// document edited while it waits; with checking off; a check it asked for
+// document edited while it waits; with checking off, after an edit and
+// with nothing edited since the last check; a check it asked for
 // that gives no index; shutdown while it waits; and params that aren't a
 // rename's, a new name that isn't one refused before any wait. Last, the
 // project's files no index lists: one no program reads that uses the old
@@ -1855,6 +1856,23 @@ TEST(lsp_rename_checking_off) {
     lsp_handle(t.server, checks_change(&t.arena, t.main, 2, RENAME_SERVER_EDITED), now);
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")),
               rename_refused(&t, 3, "rename reads the last checks, and checking is off"));
+    CHECK_EQ(t.server->waiting.count, 0);
+    checks_end(&t);
+}
+
+TEST(lsp_rename_checking_turned_off) {
+    // Checked, then check turned off, with nothing edited: the last check
+    // still holds the texts now, so the rename is answered from it at once.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_checking_turned_off", "0", "");
+    CHECK_EQ(t.seen.count, 1);
+    lsp_handle(t.server, programs_configuration(&t.arena, "{\"check\":\"off\"}"), lsp_milliseconds());
+    String edits = string_printf(&t.arena,
+                                 "{\"changes\":{\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"extent\"}],\"" STR_FMT
+                                 "\":[{\"range\":%s,\"newText\":\"extent\"}]}}",
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.main)), nav_range(&t.arena, 1, 18, 1, 22),
+                                 STR_ARG(lsp_uri_from_path(&t.arena, t.world)), nav_range(&t.arena, 0, 0, 0, 4));
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")), nav_answer(&t, 3, edits));
     CHECK_EQ(t.server->waiting.count, 0);
     checks_end(&t);
 }
