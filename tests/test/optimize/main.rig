@@ -1,0 +1,11 @@
+#import "Testing";
+
+// With --optimize the test program is optimised, as rig build --optimize
+// would build it, and its tests pass as they do unoptimised.
+test_sum :: (t: *Test_State) #test {
+    total := 0;
+    for 1..10 { total += it; }
+    expect_equal(t, total, 55);
+}
+
+main :: () {}

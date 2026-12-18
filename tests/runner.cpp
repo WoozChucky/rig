@@ -4234,20 +4234,21 @@ static String interpreted_build_program_test(Arena *a, String unit_tests) {
 
 // rig build of a build program (spec 7.9) with -o .build/tests/output (when
 // `output`), then --no-bounds-checks (when `no_bounds_checks`), then
-// --link NOT_LINKED (when `link`), then --dynamic NAME (when `dynamic`): its
-// build options decide what -o, --no-bounds-checks and --dynamic would, and
+// --optimize (when `optimize`), then --link NOT_LINKED (when `link`), then
+// --dynamic NAME (when `dynamic`): its build options decide what -o,
+// --no-bounds-checks, --optimize and --dynamic would, and
 // a workspace can't be given an object to link yet, so rig refuses them,
 // once the program has checked. PRINTING_BUILD_PROGRAM, which checks
 // clean, must be refused before its top-level #run runs, exit 2: its
 // stdout and stderr in one pipe are the line its expression #run printed
 // while checking, then the first given's refusal: -o's, else
-// --no-bounds-checks', else --link's, else --dynamic's. With `has_errors`,
+// --no-bounds-checks', else --optimize's, else --link's, else --dynamic's. With `has_errors`,
 // tests/errors/build_type_error.rig's errors come first, and alone: its
 // .err, exit 1, and no refusal after. Apart, stdout must be what was
 // printed while checking alone and stderr the rest (separate_streams_test).
 // Either way rig writes no program. {} when it does, otherwise why not.
 static String build_program_options_test(Arena *a, String rig, bool has_errors, bool output, bool no_bounds_checks,
-                                         bool link = false, bool dynamic = false) {
+                                         bool link = false, bool dynamic = false, bool optimize = false) {
     String source = str("tests/errors/build_type_error.rig");
     String expected_out = {}, expected_err = {};
     s32 status = 1;
@@ -4264,6 +4265,8 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
                                                 "set the output\n"
                            : no_bounds_checks ? "rig: error: --no-bounds-checks can't be used with a build program; "
                                                 "its build options set the bounds checks\n"
+                           : optimize         ? "rig: error: --optimize can't be used with a build program; its build "
+                                                "options set optimize\n"
                            : link             ? "rig: error: --link can't be used with a build program, for now\n"
                                               : "rig: error: --dynamic can't be used with a build program; its "
                                                 "build options choose the dynamic libraries\n");
@@ -4281,6 +4284,7 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
         array_add(&argv, str(".build/tests/output"));
     }
     if (no_bounds_checks) array_add(&argv, str("--no-bounds-checks"));
+    if (optimize) array_add(&argv, str("--optimize"));
     if (link) {
         // A file that can be read, as --link's must be before anything is
         // loaded; never linked, as the build program is refused.
@@ -4321,6 +4325,66 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
     if (why.count) return why;
     if (os_file_exists(program)) return string_printf(a, "rig build wrote " STR_FMT, STR_ARG(program));
     return {};
+}
+
+static String built_program_test(Arena *a, String program, String directory, String out_file);
+
+// rig build of `source` into `program`, with `flags` after them, not quiet:
+// rig must exit 0, and, when `optimised`, its report must have an
+// optimising line, and otherwise none. {} when it does, otherwise why not.
+static String build_flagged(Arena *a, String rig, const char *source, String program, const char *flags[],
+                            s64 flag_count, bool optimised) {
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, str(source));
+    array_add(&argv, str("-o"));
+    array_add(&argv, program);
+    for (s64 i = 0; i < flag_count; i++) array_add(&argv, str(flags[i]));
+    Process_Result built = {};
+    String why = {};
+    bool started = run(a, argv, {}, &built, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (built.exit_code != 0) {
+        return with_stderr(
+            a, string_printf(a, "rig build exited with " STR_FMT, STR_ARG(exit_code_text(a, built.exit_code))), built.err);
+    }
+    bool has_line = find_from(built.out, 0, str(" optimising ")) >= 0;
+    if (has_line != optimised) {
+        return with_stderr(a,
+                           string_printf(a, "the report %s an optimising line", optimised ? "has no" : "has"),
+                           built.out);
+    }
+    return {};
+}
+
+// rig build of tests/run/hello.rig into .build/tests/optimize-flag with
+// --optimize: its report has an optimising line, and its program prints
+// what hello.out holds; then without it, the report has none.
+static String optimize_flag_test(Arena *a, String rig) {
+    os_make_directory(str(".build/tests/optimize-flag"));
+    String optimised = string_printf(a, ".build/tests/optimize-flag/optimised%s", EXE);
+    String plain = string_printf(a, ".build/tests/optimize-flag/plain%s", EXE);
+    const char *flags[] = {"--optimize"};
+    String why = build_flagged(a, rig, "tests/run/hello.rig", optimised, flags, 1, true);
+    if (why.count) return why;
+    why = built_program_test(a, optimised, {}, str("tests/run/hello.out"));
+    if (why.count) return why;
+    return build_flagged(a, rig, "tests/run/hello.rig", plain, flags, 0, false);
+}
+
+// tests/build/options/past_the_end.rig built with --optimize and
+// --no-bounds-checks into .build/tests/optimize-flag: its index one past
+// the end isn't checked, as in the workspace of the same options
+// (checked_workspace_test), so it prints what past_the_end.out holds.
+static String optimize_unchecked_test(Arena *a, String rig) {
+    os_make_directory(str(".build/tests/optimize-flag"));
+    String program = string_printf(a, ".build/tests/optimize-flag/unchecked%s", EXE);
+    const char *flags[] = {"--optimize", "--no-bounds-checks"};
+    String why = build_flagged(a, rig, "tests/build/options/past_the_end.rig", program, flags, 2, true);
+    if (why.count) return why;
+    return built_program_test(a, program, {}, str("tests/build/options/past_the_end.out"));
 }
 
 // Runs the program at `program` (a path from here) in `directory`: it must
@@ -5740,9 +5804,11 @@ struct Command_Case {
 
 // rig's usage, whole, every command's line, as spec 10.1 gives it: what a
 // malformed command line prints.
-#define WHOLE_USAGE                                                                                                   \
-    "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n" \
-    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"                \
+#define WHOLE_USAGE                                                                                      \
+    "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... " \
+    "[--dynamic NAME]...\n"                                                                                  \
+    "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--optimize] [--link FILE]... "             \
+    "[--dynamic NAME]...\n"                                                                                  \
     "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"                                                     \
     "       rig lsp [--stdio]\n"                                                                                       \
     "       rig get [--gitea] URL@TAG [as NAME]\n"                                                                     \
@@ -5756,11 +5822,13 @@ static const Command_Case COMMAND_CASES[] = {
     {"no command",
      {nullptr},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"},
     {"an unknown command",
      {"frob"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"},
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"},
     // Run in the repository's root, which has no build.rig.
     {"rig build with no file", {"build"}, 1, "rig: error: no file given and no build.rig in the current directory\n"},
     {"--no-bounds-checks twice", {"build", "tests/run/hello.rig", "--no-bounds-checks", "--no-bounds-checks"}, 2,
@@ -5770,6 +5838,8 @@ static const Command_Case COMMAND_CASES[] = {
      1,
      "rig: error: no file given and no build.rig in the current directory\n"},
     {"rig check with --no-bounds-checks", {"check", "--no-bounds-checks", "tests/run/hello.rig"}, 2, "usage: "},
+    {"--optimize twice", {"build", "tests/run/hello.rig", "--optimize", "--optimize"}, 2, WHOLE_USAGE},
+    {"rig check with --optimize", {"check", "--optimize", "tests/run/hello.rig"}, 2, "usage: "},
     {"--quiet twice", {"build", "tests/run/hello.rig", "--quiet", "--quiet"}, 2, "usage: "},
     {"rig build with two files", {"build", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"-o with no name", {"build", "tests/run/hello.rig", "-o"}, 2, "usage: "},
@@ -5857,6 +5927,8 @@ static const Command_Case COMMAND_CASES[] = {
     // of these builds or runs a test program.
     {"rig test with no target", {"test"}, 2, WHOLE_USAGE},
     {"rig test with a second filter", {"test", "tests/test/pass/main.rig", "add", "min"}, 2, WHOLE_USAGE},
+    {"rig test with --optimize twice", {"test", "tests/test/pass/main.rig", "--optimize", "--optimize"}, 2,
+     WHOLE_USAGE},
     {"rig test with -o", {"test", "tests/test/pass/main.rig", "-o", ".build/tests/test_o"}, 2,
      "rig: error: rig test takes no -o\n"},
     {"rig test with --quiet", {"test", "tests/test/pass/main.rig", "--quiet"}, 2,
@@ -9519,8 +9591,10 @@ static const Command_Case CHECK_CASES[] = {
     {"rig check with no file",
      {"check"},
      2,
-     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]...\n"
-     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
+     "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
+     "[--dynamic NAME]...\n"
+     "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--optimize] [--link FILE]... "
+     "[--dynamic NAME]...\n"
      "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"},
     {"rig check with two files", {"check", "tests/run/hello.rig", "tests/run/hello.rig"}, 2, "usage: "},
     {"rig check with -o", {"check", "tests/run/hello.rig", "-o", ".build/tests/output.RIG"}, 2, "usage: "},
@@ -16888,6 +16962,17 @@ int main(int argc, char **argv) {
     });
     add_test(&list, "rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone", "one-off",
              [](Job *job, Arena *a) { job_report(job, build_program_options_test(a, runner_rig, false, true, true)); });
+    add_test(&list, "rig build refuses --optimize with a build program", "one-off", [](Job *job, Arena *a) {
+        job_report(job, build_program_options_test(a, runner_rig, false, false, false, false, false, true));
+    });
+    add_test(&list, "rig build refuses --optimize and --link with a build program, saying --optimize's alone",
+             "one-off", [](Job *job, Arena *a) {
+                 job_report(job, build_program_options_test(a, runner_rig, false, false, false, true, false, true));
+             });
+    add_test(&list, "rig build --optimize optimises a file's program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_flag_test(a, runner_rig)); });
+    add_test(&list, "--optimize with --no-bounds-checks", "one-off",
+             [](Job *job, Arena *a) { job_report(job, optimize_unchecked_test(a, runner_rig)); });
     add_test(&list, "rig build refuses --link with a build program", "one-off", [](Job *job, Arena *a) {
         job_report(job, build_program_options_test(a, runner_rig, false, false, false, true));
     });

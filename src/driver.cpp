@@ -11,8 +11,8 @@
 // it fails. bin/unit-tests --interpret takes the same steps
 // (tests/unit/interpret_mode.cpp).
 //
-// rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet]
-// [--link FILE]... [--dynamic NAME]... reads the file (by default build.rig
+// rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize]
+// [--quiet] [--link FILE]... [--dynamic NAME]... reads the file (by default build.rig
 // in the current directory), once OUTPUT is known not to name a directory
 // (out/, ., ..) and each --link file to be readable, then Preload, the
 // module every program imports (spec 2.14), then the files they #load and
@@ -66,8 +66,8 @@
 // A build program (spec 7.9) is a program that reaches the Compiler module
 // and declares no procedure called main (ast_is_build_program): it builds
 // others, and is no executable itself. rig build checks it as any program,
-// refuses -o, --no-bounds-checks and --dynamic for it, since its build
-// options decide what they would, and --link, which no workspace can take
+// refuses -o, --no-bounds-checks, --optimize and --dynamic for it, since
+// its build options decide what they would, and --link, which no workspace can take
 // yet (exit 2), and runs its top-level #runs, which make workspaces
 // through the Compiler module's procedures (compiler_module.h). A
 // workspace's libraries are chosen by the default rule and its build
@@ -1032,11 +1032,11 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
 // `executable`, the path build_steps gave it (executable_path: -o's OUTPUT,
 // by default NAME.exe or NAME); returns the exit code. The object is named
 // after `name`, the program's.
-static int build_executable(Compilation *c, String name, String executable, bool bounds_checks,
+static int build_executable(Compilation *c, String name, String executable, bool bounds_checks, bool optimize,
                             Array<String> links, Array<Link_Library> libraries) {
     String object = object_path(c->arena, name);
-    // Not optimised: rig build of a file never is (spec 10.2).
-    return emit_and_link(c, bounds_checks, false, str(".build"), object, links, libraries, executable, {});
+    // Optimised only when --optimize asked for it (spec 10.2).
+    return emit_and_link(c, bounds_checks, optimize, str(".build"), object, links, libraries, executable, {});
 }
 
 // What a file a program writes is (spec 7.9, 10.1): its executable, its
@@ -1528,11 +1528,11 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // rig build's steps on c, in order; returns the exit code, c left for the
 // caller to free. A program with errors has them printed, exit 1, whatever
 // the command line says. A build program (spec 7.9) then refuses -o,
-// --no-bounds-checks and --dynamic, since its build options decide what
+// --no-bounds-checks, --optimize and --dynamic, since its build options decide what
 // they would (a workspace's libraries are chosen by the default rule and
 // its build options' dynamic names), and --link, since its workspaces have
 // no way to be given one yet (exit 2, said for the first of them given
-// alone, in the order -o, --no-bounds-checks, --link, --dynamic), before
+// alone, in the order -o, --no-bounds-checks, --optimize, --link, --dynamic), before
 // anything runs. An ordinary program whose executable, `output` or
 // by default NAME.exe or NAME (executable_path), is a directory already is
 // refused there too (exit 1), before its top-level #runs run, rather than
@@ -1551,8 +1551,8 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // `path`, its total from here to its executable written; or a build
 // program's, its total from here to its #runs' end, and then each
 // workspace's (build_workspaces).
-static int build_steps(Compilation *c, String path, String output, bool bounds_checks, Array<String> links,
-                       Array<String> dynamic, Array<Report_Block> *report) {
+static int build_steps(Compilation *c, String path, String output, bool bounds_checks, bool optimize,
+                       Array<String> links, Array<String> dynamic, Array<Report_Block> *report) {
     s64 start = os_nanoseconds();
     if (!compilation_load(c, path, false, {})) return 1;
     if (!compilation_check(c)) {
@@ -1560,7 +1560,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         return 1;
     }
     bool build_program = c->build.is_build_program;
-    if (build_program && (output.count || !bounds_checks || links.count || dynamic.count)) {
+    if (build_program && (output.count || !bounds_checks || optimize || links.count || dynamic.count)) {
         compilation_end_runs(c);
         // stdout is buffered when it's a pipe: what the expression #runs
         // printed while checking comes out before the refusal, as
@@ -1571,6 +1571,9 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         } else if (!bounds_checks) {
             fprintf(stderr, "rig: error: --no-bounds-checks can't be used with a build program; its build options "
                             "set the bounds checks\n");
+        } else if (optimize) {
+            fprintf(stderr, "rig: error: --optimize can't be used with a build program; its build options set "
+                            "optimize\n");
         } else if (links.count) {
             fprintf(stderr, "rig: error: --link can't be used with a build program, for now\n");
         } else {
@@ -1614,7 +1617,7 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
         array_add(report, {path, c->times});
         return build_workspaces(c, report);
     }
-    int status = build_executable(c, program_name(path), executable, bounds_checks, links, libraries);
+    int status = build_executable(c, program_name(path), executable, bounds_checks, optimize, links, libraries);
     array_free(&libraries);
     c->times.total = os_nanoseconds() - start;
     array_add(report, {path, c->times});
@@ -1627,13 +1630,13 @@ static int build_steps(Compilation *c, String path, String output, bool bounds_c
 // its report (build_report.h) on stdout, unless `quiet`: after everything
 // the #runs printed, every workspace's included, and, for a build program,
 // with the whole build's time last (the all line), from here to its end.
-static int build(Arena *a, String path, String output, bool bounds_checks, bool quiet, Array<String> links,
-                 Array<String> dynamic) {
+static int build(Arena *a, String path, String output, bool bounds_checks, bool optimize, bool quiet,
+                 Array<String> links, Array<String> dynamic) {
     s64 start = os_nanoseconds();
     Compilation c = {};
     c.arena = a;
     Array<Report_Block> report = {};
-    int status = build_steps(&c, path, output, bounds_checks, links, dynamic, &report);
+    int status = build_steps(&c, path, output, bounds_checks, optimize, links, dynamic, &report);
     if (status == 0 && !quiet) {
         String text = build_report_text(a, report, os_nanoseconds() - start);
         fwrite(text.data, 1, (size_t)text.count, stdout);
@@ -1670,7 +1673,8 @@ static bool links_readable(Arena *a, Array<String> links) {
 }
 
 // rig build's command line: the words after "build", [FILE.rig] [-o OUTPUT]
-// [--no-bounds-checks] [--quiet] [--link FILE]... [--dynamic NAME]..., in
+// [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... [--dynamic
+// NAME]..., in
 // any order; --quiet leaves out the report (build), and a build program may
 // be given it, as it isn't a build option. Each --link names an object file
 // or a static library to link into the program after its own object, in
@@ -1681,7 +1685,7 @@ static bool links_readable(Arena *a, Array<String> links) {
 // such a library is known only once it has checked. Returns the exit code;
 // 2 with the usage for a malformed line (two files, -o, --link or
 // --dynamic with no name or an empty one, -o twice, --no-bounds-checks
-// twice, --quiet twice, or rig check's --stdin-for anywhere, -o's, --link's
+// twice, --optimize twice, --quiet twice, or rig check's --stdin-for anywhere, -o's, --link's
 // and --dynamic's names included: a build is of the files on disk, and the
 // word is a mistake for rig check, not a file's name). With no file, it
 // builds build.rig in the current directory, the build program's usual
@@ -1704,7 +1708,7 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
         }
     }
     String path = {}, output = {};
-    bool have_path = false, have_output = false, bounds_checks = true, quiet = false;
+    bool have_path = false, have_output = false, bounds_checks = true, optimize = false, quiet = false;
     // The --link files and the --dynamic names, in the arena, which
     // outlives the build: views, never grown or freed, of room for as many
     // as there are --link and --dynamic words.
@@ -1729,6 +1733,12 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
                 return 2;
             }
             bounds_checks = false;
+        } else if (string_eq(words[i], str("--optimize"))) {
+            if (optimize) {
+                print_usage();
+                return 2;
+            }
+            optimize = true;
         } else if (string_eq(words[i], str("--quiet"))) {
             if (quiet) {
                 print_usage();
@@ -1770,7 +1780,7 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     // file can't be read as os_read_file does, a directory's included, as
     // for the main file.
     if (!links_readable(a, links)) return 1;
-    return build(a, path, output, bounds_checks, quiet, links, dynamic);
+    return build(a, path, output, bounds_checks, optimize, quiet, links, dynamic);
 }
 
 // rig check's command line: the words after "check", FILE.rig [--stdin |
@@ -1782,8 +1792,8 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
 // one's), else 0; 2 for a malformed line (no file, two files, --stdin
 // twice, --stdin-for with no name or an empty one, twice, or with --stdin,
 // or -o: check writes nothing, so there is no output to name, nor
-// --no-bounds-checks: it is the program's, which is never lowered, not a
-// #run's code's, nor --quiet: check prints no report to leave out, nor
+// --no-bounds-checks or --optimize: it is the program's, which is never
+// lowered, not a #run's code's, nor --quiet: check prints no report to leave out, nor
 // --link or --dynamic: check links nothing), with the usage. The word
 // after --stdin-for is its file whatever it is, as -o's is its output: in
 // --stdin-for --stdin, the file is named --stdin, which isn't a .rig file.
@@ -1830,8 +1840,8 @@ int command_check(Arena *a, Array<String> words, void (*print_usage)()) {
         } else if (string_eq(words[i], str("--stdin")) && !from_stdin && !have_stdin_for) {
             from_stdin = true;
         } else if (string_eq(words[i], str("--stdin")) || string_eq(words[i], str("-o")) ||
-                   string_eq(words[i], str("--no-bounds-checks")) || string_eq(words[i], str("--quiet")) ||
-                   string_eq(words[i], str("--link")) || string_eq(words[i], str("--dynamic")) || have_path) {
+                   string_eq(words[i], str("--no-bounds-checks")) || string_eq(words[i], str("--optimize")) ||
+                   string_eq(words[i], str("--quiet")) || string_eq(words[i], str("--link")) || string_eq(words[i], str("--dynamic")) || have_path) {
             print_usage();
             return 2;
         } else {
@@ -1976,7 +1986,7 @@ static bool test_module_is_given(Compilation *c, const Test_Target *target, Stri
 // its object over a --link file, say, stops it before its top-level #runs
 // run (program_clash), status 1.
 static int test_steps(Compilation *c, const Test_Target *target, String given, String filter, bool have_filter,
-                      bool bounds_checks, Array<String> links, Array<String> dynamic) {
+                      bool bounds_checks, bool optimize, Array<String> links, Array<String> dynamic) {
     Arena *a = c->arena;
     if (target->is_module) c->given_project = &target->project;
     if (!compilation_load(c, target->path, false, {}, {}, target->is_module ? &target->text : nullptr)) return 1;
@@ -2033,7 +2043,7 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
         return 1;
     }
     compilation_end_runs(c);
-    int status = build_executable(c, test_name, executable, bounds_checks, links, libraries);
+    int status = build_executable(c, test_name, executable, bounds_checks, optimize, links, libraries);
     array_free(&libraries);
     if (status != 0) return status;
 
@@ -2054,13 +2064,13 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
 }
 
 // rig test's command line: the words after "test", TARGET [FILTER]
-// [--no-bounds-checks] [--link FILE]... [--dynamic NAME]..., as rig build
-// takes the last three. TARGET is a .rig file, a program's main file, or a
+// [--no-bounds-checks] [--optimize] [--link FILE]... [--dynamic NAME]..., as
+// rig build takes the last four. TARGET is a .rig file, a program's main file, or a
 // directory with a module.rig, or such a module.rig: that module, tested
 // through an import of it (test_target_of_module). The filter is any other
 // word not starting with '-', once, and goes to the test program as it is.
 // Returns the exit code; 2 with the usage for a malformed line (no target,
-// a second filter, --no-bounds-checks twice, --link or --dynamic with no
+// a second filter, --no-bounds-checks or --optimize twice, --link or --dynamic with no
 // name or an empty one, or any other word starting with '-', --stdin-for or
 // --verbose say, which no target or filter does), and 2 with a message of
 // its own for -o and --quiet, which a test has no use for: the program is
@@ -2069,7 +2079,7 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
 // directory is refused (1). The rest is test_steps.
 int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
     String target_word = {}, filter = {};
-    bool have_target = false, have_filter = false, bounds_checks = true;
+    bool have_target = false, have_filter = false, bounds_checks = true, optimize = false;
     Array<String> links = {}, dynamic = {};
     int status = 0;
     for (s64 i = 0; i < words.count && !status; i++) {
@@ -2086,8 +2096,10 @@ int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
             }
         } else if (string_eq(word, str("--no-bounds-checks")) && bounds_checks) {
             bounds_checks = false;
+        } else if (string_eq(word, str("--optimize")) && !optimize) {
+            optimize = true;
         } else if (word.count && word.data[0] == '-') {
-            // --no-bounds-checks twice, or a word that is no option of rig
+            // --no-bounds-checks or --optimize twice, or a word that is no option of rig
             // test's, rig check's --stdin-for, say, or a misspelt one: never
             // a target or a filter, which would only hide the mistake.
             print_usage();
@@ -2126,7 +2138,7 @@ int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
     if (!status) {
         Compilation c = {};
         c.arena = a;
-        status = test_steps(&c, &target, target_word, filter, have_filter, bounds_checks, links, dynamic);
+        status = test_steps(&c, &target, target_word, filter, have_filter, bounds_checks, optimize, links, dynamic);
         compilation_free(&c);
     }
     array_free(&links);
