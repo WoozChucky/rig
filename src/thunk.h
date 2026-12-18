@@ -16,6 +16,14 @@
 //   r8, r9, and floats in xmm0 to xmm7, each counted apart; the rest on the
 //   stack, in order; al the number of xmm registers a variadic callee
 //   should save.
+// - AAPCS64 as Apple has it (macOS on arm64): integers and pointers in x0
+//   to x7, and floats in v0 to v7, each counted apart; the rest on the
+//   stack, in order, each at its own size's alignment and taking only its
+//   size (an s8 1 byte, an s32 4). Every variadic argument goes on the
+//   stack, in 8 bytes, whatever registers are free. A struct's pieces C
+//   takes as one (a block) go in consecutive registers of their kind, or
+//   on the stack whole once too few are left. The address C writes an
+//   aggregate result to goes in x8.
 //
 // thunk_place lays the arguments out in a Thunk_Call, rig_thunk_call makes
 // the call, and thunk_results reads the results back as canonical values.
@@ -26,14 +34,41 @@
 // argument's bytes are copied onto the stack, as C's caller copies the
 // struct there. The results are what comes back in rax and rdx, xmm0 and
 // xmm1: a scalar, or a struct's two pieces on SysV (a struct C returns in
-// memory comes back through the pointer lowering passes first, sret).
+// memory comes back through the pointer lowering passes first, sret). On
+// macOS they're x0 and x1, and v0 to v3, for an HFA's four floats.
 
 #pragma once
 
 #include "ir.h"
 
+// THUNK_ARM64: the host's convention is Apple's arm64 one. THUNK_HAS_ONE:
+// there's a thunk for the host at all, x86-64's or that one.
+#if defined(__aarch64__) && defined(__APPLE__)
+#define THUNK_ARM64 1
+#else
+#define THUNK_ARM64 0
+#endif
+#if defined(__x86_64__) || THUNK_ARM64
+#define THUNK_HAS_ONE 1
+#else
+#define THUNK_HAS_ONE 0
+#endif
+
 // A call as the thunk makes it. The assembly reads and writes these fields
 // at fixed offsets (thunk.cpp checks each with a static_assert).
+#if THUNK_ARM64
+struct Thunk_Call {
+    void *target;     // 0    the C function
+    u64 ints[8];      // 8    x0..x7
+    u64 floats[8];    // 72   v0..v7's low 64 bits (an f32 in the low 32)
+    u64 *stack;       // 136  the stack arguments' bytes, 8 to a word, the first at the lowest address
+    u64 stack_count;  // 144  words
+    u64 x8;           // 152  the address an aggregate result is written to (sret)
+    u64 x0;           // 160  out: x0 after the call
+    u64 x1;           // 168  out: x1 after the call
+    u64 v[4];         // 176  out: v0..v3's low 64 bits after the call
+};
+#else
 struct Thunk_Call {
     void *target;      // 0    the C function
     u64 ints[6];       // 8    Windows: rcx rdx r8 r9; SysV: rdi rsi rdx rcx r8 r9
@@ -46,6 +81,7 @@ struct Thunk_Call {
     u64 rdx;           // 160  out: rdx after the call
     u64 xmm1;          // 168  out: xmm1's low 64 bits after the call
 };
+#endif
 
 // Calls call->target with the registers and stack arguments *call holds,
 // and writes rax, rdx, xmm0 and xmm1 back into it. Whatever the function
@@ -68,7 +104,8 @@ struct Thunk_Argument {
     bool sret;      // the hidden pointer C returns an aggregate through, always argument 0
 };
 
-// The most results C returns in registers: x86-64's two.
+// The most results C returns in registers: x86-64's two, AAPCS64's four
+// (an HFA's floats).
 constexpr s64 THUNK_MAX_RESULTS = 4;
 
 // Lays out C call arguments for the host's convention: args[i] is argument

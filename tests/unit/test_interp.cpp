@@ -1939,15 +1939,16 @@ TEST(interp_bounds_checks_are_on_at_compile_time) {
     arena_free(&a);
 }
 
-// The call thunks are x86-64's (thunk.cpp): on another processor (arm64) a
-// test that calls one skips, and the symbol is a stand-in no test reaches.
-#if defined(__x86_64__)
+// The call thunks are x86-64's and macOS arm64's (thunk.cpp): on another
+// host a test that calls one skips, and the symbol is a stand-in no test
+// reaches.
+#if THUNK_HAS_ONE
 #define THUNK_TEST_NEEDS_THE_THUNK() ((void)0)
 #else
-#define THUNK_TEST_NEEDS_THE_THUNK()                \
-    do {                                            \
-        test_skip("the call thunk is x86-64's");    \
-        return;                                     \
+#define THUNK_TEST_NEEDS_THE_THUNK()                         \
+    do {                                                     \
+        test_skip("there's no call thunk for this host");    \
+        return;                                              \
     } while (0)
 extern "C" void rig_thunk_call(Thunk_Call *) {
     RIG_ASSERT(false);
@@ -1998,9 +1999,39 @@ TEST(interp_a_run_meeting_no_case) {
 static const s64 THUNK_TEST_MAX_ARGS = 24;
 static const s64 THUNK_TEST_TEXT_SIZE = 128;
 
+// The host's own of three expectations: `windows` on Windows, `linux` on
+// Linux, `macos` on macOS.
+template <typename T>
+static T thunk_test_host([[maybe_unused]] T windows, [[maybe_unused]] T linux, [[maybe_unused]] T macos) {
+#ifdef _WIN32
+    return windows;
+#elif defined(__APPLE__)
+    return macos;
+#else
+    return linux;
+#endif
+}
+
+// Sets the registers a call's results come back in, as the call would
+// leave them: the first two integer ones and the first two float ones
+// (rax, rdx, xmm0, xmm1; x0, x1, v0, v1).
+static void thunk_test_set_results(Thunk_Call *call, u64 int0, u64 int1, u64 float0, u64 float1) {
+#if THUNK_ARM64
+    call->x0 = int0;
+    call->x1 = int1;
+    call->v[0] = float0;
+    call->v[1] = float1;
+#else
+    call->rax = int0;
+    call->rdx = int1;
+    call->xmm0 = float0;
+    call->xmm1 = float1;
+#endif
+}
+
 // A C call's arguments, added one at a time.
 // fixed, when 0 or more, is a variadic callee's fixed parameters: the
-// arguments from it on are variadic.
+// arguments added from it on are variadic.
 struct Thunk_Test_Args {
     Thunk_Argument args[THUNK_TEST_MAX_ARGS];
     s64 count;
@@ -2018,6 +2049,7 @@ static void thunk_test_add(Thunk_Test_Args *args, Ir_Type type, u64 value, Ir_Ex
     arg->type = type;
     arg->ext = ext;
     arg->byval = byval;
+    arg->variadic = args->fixed >= 0 && args->count > args->fixed;
 }
 
 // `function` called with args through rig_thunk_call: the canonical bits of
@@ -2028,9 +2060,6 @@ static void thunk_test_call_results(void *function, Thunk_Test_Args *args, const
     Thunk_Call call = {};
     call.target = function;
     Array<u64> stack = {};
-    if (args->fixed >= 0) {
-        for (s64 k = args->fixed; k < args->count; k++) args->args[k].variadic = true;
-    }
     thunk_place(&call, args->args, args->count, &stack);
     if (stack_count) *stack_count = (s64)call.stack_count;
     rig_thunk_call(&call);
@@ -2091,22 +2120,16 @@ static void thunk_test_snprintf_args(Thunk_Test_Args *args, char *text, const ch
 
 // Calls snprintf with args (into `text`, THUNK_TEST_TEXT_SIZE bytes, as
 // thunk_test_snprintf_start started them), and checks what it wrote, what
-// it returned and how many arguments the host's convention put on the
-// stack.
+// it returned and how many 8-byte words of arguments the host's convention
+// put on the stack. On macOS that's every variadic argument, one word each.
 static void thunk_test_snprintf(Thunk_Test_Args *args, char *text, const char *expected, s64 windows_stack,
-                                s64 sysv_stack) {
+                                s64 sysv_stack, s64 macos_stack) {
     memset(text, 0, (size_t)THUNK_TEST_TEXT_SIZE);
     s64 stack_count = 0;
     u64 written = thunk_test_call((void *)&snprintf, args, IR_I32, &stack_count);
     CHECK_STR(text, expected);
     CHECK_EQ(written, strlen(expected));
-#ifdef _WIN32
-    (void)sysv_stack;
-    CHECK_EQ(stack_count, windows_stack);
-#else
-    (void)windows_stack;
-    CHECK_EQ(stack_count, sysv_stack);
-#endif
+    CHECK_EQ(stack_count, thunk_test_host(windows_stack, sysv_stack, macos_stack));
 }
 
 TEST(thunk_calls_snprintf_past_the_registers) {
@@ -2118,32 +2141,33 @@ TEST(thunk_calls_snprintf_past_the_registers) {
     // 8 xmm registers too.
     char text[THUNK_TEST_TEXT_SIZE];
 
-    // The 12 values: Windows 11 on the stack, SysV 2 (integers).
+    // The 12 values: Windows 11 on the stack, SysV 2 (integers), macOS all
+    // 12.
     Thunk_Test_Args args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT, 11, 2);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT, 11, 2, 12);
 
-    // And one integer more: Windows 12, SysV 3.
+    // And one integer more: Windows 12, SysV 3, macOS 13.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %d");
     thunk_test_add(&args, IR_I32, 13);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13", 12, 3);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13", 12, 3, 13);
 
     // Two doubles more, 9 in all: Windows 13, SysV 3 (two integers, a
-    // double).
+    // double), macOS 14.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %f %f");
     thunk_test_add(&args, IR_F64, f64_bits(13.5));
     thunk_test_add(&args, IR_F64, f64_bits(14.25));
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000", 13, 3);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000", 13, 3, 14);
 
-    // Two doubles and an integer more: Windows 14, SysV 4.
+    // Two doubles and an integer more: Windows 14, SysV 4, macOS 15.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %f %f %d");
     thunk_test_add(&args, IR_F64, f64_bits(13.5));
     thunk_test_add(&args, IR_F64, f64_bits(14.25));
     thunk_test_add(&args, IR_I32, 15);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000 15", 14, 4);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000 15", 14, 4, 15);
 }
 
 TEST(thunk_passes_a_variadic_double_in_a_register) {
@@ -2151,13 +2175,15 @@ TEST(thunk_passes_a_variadic_double_in_a_register) {
     // snprintf(text, size, "%f %d", 2.5, 7): the double is the fourth
     // argument, in r9 and xmm3 on Windows. A variadic callee reads it from
     // the integer register, so the thunk must put it in both. On SysV it is
-    // the first xmm register's, with al 1, and nothing goes on the stack.
+    // the first xmm register's, with al 1, and nothing goes on the stack. On
+    // macOS a variadic argument always goes on the stack, the registers
+    // free or not: the double and the int, a word each.
     char text[THUNK_TEST_TEXT_SIZE];
     Thunk_Test_Args args = {};
     thunk_test_snprintf_start(&args, text, "%f %d");
     thunk_test_add(&args, IR_F64, f64_bits(2.5));
     thunk_test_add(&args, IR_I32, 7);
-    thunk_test_snprintf(&args, text, "2.500000 7", 1, 0);
+    thunk_test_snprintf(&args, text, "2.500000 7", 1, 0, 2);
 }
 
 TEST(thunk_reuses_a_call_and_its_stack) {
@@ -2167,7 +2193,8 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     // argument field, so nothing the call before left remains. Windows: 14
     // stack arguments, then a double in floats[3] and 1 on the stack, then
     // neither. SysV: 4 on the stack and 8 xmm registers, then 1 xmm
-    // register, then none.
+    // register, then none. macOS: the variadic arguments, 15 words, then 2,
+    // then none, and no float register either time.
     Thunk_Call call = {};
     Array<u64> stack = {};
     char text[THUNK_TEST_TEXT_SIZE];
@@ -2180,10 +2207,10 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     memset(text, 0, sizeof text);
     call.target = (void *)&snprintf;
     thunk_place(&call, args.args, args.count, &stack);
-#ifdef _WIN32
-    CHECK_EQ(call.stack_count, 14);
-#else
-    CHECK_EQ(call.stack_count, 4);
+    CHECK_EQ(call.stack_count, thunk_test_host(14, 4, 15));
+#if THUNK_ARM64
+    for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
+#elif !defined(_WIN32)
     CHECK_EQ(call.vector_count, 8);
 #endif
     rig_thunk_call(&call);
@@ -2195,10 +2222,10 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_I32, 7);
     memset(text, 0, sizeof text);
     thunk_place(&call, args.args, args.count, &stack);
-#ifdef _WIN32
-    CHECK_EQ(call.stack_count, 1);
-#else
-    CHECK_EQ(call.stack_count, 0);
+    CHECK_EQ(call.stack_count, thunk_test_host(1, 0, 2));
+#if THUNK_ARM64
+    for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
+#elif !defined(_WIN32)
     CHECK_EQ(call.vector_count, 1);
     for (s64 i = 1; i < 8; i++) CHECK_EQ(call.floats[i], 0);
 #endif
@@ -2212,8 +2239,10 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_place(&call, args.args, args.count, &stack);
     CHECK_EQ(call.stack_count, 0);
     CHECK_EQ(stack.count, 0);
+#if !THUNK_ARM64
     CHECK_EQ(call.vector_count, 0);
-    for (s64 i = 1; i < 6; i++) CHECK_EQ(call.ints[i], 0);
+#endif
+    for (s64 i = 1; i < (s64)(sizeof call.ints / sizeof call.ints[0]); i++) CHECK_EQ(call.ints[i], 0);
     for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
     rig_thunk_call(&call);
     CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
@@ -2417,8 +2446,7 @@ TEST(thunk_results_mask_what_the_callee_left) {
     // each narrow type are not zero: only the type's own bits come back.
     // No result is nothing: out is left alone.
     Thunk_Call call = {};
-    call.rax = 0xDEADBEEF12345601;
-    call.xmm0 = 0xFFFFFFFF40400000;
+    thunk_test_set_results(&call, 0xDEADBEEF12345601, 0, 0xFFFFFFFF40400000, 0);
     u64 untouched = 7;
     thunk_results(&call, nullptr, 0, &untouched);
     CHECK_EQ(untouched, 7);
@@ -2432,25 +2460,22 @@ TEST(thunk_results_mask_what_the_callee_left) {
     CHECK_EQ(thunk_test_result(&call, IR_F64), 0xFFFFFFFF40400000);
     // A bool is bit 0 alone: 0 however many bits above it are set, in al
     // too, and 1 whatever is above it.
-    call.rax = 0xDEADBEEF12345600;
+    thunk_test_set_results(&call, 0xDEADBEEF12345600, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
-    call.rax = 0xDEADBEEF123456FE;
+    thunk_test_set_results(&call, 0xDEADBEEF123456FE, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
     CHECK_EQ(thunk_test_result(&call, IR_I8), 0xFE);
-    call.rax = 0xDEADBEEF12345603;
+    thunk_test_set_results(&call, 0xDEADBEEF12345603, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 1);
 }
 
 TEST(thunk_results_reads_each_register) {
     // Two results, as a struct's two pieces come back on SysV: each from
-    // the next register of its kind, integers from rax then rdx, floats
-    // from xmm0 then xmm1, whatever kind came before; a narrow one masked
-    // as a lone result is.
+    // the next register of its kind, integers from rax then rdx (x0 then
+    // x1), floats from xmm0 then xmm1 (v0 then v1), whatever kind came
+    // before; a narrow one masked as a lone result is.
     Thunk_Call call = {};
-    call.rax = 0x1111111111111111;
-    call.rdx = 0x2222222222222222;
-    call.xmm0 = 0x3333333333333333;
-    call.xmm1 = 0x4444444444444444;
+    thunk_test_set_results(&call, 0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444);
     struct Row {
         Ir_Type types[2];
         s64 count;
@@ -2617,16 +2642,6 @@ static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const v
     }
 }
 
-// The host's own of two expectations: `windows` on Windows, `linux` on
-// Linux.
-template <typename T> static T thunk_test_host([[maybe_unused]] T windows, [[maybe_unused]] T linux) {
-#ifdef _WIN32
-    return windows;
-#else
-    return linux;
-#endif
-}
-
 TEST(thunk_passes_structs_by_value) {
     THUNK_TEST_NEEDS_THE_THUNK();
     // Structs as the classifier says the host's C passes them, laid out by
@@ -2639,7 +2654,7 @@ TEST(thunk_passes_structs_by_value) {
     check_c_abi_types(&a, &f);
     const char *const vector2[] = {"Vector2"};
     C_Signature s = thunk_test_signature(f, vector2, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("pieces i64", "pieces f64"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("pieces i64", "pieces f64", "pieces f32 f32 stride 4 block"));
     Thunk_Test_Vector2 v = {1.5f, -4.0f};
     Thunk_Test_Args args = {};
     thunk_test_add_aggregate(&args, s.params[0], &v, sizeof v);
@@ -2647,10 +2662,11 @@ TEST(thunk_passes_structs_by_value) {
     c_signature_free(&s);
 
     // An integer and a float in one 16-byte struct: rdi and xmm0 on SysV,
-    // by reference on Windows. -3 + 2*0.25 = -2.5.
+    // by reference on Windows, two integer registers on macOS, x0 and x1.
+    // -3 + 2*0.25 = -2.5.
     const char *const id[] = {"ID"};
     s = thunk_test_signature(f, id, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "pieces i64 f64"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "pieces i64 f64", "pieces i64 i64 block"));
     Thunk_Test_ID i = {-3, 0.25};
     args = {};
     thunk_test_add_aggregate(&args, s.params[0], &i, sizeof i);
@@ -2658,28 +2674,31 @@ TEST(thunk_passes_structs_by_value) {
     c_signature_free(&s);
 
     // A Matrix, 64 bytes from a local array: on SysV a copy in 8 stack
-    // slots; on Windows a ptr to it, in rcx. 1*1 + 2*2 + ... + 16*16 = 1496.
+    // slots; on Windows and macOS a ptr to it, in rcx or x0. 1*1 + 2*2 +
+    // ... + 16*16 = 1496.
     const char *const matrix[] = {"Matrix"};
     s = thunk_test_signature(f, matrix, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "memory", "reference"));
     Thunk_Test_Matrix m = {};
     for (int k = 0; k < 16; k++) m.m[k] = (float)(k + 1);
     args = {};
     thunk_test_add_aggregate(&args, s.params[0], &m, sizeof m);
     s64 stack_count = 0;
     CHECK_EQ(thunk_test_call((void *)thunk_test_matrix, &args, IR_F64, &stack_count), f64_bits(1496.0));
-    CHECK_EQ(stack_count, thunk_test_host(0, 8));
+    CHECK_EQ(stack_count, thunk_test_host(0, 8, 0));
     c_signature_free(&s);
 
     // Out of registers (the plan's Review Focus 1). late: after five
     // integers, the S16 needs two integer registers and only r9 is left, so
     // it goes on the stack whole, 2 slots, and the S8 still takes r9. On
     // Windows the S16 is by reference, and the 5th argument on is on the
-    // stack, 3 slots. 1 + 2*2 + 3*3 + 4*4 + 5*5 + 6*6 + 7*7 + 8*8 = 204.
+    // stack, 3 slots. On macOS, with eight integer registers, the S16 takes
+    // x5 and x6 and the S8 x7. 1 + 2*2 + 3*3 + 4*4 + 5*5 + 6*6 + 7*7 + 8*8 =
+    // 204.
     const char *const late[] = {"s64", "s64", "s64", "s64", "s64", "S16", "S8"};
     s = thunk_test_signature(f, late, 7, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[5]), thunk_test_host("reference", "memory"));
-    CHECK_STR(c_part_text(&a, s.params[6]), "pieces i64");
+    CHECK_STR(c_part_text(&a, s.params[5]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
+    CHECK_STR(c_part_text(&a, s.params[6]), thunk_test_host("pieces i64", "pieces i64", "pieces i64 block"));
     Thunk_Test_S16 s16 = {6, 7};
     Thunk_Test_S8 s8 = {8};
     args = {};
@@ -2687,19 +2706,21 @@ TEST(thunk_passes_structs_by_value) {
     thunk_test_add_aggregate(&args, s.params[5], &s16, sizeof s16);
     thunk_test_add_aggregate(&args, s.params[6], &s8, sizeof s8);
     CHECK_EQ(thunk_test_call((void *)thunk_test_late, &args, IR_I64, &stack_count), 204);
-    CHECK_EQ(stack_count, thunk_test_host(3, 2));
+    CHECK_EQ(stack_count, thunk_test_host(3, 2, 0));
     c_signature_free(&s);
 
     // mixed: seven doubles in xmm0 to xmm6 and an integer in rdi; the first
     // DI takes xmm7 and rsi, and the second, with no SSE register left, goes
     // on the stack, 2 slots. On Windows both are by reference, and the 5th
-    // argument on is on the stack, 6 slots. 1 + 2*2 + ... + 7*7 = 140, 8*8
+    // argument on is on the stack, 6 slots. On macOS a DI isn't all floats,
+    // so each takes two integer registers, x1 and x2, then x3 and x4, and
+    // nothing goes on the stack. 1 + 2*2 + ... + 7*7 = 140, 8*8
     // = 64, 9*0.5 + 10*10 = 104.5, 11*0.25 + 12*20 = 242.75: 551.25.
     const char *const mixed[] = {"float64", "float64", "float64", "float64", "float64",
                                  "float64", "float64", "s64",     "DI",      "DI"};
     s = thunk_test_signature(f, mixed, 10, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[8]), thunk_test_host("reference", "pieces f64 i64"));
-    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[8]), thunk_test_host("reference", "pieces f64 i64", "pieces i64 i64 block"));
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
     Thunk_Test_DI x = {0.5, 10}, y = {0.25, 20};
     args = {};
     for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
@@ -2707,25 +2728,26 @@ TEST(thunk_passes_structs_by_value) {
     thunk_test_add_aggregate(&args, s.params[8], &x, sizeof x);
     thunk_test_add_aggregate(&args, s.params[9], &y, sizeof y);
     CHECK_EQ(thunk_test_call((void *)thunk_test_mixed_structs, &args, IR_F64, &stack_count), f64_bits(551.25));
-    CHECK_EQ(stack_count, thunk_test_host(6, 2));
+    CHECK_EQ(stack_count, thunk_test_host(6, 2, 0));
     c_signature_free(&s);
 
     // Among other stack arguments: a byval struct's slots go where it comes
     // in order, after the scalars before it and before those after it.
     // around_matrix: six integers in registers, then g, the Matrix's 8
     // slots and h on the stack, 10 slots on SysV. On Windows the Matrix is
-    // by reference, and the 5th argument on is on the stack, 5 slots.
-    // 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448, 24*24 =
-    // 576: 3164.
+    // by reference, and the 5th argument on is on the stack, 5 slots. On
+    // macOS the Matrix is by reference, its ptr in x7, and h alone on the
+    // stack. 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448,
+    // 24*24 = 576: 3164.
     const char *const around_matrix[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "Matrix", "s64"};
     s = thunk_test_signature(f, around_matrix, 9, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory", "reference"));
     args = {};
     for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
     thunk_test_add_aggregate(&args, s.params[7], &m, sizeof m);
     thunk_test_add(&args, IR_I64, 24);
     CHECK_EQ(thunk_test_call((void *)thunk_test_around_matrix, &args, IR_F64, &stack_count), f64_bits(3164.0));
-    CHECK_EQ(stack_count, thunk_test_host(5, 10));
+    CHECK_EQ(stack_count, thunk_test_host(5, 10, 1));
     c_signature_free(&s);
 
     // A byval struct whose size isn't a multiple of 8, between stack
@@ -2733,13 +2755,15 @@ TEST(thunk_passes_structs_by_value) {
     // Vector3's two SSE pieces don't fit and it goes on the stack whole,
     // between e and g: 12 bytes in 2 slots, the second holding only z, its
     // upper 4 bytes 0 though the 4 bytes after the struct aren't (thunk.h).
-    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots.
+    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots. On
+    // macOS the Vector3 is a block of three floats, with no float register
+    // left: 12 bytes at 8, after e, and g at 24, 8-aligned, 4 words.
     // 1 + 2*2 + ... + 8*8 = 204, 9*9 = 81, 10*10 + 11*11 + 12*12 = 365,
     // 13*13 = 169: 819.
     const char *const around_vector3[] = {"float64", "float64", "float64", "float64", "float64", "float64",
                                           "float64", "float64", "float64", "Vector3", "float64"};
     s = thunk_test_signature(f, around_vector3, 11, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory", "pieces f32 f32 f32 stride 4 block"));
     struct {
         Thunk_Test_Vector3 v;
         u32 after;
@@ -2752,9 +2776,16 @@ TEST(thunk_passes_structs_by_value) {
     call.target = (void *)thunk_test_around_vector3;
     Array<u64> stack = {};
     thunk_place(&call, args.args, args.count, &stack);
-    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4));
+    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4, 4));
 #ifndef _WIN32
     if (call.stack_count == 4) CHECK_EQ(call.stack[2], (u64)interp_f32_bits(12.0f));
+#endif
+#ifdef __APPLE__
+    if (call.stack_count == 4) {
+        CHECK_EQ(call.stack[0], f64_bits(9.0));
+        CHECK_EQ(call.stack[1], (u64)interp_f32_bits(10.0f) | (u64)interp_f32_bits(11.0f) << 32);
+        CHECK_EQ(call.stack[3], f64_bits(13.0));
+    }
 #endif
     rig_thunk_call(&call);
     array_free(&stack);
@@ -2775,14 +2806,22 @@ static void thunk_test_make(Arena *a, Ast_File *f, void *function, const char *t
     C_Signature s = thunk_test_signature(f, nullptr, 0, type);
     CHECK_STR(s.sret ? "sret" : string_cstr(a, c_part_text(a, s.result)), part);
     Thunk_Test_Args args = {};
-    if (s.sret) thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)out);
+    if (s.sret) {
+        thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)out);
+        args.args[0].sret = true;
+    }
     thunk_test_add(&args, IR_I64, (u64)n);
-    Ir_Param results[2] = {};
+    Ir_Param results[THUNK_MAX_RESULTS] = {};
     s32 count = s.sret ? 0 : s.result.piece_count;
     for (s32 i = 0; i < count; i++) results[i] = {s.result.pieces[i], IR_EXT_NONE, 0};
-    u64 pieces[2] = {};
+    u64 pieces[THUNK_MAX_RESULTS] = {};
     thunk_test_call_results(function, &args, results, count, pieces);
-    if (count > 0) memcpy(out, pieces, (size_t)size);
+    // The pieces a piece_stride apart, as lowering stores them.
+    for (s32 i = 0; i < count; i++) {
+        s64 at = (s64)i * s.result.piece_stride, n_bytes = thunk_test_piece_bytes(s.result.pieces[i]);
+        if (n_bytes > size - at) n_bytes = size - at;
+        memcpy((u8 *)out + at, &pieces[i], (size_t)n_bytes);
+    }
     c_signature_free(&s);
 }
 
@@ -2792,32 +2831,34 @@ TEST(thunk_returns_two_registers) {
     // an integer and a float in rax and xmm0, whichever comes first, two
     // integers in rax and rdx, two doubles in xmm0 and xmm1. On Windows an
     // 8-byte struct comes back in rax, and a 16-byte one through the
-    // hidden pointer, which goes in rcx, before n.
+    // hidden pointer, which goes in rcx, before n. On macOS one of 16 bytes
+    // or fewer comes back in x0 and x1, but an HFA's doubles in v0 and v1.
     Arena a = arena_make();
     Ast_File *f = nullptr;
     check_c_abi_types(&a, &f);
     Thunk_Test_ID id = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_id, "ID", -7, &id, sizeof id,
-                    thunk_test_host("sret", "pieces i64 f64"));
+                    thunk_test_host("sret", "pieces i64 f64", "pieces i64 i64 block"));
     CHECK_EQ(id.i, -7);
     CHECK(id.d == -6.5);
     Thunk_Test_DI di = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_di, "DI", 9, &di, sizeof di,
-                    thunk_test_host("sret", "pieces f64 i64"));
+                    thunk_test_host("sret", "pieces f64 i64", "pieces i64 i64 block"));
     CHECK(di.d == 9.5);
     CHECK_EQ(di.i, 9);
     Thunk_Test_S16 s16 = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_s16, "S16", 0x123456789, &s16, sizeof s16,
-                    thunk_test_host("sret", "pieces i64 i64"));
+                    thunk_test_host("sret", "pieces i64 i64", "pieces i64 i64 block"));
     CHECK_EQ(s16.a, 0x123456789);
     CHECK_EQ(s16.b, -0x123456789);
     Thunk_Test_D2 d2 = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_d2, "D2", 3, &d2, sizeof d2,
-                    thunk_test_host("sret", "pieces f64 f64"));
+                    thunk_test_host("sret", "pieces f64 f64", "pieces f64 f64 block"));
     CHECK(d2.a == 3.25);
     CHECK(d2.b == 3.5);
     Thunk_Test_S8 s8 = {};
-    thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8, "pieces i64");
+    thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8,
+                    thunk_test_host("pieces i64", "pieces i64", "pieces i64 block"));
     CHECK_EQ(s8.a, -42);
     arena_free(&a);
 }
@@ -2854,11 +2895,17 @@ static float thunk_test_past_the_registers(u64 i0, u64 i1, u64 i2, u64 i3, u64 i
     return f * 2.0f;
 }
 
+#ifndef __APPLE__
 static void thunk_test_past_the_registers_whole(u64, u64, u64, u64, u64, u64, u64, double, double, double, double,
                                                 double, double, double, double, double, u64 c, u64 s, u64 f) {
     thunk_test_seen.slots[0] = c;
     thunk_test_seen.slots[1] = s;
     thunk_test_seen.slots[2] = f;
+}
+#endif
+
+static s64 thunk_test_nine(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, s64 h, s64 i) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i;
 }
 
 TEST(thunk_passes_fixed_parameters_past_the_registers) {
@@ -2866,7 +2913,9 @@ TEST(thunk_passes_fixed_parameters_past_the_registers) {
     // A fixed-parameter (not variadic) callee reads each stack argument as
     // its own type: SysV's 7th integer and 9th double, and the s8, s16 and
     // f32 after them. Windows: 15 on the stack, every one past the 4th;
-    // SysV: those 5.
+    // SysV: those 5. macOS has eight integer registers, so the s8 takes x7;
+    // the 9th double, the s16 and the f32 go on the stack, each at its own
+    // size's alignment: 8 bytes at 0, 2 at 8, 4 at 12, 2 words.
     Thunk_Test_Args args = {};
     for (s64 i = 0; i < 7; i++) thunk_test_add(&args, IR_I64, 0x1000000000000000 + (u64)i);
     for (s64 i = 0; i < 9; i++) thunk_test_add(&args, IR_F64, f64_bits(0.5 + (f64)i));
@@ -2877,17 +2926,26 @@ TEST(thunk_passes_fixed_parameters_past_the_registers) {
     s64 stack_count = 0;
     CHECK_EQ(thunk_test_call((void *)thunk_test_past_the_registers, &args, IR_F32, &stack_count),
              interp_f32_bits(-5.0f));
-#ifdef _WIN32
-    CHECK_EQ(stack_count, 15);
-#else
-    CHECK_EQ(stack_count, 5);
-#endif
+    CHECK_EQ(stack_count, thunk_test_host(15, 5, 2));
     for (s64 i = 0; i < 7; i++) CHECK_EQ(thunk_test_seen.ints[i], 0x1000000000000000 + (u64)i);
     for (s64 i = 0; i < 9; i++) CHECK(thunk_test_seen.doubles[i] == 0.5 + (f64)i);
     CHECK_EQ(thunk_test_seen.narrow[0], -5);
     CHECK_EQ(thunk_test_seen.narrow[1], -32767);
     CHECK(thunk_test_seen.single == -2.5f);
 
+#ifdef __APPLE__
+    // The stack's two words as the thunk laid them out: the double, then
+    // the s16's 2 bytes, 2 of padding, 0, and the f32's 4.
+    Thunk_Call call = {};
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    CHECK_EQ(call.stack_count, 2);
+    if (call.stack_count == 2) {
+        CHECK_EQ(call.stack[0], f64_bits(8.5));
+        CHECK_EQ(call.stack[1], 0x8001 | (u64)interp_f32_bits(-2.5f) << 32);
+    }
+    array_free(&stack);
+#else
     // The same slots read whole: on SysV the s8 and the s16 sign-extended
     // to all 64 bits, like a register argument; on Windows as they are,
     // canonical. The f32 is its canonical bits, nothing above them.
@@ -2895,6 +2953,38 @@ TEST(thunk_passes_fixed_parameters_past_the_registers) {
     CHECK_EQ(thunk_test_seen.slots[0], THUNK_TEST_S8_WIDENED);
     CHECK_EQ(thunk_test_seen.slots[1], THUNK_TEST_S16_WIDENED);
     CHECK_EQ(thunk_test_seen.slots[2], interp_f32_bits(-2.5f));
+#endif
+
+    // Nine s64s: on macOS the ninth alone is on the stack, one word, which
+    // the thunk pads to two so the stack stays 16-aligned at the call.
+    // 1*1 + 2*2 + ... + 9*9 = 285.
+    args = {};
+    for (s64 n = 1; n <= 9; n++) thunk_test_add(&args, IR_I64, (u64)n);
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_nine, &args, IR_I64, &stack_count), 285);
+    CHECK_EQ(stack_count, thunk_test_host(5, 3, 1));
+}
+
+// s64 a..h, then s8, s16, s32 and s8: the four past x7 on macOS.
+static s64 thunk_test_narrow_stack(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, s64 h, s8 i, s16 j, s32 k,
+                                   s8 l) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 11 * k + 12 * l;
+}
+
+TEST(thunk_packs_narrow_stack_arguments) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Past the integer registers, macOS packs an s8, an s16 and an s32 at
+    // their natural alignment (1 at 0, 2 at 2, 4 at 4, 1 at 8: 2 words);
+    // SysV and Windows give each a slot (6 and 8).
+    Thunk_Test_Args args = {};
+    for (s64 n = 1; n <= 8; n++) thunk_test_add(&args, IR_I64, (u64)n);
+    thunk_test_add(&args, IR_I8, (u64)(u8)-3, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I16, (u64)(u16)-300, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I32, (u64)(u32)-70000, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I8, 5);
+    s64 stack_count = 0;
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_narrow_stack, &args, IR_I64, &stack_count),
+             204 - 27 - 3000 - 770000 + 60);
+    CHECK_EQ(stack_count, thunk_test_host(8, 6, 2));
 }
 
 // count u64s, each weighed by its place, so one out of order changes the
@@ -3206,7 +3296,7 @@ TEST(thunk_keeps_the_callers_registers) {
                    "xmm14", "xmm15", "memory", "cc");
     array_free(&stack);
 
-    CHECK_EQ(call.rax, 5);
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
     for (s64 i = 0; i < THUNK_TEST_KEPT; i++) CHECK_EQ(kept[i], expected[i]);
 }
 

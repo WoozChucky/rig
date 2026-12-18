@@ -45,9 +45,9 @@ static const u64 INTERP_PROC_LIMIT = INTERP_PROC_RANGE / INTERP_PROC_STRIDE;  //
 // A C call given a Rig procedure fails (interp.h): C would need a way back
 // into the interpreter to call it.
 static const char *INTERP_RIG_TO_C = "a Rig procedure can't be passed to C at compile time, for now";
-// Why a C call can't be made on a processor the thunks (thunk.cpp) aren't
-// written for: arm64's.
-static const char *INTERP_NO_THUNK = "C can't be called at compile time on arm64, for now";
+// Why a C call can't be made on a host the thunks (thunk.cpp) aren't
+// written for: Linux on arm64.
+static const char *INTERP_NO_THUNK = "C can't be called at compile time on this processor, for now";
 
 // An IR_LOCAL of a procedure: its value, and its slot's offset from the
 // start of the frame's locals.
@@ -593,14 +593,15 @@ static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_
 
 // How many of a C call's results, as signature p gives them, come back
 // from C. A C signature's (Ir_Proc.c_abi: a foreign procedure's, a #c_call
-// one's or a #c_call type's, as lowering makes them) all do, two at most: a
-// scalar, or a struct's pieces, in rax and rdx, xmm0 and xmm1. Any other
+// one's or a #c_call type's, as lowering makes them) all do,
+// THUNK_MAX_RESULTS at most: a scalar, or a struct's pieces, in rax and rdx,
+// xmm0 and xmm1, or on macOS x0 and x1, v0 to v3. Any other
 // signature, a Rig procedure type's that a C function's address was cast
 // to, or a foreign procedure's in IR made some other way, gets one at most,
 // the scalar C returns: what it expects past that is 0.
 static s64 interp_c_results(Ir_Proc *p) {
     if (p->c_abi) {
-        RIG_ASSERT(p->results.count <= 2);
+        RIG_ASSERT(p->results.count <= THUNK_MAX_RESULTS);
         return p->results.count;
     }
     return p->results.count > 0 ? 1 : 0;
@@ -646,7 +647,7 @@ static const char *interp_call_c(Interp *in, void *target, const Ir_Param *resul
         const Thunk_Argument &arg = in->c_arguments[k];
         if (arg.type == IR_PTR && interp_in_proc_range(in, arg.value)) return INTERP_RIG_TO_C;
     }
-#if !defined(__x86_64__)
+#if !THUNK_HAS_ONE
     (void)target;
     (void)results;
     (void)count;
