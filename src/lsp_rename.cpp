@@ -184,6 +184,12 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
     const Lsp_Index_Declaration *decl = &x->declarations[d];
     Lsp_Region region = lsp_rename_region(x, d);
     bool local = region.file >= 0;
+    // The new name declared in an #if branch before a local, in its block:
+    // a body's #if makes no scope (spec 4.9), so a program that took it
+    // would declare the name twice. Its findings read the scope whole.
+    if (!old_name && local && decl->kind != LSP_DECL_PARAMETER && decl->scope >= 0) {
+        region.start = x->scopes[decl->scope].start;
+    }
     // A member, `v.id`, and a literal's field name, `T.{id = 1}`, name only
     // a field or an enum's member; a name, `id`, may name either (a using's
     // field) or anything else.
@@ -415,14 +421,72 @@ static bool lsp_member_clash(const Lsp_Index *x, s32 d, String name, s32 *other,
     return *other >= 0;
 }
 
-// What renaming declaration `d` to `new_name` does to a name written at a
-// place, from `visible`, lsp_visible_named's names there of the old name
-// and the new: at a `reference` to d, HIDDEN when a declaration of the new
-// name comes before d; at a use of the new name, HIDES when d is visible
-// there before the declaration it names now, or it names none; BOTH when
-// d and that declaration are two imported modules', which the checker
-// refuses in either order. *other the new name's declaration there, or -1.
-static Lsp_Refusal_Kind lsp_name_clash(Array<Lsp_Name> visible, s32 d, String new_name, bool reference, s32 *other) {
+// The depth at which the structs and unions `roots` reach member `member`,
+// as lsp_struct_members walks them, together, each struct once: 0 for one
+// of their own, one more for each `using` field on the way; -1 for none.
+static s32 lsp_using_depth(const Lsp_Index *x, Array<s32> roots, s32 member) {
+    Array<s32> level = {}, next = {}, reached = {};
+    for (s64 i = 0; i < roots.count; i++) lsp_reach(&reached, &level, roots[i]);
+    s32 depth = -1;
+    for (s32 at = 0; level.count > 0 && depth < 0; at++) {
+        next.count = 0;
+        for (s64 i = 0; i < level.count; i++) {
+            const Lsp_Index_Declaration *s = &x->declarations[level[i]];
+            for (s64 k = 0; k < s->members.count; k++) {
+                if (s->members[k] == member) depth = at;
+                const Lsp_Index_Declaration *m = &x->declarations[s->members[k]];
+                if (!m->is_using || m->type_declaration < 0) continue;
+                Lsp_Declaration_Kind kind = x->declarations[m->type_declaration].kind;
+                if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) lsp_reach(&reached, &next, m->type_declaration);
+            }
+        }
+        Array<s32> swap = level;
+        level = next;
+        next = swap;
+    }
+    array_free(&level);
+    array_free(&next);
+    array_free(&reached);
+    return depth;
+}
+
+// Whether fields `d` and `other` are both brought, at one depth, by the
+// `using` parameters of one scope that holds `offset` of file `file`: the
+// name of either, written there, is then ambiguous (spec 3.21), whichever
+// parameter comes first.
+static bool lsp_using_ambiguous(const Lsp_Index *x, s32 file, s64 offset, s32 d, s32 other) {
+    Array<s32> structs = {};
+    bool ambiguous = false;
+    for (s64 i = 0; i < x->scopes.count && !ambiguous; i++) {
+        const Lsp_Index_Scope *s = &x->scopes[i];
+        if (s->file != file || offset < s->start || offset >= s->end) continue;
+        structs.count = 0;
+        for (s64 k = 0; k < s->names.count; k++) {
+            const Lsp_Index_Declaration *p = &x->declarations[s->names[k].declaration];
+            if (p->kind != LSP_DECL_PARAMETER || !p->is_using || p->type_declaration < 0) continue;
+            Lsp_Declaration_Kind kind = x->declarations[p->type_declaration].kind;
+            if (kind == LSP_DECL_STRUCT || kind == LSP_DECL_UNION) array_add(&structs, p->type_declaration);
+        }
+        if (structs.count == 0) continue;
+        s32 depth = lsp_using_depth(x, structs, d);
+        ambiguous = depth >= 0 && depth == lsp_using_depth(x, structs, other);
+    }
+    array_free(&structs);
+    return ambiguous;
+}
+
+// What renaming declaration `d` to `new_name` does to a name written at
+// `at` of file `file`, from `visible`, lsp_visible_named's names there of
+// the old name and the new: at a `reference` to d, HIDDEN when a
+// declaration of the new name comes before d; at a use of the new name,
+// HIDES when d is visible there before the declaration it names now, or it
+// names none; BOTH when d and that declaration are two imported modules',
+// which the checker refuses in either order. Two fields that one scope's
+// using parameters bring at one depth are ambiguous in either order too:
+// HIDDEN or HIDES whichever comes first. *other the new name's declaration
+// there, or -1.
+static Lsp_Refusal_Kind lsp_name_clash(const Lsp_Index *x, s32 file, s64 at, Array<Lsp_Name> visible, s32 d,
+                                       String new_name, bool reference, s32 *other) {
     s64 mine = -1, theirs = -1;
     for (s64 k = 0; k < visible.count; k++) {
         if (mine < 0 && visible[k].kind == LSP_NAME_DECLARATION && visible[k].declaration == d) mine = k;
@@ -432,6 +496,10 @@ static Lsp_Refusal_Kind lsp_name_clash(Array<Lsp_Name> visible, s32 d, String ne
     if (mine >= 0 && theirs >= 0 && visible[mine].tier == LSP_TIER_IMPORTED &&
         visible[theirs].tier == LSP_TIER_IMPORTED) {
         return LSP_REFUSE_BOTH;
+    }
+    if (mine >= 0 && *other >= 0 && x->declarations[d].kind == LSP_DECL_FIELD &&
+        x->declarations[*other].kind == LSP_DECL_FIELD && lsp_using_ambiguous(x, file, at, d, *other)) {
+        return reference ? LSP_REFUSE_HIDDEN : LSP_REFUSE_HIDES;
     }
     if (reference) return theirs >= 0 && (mine < 0 || theirs < mine) ? LSP_REFUSE_HIDDEN : LSP_REFUSE_NONE;
     return mine >= 0 && (theirs < 0 || mine < theirs) ? LSP_REFUSE_HIDES : LSP_REFUSE_NONE;
@@ -479,7 +547,7 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
             if (k >= 0 && lsp_token_use(tokens, k) != LSP_USE_NAME) continue;
             lsp_visible_named(x, f, r->at, names, &visible);
             s32 other = -1;
-            Lsp_Refusal_Kind kind = lsp_name_clash(visible, d, new_name, true, &other);
+            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, r->at, visible, d, new_name, true, &other);
             if (kind != LSP_REFUSE_NONE) hidden = {kind, f, r->at, other, -1};
         }
         if (hides.kind != LSP_REFUSE_NONE) continue;
@@ -493,7 +561,7 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
             if (lsp_declaration_named(x, f, t->start) >= 0) continue;
             lsp_visible_named(x, f, t->start, names, &visible);
             s32 other = -1;
-            Lsp_Refusal_Kind kind = lsp_name_clash(visible, d, new_name, false, &other);
+            Lsp_Refusal_Kind kind = lsp_name_clash(x, f, t->start, visible, d, new_name, false, &other);
             if (kind != LSP_REFUSE_NONE) {
                 hides = {kind, f, t->start, other, -1};
                 break;
@@ -547,7 +615,9 @@ String lsp_rename_message(Arena *a, const Lsp_Refusal *r) {
         return string_printf(a, "'" STR_FMT "' is predeclared; only the project's own names can be renamed",
                              STR_ARG(name));
     case LSP_REFUSE_MAIN:
-        return string_printf(a, "'" STR_FMT "' is where the program starts; it can't be renamed", STR_ARG(name));
+        // main renamed, or a top-level declaration renamed main: both are
+        // about main.
+        return str("'main' is where the program starts; it can't be renamed");
     case LSP_REFUSE_FOREIGN:
         return string_printf(a,
                              "'" STR_FMT "' is also its C function's name; write that after its library, "

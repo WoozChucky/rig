@@ -1008,9 +1008,8 @@ TEST(lsp_rename_clash_scope) {
         return;
     }
     // A parameter in its body's scope; a local declared below in the same
-    // block; a top-level declaration of another file of the module, and of
-    // its own; Preload's public Allocator, which no top-level declaration
-    // may take.
+    // block; top-level declarations of the module, in one file and in two;
+    // Preload's public Allocator, which no top-level declaration may take.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 17, 5), "steps"),
               "SCOPE main.rig:17:5 other steps main.rig:16:27");
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 36, 5), "count"),
@@ -1019,6 +1018,7 @@ TEST(lsp_rename_clash_scope) {
               "SCOPE world.rig:2:1 other limit world.rig:3:1");
     s32 steer = rename_declaration(x, texts, "main.rig", 16, 1);
     CHECK_STR(rename_clash_text(&a, x, texts, steer, "DEBUG"), "SCOPE main.rig:16:1 other DEBUG main.rig:4:1");
+    CHECK_STR(rename_clash_text(&a, x, texts, steer, "size"), "SCOPE main.rig:16:1 other size world.rig:2:1");
     CHECK_STR(rename_clash_text(&a, x, texts, steer, "Allocator"), "SCOPE main.rig:16:1 other Allocator Preload");
     // A parameter and the other parameter; one with no scope, #foreign's,
     // and a name nothing in its procedure has.
@@ -1028,6 +1028,31 @@ TEST(lsp_rename_clash_scope) {
     // A top-level declaration of the program's module renamed main would be
     // where it starts.
     CHECK_STR(rename_clash_text(&a, x, texts, steer, "main"), "MAIN main.rig:16:1");
+    lsp_index_free(x);
+
+    // The parameters whose own scope isn't the body's: a type parameter's,
+    // the #modify block's, against a body's local; a #foreign procedure's,
+    // which has none, against the other parameter; a generic struct's,
+    // against one of its fields.
+    if (!rename_program(&a, "scope_parameters",
+                        "first :: (v: $T) -> int #modify { return true; } {\n"
+                        "    y := 1;\n"
+                        "    return y;\n"
+                        "}\n"
+                        "cmp :: (a: *u8, b: *u8, n: u64) -> s32 #foreign libc \"strncmp\";\n"
+                        "Vec :: struct (T: Type) { x: T; }\n"
+                        "main :: () { v: Vec(int); v.x = first(3); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 15), "y"),
+              "SCOPE main.rig:1:15 other y main.rig:2:5");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 5, 9), "b"),
+              "SCOPE main.rig:5:9 other b main.rig:5:17");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 16), "x"),
+              "SCOPE main.rig:6:16 other x main.rig:6:27");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1053,6 +1078,53 @@ TEST(lsp_rename_clash_members) {
     // has a speed of its own, which ship.id written id would then miss.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 8, 20), "speed"),
               "MEMBER main.rig:8:20 other speed main.rig:12:5 owner Ship");
+    lsp_index_free(x);
+
+    // Base's tag renamed speed: Ship reaches Base two using fields away,
+    // through Entity, and has a speed of its own. An anonymous member's
+    // field renamed as its container's other field: they are one struct's.
+    if (!rename_program(&a, "members",
+                        "Base :: struct { tag: int; }\n"
+                        "Entity :: struct { using base: Base; }\n"
+                        "Ship :: struct { using entity: Entity; speed: int; }\n"
+                        "Rect :: struct { union { w: int; f: float; }; h: int; }\n"
+                        "main :: () { s: Ship; s.tag = 1; s.speed = 2; r: Rect; r.w = 3; r.h = 4; }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 18), "speed"),
+              "MEMBER main.rig:1:18 other speed main.rig:3:40 owner Ship");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 26), "h"),
+              "MEMBER main.rig:4:26 other h main.rig:4:47 owner Rect");
+    lsp_index_free(x);
+    arena_free(&a);
+}
+
+// A name the using parameters' fields bring: two at one depth are
+// ambiguous (spec 3.21), whichever parameter comes first.
+TEST(lsp_rename_clash_using) {
+    Arena a = arena_make();
+    Lsp_Index *x = nullptr;
+    String *texts = nullptr;
+    if (!rename_program(&a, "using",
+                        "A :: struct { x: int; }\n"
+                        "B :: struct { y: int; }\n"
+                        "f :: (using a: *A, using b: *B) -> int { return x; }\n"
+                        "main :: () { a: A; b: B; n := f(*a, *b) + b.y; }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    // B's y renamed x: f's x, A's, comes first, but would be ambiguous.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 15), "x"),
+              "HIDES main.rig:3:49 other x main.rig:1:15");
+    // A's x renamed y: f's x, a reference to it, comes first, but would be
+    // ambiguous with B's y.
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 15), "y"),
+              "HIDDEN main.rig:3:49 other y main.rig:2:15");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1086,10 +1158,14 @@ TEST(lsp_rename_clash_hides) {
         return;
     }
     // The block's speed renamed total would take total += speed's total;
-    // ship renamed print, print's call.
+    // ship renamed print, print's call. steer renamed print: report's print,
+    // in an #if branch not taken, is the new name's findings', so the first
+    // use read here is main's.
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 19, 9), "total"),
               "HIDES main.rig:20:9 other total main.rig:17:5");
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 36, 5), "print"),
+              "HIDES main.rig:39:5 other print Basic");
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 16, 1), "print"),
               "HIDES main.rig:39:5 other print Basic");
     lsp_index_free(x);
 
@@ -1176,6 +1252,25 @@ TEST(lsp_rename_findings_new) {
     lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 36, 5), str("print"), false, texts, &hits);
     CHECK_STR(rename_hits_text(&a, x, texts, hits), "");
     lsp_index_free(x);
+
+    // m renamed n, declared in an #if branch not taken before m: a body's
+    // #if makes no scope (spec 4.9), so a program that took the branch
+    // would declare n twice in main's block.
+    if (!rename_program(&a, "findings_new",
+                        "main :: () {\n"
+                        "    #if false { n := 1; }\n"
+                        "    m := 2;\n"
+                        "    k := m;\n"
+                        "}\n",
+                        &x, &texts)) {
+        array_free(&hits);
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    lsp_rename_findings(&a, x, rename_declaration(x, texts, "main.rig", 3, 5), str("n"), false, texts, &hits);
+    CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:2:17");
+    lsp_index_free(x);
     array_free(&hits);
     arena_free(&a);
 }
@@ -1209,6 +1304,9 @@ TEST(lsp_rename_clash_both) {
     hit = b_y >= 0 ? lsp_rename_clash(&a, x, b_y, str("x"), texts) : Lsp_Rename_Hit{};
     CHECK_STR(rename_hit_text(&a, x, texts, &hit), "BOTH main.rig:3:23");
     CHECK_STR(hit.other >= 0 ? lsp_rename_owner(x, hit.other) : str("(none)"), "a");
+    // a's x renamed main: no program starts at a module's main, but the
+    // program's own main would take x + y's x.
+    CHECK_STR(rename_clash_text(&a, x, texts, a_x, "main"), "HIDDEN main.rig:3:19 other main main.rig:3:1");
     lsp_index_free(x);
     arena_free(&a);
 }
@@ -1234,6 +1332,8 @@ TEST(lsp_rename_messages) {
          "'it' is predeclared; only the project's own names can be renamed"},
         {LSP_REFUSE_MAIN, "main", "", "", "", "", "", "", 0, false, "",
          "'main' is where the program starts; it can't be renamed"},
+        {LSP_REFUSE_MAIN, "steer", "main", "", "", "", "", "", 0, false, "",
+         "'main' is where the program starts; it can't be renamed"},
         {LSP_REFUSE_FOREIGN, "puts", "", "", "libc", "", "", "", 0, false, "",
          "'puts' is also its C function's name; write that after its library, #foreign libc \"puts\", to rename it"},
         {LSP_REFUSE_DECLARED_UNCHECKED, "limit", "", "", "", "", "", "", 0, false, "",
@@ -1249,6 +1349,9 @@ TEST(lsp_rename_messages) {
         {LSP_REFUSE_DEPENDENT, "id", "", "getid", "", "main.rig:25", "", "", 0, false, "",
          "'id' is used in generic 'getid' at main.rig:25, where what it names depends on the instance; rename it "
          "by hand"},
+        {LSP_REFUSE_DEPENDENT, "id", "", "", "", "main.rig:25", "", "", 0, false, "",
+         "'id' is used in a generic at main.rig:25, where what it names depends on the instance; rename it by "
+         "hand"},
         {LSP_REFUSE_GENERIC_UNCHECKED, "speed", "", "never", "", "main.rig:27", "", "", 0, false, "",
          "'speed' is used in generic 'never' at main.rig:27, which no call instantiates, so what it names there "
          "isn't known; rename it by hand"},
@@ -1260,20 +1363,27 @@ TEST(lsp_rename_messages) {
          "'steps' is already declared in this scope, at main.rig:16"},
         {LSP_REFUSE_SCOPE, "steer", "Allocator", "Allocator", "Preload", "", "", "", 0, false, "",
          "'Allocator' is already declared in this scope, as Preload's 'Allocator'"},
+        {LSP_REFUSE_SCOPE, "x", "it", "it", "", "", "", "", 0, false, "", "'it' is already declared in this scope"},
         {LSP_REFUSE_MEMBER, "mode", "id", "id", "Ship", "", "main.rig:8", "", 0, false, "",
          "'id' is already a field of Ship, at main.rig:8"},
+        {LSP_REFUSE_MEMBER, "mode", "size", "size", "Ship", "", "", "", 0, false, "",
+         "'size' is already a field of Ship"},
         {LSP_REFUSE_MEMBER, "FAST", "SLOW", "SLOW", "Mode", "", "main.rig:6", "", 0, true, "",
          "'SLOW' is already a member of Mode, at main.rig:6"},
         {LSP_REFUSE_HIDDEN, "total", "speed", "speed", "", "main.rig:20", "main.rig:19", "", 0, false, "",
          "'total' at main.rig:20 would then name the 'speed' declared at main.rig:19"},
         {LSP_REFUSE_HIDDEN, "total", "print", "print", "Basic", "main.rig:20", "", "", 0, false, "",
          "'total' at main.rig:20 would then name Basic's 'print'"},
+        {LSP_REFUSE_HIDDEN, "total", "x", "x", "", "main.rig:20", "", "", 0, false, "",
+         "'total' at main.rig:20 would then name 'x'"},
         {LSP_REFUSE_HIDES, "speed", "total", "total", "", "main.rig:20", "main.rig:17", "", 0, false, "",
          "'total' at main.rig:20 would then name the renamed 'speed', not the 'total' declared at main.rig:17"},
         {LSP_REFUSE_HIDES, "ship", "print", "print", "Basic", "main.rig:39", "", "", 0, false, "",
          "'print' at main.rig:39 would then name the renamed 'ship', not Basic's 'print'"},
         {LSP_REFUSE_HIDES, "ship", "x", "", "", "main.rig:3", "", "", 0, false, "",
          "'x' at main.rig:3 would then name the renamed 'ship'"},
+        {LSP_REFUSE_HIDES, "ship", "x", "x", "", "main.rig:3", "", "", 0, false, "",
+         "'x' at main.rig:3 would then name the renamed 'ship', not 'x'"},
         {LSP_REFUSE_BOTH, "x", "y", "y", "b", "main.rig:3", "", "", 0, false, "a",
          "'x' at main.rig:3 would then be both a's and b's 'y'"},
         {LSP_REFUSE_CHECKS_OFF, "size", "", "", "", "", "", "", 0, false, "",

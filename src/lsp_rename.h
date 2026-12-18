@@ -231,7 +231,9 @@ Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);
 // declaration that holds it. The new name (`old_name` false) has the
 // WRITTEN_IF findings alone: a name in a generic's body that doesn't
 // depend on its type parameters is linked by its shadow, and the clash
-// rules read it.
+// rules read it. For a local or a local constant they are read in its
+// scope whole, from its start: a body's #if makes no scope (spec 4.9), so
+// the new name declared in a branch before d would be declared twice.
 void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool old_name, const String *texts,
                          Array<Lsp_Rename_Hit> *out);
 
@@ -296,6 +298,10 @@ Lsp_Refusal_Kind lsp_rename_name(String name);
 //   imported modules' (LSP_TIER_IMPORTED), whose public names of one name
 //   the checker refuses as ambiguous, whichever comes first; `other` the
 //   other module's.
+// - HIDDEN at a reference to d, HIDES at a use of the new name, whichever
+//   of the two comes first, when d and the other are two fields that one
+//   scope's `using` parameters bring at one depth, whose name the checker
+//   refuses as ambiguous too (spec 3.21).
 // A member's use (`a.b`, `.FAST`) and a literal's field name are only the
 // member rule's: they aren't looked up by scope. A use of the new name in
 // an #if branch not taken is the new name's findings', which the server
@@ -311,7 +317,7 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
 // FILE relative to the workspace folder that holds it, else absolute.
 // - `name`: the name renamed, the old one (BOTH: the name written at
 //   `where`, the old one at a reference to the renamed declaration, the
-//   new one at a use of it);
+//   new one at a use of it; MAIN names main itself, either name);
 // - `new_name`: the name asked for;
 // - `other_name`: the other declaration's name, the generic's for
 //   DEPENDENT and GENERIC_UNCHECKED;
