@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Issue #316 (design section 7). A page on the docs site, `site/editors.md`, says how to use `rig lsp` from Neovim, Helix, Zed and Sublime Text: the file type, the command, the project root, the settings the server reads from `initializationOptions`, and where each editor shows the server's log. Every snippet on the page is the one that was run, on Windows and Linux, for Neovim and Helix. Zed and Sublime Text get what is true of them today (Decisions 6 and 7). The page is in the site's nav, linked from Install and Features, and has one line in the README. A check in the site's build fails when the page's settings table and the settings `src/lsp.cpp` reads differ.
+**Goal:** Issue #316 (design section 7). A page on the docs site, `site/editors.md`, says how to use `rig lsp` from Neovim, Helix and Sublime Text: the file type, the command, the project root, the settings the server reads from `initializationOptions`, and where each editor shows the server's log. Every snippet on the page is the one that was run, on Windows and Linux, for Neovim and Helix. Sublime Text's section is marked not checked yet (Decision 7); Zed is left off the page (Settled 1). The page is in the site's nav, linked from Install and Features, and has one line in the README. A check in the site's build fails when the page's settings table and the settings `src/lsp.cpp` reads differ.
 
 **Architecture:** Documentation only: no change to `rig`, the server or the VS Code extension.
 - `site/editors.md`: the new page.
@@ -34,7 +34,7 @@
     - VitePress `::: warning` boxes;
     - links to the spec as `/spec/implementation#101-the-rig-command`.
 - **Release notes:** label `documentation` (Documentation in `.github/release.yml`). Milestone `7: Tools`. The PR body has a `## Documentation` list:
-  - A page on using `rig lsp` from Neovim, Helix, Zed and Sublime Text: the command, the file type, the project root, every setting, and where each editor shows the server's log (#316).
+  - A page on using `rig lsp` from Neovim, Helix and Sublime Text: the command, the file type, the project root, every setting, and where each editor shows the server's log (#316).
 - **Builds and checks.** The site needs Node 22.12 or later (`site/README.md`). Run in the worktree's `site`:
   ```powershell
   npm ci; npm run docs:build
@@ -97,7 +97,7 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
 3. **Root and folders.**
    - `workspaceFolders` when the client gives them, else `rootUri` (`:4989-5004`).
    - With neither, the log says `no workspace folder` (`:811`). Every open file is then checked alone, and its diagnostics show in that file only (spec `:5978`, "A file open in no workspace folder ... is checked alone").
-   - The scan of a folder stops at `SCAN_MAX_FILES` = 10,000 `.rig` files (`src/lsp_programs.h:118`) and logs `stopped looking for .rig files at 10000` (`:1214`). A home directory as root is slow but not broken.
+   - The scan of a folder stops at `SCAN_MAX_FILES` = 10,000 `.rig` files (`src/lsp_programs.h:118`) and logs `stopped looking for .rig files at 10000` (`src/lsp.cpp:1214`, `:1235`). A home directory as root is slow but not broken.
    - A project is the directory of its `rig.lock` (spec 10.9). A build program is `build.rig` at a project's root (spec 10.1, `rig build` with no file).
 4. **File type.** The server never reads `languageId` (no `languageId` anywhere in `src/`). The editor only has to send `.rig` files to it.
 5. **Positions:** UTF-8 when the client offers it, else UTF-16 (`lsp_initialize`, `:4924`; the encodings `:4930-4937`). Neovim 0.11.7, 0.13.0 and Helix 25.07.1 each offered UTF-8 and got it (`rig lsp: initialized by Neovim 0.13.0+v0.13.0: positions in utf-8`; `... by helix 25.07.1 (a05c151b): positions in utf-8`).
@@ -152,14 +152,14 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
    - Since 2.10 the package sends `workspace/didChangeConfiguration` with the client's `settings`.
    - Sublime Text reads `.sublime-syntax` and plist `.tmLanguage` grammars, not the JSON TextMate form `editors/vscode/syntaxes/rig.tmLanguage.json` is in.
 10. **Highlighting.**
-    - Rig's only grammar is VS Code's TextMate grammar, `editors/vscode/syntaxes/rig.tmLanguage.json`. The site uses it too (`site/.vitepress/config.mts:10-12`).
+    - Rig's only grammar is VS Code's TextMate grammar, `editors/vscode/syntaxes/rig.tmLanguage.json`. The site uses it too (`site/.vitepress/config.mts:10-13`).
     - Neovim, Helix and Zed colour with Tree-sitter grammars, and Neovim with Vim syntax files: none exists for Rig. Neovim 0.13's `vim/filetype.lua` doesn't know `.rig`.
     - The server has no semantic tokens (design: Out).
     - So no editor on the page colours Rig.
 11. **The site.**
-    - Nav: `site/.vitepress/config.mts:71-76` (Install, Features, Specification, Roadmap). `srcExclude: ['README.md']` (`:46`); any other `.md` under `site/` is a page.
+    - Nav: `site/.vitepress/config.mts:71-76` (Install, Features, Specification, Roadmap). `srcExclude: ['README.md']` (`:47`); any other `.md` under `site/` is a page.
     - `site/package.json:7`: `"docs:build": "node scripts/spec.mjs && vitepress build && node scripts/check-anchors.mjs"`.
-    - `.github/workflows/docs.yml:8-18`: runs on `docs/**`, `site/**`, `editors/vscode/syntaxes/**` and itself, on pushes to `main` and on PRs, with `npm ci` and `npm run docs:build` (`:40-44`) on Linux.
+    - `.github/workflows/docs.yml:8-18`: runs on `docs/**`, `site/**`, `editors/vscode/syntaxes/**` and itself, on pushes to `main` and on PRs, with `npm ci` and `npm run docs:build` (`:43-46`; the comment at `:45` says the build fails on a broken link in `docs/rig-spec.md`) on Linux.
     - `site/install.md:248` "## VS Code extension", `:262` its last paragraph. `site/features.md:101` the **VS Code** bullet. `README.md:176-178` "## Editor support".
 
 ## Decisions
@@ -189,7 +189,7 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
      - VS Code turns it off in Restricted Mode. These editors have no such thing that `rig lsp` is told of.
      - Before opening a folder you didn't write, set it to `false`: its names that depend on a `#run` then show no type, with no error.
      - Helix also reads a folder's own `.helix/languages.toml` without asking, so a folder can turn it back on, or change the command (Fact 7).
-   - **## Neovim**, **## Helix**, **## Zed**, **## Sublime Text**: Decisions 3-7.
+   - **## Neovim**, **## Helix**, **## Sublime Text**: Decisions 3, 4, 5 and 7. No Zed section and no Zed claim anywhere on the page (Settled 1).
    - Then a line linking spec 10.1 for everything the server does (`/spec/implementation#101-the-rig-command`).
 2. **Root markers:** `rig.lock`, then `build.rig`, then `.git` where the editor has a fallback list.
    - `rig.lock` is what makes a project (Fact 3).
@@ -280,19 +280,17 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
    - The root is the window's folders: open the project's folder (File > Open Folder, `subl .`).
    - The log: `LSP: Toggle Log Panel`.
    - Before writing the page, the implementer checks the syntax against Sublime's `sublime-syntax` documentation and the JSON against the LSP package's `sublime-package.json` schema (read, not run).
-6. **Zed** (Fact 8), pending Question 1:
-   - Say plainly that Zed starts a language server only for a language an extension adds, and an extension's language needs a Tree-sitter grammar.
-   - Rig has neither yet; link the follow-up issue. No snippet, no workaround (`file_types` to another language attaches no server).
-7. **What the page claims as checked:** Neovim 0.11.7 and 0.13.0, and Helix 25.07.1, with their versions on the page (Decision 1's intro). Sublime Text's section says it hasn't been checked yet and asks for a report if something doesn't work (Question 2). Zed has nothing to check.
+6. **Zed:** dropped (Settled 1). Zed is left off the page: no section, no snippet, no workaround, no follow-up issue. Fact 8 stays as the reason.
+7. **What the page claims as checked:** Neovim 0.11.7 and 0.13.0, and Helix 25.07.1, with their versions on the page (Decision 1's intro). Sublime Text's section says it hasn't been checked yet and asks for a report if something doesn't work (Settled 2).
 8. **Links:**
    - `config.mts` nav: `{ text: 'Editors', link: '/editors' }` after Install.
    - `site/install.md`'s VS Code section ends with "Other editors: [Editors](/editors)."
-   - `site/features.md` gets a bullet after **VS Code**: "**Other editors:** `rig lsp` serves any editor that speaks the Language Server Protocol; [Editors](/editors) sets up Neovim, Helix and Sublime Text, and says where Zed is."
+   - `site/features.md` gets a bullet after **VS Code**: "**Other editors:** `rig lsp` serves any editor that speaks the Language Server Protocol; [Editors](/editors) sets up Neovim, Helix and Sublime Text."
    - `README.md`'s Editor support gets one line: "Other editors run `rig lsp` themselves: [Editors](https://woozchucky.github.io/rig/editors) sets up Neovim, Helix and Sublime Text."
 9. **Verification of the snippets** (settled: process, not what users see). Every snippet in Decisions 3 and 4 is copied out of `site/editors.md` into the scratch config, never retyped, and run against a scratch copy of rig-json.
    - **Neovim:** Appendix A's driver, headless, on Windows (0.13.0) and Linux (0.11.7, 0.13.0). Every line of Fact 6 must hold again: client and root, hover, definition, references, signature help (inside the parentheses, off the string), inlay hints, diagnostics after an edit, completion after `error.`, rename, definition into Basic with one client.
    - **Helix:** Appendix B, Linux, in `tmux`. Hover, `gd`, rename, completion, diagnostics and inlay hints as in Fact 7, plus `rig lsp: runCompileTimeCode true` in the log. On Windows, `hx --health rig`.
-   - **Sublime Text:** none (Decision 7). **Zed:** none.
+   - **Sublime Text:** none (Decision 7).
    - The PR body lists what ran where, with the editors' versions and the archives' SHA-256.
    - The design's by-hand run of Neovim on rig-json, on Windows and Linux, stays the maintainer's, before the milestone closes. This plan doesn't replace it.
 10. **The settings check** (Task 2), `site/scripts/check-settings.mjs`. It reads:
@@ -303,10 +301,10 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
 
 ## Review Focus
 
-1. **Every statement on the page is true of `a6fcaba9`.** Each one should trace to a Fact: defaults, types, what a missing key does, root, log, what isn't there (colours, Zed). The reviewer reads `lsp_read_settings` and spec 10.1 against the page.
+1. **Every statement on the page is true of `a6fcaba9`.** Each one should trace to a Fact: defaults, types, what a missing key does, root, log, what isn't there (colours). The reviewer reads `lsp_read_settings` and spec 10.1 against the page.
 2. **The snippets are the ones that ran:** byte for byte against the scratch configs of Decision 9, which the PR body records.
 3. **The warning:** says that `runCompileTimeCode` is on unless set, what it runs, how to turn it off, and Helix's folder config.
-4. **No promises:** no grammar, no Zed workaround, no Sublime claim beyond "not checked yet".
+4. **No promises:** no grammar, nothing about Zed (Settled 1), no Sublime claim beyond "not checked yet".
 5. **The check:** fails on each kind of drift (a key missing from the page, a key the server doesn't read, no keys found). It reads only what it names, and runs in CI when `src/lsp.cpp` changes.
 
 ---
@@ -314,14 +312,14 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
 ### Task 1: The page and its links
 
 **Files:**
-- Create `site/editors.md` (Decisions 1-7).
+- Create `site/editors.md` (Decisions 1-5 and 7; Decision 6 is dropped).
 - Modify:
   - `site/.vitepress/config.mts` (`:71-76`);
   - `site/install.md` (`:262`);
   - `site/features.md` (after `:101`);
   - `README.md` (`:176-178`).
 
-- [ ] **Step 1: Write the page** as Decisions 1-7 say. The snippets are the plan's, unchanged. Each editor's section has the same order: what to install or have, the files with the snippets, the keys, inlay hints, the log, what's not there.
+- [ ] **Step 1: Write the page** as Decisions 1-5 and 7 say. The snippets are the plan's, unchanged. Each editor's section has the same order: what to install or have, the files with the snippets, the keys, inlay hints, the log, what's not there.
 - [ ] **Step 2: The links** (Decision 8).
 - [ ] **Step 3: Build:** in `site`, `npm ci; npm run docs:build`. It must pass, with no dangling anchor. Open `.vitepress/dist/editors.html` (or `npm run docs:preview`). Check:
   - the nav entry;
@@ -341,10 +339,10 @@ Zed 1.6.3 is installed on the maintainer's machine. Sublime Text isn't installed
 ### Task 2: The settings check
 
 **Files:**
-- Create `site/scripts/check-settings.mjs` (Decision 10), in `check-anchors.mjs`'s style: a header comment saying what it checks and when it fails; `node:fs` and `node:path` only.
+- Create `site/scripts/check-settings.mjs` (Decision 10), in `check-anchors.mjs`'s style: a header comment saying what it checks and when it fails; `node:fs`, `node:path` and `node:url` only (`fileURLToPath`, which `check-anchors.mjs` uses to find its own directory).
 - Modify:
   - `site/package.json:7`: `"docs:build": "node scripts/check-settings.mjs && node scripts/spec.mjs && vitepress build && node scripts/check-anchors.mjs"`;
-  - `.github/workflows/docs.yml:8-18`: `- 'src/lsp.cpp'` in both `paths`;
+  - `.github/workflows/docs.yml:8-18`: `- 'src/lsp.cpp'` in both `paths`; the comment at `:45` also names the settings check;
   - `site/README.md`: one sentence on the check, beside `check-anchors.mjs`'s.
 
 - [ ] **Step 1: Write it.** Paths come from the script's own directory (`../../src/lsp.cpp`, `../editors.md`), as `check-anchors.mjs` finds `dist`.
@@ -369,20 +367,23 @@ $env:XDG_CONFIG_HOME = "$S\xdg\config"; $env:XDG_DATA_HOME = "$S\xdg\data"
 $env:XDG_STATE_HOME = "$S\xdg\state"; $env:XDG_CACHE_HOME = "$S\xdg\cache"
 $env:PATH = "C:\dev\rig-wt\316\bin;$env:PATH"
 $env:RIG_NVIM_OUT = "$S\nvim.out"; $env:RIG_NVIM_FILE = 'tests\parse.rig'
-& "$S\dl\nvim\nvim-win64\bin\nvim.exe" --headless -i NONE -u "$S\scripts\init.lua" -c "luafile $S\scripts\drive.lua"
+& "$S\dl\nvim-win\x\nvim-win64\bin\nvim.exe" --headless -i NONE -u "$S\scripts\init.lua" -c "luafile $S\scripts\drive.lua"
 ```
 
 On Linux it's the same with `export`.
+- `$S` is the scratch directory the planner's downloads are in: on Windows `scratchpad\p316` (Neovim 0.13.0 in `dl\nvim-win\x\nvim-win64`, Helix in `dl\helix-win\x\helix-25.07.1-x86_64-windows`); in WSL `~/rig-scratch/p316` (Neovim 0.13.0 in `dl/nvim/nvim-linux-x86_64`, 0.11.7 in `dl/nvim011/nvim-linux-x86_64`, Helix in `dl/helix/helix-25.07.1-x86_64-linux`).
 - `init.lua` is Decision 3's snippet, copied from the page.
-- `drive.lua` opens `tests/parse.rig`, waits for the client and for `rig/idle`, and writes one line per check to `RIG_NVIM_OUT`.
+- `drive.lua` opens `tests/parse.rig`, waits for the client and for `rig/idle`, and writes one line per check to `RIG_NVIM_OUT`. The planner's `$S/scripts/nvim/drive.lua` asks signature help at 4:34, inside the string, where the server answers null (`signature: nil` in its outputs); the 4:31 below is the position that answered (`drive2.lua`), so the driver is changed to it.
 
-The positions are 0-based, in rig-json `c81952d`:
+The protocol positions are 0-based, in rig-json `c81952d`:
 - hover, definition and references at line 4, column 24 (`json_parse`);
-- signature help at 4:31;
+- signature help at 4:31 (after `json_parse(`, before the string);
 - `vim.lsp.inlay_hint.get` for lines 0-20 (`4:: Json_Value`, `4:: Json_Error`);
 - `nvim_buf_set_lines(buf, 16, 16, true, { '    n: int = "a";', '    error.' })`, then `rig/idle`, then `vim.diagnostic.get` and completion at 17:10;
-- the two lines removed, then `vim.lsp.buf.rename('blank')` at row 16, column 4 (`zeroed`);
-- `vim.lsp.buf.definition()` on `builder_to_string` at row 96, then `vim.lsp.get_clients()`: one.
+
+The cursor rows are 1-based, as `nvim_win_set_cursor` takes them:
+- the two lines removed, then `vim.lsp.buf.rename('blank')` at row 16, column 4 (`zeroed`, 0-based line 15);
+- `vim.lsp.buf.definition()` on `builder_to_string` at row 96 of `tests/parse.rig`, then `vim.lsp.get_clients()`: one.
 
 ## Appendix B: the Helix run (Linux, scratch only)
 
@@ -408,7 +409,7 @@ Then `grep -o 'rig lsp: [^"\\]*' $S/hx.log` must show `initialized by helix 25.0
 
 - **Neovim's empty `init_options`** is sent as `[]`, which the server logs as `the settings must be an object` and then ignores. The page's snippet avoids it (Decision 3). Taking an empty array as an empty object would be a server change. If wanted, file it as an issue; it's not this one's.
 - **Helix's folder config** (Fact 7) is Helix's own behaviour, not something `rig lsp` can prevent. The page says so in the warning.
-- **Zed** needs a Tree-sitter grammar for Rig before any extension. That would also give Neovim and Helix colours. It's a project of its own (Question 1).
+- **Zed** needs a Tree-sitter grammar for Rig before any extension. That would also give Neovim and Helix colours. It's a project of its own; the maintainer chose to leave Zed off the page with no follow-up issue (Settled 1).
 
 ## Settled by the maintainer
 
