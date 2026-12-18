@@ -19,7 +19,13 @@
 // members, a reference the new name's declaration would take, a use of
 // the new name the renamed one would, one two imports would both name;
 // the new name's findings; each refusal's message; and the JSON of the
-// edits and of prepareRename's answer.
+// edits and of prepareRename's answer. Last, the requests through the
+// server, with test_lsp_checks.cpp's stand-in child answering indexes
+// checked here: a rename waits for the check an edit asked for, and is
+// answered after it; cancelled while it waits; past its deadline; its
+// document edited while it waits; with checking off; a check it asked for
+// that gives no index; shutdown while it waits; and params that aren't a
+// rename's, a new name that isn't one refused before any wait.
 
 #include "test.h"
 
@@ -1561,4 +1567,250 @@ TEST(lsp_rename_json) {
     array_free(&second.edits);
     array_free(&files);
     arena_free(&a);
+}
+
+// ---------------------------------------------------------------------------
+// The requests, through the server (lsp.cpp's lsp_rename, the waiting ones),
+// with test_lsp_checks.cpp's stand-in child in mode index answering the
+// indexes this process checks
+
+// The server's program: main.rig loads world.rig, which declares size, and
+// uses it. RENAME_SERVER_EDITED is main.rig with another use of size and a
+// use of z, which nothing declares: an error, which its check publishes.
+static const char *const RENAME_SERVER_MAIN = "#load \"world.rig\";\nmain :: () { x := size; }\n";
+static const char *const RENAME_SERVER_EDITED = "#load \"world.rig\";\nmain :: () { x := size; y := size + z; }\n";
+static const char *const RENAME_SERVER_WORLD = "size :: 4;\n";
+
+// Writes the stand-in's main.json: the index of main.rig's program, checked
+// in this process, main.rig's text `main`, an overlay when it isn't the
+// disk's.
+static void rename_server_index(Checks_Test *t, const char *main) {
+    bool disk = strcmp(main, RENAME_SERVER_MAIN) == 0;
+    Json *j = lsp_check_index_of(&t->arena, t->main, PROGRAM_MODE_PROGRAM, nullptr, disk ? String{} : t->main,
+                                 disk ? String{} : str(main));
+    Json_Writer w = {};
+    json_write_json(&w, j);
+    checks_write_index(t, "main", json_take(&t->arena, &w));
+}
+
+// Begins a test of the server on that program, its child the stand-in in
+// mode index, each check taking `ms` milliseconds, main.json the index of
+// the disk's texts; initializes it with `options` and runs it until its
+// first check has ended.
+static void rename_server_begin(Checks_Test *t, const char *name, const char *ms, const char *options) {
+    checks_begin(t, name, "index", nullptr, ms);
+    programs_write(&t->arena, t->folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t->arena, t->folder, "world.rig", RENAME_SERVER_WORLD);
+    rename_server_index(t, RENAME_SERVER_MAIN);
+    checks_initialize(t, options);
+    programs_run(t->server);
+}
+
+// A textDocument/rename, `id`, at the editor's (line, character) of the file
+// at `path`, to `new_name`.
+static String rename_request(Arena *a, s64 id, String path, s64 line, s64 character, const char *new_name) {
+    return string_printf(a,
+                         "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"method\":\"textDocument/rename\",\"params\":{"
+                         "\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":%lld,\"character\":%lld},"
+                         "\"newName\":\"%s\"}}",
+                         (long long)id, STR_ARG(lsp_uri_from_path(a, path)), (long long)line, (long long)character,
+                         new_name);
+}
+
+// The refusal of request `id`, `message`, as the server writes it, its line
+// break included.
+static const char *rename_refused(Checks_Test *t, s64 id, const char *message) {
+    return string_cstr(&t->arena, string_printf(&t->arena,
+                                                "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"error\":{\"code\":-32803,"
+                                                "\"message\":\"" STR_FMT "\"}}\n",
+                                                (long long)id, STR_ARG(checks_json_text(&t->arena, str(message)))));
+}
+
+// The answer to request `id` renaming size to extent in RENAME_SERVER_EDITED
+// and world.rig, its line break included.
+static const char *rename_edited_answer(Checks_Test *t, s64 id) {
+    String edits = string_printf(&t->arena,
+                                 "{\"changes\":{\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"extent\"},{\"range\":%s,"
+                                 "\"newText\":\"extent\"}],\"" STR_FMT "\":[{\"range\":%s,\"newText\":\"extent\"}]}}",
+                                 STR_ARG(lsp_uri_from_path(&t->arena, t->main)), nav_range(&t->arena, 1, 18, 1, 22),
+                                 nav_range(&t->arena, 1, 29, 1, 33), STR_ARG(lsp_uri_from_path(&t->arena, t->world)),
+                                 nav_range(&t->arena, 0, 0, 0, 4));
+    return nav_answer(t, id, edits);
+}
+
+// Opens main.rig with its file's text, writes main.json for the edit to
+// come, and edits it to RENAME_SERVER_EDITED, as version 2, handled at
+// once; then a rename of size, at main.rig's (1,18), request 3, handled at
+// once too: what was written before it is dropped.
+static void rename_server_edit_and_ask(Checks_Test *t) {
+    s64 now = lsp_milliseconds();
+    lsp_handle(t->server, programs_document(&t->arena, "didOpen", t->main, RENAME_SERVER_MAIN), now);
+    rename_server_index(t, RENAME_SERVER_EDITED);
+    lsp_handle(t->server, checks_change(&t->arena, t->main, 2, RENAME_SERVER_EDITED), now);
+    checks_bodies(t);
+    lsp_handle(t->server, rename_request(&t->arena, 3, t->main, 1, 18, "extent"), now);
+}
+
+TEST(lsp_rename_waits_for_the_check) {
+    // An edit to main.rig asks for its program's check, after the pause:
+    // a rename asked at once waits for it, writing nothing meanwhile, and
+    // is answered once that check has ended, after its publish, from its
+    // index, which holds the edit's second use of size.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_waits_for_the_check", "300", "");
+    CHECK_EQ(t.seen.count, 1);
+    rename_server_edit_and_ask(&t);
+    CHECK_STR(checks_bodies(&t), "");
+    CHECK_EQ(t.server->waiting.count, 1);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK_EQ(t.server->waiting.count, 0);
+    String bodies = checks_bodies(&t);
+    s64 publish = index_of(bodies, "\"method\":\"textDocument/publishDiagnostics\"");
+    s64 answer = index_of(bodies, rename_edited_answer(&t, 3));
+    CHECK(publish >= 0);
+    CHECK(answer > publish);
+    checks_end(&t);
+}
+
+TEST(lsp_rename_waits_and_is_cancelled) {
+    // A rename that waits, cancelled: answered so at once, and nothing more
+    // once the check it waited for ends.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_waits_and_is_cancelled", "300", "");
+    rename_server_edit_and_ask(&t);
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":3}}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32800,\"message\":\"the rename was cancelled\"}}\n");
+    // Another id cancels nothing.
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"3\"}}")), "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK(!contains(checks_bodies(&t), "\"id\":3"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_waits_past_its_deadline) {
+    // main.rig and other.rig, two programs, both read world.rig, one checked
+    // at a time, each check stopped at checkTimeout, 0.3 s, long before the
+    // stand-in's second. A rename of size at its declaration asks for both
+    // checks, and waits checkDelay, 10 ms, and checkTimeout past its coming:
+    // then the second check still runs, and it is refused, saying how long
+    // it waited.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_waits_past_its_deadline", "index", nullptr, "5000", 1);
+    programs_write(&t.arena, t.folder, "main.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "other.rig", RENAME_SERVER_MAIN);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    checks_initialize(&t, "\"checkTimeout\":0.3");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    lsp_handle(t.server, rename_request(&t.arena, 3, t.world, 0, 0, "extent"), lsp_milliseconds());
+    CHECK_EQ(t.server->waiting.count, 1);
+    checks_bodies(&t);
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 4);
+    CHECK_STR(checks_bodies(&t),
+              rename_refused(&t, 3,
+                             "rename waited 0.31 s for the checks of world.rig's programs; try again once they've "
+                             "ended"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_document_changed) {
+    // main.rig edited again while the rename waits: what the editor meant
+    // may be elsewhere now.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_document_changed", "300", "");
+    rename_server_edit_and_ask(&t);
+    programs_post(t.server, checks_change(&t.arena, t.main, 3, RENAME_SERVER_MAIN));
+    programs_run(t.server);
+    CHECK(contains(checks_bodies(&t),
+                   rename_refused(&t, 3, "main.rig changed while rename waited for its checks; try again")));
+    CHECK_EQ(t.server->waiting.count, 0);
+    checks_end(&t);
+}
+
+TEST(lsp_rename_checking_off) {
+    // With check off, an unsaved edit, which no check will read: refused at
+    // once.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_checking_off", "0", "\"check\":\"off\"");
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, RENAME_SERVER_MAIN), now);
+    lsp_handle(t.server, checks_change(&t.arena, t.main, 2, RENAME_SERVER_EDITED), now);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 1, 18, "extent")),
+              rename_refused(&t, 3, "rename reads the last checks, and checking is off"));
+    CHECK_EQ(t.server->waiting.count, 0);
+    checks_end(&t);
+}
+
+TEST(lsp_rename_no_answer) {
+    // With check onSave, an unsaved edit: the rename asks for main.rig's
+    // program's check, which gives no index (main.json isn't JSON), so the
+    // program keeps its older index, of another text: refused.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_no_answer", "0", "\"check\":\"onSave\"");
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, RENAME_SERVER_MAIN), now);
+    lsp_handle(t.server, checks_change(&t.arena, t.main, 2, RENAME_SERVER_EDITED), now);
+    checks_write_index(&t, "main", str("not JSON"));
+    checks_bodies(&t);
+    lsp_handle(t.server, rename_request(&t.arena, 3, t.main, 1, 18, "extent"), now);
+    CHECK_STR(checks_bodies(&t), "");
+    programs_run(t.server);
+    CHECK_EQ(t.seen.count, 2);
+    CHECK(contains(checks_bodies(&t),
+                   rename_refused(&t, 3,
+                                  "rename can't know main.rig's program's uses of 'size': its last check didn't "
+                                  "answer")));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_shutdown_answers_the_waiting) {
+    // shutdown while a rename waits: the rename is answered as cancelled,
+    // then shutdown.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_shutdown_answers_the_waiting", "300", "");
+    rename_server_edit_and_ask(&t);
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(t.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(t.server), 0);
+    CHECK_STR(checks_bodies(&t),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32800,\"message\":\"the rename was cancelled\"}}\n"
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}\n");
+    checks_test_free(&t);
+}
+
+TEST(lsp_rename_params) {
+    // A rename with no new name, or a prepareRename with no position, is
+    // refused as such; a new name that isn't one, at once, before any wait.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_params", "0", "");
+    String uri = lsp_uri_from_path(&t.arena, t.main);
+    String no_name = string_printf(&t.arena,
+                                   "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/rename\",\"params\":"
+                                   "{\"textDocument\":{\"uri\":\"" STR_FMT "\"},\"position\":{\"line\":1,"
+                                   "\"character\":18}}}",
+                                   STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, no_name),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"textDocument/rename's params "
+              "need a textDocument with a uri, a position and a newName\"}}\n");
+    String no_position = string_printf(&t.arena,
+                                       "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/prepareRename\","
+                                       "\"params\":{\"textDocument\":{\"uri\":\"" STR_FMT "\"}}}",
+                                       STR_ARG(uri));
+    CHECK_STR(nav_ask(&t, no_position),
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"textDocument/prepareRename's "
+              "params need a textDocument with a uri and a position\"}}\n");
+    // An edit's check on its way, which a refused name doesn't wait for.
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.main, RENAME_SERVER_MAIN), lsp_milliseconds());
+    lsp_handle(t.server, checks_change(&t.arena, t.main, 2, RENAME_SERVER_EDITED), lsp_milliseconds());
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 5, t.main, 1, 18, "int")), rename_refused(&t, 5, "'int' is predeclared"));
+    CHECK_EQ(t.server->waiting.count, 0);
+    // Settled, the program checked again with the edit's text: the rename's
+    // edits, at once.
+    rename_server_index(&t, RENAME_SERVER_EDITED);
+    programs_run(t.server);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 6, t.main, 1, 18, "extent")), rename_edited_answer(&t, 6));
+    checks_end(&t);
 }
