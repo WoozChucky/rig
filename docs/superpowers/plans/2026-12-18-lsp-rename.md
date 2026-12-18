@@ -96,10 +96,10 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
    - `Lsp_Lookups` (`:1654`), `lsp_disk_text` (`:1671`), `lsp_lookup_map` (`:1732`), `lsp_uri_of(s, key, path, &uri, &version)` (`:1786`), giving an open document's version.
    - `lsp_request_place` (`:2375`) and `lsp_request_text` (`:2347`); `lsp_still_there` (`:2431`); `Lsp_Found_Place` (`:2467`), `Lsp_Finder` (`:2478`), `lsp_find_in` (`:2503`), `lsp_find_next` (`:2553`, the checked program first, an `#if` branch not taken last); `lsp_text_now` (`:2576`), `lsp_location_now` (`:2597`).
    - `Lsp_Declaration_Now` (`:2799`), `lsp_declaration_now` (`:2808`), `lsp_declaration_in` (`:2826`), `Lsp_Found_Reference` (`:2846`, with `flags`), `lsp_references_everywhere` (`:2863`), `lsp_references` (`:2917`).
-   - `lsp_initialize` (`:3794`): the client's capabilities read at `:3799-3830`; the providers written from `:3891`, `inlayHintProvider` at `:3934` just before `workspace` (`:3936`).
-   - `lsp_request` (`:3962-4026`); `lsp_notification` (`:4370-4399`), whose closing comment (`:4394-4398`) says `$/cancelRequest` is dropped because no request waits.
+   - `lsp_initialize` (`:3794`): the client's capabilities read at `:3799-3840`; the providers written from `:3891`, `inlayHintProvider` at `:3934` just before `workspace` (`:3936`).
+   - `lsp_request` (`:3962-4019`; rig/idle's id copied at `:3986-3992`); `lsp_notification` (`:4370-4399`), whose closing comment (`:4394-4398`) says `$/cancelRequest` is dropped because no request waits.
    - The loop: `lsp_idle` (`:4456`), `lsp_held_kind` (`:4464`), `lsp_answer_idle` (`:4484`), `lsp_loop` (`:4573-4611`), whose wait (`:4583-4590`) wakes for the queue or `checks_next_wake` only.
-   - Headers: `lsp.h:48-50` ends "Rename is to come (issue #315)"; `lsp.cpp`'s header (`:1-188`) has a paragraph per kind of request.
+   - Headers: `lsp.h:49-50` ends "Rename is to come (issue #315)"; `lsp.cpp`'s header (`:1-188`) has a paragraph per kind of request.
 2. **What references (#313) does** (`lsp_references_everywhere`, `:2863-2886`): for each program with an answer, `lsp_declaration_in` finds the declaration by its file's key and its name's offset now, then every reference to that id, each mapped forward and still there; a stale program gives none. For rename that is incomplete in four ways: a stale program's references are silently missing (rename must wait instead); dependent references link only their first instance's declaration (Fact 5); names in code no check saw (`#if` branches, generic bodies with no instance, files no program read) aren't references at all; and nothing says whether a new name clashes.
 3. **The scheduler** (`src/lsp_checks.h`): `Program_Check.state` (`CHECK_IDLE`, `CHECK_WAITING`, `CHECK_RUNNING`), `checks_idle` (`:106`); nothing tells one program's state.
 4. **The index has what rename reads** (`src/lsp_check.h`, `src/lsp_index.h`; probed on the fixture of Task 2, Decision 15):
@@ -108,7 +108,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
    - **Scopes and visibility:** every local, parameter (but one of a procedure with no body, `#foreign`'s, and a generic struct's: scope -1), local constant and enum member has its scope; each top-level declaration its `visibility`; each file its module and imports (`lsp_check.h:115-133`). A scope's names are visible from `from`: a statement's declarations from its end (`x := x + 1;` reads the outer `x`).
    - **Read-only files** (`lsp_check.h:99-111`): `project` false for Preload's, Basic's, a library's files; lean (no scopes, no unchecked ranges), but their references, dependent ones included, are kept.
    - **A `#foreign` procedure's display** ends in `#foreign LIB` with no C name, or `#foreign LIB "c_name"` (`puts :: (s: *u8) -> s32 #foreign libc`, probed).
-5. **Dependent references, probed.** `getx :: (v: $T) -> int { return v.x; }` called with a `V` then a `W`: `v.x` links `V.x` alone, flag 1; `W.x` has no reference there. rig-json's test program has 30 dependent references, all in Basic's `table.rig` (the `Table` generic's own `Slot` fields `value`, `state`, `hash`, `key` and members `USED`, `EMPTY`, `REMOVED`), none in the project. rig-json's project declares three fields named `value` (`src/value.rig`, `src/write.rig`, `tests/parse.rig`): matching dependent references by name in Basic's code too would refuse renaming each of them (Question 2).
+5. **Dependent references, probed.** `getx :: (v: $T) -> int { return v.x; }` called with a `V` then a `W`: `v.x` links `V.x` alone, flag 1; `W.x` has no reference there. rig-json's test program has 30 dependent references, all in Basic's `table.rig` (the `Table` generic's own `Slot` fields `value`, `state`, `hash`, `key` and members `USED`, `EMPTY`, `REMOVED`), none in the project. rig-json's project declares three fields named `value` (`src/value.rig`, `src/write.rig`, `tests/parse.rig`): matching dependent references by name in Basic's code too would refuse renaming each of them (so they match by name in the project's files only: Settled by the maintainer, 2).
 6. **The language's rules rename must keep** (spec 4.6-4.7, `checker.cpp:1197-1220`, `:831-869`; probed):
    - one block may not declare a name twice; an inner block may hide an outer one, or the top level's; a procedure's parameters are in its body's block;
    - a scope's top level is one set of names across its files, its `#scope_file` names included; names of two scopes never clash; the file's names, then its scope's, then its imports' public names (two imports' of one name: `'Color' is both raylib's ... and paint's`, an error at the use), then Preload's;
@@ -147,10 +147,10 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 3. **The old name's findings** (N-independent; `prepareRename` and `rename`). In D's region, each identifier token of the old name O (Rig's lexer: never in a comment or a string), classed by the tokens around it: a **member** (after `.`), a **field name** (before `=`, inside a `.{`), or a **name**. For a local, a parameter or a local constant only names count. A token is a finding when the index can't vouch for it:
    - in an `"if"` range: `'limit' is also written at main.rig:32, in an #if branch not checked here`;
    - in a `"generic"` range with no reference at it: `'speed' is used in generic 'never' at main.rig:27, which no call instantiates, so what it names there isn't known; rename it by hand`;
-   - a name with no reference at it, in checked code, where D is visible (`lsp_visible_named`): `'count' is also written at main.rig:12, where the last check couldn't tell what it names` (a broken statement, which recovery dropped);
-   - a member, a field name or a name outside those ranges with no reference: nothing (a built-in member, `a.count` of an array, or an error the program shows).
+   - a name with no reference at it and no declaration's own name there (`lsp_declaration_named`: a declaration's own name is no reference, Fact 4, so D's own and every other declaration of O would otherwise be findings), in checked code, where D is visible (`lsp_visible_named`): `'count' is also written at main.rig:12, where the last check couldn't tell what it names` (a broken statement, which recovery dropped);
+   - a member or a field name outside those ranges with no reference, or a name where D isn't visible: nothing (a built-in member, `a.count` of an array, or an error the program shows).
 
-   A finding is dropped when another program that holds the file vouches for the place: it has a reference there, or, for an `"if"` one, the place is outside its `"if"` ranges (`lsp_rename_settles`). And every **dependent reference** to D, and every dependent reference in a project file whose text is O (a member one only when D is a field or a member), is refused: `'id' is used in generic 'getid' at main.rig:25, where what it names depends on the instance; rename it by hand` (Question 1 on the wording, Question 2 on library files). The generic is the top-level declaration holding the place.
+   A finding is dropped when another program that holds the file vouches for the place: it has a reference there, or, for an `"if"` one, the place is outside its `"if"` ranges (`lsp_rename_settles`). And every **dependent reference** to D, and every dependent reference in a project file whose text is O (a member one only when D is a field or a member), is refused: `'id' is used in generic 'getid' at main.rig:25, where what it names depends on the instance; rename it by hand` (the wording and the project-files-only match as Settled by the maintainer, 1 and 2: a read-only file's dependent references count only when linked to D). The generic is the top-level declaration holding the place.
 4. **Files no check read** (Task 5). For D outside a local's region (Decision 2's third case): every `.rig` file of D's project (its `Scanned_File.project`, else `project_find` of its path), as the scan walks a folder (`scan_folders` with no exclude: no dot directories, vendored libraries, rig's module places or the cache), that no program's index lists. Each one's text (the open document's, else the disk's) holding O as an identifier token is a finding:
    - in some program's `unchecked_files`: Decision 3's `#if` message (design: "or a file only such a branch loads");
    - one an exclude glob matches (`lsp_glob_match`, relative to its workspace folder): `'count' is also written at tests/parse.rig:12, in a file the exclude setting leaves out`;
@@ -174,10 +174,10 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
    - **Settled:** no scan runs and the workspace is ready, and every program of the place's file (`lsp_programs_of`) is `CHECK_IDLE` (`checks_state`). Only then is the place read; when D's file is another, its programs must be idle too, else the wait goes on.
    - **Fresh:** a program is, when it has an answer with an index that was loaded and every project file of that index maps with no edits (`lsp_lookup_map` holds the file's text now, `count == 0`). Every program that lists D's file must be fresh.
    - **Asking:** a program that isn't (check `onSave` with unsaved edits, `off` never), the first time, gets a check asked for now, rank 0 (`lsp_request_checks`); the request waits again. A second time, or with checking off, it is refused: `rename can't know a.rig's program's uses of 'size': its last check didn't answer`, `...: it couldn't be loaded`, or `rename reads the last checks, and checking is off`.
-   - **Deadline:** the request's arrival plus `checkDelay` plus `checkTimeout` (none when `checkTimeout` is 0): `rename waited 10 s for the checks of shared.rig's programs; try again once they've ended`.
+   - **Deadline:** the request's arrival plus `checkDelay` plus `checkTimeout` (none when `checkTimeout` is 0): `rename waited 10 s for the checks of shared.rig's programs; try again once they've ended`, the seconds being the wait, `checkDelay` plus `checkTimeout`, as `lsp_seconds` writes them (10.15 s at the defaults; the example's 10 s is a `checkDelay` of 0).
    - **The document changed** (its version) while the request waited: `a.rig changed while rename waited for its checks; try again`.
    - **Cancelled** (`$/cancelRequest` with its id): error `-32800`, `the rename was cancelled`. **Shutdown** answers each that waits so first.
-   - Each waiting request keeps a copy of its id (as `rig/idle`'s, `:4002-4009`), its method, uri, position, newName, its document's version, its deadline and whether it asked for checks. The loop answers those that settle after each event, before `rig/idle`'s answer, and wakes at the earliest deadline.
+   - Each waiting request keeps a copy of its id (as `rig/idle`'s, `:3986-3992`), its method, uri, position, newName, its document's version, its deadline and whether it asked for checks. The loop answers those that settle after each event, before `rig/idle`'s answer, and wakes at the earliest deadline.
    - A request that settles at once is answered at once: a session after `rig/idle` never waits.
 8. **`prepareRename`'s answer:** `{"range":R,"placeholder":NAME}`, R the name at the place (the reference's or the declaration's own, in the text now), NAME as written; Decisions 1 and 3-4's refusals as errors `-32803`; `null` per Decision 1.
 9. **`rename`'s answer:** a `WorkspaceEdit` replacing D's name and every reference to it from every fresh program, with N.
@@ -253,7 +253,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 ### Task 1: Tokens, named visible names, a program's check state
 
 **Files:**
-- Modify `src/lsp_completion.h`/`.cpp`: `lsp_tokens`, factored out of `lsp_before` (`:89-151`), which calls it on the text before the word; `lsp_visible_named`, sharing `lsp_visible_names`' walk (`:612-692`) through a static core with a name filter that, when set, adds every declaration of a given name and hides none.
+- Modify `src/lsp_completion.h`/`.cpp`: `lsp_tokens`, factored out of `lsp_before` (`:89-151`) through a static core that both call, `lsp_before` on the text before the word (the core lexes and makes the offsets; `lsp_before` still needs the lexer's `Diagnostics` and the last raw `Token`'s position for `lsp_lexer_said`, so the core hands them to it, and `lsp_tokens` frees them); `lsp_visible_named`, sharing `lsp_visible_names`' walk (`:612-692`) through a static core with a name filter that, when set, adds every declaration of a given name and hides none.
 - Modify `src/lsp_checks.h`/`.cpp`: `checks_state`.
 - Modify `tests/unit/test_lsp_completion.cpp`, `tests/unit/test_lsp_checks.cpp`.
 
@@ -263,7 +263,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 - `Check_State checks_state(const Checks *c, s64 program);`: the program's state, `CHECK_IDLE` for one the scheduler doesn't know.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `lsp_tokens_whole_text` (`test_lsp_completion.cpp`): `a.b(c) // d\n"e" f` → IDENT a [0,1), DOT, IDENT b, LPAREN (match 4), IDENT c, RPAREN (match 3), STRING [12,15), IDENT f [16,17); no token for the comment; a text ending in a name without a line break gives that name as a token (`lsp_before` would take it as the word); a BOM shifts every offset by 3.
+  - `lsp_tokens_whole_text` (`test_lsp_completion.cpp`): `a.b(c) // d\n"e" f` → IDENT a [0,1), DOT, IDENT b, LPAREN (match 5), IDENT c, RPAREN (match 3), STRING [12,15), IDENT f [16,17); no token for the comment; a text ending in a name without a line break gives that name as a token (`lsp_before` would take it as the word); a BOM shifts every offset by 3.
   - `lsp_before_unchanged`: `lsp_completion_kinds`, `lsp_before_word`, `lsp_before_brackets` and `lsp_before_inside` still pass (run, not edited).
   - `lsp_visible_named_every_declaration` (on `COMP_INDEX`, `test_lsp_completion.cpp:621`): a local `Mode` that hides the top-level `Mode`: with `["Mode"]`, both, the local first, its tier `LSP_TIER_SCOPE`, then the top level's `LSP_TIER_TOP`; with `["Mode", "steer"]` at the same place, the three in walk order; with `["nothing"]`, none; with `["int"]`, `int`, `LSP_NAME_BUILT_IN_TYPE`; `lsp_visible_names` at the same place still gives one `Mode`.
   - `checks_state_of_each` (`test_lsp_checks.cpp`): a program never asked for `CHECK_IDLE`; requested, `CHECK_WAITING`; polled at its due, `CHECK_RUNNING`; finished, `CHECK_IDLE`; one unknown id, `CHECK_IDLE`.
@@ -278,6 +278,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 **Files:**
 - Create `src/lsp_rename.h`, `src/lsp_rename.cpp`; `src/all.cpp`: `#include "lsp_rename.cpp"` after `lsp_completion.cpp` (`:91`), and the comment above (`:68-77`) names it.
 - Create `tests/unit/test_lsp_rename.cpp`; `tests/unit/unit.cpp`: after `test_lsp_check.cpp` (`:1265`), whose helpers it uses (Fact 12).
+- Modify `tests/unit/test_lsp_check.cpp`'s `lsp_check_index_of`: its stand-in for stderr is `.build/tests/lsp_check/stderr.txt`, one path, but `bin/unit-tests -j` runs each test file in a process of its own, at once, so `test_lsp_check.cpp`'s and `test_lsp_rename.cpp`'s would share it (and `.build/tests/lsp_check/` needn't exist when the rename tests run first): it becomes `stderr.txt` in the main file's directory, which each caller made.
 
 **Interfaces** (`src/lsp_rename.h`, its header saying what rename reads in one index and why each rule refuses, and that nothing here knows the server):
 - `enum Lsp_Refusal_Kind`: `LSP_REFUSE_NONE`, `_READ_ONLY`, `_PREDECLARED_AT`, `_MAIN`, `_FOREIGN`, `_DECLARED_UNCHECKED`, `_WRITTEN_IF`, `_WRITTEN_EXCLUDED`, `_WRITTEN_UNREAD`, `_WRITTEN_UNLINKED`, `_DEPENDENT`, `_GENERIC_UNCHECKED`, `_NOT_A_NAME`, `_KEYWORD`, `_PREDECLARED`, `_SCOPE`, `_MEMBER`, `_HIDDEN`, `_HIDES`, `_BOTH`, `_CHECKS_OFF`, `_NO_ANSWER`, `_NOT_LOADED`, `_TIMED_OUT`, `_CHANGED`, `_MOVED`, `_TOO_MANY_FILES` (Decision 10's messages, one each).
@@ -288,7 +289,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 - `Lsp_Rename_Hit lsp_rename_place(const Lsp_Index *x, s32 d, bool everywhere_unchecked);` (Decision 1's refusals of D; `everywhere_unchecked` the server's join of `lsp_unchecked_at` over the file's programs).
 - `String lsp_rename_owner(const Lsp_Index *x, s32 d);`: a read-only declaration's module's name, empty for none.
 - `Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d);`
-- `void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool old_name, const String *texts, Array<Lsp_Rename_Hit> *out);`: Decision 3 in one index for `name` in D's region, `texts[f]` file f's text (only project files' read; the same texts the index holds, Decision 7). `old_name` false (Task 3's N) leaves out the dependent and unlinked rules.
+- `void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool old_name, const String *texts, Array<Lsp_Rename_Hit> *out);`: Decision 3 in one index for `name` in D's region, `texts[f]` file f's text (only project files' read; the same texts the index holds, Decision 7). `old_name` false (Task 3's N) gives the `"if"` findings alone, as Decision 6's "N in code no check knows" lists them: no dependent, `"generic"` or unlinked rule (a name N in a generic's body that doesn't depend on `$T` is linked by the shadow, so Hides reads it).
 - `bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit);` (Decision 3's join).
 - `s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset);`: the top-level declaration whose range holds the offset (a generic's name for the messages).
 
@@ -307,7 +308,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
     - `never`'s `v` (27:11) → none (27:34 has its reference);
     - `ship`, `count`, `total`, `steer`, `size`, the local `speed` → none;
     - a text where line 20 is `        total += speed` cut to `        total +=` (a broken statement, the fixture written so) gives `total` → `WRITTEN_UNLINKED main.rig:20:9`.
-  - `lsp_rename_settled`: `WRITTEN_IF main.rig:32:30` isn't settled by the fixture's own index; with a second index of a program whose `DEBUG :: true` (written beside it as `other.rig`, `#load "main.rig"` and `DEBUG` moved to each main file), it is; `GENERIC_UNCHECKED` at 27:36 is settled by an index with a reference at 27:36 and by none without.
+  - `lsp_rename_settled`: `WRITTEN_IF main.rig:32:30` isn't settled by the fixture's own index; a fixture of its own (`main.rig` can't be a main file and be loaded by another, which would declare its `main` and `DEBUG` twice) writes `main.rig` with line 4 blank, the other lines as Decision 15's, and two main files beside it, `one.rig` (`#load "main.rig";\nDEBUG :: false;\n`) and `other.rig` (`#load "main.rig";\nDEBUG :: true;\n`): `one.rig`'s index's `WRITTEN_IF` at main.rig:32:30 is settled by `other.rig`'s index, and not by `one.rig`'s own; `GENERIC_UNCHECKED` at 27:36 is settled by an index with a reference at 27:36 and by none without.
   - `lsp_rename_top_level`: 25:36 → `getid`; 27:36 → `never`; a blank line → -1.
 - [ ] **Step 2: Run them to see them fail:** `.\bin\unit-tests.exe lsp_rename` (they don't compile).
 - [ ] **Step 3: Write it** (Decisions 1-3).
@@ -323,7 +324,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
 **Interfaces:**
 - `Lsp_Refusal_Kind lsp_rename_name(String name);`: `NOT_A_NAME`, `KEYWORD`, `PREDECLARED` or `NONE` (Decision 5).
 - `Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_name, const String *texts);`: Decision 6's first clash in one index, in its order, `NONE` for none; N's unchecked findings are `lsp_rename_findings` with `old_name` false, which the server asks between the member rule and Hidden.
-- `struct Lsp_Refusal { Lsp_Refusal_Kind kind; String name, new_name, other_name, owner, where, other_where, path; s64 seconds; };` and `String lsp_rename_message(Arena *a, const Lsp_Refusal *r);`: Decision 10's text of each kind, `where` and `other_where` given as `FILE:LINE` (`other_where` empty for a read-only other, whose `owner` is named instead).
+- `struct Lsp_Refusal { Lsp_Refusal_Kind kind; String name, new_name, other_name, owner, where, other_where, path; s64 milliseconds; };` and `String lsp_rename_message(Arena *a, const Lsp_Refusal *r);`: Decision 10's text of each kind, `where` and `other_where` given as `FILE:LINE` (`other_where` empty for a read-only other, whose `owner` is named instead); `_TIMED_OUT`'s wait in milliseconds, written by `lsp_seconds` (0.21 s needs them). `lsp_seconds` is a static of `lsp.cpp` (`:1474`), which the unity build includes after `lsp_rename.cpp`: it moves to `lsp_rename.cpp`, declared in `lsp_rename.h`, and `lsp.cpp` keeps calling it.
 - `struct Lsp_Text_Edit { Lsp_Position start, end; };`, `struct Lsp_File_Edits { String uri; s64 version; bool versioned; Array<Lsp_Text_Edit> edits; };` and `void lsp_write_workspace_edit(Json_Writer *w, Array<Lsp_File_Edits> files, String new_name, bool document_changes);` (Decision 9's shapes, `version` `null` when not `versioned`).
 - `void lsp_write_prepare_rename(Json_Writer *w, Lsp_Position start, Lsp_Position end, String placeholder);`
 
@@ -334,7 +335,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
   - `lsp_rename_clash_hidden`: `total` → `speed`: `HIDDEN main.rig:20:9`, other the local `speed` (19:9).
   - `lsp_rename_clash_hides`: the block's `speed` → `total`: `HIDES main.rig:20:9`, other `total` (17:5); `ship` → `print`: `HIDES main.rig:39:5`, other Basic's `print`.
   - `lsp_rename_clash_none`: `total` → `id` (the `id` at 17:14 is read before `total` is visible: `NONE`); `ship` → `boat`; `count` → `n`; `steer` → `drive`.
-  - `lsp_rename_findings_new`: `steer` → `print`: `lsp_rename_findings(..., "print", false, ...)` gives `WRITTEN_IF main.rig:32:16`; `ship` → `print` gives none (32 is outside `main`).
+  - `lsp_rename_findings_new`: `steer` → `print`: `lsp_rename_findings(..., "print", false, ...)` gives `WRITTEN_IF main.rig:32:17`; `ship` → `print` gives none (32 is outside `main`).
   - `lsp_rename_clash_both`: a second fixture, `both/main.rig` `#import "a";\n#import "b";\nmain :: () { n := x + y; }\n`, `both/modules/a/module.rig` `x :: 1;\n`, `both/modules/b/module.rig` `y :: 2;\n`: a's `x` → `y`: `BOTH main.rig:3:19`, other b's `y`.
   - `lsp_rename_messages`: one of each kind, exactly Decision 10's text, among them `'total' at main.rig:20 would then name the 'speed' declared at main.rig:19`, `'print' at main.rig:39 would then name the renamed 'ship', not Basic's 'print'`, `'x' at main.rig:3 would then be both a's and b's 'y'`, `rename waited 10 s for the checks of shared.rig's programs; try again once they've ended`.
   - `lsp_rename_json`: two files, the first versioned 7 with two edits, the second not: with `document_changes`, `{"documentChanges":[{"textDocument":{"uri":"file:///a.rig","version":7},"edits":[{"range":R1,"newText":"extent"},{"range":R2,"newText":"extent"}]},{"textDocument":{"uri":"file:///b.rig","version":null},"edits":[...]}]}`; without, `{"changes":{"file:///a.rig":[...],"file:///b.rig":[...]}}`; no files: `{"changes":{}}` and `{"documentChanges":[]}`. `lsp_write_prepare_rename` → `{"range":R,"placeholder":"size"}`.
@@ -351,7 +352,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
   - error codes (`:496-500`): `LSP_REQUEST_CANCELLED`, `LSP_REQUEST_FAILED`;
   - `Lsp_Server` (`:392-494`): `bool rename_prepare, document_changes;` read in `lsp_initialize` (Decision 11); `Array<Lsp_Waiting> waiting;`;
   - `lsp_initialize`'s capabilities after `inlayHintProvider` (`:3934-3935`);
-  - `lsp_request` (`:3962-4026`): `textDocument/prepareRename`, `textDocument/rename`; `shutdown` answers the waiting ones first;
+  - `lsp_request` (`:3962-4019`): `textDocument/prepareRename`, `textDocument/rename`; `shutdown` answers the waiting ones first;
   - `lsp_notification` (`:4370-4399`): `$/cancelRequest`, and its closing comment;
   - `lsp_loop` (`:4573-4611`): answers the waiting requests that settle, before `rig/idle`'s, and wakes at the earliest deadline;
   - the header (`:1-188`): a paragraph on rename, the request that waits;
@@ -402,10 +403,10 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
   - Unit tests (`test_lsp_rename.cpp`, the stand-in child's `index DIR` mode with `MS`, as `test_lsp_navigation.cpp`'s requests; one program, `main.rig` and `world.rig`, a declaration `size` in `world.rig` and a reference in `main.rig`):
     - `lsp_rename_waits_for_the_check`: an edit to `main.rig`, then `RN` at once: nothing is written for it until the stand-in's check ends; then its answer, after the publish of that check;
     - `lsp_rename_waits_and_is_cancelled`: as above, then `$/cancelRequest` with its id → `{"code":-32800,"message":"the rename was cancelled"}` at once, and nothing more for it once the check ends;
-    - `lsp_rename_waits_past_its_deadline`: `checkTimeout` 0.2 s, `checkDelay` 0, the stand-in sleeping 1 s: `E(..., rename waited 0.2 s for the checks of main.rig's programs; try again once they've ended)` (Decision 10's seconds as `lsp_seconds` writes them);
+    - `lsp_rename_waits_past_its_deadline`: `checkTimeout` 0.2 s, the stand-in sleeping 1 s, and `checks_initialize`'s `checkDelay` of 10 ms (it writes that key first, and `json_get` takes a key's first, so the options can't set it again): `E(..., rename waited 0.21 s for the checks of main.rig's programs; try again once they've ended)` (Decision 7's wait, as `lsp_seconds` writes it);
     - `lsp_rename_document_changed`: an edit to `main.rig` arrives while it waits → `E(..., main.rig changed while rename waited for its checks; try again)`;
     - `lsp_rename_checking_off`: `check` `off`, an unsaved edit → `E(..., rename reads the last checks, and checking is off)` at once;
-    - `lsp_rename_no_answer`: under `onSave`, the stand-in exiting 3 for the asked check → `E(..., rename can't know main.rig's program's uses of 'size': its last check didn't answer)`;
+    - `lsp_rename_no_answer`: under `onSave`, the stand-in giving no index for the asked check (its mode index can't exit 3: the test rewrites `main.json` to text that isn't JSON before the rename, so the check ends `CHECK_NO_ANSWER` and the program keeps its older index) → `E(..., rename can't know main.rig's program's uses of 'size': its last check didn't answer)`;
     - `lsp_rename_shutdown_answers_the_waiting`: `shutdown` while one waits → `-32800` for it, then shutdown's `null`;
     - `lsp_rename_params`: a rename without `newName` → `-32602` `textDocument/rename's params need a textDocument with a uri, a position and a newName`.
 - [ ] **Step 2: Run them to see them fail:** `.\bin\unit-tests.exe lsp_rename_`, `.\bin\run-tests.exe --only "lsp session tests/lsp/session/rename"`.
@@ -423,8 +424,8 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
 - Modify `tests/unit/test_lsp_rename.cpp`; create `tests/lsp/session/rename_unread/` and its session.
 
 **Interfaces:**
-- The walk is `scan_folders({project}, {}, &s->workspace.places, s->workspace.cache, SCAN_MAX_FILES, nullptr, &r)` (`lsp_programs.h:204`), its files less those any answer's index lists (by key); `scan_result_free` after.
-- A file's class: some answer's `unchecked_files` holds its key → `WRITTEN_IF`; `workspace_takes` false for a path under a workspace folder with an exclude glob matching it (`lsp_glob_match`) → `WRITTEN_EXCLUDED`; else `WRITTEN_UNREAD`.
+- The walk is `scan_folders(folders, {}, &s->workspace.places, s->workspace.cache, SCAN_MAX_FILES, nullptr, &r)` (`lsp_programs.h:204`), `folders` an `Array<String>` holding the project's directory alone, its files less those any answer's index lists (by key); `scan_result_free` after.
+- A file's class: some answer's `unchecked_files` holds its key (`Lsp_Index_Unchecked_File` has a `path` and no key: compared as `os_fold_case(path)`) → `WRITTEN_IF`; `workspace_takes` false for a path under a workspace folder with an exclude glob matching it (`lsp_glob_match`) → `WRITTEN_EXCLUDED`; else `WRITTEN_UNREAD`.
 
 - [ ] **Step 1: Write the failing tests.**
   - Session `rename_unread` (folder `rename_unread`: `main.rig` `#load "shared.rig";\nmain :: () { x := size; }\n`, `shared.rig` `size :: 4;\n`, `tests/old.rig` `#load "../shared.rig";\nf :: () -> int { return size; }\n`; `initializationOptions` `{"exclude":["tests/**"]}`), after `rig/idle`: `RN(3, rename_unread/shared.rig, 0, 0, extent)` → `E(3, 'size' is also written at tests/old.rig:2, in a file the exclude setting leaves out)`; `RN(4, rename_unread/main.rig, 1, 13, y)` (a local) → `main.rig` 1:13-1:14 alone: locals don't walk.
@@ -443,7 +444,7 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
 **Files:**
 - Modify `docs/rig-spec.md` 10.1's `rig lsp` paragraph (`:5976`): before "After `shutdown`", rename.
 - Modify `site/features.md:101` (the VS Code bullet), `README.md:177`, `editors/vscode/README.md:9`: rename joins the list.
-- Modify `editors/vscode/test/check.js:6236-6262`: the test's name gains "and rename", and `assert.deepStrictEqual(capabilities.renameProvider, { prepareProvider: true }, where)` (the client sends `prepareSupport`).
+- Modify `editors/vscode/test/check.js:6236-6262`: the test's name gains "and rename", and `assert.strictEqual(capabilities.renameProvider, true, where)`: its `runServer` (`:6035`) starts `rig lsp` as the extension does but sends `initialize` itself with `capabilities: {}`, no `prepareSupport`, so the server announces `true` there; `{"prepareProvider":true}`, what VS Code's client gets (its `fillClientCapabilities` sets `prepareSupport`), is pinned by the `rename` sessions.
 - Modify `CONTRIBUTING.md` only if its sessions paragraph lists the folders (it doesn't name them today: check, and leave it otherwise).
 
 - [ ] **Step 1: The spec**, one passage after inlay hints:
@@ -454,7 +455,7 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
   - F2 on `expect_error` in `src/tests.rig`: the box shows it; rename it to `expect_failure`: every file of both programs changes, closed ones too; then undo;
   - F2 on `print`: `'print' is Basic's; ...` at the cursor;
   - F2 on `LC_NUMERIC` in `tests/locale.rig`: refused with the other branch's line;
-  - rename a field `value` to `data`: Question 2's answer decides what happens; record it;
+  - rename a field `value` to `data`: allowed (Settled by the maintainer, 2: Basic's `table.rig` dependent `value`s link `Table`'s own `Slot`, not the project's field): the project's places change, Basic's files don't; record it;
   - type in `src/parse.rig`, then F2 at once: the box opens after the check.
 
   Record what was done in the PR body.
@@ -462,7 +463,7 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
 ## Notes
 
 - **Known limits** (each refuses nothing it should, but may miss what no index holds):
-  - A library's generic that reads a project field by name only through an instance after its first (Question 2's option a): the next build says so.
+  - A library's generic that reads a project field by name only through an instance after its first (Settled by the maintainer, 2): the next build says so.
   - A `.rig` file outside the declaration's project that `#load`s a file in it by a relative path: no walk reaches it.
   - A member written in a statement with an error (`a.count` where `a`'s type is unknown) has no reference and isn't a finding: Decision 3 can't tell it from an array's `count`.
   - A name used as text by compile-time code (`type_info`'s field names compared with a string in a `#run`) is a string.
