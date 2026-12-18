@@ -39,18 +39,19 @@
 // Otherwise it makes the executable's directory if it isn't there, with
 // every directory above it that's missing, and stops when it can't (exit 1),
 // before anything is written. Then it has LLVM write the object file
-// .build/NAME.obj (Windows) or .build/NAME.o (Linux) in the current
-// directory, and links it, then each --link file in the order given (an
-// object or a static library of the user's: C the program's foreign
+// .build/NAME.obj (Windows) or .build/NAME.o (Linux) in the current directory,
+// the module put through LLVM's O2 pipeline first with --optimize (spec 10.2),
+// and unoptimised without it, and links it, then each --link file in the order
+// given (an object or a static library of the user's: C the program's foreign
 // procedures call, spec 10.1), then the program's libraries in the order
 // declared (on Windows a static library by its path and a DLL through the
-// import library rig makes of it, in .build/imports; on Linux a static
-// library, a shared library whose SONAME isn't its file name and a system
-// library by its path, and any other shared library (no SONAME, or that
-// name) by name, as its copy in .build/libs/K), into OUTPUT, by default
-// NAME.exe or NAME in the current directory, NAME being FILE.rig's name (the
-// main file's) without its directory and .rig, and copies each dynamic
-// library of the program's own next to it (exit 0, or 1 when a copy fails).
+// import library rig makes of it, in .build/imports; on Linux a static library,
+// a shared library whose SONAME isn't its file name and a system library by its
+// path, and any other shared library (no SONAME, or that name) by name, as its
+// copy in .build/libs/K), into OUTPUT, by default NAME.exe or NAME in the
+// current directory, NAME being FILE.rig's name (the main file's) without its
+// directory and .rig, and copies each dynamic library of the program's own next
+// to it (exit 0, or 1 when a copy fails).
 //
 // The checker runs the program's expression #runs while it checks, where it
 // first needs their values (spec 7.8), in rig check too: what they print

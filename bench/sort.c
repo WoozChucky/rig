@@ -4,12 +4,14 @@
 // insertion cutoff SORT_INSERTION_MAX of 4, the scratch of half the items
 // from one allocation, the merge skipped when the halves are in order, a
 // left half copied out to scratch and merged back, the right taken only
-// when it is less. The comparison goes through a function pointer, as
-// Basic's less procedure value does, and the items are a view, a data
-// pointer and a count, passed by value as Rig's []int is. The program
-// prints the count, the first and the last of the sorted items and a
-// checksum, the sum of items[i] * (i + 1) by wrapping u64 arithmetic. The
-// ints come from the generator sort.rig describes.
+// when it is less. The comparison is a function passed by pointer, as
+// Basic's less is a procedure value passed to sort; at -O2 the optimiser
+// inlines it, here as in the Rig side, so neither makes an indirect call.
+// The items are a view, a data pointer and a count, passed by value as
+// Rig's []int is. The program prints the count, the first and the last of
+// the sorted items and a checksum, the sum of items[i] * (i + 1) by
+// wrapping u64 arithmetic. The ints come from the generator sort.rig
+// describes.
 //
 // It includes no header: the machine building it may have no C library's
 // headers, so it declares what it calls, as the C library has them.
