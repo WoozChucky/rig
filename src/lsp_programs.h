@@ -212,6 +212,17 @@ void walk_directories(Array<String> directories, Array<String> folders, Array<St
                       const Module_Places *places, String cache, s64 room, s64 max_directories, const s32 *stop,
                       Scan_Result *out);
 
+// Walks `directories` (absolute), each whole, as scan_folders walks a
+// folder but with no exclude globs (rename's walk of a project, which reads
+// the files the exclude setting leaves out too): at most `room` files and
+// `max_directories` directories (0 for no limit), counting none that one of
+// `exclude`'s globs matches, relative to the one of `folders` that holds
+// it, nor any below one. Those are listed for their .rig files all the
+// same: an excluded tree with no .rig file in it, a web front end's
+// node_modules, costs the time it's listed in but not the count.
+void walk_project(Array<String> directories, Array<String> folders, Array<String> exclude,
+                  const Module_Places *places, String cache, s64 room, s64 max_directories, Scan_Result *out);
+
 // Frees a Scan_Result the workspace didn't take (its files and projects).
 void scan_result_free(Scan_Result *r);
 

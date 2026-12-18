@@ -98,8 +98,8 @@
 //   checks didn't end in time (TIMED_OUT), a file the request reads changed
 //   while it waited, its own document or one a check it asked for read
 //   before the edit (CHANGED), a place isn't where the check saw it
-//   (MOVED), or the project has too many files, or directories, to read
-//   (TOO_MANY_FILES).
+//   (MOVED), the project has too many files, or directories, to read
+//   (TOO_MANY_FILES), or one of its files can't be read (UNREADABLE).
 enum Lsp_Refusal_Kind {
     LSP_REFUSE_NONE,
     LSP_REFUSE_READ_ONLY,
@@ -129,6 +129,7 @@ enum Lsp_Refusal_Kind {
     LSP_REFUSE_CHANGED,
     LSP_REFUSE_MOVED,
     LSP_REFUSE_TOO_MANY_FILES,
+    LSP_REFUSE_UNREADABLE,
 };
 
 // What one index found: `kind`, and where, `file` and `at` the place (a
@@ -344,7 +345,8 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
 // - `where`: the place the refusal is at; `other_where`: the other
 //   declaration's, empty for a read-only other or none;
 // - `path`: the file, main file or project directory a refusal of the
-//   checks or of the walk names; OTHER_PROGRAM's program's main file;
+//   checks or of the walk names (UNREADABLE's file, named as `where`'s
+//   FILE is); OTHER_PROGRAM's program's main file;
 // - `milliseconds`: TIMED_OUT's wait;
 // - `enum_member`: MEMBER's other is an enum's member, not a field;
 // - `renamed_owner`: BOTH's module of the renamed declaration, or of two
