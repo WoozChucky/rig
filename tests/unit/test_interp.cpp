@@ -1999,12 +1999,12 @@ static const s64 THUNK_TEST_MAX_ARGS = 24;
 static const s64 THUNK_TEST_TEXT_SIZE = 128;
 
 // A C call's arguments, added one at a time.
+// fixed, when 0 or more, is a variadic callee's fixed parameters: the
+// arguments from it on are variadic.
 struct Thunk_Test_Args {
-    Ir_Type types[THUNK_TEST_MAX_ARGS];
-    Ir_Ext exts[THUNK_TEST_MAX_ARGS];
-    s64 byvals[THUNK_TEST_MAX_ARGS];
-    u64 values[THUNK_TEST_MAX_ARGS];
+    Thunk_Argument args[THUNK_TEST_MAX_ARGS];
     s64 count;
+    s64 fixed = -1;
 };
 
 // Adds an argument; one with a byval, a ptr to that many bytes, which the
@@ -2012,11 +2012,12 @@ struct Thunk_Test_Args {
 static void thunk_test_add(Thunk_Test_Args *args, Ir_Type type, u64 value, Ir_Ext ext = IR_EXT_NONE,
                            s64 byval = 0) {
     RIG_ASSERT(args->count < THUNK_TEST_MAX_ARGS);
-    args->types[args->count] = type;
-    args->exts[args->count] = ext;
-    args->byvals[args->count] = byval;
-    args->values[args->count] = value;
-    args->count++;
+    Thunk_Argument *arg = &args->args[args->count++];
+    *arg = {};
+    arg->value = value;
+    arg->type = type;
+    arg->ext = ext;
+    arg->byval = byval;
 }
 
 // `function` called with args through rig_thunk_call: the canonical bits of
@@ -2027,7 +2028,10 @@ static void thunk_test_call_results(void *function, Thunk_Test_Args *args, const
     Thunk_Call call = {};
     call.target = function;
     Array<u64> stack = {};
-    thunk_place(&call, args->types, args->exts, args->byvals, args->values, args->count, &stack);
+    if (args->fixed >= 0) {
+        for (s64 k = args->fixed; k < args->count; k++) args->args[k].variadic = true;
+    }
+    thunk_place(&call, args->args, args->count, &stack);
     if (stack_count) *stack_count = (s64)call.stack_count;
     rig_thunk_call(&call);
     array_free(&stack);
@@ -2058,6 +2062,7 @@ static void thunk_test_snprintf_start(Thunk_Test_Args *args, char *text, const c
     thunk_test_add(args, IR_PTR, (u64)(uintptr_t)text);
     thunk_test_add(args, IR_I64, (u64)THUNK_TEST_TEXT_SIZE);
     thunk_test_add(args, IR_PTR, (u64)(uintptr_t)format);
+    args->fixed = 3;
 }
 
 // Those three, then the 12 values THUNK_TEST_TWELVE_FORMAT takes: 8
@@ -2174,7 +2179,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_I32, 15);
     memset(text, 0, sizeof text);
     call.target = (void *)&snprintf;
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
 #ifdef _WIN32
     CHECK_EQ(call.stack_count, 14);
 #else
@@ -2189,7 +2194,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_F64, f64_bits(2.5));
     thunk_test_add(&args, IR_I32, 7);
     memset(text, 0, sizeof text);
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
 #ifdef _WIN32
     CHECK_EQ(call.stack_count, 1);
 #else
@@ -2204,7 +2209,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     args = {};
     thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello");
     call.target = (void *)&strlen;
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     CHECK_EQ(call.stack_count, 0);
     CHECK_EQ(stack.count, 0);
     CHECK_EQ(call.vector_count, 0);
@@ -2575,17 +2580,35 @@ static C_Signature thunk_test_signature(Ast_File *f, const char *const *names, s
     return c_signature(target_host(), params, param_count, result ? c_abi_type(f, result) : nullptr);
 }
 
+// The bytes a piece of IR type `type` holds.
+static s64 thunk_test_piece_bytes(Ir_Type type) {
+    switch (type) {
+    case IR_I8: return 1;
+    case IR_I16: return 2;
+    case IR_I32:
+    case IR_F32: return 4;
+    default: return 8;
+    }
+}
+
 // Adds an aggregate argument, `size` bytes at `bytes`, as `part` says, as
-// lowering's code does: its pieces, loaded from offsets 0 and 8 of a copy
-// whose bytes past the value are 0 (so each piece is canonical: on Windows
-// the one piece is the value's size); a ptr byval of its size; or a ptr to
+// lowering's code does: its pieces, each loaded from its offset, a
+// piece_stride apart, with the bytes past the value 0 (so each piece is
+// canonical: on Windows the one piece is the value's size), and marked as
+// one block when C takes them as one; a ptr byval of its size; or a ptr to
 // it, by reference.
 static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const void *bytes, s64 size) {
     switch (part.pass) {
     case C_PASS_PIECES: {
-        u64 pieces[2] = {};
-        memcpy(pieces, bytes, (size_t)(size < 16 ? size : 16));
-        for (s32 i = 0; i < part.piece_count; i++) thunk_test_add(args, part.pieces[i], pieces[i]);
+        s64 first = args->count;
+        for (s32 i = 0; i < part.piece_count; i++) {
+            s64 at = (s64)i * part.piece_stride, n = thunk_test_piece_bytes(part.pieces[i]);
+            if (n > size - at) n = size - at;
+            u64 piece = 0;
+            memcpy(&piece, (const u8 *)bytes + at, (size_t)n);
+            thunk_test_add(args, part.pieces[i], piece);
+        }
+        if (part.block && part.piece_count > 1) args->args[first].block = part.piece_count;
         break;
     }
     case C_PASS_MEMORY: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes, IR_EXT_NONE, size); break;
@@ -2728,7 +2751,7 @@ TEST(thunk_passes_structs_by_value) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_around_vector3;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4));
 #ifndef _WIN32
     if (call.stack_count == 4) CHECK_EQ(call.stack[2], (u64)interp_f32_bits(12.0f));
@@ -2891,10 +2914,7 @@ static u64 thunk_test_sum(int count, ...) {
 static const s64 THUNK_TEST_MANY_ARGS = 4097;
 
 struct Thunk_Test_Many {
-    Ir_Type types[THUNK_TEST_MANY_ARGS];
-    Ir_Ext exts[THUNK_TEST_MANY_ARGS];
-    s64 byvals[THUNK_TEST_MANY_ARGS];  // all 0: none is byval
-    u64 values[THUNK_TEST_MANY_ARGS];
+    Thunk_Argument args[THUNK_TEST_MANY_ARGS];
     u64 sum;
 };
 
@@ -2906,7 +2926,7 @@ static void thunk_test_call_many(void *data) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_sum;
     Array<u64> stack = {};
-    thunk_place(&call, many->types, many->exts, many->byvals, many->values, THUNK_TEST_MANY_ARGS, &stack);
+    thunk_place(&call, many->args, THUNK_TEST_MANY_ARGS, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
     many->sum = thunk_test_result(&call, IR_I64);
@@ -2921,15 +2941,18 @@ TEST(thunk_pushes_its_stack_arguments_in_order) {
     // time, from the stack's top down, and 32 KB of them, eight pages, run
     // on a fresh RIG_STACK_SIZE thread. (On Linux the whole stack is mapped
     // from the start, and the test simply passes.)
-    thunk_test_many.types[0] = IR_I32;
-    thunk_test_many.exts[0] = IR_EXT_SIGN;
-    thunk_test_many.values[0] = THUNK_TEST_MANY_ARGS - 1;
+    thunk_test_many.args[0] = {};
+    thunk_test_many.args[0].type = IR_I32;
+    thunk_test_many.args[0].ext = IR_EXT_SIGN;
+    thunk_test_many.args[0].value = THUNK_TEST_MANY_ARGS - 1;
     u64 expected = 0;
     for (s64 i = 1; i < THUNK_TEST_MANY_ARGS; i++) {
-        thunk_test_many.types[i] = IR_I64;
-        thunk_test_many.exts[i] = IR_EXT_NONE;
-        thunk_test_many.values[i] = 0x100000000 + (u64)i;
-        expected += (u64)i * thunk_test_many.values[i];
+        Thunk_Argument *arg = &thunk_test_many.args[i];
+        *arg = {};
+        arg->type = IR_I64;
+        arg->value = 0x100000000 + (u64)i;
+        arg->variadic = true;
+        expected += (u64)i * arg->value;
     }
     thunk_test_many.sum = 0;
     CHECK(os_run_on_stack(RIG_STACK_SIZE, thunk_test_call_many, &thunk_test_many));
@@ -2978,7 +3001,7 @@ TEST(thunk_unwinds_through_the_thunk) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_trace;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
 
@@ -3094,7 +3117,7 @@ TEST(thunk_unwinds_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_unwind;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     asm volatile("movabsq %6, %%rbx\n\t"
                  "movq %%rbp, %0\n\t"
                  "movq %%rsp, %1\n\t"
@@ -3150,7 +3173,7 @@ TEST(thunk_keeps_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)&strlen;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     Thunk_Call *call_pointer = &call;
     asm volatile("movq 0(%%rbx), %%r12\n\t"
                  "movq 8(%%rbx), %%r13\n\t"

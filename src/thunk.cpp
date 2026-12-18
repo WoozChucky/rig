@@ -209,8 +209,7 @@ static u64 thunk_widen(u64 v, Ir_Type type, Ir_Ext ext) {
 
 #endif
 
-void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const Ir_Ext *exts, const s64 *byvals,
-                 const u64 *values, s64 count, Array<u64> *stack) {
+void thunk_place(Thunk_Call *call, const Thunk_Argument *args, s64 count, Array<u64> *stack) {
     memset(call->ints, 0, sizeof call->ints);
     memset(call->floats, 0, sizeof call->floats);
     call->vector_count = 0;
@@ -224,12 +223,13 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     // go as they are. A struct is never byval here: C passes one of 1, 2, 4
     // or 8 bytes as an integer and any other as a ptr to a copy (c_abi.h).
     for (s64 i = 0; i < count; i++) {
-        RIG_ASSERT(byvals[i] == 0);
+        const Thunk_Argument *arg = &args[i];
+        RIG_ASSERT(arg->byval == 0);
         if (i < 4) {
-            call->ints[i] = values[i];
-            if (ir_is_float(types[i])) call->floats[i] = values[i];
+            call->ints[i] = arg->value;
+            if (ir_is_float(arg->type)) call->floats[i] = arg->value;
         } else {
-            array_add(stack, values[i]);
+            array_add(stack, arg->value);
         }
     }
 #else
@@ -243,21 +243,22 @@ void thunk_place(Thunk_Call *call, const Ir_Type *types, [[maybe_unused]] const 
     // above 8, so no slot needs padding before it.
     s64 ints = 0, floats = 0;
     for (s64 i = 0; i < count; i++) {
-        if (byvals[i] > 0) {
-            const u8 *bytes = (const u8 *)(uintptr_t)values[i];
-            for (s64 at = 0; at < byvals[i]; at += 8) {
+        const Thunk_Argument *arg = &args[i];
+        if (arg->byval > 0) {
+            const u8 *bytes = (const u8 *)(uintptr_t)arg->value;
+            for (s64 at = 0; at < arg->byval; at += 8) {
                 u64 slot = 0;
-                memcpy(&slot, bytes + at, (size_t)(byvals[i] - at < 8 ? byvals[i] - at : 8));
+                memcpy(&slot, bytes + at, (size_t)(arg->byval - at < 8 ? arg->byval - at : 8));
                 array_add(stack, slot);
             }
-        } else if (ir_is_float(types[i])) {
+        } else if (ir_is_float(arg->type)) {
             if (floats < 8) {
-                call->floats[floats++] = values[i];
+                call->floats[floats++] = arg->value;
             } else {
-                array_add(stack, values[i]);
+                array_add(stack, arg->value);
             }
         } else {
-            u64 v = thunk_widen(values[i], types[i], exts[i]);
+            u64 v = thunk_widen(arg->value, arg->type, arg->ext);
             if (ints < 6) {
                 call->ints[ints++] = v;
             } else {

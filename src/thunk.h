@@ -56,23 +56,37 @@ struct Thunk_Call {
 // mangle.
 extern "C" void rig_thunk_call(Thunk_Call *call);
 
-// Lays out C call arguments for the host's convention: argument i has IR
-// type types[i], its canonical bits values[i], and its extension exts[i].
-// SysV sign-extends an IR_EXT_SIGN i8 or i16 to the whole register or
-// stack slot; Windows passes every value as it is. byvals[i] is 0 but for
-// a ptr byval argument (Ir_Param.byval), whose value points at that many
-// bytes: on SysV they are copied onto the stack, in the place the argument
-// takes in order among the others, as ceil(byvals[i] / 8) slots, the last
-// one's bytes past the struct 0, and it takes no register. Windows never
-// has one, passing such a struct as a ptr to a copy instead. `stack` is
-// scratch storage for the stack arguments.
+// One argument of a C call, as the interpreter gathers it from the
+// callee's C signature (interp_c_argument).
+struct Thunk_Argument {
+    u64 value;      // its canonical bits; a byval's: the address of its bytes
+    Ir_Type type;
+    Ir_Ext ext;     // IR_EXT_SIGN: an i8 or i16 widened before it's placed (SysV)
+    s32 block;      // Ir_Param.block: on the first of an aggregate's pieces C takes as one, their count; 0 otherwise
+    s64 byval;      // Ir_Param.byval: SysV's MEMORY bytes; 0 otherwise
+    bool variadic;  // past a variadic callee's fixed parameters
+    bool sret;      // the hidden pointer C returns an aggregate through, always argument 0
+};
+
+// The most results C returns in registers: x86-64's two.
+constexpr s64 THUNK_MAX_RESULTS = 4;
+
+// Lays out C call arguments for the host's convention: args[i] is argument
+// i. SysV sign-extends an IR_EXT_SIGN i8 or i16 to the whole register or
+// stack slot; Windows passes every value as it is. A byval argument
+// (Ir_Param.byval) points at that many bytes: on SysV they are copied onto
+// the stack, in the place the argument takes in order among the others, as
+// ceil(byval / 8) slots, the last one's bytes past the struct 0, and it
+// takes no register. Windows never has one, passing such a struct as a ptr
+// to a copy instead. x86-64 places a block's pieces, a variadic argument
+// and the sret pointer as any other. `stack` is scratch storage for the
+// stack arguments.
 //
 // Every argument field of *call is written (target isn't); `stack` is
 // emptied first, and call->stack points into it, so it must outlive the
 // call and not grow before it. A byval argument's bytes are read here, so
 // they may change once thunk_place returns.
-void thunk_place(Thunk_Call *call, const Ir_Type *types, const Ir_Ext *exts, const s64 *byvals,
-                 const u64 *values, s64 count, Array<u64> *stack);
+void thunk_place(Thunk_Call *call, const Thunk_Argument *args, s64 count, Array<u64> *stack);
 
 // Each of the `count` results, typed results[i].type, as canonical bits
 // into out[i]: integers and pointers from rax then rdx, floats from xmm0

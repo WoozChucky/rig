@@ -96,10 +96,7 @@ struct Interp {
     u8 *top;                     // its first free byte
     // A C call's arguments, gathered afresh for each call (interp_c_argument)
     // in arrays kept from one to the next, and the thunk's stack arguments.
-    Array<Ir_Type> c_types;
-    Array<Ir_Ext> c_exts;
-    Array<s64> c_byvals;  // each one's Ir_Param.byval: 0 but for a ptr byval, its struct's bytes
-    Array<u64> c_values;
+    Array<Thunk_Argument> c_arguments;
     Array<u64> c_stack;
     bool c_given_rig;     // an argument's struct holds a Rig procedure's value (interp_c_argument)
     // What does the #compiler procedures' calls (interp_set_compiler), and
@@ -530,10 +527,7 @@ static void *interp_c_function(Interp *in, s32 k, Arena *a, String *why) {
 // Starts gathering a C call's arguments.
 static void interp_c_start(Interp *in) {
     in->c_given_rig = false;
-    in->c_types.count = 0;
-    in->c_exts.count = 0;
-    in->c_byvals.count = 0;
-    in->c_values.count = 0;
+    in->c_arguments.count = 0;
 }
 
 // Looks at the pointers and procedure values in argument `value` of
@@ -581,20 +575,20 @@ static s64 interp_look_at_runs(Interp *in, const Ir_Param *param, u64 value, s64
 // elements one by one, so an array of a thousand structs is read whole,
 // however few entries describe it.
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
-    Ir_Type type = value_type;
-    Ir_Ext ext = IR_EXT_NONE;
-    s64 byval = 0;
-    if (k < callee->params.count) {
+    Thunk_Argument arg = {};
+    arg.type = value_type;
+    arg.variadic = k >= callee->params.count;
+    arg.sret = k == 0 && callee->c_abi && callee->sret;
+    if (!arg.variadic) {
         const Ir_Param *param = &callee->params[k];
-        type = param->type;
-        ext = param->ext;
-        byval = param->byval;
+        arg.type = param->type;
+        arg.ext = param->ext;
+        arg.byval = param->byval;
+        arg.block = param->block;
         for (s64 r = 0; r < param->address_count && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, 0, r);
     }
-    array_add(&in->c_types, type);
-    array_add(&in->c_exts, ext);
-    array_add(&in->c_byvals, byval);
-    array_add(&in->c_values, interp_truncate(value, type));
+    arg.value = interp_truncate(value, arg.type);
+    array_add(&in->c_arguments, arg);
 }
 
 // How many of a C call's results, as signature p gives them, come back
@@ -648,8 +642,9 @@ static s64 interp_c_results(Ir_Proc *p) {
 // INTERP_NO_THUNK on a processor without a thunk.
 static const char *interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
     if (in->c_given_rig) return INTERP_RIG_TO_C;
-    for (s64 k = 0; k < in->c_values.count; k++) {
-        if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return INTERP_RIG_TO_C;
+    for (s64 k = 0; k < in->c_arguments.count; k++) {
+        const Thunk_Argument &arg = in->c_arguments[k];
+        if (arg.type == IR_PTR && interp_in_proc_range(in, arg.value)) return INTERP_RIG_TO_C;
     }
 #if !defined(__x86_64__)
     (void)target;
@@ -660,8 +655,7 @@ static const char *interp_call_c(Interp *in, void *target, const Ir_Param *resul
 #else
     Thunk_Call call = {};
     call.target = target;
-    thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
-                in->c_values.count, &in->c_stack);
+    thunk_place(&call, in->c_arguments.data, in->c_arguments.count, &in->c_stack);
     bool apart = os_before_c_call(target);
     rig_thunk_call(&call);
     if (apart) os_after_c_call();
@@ -912,7 +906,7 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                     interp_c_argument(in, q, k, v[arg], types[arg]);
                 }
                 s64 count = interp_c_results(q);
-                u64 r[2] = {};
+                u64 r[THUNK_MAX_RESULTS] = {};
                 if (const char *why = interp_call_c(in, c_function, q->results.data, count, r)) {
                     interp_fail(in, frame, block, index, a, result, str(why));
                     return;
@@ -1220,10 +1214,7 @@ void interp_free(Interp *in) {
     array_free(&in->procs);
     array_free(&in->c_functions);
     array_free(&in->libraries);
-    array_free(&in->c_types);
-    array_free(&in->c_exts);
-    array_free(&in->c_byvals);
-    array_free(&in->c_values);
+    array_free(&in->c_arguments);
     array_free(&in->c_stack);
     os_release_inaccessible(in->proc_base, INTERP_PROC_RANGE);
     free(in->stack);
@@ -1257,7 +1248,7 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
         interp_c_start(in);
         for (s64 k = 0; k < args.count; k++) interp_c_argument(in, p, k, args[k], p->params[k].type);
         s64 count = interp_c_results(p);
-        u64 r[2] = {};
+        u64 r[THUNK_MAX_RESULTS] = {};
         if (const char *why = interp_call_c(in, f, p->results.data, count, r)) {
             result->message = string_copy(a, str(why));
             return;
