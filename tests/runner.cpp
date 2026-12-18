@@ -4329,21 +4329,31 @@ static String build_program_options_test(Arena *a, String rig, bool has_errors, 
 
 static String built_program_test(Arena *a, String program, String directory, String out_file);
 
-// rig build of `source` into `program`, with `flags` after them, not quiet:
-// rig must exit 0, and, when `optimised`, its report must have an
-// optimising line, and otherwise none. {} when it does, otherwise why not.
-static String build_flagged(Arena *a, String rig, const char *source, String program, const char *flags[],
+// rig build of `source`, copied into `dir` (made if need be) as NAME.rig
+// and built there, with `flags` after the program's name, not quiet: its
+// object, in dir's own .build, can't then be written by another test
+// building the same file at the same time. The program is `dir`/NAME (with
+// the host's suffix). rig must exit 0, and, when `optimised`, its report
+// must have an optimising line, and otherwise none. {} when it does,
+// otherwise why not.
+static String build_flagged(Arena *a, String rig, String source, String dir, String name, const char *flags[],
                             s64 flag_count, bool optimised) {
+    String text = {};
+    if (!os_read_file(a, source, &text)) return string_printf(a, "can't read " STR_FMT, STR_ARG(source));
+    String copy = string_printf(a, STR_FMT "/" STR_FMT ".rig", STR_ARG(dir), STR_ARG(name));
+    if (!os_make_directory(dir) || !os_write_file(copy, text)) {
+        return string_printf(a, "couldn't write " STR_FMT ": " STR_FMT, STR_ARG(copy), STR_ARG(os_error_message(a)));
+    }
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("build"));
-    array_add(&argv, str(source));
+    array_add(&argv, string_printf(a, STR_FMT ".rig", STR_ARG(name)));
     array_add(&argv, str("-o"));
-    array_add(&argv, program);
+    array_add(&argv, name);
     for (s64 i = 0; i < flag_count; i++) array_add(&argv, str(flags[i]));
     Process_Result built = {};
     String why = {};
-    bool started = run(a, argv, {}, &built, &why);
+    bool started = run(a, argv, dir, &built, &why);
     array_free(&argv);
     if (!started) return why;
     if (built.exit_code != 0) {
@@ -4352,37 +4362,36 @@ static String build_flagged(Arena *a, String rig, const char *source, String pro
     }
     bool has_line = find_from(built.out, 0, str(" optimising ")) >= 0;
     if (has_line != optimised) {
-        return with_stderr(a,
-                           string_printf(a, "the report %s an optimising line", optimised ? "has no" : "has"),
+        return with_stderr(a, string_printf(a, "the report %s an optimising line", optimised ? "has no" : "has"),
                            built.out);
     }
     return {};
 }
 
-// rig build of tests/run/hello.rig into .build/tests/optimize-flag with
-// --optimize: its report has an optimising line, and its program prints
-// what hello.out holds; then without it, the report has none.
+// tests/run/hello.rig built with --optimize in .build/tests/optimize-flag:
+// its report has an optimising line, and its program prints what hello.out
+// holds; then built without it, the report has none.
 static String optimize_flag_test(Arena *a, String rig) {
-    os_make_directory(str(".build/tests/optimize-flag"));
-    String optimised = string_printf(a, ".build/tests/optimize-flag/optimised%s", EXE);
-    String plain = string_printf(a, ".build/tests/optimize-flag/plain%s", EXE);
+    String dir = str(".build/tests/optimize-flag");
+    String optimised = string_printf(a, STR_FMT "/optimised%s", STR_ARG(dir), EXE);
     const char *flags[] = {"--optimize"};
-    String why = build_flagged(a, rig, "tests/run/hello.rig", optimised, flags, 1, true);
+    String why = build_flagged(a, rig, str("tests/run/hello.rig"), dir, str("optimised"), flags, 1, true);
     if (why.count) return why;
     why = built_program_test(a, optimised, {}, str("tests/run/hello.out"));
     if (why.count) return why;
-    return build_flagged(a, rig, "tests/run/hello.rig", plain, flags, 0, false);
+    return build_flagged(a, rig, str("tests/run/hello.rig"), dir, str("plain"), flags, 0, false);
 }
 
 // tests/build/options/past_the_end.rig built with --optimize and
-// --no-bounds-checks into .build/tests/optimize-flag: its index one past
+// --no-bounds-checks in .build/tests/optimize-unchecked: its index one past
 // the end isn't checked, as in the workspace of the same options
 // (checked_workspace_test), so it prints what past_the_end.out holds.
 static String optimize_unchecked_test(Arena *a, String rig) {
-    os_make_directory(str(".build/tests/optimize-flag"));
-    String program = string_printf(a, ".build/tests/optimize-flag/unchecked%s", EXE);
+    String dir = str(".build/tests/optimize-unchecked");
+    String program = string_printf(a, STR_FMT "/unchecked%s", STR_ARG(dir), EXE);
     const char *flags[] = {"--optimize", "--no-bounds-checks"};
-    String why = build_flagged(a, rig, "tests/build/options/past_the_end.rig", program, flags, 2, true);
+    String why =
+        build_flagged(a, rig, str("tests/build/options/past_the_end.rig"), dir, str("unchecked"), flags, 2, true);
     if (why.count) return why;
     return built_program_test(a, program, {}, str("tests/build/options/past_the_end.out"));
 }
