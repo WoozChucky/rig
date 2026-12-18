@@ -306,7 +306,9 @@ Lsp_Refusal_Kind lsp_rename_name(String name);
 //   generic struct's parameter visible through the whole procedure or
 //   struct that has it, its signature and fields too, after the blocks
 //   and the using parameters' fields, spec 4.7), and would take the
-//   reference once d is renamed; `other` that declaration.
+//   reference once d is renamed; `other` that declaration. For a library
+//   renamed libc, at its first reference, after #foreign, where libc is
+//   the C runtime always (spec 7.6), `other` -1.
 // - HIDES, at a use of the new name in d's region, written as a name and
 //   no declaration's own: d is visible there (as for HIDDEN) and comes
 //   before the declaration the new name names now, or the new name names

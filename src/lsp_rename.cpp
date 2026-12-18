@@ -607,6 +607,13 @@ Lsp_Rename_Hit lsp_rename_clash(Arena *a, const Lsp_Index *x, s32 d, String new_
             if (hidden.kind != LSP_REFUSE_NONE && hidden.at <= r->at) continue;
             s64 k = lsp_token_starting(tokens, r->at);
             if (k >= 0 && lsp_token_use(tokens, k) != LSP_USE_NAME) continue;
+            // A library is named only after #foreign, where libc is never
+            // looked up: it's the C runtime always (spec 7.6), which a
+            // library renamed libc would then name, no declaration.
+            if (decl->kind == LSP_DECL_LIBRARY && string_eq(new_name, str("libc"))) {
+                hidden = {LSP_REFUSE_HIDDEN, f, r->at, -1, -1};
+                continue;
+            }
             lsp_visible_here(x, texts, f, r->at, names, &visible);
             s32 other = -1, owner = -1;
             Lsp_Refusal_Kind kind = lsp_name_clash(x, f, r->at, visible, d, new_name, true, &other, &owner);
@@ -740,6 +747,13 @@ String lsp_rename_message(Arena *a, const Lsp_Refusal *r) {
                              r->enum_member ? "member" : "field", STR_ARG(r->owner), STR_ARG(at));
     }
     case LSP_REFUSE_HIDDEN:
+        // With no other declaration: a library renamed libc, which
+        // #foreign reads as the C runtime.
+        if (r->other_name.count == 0 && string_eq(new_name, str("libc"))) {
+            return string_printf(a, "'" STR_FMT "' at " STR_FMT " would then name the C runtime, as #foreign libc "
+                                    "always does",
+                                 STR_ARG(name), STR_ARG(r->where));
+        }
         return string_printf(a, "'" STR_FMT "' at " STR_FMT " would then name " STR_FMT, STR_ARG(name),
                              STR_ARG(r->where), STR_ARG(lsp_other_text(a, r)));
     case LSP_REFUSE_HIDES: {

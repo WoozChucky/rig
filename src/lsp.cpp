@@ -4402,7 +4402,10 @@ struct Lsp_Rename_Unread {
 // out), that no answer's index lists, but one that only programs that
 // don't read D's file hold, whose closure the scan knows whole
 // (lsp_rename_closure_known), their checks answered or not, whose uses
-// can't mean D: its text, an open document's or the disk's, holding
+// can't mean D; and one that the answer of a program that reads D's file
+// lists among its unchecked files and none of theirs among its files,
+// whatever other programs read it, as only an #if branch not taken loads
+// it there: its text, an open document's or the disk's, holding
 // `old_name` as a name (lsp_rename_first_use) refuses. The refusal names
 // the first such use, by file key and place: one in a file an answer lists
 // among its unchecked files, which only an #if branch not taken loads,
@@ -4449,15 +4452,23 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     }
 
     // The files the answers' indexes list, and those they list as
-    // unchecked, by key; the files of the workspace's programs that read
+    // unchecked, by key, and the same of the answers of the programs that
+    // read D's file alone; the files of the workspace's programs that read
     // D's file, and of those that don't whose closure the scan knows.
-    Table<bool> listed = {}, unchecked = {}, readers = {}, others = {};
+    Table<bool> listed = {}, unchecked = {}, read = {}, branch = {}, readers = {}, others = {};
     for (s64 i = 0; i < s->answers.count; i++) {
         const Lsp_Index *x = s->answers[i].index;
         if (!x) continue;
-        for (s64 f = 0; f < x->files.count; f++) table_put(&listed, x->files[f].key, true);
+        bool reads = false;
+        for (s64 k = 0; k < ids.count && !reads; k++) reads = ids[k] == s->answers[i].program;
+        for (s64 f = 0; f < x->files.count; f++) {
+            table_put(&listed, x->files[f].key, true);
+            if (reads) table_put(&read, x->files[f].key, true);
+        }
         for (s64 f = 0; f < x->unchecked_files.count; f++) {
-            table_put(&unchecked, os_fold_case(&s->scratch, x->unchecked_files[f].path), true);
+            String key = os_fold_case(&s->scratch, x->unchecked_files[f].path);
+            table_put(&unchecked, key, true);
+            if (reads) table_put(&branch, key, true);
         }
     }
     for (s64 i = 0; i < s->workspace.programs.count; i++) {
@@ -4474,8 +4485,12 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     String names[2] = {old_name, new_name};
     Arena texts = arena_make();
     for (s64 i = 0; i < walked.files.count; i++) {
+        // One a reader's #if branch not taken loads, which no reader's
+        // index lists, no rule reads, though another program's index lists
+        // it or only other programs hold it.
         const Scanned_File *f = walked.files[i];
-        if (table_get(&listed, f->key) || (table_get(&others, f->key) && !table_get(&readers, f->key))) continue;
+        bool held = table_get(&listed, f->key) || (table_get(&others, f->key) && !table_get(&readers, f->key));
+        if (held && (!table_get(&branch, f->key) || table_get(&read, f->key))) continue;
         arena_reset(&texts);
         String text = {};
         s64 d = lsp_document_of_key(s, f->key);
@@ -4514,6 +4529,8 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     arena_free(&texts);
     table_free(&listed);
     table_free(&unchecked);
+    table_free(&read);
+    table_free(&branch);
     table_free(&readers);
     table_free(&others);
     scan_result_free(&walked);

@@ -377,8 +377,10 @@ static bool lsp_stop_asked(const s32 *stop) {
     return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) != 0;
 }
 
-// A walk of directories under a workspace folder, as the scan walks them
-// (lsp_programs.h): what it leaves out, where its files go and how it went.
+// A walk of directories under a root it's given, as the scan walks them
+// (lsp_programs.h): a workspace folder for scan_folders and
+// walk_directories, a project's directory for walk_project. What it leaves
+// out, where its files go and how it went.
 struct Lsp_Walk {
     Array<String> exclude;
     Array<String> skipped;  // lsp_skipped_places'
@@ -486,10 +488,11 @@ static void lsp_walk(Lsp_Walk *walk, String folder, String start) {
     arena_free(&scratch);
 }
 
-// Walks each of `starts`, a directory in (or the whole of) the workspace
-// folder of the same place in `folders`, into `out`, as scan_folders,
-// walk_directories and walk_project do, `uncounted` and
-// `uncounted_folders` the walk's own (Lsp_Walk).
+// Walks each of `starts`, a directory in (or the whole of) the root of the
+// same place in `folders`, into `out`, as scan_folders, walk_directories
+// and walk_project do (a workspace folder for the first two, a project's
+// directory for walk_project, Lsp_Walk), `uncounted` and
+// `uncounted_folders` the walk's own.
 static void lsp_walk_all(Array<String> folders, Array<String> starts, Array<String> exclude,
                          const Module_Places *places, String cache, s64 room, s64 max_directories,
                          Array<String> uncounted_folders, Array<String> uncounted, const s32 *stop,

@@ -17,9 +17,10 @@
 // doesn't; and the top-level declaration that holds a place. Then the new
 // name: whether it is one, a keyword or predeclared; each clash, in the
 // scope, among the members, a reference the new name's declaration would
-// take, a use of the new name the renamed one would, one two imports would
-// both name; the new name's findings; each refusal's message; and the
-// JSON of the edits and of prepareRename's answer. Then the requests
+// take (a library's #foreign, renamed libc, too), a use of the new name the
+// renamed one would, one two imports would both name; the new name's
+// findings; each refusal's message; and the JSON of the edits and of
+// prepareRename's answer. Then the requests
 // through the server, with test_lsp_checks.cpp's stand-in child answering
 // indexes checked here: a rename waits for the check an edit asked for,
 // and is answered after it; for the first scan, and for one a workspace
@@ -28,12 +29,13 @@
 // edited while it waits; with checking off, after an edit and with nothing
 // edited since the last check; a check it asked for that gives no index;
 // a place that isn't the old name in the text now; shutdown while it
-// waits; and params that aren't a rename's, a new name that isn't one
-// refused before any wait. Last, the project's files no index lists: one
-// no program reads that uses the old name, or the new one, refuses, one
-// that writes it in a comment alone doesn't; one only an #if branch not
-// taken loads refuses as that branch would; one that can't be read
-// refuses.
+// waits; several waiting at once, each answered in its turn; and params
+// that aren't a rename's, a new name that isn't one refused before any
+// wait. Last, the project's files no index lists: one no program reads
+// that uses the old name, or the new one, refuses, one that writes it in a
+// comment alone doesn't; one only an #if branch not taken loads refuses as
+// that branch would, though another program's index lists it; one that
+// can't be read refuses.
 
 #include "test.h"
 
@@ -1235,6 +1237,23 @@ TEST(lsp_rename_clash_hidden) {
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 1), "T"),
               "HIDDEN main.rig:2:17 other T main.rig:2:11");
     lsp_index_free(x);
+
+    // A library renamed libc: #foreign libc never looks libc up, it's the C
+    // runtime always (spec 7.6), so #foreign mylib would then name that, no
+    // declaration. Another name doesn't.
+    if (!rename_program(&a, "hidden_libc",
+                        "mylib :: #system_library \"m\";\n"
+                        "abs :: (x: s32) -> s32 #foreign mylib;\n"
+                        "main :: () { r := abs(2); }\n",
+                        &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    s32 mylib = rename_declaration(x, texts, "main.rig", 1, 1);
+    CHECK_STR(rename_clash_text(&a, x, texts, mylib, "libc"), "HIDDEN main.rig:2:33");
+    CHECK_STR(rename_clash_text(&a, x, texts, mylib, "libm"), "NONE");
+    lsp_index_free(x);
     arena_free(&a);
 }
 
@@ -1528,6 +1547,8 @@ TEST(lsp_rename_messages) {
          "'total' at main.rig:20 would then name Basic's 'print'"},
         {LSP_REFUSE_HIDDEN, "total", "x", "x", "", "main.rig:20", "", "", 0, false, "",
          "'total' at main.rig:20 would then name 'x'"},
+        {LSP_REFUSE_HIDDEN, "mylib", "libc", "", "", "main.rig:2", "", "", 0, false, "",
+         "'mylib' at main.rig:2 would then name the C runtime, as #foreign libc always does"},
         {LSP_REFUSE_HIDES, "speed", "total", "total", "", "main.rig:20", "main.rig:17", "", 0, false, "",
          "'total' at main.rig:20 would then name the renamed 'speed', not the 'total' declared at main.rig:17"},
         {LSP_REFUSE_HIDES, "ship", "print", "print", "Basic", "main.rig:39", "", "", 0, false, "",
@@ -1788,21 +1809,24 @@ TEST(lsp_rename_waits_and_is_cancelled) {
 
 TEST(lsp_rename_waits_past_its_deadline) {
     // main.rig and other.rig, two programs, both read world.rig, one checked
-    // at a time, each check stopped at checkTimeout, 0.3 s, long before the
-    // stand-in's 5 s, so the first checks give no index either. A rename of
-    // size at its declaration asks for both checks again, and waits
-    // checkDelay, 10 ms, and checkTimeout past its coming: then the second
-    // check still runs, and it is refused, saying how long it waited. A
-    // checkDelay changed meanwhile changes neither the wait nor what the
-    // refusal says of it.
+    // at a time, each check stopped at checkTimeout, 0.4 s, long before the
+    // stand-in's 5 s, so the first checks give no index either. checkDelay
+    // then 200 ms, which doesn't hold back the checks a rename asks for. A
+    // rename of size at its declaration asks for both checks again, and
+    // waits checkDelay and checkTimeout past its coming, 0.6 s: then the
+    // second check, which ends some 0.8 s past it, still runs, and nothing
+    // but that deadline wakes the server, which refuses it, saying how long
+    // it waited. A checkDelay changed meanwhile changes neither the wait nor
+    // what the refusal says of it.
     Checks_Test t;
     checks_begin(&t, "lsp_rename_waits_past_its_deadline", "index", nullptr, "5000", 1);
     programs_write(&t.arena, t.folder, "main.rig", RENAME_SERVER_MAIN);
     programs_write(&t.arena, t.folder, "other.rig", RENAME_SERVER_MAIN);
     programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
-    checks_initialize(&t, "\"checkTimeout\":0.3");
+    checks_initialize(&t, "\"checkTimeout\":0.4");
     programs_run(t.server);
     CHECK_EQ(t.seen.count, 2);
+    lsp_handle(t.server, programs_configuration(&t.arena, "{\"checkDelay\":200}"), lsp_milliseconds());
     lsp_handle(t.server, rename_request(&t.arena, 3, t.world, 0, 0, "extent"), lsp_milliseconds());
     CHECK_EQ(t.server->waiting.count, 1);
     lsp_handle(t.server, programs_configuration(&t.arena, "{\"checkDelay\":500}"), lsp_milliseconds());
@@ -1811,7 +1835,7 @@ TEST(lsp_rename_waits_past_its_deadline) {
     CHECK_EQ(t.seen.count, 4);
     CHECK_STR(checks_bodies(&t),
               rename_refused(&t, 3,
-                             "rename waited 0.31 s for the checks of world.rig's programs; try again once they've "
+                             "rename waited 0.6 s for the checks of world.rig's programs; try again once they've "
                              "ended"));
     checks_end(&t);
 }
@@ -2119,6 +2143,59 @@ TEST(lsp_rename_shutdown_answers_the_waiting) {
     checks_test_free(&t);
 }
 
+TEST(lsp_rename_several_wait) {
+    // Four renames wait for the edit's check: 3 and 5 of main.rig's size, 4
+    // at its declaration in world.rig, open, and 6 of main.rig's size too.
+    // Cancelling 5 answers it alone, the others kept. world.rig edited, its
+    // text kept, refuses 4 at once, though 3, before it, still waits; 3's
+    // edits and then 6's come once the check has ended, after its publish.
+    Checks_Test t;
+    rename_server_begin(&t, "lsp_rename_several_wait", "300", "");
+    rename_server_edit_and_ask(&t);
+    s64 now = lsp_milliseconds();
+    lsp_handle(t.server, programs_document(&t.arena, "didOpen", t.world, RENAME_SERVER_WORLD), now);
+    checks_bodies(&t);
+    lsp_handle(t.server, rename_request(&t.arena, 4, t.world, 0, 0, "extent"), now);
+    lsp_handle(t.server, rename_request(&t.arena, 5, t.main, 1, 18, "extent"), now);
+    lsp_handle(t.server, rename_request(&t.arena, 6, t.main, 1, 18, "extent"), now);
+    CHECK_STR(checks_bodies(&t), "");
+    CHECK_EQ(t.server->waiting.count, 4);
+    CHECK_STR(nav_ask(&t, str("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":5}}")),
+              "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32800,\"message\":\"the rename was cancelled\"}}\n");
+    CHECK_EQ(t.server->waiting.count, 3);
+    programs_post(t.server, checks_change(&t.arena, t.world, 2, RENAME_SERVER_WORLD));
+    programs_run(t.server);
+    CHECK_EQ(t.server->waiting.count, 0);
+    String bodies = checks_bodies(&t);
+    s64 changed = index_of(bodies, rename_refused(&t, 4, "world.rig changed while rename waited for its checks; try "
+                                                         "again"));
+    s64 publish = index_of(bodies, "\"method\":\"textDocument/publishDiagnostics\"");
+    s64 first = index_of(bodies, rename_edited_answer(&t, 3));
+    s64 last = index_of(bodies, rename_edited_answer(&t, 6));
+    CHECK(changed >= 0);
+    CHECK(publish > changed);
+    CHECK(first > publish);
+    CHECK(last > first);
+    CHECK(!contains(bodies, "\"id\":5"));
+    checks_end(&t);
+
+    // shutdown while two wait: each answered as cancelled, in the order they
+    // came, then shutdown.
+    Checks_Test u;
+    rename_server_begin(&u, "lsp_rename_several_wait_shutdown", "300", "");
+    rename_server_edit_and_ask(&u);
+    lsp_handle(u.server, rename_request(&u.arena, 4, u.main, 1, 18, "extent"), lsp_milliseconds());
+    CHECK_EQ(u.server->waiting.count, 2);
+    programs_post(u.server, str("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}"));
+    programs_post(u.server, str("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    CHECK_EQ(lsp_loop(u.server), 0);
+    CHECK_STR(checks_bodies(&u),
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32800,\"message\":\"the rename was cancelled\"}}\n"
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32800,\"message\":\"the rename was cancelled\"}}\n"
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}\n");
+    checks_test_free(&u);
+}
+
 TEST(lsp_rename_params) {
     // A rename with no new name, or a prepareRename with no position, is
     // refused as such; a new name that isn't one, at once, before any wait.
@@ -2331,6 +2408,37 @@ TEST(lsp_rename_unread_unchecked_file) {
     CHECK(other >= 0);
     const Program_Answer *answer = lsp_program_answer(t.server, other);
     CHECK(!answer || !answer->index);
+    CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 2, 18, "extent")),
+              rename_refused(&t, 3, "'size' is also written at linux.rig:1, in an #if branch not checked here"));
+    checks_end(&t);
+}
+
+TEST(lsp_rename_unread_unchecked_listed) {
+    // As lsp_rename_unread_unchecked_file, but other.rig declares a size of
+    // its own and its check answers, so its index lists linux.rig, and the
+    // scan knows its closure: no rule of a program that reads world.rig
+    // reads linux.rig still, so its use of size refuses as before.
+    Checks_Test t;
+    checks_begin(&t, "lsp_rename_unread_unchecked_listed", "index", nullptr, "0");
+    const char *main = "#load \"world.rig\";\n#if false { #load \"linux.rig\"; }\nmain :: () { x := size; }\n";
+    programs_write(&t.arena, t.folder, "main.rig", main);
+    programs_write(&t.arena, t.folder, "world.rig", RENAME_SERVER_WORLD);
+    programs_write(&t.arena, t.folder, "linux.rig", "f :: () -> int { return size; }\n");
+    programs_write(&t.arena, t.folder, "other.rig", "#load \"linux.rig\";\nsize :: 9;\nmain :: () { y := f(); }\n");
+    String other = path_join(&t.arena, t.folder, str("other.rig"));
+    Json_Writer w = {};
+    json_write_json(&w, lsp_check_index_of(&t.arena, t.main, PROGRAM_MODE_PROGRAM));
+    checks_write_index(&t, "main", json_take(&t.arena, &w));
+    Json_Writer v = {};
+    json_write_json(&v, lsp_check_index_of(&t.arena, other, PROGRAM_MODE_PROGRAM));
+    checks_write_index(&t, "other", json_take(&t.arena, &v));
+    checks_initialize(&t, "");
+    programs_run(t.server);
+    s64 id = checks_program(&t, other);
+    CHECK(id >= 0);
+    const Program_Answer *answer = lsp_program_answer(t.server, id);
+    CHECK(answer && answer->index &&
+          lsp_index_file(answer->index, os_fold_case(&t.arena, path_join(&t.arena, t.folder, str("linux.rig")))) >= 0);
     CHECK_STR(nav_ask(&t, rename_request(&t.arena, 3, t.main, 2, 18, "extent")),
               rename_refused(&t, 3, "'size' is also written at linux.rig:1, in an #if branch not checked here"));
     checks_end(&t);
