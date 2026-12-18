@@ -20,7 +20,7 @@ The setups for Neovim and Helix below are the ones that were checked: Neovim 0.1
 
 ## Settings
 
-The server reads its settings from `initializationOptions`, the object an editor sends when it starts the server. A setting left out keeps its default; one whose value is wrong is said in the log, and keeps its value too. An editor may also send them later, in a `workspace/didChangeConfiguration` notification, under a `rig` key: `settings = { rig = { ... } }` in Neovim's `vim.lsp.config`, `"settings": { "rig": { ... } }` in Sublime Text's server configuration. Helix sends its `config` there without the `rig` key, so the server doesn't read it there, and a change of it needs `:lsp-restart`.
+The server reads its settings from `initializationOptions`, the object an editor sends when it starts the server. A setting left out keeps its default; one whose value is wrong is said in the log, and keeps its value too. An editor may also send them later, in a `workspace/didChangeConfiguration` notification, under a `rig` key: `settings = { rig = { ... } }` in Neovim's `vim.lsp.config`, `"settings": { "rig": { ... } }` in Sublime Text's server configuration. Helix sends its `config` there without the `rig` key, so the server doesn't read it there, and a change of it needs `:lsp-restart`. Give `runCompileTimeCode` in `initializationOptions` all the same, as the setups below do: the server starts checking once it has found the programs, without waiting for that notification, so a `false` that comes only there can come after a check has run compile-time code.
 
 | Setting | Value | Default | What it does |
 |---|---|---|---|
@@ -70,7 +70,7 @@ vim.lsp.inlay_hint.enable(true)
 - `init_options` holds the [settings](#settings). Keep a key in it: Neovim sends an empty table as `[]`, which isn't an object, and the server says so in its log and reads none.
 - `vim.lsp.enable` starts the server when a `.rig` file opens, and `vim.lsp.inlay_hint.enable` shows the inlay hints, in every buffer.
 
-The keys are Neovim's own: `K` shows what a name is, `CTRL-]` goes to its definition, `grt` to its type's, `grr` lists its references, `grn` renames it, `gO` lists the file's symbols, and `CTRL-S` in insert mode shows the call's signature. `CTRL-X CTRL-O` completes (`:help lsp-completion` says how to complete as you type). The errors show as signs and underlines; `vim.diagnostic.config({ virtual_text = true })` puts each message at the end of its line, and `:lua vim.diagnostic.setqflist()` lists every file's in the quickfix list.
+The keys are Neovim's own: `K` shows what a name is, `CTRL-]` goes to its definition, `grt` to its type's (from Neovim 0.11.3 on), `grr` lists its references, `grn` renames it, `gO` lists the file's symbols, and `CTRL-S` in insert mode shows the call's signature. `CTRL-X CTRL-O` completes (`:help lsp-completion` says how to complete as you type). The errors show as signs and underlines; `vim.diagnostic.config({ virtual_text = true })` puts each message at the end of its line, and `:lua vim.diagnostic.setqflist()` lists every file's in the quickfix list.
 
 The log: `:checkhealth vim.lsp` names Neovim's `lsp.log`, where what the server writes is logged in entries marked `[ERROR]` and `"rig" "stderr"`, several of its lines to an entry. They are the server's log, not errors. `:lsp restart` restarts the server, from Neovim 0.12 on; in 0.11, `:lua vim.lsp.stop_client(vim.lsp.get_clients({ name = 'rig' }))` and then `:edit` do.
 
