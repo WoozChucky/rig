@@ -1,5 +1,5 @@
 file calls/main.rig project
-declaration calls/main.rig:5:1 sum procedure 5:1-5:58 export "sum :: (first: int, rest: ..int) -> int" parameters "first: int", "rest: ..int"
+declaration calls/main.rig:5:1 sum procedure 5:1-5:58 export "sum :: (first: int, rest: ..int) -> int" parameters "first: int", "rest: ..int" result "int"
 declaration calls/main.rig:5:9 first parameter 5:9-5:19 scope 5:41 "first: int"
 declaration calls/main.rig:5:21 rest parameter 5:21-5:32 scope 5:41 "rest: ..int"
 declaration calls/main.rig:6:1 make procedure 6:1-6:48 export "make :: ($T: Type, n: int) -> int" parameters "T: Type", "n: int"
@@ -13,7 +13,7 @@ declaration calls/main.rig:10:37 other field 10:37-10:52 "other: float32"
 declaration calls/main.rig:14:1 Entity struct 14:1-14:36 export "Entity :: struct { position: int; }" comment 12:1-13:65 members calls/main.rig:14:20
 declaration calls/main.rig:14:20 position field 14:20-14:34 "position: int"
 declaration calls/main.rig:15:1 Player struct 15:1-15:43 export "Player :: struct { using entity: Entity; }" members calls/main.rig:15:26
-declaration calls/main.rig:15:26 entity field 15:20-15:41 "entity: Entity" type calls/main.rig:14:1
+declaration calls/main.rig:15:26 entity field 15:20-15:41 "entity: Entity" type calls/main.rig:14:1 using
 declaration calls/main.rig:17:1 main procedure 17:1-27:2 export "main :: ()"
 declaration calls/main.rig:18:5 a local 18:5-18:23 scope 17:12 "a: int" inferred "int"
 declaration calls/main.rig:19:5 b local 19:5-19:23 scope 17:12 "b: int" inferred "int"
@@ -23,12 +23,12 @@ declaration calls/main.rig:23:5 p local 23:5-23:15 scope 17:12 "p: Player" type 
 declaration calls/main.rig:24:5 d local 24:5-24:21 scope 17:12 "d: int" inferred "int"
 declaration calls/main.rig:25:5 xs local 25:5-25:16 scope 17:12 "xs: [2]int"
 declaration calls/main.rig:26:5 e local 26:5-26:23 scope 17:12 "e: int" inferred "int"
-declaration calls/main.rig:31:1 apply procedure 31:1-31:59 export "apply :: (f: (int) -> int, n: int) -> int" comment 29:1-30:30 parameters "f: (int) -> int", "n: int"
+declaration calls/main.rig:31:1 apply procedure 31:1-31:59 export "apply :: (f: (int) -> int, n: int) -> int" comment 29:1-30:30 parameters "f: (int) -> int", "n: int" result "int"
 declaration calls/main.rig:31:11 f parameter 31:11-31:26 scope 31:43 "f: (int) -> int"
 declaration calls/main.rig:31:28 n parameter 31:28-31:34 scope 31:43 "n: int"
-declaration calls/main.rig:35:1 origin procedure 35:1-35:48 export "origin :: (p: *Player) -> *Player" comment 33:1-34:65 parameters "p: *Player"
+declaration calls/main.rig:35:1 origin procedure 35:1-35:48 export "origin :: (p: *Player) -> *Player" comment 33:1-34:65 parameters "p: *Player" result "*Player" result type calls/main.rig:15:1 parameter types calls/main.rig:15:1
 declaration calls/main.rig:35:12 p parameter 35:12-35:22 scope 35:35 "p: *Player" type calls/main.rig:15:1
-declaration calls/main.rig:36:1 spot procedure 36:1-36:74 export "spot :: (p: *Player) -> int" parameters "p: *Player"
+declaration calls/main.rig:36:1 spot procedure 36:1-36:74 export "spot :: (p: *Player) -> int" parameters "p: *Player" result "int" parameter types calls/main.rig:15:1
 declaration calls/main.rig:36:10 p parameter 36:10-36:20 scope 36:29 "p: *Player" type calls/main.rig:15:1
 declaration calls/main.rig:36:31 e local 36:31-36:53 scope 36:29 "e: Entity" type calls/main.rig:14:1 inferred "Entity"
 declaration calls/main.rig:40:1 Alias constant 40:1-40:18 export "Alias :: *Player" comment 38:1-39:69 type calls/main.rig:15:1

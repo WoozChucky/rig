@@ -294,6 +294,19 @@ bool lsp_edits_unmap_end(const Lsp_Edit *edits, s64 count, s64 *offset) {
     return true;
 }
 
+bool lsp_edits_unmap_near(const Lsp_Edit *edits, s64 count, s64 *offset) {
+    s64 o = *offset;
+    if (o < 0) return false;
+    for (s64 i = count - 1; i >= 0; i--) {
+        const Lsp_Edit &e = edits[i];
+        s64 inserted_end = e.start + e.inserted;
+        if (o <= e.start) continue;
+        o = o >= inserted_end ? o + e.end - inserted_end : e.start;
+    }
+    *offset = o;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // URIs
 //

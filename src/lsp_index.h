@@ -129,6 +129,10 @@ struct Lsp_Index_Declaration {
     String inferred;                 // empty when none is said
     Lsp_Slice<s32> members;          // declarations
     Lsp_Slice<String> parameters;    // their display texts
+    bool is_using;                   // a field or a parameter written with using
+    String result;                   // a procedure's first result's type name, or empty
+    s32 result_declaration;          // that type's struct, union or enum, or -1
+    Lsp_Slice<s32> parameter_types;  // one per parameter, its type's declaration or -1; or none
 };
 
 struct Lsp_Index_Reference {
@@ -151,11 +155,21 @@ struct Lsp_Index_Scope_Name {
     s64 from;
 };
 
+// A name a scope holds that is no declaration of the index (a for's it and
+// it_index, a tagged case's it), visible from the scope's start: its type's
+// name, and that type's struct, union or enum, or -1.
+struct Lsp_Index_Implicit {
+    String name;
+    String type;
+    s32 declaration;
+};
+
 struct Lsp_Index_Scope {
     s32 file;
     s32 parent;  // an earlier scope, or -1
     s64 start, end;
     Lsp_Slice<Lsp_Index_Scope_Name> names;
+    Lsp_Slice<Lsp_Index_Implicit> implicit;
 };
 
 // A call's or a member's type, as a hover shows it.
@@ -224,7 +238,10 @@ struct Lsp_Index {
 //   diagnostics[0].range must be [start, end], 0 <= start <= end <= 2^48
 //   references[0] names declaration 9 of 3
 //   declarations[0].kind 'widget' isn't one rig lsp-check writes
+//   declarations[0].parameter_types must have one per parameter
+//   declarations[0].parameter_types[0] names declaration 7 of 3
 //   scopes[0].parent must be an earlier scope or -1
+//   scopes[0].implicit[0] must be [name, type, declaration]
 //   calls[0].arguments[0] must be [start, end, parameter]
 //   calls[0].arguments[0] names parameter 7 of 1
 //   unchecked[0].why must be "if" or "generic"

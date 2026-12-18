@@ -1,0 +1,38 @@
+#import "Basic";
+
+Mode :: enum { FAST; SLOW; }
+
+Entity :: struct { id: int; }
+
+Ship :: struct {
+    using entity: Entity;
+    mode: Mode;
+    next: *Ship;
+}
+
+Shape :: union #tagged { circle: float32; empty: void; }
+
+steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship {
+    id = steps;
+    return s.next;
+}
+
+main :: () {
+    ships: [..]Ship;
+    for * ships { steer(it, .FAST); }
+    shape: Shape;
+    if shape == {
+        case .circle; print("%\n", it);
+        case;
+    }
+}
+
+// A named iterator is a declaration, no implicit name; a ..T parameter's
+// arguments are T's; a call's result is its first.
+split :: (s: *Ship, steps: int, modes: ..Mode) -> (*Ship, int) {
+    for m: modes { s.mode = m; }
+    return s, steps;
+}
+
+// A generic nothing calls isn't checked: its for's it has no type.
+each :: (xs: []$T) { for xs { } }

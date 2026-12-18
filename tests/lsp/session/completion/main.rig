@@ -1,0 +1,31 @@
+// How fast a ship goes.
+Mode :: enum { FAST; SLOW; }
+
+Entity :: struct { id: int; }
+
+// A ship of a fleet.
+Ship :: struct {
+    using entity: Entity;
+    mode: Mode;
+    // The next in its fleet.
+    next: *Ship;
+}
+
+Shape :: union #tagged { circle: float32; empty: void; }
+
+// Moves s, steps times.
+steer :: (using s: *Ship, mode: Mode, steps: int = 2) -> *Ship {
+    id = steps;
+    return s.next;
+}
+
+main :: () {
+    ships: [..]Ship;
+    for * ships { steer(it, .FAST); }
+    shape: Shape;
+    count := ships.count;
+    if shape == {
+        case .circle;
+        case;
+    }
+}
