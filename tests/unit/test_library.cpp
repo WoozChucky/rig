@@ -261,6 +261,92 @@ static String make_test_elf(Arena *a, const char *soname) {
     return {b, 0x300};
 }
 
+// A 64-bit Mach-O dylib for `cputype` (CPU_TYPE_ARM64 0x0100000C, x86-64
+// 0x01000007): its header, an LC_UUID, then, when install_name isn't
+// null, an LC_ID_DYLIB naming it, and nothing after the load commands.
+static String make_test_macho(Arena *a, const char *install_name, u32 cputype = 0x0100000C) {
+    u64 name_size = install_name ? strlen(install_name) + 1 : 0;
+    u64 id_size = install_name ? (24 + name_size + 7) / 8 * 8 : 0;
+    u64 commands = 24 + id_size;
+    u8 *b = arena_new_array<u8>(a, 32 + commands);
+    memset(b, 0, 32 + commands);
+    put_le(b + 0, 0xFEEDFACF, 4);       // MH_MAGIC_64
+    put_le(b + 4, cputype, 4);
+    put_le(b + 12, 6, 4);               // MH_DYLIB
+    put_le(b + 16, install_name ? 2 : 1, 4);
+    put_le(b + 20, commands, 4);        // sizeofcmds
+    put_le(b + 32, 0x1B, 4);            // LC_UUID
+    put_le(b + 36, 24, 4);
+    if (install_name) {
+        u8 *id = b + 56;
+        put_le(id + 0, 0xD, 4);         // LC_ID_DYLIB
+        put_le(id + 4, id_size, 4);
+        put_le(id + 8, 24, 4);          // the name's offset in the command
+        memcpy(id + 24, install_name, name_size - 1);
+    }
+    return {b, (s64)(32 + commands)};
+}
+
+// A universal (fat) file of the two slices, as lipo makes one: its
+// big-endian header and two fat_arch entries, each slice at a multiple of
+// 16, the first said to be x86-64's and the second `cputype`'s.
+static String make_test_fat(Arena *a, String x86_64, String arm64, u32 cputype = 0x0100000C) {
+    u64 first = 64, second = (first + (u64)x86_64.count + 15) / 16 * 16;
+    u64 size = second + (u64)arm64.count;
+    u8 *b = arena_new_array<u8>(a, size);
+    memset(b, 0, size);
+    auto put_be = [](u8 *at, u64 value) {
+        for (int i = 0; i < 4; i++) at[i] = (u8)(value >> (24 - 8 * i));
+    };
+    put_be(b + 0, 0xCAFEBABE);          // FAT_MAGIC
+    put_be(b + 4, 2);
+    put_be(b + 8, 0x01000007);          // the x86-64 slice
+    put_be(b + 16, first);
+    put_be(b + 20, (u64)x86_64.count);
+    put_be(b + 24, 4);
+    put_be(b + 28, cputype);            // the arm64 slice, unless the caller says otherwise
+    put_be(b + 36, second);
+    put_be(b + 40, (u64)arm64.count);
+    put_be(b + 44, 4);
+    memcpy(b + first, x86_64.data, (size_t)x86_64.count);
+    memcpy(b + second, arm64.data, (size_t)arm64.count);
+    return {b, (s64)size};
+}
+
+TEST(macho_install_name_reads_lc_id_dylib) {
+    Arena a = arena_make();
+    String name = {};
+    bool named = false;
+    String thin = make_test_macho(&a, "@rpath/libfoo.dylib");
+    CHECK(macho_install_name(&a, thin, &name, &named));
+    CHECK_STR(name, "@rpath/libfoo.dylib");
+    CHECK(named);
+    // A Mach-O with no LC_ID_DYLIB, as a program is, has none.
+    name = str("left over");
+    CHECK(macho_install_name(&a, make_test_macho(&a, nullptr), &name, &named));
+    CHECK_STR(name, "");
+    CHECK(!named);
+    // A universal file's is its arm64 slice's.
+    String fat = make_test_fat(&a, make_test_macho(&a, "@rpath/libx86.dylib", 0x01000007), thin);
+    CHECK(macho_install_name(&a, fat, &name, &named));
+    CHECK_STR(name, "@rpath/libfoo.dylib");
+    CHECK(named);
+    // Cut anywhere, neither is read: no Mach-O.
+    for (s64 n = 0; n < thin.count; n++) CHECK(!macho_install_name(&a, string_slice(thin, 0, n), &name, &named));
+    for (s64 n = 0; n < fat.count; n++) CHECK(!macho_install_name(&a, string_slice(fat, 0, n), &name, &named));
+    // Nor an ELF file, a universal file with no arm64 slice, or text.
+    CHECK(!macho_install_name(&a, make_test_elf(&a, "libfoo.so"), &name, &named));
+    String x86 = make_test_macho(&a, "@rpath/libx86.dylib", 0x01000007);
+    CHECK(!macho_install_name(&a, make_test_fat(&a, x86, x86, 0x01000007), &name, &named));
+    CHECK(!macho_install_name(&a, str("!<arch>\n"), &name, &named));
+    // An LC_ID_DYLIB whose name runs past its command is no name.
+    String damaged = string_copy(&a, thin);
+    put_le((u8 *)damaged.data + 56 + 8, 200, 4);
+    CHECK(macho_install_name(&a, damaged, &name, &named));
+    CHECK(!named);
+    arena_free(&a);
+}
+
 // ---------------------------------------------------------------------------
 // Finding a library's files.
 
@@ -517,6 +603,54 @@ TEST(system_library_windows) {
     String system = os_system_directory(&a);
     CHECK_EQ(system.count > 0, HOST_IS_WINDOWS);
     if (HOST_IS_WINDOWS) CHECK(os_is_file(path_join(&a, system, str("kernel32.dll"))));
+    arena_free(&a);
+}
+
+TEST(library_find_takes_macos_names) {
+    // macOS's names: DIR/libBASE.a and DIR/libBASE.dylib, a .so beside them
+    // no matter. A #run loads the dylib.
+    Arena a = arena_make();
+    String dir = library_test_directory(&a, "library_find_takes_macos_names");
+    Library_Host host = {};
+    host.macos = true;
+    library_test_write(&a, dir, "d/lib/libgreet.so", make_test_elf(&a, nullptr));
+    Library_Files files = {};
+    library_find(&a, &host, str("d/lib/greet"), dir, &files);
+    CHECK_STR(files.static_file, "");
+    CHECK_STR(files.dynamic_file, "");
+    check_looked(&a, &host, &files, "d/lib/libgreet.a", "d/lib/libgreet.dylib",
+                 "d/lib/libgreet.a and d/lib/libgreet.dylib");
+    array_free(&files.looked);
+    library_test_write(&a, dir, "d/lib/libgreet.a", str("!<arch>\n"));
+    library_test_write(&a, dir, "d/lib/libgreet.dylib", make_test_macho(&a, "@rpath/libgreet.dylib"));
+    library_find(&a, &host, str("d/lib/greet"), dir, &files);
+    CHECK_STR(files.static_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.a")));
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.dylib")));
+    CHECK(!files.not_elf);
+    CHECK_STR(files.run_file, string_cstr(&a, library_test_path(&a, dir, "d/lib/libgreet.dylib")));
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
+TEST(system_library_find_takes_the_sdks_tbd) {
+    // A #system_library on macOS is the SDK's stub, SDK/usr/lib/libNAME.tbd.
+    Arena a = arena_make();
+    String dir = library_test_directory(&a, "system_library_find_takes_the_sdks_tbd");
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk = library_test_path(&a, dir, "sdk");
+    Library_Files files = {};
+    system_library_find(&a, &host, str("z"), &files);
+    CHECK_STR(files.dynamic_file, "");
+    CHECK_STR(library_looked_text(&a, &host, &files, true),
+              string_cstr(&a, string_printf(&a, "libz.tbd in " STR_FMT "/usr/lib", STR_ARG(host.sdk))));
+    array_free(&files.looked);
+    library_test_write(&a, dir, "sdk/usr/lib/libz.tbd", str("--- !tapi-tbd\n"));
+    system_library_find(&a, &host, str("z"), &files);
+    CHECK_STR(files.static_file, "");
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, "sdk/usr/lib/libz.tbd")));
+    CHECK_STR(files.run_file, "");
+    array_free(&files.looked);
     arena_free(&a);
 }
 

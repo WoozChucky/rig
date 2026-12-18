@@ -44,6 +44,8 @@
 #include "library.cpp"
 #ifdef _WIN32
 #include "link_windows.cpp"
+#elif defined(__APPLE__)
+#include "link_macos.cpp"
 #else
 #include "link_linux.cpp"
 #endif

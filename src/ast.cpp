@@ -1583,6 +1583,8 @@ void ast_sort_declarations(Ast_File *file) {
 System host_system() {
 #ifdef _WIN32
     return SYSTEM_WINDOWS;
+#elif defined(__APPLE__)
+    return SYSTEM_MACOS;
 #else
     return SYSTEM_LINUX;
 #endif

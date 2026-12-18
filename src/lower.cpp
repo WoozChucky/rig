@@ -219,12 +219,14 @@
 //   IR parameters are the parts C passes (add_c_signature): a scalar as
 //   above; an aggregate in registers as one or two pieces, the i64s or f64s
 //   of its eightbytes on Linux, the iN of its 1, 2, 4 or 8 bytes on
-//   Windows; one in memory as a ptr (byval on Linux, its bytes copied
+//   Windows, on macOS an HFA's up to four floats (one block, LLVM's
+//   [N x T]) or one or two i64s; one in memory as a ptr (byval on Linux, its bytes copied
 //   onto the stack by the call; on Windows the caller's copy); one of size
 //   0 on Linux as nothing. A result C returns in memory is a hidden ptr
 //   first, the sret pointer, as a Rig procedure's is; one in registers is
 //   the pieces, one or two IR results. A call loads an argument's pieces
-//   at offsets 0 and 8 of its value once it's worked out, or passes a
+//   at offsets 0 and 8 (0, 4, 8 and 12 for float32s) of its value once
+//   it's worked out, or passes a
 //   copy's address (pass_c_argument), and stores a result's pieces into a
 //   temporary of the statement's, the call's value; a #c_call body stores each
 //   aggregate parameter C passes into a slot of its own in its prologue,
@@ -232,7 +234,7 @@
 //   copies an aggregate result C takes in registers into a temporary and
 //   loads the pieces from it after the defers (lower_statement_body's
 //   AST_RETURN). Every such temporary, and the prologue's slot, is a piece
-//   slot, its size rounded up to 8 on Linux, aligned to 8
+//   slot, its size rounded up to 8 on Linux and macOS, aligned to 8
 //   (emit_piece_temporary, emit_piece_slot), so a piece's load or store
 //   never reaches past it and is aligned as its scalar; an argument is
 //   copied into one first when its own bytes aren't so: on Linux one
@@ -1358,8 +1360,9 @@ static s32 result_pointers(Ir_Proc *p, Ast_Proc *proc) {
 
 // A temporary for an aggregate of type t that C passes in pieces: a slot
 // of c_piece_bytes(t) bytes, aligned to 8, its size rounded up to 8 on
-// Linux, so each piece (an i64 or an f64 at offset 0 or 8 on Linux, the
-// one iN of its size at 0 on Windows) is loaded or stored whole inside it
+// Linux and macOS, so each piece (an i64 or an f64 at offset 0 or 8 on
+// Linux, the one iN of its size at 0 on Windows, a piece_stride apart on
+// macOS) is loaded or stored whole inside it
 // and aligned; the bytes past the value's are undefined, as C leaves the
 // rest of an eightbyte. Its address:
 //
@@ -1384,7 +1387,7 @@ static s32 emit_piece_temporary(Lowering *l, Type *t) {
 // value as `part`: a slot of its own, filled in the prologue, where the
 // body reads it and a debugger shows it by value, as clang's -O0 keeps an
 // argument C passes in pieces. Its pieces are stored into a piece slot
-// (emit_piece_slot), at offsets 0 and 8; a byval's bytes (MEMORY), or the
+// (emit_piece_slot), a piece_stride apart; a byval's bytes (MEMORY), or the
 // caller's copy's (REFERENCE), are copied from the ptr into a slot of t's.
 // *value is the first IR value C passes it as, and is moved past those it
 // takes.
@@ -1392,7 +1395,7 @@ static s32 receive_c_parameter(Lowering *l, Type *t, C_Part part, s32 *value) {
     if (part.pass == C_PASS_PIECES) {
         s32 slot = emit_piece_slot(l, t);
         for (s32 i = 0; i < part.piece_count; i++) {
-            emit_store(l, part.pieces[i], (*value)++, emit_field_address(l, slot, 8 * i));
+            emit_store(l, part.pieces[i], (*value)++, emit_field_address(l, slot, part.piece_stride * i));
         }
         return slot;
     }
@@ -2774,7 +2777,7 @@ static void add_addresses(Type *t, s64 offset, Array<Ir_Address_Run> *out) {
 // arena, as Ir_Param.addresses is kept with the IR. With none, q keeps
 // none. A ptr to an aggregate's bytes (MEMORY, REFERENCE) is given all of
 // the aggregate's (add_addresses), as every offset in them lies in what it
-// points to; a piece, the part of them in its 8 bytes (set_piece_addresses).
+// points to; a piece, the part of them in its bytes (set_piece_addresses).
 static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses) {
     if (!addresses.count) return;
     Ir_Address_Run *runs = arena_new_array<Ir_Address_Run>(l->arena, addresses.count);
@@ -2783,13 +2786,14 @@ static void set_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addres
     q->address_count = addresses.count;
 }
 
-// Gives parameter q, the piece of an aggregate at `from` (8 x i), the part
-// of the entries `addresses` (add_addresses) that lies in its 8 bytes,
-// from `from`. A run is cut to the offsets in it, whose first and last are
-// worked out, not walked to. Every entry is a run: a group's array is 32
-// bytes or more (add_addresses), and no aggregate C passes in pieces, 16
-// bytes at most, holds one.
-static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from) {
+// Gives parameter q, the piece of an aggregate at `from` (its stride x i),
+// the part of the entries `addresses` (add_addresses) that lies in its
+// `width` bytes, from `from`. A run is cut to the offsets in it, whose
+// first and last are worked out, not walked to. Every entry is a run: a
+// group's array is 32 bytes or more (add_addresses), and no aggregate C
+// passes in pieces holds one: those of integers are 16 bytes at most, and
+// an AAPCS64 HFA, up to 32, holds floats alone, so no address.
+static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> addresses, s64 from, s64 width) {
     Array<Ir_Address_Run> kept = {};
     for (s64 i = 0; i < addresses.count; i++) {
         Ir_Address_Run run = addresses[i];
@@ -2797,7 +2801,7 @@ static void set_piece_addresses(Lowering *l, Ir_Param *q, Array<Ir_Address_Run> 
         // The first offset at or past from, and the first at or past its
         // end: the elements between, in the piece.
         s64 first = run.offset >= from ? 0 : (from - run.offset + run.stride - 1) / run.stride;
-        s64 end = run.offset >= from + 8 ? 0 : (from + 8 - run.offset + run.stride - 1) / run.stride;
+        s64 end = run.offset >= from + width ? 0 : (from + width - run.offset + run.stride - 1) / run.stride;
         if (end > run.count) end = run.count;
         if (end > first) array_add(&kept, {run.offset + first * run.stride - from, run.stride, end - first});
     }
@@ -2840,12 +2844,16 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         if (part.pass != C_PASS_SCALAR) add_addresses(t, 0, &addresses);
         switch (part.pass) {
         case C_PASS_SCALAR: ir_add_param(p, ir_type_of(t), ir_ext_of(t)); break;
-        case C_PASS_PIECES:
+        case C_PASS_PIECES: {
+            s32 first = -1;
             for (s32 i = 0; i < part.piece_count; i++) {
                 s32 piece = ir_add_param(p, part.pieces[i], IR_EXT_NONE);
-                set_piece_addresses(l, &p->params[piece], addresses, 8 * i);
+                if (i == 0) first = piece;
+                set_piece_addresses(l, &p->params[piece], addresses, part.piece_stride * i, part.piece_stride);
             }
+            if (part.block && part.piece_count > 1) p->params[first].block = part.piece_count;
             break;
+        }
         case C_PASS_MEMORY: {
             s32 pointer = ir_add_param(p, IR_PTR, IR_EXT_NONE);
             p->params[pointer].byval = t->size;
@@ -2860,6 +2868,7 @@ static void add_c_signature(Lowering *l, Ir_Proc *p, C_Signature *s, Type **para
         array_add(&p->results, {ir_type_of(result), ir_ext_of(result), 0});
     } else if (s->has_result && s->result.pass == C_PASS_PIECES) {
         for (s32 i = 0; i < s->result.piece_count; i++) array_add(&p->results, {s->result.pieces[i], IR_EXT_NONE, 0});
+        p->c_result_stride = s->result.piece_stride;
     }
     if (result && result->kind != TYPE_VOID) array_add(&p->source_results, result);
     if (aggregate) l->module->uses_c_abi = true;
@@ -2949,7 +2958,7 @@ static void pass_c_argument(Lowering *l, s32 value, Type *t, C_Part part, Array<
             emit_put(l, t, value, from);
         }
         for (s32 i = 0; i < part.piece_count; i++) {
-            array_add(args, emit_load(l, part.pieces[i], emit_field_address(l, from, 8 * i)));
+            array_add(args, emit_load(l, part.pieces[i], emit_field_address(l, from, part.piece_stride * i)));
         }
         return;
     }
@@ -3691,7 +3700,7 @@ static void lower_call_results(Lowering *l, Ast_Call *call, Array<s32> *results,
         Type *t = call_result_type(call, 0);
         s32 slot = emit_piece_temporary(l, t);
         for (s32 i = 0; i < c->results.count; i++) {
-            emit_store(l, c->results[i].type, next + i, emit_field_address(l, slot, 8 * i));
+            emit_store(l, c->results[i].type, next + i, emit_field_address(l, slot, c->c_result_stride * i));
         }
         array_add(results, slot);
     } else {
@@ -4879,7 +4888,7 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         lower_defers(l, 0, source);
         for (s64 i = 0; pieces >= 0 && i < l->proc->results.count; i++) {
             Ir_Type piece = l->proc->results[i].type;
-            array_add(&values, emit_load(l, piece, emit_field_address(l, pieces, 8 * i)));
+            array_add(&values, emit_load(l, piece, emit_field_address(l, pieces, l->proc->c_result_stride * i)));
         }
         emit(l, IR_RET, IR_VOID)->args = values;
         break;

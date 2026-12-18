@@ -1485,6 +1485,9 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
 static const char *CLANG = "clang++.exe";
 static const char *LLVM_DEPS = "deps/llvm-windows";
+#elif defined(__APPLE__)
+static const char *CLANG = "clang";
+static const char *LLVM_DEPS = "deps/llvm-macos";
 #else
 static const char *CLANG = "clang";
 static const char *LLVM_DEPS = "deps/llvm-linux";
@@ -1623,6 +1626,10 @@ static Array<String> c_compile_command(Arena *a, String clang, String source, co
 #ifdef _WIN32
     array_add(&argv, str("--target=x86_64-pc-windows-msvc"));
     array_add(&argv, str("-fasynchronous-unwind-tables"));
+#elif defined(__APPLE__)
+    // The oldest macOS rig's programs run on, as they're linked for, so
+    // ld64.lld doesn't warn of an object built for a newer one.
+    array_add(&argv, str("--target=arm64-apple-macosx14.0"));
 #endif
     if (pic) array_add(&argv, str("-fPIC"));
     array_add(&argv, string_printf(a, "-DRIG_TEST_EXPORT=%s", exported));
@@ -1659,6 +1666,44 @@ static String fltused_object(Arena *a, String clang, String *why) {
     }
     *why = failure;
     String result = object;
+    lsp_unlock(runner_lock);
+    return result;
+}
+#endif
+
+#ifdef __APPLE__
+// The SDK's path and version, as xcrun gives them, asked the first time a
+// test needs them and kept for the run, as rig asks once (link_macos.cpp):
+// {} with both set, otherwise why not (every later call says the same).
+static String macos_sdk_for_tests(Arena *a, String *sdk, String *version) {
+    static String kept_sdk, kept_version, failure;
+    static bool asked = false;
+    lsp_lock(runner_lock);
+    if (!asked) {
+        asked = true;
+        const char *questions[] = {"--show-sdk-path", "--show-sdk-version"};
+        String answers[2] = {};
+        for (int i = 0; i < 2 && !failure.count; i++) {
+            Array<String> argv = {};
+            array_add(&argv, str("/usr/bin/xcrun"));
+            array_add(&argv, str(questions[i]));
+            Process_Result r = {};
+            String why = {};
+            if (!run(a, argv, {}, &r, &why)) {
+                failure = string_copy(&runner_arena, why);
+            } else if (r.exit_code != 0 || r.out.count < 2) {
+                failure = string_copy(&runner_arena, with_stderr(a, str("xcrun found no SDK"), r.err));
+            } else {
+                answers[i] = string_copy(&runner_arena, string_slice(r.out, 0, r.out.count - 1));
+            }
+            array_free(&argv);
+        }
+        kept_sdk = answers[0];
+        kept_version = answers[1];
+    }
+    *sdk = kept_sdk;
+    *version = kept_version;
+    String result = failure;
     lsp_unlock(runner_lock);
     return result;
 }
@@ -1767,6 +1812,17 @@ static String c_archive(Arena *a, String rig, Array<String> objects, String arch
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(archive)));
     for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
     return c_build_step(a, "lld-link /lib", argv);
+#elif defined(__APPLE__)
+    // Apple's ar, with an index (s), which ld64.lld needs an archive to
+    // have; one written before is replaced, not added to.
+    (void)rig;
+    remove(string_cstr(a, archive));
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/ar"));
+    array_add(&argv, str("rcs"));
+    array_add(&argv, archive);
+    for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
+    return c_build_step(a, "ar", argv);
 #else
     (void)rig;
     // Each member's header and bytes, read first, for the archive's size.
@@ -5493,6 +5549,8 @@ static String no_runtime_test(Arena *a, String rig) {
     String copy_dir = string_slice(bin_modules, 0, bin_modules.count - (s64)strlen("/modules"));
 #ifdef _WIN32
     const char *linker = "\\lld-link.exe", *script = "build.bat";
+#elif defined(__APPLE__)
+    const char *linker = "/ld64.lld", *script = "build.sh";
 #else
     const char *linker = "/ld.lld", *script = "build.sh";
 #endif
@@ -5546,6 +5604,8 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
     String rig_dir = string_slice(rig, 0, rig.count - path_last_name(rig, HOST_IS_WINDOWS).count);
 #ifdef _WIN32
     const char *beside[] = {"lld-link.exe", "rig_runtime.lib", "ucrtbase.lib", "kernel32.lib"};
+#elif defined(__APPLE__)
+    const char *beside[] = {"ld64.lld"};
 #else
     const char *beside[] = {"ld.lld", "rig_runtime.o"};
 #endif
@@ -6285,6 +6345,8 @@ static String version_test(Arena *a, String rig, bool verbose) {
         }
 #ifdef _WIN32
         const char *target = "x86_64-pc-windows-msvc";
+#elif defined(__APPLE__)
+        const char *target = "arm64-apple-macosx14.0";
 #else
         const char *target = "x86_64-pc-linux-gnu";
 #endif
@@ -9445,15 +9507,18 @@ static String check_stdin_for_a_file_not_loaded_test(Arena *a, String rig) {
 
 // --stdin-for a file the program loads only in an #if branch not taken on
 // this system (spec 4.9): tests/run/if_load.rig loads load/if_windows.rig
-// on Windows and load/if_linux.rig on Linux. The other system's file, with
+// on Windows, load/if_linux.rig on Linux and load/if_macos.rig on macOS.
+// Another system's file, with
 // its own text, isn't part of the program here: rig says so, and that
 // alone, exit 1, as for a file the program doesn't load, and the editor
 // shows nothing for it. This system's file is checked as any loaded file.
-// CHECK_CASES has the file loaded on neither system, the same on both.
+// CHECK_CASES has the file loaded on no system, the same on each.
 static String check_stdin_for_a_branch_not_taken_test(Arena *a, String rig) {
     String main = str("tests/run/if_load.rig");
 #ifdef _WIN32
     String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_windows.rig");
+#elif defined(__APPLE__)
+    String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_macos.rig");
 #else
     String other = str("tests/run/load/if_windows.rig"), own = str("tests/run/load/if_linux.rig");
 #endif
@@ -9624,7 +9689,7 @@ static const Command_Case CHECK_CASES[] = {
      {"check", "tests/run/hello.rig", "--stdin-for", "tests/run/load/divide.rig"},
      1,
      "rig: error: 'tests/run/hello.rig' doesn't load 'tests/run/load/divide.rig'\n"},
-    {"--stdin-for of a file loaded only in a branch taken on neither system",
+    {"--stdin-for of a file loaded only in a branch taken on no system",
      {"check", "tests/run/if_load.rig", "--stdin-for", "tests/run/load/no_such_file.rig"},
      1,
      "rig: error: 'tests/run/if_load.rig' loads 'tests/run/load/no_such_file.rig' only in an #if branch not taken\n"},
@@ -10099,6 +10164,28 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
         array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
         return c_build_step(a, "lld-link", argv);
+#elif defined(__APPLE__)
+        // A dylib whose install name is @rpath/libBASE.dylib, the one rig
+        // copies beside a program (spec 7.6); soname= isn't macOS's.
+        String why = compile_case_c(a, clang, dir, l, "", true, object);
+        if (why.count) return why;
+        String sdk = {}, version = {};
+        why = macos_sdk_for_tests(a, &sdk, &version);
+        if (why.count) return why;
+        String file = string_printf(a, "lib" STR_FMT ".dylib", STR_ARG(base));
+        array_add(&argv, load_path(a, rig, str("ld64.lld"), HOST_IS_WINDOWS));
+        const char *flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
+        for (const char *flag : flags) array_add(&argv, str(flag));
+        array_add(&argv, version);
+        array_add(&argv, str("-syslibroot"));
+        array_add(&argv, sdk);
+        array_add(&argv, str("-install_name"));
+        array_add(&argv, string_printf(a, "@rpath/" STR_FMT, STR_ARG(file)));
+        array_add(&argv, str("-o"));
+        array_add(&argv, string_printf(a, STR_FMT "/" STR_FMT STR_FMT, STR_ARG(dir), STR_ARG(directory), STR_ARG(file)));
+        array_add(&argv, object);
+        array_add(&argv, str("-lSystem"));
+        return c_build_step(a, "ld64.lld", argv);
 #else
         String why = compile_case_c(a, clang, dir, l, "", true, object);
         if (why.count) return why;
@@ -10247,11 +10334,14 @@ static String read_case_libraries(Arena *a, String source, Array<Case_Library> *
 
 // The name library `base` (its PATH's last name) has when copied next to
 // the program: BASE.dll on Windows; on Linux its soname= when its line has
-// one, else libBASE.so.
+// one, else libBASE.so; on macOS libBASE.dylib.
 static String copied_library_name(Arena *a, Array<Case_Library> libraries, String base) {
 #ifdef _WIN32
     (void)libraries;
     return string_printf(a, STR_FMT ".dll", STR_ARG(base));
+#elif defined(__APPLE__)
+    (void)libraries;
+    return string_printf(a, "lib" STR_FMT ".dylib", STR_ARG(base));
 #else
     for (s64 i = 0; i < libraries.count; i++) {
         String directory = {}, its_base = {};
@@ -10263,10 +10353,12 @@ static String copied_library_name(Arena *a, Array<Case_Library> libraries, Strin
 }
 
 // Whether `name` is a dynamic library's: NAME.dll on Windows; NAME.so or
-// NAME.so.N on Linux.
+// NAME.so.N on Linux; NAME.dylib on macOS.
 static bool is_dynamic_library_name(String name) {
 #ifdef _WIN32
     return ends_with(name, ".dll");
+#elif defined(__APPLE__)
+    return ends_with(name, ".dylib");
 #else
     for (s64 i = 0; i + 3 <= name.count; i++) {
         if (memcmp(name.data + i, ".so", 3) == 0 && (i + 3 == name.count || name.data[i + 3] == '.')) return true;
@@ -10278,13 +10370,16 @@ static bool is_dynamic_library_name(String name) {
 // The case's expected.WHAT, `what` being err (its build's errors),
 // check.err (rig check's) or interp.err (its interpreted run's), or else
 // the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
-// naming a library's file names a .dll or a .so, in *expected. False when
-// it has neither. A tests/bindings case's too, `what` being rig (what rig
+// naming a library's file names a .dll or a .so, in *expected; on macOS
+// expected.macos.WHAT, for a .dylib, or else Linux's, which a message
+// naming no library's file shares. False when it has none. A tests/bindings case's too, `what` being rig (what rig
 // bindings writes) or err: a header's bindings may differ between the
 // systems, as long is 4 bytes on Windows and 8 on Linux.
 static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
     return os_read_file(a, string_printf(a, STR_FMT "/expected.%s", STR_ARG(source), what), expected) ||
+           (HOST_IS_MACOS &&
+            os_read_file(a, string_printf(a, STR_FMT "/expected.macos.%s", STR_ARG(source), what), expected)) ||
            os_read_file(a, string_printf(a, STR_FMT "/expected.%s.%s", STR_ARG(source), host, what), expected);
 }
 
@@ -12045,12 +12140,12 @@ static String library_separators_test(Arena *a, String rig, bool dynamic) {
     }
     // M, the module's directory as rig names it, then the files library_find
     // looks for: foo.lib and foo.dll on Windows, libfoo.a and libfoo.so on
-    // Linux.
+    // Linux, libfoo.a and libfoo.dylib on macOS.
     String m = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
     m = path_join(a, path_join(a, m, str("modules")), str("foo"));
     char s = HOST_IS_WINDOWS ? '\\' : '/';
     const char *static_file = HOST_IS_WINDOWS ? "foo.lib" : "libfoo.a";
-    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : "libfoo.so";
+    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : HOST_IS_MACOS ? "libfoo.dylib" : "libfoo.so";
     String err = string_printf(a,
                                STR_FMT "%cmodule.rig:1:17: error: there's no library '" STR_FMT "%clib%cfoo' "
                                "(looked for " STR_FMT "%clib%c%s and " STR_FMT "%clib%c%s)\n"

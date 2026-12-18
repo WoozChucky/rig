@@ -18,7 +18,8 @@
 TEST(llvm_ir_of_hello_world) {
     Arena a = arena_make();
     Ir_Module *m = lower_tokens(&a, HELLO);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         Target target = (Target)t;
         String text = {}, error = {};
         CHECK(llvm_ir_text(&a, m, target, &text, &error));
@@ -72,6 +73,35 @@ TEST(llvm_extends_narrow_integers_on_linux) {
     arena_free(&a);
 }
 
+TEST(llvm_extends_narrow_integers_on_macos) {
+    // Apple's arm64 convention has the caller widen an argument narrower
+    // than 32 bits, and the callee its result, as clang marks them for
+    // arm64-apple-macosx: the same attributes as on Linux.
+    if (!target_is_built(TARGET_MACOS_ARM64)) return;
+    Arena a = arena_make();
+    Ir_Module *m = lower_tokens(&a, NARROW);
+    String text = {}, error = {};
+    CHECK(llvm_ir_text(&a, m, TARGET_MACOS_ARM64, &text, &error));
+    CHECK(contains(text, "declare signext i8 @f(i8 signext, i8 zeroext, i16 signext, i16 zeroext, i32, i64)"));
+    CHECK(contains(text, "call signext i8 @f(i8 signext 1, i8 zeroext 2, i16 signext 3, i16 zeroext 4, i32 5, i64 6)"));
+    CHECK(contains(text, "define internal void @take(i16 signext %0)"));
+    arena_free(&a);
+}
+
+TEST(llvm_macos_triple_and_cpu) {
+    // Apple Silicon, macOS 14 and later: every such Mac's processor runs
+    // what clang builds for apple-m1, its default there.
+    CHECK_STR(str(target_triple(TARGET_MACOS_ARM64)), "arm64-apple-macosx14.0");
+    CHECK_STR(str(target_cpu(TARGET_MACOS_ARM64)), "apple-m1");
+    CHECK_STR(str(target_cpu(TARGET_LINUX_X64)), "x86-64");
+    if (!target_is_built(TARGET_MACOS_ARM64)) return;
+    Arena a = arena_make();
+    String text = {}, error = {};
+    CHECK(llvm_ir_text(&a, lower_tokens(&a, NARROW), TARGET_MACOS_ARM64, &text, &error));
+    CHECK(contains(text, "target triple = \"arm64-apple-macosx14.0\""));
+    arena_free(&a);
+}
+
 TEST(llvm_doesnt_extend_narrow_integers_on_windows) {
     // The Windows x64 convention leaves an argument's upper bits undefined,
     // and clang marks nothing for x86_64-pc-windows-msvc: the callee widens.
@@ -86,7 +116,7 @@ TEST(llvm_doesnt_extend_narrow_integers_on_windows) {
     arena_free(&a);
 }
 
-TEST(objects_for_both_targets) {
+TEST(objects_for_each_target) {
     // Lowered from tokens, the module knows its source file (helpers.cpp's
     // locate_file), so it has debug information, which must verify too, and
     // the object carries it: CodeView in COFF's .debug$S section, DWARF in
@@ -96,9 +126,10 @@ TEST(objects_for_both_targets) {
     Arena a = arena_make();
     Ir_Module *m = lower_tokens(&a, HELLO);
     os_make_directory(str(".build"));
-    const char *paths[] = {".build/ir-test-windows.obj", ".build/ir-test-linux.o"};
+    const char *paths[] = {".build/ir-test-windows.obj", ".build/ir-test-linux.o", ".build/ir-test-macos.o"};
     for (int optimize = 0; optimize < 2; optimize++) {
-        for (int t = 0; t < 2; t++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
             // The file gone first, so a build that writes nothing can't
             // pass on the one the build before it wrote.
             remove(paths[t]);
@@ -114,6 +145,10 @@ TEST(objects_for_both_targets) {
                 CHECK_EQ(bytes.data[0], 0x64);  // COFF: machine AMD64, 0x8664, little-endian
                 CHECK_EQ(bytes.data[1], 0x86);
                 CHECK(contains(bytes, ".debug$S"));
+            } else if ((Target)t == TARGET_MACOS_ARM64) {
+                CHECK(memcmp(bytes.data, "\xcf\xfa\xed\xfe", 4) == 0);  // Mach-O, 64-bit (MH_MAGIC_64)
+                CHECK(contains(bytes, "__debug_info"));
+                CHECK(contains(bytes, "__debug_line"));
             } else {
                 CHECK(memcmp(bytes.data, "\x7f" "ELF", 4) == 0);
                 CHECK(contains(bytes, ".debug_info"));
@@ -331,7 +366,8 @@ TEST(llvm_panic_writes_then_exits) {
     CHECK(contains(windows_text, "call void @exit(i32 101)"));
     CHECK(!contains(windows_text, "@write("));
     // Without a panic there's no runtime routine at all.
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, max_module(&a), (Target)t);
         CHECK(!contains(text, "__rig_panic"));
         CHECK(!contains(text, "@exit"));
@@ -344,7 +380,8 @@ TEST(llvm_panic_flushes_before_it_writes) {
     // message is written, so when stdout and stderr go to one place (2>&1)
     // the program's earlier output comes first, then the error.
     Arena a = arena_make();
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, panic_module(&a), (Target)t);
         s64 flush = index_of(text, "call i32 @fflush(ptr null)");
         s64 write = index_of(text, t == TARGET_WINDOWS_X64 ? "call i32 @_write(i32 2," : "call i64 @write(i32 2,");
@@ -424,7 +461,8 @@ TEST(llvm_runtime_names_win_over_the_programs) {
     // fflush, which the runtime calls first, the same way on both targets:
     // a program's own internal procedure called fflush is renamed, and the
     // runtime's call still goes to C's...
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         m = arena_new<Ir_Module>(&a);
         message = add_string(m, "str.0", "oops");
         Ir_Proc *own_flush = new_proc_returning(m, &a, "fflush", IR_VOID);
@@ -441,7 +479,8 @@ TEST(llvm_runtime_names_win_over_the_programs) {
     }
     // ...and a program's own foreign declaration of fflush is the runtime's,
     // shared: one declaration, both calls to it.
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         m = arena_new<Ir_Module>(&a);
         message = add_string(m, "str.0", "oops");
         Ir_Proc *own_flush = new_proc_returning(m, &a, "fflush", IR_I32);
@@ -475,7 +514,8 @@ TEST(llvm_foreign_c_name_is_one_symbol) {
                                 "    c_free(null);\n"
                                 "    f := c_free;\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(text, "declare void @free(ptr)"), 1);
         CHECK(!contains(text, "@free."));
@@ -502,7 +542,8 @@ TEST(llvm_foreign_c_name_wins_over_the_programs_names) {
                                 "main :: () {\n"
                                 "    n := free(c_malloc(16));\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare void @free(ptr)"));
         CHECK(contains(text, "declare ptr @malloc(i64)"));
@@ -647,7 +688,8 @@ TEST(llvm_windows_time_functions_are_the_64_bit_ones) {
         {"declare i32 @%s(ptr, ptr)", "gmtime_s", "_gmtime64_s"},
         {"declare i32 @%s(ptr, ptr)", "localtime_s", "_localtime64_s"},
     };
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         bool windows = (Target)t == TARGET_WINDOWS_X64;
         String text = llvm_text(&a, m, (Target)t);
         for (const Time_Function &f : functions) {
@@ -709,7 +751,8 @@ TEST(llvm_windows_hypotf_is_the_ucrts_hypotf) {
                                 "    c := c_hypotf(3, 4);\n"
                                 "    u := _hypotf(3, 4);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         bool windows = (Target)t == TARGET_WINDOWS_X64;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(text, "declare float @_hypotf(float, float)"), 1);
@@ -734,7 +777,8 @@ TEST(llvm_bool_is_zeroext_on_both_targets) {
     Array<s32> args = {};
     array_add(&args, emit_const(p, b, IR_I1, 1));
     emit_ret(p, b, ir_emit_call(m, p, b, 0, args)->result);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare zeroext i1 @f(i1 zeroext)"));
         CHECK(contains(text, "call zeroext i1 @f(i1 zeroext true)"));
@@ -777,7 +821,8 @@ TEST(llvm_bool_parameter_from_rig_is_zeroext) {
                                 "    x := flip(true);\n"
                                 "    y := isok(x);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare zeroext i1 @isok(i1 zeroext)"));
         CHECK(contains(text, "define internal zeroext i1 @flip(i1 zeroext %0)"));
@@ -901,7 +946,8 @@ TEST(llvm_float_parameters_and_globals) {
     Ir_Proc *f = new_proc_returning(m, &a, "half", IR_F64);
     f->is_foreign = true;
     ir_add_param(f, IR_F32, IR_EXT_NONE);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "@scale = internal global float 1.500000e+00"));
         CHECK(contains(text, "declare double @half(float)"));
@@ -962,7 +1008,8 @@ TEST(llvm_copy_is_memmove) {
     emit_copy(p, b, to, from, 24);
     emit_zero(p, b, to, 16);
     emit_ret(p, b, -1);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "call void @llvm.memmove.p0.p0.i64(ptr align 1 %0, ptr align 1 %1, i64 24, i1 false)"));
         CHECK(contains(text, "call void @llvm.memset.p0.i64(ptr align 1 %0, i8 0, i64 16, i1 false)"));
@@ -998,7 +1045,8 @@ TEST(llvm_byte_global_with_a_relocation) {
     Arena a = arena_make();
     Ir_Module *m = table_module(&a, true);
     add_byte_global(m, "origin", 16, 8);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "@table = internal global <{ [8 x i8], ptr, [8 x i8] }> "
                              "<{ [8 x i8] c\"\\03\\00\\00\\00\\00\\00\\00\\00\", ptr @str.0, "
@@ -1030,7 +1078,8 @@ TEST(llvm_byte_global_layouts) {
     s32 counts = add_byte_global(m, "counts", 4, 4);
     static const u8 four[] = {1, 2, 3, 4};
     m->globals[counts].bytes = {four, 4};
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String llvm = llvm_text(&a, m, (Target)t);  // and it verifies
         CHECK(contains(llvm, "@pair = internal global <{ ptr, ptr }> <{ ptr @str.0, ptr @str.0 }>, align 8"));
         CHECK(contains(llvm, "@odd = internal global <{ [3 x i8], ptr, [1 x i8] }> "
@@ -1060,8 +1109,9 @@ TEST(llvm_big_global_holds_no_zeros) {
     s32 short_tail = add_byte_global(m, "short_tail", 16, 8);
     m->globals[short_tail].bytes = {one, 1};
     os_make_directory(str(".build"));
-    const char *paths[] = {".build/big-global-windows.obj", ".build/big-global-linux.o"};
-    for (int t = 0; t < 2; t++) {
+    const char *paths[] = {".build/big-global-windows.obj", ".build/big-global-linux.o", ".build/big-global-macos.o"};
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "@big = internal global [1099511627776 x i8] zeroinitializer, align 1"));
         CHECK(contains(text, "@s = internal global <{ [8 x i8], [8192 x i8] }> "
@@ -1100,7 +1150,8 @@ TEST(llvm_panic_with_a_computed_message) {
     Ir_Instr *panic = ir_emit(p, ir_new_block(&a, p), IR_PANIC, IR_VOID);
     panic->a = message;
     panic->b = count;
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "call void @__rig_panic(ptr %0, i64 %1)"));
         CHECK(contains(text, "define internal void @__rig_panic("));
@@ -1166,7 +1217,8 @@ TEST(llvm_memory_functions_win_over_the_programs) {
     ir_emit_call(m, p, b, 0, {});
     emit_zero(p, b, at, 8);
     emit_ret(p, b, -1);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare ptr @memset(ptr, i32, i64)"));
         CHECK(contains(text, "declare ptr @memmove(ptr, ptr, i64)"));
@@ -1196,6 +1248,17 @@ TEST(llvm_stack_probe_wins_over_the_programs) {
     text = llvm_text(&a, m, TARGET_LINUX_X64);
     CHECK(!contains(text, "declare void @__chkstk()"));
     CHECK(contains(text, "define internal void @__chkstk()"));
+    arena_free(&a);
+}
+
+TEST(llvm_macos_functions_probe_the_stack) {
+    // As on Linux: a frame bigger than a page can't step over the guard
+    // page below a thread's stack.
+    if (!target_is_built(TARGET_MACOS_ARM64)) return;
+    Arena a = arena_make();
+    String text = llvm_text(&a, panic_module(&a), TARGET_MACOS_ARM64);
+    CHECK(contains(text, "\"probe-stack\"=\"inline-asm\""));
+    CHECK(contains(text, "define internal void @program() #"));
     arena_free(&a);
 }
 
@@ -1284,7 +1347,8 @@ TEST(llvm_debug_info_has_a_compile_unit) {
     String producer = string_printf(&a, "producer: \"rig %s (" STR_FMT ") (LLVM %u.%u.%u)\"", RIG_VERSION,
                                     STR_ARG(commit), major, minor, patch);
     Ir_Module *m = lower_source(&a, LINES);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         Target target = (Target)t;
         String text = llvm_text(&a, m, target);
         CHECK(contains(text, "!DICompileUnit(language: DW_LANG_C99"));
@@ -1370,7 +1434,8 @@ TEST(llvm_procedures_have_subprograms) {
                                 "    p: Point;\n"
                                 "    memset();\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "define internal void @memset.1() #"));
         CHECK(contains(text, "!DISubprogram(name: \"memset\", scope: "));
@@ -1404,12 +1469,13 @@ TEST(llvm_instructions_have_their_lines) {
     // hoisted to the entry block, have no location.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, LINES);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         Target target = (Target)t;
         String text = llvm_text(&a, m, target);
         String one = node_line(&a, text, attached(&a, line_with(text, "call i32 @puts(ptr @str.0)"), "!dbg"));
         CHECK(contains(one, "!DILocation(line: 4, "));
-        if (target == TARGET_LINUX_X64) {
+        if (target != TARGET_WINDOWS_X64) {
             CHECK(contains(one, "!DILocation(line: 4, column: 5, scope: "));
         } else {
             CHECK(!contains(one, "column: "));
@@ -1468,7 +1534,8 @@ TEST(llvm_functions_keep_frame_pointers) {
     // lowered or built by hand, Rig's own and the runtime's. Each define's
     // own attribute group says so.
     Arena a = arena_make();
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         s64 defined = 0;
         String text = llvm_text(&a, lower_source(&a, LINES), (Target)t);
         CHECK(contains(text, "define i32 @main() #"));
@@ -1492,7 +1559,8 @@ TEST(llvm_hand_built_modules_have_no_debug_info) {
     // A module built by hand has no source file, so no debug information at
     // all: no compile unit, no flag, no location.
     Arena a = arena_make();
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         Ir_Module *modules[] = {max_module(&a), panic_module(&a)};
         for (Ir_Module *m : modules) {
             String text = llvm_text(&a, m, (Target)t);
@@ -1575,7 +1643,8 @@ TEST(llvm_debug_types_of_every_kind) {
                                 "    branch: Branch;\n"
                                 "    token: Token;\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "!DIBasicType(name: \"int\", size: 64, encoding: DW_ATE_signed)"));
         CHECK(contains(text, "!DIBasicType(name: \"s8\", size: 8, encoding: DW_ATE_signed)"));
@@ -1853,11 +1922,12 @@ TEST(llvm_debug_types_stop_at_a_depth) {
         joined(&a, chain_of(&a, "P%lld :: struct { next: *P%lld; }\n", 0, 49999, 1),
                "P50000 :: struct { x: int; }\nmain :: () { p : P0; }\n"),
     };
-    const char *paths[] = {".build/deep-types-windows.obj", ".build/deep-types-linux.o"};
+    const char *paths[] = {".build/deep-types-windows.obj", ".build/deep-types-linux.o", ".build/deep-types-macos.o"};
     for (s64 k = 0; k < 2; k++) {
         CHECK(check_source(&a, programs[k]).count == 0);
         Ir_Module *m = lower_source(&a, programs[k]);
-        for (int t = 0; t < 2; t++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
             String text = llvm_text(&a, m, (Target)t);
             if (k == 0) {
                 const char *cut = string_cstr(&a, string_printf(&a, "S%d", 50000 - (MAX_DEPTH - 1)));
@@ -1906,7 +1976,8 @@ TEST(llvm_debug_union_stand_ins_are_unions) {
     CHECK(check_source(&a, anonymous).count == 0);
     Ir_Module *union_module = lower_source(&a, unions);
     Ir_Module *anonymous_module = lower_source(&a, anonymous);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, union_module, (Target)t);
         const char *top = string_cstr(&a, string_printf(&a, "DW_TAG_union_type, name: \"U%lld\", ", (long long)last));
         const char *cut = string_cstr(
@@ -1941,7 +2012,8 @@ TEST(llvm_debug_tagged_union_stand_ins) {
         string_cstr(&a, string_printf(&a, "main :: () { v : T%lld; }\n", (long long)last)));
     CHECK(check_source(&a, program).count == 0);
     Ir_Module *m = lower_source(&a, program);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(struct_line(&a, text, string_cstr(&a, string_printf(&a, "T%lld", (long long)last))),
                        ", elements: !"));
@@ -1986,8 +2058,9 @@ TEST(llvm_debug_types_through_cycles_are_not_cut) {
     program = joined(&a, program, "main :: () {\n", chain_of(&a, "    v%lld : A%lld;\n", 0, links, 0), "}\n");
     CHECK(check_source(&a, program).count == 0);
     Ir_Module *m = lower_source(&a, program);
-    const char *paths[] = {".build/cycle-types-windows.obj", ".build/cycle-types-linux.o"};
-    for (int t = 0; t < 2; t++) {
+    const char *paths[] = {".build/cycle-types-windows.obj", ".build/cycle-types-linux.o", ".build/cycle-types-macos.o"};
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         const char *last = string_cstr(&a, string_printf(&a, "A%lld", (long long)links));
         CHECK(contains(struct_line(&a, text, last), ", elements: !"));
@@ -2031,7 +2104,8 @@ TEST(llvm_variables_are_declared) {
                                 "    numbers := int.[1, 2];\n"
                                 "    n := sum(numbers, 3, true);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String sum = attached(&a, line_with(text, "define internal i64 @sum("), "!dbg");
         String main = attached(&a, line_with(text, "define i32 @main("), "!dbg");
@@ -2141,7 +2215,8 @@ TEST(llvm_procedure_types_say_how_they_are_called) {
     // results it returns nothing a C type describes, so none either.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, AGGREGATE_CALLS);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String integer = defined_node(line_with(text, "!DIBasicType(name: \"int\""));
         String pair = defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Pair\""));
@@ -2189,7 +2264,8 @@ TEST(llvm_one_aggregate_result_is_returned_as_c_returns_a_struct) {
     // too, as C returns a struct in memory. With several results, none is.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, AGGREGATE_CALLS);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "define internal void @make(ptr sret([16 x i8]) %0, i64 %1)"));
         CHECK(contains(text, "define internal void @row(ptr sret([16 x i8]) %0, i64 %1)"));
@@ -2210,7 +2286,8 @@ TEST(llvm_result_pointers_are_parameters) {
     // visible parameters come after them, and count them.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, AGGREGATE_CALLS);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String pair = defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Pair\""));
         String array = defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_array_type, baseType: "));
@@ -2260,7 +2337,8 @@ TEST(llvm_globals_have_debug_info) {
                                 "    puts(\"hi\");\n"
                                 "    counter += 1;\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String variable = line_with(text, "!DIGlobalVariable(name: \"counter\"");
         CHECK(contains(variable, "line: 2, "));
@@ -2290,7 +2368,8 @@ TEST(llvm_read_only_global) {
     m->globals[constant].bytes = {bytes, 24};
     array_add(&m->globals[constant].relocs, {8, text, false});
     add_read_only_global(m, "zeros", 16, 8);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String llvm = llvm_text(&a, m, (Target)t);
         CHECK(contains(llvm, "!DICompileUnit("));
         String table = line_with(llvm, "@const.0 = ");
@@ -2317,7 +2396,8 @@ TEST(llvm_data_constant_is_private_constant) {
                                 "Op :: struct { symbol: *u8; run: (int, int) -> int; }\n"
                                 "OPS :: Op.[.{\"+\", add}];\n"
                                 "main :: () { i := 0; puts(OPS[i].symbol); }\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String table = line_with(text, "@const.0 = ");
         CHECK(contains(table, "private constant"));
@@ -2404,7 +2484,8 @@ TEST(llvm_constants_have_debug_info) {
                                 "    NEG :: cast(s8) -5;\n"
                                 "    NF :: cast(float32) -1.5;\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(line_with(text, "!DIGlobalVariable(name: \"LIMIT\""), "line: 2, "));
         CHECK(contains(line_with(text, "!DIGlobalVariable(name: \"LIMIT\""), "isLocal: true, isDefinition: true"));
@@ -2512,7 +2593,8 @@ TEST(llvm_constants_in_deferred_code) {
                                 "    if i == 0 { return; }\n"
                                 "    #if OS == .WINDOWS { W :: 1; } else { W :: 1; }\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(line_with(text, "@const.0 = "), "!dbg"), 2);
         CHECK_EQ(count_of(text, "!DIGlobalVariable(name: \"D\""), 2);
@@ -2546,7 +2628,8 @@ TEST(llvm_unread_constant_data_survives_optimisation) {
                                 "ORIGIN :: int.[3, 4];\n"
                                 "pick :: (i: int) -> int { T :: int.[1, 2, 3]; U :: Point.{5, 6}; return T[i]; }\n"
                                 "main :: () { { CORNER :: int.[7, 8]; i := 1; } n := pick(1); }\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String plain = {}, error = {};
         CHECK(llvm_ir_text(&a, m, (Target)t, &plain, &error, false));
         CHECK(contains(line_with(plain, "@const.0 = "), "!dbg"));
@@ -2638,7 +2721,8 @@ TEST(debug_info_names_each_procedures_file) {
         arena_free(&a);
         return;
     }
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(text, "!DIFile("), 2);
         // Each file's node, found by its name and its directory (the
@@ -2745,7 +2829,8 @@ static const char *PRINTF_CALLS =
 TEST(llvm_declares_and_calls_a_variadic_function) {
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, PRINTF_CALLS);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare i32 @printf(ptr, ...)"));
         // Each to the width C's '...' receives: an int, a double.
@@ -2760,7 +2845,8 @@ TEST(llvm_declares_and_calls_a_variadic_function) {
     // With debug information too: a foreign procedure has none of its own,
     // variadic or not.
     m = lower_file(&a, "printf.rig", PRINTF_CALLS, true);
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare i32 @printf(ptr, ...)"));
     }
@@ -2790,7 +2876,8 @@ TEST(llvm_calls_through_values_as_through_names) {
                                 "    f := flip;\n"
                                 "    y := f(true);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "call void %"));
         CHECK(contains(text, "(ptr sret([16 x i8]) %"));
@@ -2798,7 +2885,7 @@ TEST(llvm_calls_through_values_as_through_names) {
         CHECK(count_of(text, "sret(") == 2);  // make's definition and the call through m
         CHECK(contains(text, "call zeroext i1 %"));
         CHECK(contains(text, "(i1 zeroext true)"));
-        if ((Target)t == TARGET_LINUX_X64) {
+        if ((Target)t != TARGET_WINDOWS_X64) {
             CHECK(contains(text, "call zeroext i8 %"));
             CHECK(contains(text, "(i8 signext 2)"));
         } else {
@@ -2825,7 +2912,8 @@ TEST(llvm_c_calls_procedures_given_and_held) {
                                 "    say := puts;\n"
                                 "    say(\"hi\");\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "declare void @qsort(ptr, i64, i64, ptr)"));
         CHECK(contains(text, "call void @qsort(ptr null, i64 0, i64 8, ptr @compare)"));
@@ -2856,6 +2944,48 @@ TEST(llvm_passes_structs_to_c_on_linux) {
     CHECK(contains(line_with(text, "call void @big("), "(ptr sret([64 x i8]) %"));
     CHECK(contains(line_with(text, "call void @big("), ", ptr byval([64 x i8]) align 8 %"));
     CHECK(contains(text, "call { double, i64 } @mixed(i64 %"));
+    arena_free(&a);
+}
+
+TEST(llvm_passes_structs_to_c_on_macos) {
+    // On arm64-apple-macosx, as clang passes the same C: a struct of two
+    // s64s as one [2 x i64], in two registers or on the stack whole; three
+    // float32s as one [3 x float]; 24 bytes by a pointer to the caller's
+    // copy, and returned through sret. A result of pieces is the struct of
+    // them, which LLVM returns in x0 and x1, or in s0 to s2. A #c_call
+    // procedure takes its block apart as it arrives.
+    if (!target_is_built(TARGET_MACOS_ARM64)) return;
+    Arena a = arena_make();
+    const char *source = "Pair :: struct { a: s64; b: s64; }\n"
+                         "Three :: struct { x: float32; y: float32; z: float32; }\n"
+                         "Big :: struct { a: s64; b: s64; c: s64; }\n"
+                         "pair :: (p: Pair) -> Pair #foreign libc;\n"
+                         "three :: (t: Three) -> Three #foreign libc;\n"
+                         "big :: (b: Big) -> Big #foreign libc;\n"
+                         "later :: (a: s64, p: Pair, b: s64) -> s64 #foreign libc;\n"
+                         "take :: (n: s8, p: Pair, t: Three) -> s64 #c_call { return p.b + cast(s64) n; }\n"
+                         "main :: () {\n"
+                         "    p := pair(.{1, 2});\n"
+                         "    t := three(.{1, 2, 3});\n"
+                         "    b := big(.{1, 2, 3});\n"
+                         "    n := later(1, p, 2);\n"
+                         "    m := take(-1, p, t);\n"
+                         "}\n";
+    Ir_Module *m = lower_source(&a, source, TARGET_MACOS_ARM64);
+    CHECK(contains(ir_print(&a, m), "block(2)"));
+    String text = llvm_text(&a, m, TARGET_MACOS_ARM64);
+    CHECK(contains(text, "declare { i64, i64 } @pair([2 x i64])"));
+    CHECK(contains(text, "declare { float, float, float } @three([3 x float])"));
+    CHECK(contains(text, "declare void @big(ptr sret([24 x i8]), ptr)"));
+    CHECK(contains(text, "declare i64 @later(i64, [2 x i64], i64)"));
+    CHECK(contains(line_with(text, "call { i64, i64 } @pair("), "([2 x i64] %"));
+    CHECK(contains(line_with(text, "call { float, float, float } @three("), "([3 x float] %"));
+    CHECK(contains(line_with(text, "call void @big("), "(ptr sret([24 x i8]) %"));
+    CHECK(contains(line_with(text, "call i64 @later("), "(i64 1, [2 x i64] %"));
+    CHECK(contains(text, " i64 @take(i8 signext %0, [2 x i64] %1, [3 x float] %2)"));
+    CHECK(contains(text, "extractvalue [2 x i64] %1, 1"));
+    CHECK(contains(text, "extractvalue [3 x float] %2, 2"));
+    CHECK(contains(line_with(text, "call i64 @take("), "(i8 signext -1, [2 x i64] %"));
     arena_free(&a);
 }
 
@@ -2940,10 +3070,11 @@ TEST(llvm_optimises_structs_to_c) {
     Arena a = arena_make();
     os_make_directory(str(".build"));
     const char *sources[] = {C_BY_VALUE, C_CALL_BY_VALUE};
-    const char *paths[] = {".build/by-value-windows.obj", ".build/by-value-linux.o"};
+    const char *paths[] = {".build/by-value-windows.obj", ".build/by-value-linux.o", ".build/by-value-macos.o"};
     for (const char *source : sources) {
         for (int optimize = 0; optimize < 2; optimize++) {
-            for (int t = 0; t < 2; t++) {
+            for (int t = 0; t < TARGET_COUNT; t++) {
+                if (!target_is_built((Target)t)) continue;
                 remove(paths[t]);
                 String error = {};
                 bool ok = llvm_emit_object(lower_source(&a, source, (Target)t), (Target)t, str(paths[t]), optimize,
@@ -3022,7 +3153,8 @@ TEST(llvm_procedure_values_are_function_pointers) {
                                 "    o := Ops.{add};\n"
                                 "    apply(f);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String integer = defined_node(line_with(text, "!DIBasicType(name: \"int\""));
         String s32 = defined_node(line_with(text, "!DIBasicType(name: \"s32\""));
@@ -3112,7 +3244,8 @@ TEST(llvm_describes_c_signatures_by_value) {
                          "    v := apply(.{1, 2}, 3);\n"
                          "    r := grow(.{1, 2, 3, 4});\n"
                          "}\n";
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
         String vector2 =
             defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Vector2\""));
@@ -3215,7 +3348,8 @@ TEST(a_returned_local_is_described_through_result) {
                          "    return true, a, b;\n"
                          "}\n"
                          "main :: () { q := make(1); ok, s, t := two(); }\n";
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
         String make = function_body(&a, text, "make");
         String vec2 = defined_node(line_with(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Vec2\""));
@@ -3224,7 +3358,7 @@ TEST(a_returned_local_is_described_through_result) {
         CHECK(make.count > 0 && vec2.count > 0 && result.count > 0 && p.count > 0);
         String result_slot = declared_slot(&a, make, defined_node(result));
         CHECK(result_slot.count > 0);
-        if (t == TARGET_LINUX_X64) {
+        if (t != TARGET_WINDOWS_X64) {
             CHECK(string_eq(declared_slot(&a, make, defined_node(p), "!DIExpression(DW_OP_deref)"), result_slot));
             CHECK(string_eq(attached(&a, p, "type:"), vec2));
         } else {
@@ -3241,7 +3375,7 @@ TEST(a_returned_local_is_described_through_result) {
         String slot1 = declared_slot(&a, two, defined_node(result1));
         String slot2 = declared_slot(&a, two, defined_node(result2));
         CHECK(slot1.count > 0 && slot2.count > 0 && !string_eq(slot1, slot2));
-        const char *expression = t == TARGET_LINUX_X64 ? "!DIExpression(DW_OP_deref)" : "!DIExpression()";
+        const char *expression = t != TARGET_WINDOWS_X64 ? "!DIExpression(DW_OP_deref)" : "!DIExpression()";
         CHECK(string_eq(declared_slot(&a, two, defined_node(va), expression), slot1));
         CHECK(string_eq(declared_slot(&a, two, defined_node(vb), expression), slot2));
     }
@@ -3266,7 +3400,8 @@ TEST(llvm_optimises_with_the_o2_pipeline) {
                                 "    x := twice(3);\n"
                                 "    x += 1;\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String plain = {}, optimised = {}, error = {};
         CHECK(llvm_ir_text(&a, m, (Target)t, &plain, &error, false));
         CHECK(contains(plain, "alloca"));
@@ -3296,9 +3431,9 @@ static String object_from(Arena *a, Ir_Module *m, Target t, bool optimize, bool 
     CHECK(ok);
     if (ok && lowest) {
         LLVMTargetRef target = LLVMGetTargetMachineTarget(b.machine);
-        LLVMRelocMode reloc = t == TARGET_LINUX_X64 ? LLVMRelocPIC : LLVMRelocDefault;
+        LLVMRelocMode reloc = t == TARGET_WINDOWS_X64 ? LLVMRelocDefault : LLVMRelocPIC;
         LLVMDisposeTargetMachine(b.machine);
-        b.machine = LLVMCreateTargetMachine(target, target_triple(t), "x86-64", "", LLVMCodeGenLevelNone, reloc,
+        b.machine = LLVMCreateTargetMachine(target, target_triple(t), target_cpu(t), "", LLVMCodeGenLevelNone, reloc,
                                             LLVMCodeModelDefault);
     }
     LLVMMemoryBufferRef buffer = nullptr;
@@ -3331,7 +3466,8 @@ TEST(llvm_optimises_the_target_machines_code_too) {
                                 "    for i: 0..n { sum += i * i + n; }\n"
                                 "    printf(\"%lld\\n\", sum);\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String optimised = object_from(&a, m, (Target)t, true, false);
         CHECK(optimised.count > 0);
         CHECK(!string_eq(optimised, object_from(&a, m, (Target)t, true, true)));
@@ -3361,7 +3497,8 @@ TEST(llvm_optimised_uninitialised_local_is_still_a_value) {
                                 "    v : Vec2 = ---;\n"
                                 "    if v.y == 1 { printf(\"vone\\n\"); } else { printf(\"vnotone\\n\"); }\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = {}, error = {};
         bool ok = llvm_ir_text(&a, m, (Target)t, &text, &error, true);
         CHECK(ok);
@@ -3393,7 +3530,8 @@ TEST(llvm_optimiser_takes_no_procedure_for_c_libraries) {
                                 "    printf(\"x\\n\");\n"
                                 "    printf(\"%lld\\n\", strlen(\"abc\") + cast(int) sqrt(4.0));\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = {}, error = {};
         bool ok = llvm_ir_text(&a, m, (Target)t, &text, &error, true);
         CHECK(ok);
@@ -3425,7 +3563,8 @@ TEST(llvm_optimised_module_takes_the_memory_functions_names) {
                                 "    p := buffer();\n"
                                 "    for 0..99 { (p + it).* = 0; }\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String plain = {}, optimised = {}, error = {};
         CHECK(llvm_ir_text(&a, m, (Target)t, &plain, &error, false));
         CHECK(contains(plain, "define internal ptr @memset("));
@@ -3456,7 +3595,8 @@ TEST(llvm_describes_the_context) {
                                           "    f := twice;\n"
                                           "    n := f(3);\n"
                                           "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String twice = defined_node(line_with(text, "!DISubprogram(name: \"twice\""));
         String main = defined_node(line_with(text, "!DISubprogram(name: \"main\""));
@@ -3507,7 +3647,8 @@ TEST(mains_hidden_parameters_have_no_debug_information) {
     // So `break main` stops at main's first line, the arguments saved.
     Arena a = arena_make();
     Ir_Module *m = lower_with_preload(&a, "main :: () { }\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "define i32 @main(i32 %0, ptr %1)"));
         CHECK(!contains(text, "!DISubprogram(name: \"__save_command_line\""));
@@ -3544,7 +3685,8 @@ TEST(a_resizable_arrays_debug_type) {
     // offset.
     Arena a = arena_make();
     Ir_Module *m = lower_with_preload(&a, "main :: () { a : [..]int; }\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String array = struct_line(&a, text, "[..]int");
         CHECK(contains(array, "!DICompositeType(tag: DW_TAG_structure_type, name: \"[..]int\""));
@@ -3589,7 +3731,8 @@ TEST(a_resizable_array_of_its_own_struct_debug_type) {
     Ir_Module *m = lower_with_preload(&a,
                                       "Tree :: struct { value: int; children: [..]Tree; }\n"
                                       "main :: () { t : Tree; }\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(count_of(text, "!DICompositeType(tag: DW_TAG_structure_type, name: \"Tree\"") == 1);
         String tree = defined_node(struct_line(&a, text, "Tree"));
@@ -3626,7 +3769,8 @@ TEST(llvm_switch) {
                                 "        case; n = 30;\n"
                                 "    }\n"
                                 "}\n");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "switch i64 %"));
         CHECK(contains(text, ", label %"));
@@ -3712,7 +3856,8 @@ TEST(module_declarations_in_namespaces) {
         arena_free(&a);
         return;
     }
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(text, "!DINamespace(name: \"m\""), 1);
         CHECK_EQ(count_of(text, "!DINamespace("), 1);  // Preload's and the program's are in none

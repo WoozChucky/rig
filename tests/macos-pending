@@ -6,16 +6,11 @@
 # shrinks.
 
 unit a_run_has_no_command_line_arguments_until_it_saves_some
-unit atexit_and_at_quick_exit_handlers_run
-unit byte_globals_and_memory_run
 unit cache_install_writes_the_longest_path_on_either_host
 unit clang_api_missing
 unit command_vendor_rules
 unit crash_hook_installed_twice_flushes_and_dies_of_the_fault
-unit else_if_chains_of_10000_arms
 unit every_instruction_of_every_run_test_has_a_line
-unit finds_this_machines_runtime
-unit if_directive_chains_of_10000_arms
 unit interp_c_functions_by_hand
 unit interp_c_relocation
 unit interp_calls_a_native_address
@@ -49,149 +44,30 @@ unit interpret_mode_reports_a_failed_top_level_run
 unit interpret_mode_runs_a_program
 unit interpret_mode_runs_a_program_of_several_files
 unit library_files_linux_not_elf
-unit linker_failure_gives_its_output
-unit links_and_runs_hello_world
-unit linux_arguments_are_the_bytes_given
 unit linux_names_only_the_dynamic_loader_exports_link
 unit linux_programs_need_only_libc_and_libm
-unit linux_pthread_atfork_handlers_run
 unit load_same_file_by_identity
 unit load_stdin_for_another_spelling
 unit os_loads_a_library
 unit os_reserve_inaccessible_gives_untouchable_addresses
-unit panic_program_exits_101_with_its_message
 unit read_function_symbols
 unit run_bakes_procedure_values
 unit run_bakes_the_foreign_procedure_it_gave
 unit run_procedure_values_of_another_type
-unit run_tests_only_runs_its_tests
 unit system_library_linux
 unit the_temporary_allocator_while_compiling
 unit touching_reserved_addresses_faults
 unit written_clash_compares_files
 
-test #caller_location's file in a file loaded from src/main.rig: '/' throughout
-test a #run can't call a function of a --link file
 test a #run whose library's stack cookie check fails ends the compiler
 test a build a #run ends with exit() prints no report
-test a build program with a failed workspace prints no report
 test a build program's report: its own phases, each workspace's, then all
 test a command run by run_command reads the program's standard input
 test a failed top-level #run's error after the runs' output, both in one pipe
-test a runtime error after the program's output, both in one pipe
 test a top-level #run's exit() after a failed one, the errors after the runs' output, in one pipe
-test a workspace whose bounds checks are on by default is bounds-checked, optimised or not, and an optimised unchecked one's assert still fails
 test a workspace's #run output before its .build that can't be made, both in one pipe
 test a workspace's errors before the next workspace's #run output, both in one pipe
-test a workspace's optimize option reaches LLVM: its object is smaller
-test a workspace's output_name in directories that aren't there makes them
-test a workspace's output_name of a directory that's there: refused before loading, named by the build program's directory; a build program beside its own name's directory builds
-test an optimised workspace's report has its optimising line
-test docs/rig-spec.md:1019
-test docs/rig-spec.md:1036
-test docs/rig-spec.md:1127
-test docs/rig-spec.md:1154
-test docs/rig-spec.md:1173
-test docs/rig-spec.md:1206
-test docs/rig-spec.md:1255
-test docs/rig-spec.md:1274
-test docs/rig-spec.md:1306
-test docs/rig-spec.md:1331
-test docs/rig-spec.md:1383
-test docs/rig-spec.md:1424
-test docs/rig-spec.md:1456
-test docs/rig-spec.md:1500
-test docs/rig-spec.md:1533
-test docs/rig-spec.md:1566
-test docs/rig-spec.md:1590
-test docs/rig-spec.md:1612
-test docs/rig-spec.md:1666
-test docs/rig-spec.md:1711
-test docs/rig-spec.md:1755
-test docs/rig-spec.md:1801
-test docs/rig-spec.md:1854
-test docs/rig-spec.md:1918
-test docs/rig-spec.md:1962
-test docs/rig-spec.md:2073
-test docs/rig-spec.md:2138
-test docs/rig-spec.md:2208
 test docs/rig-spec.md:2313
-test docs/rig-spec.md:2408
-test docs/rig-spec.md:2609
-test docs/rig-spec.md:2663
-test docs/rig-spec.md:2706
-test docs/rig-spec.md:2751
-test docs/rig-spec.md:2849
-test docs/rig-spec.md:285
-test docs/rig-spec.md:2885
-test docs/rig-spec.md:2916
-test docs/rig-spec.md:2974
-test docs/rig-spec.md:3015
-test docs/rig-spec.md:3076
-test docs/rig-spec.md:3134
-test docs/rig-spec.md:3185
-test docs/rig-spec.md:3211
-test docs/rig-spec.md:322
-test docs/rig-spec.md:3295
-test docs/rig-spec.md:3313
-test docs/rig-spec.md:3335
-test docs/rig-spec.md:3367
-test docs/rig-spec.md:3407
-test docs/rig-spec.md:3443
-test docs/rig-spec.md:3490
-test docs/rig-spec.md:3500
-test docs/rig-spec.md:3522
-test docs/rig-spec.md:3553
-test docs/rig-spec.md:3571
-test docs/rig-spec.md:3592
-test docs/rig-spec.md:3611
-test docs/rig-spec.md:3638
-test docs/rig-spec.md:3669
-test docs/rig-spec.md:3694
-test docs/rig-spec.md:370
-test docs/rig-spec.md:38
-test docs/rig-spec.md:3818
-test docs/rig-spec.md:3843
-test docs/rig-spec.md:4177
-test docs/rig-spec.md:4220
-test docs/rig-spec.md:4272
-test docs/rig-spec.md:4325
-test docs/rig-spec.md:4402
-test docs/rig-spec.md:444
-test docs/rig-spec.md:4442
-test docs/rig-spec.md:4517
-test docs/rig-spec.md:4560
-test docs/rig-spec.md:4599
-test docs/rig-spec.md:4721
-test docs/rig-spec.md:4800
-test docs/rig-spec.md:4857
-test docs/rig-spec.md:4968
-test docs/rig-spec.md:5021
-test docs/rig-spec.md:5069
-test docs/rig-spec.md:510
-test docs/rig-spec.md:5149
-test docs/rig-spec.md:5251
-test docs/rig-spec.md:5270
-test docs/rig-spec.md:5309
-test docs/rig-spec.md:5336
-test docs/rig-spec.md:561
-test docs/rig-spec.md:6012
-test docs/rig-spec.md:685
-test docs/rig-spec.md:815
-test docs/rig-spec.md:839
-test docs/rig-spec.md:876
-test docs/rig-spec.md:961
-test docs/rig-spec.md:996
-test fetch_fills_the_cache
-test fetch_from_a_directory_with_a_space
-test fetch_long_paths
-test fetch_verify
-test get_creates_the_lock
-test get_follows_dependencies
-test get_from_a_directory_with_a_space
-test get_from_a_subdirectory
-test get_settles_by_direct
-test get_updates
 test interpret mode dies of a C stack overflow, its output kept on Windows
 test interpret mode finds the C library's functions first, then each --c-library's in order
 test interpret mode prints them too when a library's #run ends it with exit
@@ -536,13 +412,7 @@ test names tests/run/run_globals
 test names tests/run/run_tables
 test names tests/run/system_library
 test print_error's lines in order with the program's output, both in one pipe
-test rig build -o into directories that aren't there makes them
-test rig build -o of a hard link to a --link file: the link replaced, the file kept
-test rig build -o of a symbolic link to a --link file, through a directory not made yet: the link replaced, the file kept
-test rig build -o of a symbolic link to a --link file: the link replaced, the file kept
 test rig build -o through a link to nothing: cannot create, not a directory
-test rig build links an object and two static libraries, in the order given
-test rig build links two static libraries in the other order
 test rig build refuses --dynamic with a build program
 test rig build refuses --link and --dynamic with a build program, saying --link's alone
 test rig build refuses --link with a build program
@@ -551,10 +421,6 @@ test rig build refuses --no-bounds-checks with a build program
 test rig build refuses -o and --no-bounds-checks with a build program, saying -o's alone
 test rig build refuses -o with a build program
 test rig build sub/build.rig from its parent
-test rig build without -o, from another directory
-test rig build's report: a slow constant's #run counted once, in #run
-test rig build's report: checking and lowering a program with Basic take time
-test rig build's report: every phase, hello.rig's and Preload's lines
 test rig check prints the diagnostics found so far when a library's #run ends it with exit
 test rig check prints them when a library's comparison, called by qsort, ends it with exit
 test rig check prints what a #modify block prints, before the diagnostics, in one pipe
@@ -603,12 +469,6 @@ test rig lsp-check tests/run/run_constants
 test rig lsp-check tests/run/run_globals
 test rig lsp-check tests/run/run_tables
 test rig lsp-check tests/run/system_library
-test rig test links a --link file into the test program
-test rig test modules/Testing runs Testing's own tests
-test rig test, stopped, stops its test program
-test rig with a broken libclang beside it: rig bindings says the system's reason
-test rig without libclang beside it builds, and rig bindings says what's missing
-test run_command_with_output's whole output when a signal stops its read
 test tests/bindings/absolute_path
 test tests/bindings/anonymous_named
 test tests/bindings/anonymous_named_clash
@@ -637,51 +497,15 @@ test tests/bindings/unnamed_bitfields
 test tests/bindings/unnamed_bitfields_align
 test tests/bindings/unnamed_bitfields_big
 test tests/build/exit_fails
-test tests/build/load_across_files
 test tests/build/locale_build_program
-test tests/build/optimised_c
-test tests/build/options
 test tests/build/stack_frames
 test tests/build/two_workspaces
 test tests/build/workspace_dynamic_names
 test tests/build/workspace_errors
 test tests/build/workspace_exit
-test tests/build/workspace_failures
 test tests/build/workspace_libraries
-test tests/build/workspace_project
 test tests/build/workspace_same_output
 test tests/build/workspace_unreadable
-test tests/debug/acceptance_2c
-test tests/debug/aggregates
-test tests/debug/basic_generic
-test tests/debug/break_at_allocation
-test tests/debug/c_by_value
-test tests/debug/chain
-test tests/debug/constants
-test tests/debug/defer
-test tests/debug/defer_jumps
-test tests/debug/defer_return
-test tests/debug/enums
-test tests/debug/generic_structs
-test tests/debug/generics
-test tests/debug/hiding
-test tests/debug/implicit_context
-test tests/debug/lines
-test tests/debug/loaded
-test tests/debug/modify
-test tests/debug/module_scopes
-test tests/debug/operators
-test tests/debug/parameters
-test tests/debug/procedure_constant
-test tests/debug/procedure_values
-test tests/debug/resizable_array
-test tests/debug/returned_variable
-test tests/debug/shadowing
-test tests/debug/switch
-test tests/debug/tagged_unions
-test tests/debug/unions
-test tests/debug/using
-test tests/debug/variables
 test tests/errors/basic_assert_run
 test tests/errors/generic_run
 test tests/errors/library_checked_before_runs
@@ -693,14 +517,11 @@ test tests/errors/run_exit_prints_errors_first
 test tests/errors/run_exit_withdraws_repeated_note
 test tests/errors/run_gives_c_a_procedure
 test tests/errors/run_top_level_exit
-test tests/libraries/ambiguous_dynamic
 test tests/libraries/bindings_per_platform
 test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields
 test tests/libraries/bindings_unnamed_bitfields
 test tests/libraries/bindings_wide_bitfields
-test tests/libraries/copied_name_clash
-test tests/libraries/copy_fails
 test tests/libraries/copy_over_program
 test tests/libraries/debug_frames
 test tests/libraries/dynamic_only
@@ -715,351 +536,66 @@ test tests/libraries/soname
 test tests/libraries/stack_protector_thread_locals
 test tests/libraries/static_needs_system
 test tests/libraries/stray_same_name
-test tests/libraries/workspace_copy_clash
-test tests/libraries/workspace_copy_fails
-test tests/libraries/workspace_dynamic
-test tests/libraries/workspace_failed_copies
-test tests/libraries/workspace_library
-test tests/libraries/workspace_shared_copy
-test tests/libraries/workspace_written_clash
-test tests/network/address
 test tests/network/poll
 test tests/network/readme_example
 test tests/network/resolve
 test tests/network/tcp
 test tests/network/timeouts
 test tests/network/udp
-test tests/projects/locked/tests/loads_the_cached_file
 test tests/projects/locked/tests/uses_greet
-test tests/projects/modules_before_lock/tests/uses_project_greet
-test tests/projects/not_fetched/tests/imports_nothing
-test tests/projects/own_basic_and_library/tests/both
-test tests/projects/own_module/tests/uses_own
-test tests/projects/shadow_basic/tests/project_basic
 test tests/projects/via_dependencies/tests/uses_json
 test tests/projects/via_dependencies/tests/uses_json under gdb
-test tests/projects/via_hidden/tests/hidden_lines
-test tests/run/acceptance_2b
-test tests/run/allocation_location
-test tests/run/allocator_mode
-test tests/run/anonymous_member_null
-test tests/run/anonymous_members
-test tests/run/any
-test tests/run/any_copy_lifetime
-test tests/run/arithmetic
-test tests/run/arrays
-test tests/run/basic_allocators
-test tests/run/basic_assert
-test tests/run/basic_assert_no_message
-test tests/run/basic_assert_no_place
-test tests/run/basic_builder
-test tests/run/basic_builder_overflow
-test tests/run/basic_builder_overflow_append
-test tests/run/basic_builder_overflow_doubling
-test tests/run/basic_caller_locations
-test tests/run/basic_char
-test tests/run/basic_command_output
-test tests/run/basic_context_defaults
 test tests/run/basic_directory
-test tests/run/basic_environment
-test tests/run/basic_file
 test tests/run/basic_file_utf8
-test tests/run/basic_format_int_too_small
-test tests/run/basic_import_and_load
-test tests/run/basic_libc
-test tests/run/basic_math
 test tests/run/basic_math_generic
-test tests/run/basic_memory
-test tests/run/basic_name_free
-test tests/run/basic_numbers
-test tests/run/basic_path
-test tests/run/basic_print
-test tests/run/basic_print_enums
-test tests/run/basic_print_error
-test tests/run/basic_print_format
-test tests/run/basic_print_null_builder
-test tests/run/basic_print_null_string
-test tests/run/basic_print_null_view
-test tests/run/basic_print_own_names
-test tests/run/basic_print_tagged_unions
-test tests/run/basic_print_unions
-test tests/run/basic_print_values
 test tests/run/basic_print_while_compiling
-test tests/run/basic_random
-test tests/run/basic_sleep
-test tests/run/basic_sort
-test tests/run/basic_sort_short_scratch
-test tests/run/basic_string
-test tests/run/basic_string_copies
-test tests/run/basic_table
-test tests/run/basic_table_entry_bounds
-test tests/run/basic_table_entry_empty
 test tests/run/basic_table_keys
-test tests/run/basic_table_overflow
-test tests/run/basic_temporary_storage
-test tests/run/basic_time
-test tests/run/basic_utf8
-test tests/run/big_frame
-test tests/run/bom
-test tests/run/bools_in_memory
-test tests/run/c_by_value
-test tests/run/c_call_by_value
-test tests/run/c_call_context
-test tests/run/c_callbacks
-test tests/run/caller_location
-test tests/run/cast_same_width_negative
-test tests/run/cast_that_loses_information
-test tests/run/cast_unsigned_to_narrower_signed_u16
-test tests/run/cast_unsigned_to_narrower_signed_u32
-test tests/run/cast_unsigned_to_narrower_signed_u64
-test tests/run/cast_widening_negative
-test tests/run/casts
-test tests/run/command_line_arguments
-test tests/run/command_line_bom
-test tests/run/command_line_last_line
-test tests/run/command_line_no_arguments
-test tests/run/command_line_saved
-test tests/run/compiler_types_in_a_program
-test tests/run/constant_data
-test tests/run/constant_index_at_run_time
-test tests/run/constant_tables
 test tests/run/context
 test tests/run/context_callback
-test tests/run/context_example
-test tests/run/context_once
 test tests/run/context_top_level_run
-test tests/run/crlf
-test tests/run/default_parameters
-test tests/run/default_runtime_error
-test tests/run/defaults_after_variadic
-test tests/run/defer
-test tests/run/defer_exit
-test tests/run/defer_main
 test tests/run/defer_run
-test tests/run/defer_runtime_error
-test tests/run/division_by_zero
 test tests/run/ecs
-test tests/run/empty_views
-test tests/run/enum_c
-test tests/run/enum_cast_out_of_range
 test tests/run/enum_described_while_compiling
-test tests/run/enum_flags
-test tests/run/enum_run
-test tests/run/enum_type_info
-test tests/run/enums
-test tests/run/escapes
-test tests/run/evaluated_once
-test tests/run/exit_code
-test tests/run/fibonacci
-test tests/run/fizzbuzz
-test tests/run/floats
-test tests/run/for_ranges
-test tests/run/foreign_by_value
 test tests/run/foreign_by_value_run
-test tests/run/foreign_c_name
-test tests/run/foreign_math
-test tests/run/foreign_time_64
-test tests/run/foreign_timespec_get
-test tests/run/generic_files
 test tests/run/generic_parameters
 test tests/run/generic_procedures
 test tests/run/generic_rest
 test tests/run/generic_struct_info
-test tests/run/generic_struct_order
 test tests/run/generic_struct_procedures
 test tests/run/generic_struct_values
 test tests/run/generic_structs
-test tests/run/globals
-test tests/run/heap
-test tests/run/hello
 test tests/run/if_body
-test tests/run/if_constant_elsewhere
-test tests/run/if_load
-test tests/run/if_sleep
-test tests/run/if_top_level
-test tests/run/if_while
-test tests/run/index_equal_to_count
-test tests/run/index_huge_unsigned
-test tests/run/index_negative
-test tests/run/index_widest_message
-test tests/run/layout
-test tests/run/linked_list
-test tests/run/load_files
-test tests/run/load_index_error
-test tests/run/load_main_elsewhere
-test tests/run/load_runtime_error
 test tests/run/locale_while_compiling
-test tests/run/loop_aggregates
-test tests/run/loop_locals
-test tests/run/memory_debugger_bad_calls
-test tests/run/memory_debugger_bad_resize
-test tests/run/memory_debugger_basic
-test tests/run/memory_debugger_example
-test tests/run/memory_debugger_leaks
-test tests/run/memory_debugger_overflow
-test tests/run/memory_debugger_reentrant
-test tests/run/memory_debugger_reinit
 test tests/run/memory_debugger_run
-test tests/run/memory_debugger_wrapping
 test tests/run/modify
 test tests/run/modify_info
 test tests/run/modify_structs
-test tests/run/module_generics
-test tests/run/module_import_project
-test tests/run/module_mains
 test tests/run/module_named_import
 test tests/run/module_same_names
 test tests/run/module_scopes
-test tests/run/multiple_returns
-test tests/run/no_abc
-test tests/run/no_bounds_checks
-test tests/run/null_dereference
-test tests/run/null_procedure_call
-test tests/run/null_string_equal
-test tests/run/null_view_for
-test tests/run/null_view_index
 test tests/run/operator_assignments
 test tests/run/operators
-test tests/run/operators_enums
 test tests/run/operators_generic
-test tests/run/operators_layout
 test tests/run/os_constants
-test tests/run/own_chkstk
-test tests/run/own_memset
-test tests/run/own_start_names
-test tests/run/panic_beside_own_globals
-test tests/run/panic_beside_own_write
-test tests/run/pointers
 test tests/run/preload_heap_allocator
-test tests/run/preload_imported_too
-test tests/run/printf
-test tests/run/procedure_calls
-test tests/run/procedure_values
-test tests/run/procedures
-test tests/run/push_context
 test tests/run/qsort_callback
-test tests/run/readme_example
-test tests/run/remainder_by_zero
-test tests/run/resizable_array_add_null_data
-test tests/run/resizable_array_allocated_null_data
-test tests/run/resizable_array_allocators
-test tests/run/resizable_array_bounds
-test tests/run/resizable_array_by_hand
-test tests/run/resizable_array_count_past_allocated
-test tests/run/resizable_array_data_checked
-test tests/run/resizable_array_described
-test tests/run/resizable_array_example
-test tests/run/resizable_array_insert_null_data
-test tests/run/resizable_array_insert_past_end
 test tests/run/resizable_array_locations
-test tests/run/resizable_array_negative_count
-test tests/run/resizable_array_negative_count_unchecked
-test tests/run/resizable_array_negative_resize
-test tests/run/resizable_array_negative_resize_unchecked
-test tests/run/resizable_array_no_memory
-test tests/run/resizable_array_null
-test tests/run/resizable_array_null_data
-test tests/run/resizable_array_null_data_unchecked
-test tests/run/resizable_array_pop_empty
-test tests/run/resizable_array_pop_null_data
-test tests/run/resizable_array_preload
-test tests/run/resizable_array_remove_ordered_past_end
-test tests/run/resizable_array_remove_past_end
-test tests/run/resizable_array_remove_unordered_null_data
 test tests/run/resizable_array_run
-test tests/run/resizable_array_sizes
-test tests/run/resizable_arrays
-test tests/run/results_in_place
 test tests/run/run_constants
 test tests/run/run_globals
-test tests/run/run_slow
 test tests/run/run_tables
 test tests/run/run_top_level
-test tests/run/runtime_error_empty
-test tests/run/runtime_error_negative_count
-test tests/run/runtime_error_null_data
-test tests/run/self_arrays
-test tests/run/short_circuit
-test tests/run/signed_division
-test tests/run/sort
-test tests/run/string_globals
-test tests/run/string_index_out_of_bounds
-test tests/run/strings
-test tests/run/struct_copies
-test tests/run/structs
-test tests/run/switch
-test tests/run/switch_edges
-test tests/run/switch_flow
-test tests/run/switch_no_case
-test tests/run/switch_no_case_in_defer
-test tests/run/switch_no_case_unchecked
-test tests/run/switch_no_case_unsigned
 test tests/run/switch_run
-test tests/run/switch_string_null_data
-test tests/run/switch_strings
 test tests/run/system_library
-test tests/run/tagged_union_c
-test tests/run/tagged_union_constants
-test tests/run/tagged_union_no_case
-test tests/run/tagged_union_no_case_unchecked
 test tests/run/tagged_union_run
-test tests/run/tagged_union_switch
 test tests/run/tagged_union_type_info
-test tests/run/tagged_union_wide
-test tests/run/tagged_union_wide_no_case
-test tests/run/tagged_unions
-test tests/run/temporary_storage
-test tests/run/test_checked_by_build
-test tests/run/testing_assert_all_passed
-test tests/run/testing_checks
-test tests/run/testing_checks_fail
-test tests/run/testing_crash
-test tests/run/testing_fail
-test tests/run/testing_leak
-test tests/run/testing_pass
 test tests/run/type_aliases
-test tests/run/type_info
 test tests/run/type_info_while_compiling
 test tests/run/types_as_values
-test tests/run/union_c
-test tests/run/union_constants
 test tests/run/union_if
 test tests/run/union_run
 test tests/run/union_type_info
-test tests/run/unions
-test tests/run/using_conversion_null
 test tests/run/using_conversions
-test tests/run/using_fields
-test tests/run/using_null
-test tests/run/using_null_second_hop
-test tests/run/using_parameter_null
-test tests/run/using_parameter_null_second_hop
-test tests/run/using_parameters
-test tests/run/using_pointer_fields
 test tests/run/using_run
 test tests/run/using_type_info
-test tests/run/variadic
-test tests/run/views
-test tests/run/views_of_temporaries
-test tests/run/zeroed_locals
-test tests/test/c_call_main
-test tests/test/crash
-test tests/test/exit_without_runtime_error
-test tests/test/fail
-test tests/test/filter
-test tests/test/filter_no_match
-test tests/test/filter_with_space
-test tests/test/library_tests_not_run
-test tests/test/module_dir
-test tests/test/module_dir_alone
-test tests/test/module_dir_without_lock
-test tests/test/module_file
-test tests/test/no_bounds_checks
-test tests/test/own_module
-test tests/test/pass
-test tests/test/project_modules_run
-test tests/test/test_from_parent_dir
-test tests/test/testing_in_module_only
 test the build program's #run output before a workspace's unreadable file, both in one pipe
-test vendor_again
-test vendor_copies_every_line

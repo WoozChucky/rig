@@ -9808,7 +9808,8 @@ TEST(ir_groups_the_addresses_of_repeated_elements) {
 TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     // The interpreter calls the host's C, so a #run's world is lowered for
     // target_host() whatever the program's target: scale takes and gives
-    // its Vector2 as an f64 piece on Linux, an i64 on Windows.
+    // its Vector2 as an f64 piece on Linux, an i64 on Windows, and two f32s,
+    // one block, on macOS.
     Arena a = arena_make();
     Lowered_Runs r = lower_runs_of(&a,
                                    "Vector2 :: struct { x: float32; y: float32; }\n"
@@ -9821,8 +9822,10 @@ TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     String ir = ir_print(&a, r.module);
     if (target_host() == TARGET_LINUX_X64) {
         CHECK(contains(ir, "proc @scale(f64, f32) -> f64 {\n"));
-    } else {
+    } else if (target_host() == TARGET_WINDOWS_X64) {
         CHECK(contains(ir, "proc @scale(i64, f32) -> i64 {\n"));
+    } else {
+        CHECK(contains(ir, "proc @scale(f32 block(2), f32, f32) -> f32, f32 {\n"));
     }
     lowered_runs_free(&r);
     arena_free(&a);

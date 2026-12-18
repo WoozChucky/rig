@@ -1258,11 +1258,11 @@ struct Ast_Push_Context : Ast {
 };
 
 // The systems a program can be built for (spec 2.5, 4.9), numbered as the
-// predeclared enum Operating_System's members, WINDOWS and LINUX, are; 0
-// names none.
-enum System : u8 { SYSTEM_NONE = 0, SYSTEM_WINDOWS = 1, SYSTEM_LINUX = 2 };
+// predeclared enum Operating_System's members, WINDOWS, LINUX and MACOS,
+// are; 0 names none.
+enum System : u8 { SYSTEM_NONE = 0, SYSTEM_WINDOWS = 1, SYSTEM_LINUX = 2, SYSTEM_MACOS = 3 };
 
-// The system rig runs on (_WIN32 decides, as load.cpp's HOST_IS_WINDOWS).
+// The system rig runs on (_WIN32 and __APPLE__ decide, as base.h's HOST_IS_*).
 System host_system();
 
 // A scope of the program (spec 2.14): the program's, or a module's. The

@@ -4019,11 +4019,12 @@ static String interp_test_library_directory(Arena *a, const char *name) {
 }
 
 // The host's file of the library "D/lib/greet": its static one,
-// D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll
-// or D/lib/libgreet.so (spec 7.6).
+// D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll,
+// D/lib/libgreet.so or D/lib/libgreet.dylib (spec 7.6).
 static String interp_test_library_file(Arena *a, String dir, bool dynamic) {
     if (HOST_IS_WINDOWS) return string_printf(a, STR_FMT "/lib/greet.%s", STR_ARG(dir), dynamic ? "dll" : "lib");
-    return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? "so" : "a");
+    const char *dynamic_extension = HOST_IS_MACOS ? "dylib" : "so";
+    return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? dynamic_extension : "a");
 }
 
 #ifdef _WIN32

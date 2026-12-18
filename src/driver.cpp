@@ -513,14 +513,23 @@ static bool same_copied_name(const Library_Host *host, String x, String y) {
 // to refuse. A .so that can't be read is named by its file: the linker
 // says what's wrong with it. The .so is read whole into an arena of its
 // own, freed once its SONAME is copied out, so a large one's bytes aren't
-// kept in `a` through the rest of the build.
-static String copied_name(Arena *a, const Library_Host *host, String file) {
+// kept in `a` through the rest of the build. Under macOS's rules it is the
+// dylib's file name, which the program finds it by through its rpath when
+// the dylib's install name is @rpath/FILE; *install_name is then that
+// name, or empty when the dylib has none or can't be read (the linker
+// says what's wrong), for choose_linking to refuse any other.
+static String copied_name(Arena *a, const Library_Host *host, String file, String *install_name) {
+    *install_name = {};
     String name = path_last_name(file, HOST_IS_WINDOWS);
     if (host->windows) return name;
     Arena scratch = arena_make();
     String bytes = {}, soname = {};
     bool named = false;
-    if (os_read_file(&scratch, file, &bytes) && elf_soname(&scratch, bytes, &soname, &named) && named) {
+    if (host->macos) {
+        if (os_read_file(&scratch, file, &bytes) && macho_install_name(&scratch, bytes, &soname, &named) && named) {
+            *install_name = string_copy(a, soname);
+        }
+    } else if (os_read_file(&scratch, file, &bytes) && elf_soname(&scratch, bytes, &soname, &named) && named) {
         name = string_copy(a, soname);
     }
     arena_free(&scratch);
@@ -666,7 +675,10 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         l.decl = (Ast_Library *)declarations[i];
         l.scope = scope_name(tree, l.decl->pos.file);
         Library_Files *f = &l.files;
-        if (l.decl->is_system) {
+        if (l.decl->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
+            diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "': " STR_FMT,
+                       STR_ARG(l.decl->path), STR_ARG(host->sdk_error));
+        } else if (l.decl->is_system) {
             system_library_find(a, host, l.decl->path, f);
             if (!f->dynamic_file.count) {
                 diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "' (looked for " STR_FMT ")",
@@ -779,8 +791,22 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         }
         if (linked) continue;
         String shown_file = link.system ? l->files.looked[0] : l->files.looked[l->dynamic ? 1 : 0];
-        if (link.dynamic && !link.system) link.copy_as = copied_name(a, host, link.file);
-        if (link.dynamic && !link.system && !host->windows && !is_file_name(link.copy_as)) {
+        String install_name = {};
+        if (link.dynamic && !link.system) link.copy_as = copied_name(a, host, link.file, &install_name);
+        // macOS: the program records the dylib's install name and asks the
+        // loader for it; only @rpath/FILE is found beside the program, by
+        // its rpath, @executable_path.
+        String rpath_name = string_printf(a, "@rpath/" STR_FMT, STR_ARG(link.copy_as));
+        if (link.dynamic && !link.system && host->macos && install_name.count &&
+            !string_eq(install_name, rpath_name)) {
+            diag_error(d, l->decl->path_pos,
+                       STR_FMT " has the install name '" STR_FMT "', not " STR_FMT
+                       "; set it with install_name_tool -id",
+                       STR_ARG(shown_file), STR_ARG(install_name), STR_ARG(rpath_name));
+            files_ok = false;
+            continue;
+        }
+        if (link.dynamic && !link.system && !host->windows && !host->macos && !is_file_name(link.copy_as)) {
             diag_error(d, l->decl->path_pos, STR_FMT " has the SONAME '" STR_FMT "', which isn't a file's name",
                        STR_ARG(shown_file), STR_ARG(link.copy_as));
             files_ok = false;

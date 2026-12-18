@@ -42,6 +42,10 @@
 
 // "x86_64-pc-windows-msvc", "x86_64-pc-linux-gnu".
 const char *target_triple(Target t);
+// The processor LLVM builds for: x86-64's baseline, or apple-m1, the first
+// Apple Silicon, which every Mac running macOS 14 has or exceeds (clang's
+// default for arm64-apple-macosx).
+const char *target_cpu(Target t);
 
 // The LLVM module as text (LLVMPrintModuleToString), optimised when
 // `optimize` is set. False with `error` set when it doesn't verify or, with
