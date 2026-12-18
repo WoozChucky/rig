@@ -72,7 +72,7 @@ vim.lsp.inlay_hint.enable(true)
 
 The keys are Neovim's own: `K` shows what a name is, `CTRL-]` goes to its definition, `grt` to its type's, `grr` lists its references, `grn` renames it, `gO` lists the file's symbols, and `CTRL-S` in insert mode shows the call's signature. `CTRL-X CTRL-O` completes (`:help lsp-completion` says how to complete as you type). The errors show as signs and underlines; `vim.diagnostic.config({ virtual_text = true })` puts each message at the end of its line, and `:lua vim.diagnostic.setqflist()` lists every file's in the quickfix list.
 
-The log: `:checkhealth vim.lsp` names Neovim's `lsp.log`, where each line the server writes is marked `[ERROR]` and `"rig" "stderr"`. They are the server's log, not errors. `:lsp restart` restarts the server, from Neovim 0.12 on.
+The log: `:checkhealth vim.lsp` names Neovim's `lsp.log`, where what the server writes is logged in entries marked `[ERROR]` and `"rig" "stderr"`, several of its lines to an entry. They are the server's log, not errors. `:lsp restart` restarts the server, from Neovim 0.12 on.
 
 ## Helix
 
@@ -141,7 +141,7 @@ The second says how to start the server, with the [settings](#settings) in `init
     "enabled": true,
     "command": ["rig", "lsp"],
     "selector": "source.rig",
-    "initialization_options": { "runCompileTimeCode": true }
+    "initialization_options": { "runCompileTimeCode": true } // false in a folder you don't trust
   }
 }
 ```

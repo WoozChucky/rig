@@ -3,8 +3,9 @@
 // json_get for, and the rows under editors.md's "## Settings" heading whose
 // first cell is a `key`. It prints each key only one of them has, or that
 // the page lists twice, and exits with status 1 if there is one, or if it
-// finds no keys in either, as when the function or the heading is renamed. Run before `vitepress build`, so a
-// server change that adds a setting fails the build until the page has it.
+// finds no keys in one of them, as when the function or the heading is
+// renamed. Run before `vitepress build`, so a server change that adds a
+// setting fails the build until the page has it.
 // The two files can be given, `node scripts/check-settings.mjs [LSP_CPP]
 // [EDITORS_MD]`, to see it fail on copies of them.
 import { existsSync, readFileSync } from 'node:fs'
