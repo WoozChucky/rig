@@ -4395,9 +4395,9 @@ struct Lsp_Rename_Unread {
 // text, an open document's or the disk's (read into `texts`, which the
 // caller resets), and in it the first use of each of `names` (the old name,
 // then the new one, empty for none), kept in found[n] when its file comes
-// first by key; `branch`, whether an answer lists it among its unchecked
-// files (WRITTEN_IF). A file gone since holds no use; one that's there but
-// can't be read may use either name: UNREADABLE, among the old name's.
+// first by key; `branch`, whether only an #if branch not taken loads it
+// (WRITTEN_IF). A file gone since holds no use; one that's there but can't
+// be read may use either name: UNREADABLE, among the old name's.
 static void lsp_rename_unread_file(Lsp_Server *s, Lsp_Lookups *l, Arena *texts, String key, String path, bool branch,
                                    const String names[2], Lsp_Rename_Unread found[2]) {
     String text = {};
@@ -4448,22 +4448,23 @@ static void lsp_rename_unread_file(Lsp_Server *s, Lsp_Lookups *l, Arena *texts, 
 // out), that no answer's index lists, but one that only programs that
 // don't read D's file hold, whose closure the scan knows whole
 // (lsp_rename_closure_known), their checks answered or not, whose uses
-// can't mean D; and one that the answer of a program that reads D's file
-// lists among its unchecked files and none of theirs among its files,
-// whatever other programs read it, as only an #if branch not taken loads
-// it there; and, outside those projects, each file of the closure of a
-// program that reads D's file, as the scan has it, that none of their
-// answers lists (`#load "../plat/linux.rig";` in a branch not taken,
-// which an index's unchecked files leave out, being outside its project).
-// Its text, an open document's or the disk's, holding `old_name` as a name
-// (lsp_rename_first_use) refuses. The refusal names the first such use,
-// by file key and place: one in a file an answer lists among its unchecked
-// files, or outside the projects in such a closure, which only an #if
-// branch not taken loads, WRITTEN_IF; one the exclude setting leaves out (lsp_rename_excluded),
-// WRITTEN_EXCLUDED; any other, under no workspace folder or one of a
-// program whose check hasn't read it, WRITTEN_UNREAD. A file that's there
-// but can't be read may use either name: it refuses as the old name's
-// (UNREADABLE), in its place by key among the old name's uses. With no
+// can't mean D; but, whatever other programs read it, one that only an
+// #if branch not taken loads in a program that reads D's file: one that
+// the answer of such a program lists among its unchecked files, or one of
+// such a program's closure, as the scan has it, that none of their
+// answers lists among its files. And, outside the walk, each file of such
+// a closure that none of their answers lists (`#load "../plat/linux.rig";`
+// in a branch not taken, which an index's unchecked files leave out, being
+// outside its project), and each of their unchecked files (one in a dot
+// directory, which the walk leaves out). Its text, an open document's or
+// the disk's, holding `old_name` as a name (lsp_rename_first_use)
+// refuses. The refusal names the first such use, by file key and place:
+// one in a file only an #if branch not taken loads, WRITTEN_IF; one the
+// exclude setting leaves out (lsp_rename_excluded), WRITTEN_EXCLUDED; any
+// other, under no workspace folder or one of a program whose check hasn't
+// read it, WRITTEN_UNREAD. A file that's there but can't be read may use
+// either name: it refuses as the old name's (UNREADABLE), in its place by
+// key among the old name's uses. With no
 // such use of `old_name`, one of `new_name` (empty for none, a
 // prepareRename) refuses the same way: its refusal's name is the new
 // name's, so the caller can put it among the new name's clashes. A walk
@@ -4506,6 +4507,7 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     // read D's file alone; the files of the workspace's programs that read
     // D's file, and of those that don't whose closure the scan knows.
     Table<bool> listed = {}, unchecked = {}, read = {}, branch = {}, readers = {}, others = {};
+    Array<String> branch_paths = {};  // the paths of `branch`'s keys
     for (s64 i = 0; i < s->answers.count; i++) {
         const Lsp_Index *x = s->answers[i].index;
         if (!x) continue;
@@ -4518,7 +4520,10 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
         for (s64 f = 0; f < x->unchecked_files.count; f++) {
             String key = os_fold_case(&s->scratch, x->unchecked_files[f].path);
             table_put(&unchecked, key, true);
-            if (reads) table_put(&branch, key, true);
+            if (reads) {
+                table_put(&branch, key, true);
+                array_add(&branch_paths, x->unchecked_files[f].path);
+            }
         }
     }
     for (s64 i = 0; i < s->workspace.programs.count; i++) {
@@ -4537,13 +4542,17 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
     for (s64 i = 0; i < walked.files.count; i++) {
         // One a reader's #if branch not taken loads, which no reader's
         // index lists, no rule reads, though another program's index lists
-        // it or only other programs hold it.
+        // it or only other programs hold it: one a reader's index lists
+        // among its unchecked files, or one of a reader's closure, as the
+        // scan has it, outside a reader's project (`#load "../lib/linux.rig";`
+        // from another project walked, which its unchecked files leave out).
         const Scanned_File *f = walked.files[i];
         table_put(&walked_keys, f->key, true);
+        bool if_only = !table_get(&read, f->key) && (table_get(&branch, f->key) || table_get(&readers, f->key));
         bool held = table_get(&listed, f->key) || (table_get(&others, f->key) && !table_get(&readers, f->key));
-        if (held && (!table_get(&branch, f->key) || table_get(&read, f->key))) continue;
+        if (held && !if_only) continue;
         arena_reset(&texts);
-        lsp_rename_unread_file(s, l, &texts, f->key, f->path, table_get(&unchecked, f->key) != nullptr, names,
+        lsp_rename_unread_file(s, l, &texts, f->key, f->path, if_only || table_get(&unchecked, f->key), names,
                                found);
     }
     // And a file of a reader's closure, as the scan has it, that the walk
@@ -4561,6 +4570,16 @@ static bool lsp_rename_unread(Lsp_Server *s, Lsp_Lookups *l, String path, String
             lsp_rename_unread_file(s, l, &texts, key, (*file)->path, true, names, found);
         }
     }
+    // And a reader's unchecked file the walk left out (`#load ".gen/x.rig";`,
+    // a dot directory's), which the scan doesn't hold either.
+    for (s64 i = 0; i < branch_paths.count; i++) {
+        String key = os_fold_case(&s->scratch, branch_paths[i]);
+        if (table_get(&walked_keys, key) || table_get(&read, key)) continue;
+        table_put(&walked_keys, key, true);
+        arena_reset(&texts);
+        lsp_rename_unread_file(s, l, &texts, key, branch_paths[i], true, names, found);
+    }
+    array_free(&branch_paths);
     table_free(&walked_keys);
     array_free(&ids);
     arena_free(&texts);

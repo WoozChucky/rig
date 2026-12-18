@@ -153,6 +153,7 @@ The probes used `rig.exe` built at `f2a6a9d3` (release), in a scratch copy of th
    A finding is dropped when another program that holds the file vouches for the place: it has a reference there, or, for an `"if"` one, the place is outside its `"if"` ranges (`lsp_rename_settles`). And every **dependent reference** to D, and every dependent reference in a project file whose text is O (a member one only when D is a field or a member), is refused: `'id' is used in generic 'getid' at main.rig:25, where what it names depends on the instance; rename it by hand` (the wording and the project-files-only match as Settled by the maintainer, 1 and 2: a read-only file's dependent references count only when linked to D). The generic is the top-level declaration holding the place.
 4. **Files no check read** (Task 5). For D outside a local's region (Decision 2's third case): every `.rig` file of D's project (its `Scanned_File.project`, else `project_find` of its path), as the scan walks a folder (`scan_folders` with no exclude: no dot directories, vendored libraries, rig's module places or the cache), that no program's index lists. Each one's text (the open document's, else the disk's) holding O as an identifier token is a finding:
    - in some program's `unchecked_files`: Decision 3's `#if` message (design: "or a file only such a branch loads");
+   - one only a reader's `#if` branch not taken loads (a program that reads D's file: one of its `unchecked_files`, or of its closure as the scan has it, that no reader's index lists), walked or not, as the projects of readers' main files are walked too and such a file may be outside them (`#load "../plat/linux.rig";`) or in a dot directory: Decision 3's `#if` message as well;
    - one an exclude glob matches (`lsp_glob_match`, relative to its workspace folder): `'count' is also written at tests/parse.rig:12, in a file the exclude setting leaves out`;
    - any other (under no workspace folder, or no program's though scanned): `'count' is also written at old/main.rig:3, in a file no program here reads`.
 
@@ -465,7 +466,7 @@ Two programs, `a.rig` and `b.rig`, both read `shared.rig`.
 
 - **Known limits** (each refuses nothing it should, but may miss what no index holds):
   - A library's generic that reads a project field by name only through an instance after its first (Settled by the maintainer, 2): the next build says so.
-  - A `.rig` file outside the declaration's project that `#load`s a file in it by a relative path: no walk reaches it.
+  - A `.rig` file outside the projects walked that `#load`s a file in them by a relative path and that no program holds (the exclude setting or a dot directory leaves it out): no walk reaches it.
   - A member written in a statement with an error (`a.count` where `a`'s type is unknown) has no reference and isn't a finding: Decision 3 can't tell it from an array's `count`.
   - A name used as text by compile-time code (`type_info`'s field names compared with a string in a `#run`) is a string.
 - **For #316 (other editors).** The server announces `renameProvider` with `prepareProvider` only to a client that sets `textDocument.rename.prepareSupport` (Neovim's does); every refusal is a `-32803` error with its message, which Neovim shows with `vim.notify`.

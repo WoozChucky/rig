@@ -1,15 +1,25 @@
-// Rename in the folder rename_branch, three directories, none with a
-// rig.lock, so each is the project of its own files: app/main.rig, the
-// one program, loads lib/x.rig, which declares depth and width, and, in an
-// #if branch it doesn't take, plat/x.rig, which uses depth and declares
-// plat_depth. No walk of a project reaches plat/, but main.rig's index
-// names plat/x.rig among its unchecked files: a rename of depth refuses,
-// naming its use there, and so does a rename of width to plat_depth.
+// Rename in the folder rename_branch, five directories, none with a
+// rig.lock, so each is the project of its own files: app/main.rig, a
+// program, loads lib/x.rig, which declares the names, and util/u.rig,
+// which uses width, and, in an #if branch it doesn't take, plat/x.rig,
+// lib/linux.rig, lib/mac.rig and app/.gen/g.rig, each using one of them;
+// other/main.rig, another program, loads lib/linux.rig, declaring its own
+// height. The walk of the projects (lib and app) reaches neither plat/ nor
+// util/ nor app/.gen/, and main.rig's index lists among its unchecked files
+// app/.gen/g.rig alone, the others being outside its project; yet only
+// the branch loads each. A rename of depth refuses, naming its use in
+// plat/x.rig, and so does one of width to plat_depth, which plat/x.rig
+// declares; width renamed extent edits util/u.rig too, which the check
+// read; height's, breadth's and girth's refuse at their branch's files,
+// lib/linux.rig's though other/main.rig reads it.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_branch","name":"rename_branch"}],"capabilities":{}}}
 {"jsonrpc":"2.0","method":"initialized","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"rig/idle"}
 {"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":0,"character":0},"newName":"level"}}
 {"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":1,"character":0},"newName":"plat_depth"}}
 {"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":1,"character":0},"newName":"extent"}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":2,"character":0},"newName":"tall"}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":3,"character":0},"newName":"span"}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_branch/lib/x.rig"},"position":{"line":4,"character":0},"newName":"round"}}
 {"jsonrpc":"2.0","id":99,"method":"shutdown"}
 {"jsonrpc":"2.0","method":"exit"}
