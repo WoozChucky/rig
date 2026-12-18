@@ -6226,11 +6226,14 @@ check('rig lsp, started as the extension starts it, leaves out what rig.exclude 
 });
 
 // rig lsp says it answers hover, go to definition and type definition, find
-// references, document highlights and the document's and the workspace's
-// symbols. The extension's code has nothing of its own for them:
-// vscode-languageclient turns on a feature for each capability the server
-// announces in its answer to initialize.
-check('rig lsp, started as the extension starts it, offers hover, definitions, references and symbols', async () => {
+// references, document highlights, the document's and the workspace's
+// symbols, completion with its resolve, signature help and inlay hints. The
+// extension's code has nothing of its own for them: vscode-languageclient
+// turns on a feature for each capability the server announces in its answer
+// to initialize, and the characters that ask for completion and signature
+// help are the server's. The middleware that asks for inlay hints only while
+// rig.inlayHints is on is checked with the setting, above.
+check('rig lsp, started as the extension starts it, offers hover, definitions, references, symbols, completion, signature help and inlay hints', async () => {
     const rig = realRig();
     await withAsyncScratch(async (dir) => {
         serverFolder(dir);
@@ -6251,6 +6254,9 @@ check('rig lsp, started as the extension starts it, offers hover, definitions, r
         for (const provider of providers) {
             assert.strictEqual(capabilities && capabilities[provider], true, `${provider} isn't true in ${JSON.stringify(capabilities)}${where}`);
         }
+        assert.deepStrictEqual(capabilities.completionProvider, { triggerCharacters: ['.', '#'], resolveProvider: true }, where);
+        assert.deepStrictEqual(capabilities.signatureHelpProvider, { triggerCharacters: ['(', ','], retriggerCharacters: [')'] }, where);
+        assert.strictEqual(capabilities.inlayHintProvider, true, where);
         assert.strictEqual(status, 0, where);
     });
 });

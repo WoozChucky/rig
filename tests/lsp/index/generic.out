@@ -10,7 +10,7 @@ declaration generic/main.rig:2:16 T parameter 2:15-2:17 scope 2:24 "T"
 declaration generic/main.rig:3:1 main procedure 3:1-3:43 export "main :: ()"
 declaration generic/main.rig:3:14 a local 3:14-3:28 scope 3:12 "a: int" inferred "int"
 declaration generic/main.rig:3:29 b local 3:29-3:41 scope 3:12 "b: Box(int)" type generic/main.rig:10:1
-declaration generic/main.rig:8:1 helper procedure 8:1-8:40 export "helper :: (n: int) -> int" comment 5:1-7:44 parameters "n: int"
+declaration generic/main.rig:8:1 helper procedure 8:1-8:40 export "helper :: (n: int) -> int" comment 5:1-7:44 parameters "n: int" result "int"
 declaration generic/main.rig:8:12 n parameter 8:12-8:18 scope 8:27 "n: int"
 declaration generic/main.rig:10:1 Box struct 10:1-10:79 export "Box :: struct (T: Type) { value: T; }" members generic/main.rig:10:68
 declaration generic/main.rig:10:16 T parameter 10:16-10:23 scope 10:33 "T: Type"

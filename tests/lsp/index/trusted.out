@@ -1,6 +1,6 @@
 file untrusted/main.rig project
 string untrusted/main.rig:1:9-1:16 -> <Basic>
-declaration untrusted/main.rig:3:1 count procedure 3:1-6:2 export "count :: () -> int"
+declaration untrusted/main.rig:3:1 count procedure 3:1-6:2 export "count :: () -> int" result "int"
 declaration untrusted/main.rig:8:1 N constant 8:1-8:19 export "N :: #run count()"
 declaration untrusted/main.rig:10:1 main procedure 10:1-15:2 export "main :: ()"
 declaration untrusted/main.rig:11:5 k local 11:5-11:12 scope 10:12 "k: int" inferred "int"

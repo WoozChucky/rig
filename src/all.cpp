@@ -72,7 +72,9 @@
 // (lsp_programs.h), rig lsp-check, the checker it runs as its child
 // (lsp_check.h), its scheduler (lsp_checks.h), the diagnostics it
 // publishes (lsp_diagnostics.h), what its questions about the code read in
-// an index (lsp_navigation.h) and the server (lsp.h).
+// an index (lsp_navigation.h), what its completion, signature help and
+// inlay hints read in the text before the cursor and an index
+// (lsp_completion.h) and the server (lsp.h).
 #include "json.cpp"
 #ifdef _WIN32
 #include "lsp_os_windows.cpp"
@@ -86,4 +88,5 @@
 #include "lsp_checks.cpp"
 #include "lsp_diagnostics.cpp"
 #include "lsp_navigation.cpp"
+#include "lsp_completion.cpp"
 #include "lsp.cpp"

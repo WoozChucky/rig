@@ -1,0 +1,10 @@
+// A client that can be asked to show its inlay hints again
+// (workspace.inlayHint.refreshSupport) is asked once the check of the
+// folder completion is in, whose types the hints show, before rig/idle's
+// answer; its answer to that request is taken, and changes nothing.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/completion","name":"completion"}],"capabilities":{"workspace":{"inlayHint":{"refreshSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":"rig/inlayHint/1","result":null}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -102,12 +102,13 @@
 // fields and enum members, its strings and every reference to a
 // declaration kept, its own included, so going to a definition works
 // inside a library too; but no locals or parameters, no scopes, types,
-// calls or unchecked ranges. (A procedure's declaration holds its
-// parameters' display texts, which is what signature help needs of them.)
+// calls or unchecked ranges. (A procedure's declaration holds its display,
+// which signature help splits into its parameters, and its parameters'
+// display texts, which give completion an argument's type.)
 // Nothing of module mode's made main file is in them, nor rig test's made
 // main, which declares no name (names.h), nor any declaration whose name
 // isn't written at its place: a for's implicit it and it_index, a tagged
-// case's it.
+// case's it (a scope's "implicit" names them, below).
 //
 // - "declarations": each an object, its id its index here (valid in this
 //   index alone; across indexes a declaration is its file's path and its
@@ -170,7 +171,20 @@
 //   - "members": a struct's, a union's or an enum's fields or members, in
 //     order, ids (an anonymous member's fields in its place);
 //   - "parameters": a procedure's parameters' display texts, in order, when
-//     it has any.
+//     it has any;
+//   - "using": true for a field or a parameter written with using (spec
+//     3.21), whose struct's fields are reached by their names alone: the
+//     display doesn't say it;
+//   - "result": a procedure's first result's type name (type_name), when
+//     it has one and its type is known (a generic's own isn't), and
+//     "result_declaration", that type's struct, union or enum, peeled as
+//     for "type_declaration", when the index declares it: what a call
+//     typed since the check is, which "types" can't say;
+//   - "parameter_types": a procedure's parameters' types, one for each of
+//     "parameters", in order, each the declaration its type peels to as
+//     for "type_declaration", or -1; written only when one isn't -1. A
+//     library's parameters are no declarations of the index, so this is
+//     what says an argument's type, an enum's for completion's bare '.'.
 //   A generic's declarations are its own, never an instance's (names.h).
 // - "references": each where a name is written that means a declaration
 //   of the index (names.h's References), an array: [file, at, length,
@@ -189,7 +203,12 @@
 // - "scopes": the project's files' scopes (names.h's Scopes), each an
 //   object: "file", "range", "parent" (the scope around it, an earlier
 //   entry, -1 for none) and "names", each declaration it holds and the
-//   offset it's visible from, [declaration, from].
+//   offset it's visible from, [declaration, from]; then "implicit", when
+//   it holds any of the names no declaration is (a for's it and it_index,
+//   a tagged case's it), their type known: each [name, type, declaration],
+//   its type's name (type_name) and the declaration that type peels to,
+//   as for "type_declaration", or -1. They are visible from the scope's
+//   start; nothing links them, so rename never sees them.
 // - "types": the project's files' calls and members, each the type a hover
 //   on it shows, an array: [file, start, end, type], type its type's name
 //   (type_name), the range the call's or the member's whole expression;
