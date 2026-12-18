@@ -9,7 +9,8 @@
 // the edits a document records, and offsets mapped through them, forward
 // and back, at an edit's edges and inside it, through a replacement, an
 // insert, a deletion and an edit of the whole text, and a lone offset
-// mapped back as a range's end; file URIs made paths
+// mapped back as a range's end, and nearest, text typed since standing
+// where it was typed (issue #314); file URIs made paths
 // (. and .. taken away, an escaped separator
 // refused, a share's written with four slashes) and paths URIs, by
 // Windows' rules and Linux's on either host.
@@ -537,6 +538,46 @@ TEST(lsp_edits_unmap_end) {
     check_unmap_end(LSP_DELETE, 1, 2, 2);
     check_move(LSP_DELETE, 1, true, 2, 2, 4, 4);
     check_unmap_end(LSP_DELETE, 1, 4, 6);
+}
+
+// Checks that the offset `offset` maps back nearest through the `count`
+// edits to `to`.
+static void check_unmap_near(const Lsp_Edit *edits, s64 count, s64 offset, s64 to) {
+    s64 o = offset;
+    CHECK(lsp_edits_unmap_near(edits, count, &o));
+    CHECK_EQ(o, to);
+}
+
+TEST(lsp_edits_unmap_near) {
+    // An insert of 5 bytes at 10: inside them, or just past them, is where
+    // they were typed; before, it stays; after, it moves back.
+    const Lsp_Edit insert[] = {{10, 10, 5}};
+    check_unmap_near(insert, 1, 12, 10);
+    check_unmap_near(insert, 1, 15, 10);
+    check_unmap_near(insert, 1, 20, 15);
+    check_unmap_near(insert, 1, 8, 8);
+    check_unmap_near(insert, 1, 10, 10);
+    // [10, 13) replaced by 2 bytes: inside them is the replaced bytes'
+    // start, just past them their end.
+    const Lsp_Edit replace[] = {{10, 13, 2}};
+    check_unmap_near(replace, 1, 11, 10);
+    check_unmap_near(replace, 1, 12, 13);
+    check_unmap_near(replace, 1, 14, 15);
+    // Two edits, the last first: 14 is in the 2 bytes typed at 13, which
+    // was 10 before the 3 bytes typed at 0.
+    const Lsp_Edit two[] = {{0, 0, 3}, {13, 13, 2}};
+    check_unmap_near(two, 2, 14, 10);
+    check_unmap_near(two, 2, 2, 0);
+    // [10, 13) deleted: at the deletion, before the bytes deleted, as
+    // lsp_edits_unmap_end keeps it; after, moved back.
+    const Lsp_Edit deleted[] = {{10, 13, 0}};
+    check_unmap_near(deleted, 1, 10, 10);
+    check_unmap_near(deleted, 1, 11, 14);
+    // No edits: as it is. A negative offset has no place.
+    check_unmap_near(nullptr, 0, 7, 7);
+    s64 o = -1;
+    CHECK(!lsp_edits_unmap_near(insert, 1, &o));
+    CHECK_EQ(o, -1);
 }
 
 TEST(lsp_edits_map_whole) {

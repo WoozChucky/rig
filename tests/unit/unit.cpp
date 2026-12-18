@@ -1341,5 +1341,6 @@ int main(int argc, char **argv) {
 #include "test_lsp_checks.cpp"
 #include "test_lsp_diagnostics.cpp"
 #include "test_lsp_navigation.cpp"
+#include "test_lsp_completion.cpp"
 #include "test_lsp_check.cpp"
 #include "test_jobs.cpp"

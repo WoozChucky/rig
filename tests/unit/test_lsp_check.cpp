@@ -607,7 +607,7 @@ TEST(lsp_check_lean_read_only) {
         CHECK(!string_eq(kind, str("local")) && !string_eq(kind, str("parameter")));
         CHECK(!json_get(d, "scope"));
     }
-    // print's declaration, with its parameters' texts for signature help.
+    // print's declaration, with its parameters' texts.
     s64 print = lsp_check_declaration(index, print_rig, "print");
     CHECK(print >= 0);
     Json *parameters = json_get(index_item(declarations, print), "parameters");

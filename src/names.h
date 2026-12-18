@@ -120,10 +120,14 @@
 // around it, and the declarations it holds, each with the place it's
 // visible from. A scope's range is its owner's (Kept_Scope): a
 // procedure's body's for its parameters (its own, for one with no body), a
-// for's or a while's body's for its own, a defer's statement's, and an
-// enum's, a block's or a case's own; owners of one range are one scope (a
-// procedure's default values' and its body's, a shadow's too, and a
-// defer's and its block's). A body's outermost scope is in the top level,
+// for's or a while's body's for its own, a defer's statement's, a case's,
+// and its block's (a tagged union's `case;` scopes its block), from its
+// 'case' on to the next case's 'case', the last case's to the switch's
+// '}' (text typed after a case's last statement is in the case), and an
+// enum's or any other block's own; owners of one range are one scope (a
+// procedure's default values' and its body's, a shadow's too, a defer's
+// and its block's, and a case's and its block's). A body's outermost
+// scope is in the top level,
 // and so is an enum's, whose members' values see nothing else. Nothing of
 // an instance is kept: its generic's shadow stands for its code. A
 // parameter, a shadow's binding, a #modify block's variable, a for's
