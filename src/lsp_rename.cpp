@@ -323,14 +323,43 @@ static bool lsp_scope_holds(const Lsp_Index *x, s32 scope, String name, s32 *oth
     return false;
 }
 
+// The procedure, struct or union that parameter `p` of `x` is a parameter
+// of: the innermost one of its file whose range holds p's name, or -1.
+static s32 lsp_parameter_holder(const Lsp_Index *x, s32 p) {
+    const Lsp_Index_Declaration *decl = &x->declarations[p];
+    s32 holder = -1;
+    for (s64 i = 0; i < x->declarations.count; i++) {
+        const Lsp_Index_Declaration *h = &x->declarations[i];
+        if (h->kind != LSP_DECL_PROCEDURE && h->kind != LSP_DECL_STRUCT && h->kind != LSP_DECL_UNION) continue;
+        if (h->file != decl->file || decl->at < h->start || decl->at >= h->end) continue;
+        if (holder < 0 || h->start >= x->declarations[holder].start) holder = (s32)i;
+    }
+    return holder;
+}
+
 // Whether `name` is declared already where declaration `d` is (the SCOPE
 // rule, lsp_rename_clash), *other the declaration, or -1 for an implicit
 // name.
 static bool lsp_scope_clash(const Lsp_Index *x, s32 d, String name, s32 *other) {
     const Lsp_Index_Declaration *decl = &x->declarations[d];
     *other = -1;
-    // A field's and an enum's member's are the member rule's.
-    if (decl->kind == LSP_DECL_FIELD || decl->kind == LSP_DECL_ENUM_MEMBER) return false;
+    // A field of a generic struct or union: its parameters, `Box :: struct
+    // (T: Type) { v: T; }`, are declared beside its fields, so v renamed T
+    // would be T twice. Any other member's are the member rule's.
+    if (decl->kind == LSP_DECL_FIELD) {
+        for (s64 i = 0; i < x->declarations.count; i++) {
+            const Lsp_Index_Declaration *p = &x->declarations[i];
+            if (p->kind != LSP_DECL_PARAMETER || p->file != decl->file || !string_eq(p->name, name)) continue;
+            s32 holder = lsp_parameter_holder(x, (s32)i);
+            if (holder < 0 || x->declarations[holder].kind == LSP_DECL_PROCEDURE) continue;
+            if (decl->at >= x->declarations[holder].start && decl->at < x->declarations[holder].end) {
+                *other = (s32)i;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (decl->kind == LSP_DECL_ENUM_MEMBER) return false;
     if (decl->visibility != LSP_VISIBILITY_NONE) {
         // The module's top level, every file's, and Preload's public names,
         // which no top-level declaration may take. One in an #if branch not
@@ -482,20 +511,6 @@ static bool lsp_using_ambiguous(const Lsp_Index *x, s32 file, s64 offset, s32 d,
     }
     array_free(&structs);
     return ambiguous;
-}
-
-// The procedure, struct or union that parameter `p` of `x` is a parameter
-// of: the innermost one of its file whose range holds p's name, or -1.
-static s32 lsp_parameter_holder(const Lsp_Index *x, s32 p) {
-    const Lsp_Index_Declaration *decl = &x->declarations[p];
-    s32 holder = -1;
-    for (s64 i = 0; i < x->declarations.count; i++) {
-        const Lsp_Index_Declaration *h = &x->declarations[i];
-        if (h->kind != LSP_DECL_PROCEDURE && h->kind != LSP_DECL_STRUCT && h->kind != LSP_DECL_UNION) continue;
-        if (h->file != decl->file || decl->at < h->start || decl->at >= h->end) continue;
-        if (holder < 0 || h->start >= x->declarations[holder].start) holder = (s32)i;
-    }
-    return holder;
 }
 
 // lsp_visible_named's names `names` at `at` of file `file` of `x`, into

@@ -289,12 +289,14 @@ Lsp_Refusal_Kind lsp_rename_name(String name);
 //   parameter's, the scopes its procedure's parameters are in: its body's
 //   and its #modify block's), or an implicit name of it (`other` -1); a
 //   parameter or a generic struct's field of the top-level declaration
-//   that holds a parameter; for a top-level declaration, any top-level
-//   declaration of its module, of any file and any visibility (a scope's
-//   top level is one set of names, spec 4.6; two files' #scope_file
-//   names, which never meet, are refused too, stricter than the spec), and
-//   Preload's public ones, which no top-level declaration may take. One in
-//   an #if branch not taken is left to the new name's findings.
+//   that holds a parameter; for a generic struct's or union's field, its
+//   parameters, declared beside its fields; for a top-level declaration,
+//   any top-level declaration of its module, of any file and any
+//   visibility (a scope's top level is one set of names, spec 4.6; two
+//   files' #scope_file names, which never meet, are refused too, stricter
+//   than the spec), and Preload's public ones, which no top-level
+//   declaration may take. One in an #if branch not taken is left to the
+//   new name's findings.
 // - MEMBER, at d's name, `other` the member, `owner` the struct or enum:
 //   for a field, any member of the new name, at any depth of `using`
 //   fields, of its struct or union or of any that reaches it through

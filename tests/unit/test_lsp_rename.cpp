@@ -1107,6 +1107,10 @@ TEST(lsp_rename_clash_scope) {
               "SCOPE main.rig:5:9 other b main.rig:5:17");
     CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 16), "x"),
               "SCOPE main.rig:6:16 other x main.rig:6:27");
+    // And the other way: the generic struct's field against its parameter,
+    // declared beside it (x renamed T would be T twice).
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 6, 27), "T"),
+              "SCOPE main.rig:6:27 other T main.rig:6:16");
     lsp_index_free(x);
 
     // size renamed limit, which a top-level #if branch not taken declares:
@@ -1127,6 +1131,18 @@ TEST(lsp_rename_clash_scope) {
     if (size >= 0) lsp_rename_findings(&a, x, size, str("limit"), false, texts, &hits);
     CHECK_STR(rename_hits_text(&a, x, texts, hits), "WRITTEN_IF main.rig:2:13");
     array_free(&hits);
+    lsp_index_free(x);
+
+    // A local of a for's body against the for's implicit it, which no
+    // declaration is: other -1 (the server's lsp_rename_name refuses it as
+    // predeclared first).
+    if (!rename_program(&a, "scope_implicit", "main :: () { for 0..3 { k := it; } }\n", &x, &texts)) {
+        arena_free(&a);
+        return;
+    }
+    CHECK_EQ(x->diagnostics.count, 0);
+    CHECK_STR(rename_clash_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 1, 25), "it"),
+              "SCOPE main.rig:1:25");
     lsp_index_free(x);
     arena_free(&a);
 }
