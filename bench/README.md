@@ -11,19 +11,19 @@ bin/rig build bench/bench.rig -o bench/.out/bench
 bench/.out/bench [FILTER] [--runs N] [--rig PATH]
 ```
 
-(`bin\rig.exe` and `bench\.out\bench.exe` on Windows.) `FILTER` keeps the pairs whose names contain it; `--runs N` sets the number of timed runs (5 without it); `--rig PATH` is the rig to build with (`bin/rig` without it). The programs are built in `bench/.out/`, which git ignores. The driver exits with 1 if a build or a run failed, or a pair's programs printed different things, 2 for a command line it doesn't take, and 0 otherwise. A full run takes a few minutes.
+(`bin\rig.exe` and `bench\.out\bench.exe` on Windows.) `FILTER` keeps the pairs whose names contain it; `--runs N` sets the number of timed runs (5 without it); `--rig PATH` is the rig to build with (`bin/rig` without it). The programs are built in `bench/.out/`, which git ignores. The driver exits with 1 if a build or a run failed, a pair's programs printed different things, a tool it needs is missing, or `FILTER` matches no pair, 2 for a command line it doesn't take or when it isn't run from the repository's root, and 0 otherwise. A full run takes a few minutes.
 
 For each pair, the driver builds three programs:
 
 - `NAME-rig`: `NAME.rig`, built by `rig build --optimize`.
 - `NAME-rig-nbc`: the same with `--no-bounds-checks` added.
-- `NAME-c`: `NAME.c`, compiled by the pinned clang at `-O2` and linked exactly as a Rig program is, with rig's own linker and the runtime files and C library rig links with (the command line is rig's, from `src/link.cpp`). Both sides so use the same C runtime.
+- `NAME-c`: `NAME.c`, compiled by the pinned clang at `-O2` and linked exactly as a Rig program is, with rig's own linker and the runtime files and C library rig links with (the command line is rig's, from `src/link.cpp`). So both sides use the same C runtime.
 
 Each build is timed three times and its mean taken; C's build time is the compile and the link. Each program is then run once, untimed, and `--runs` times timed, the three programs taking turns, so that a machine that slows as it warms slows each alike. The three programs' output must be the same, but for line endings and a `time` line; if it isn't, the pair's row says `MISMATCH` and shows the first lines that differ.
 
 ## The pairs
 
-Each pair's size is fixed in its source, so that C runs for about a second (`files`, less).
+Each pair's size is fixed in its source, so that C runs for about a second on the Windows run below (`files`, less; the C runs under WSL take 570 to 705 ms).
 
 | pair | what it does |
 |---|---|
@@ -46,7 +46,7 @@ The C half of `nbody`, `sort` and `table` copies what Basic does: the algorithm,
 pair       rig     c        rig           rig -nbc      c            run   -nbc  build
 ```
 
-- **build, rig and c**: the mean time to build the Rig program and the C one.
+- **build, rig and c**: the mean time to build the Rig program and the C one. The two are not like for like: rig always writes debug information (spec 10.7), where the C side is compiled without `-g`, and the C side starts two processes, the compile and then the link, where rig starts one.
 - **run**: the mean time, in milliseconds, of a run of the Rig program, of the one built with `--no-bounds-checks`, and of the C one, each with its spread: the population standard deviation as a percentage of the mean.
 - **Rig / C**: the ratios, Rig's over C's: of the runs, of the `-nbc` runs, and of the builds. Below 1 means Rig is faster, above 1 slower.
 
@@ -58,6 +58,7 @@ When a program prints a line `time MILLISECONDS` of its own, the time of its hot
 - A laptop throttles as it heats, and shares its power; the turns the driver takes are there to spread that evenly, not to remove it.
 - WSL is a virtual machine; its timings are not those of Linux on the machine itself.
 - The spreads in the two runs below differ. Under Windows they range from 1.7% to 16.6%; the highest of each pair are `files` 16.6% (C), `strings` 12.1% (Rig with `-nbc`), `nbody` 9.4% (Rig) and `table` 7.6% (C), while `sort`'s are 1.7 to 2.7%. Under WSL they range from 0.4% to 10.4%: `files`' Rig run is 10.4% and `strings`' Rig run 6.4%, and every other is 3.7% or less. Earlier runs, not kept, showed `sort` under WSL much noisier, with spreads of 37 to 48%, plausibly from first-touch page faults on its 144 MB.
+- Part of a ratio may not come from code generation. Rig's optimised code is marked as knowing none of the C library's functions, as clang's `-fno-builtin` does (spec 10.2), and Basic's `sqrt` is a call into C; clang keeps its library builtins, so `sqrt` in `nbody` can be one instruction, and a loop that zeroes bytes can become a `memset`.
 - Treat a difference of a few percent, and a ratio next to a spread of the same size, as nothing. Run it again, with more `--runs`.
 
 `bench_test`, in the test runner, runs `rig check` on every `bench/*.rig`, which type-checks it and builds and runs nothing, and then `rig test bench/bench.rig`, which builds the driver's own `#test`s and runs them. The C halves are not checked. Nothing is run or timed in CI.

@@ -7920,10 +7920,10 @@ static const char *ALL_SHAPE = "all T ms  L lines, R lines/s\n";
 // rig build tests/run/NAME.rig -o .build/tests/report-NAME, NAME a program
 // that imports nothing, or, when `basic`, Basic alone: exit 0, nothing on
 // stderr, and stdout the report alone: one block, every phase but
-// optimising (rig build of a file is never optimised), adding up, its #run
-// time at least `least_run` hundredths of a millisecond, and its lines
-// NAME.rig's and Preload's, which every program imports (spec 2.14), and
-// Basic's when it imports it. Basic's thousands of lines make the program
+// optimising (rig build of a file is not optimised without --optimize),
+// adding up, its #run time at least `least_run` hundredths of a millisecond,
+// and its lines NAME.rig's and Preload's, which every program imports (spec
+// 2.14), and Basic's when it imports it. Basic's thousands of lines make the program
 // large (report_read's `large`). {} when it is, otherwise why not.
 static String report_test(Arena *a, String rig, const char *name, s64 least_run, bool basic) {
     String source = string_printf(a, "tests/run/%s.rig", name);

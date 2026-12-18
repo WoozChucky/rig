@@ -317,7 +317,7 @@ run_pair :: (tools: Tools, name: string, runs: int) -> Row {
     for kind: int.[RIG, RIG_NBC] {
         differ, from_rig, from_c := first_difference(outputs[kind], outputs[C]);
         if differ {
-            row.failure = tprint("MISMATCH: {} / {}", from_rig, from_c);
+            row.failure = tprint("MISMATCH ({}): {} / {}", KINDS[kind], from_rig, from_c);
             return row;
         }
     }
@@ -409,10 +409,31 @@ time_build :: (command: string, second: string, name: string, label: string) -> 
 // The failure of a pair's program that ended with status, which is
 // printed with what the program printed, and said in its row.
 run_failure :: (name: string, kind: int, status: int, output: string) -> string {
-    failure := tprint("{}-{} exited {}", name, KINDS[kind], exit_code(status));
+    failure := tprint("{}-{} exited {}", name, KINDS[kind], exit_code_text(status));
     print("{}: {}; its output:\n{}\n", name, failure, trim_right(output));
     free(output.data);
     return failure;
+}
+
+// An exit code as it is shown: on Windows, one outside 0 to 255 is a
+// status such as 0xC0000005 (access violation), in eight hex digits as the
+// test runner shows them; any other is decimal.
+exit_code_text :: (status: int) -> string {
+    code := exit_code(status);
+    #if OS == .WINDOWS {
+        if code < 0 || code > 255 {
+            value := code & 0xFFFFFFFF;
+            digits : [8]u8;
+            for 0..7 {
+                digits[7 - it] = "0123456789ABCDEF"[(value >> (it * 4)) & 15];
+            }
+            text : string;
+            text.data = digits.data;
+            text.count = 8;
+            return tprint("0x{}", text);
+        }
+    }
+    return tprint("{}", code);
 }
 
 // A program's exit code, from the status run_command_with_output gives:
@@ -702,6 +723,17 @@ test_mean_and_spread :: (t: *Test_State) #test {
 
 test_ratio_text :: (t: *Test_State) #test {
     expect_equal(t, ratio_text(1020, 985), "1.04");
+}
+
+test_exit_code_text :: (t: *Test_State) #test {
+    #if OS == .WINDOWS {
+        expect_equal(t, exit_code_text(3), "3");
+        expect_equal(t, exit_code_text(-1073741819), "0xC0000005");
+        expect_equal(t, exit_code_text(256), "0x00000100");
+    } else {
+        expect_equal(t, exit_code_text(3 * 256), "3");
+        expect_equal(t, exit_code_text(11), "139");
+    }
 }
 
 test_parse_arguments :: (t: *Test_State) #test {

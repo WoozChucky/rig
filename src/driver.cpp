@@ -12,15 +12,15 @@
 // (tests/unit/interpret_mode.cpp).
 //
 // rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize]
-// [--quiet] [--link FILE]... [--dynamic NAME]... reads the file (by default build.rig
-// in the current directory), once OUTPUT is known not to name a directory
-// (out/, ., ..) and each --link file to be readable, then Preload, the
-// module every program imports (spec 2.14), then the files they #load and
-// the modules they #import, lexes, parses and checks them, and stops there
-// with the diagnostics on stderr if anything was wrong (exit 1); a Preload
-// it can't find or read stops it before anything is parsed, said alone
-// ("rig: error: ...", compilation_load), and so does rig check. Once an
-// ordinary program has checked with no errors, rig build stops if its
+// [--quiet] [--link FILE]... [--dynamic NAME]... reads the file (by default
+// build.rig in the current directory), once OUTPUT is known not to name a
+// directory (out/, ., ..) and each --link file to be readable, then Preload,
+// the module every program imports (spec 2.14), then the files they #load
+// and the modules they #import, lexes, parses and checks them, and stops
+// there with the diagnostics on stderr if anything was wrong (exit 1); a
+// Preload it can't find or read stops it before anything is parsed, said
+// alone ("rig: error: ...", compilation_load), and so does rig check. Once
+// an ordinary program has checked with no errors, rig build stops if its
 // executable's path is a directory already (exit 1), only a directory
 // itself: a link to one is left to the linker. Then it finds the files of
 // every C library the program declares (#library, #system_library: spec 7.6)
@@ -66,9 +66,9 @@
 // A build program (spec 7.9) is a program that reaches the Compiler module
 // and declares no procedure called main (ast_is_build_program): it builds
 // others, and is no executable itself. rig build checks it as any program,
-// refuses -o, --no-bounds-checks, --optimize and --dynamic for it, since
-// its build options decide what they would, and --link, which no workspace can take
-// yet (exit 2), and runs its top-level #runs, which make workspaces
+// refuses -o, --no-bounds-checks, --optimize and --dynamic for it, since its
+// build options decide what they would, and --link, which no workspace can
+// take yet (exit 2), and runs its top-level #runs, which make workspaces
 // through the Compiler module's procedures (compiler_module.h). A
 // workspace's libraries are chosen by the default rule and its build
 // options' dynamic names, judged as --dynamic's words are, and one whose
@@ -1528,18 +1528,18 @@ static int build_workspaces(Compilation *c, Array<Report_Block> *report) {
 // rig build's steps on c, in order; returns the exit code, c left for the
 // caller to free. A program with errors has them printed, exit 1, whatever
 // the command line says. A build program (spec 7.9) then refuses -o,
-// --no-bounds-checks, --optimize and --dynamic, since its build options decide what
-// they would (a workspace's libraries are chosen by the default rule and
-// its build options' dynamic names), and --link, since its workspaces have
-// no way to be given one yet (exit 2, said for the first of them given
-// alone, in the order -o, --no-bounds-checks, --optimize, --link, --dynamic), before
-// anything runs. An ordinary program whose executable, `output` or
-// by default NAME.exe or NAME (executable_path), is a directory already is
-// refused there too (exit 1), before its top-level #runs run, rather than
-// the linker failing on it once the program has compiled: only a directory
-// itself (os_file_kind, which doesn't follow links), as a link to one at
-// that path is left to the linker, which says it can't write the program.
-// Its libraries are then found and chosen static or dynamic, by the
+// --no-bounds-checks, --optimize and --dynamic, since its build options
+// decide what they would (a workspace's libraries are chosen by the default
+// rule and its build options' dynamic names), and --link, since its
+// workspaces have no way to be given one yet (exit 2, said for the first of
+// them given alone, in the order -o, --no-bounds-checks, --optimize, --link,
+// --dynamic), before anything runs. An ordinary program whose executable,
+// `output` or by default NAME.exe or NAME (executable_path), is a directory
+// already is refused there too (exit 1), before its top-level #runs run,
+// rather than the linker failing on it once the program has compiled: only a
+// directory itself (os_file_kind, which doesn't follow links), as a link to
+// one at that path is left to the linker, which says it can't write the
+// program. Its libraries are then found and chosen static or dynamic, by the
 // --dynamic words in `dynamic` (compilation_choose_linking): one not found
 // or whose dynamic file can't be linked as it is, a --dynamic mistake, or
 // two libraries that would be copied as one name, stops the build before
@@ -1674,32 +1674,31 @@ static bool links_readable(Arena *a, Array<String> links) {
 
 // rig build's command line: the words after "build", [FILE.rig] [-o OUTPUT]
 // [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... [--dynamic
-// NAME]..., in
-// any order; --quiet leaves out the report (build), and a build program may
-// be given it, as it isn't a build option. Each --link names an object file
-// or a static library to link into the program after its own object, in
-// the order given (emit_and_link; spec 10.1, 10.6), any number of times,
-// the same file twice included, as the linker takes it. Each --dynamic
-// names a library, or `all`, to link dynamically (choose_linking), any
-// number of times, the same word twice included: whether the program has
+// NAME]..., in any order; --quiet leaves out the report (build), and a build
+// program may be given it, as it isn't a build option. Each --link names an
+// object file or a static library to link into the program after its own
+// object, in the order given (emit_and_link; spec 10.1, 10.6), any number of
+// times, the same file twice included, as the linker takes it. Each
+// --dynamic names a library, or `all`, to link dynamically (choose_linking),
+// any number of times, the same word twice included: whether the program has
 // such a library is known only once it has checked. Returns the exit code;
 // 2 with the usage for a malformed line (two files, -o, --link or
 // --dynamic with no name or an empty one, -o twice, --no-bounds-checks
-// twice, --optimize twice, --quiet twice, or rig check's --stdin-for anywhere, -o's, --link's
-// and --dynamic's names included: a build is of the files on disk, and the
-// word is a mistake for rig check, not a file's name). With no file, it
-// builds build.rig in the current directory, the build program's usual
-// name (spec 7.9), and says when there's none (exit 1). A source not
-// ending in .rig is refused (source_named_rig), and so is an output ending
-// in .rig: it's a mistake for the source's name, and the linker would
-// overwrite the source with the program. So is an output that names a
-// directory, its last name none, "." or "..", or on Windows only dots and
-// spaces, a dot among them (path_names_directory: out/, out\ and out/... on
-// Windows, .): it names no file to write the program to, and isn't taken
-// for "into that directory". Then each --link file must be one rig can
-// read (exit 1 at the first that isn't, said as a main file that can't be
-// read is), before the program is read: a mistyped name is said at once,
-// not after the program has been compiled for nothing.
+// twice, --optimize twice, --quiet twice, or rig check's --stdin-for
+// anywhere, -o's, --link's and --dynamic's names included: a build is of the
+// files on disk, and the word is a mistake for rig check, not a file's
+// name). With no file, it builds build.rig in the current directory, the
+// build program's usual name (spec 7.9), and says when there's none (exit
+// 1). A source not ending in .rig is refused (source_named_rig), and so is
+// an output ending in .rig: it's a mistake for the source's name, and the
+// linker would overwrite the source with the program. So is an output that
+// names a directory, its last name none, "." or "..", or on Windows only
+// dots and spaces, a dot among them (path_names_directory: out/, out\ and
+// out/... on Windows, .): it names no file to write the program to, and
+// isn't taken for "into that directory". Then each --link file must be one
+// rig can read (exit 1 at the first that isn't, said as a main file that
+// can't be read is), before the program is read: a mistyped name is said at
+// once, not after the program has been compiled for nothing.
 int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
     for (s64 i = 0; i < words.count; i++) {
         if (string_eq(words[i], str("--stdin-for"))) {
@@ -1793,10 +1792,11 @@ int command_build(Arena *a, Array<String> words, void (*print_usage)()) {
 // twice, --stdin-for with no name or an empty one, twice, or with --stdin,
 // or -o: check writes nothing, so there is no output to name, nor
 // --no-bounds-checks or --optimize: it is the program's, which is never
-// lowered, not a #run's code's, nor --quiet: check prints no report to leave out, nor
-// --link or --dynamic: check links nothing), with the usage. The word
-// after --stdin-for is its file whatever it is, as -o's is its output: in
-// --stdin-for --stdin, the file is named --stdin, which isn't a .rig file.
+// lowered, not a #run's code's, nor --quiet: check prints no report to leave
+// out, nor --link or --dynamic: check links nothing), with the usage. The
+// word after --stdin-for is its file whatever it is, as -o's is its output:
+// in --stdin-for --stdin, the file is named --stdin, which isn't a .rig
+// file.
 //
 // It runs rig build's first steps, loading and checking (Compilation), and
 // stops: the program isn't lowered, LLVM and the linker aren't involved,
@@ -1841,7 +1841,8 @@ int command_check(Arena *a, Array<String> words, void (*print_usage)()) {
             from_stdin = true;
         } else if (string_eq(words[i], str("--stdin")) || string_eq(words[i], str("-o")) ||
                    string_eq(words[i], str("--no-bounds-checks")) || string_eq(words[i], str("--optimize")) ||
-                   string_eq(words[i], str("--quiet")) || string_eq(words[i], str("--link")) || string_eq(words[i], str("--dynamic")) || have_path) {
+                   string_eq(words[i], str("--quiet")) || string_eq(words[i], str("--link")) ||
+                   string_eq(words[i], str("--dynamic")) || have_path) {
             print_usage();
             return 2;
         } else {
@@ -2065,18 +2066,18 @@ static int test_steps(Compilation *c, const Test_Target *target, String given, S
 
 // rig test's command line: the words after "test", TARGET [FILTER]
 // [--no-bounds-checks] [--optimize] [--link FILE]... [--dynamic NAME]..., as
-// rig build takes the last four. TARGET is a .rig file, a program's main file, or a
-// directory with a module.rig, or such a module.rig: that module, tested
-// through an import of it (test_target_of_module). The filter is any other
-// word not starting with '-', once, and goes to the test program as it is.
-// Returns the exit code; 2 with the usage for a malformed line (no target,
-// a second filter, --no-bounds-checks or --optimize twice, --link or --dynamic with no
-// name or an empty one, or any other word starting with '-', --stdin-for or
-// --verbose say, which no target or filter does), and 2 with a message of
-// its own for -o and --quiet, which a test has no use for: the program is
-// written to .build, and rig test prints no report. Then each --link file
-// must be readable (exit 1). A target that is neither a .rig file nor a
-// directory is refused (1). The rest is test_steps.
+// rig build takes the last four. TARGET is a .rig file, a program's main
+// file, or a directory with a module.rig, or such a module.rig: that module,
+// tested through an import of it (test_target_of_module). The filter is any
+// other word not starting with '-', once, and goes to the test program as it
+// is. Returns the exit code; 2 with the usage for a malformed line (no
+// target, a second filter, --no-bounds-checks or --optimize twice, --link or
+// --dynamic with no name or an empty one, or any other word starting with
+// '-', --stdin-for or --verbose say, which no target or filter does), and 2
+// with a message of its own for -o and --quiet, which a test has no use for:
+// the program is written to .build, and rig test prints no report. Then each
+// --link file must be readable (exit 1). A target that is neither a .rig
+// file nor a directory is refused (1). The rest is test_steps.
 int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
     String target_word = {}, filter = {};
     bool have_target = false, have_filter = false, bounds_checks = true, optimize = false;
@@ -2099,9 +2100,10 @@ int command_test(Arena *a, Array<String> words, void (*print_usage)()) {
         } else if (string_eq(word, str("--optimize")) && !optimize) {
             optimize = true;
         } else if (word.count && word.data[0] == '-') {
-            // --no-bounds-checks or --optimize twice, or a word that is no option of rig
-            // test's, rig check's --stdin-for, say, or a misspelt one: never
-            // a target or a filter, which would only hide the mistake.
+            // --no-bounds-checks or --optimize twice, or a word that is no
+            // option of rig test's, rig check's --stdin-for, say, or a
+            // misspelt one: never a target or a filter, which would only
+            // hide the mistake.
             print_usage();
             status = 2;
         } else if (!have_target) {
