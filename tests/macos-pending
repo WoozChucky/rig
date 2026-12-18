@@ -59,7 +59,6 @@ unit the_temporary_allocator_while_compiling
 unit touching_reserved_addresses_faults
 unit written_clash_compares_files
 
-test a #run can't call a function of a --link file
 test a #run whose library's stack cookie check fails ends the compiler
 test a build a #run ends with exit() prints no report
 test a build program's report: its own phases, each workspace's, then all
@@ -470,7 +469,6 @@ test rig lsp-check tests/run/run_constants
 test rig lsp-check tests/run/run_globals
 test rig lsp-check tests/run/run_tables
 test rig lsp-check tests/run/system_library
-test rig test links a --link file into the test program
 test tests/bindings/absolute_path
 test tests/bindings/anonymous_named
 test tests/bindings/anonymous_named_clash
@@ -552,8 +550,6 @@ test tests/run/basic_file_utf8
 test tests/run/basic_math_generic
 test tests/run/basic_print_while_compiling
 test tests/run/basic_table_keys
-test tests/run/c_by_value
-test tests/run/c_callbacks
 test tests/run/context
 test tests/run/context_callback
 test tests/run/context_top_level_run

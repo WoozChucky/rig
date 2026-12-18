@@ -12140,12 +12140,12 @@ static String library_separators_test(Arena *a, String rig, bool dynamic) {
     }
     // M, the module's directory as rig names it, then the files library_find
     // looks for: foo.lib and foo.dll on Windows, libfoo.a and libfoo.so on
-    // Linux.
+    // Linux, libfoo.a and libfoo.dylib on macOS.
     String m = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
     m = path_join(a, path_join(a, m, str("modules")), str("foo"));
     char s = HOST_IS_WINDOWS ? '\\' : '/';
     const char *static_file = HOST_IS_WINDOWS ? "foo.lib" : "libfoo.a";
-    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : "libfoo.so";
+    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : HOST_IS_MACOS ? "libfoo.dylib" : "libfoo.so";
     String err = string_printf(a,
                                STR_FMT "%cmodule.rig:1:17: error: there's no library '" STR_FMT "%clib%cfoo' "
                                "(looked for " STR_FMT "%clib%c%s and " STR_FMT "%clib%c%s)\n"
