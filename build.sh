@@ -47,10 +47,18 @@ if [ "$SYSTEM" = Darwin ]; then
     fi
     export SDKROOT
     MACOS_MIN=-mmacosx-version-min=14.0
+    # clang on arm64 macOS makes no unwind tables when exceptions are off,
+    # and with -g it then puts the call frame information of thunk.cpp's
+    # assembly in __debug_frame, which no unwinder reads: a debugger, a
+    # crash report or _Unwind_Backtrace couldn't step through the thunk.
+    # Unwind tables for every function, as clang makes by default on Linux,
+    # put it in __eh_frame.
+    UNWIND=-funwind-tables
     JOBS=$(sysctl -n hw.ncpu)
 else
     LLVM="${RIG_LLVM_DIR:-deps/llvm-linux}"
     MACOS_MIN=
+    UNWIND=
     JOBS=$(nproc)
 fi
 OPT=-O0
@@ -152,7 +160,7 @@ STAMP="$STAMP -DRIG_COMMIT_DATE=\"$COMMIT_DATE\" -DRIG_BUILD=\"$BUILD\""
 # theirs.
 MBEDTLS=third_party/mbedtls
 MBEDTLS_PUBLIC="-isystem $MBEDTLS/include -isystem $MBEDTLS/tf-psa-crypto/include -isystem $MBEDTLS/tf-psa-crypto/drivers/builtin/include"
-FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra $MACOS_MIN -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
+FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra $MACOS_MIN $UNWIND -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
 # The LLVM components Rig uses: the IR (core), the optimiser's pipelines
 # (passes), run when a build asks to be optimised, and the targets that turn
 # it into object files: x86-64's everywhere, and on macOS AArch64's, the

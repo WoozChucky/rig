@@ -3238,8 +3238,8 @@ TEST(thunk_unwinds_through_the_thunk) {
     }
 }
 
-// The thunks are x86-64's: on another processor (arm64) the two tests of
-// their registers below skip.
+// The two tests of the thunks' registers below are written for each
+// processor's own: x86-64's, then macOS arm64's; on another host they skip.
 #if defined(__x86_64__)
 
 // The thunk's caller's registers, as the caller had them at the call or as
@@ -3434,14 +3434,163 @@ TEST(thunk_keeps_the_callers_registers) {
     for (s64 i = 0; i < THUNK_TEST_KEPT; i++) CHECK_EQ(kept[i], expected[i]);
 }
 
-#else
+#elif THUNK_ARM64
+
+// The thunk's caller's registers, as the caller had them at the call or as
+// an unwinder recovers them from inside the callee: x19, which the thunk
+// saved, x29, the frame record's, and its stack pointer and return address,
+// which the thunk's frame gives.
+struct Thunk_Test_Registers {
+    u64 x19, x29, sp, pc;
+};
+
+// The value thunk_unwinds_the_callers_registers gives x19 for the call.
+static const u64 THUNK_TEST_X19 = 0x0123456789ABCDEF;
+
+// thunk_test_unwind's walk through the frames.
+struct Thunk_Test_Unwind {
+    Thunk_Test_Registers *out;
+    bool past_the_thunk;  // the thunk's frame is behind: this one is its caller's
+};
+
+// _Unwind_Backtrace's callback, once for each frame from the innermost out:
+// past the thunk's frame, its caller's registers, in DWARF's numbering (19
+// is x19, 29 x29). _Unwind_GetCFA gives the caller's stack pointer.
+static _Unwind_Reason_Code thunk_test_unwind_frame(_Unwind_Context *context, void *data) {
+    Thunk_Test_Unwind *unwind = (Thunk_Test_Unwind *)data;
+    if (unwind->past_the_thunk) {
+        unwind->out->x19 = _Unwind_GetGR(context, 19);
+        unwind->out->x29 = _Unwind_GetGR(context, 29);
+        unwind->out->sp = _Unwind_GetCFA(context);
+        unwind->out->pc = _Unwind_GetIP(context);
+        return _URC_END_OF_STACK;  // done: stop the walk
+    }
+    if (_Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(context)) == (void *)rig_thunk_call) {
+        unwind->past_the_thunk = true;
+    }
+    return _URC_NO_REASON;
+}
+
+// Called through the thunk: the thunk's caller's registers, unwound from
+// here with macOS's unwind information. They stay 0 if the walk doesn't
+// reach the thunk's caller.
+static void thunk_test_unwind(Thunk_Test_Registers *out) {
+    Thunk_Test_Unwind unwind = {out, false};
+    _Unwind_Backtrace(thunk_test_unwind_frame, &unwind);
+}
 
 TEST(thunk_unwinds_the_callers_registers) {
-    test_skip("the call thunk is x86-64's");
+    // The thunk's unwind information says where it saved x19 and the frame
+    // record, so an unwinder stepping out of it recovers the caller's, with
+    // the caller's stack pointer and return address: a debugger shows
+    // them, and an exception unwinding through the thunk restores them.
+    //
+    // The call is made from assembly, so the registers noted are the ones
+    // at the call itself. x19 gets THUNK_TEST_X19 for it, x0 the
+    // Thunk_Call, and x21, which the thunk doesn't touch, `noted`: the asm
+    // writes x29, sp and the return address there before the call, and
+    // x19, x29 and sp after it, which the thunk's epilogue must have
+    // restored. The asm names every other register a call may change as
+    // clobbered, so the compiler keeps nothing in them across it.
+    Thunk_Test_Registers unwound = {};
+    u64 noted[6] = {};  // at the call: x29, sp, the return address; after it: x19, x29, sp
+    Thunk_Test_Args args = {};
+    thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)&unwound);
+    Thunk_Call call = {};
+    call.target = (void *)thunk_test_unwind;
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    register u64 *noted_register asm("x21") = noted;
+    register Thunk_Call *call_register asm("x0") = &call;
+    register u64 x19 asm("x19") = THUNK_TEST_X19;
+    asm volatile("str x29, [x21, #0]\n\t"
+                 "mov x9, sp\n\t"
+                 "str x9, [x21, #8]\n\t"
+                 "adr x9, 1f\n\t"  // the return address: the label after the call
+                 "str x9, [x21, #16]\n\t"
+                 "bl _rig_thunk_call\n"
+                 "1:\n\t"
+                 "str x19, [x21, #24]\n\t"
+                 "str x29, [x21, #32]\n\t"
+                 "mov x9, sp\n\t"
+                 "str x9, [x21, #40]"
+                 : "+r"(noted_register), "+r"(call_register), "+r"(x19)
+                 :
+                 : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+                   "x16", "x17", "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19",
+                   "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory",
+                   "cc");
+    array_free(&stack);
+
+    CHECK_EQ(unwound.x19, THUNK_TEST_X19);
+    CHECK_EQ(unwound.x29, noted[0]);
+    CHECK_EQ(unwound.sp, noted[1]);
+    CHECK_EQ(unwound.pc, noted[2]);
+    CHECK_EQ(noted[3], THUNK_TEST_X19);
+    CHECK_EQ(noted[4], noted[0]);
+    CHECK_EQ(noted[5], noted[1]);
 }
 
 TEST(thunk_keeps_the_callers_registers) {
-    test_skip("the call thunk is x86-64's");
+    // The thunk saves x19 and x20 and must leave the other callee-saved
+    // registers alone, x21 to x28 and d8 to d15: the interpreter's
+    // optimised code may keep its state in them across the call. The asm
+    // loads a value of its own into each from kept[] (x9 its address, kept
+    // on the stack across the call), calls the thunk with the Thunk_Call in
+    // x0, and stores each back into kept[]: nothing of the compiler's runs
+    // in between.
+    u64 kept[18], expected[18];
+    for (s64 i = 0; i < 18; i++) expected[i] = kept[i] = 0x1111111111111111 * (u64)(i % 15 + 1);
+    Thunk_Test_Args args = {};
+    thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello");
+    Thunk_Call call = {};
+    call.target = (void *)&strlen;
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    register u64 *kept_register asm("x9") = kept;
+    register Thunk_Call *call_register asm("x0") = &call;
+    asm volatile("str x9, [sp, #-16]!\n\t"
+                 "ldp x19, x20, [x9, #0]\n\t"
+                 "ldp x21, x22, [x9, #16]\n\t"
+                 "ldp x23, x24, [x9, #32]\n\t"
+                 "ldp x25, x26, [x9, #48]\n\t"
+                 "ldp x27, x28, [x9, #64]\n\t"
+                 "ldp d8, d9, [x9, #80]\n\t"
+                 "ldp d10, d11, [x9, #96]\n\t"
+                 "ldp d12, d13, [x9, #112]\n\t"
+                 "ldp d14, d15, [x9, #128]\n\t"
+                 "bl _rig_thunk_call\n\t"
+                 "ldr x9, [sp], #16\n\t"
+                 "stp x19, x20, [x9, #0]\n\t"
+                 "stp x21, x22, [x9, #16]\n\t"
+                 "stp x23, x24, [x9, #32]\n\t"
+                 "stp x25, x26, [x9, #48]\n\t"
+                 "stp x27, x28, [x9, #64]\n\t"
+                 "stp d8, d9, [x9, #80]\n\t"
+                 "stp d10, d11, [x9, #96]\n\t"
+                 "stp d12, d13, [x9, #112]\n\t"
+                 "stp d14, d15, [x9, #128]"
+                 : "+r"(kept_register), "+r"(call_register)
+                 :
+                 : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+                   "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "v0", "v1",
+                   "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+                   "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30",
+                   "v31", "memory", "cc");
+    array_free(&stack);
+
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
+    for (s64 i = 0; i < 18; i++) CHECK_EQ(kept[i], expected[i]);
+}
+
+#else
+
+TEST(thunk_unwinds_the_callers_registers) {
+    test_skip("there's no call thunk for this host");
+}
+
+TEST(thunk_keeps_the_callers_registers) {
+    test_skip("there's no call thunk for this host");
 }
 
 #endif
