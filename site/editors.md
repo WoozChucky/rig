@@ -15,7 +15,7 @@ The setups for Neovim and Helix below are the ones that were checked: Neovim 0.1
 - **The root:** the folder the server finds programs in, the project's: the directory of its `rig.lock`, or of its `build.rig` for a project with no libraries yet, else the repository's. The server checks every program it finds there, and shows the errors of files that aren't open too. A file opened in no folder is checked alone, and its errors show in that file only.
 - **One server for the project:** go to definition opens files of Basic, or of a library in the cache, which are outside the project's folder. The server that checks the project knows them, and answers there too. A second server started for such a file would check it alone, and know nothing of it: Neovim's setup below keeps it from starting one.
 - **Inlay hints:** the server always offers them, the type of each `x := value` declaration after its name. Each editor turns them on in its own way, below.
-- **The log:** the server writes a log to its standard error, each line starting `rig lsp:`: the settings it read, the folders it scans, the checks it runs. Each editor shows it in a place of its own, below.
+- **The log:** the server writes a log to its standard error, each line starting `rig lsp:`: whether it runs compile-time code, a setting whose value is wrong, the folders it scans, the checks it runs. Each editor shows it in a place of its own, below.
 - **Colours:** none. Rig's only grammar is the VS Code extension's, and these editors colour with grammars of their own, which Rig doesn't have; the server sends no colours either. `.rig` files show as plain text, with everything else the server does.
 
 ## Settings
@@ -96,7 +96,7 @@ indent = { tab-width = 4, unit = "    " }
 ```
 
 - `[language-server.rig]` says how to start the server. Helix sends its `config` as `initializationOptions`: it holds the [settings](#settings).
-- `[[language]]` makes `.rig` files the language `rig`, served by `rig lsp`. The root is the directory with `rig.lock` or `build.rig`; with neither, it is Helix's own workspace, the repository `hx` was started in, or the directory it was started in. `comment-token` and `indent` are for Helix's own commands, commenting lines and indenting.
+- `[[language]]` makes `.rig` files the language `rig`, served by `rig lsp`. The root is the outermost directory, within Helix's own workspace, that holds `rig.lock` or `build.rig`; with neither, it is the repository `hx` was started in. Outside a repository, Helix gives the server no folder, and each file is checked alone, as a file opened in no folder is: add a `build.rig` or `rig.lock`, or start `hx` in a repository. `comment-token` and `indent` are for Helix's own commands, commenting lines and indenting.
 - `hx --health rig` says whether Helix finds `rig`.
 
 The inlay hints show with this in `config.toml`, in the same folder:
@@ -146,7 +146,7 @@ The second says how to start the server, with the [settings](#settings) in `init
 }
 ```
 
-With LSP older than 2.10, the same `"rig"` object goes under `"clients"` in `LSP.sublime-settings` (Preferences: LSP Settings).
+With LSP 2.9, the same `"rig"` object goes under `"clients"` in `LSP.sublime-settings` (Preferences: LSP Settings). LSP before 2.9 reads `initializationOptions` there, not `initialization_options`, and leaves the settings out otherwise: `runCompileTimeCode` then stays `true`.
 
 The root is the window's folders: open the project's folder (File > Open Folder..., or `subl .` in it).
 
