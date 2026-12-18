@@ -1274,6 +1274,41 @@ TEST(os_file_kind_of_each) {
     arena_free(&a);
 }
 
+TEST(os_reaches_paths_past_path_max) {
+    // A path of 3300 bytes, past macOS's PATH_MAX of 1024 (Linux's 4096 is
+    // past it), as a library's files in the cache can be: made, written,
+    // read, listed, renamed and removed, the same on every system.
+    Arena a = arena_make();
+    String top = str(".build/tests/os/long");
+    CHECK(os_remove_tree(top));
+    String dir = top;
+    char segment[100];
+    memset(segment, 'd', 99);
+    segment[99] = 0;
+    while (dir.count < 3200) dir = string_printf(&a, STR_FMT "/%s", STR_ARG(dir), segment);
+    String file = string_printf(&a, STR_FMT "/f.txt", STR_ARG(dir));
+    CHECK(file.count > 3200);
+    CHECK(os_make_directories(dir));
+    CHECK(os_write_file(file, str("long\n")));
+    CHECK(os_file_kind(file) == FILE_KIND_FILE);
+    String read = {};
+    CHECK(os_read_file(&a, file, &read));
+    CHECK_STR(read, "long\n");
+    Array<String> names = {};
+    CHECK(os_list_directory(&a, dir, &names));
+    CHECK_EQ(names.count, 1);
+    if (names.count == 1) CHECK_STR(names[0], "f.txt");
+    array_free(&names);
+    String moved = string_printf(&a, STR_FMT "x", STR_ARG(dir));
+    CHECK(os_rename_directory(dir, moved));
+    read = {};
+    CHECK(os_read_file(&a, string_printf(&a, STR_FMT "/f.txt", STR_ARG(moved)), &read));
+    CHECK_STR(read, "long\n");
+    CHECK(os_remove_tree(top));
+    CHECK(os_file_kind(top) == FILE_KIND_NONE);
+    arena_free(&a);
+}
+
 TEST(os_make_directories_makes_parents) {
     Arena a = arena_make();
     CHECK(os_remove_tree(str(".build/tests/make_directories")));

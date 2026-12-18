@@ -100,6 +100,129 @@ static bool os_fail() {
     return false;
 }
 
+// Paths longer than the system takes in one call. Linux takes 4096 bytes,
+// more than a path rig makes can be (a library's files in the cache are at
+// most 3072 bytes below it). macOS takes 1024 (PATH_MAX), so there a longer
+// path is reached a piece at a time: os_at opens its leading directories,
+// in pieces shorter than PATH_MAX, each with openat from the last, and
+// gives that directory and the rest of the path, which is shorter, for the
+// *at calls below to take from there. A path short enough is AT_FDCWD and
+// itself, and so is every path on Linux. -1 with errno when a piece can't
+// be opened (ENAMETOOLONG for one name longer than PATH_MAX).
+static int os_at(const char *path, const char **rest) {
+    *rest = path;
+#ifdef __APPLE__
+    int dir = AT_FDCWD;
+    while (strlen(*rest) >= PATH_MAX) {
+        const char *at = *rest;
+        size_t cut = 0;  // the last '/' in reach, which ends the piece
+        for (size_t i = 1; i < PATH_MAX - 1; i++) {
+            if (at[i] == '/') cut = i;
+        }
+        if (cut == 0 && at[0] != '/') {
+            if (dir != AT_FDCWD) close(dir);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char piece[PATH_MAX];
+        size_t length = cut == 0 ? 1 : cut;  // "/" alone, for an absolute path's root
+        memcpy(piece, at, length);
+        piece[length] = 0;
+        int next = openat(dir, piece, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int error = errno;
+        if (dir != AT_FDCWD) close(dir);
+        if (next < 0) {
+            errno = error;
+            return -1;
+        }
+        dir = next;
+        at += length;
+        while (*at == '/') at++;
+        *rest = *at ? at : ".";
+    }
+    return dir;
+#else
+    return AT_FDCWD;
+#endif
+}
+
+// Closes os_at's directory, keeping errno: the call made from it failed or
+// didn't, and that's what the caller reports.
+static void os_close_at(int dir) {
+    if (dir < 0) return;  // AT_FDCWD, or none opened
+    int error = errno;
+    close(dir);
+    errno = error;
+}
+
+static int path_open(const char *path, int flags, mode_t mode = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int fd = openat(dir, rest, flags, mode);
+    os_close_at(dir);
+    return fd;
+}
+
+// stat, or with AT_SYMLINK_NOFOLLOW lstat.
+static int path_stat(const char *path, struct stat *st, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fstatat(dir, rest, st, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_mkdir(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = mkdirat(dir, rest, mode);
+    os_close_at(dir);
+    return result;
+}
+
+// unlink, or with AT_REMOVEDIR rmdir.
+static int path_unlink(const char *path, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = unlinkat(dir, rest, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_chmod(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fchmodat(dir, rest, mode, 0);
+    os_close_at(dir);
+    return result;
+}
+
+// renameat, or on macOS with flags renameatx_np (RENAME_EXCL).
+static int path_rename(const char *from, const char *to, [[maybe_unused]] unsigned flags = 0) {
+    const char *from_rest, *to_rest;
+    int from_dir = os_at(from, &from_rest);
+    if (from_dir == -1) return -1;
+    int to_dir = os_at(to, &to_rest);
+    if (to_dir == -1) {
+        os_close_at(from_dir);
+        return -1;
+    }
+#ifdef __APPLE__
+    int result = flags ? renameatx_np(from_dir, from_rest, to_dir, to_rest, flags)
+                       : renameat(from_dir, from_rest, to_dir, to_rest);
+#else
+    int result = renameat(from_dir, from_rest, to_dir, to_rest);
+#endif
+    os_close_at(from_dir);
+    os_close_at(to_dir);
+    return result;
+}
+
 // Has `signal` sent to this process when its parent ends, however that ends:
 // for a child that has no use once nobody reads it. Linux sends it itself
 // (PR_SET_PDEATHSIG). macOS has no such signal: there a thread of the
@@ -160,7 +283,7 @@ static bool os_signal_when_parent_ends(int signal) {
 // *st, or -1 with the reason remembered: for os_read_file and
 // os_file_readable.
 static int open_to_read(Arena *a, String path, struct stat *st) {
-    int fd = open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = path_open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         os_fail();
         return -1;
@@ -258,7 +381,7 @@ bool os_read_stdin(Arena *a, String *out) {
 
 bool os_write_file(String path, String data) {
     Arena scratch = arena_make(1024);
-    int fd = open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = path_open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     arena_free(&scratch);
     if (fd < 0) return os_fail();
     s64 done = 0;
@@ -279,7 +402,7 @@ bool os_write_file(String path, String data) {
 bool os_file_exists(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool exists = stat(string_cstr(&scratch, path), &st) == 0;
+    bool exists = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!exists) os_fail();
     arena_free(&scratch);
     return exists;
@@ -289,7 +412,7 @@ bool os_file_exists(String path) {
 bool os_is_file(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = stat(string_cstr(&scratch, path), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     return there && S_ISREG(st.st_mode);
@@ -304,7 +427,7 @@ bool os_is_file(String path) {
 bool os_file_id(String path, u64 id[3]) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = stat(string_cstr(&scratch, path), &st) == 0;
+    bool ok = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     if (!ok) return false;
@@ -330,7 +453,19 @@ bool os_folds_case(String path) {
     bool folds = false;
     for (;;) {
         errno = 0;
-        long sensitive = pathconf(string_cstr(&scratch, at), _PC_CASE_SENSITIVE);
+        const char *rest;
+        int dir = os_at(string_cstr(&scratch, at), &rest);  // pathconf has no *at call
+        long sensitive = -1;
+        if (dir == AT_FDCWD) {
+            sensitive = pathconf(rest, _PC_CASE_SENSITIVE);
+        } else if (dir >= 0) {
+            int fd = openat(dir, rest, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            if (fd >= 0) {
+                sensitive = fpathconf(fd, _PC_CASE_SENSITIVE);
+                os_close_at(fd);
+            }
+            os_close_at(dir);
+        }
         if (sensitive >= 0) {
             folds = sensitive == 0;
             break;
@@ -402,10 +537,10 @@ String os_fold_case([[maybe_unused]] Arena *a, String path) {
 bool os_make_directory(String path) {
     Arena scratch = arena_make(1024);
     const char *cpath = string_cstr(&scratch, path);
-    bool ok = mkdir(cpath, 0755) == 0;
+    bool ok = path_mkdir(cpath, 0755) == 0;
     if (!ok && errno == EEXIST) {
         struct stat st;
-        ok = stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
+        ok = path_stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
         if (!ok) errno = ENOTDIR;
     }
     if (!ok) os_fail();
@@ -416,7 +551,7 @@ bool os_make_directory(String path) {
 // mkdir itself refuses a name that's taken (EEXIST), whatever is there.
 bool os_make_new_directory(String path, bool *taken) {
     Arena scratch = arena_make(1024);
-    bool ok = mkdir(string_cstr(&scratch, path), 0755) == 0;
+    bool ok = path_mkdir(string_cstr(&scratch, path), 0755) == 0;
     *taken = !ok && errno == EEXIST;
     if (!ok) os_fail();
     arena_free(&scratch);
@@ -438,7 +573,7 @@ static String without_trailing_slashes(String path) {
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = lstat(string_cstr(&scratch, without_trailing_slashes(path)), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, without_trailing_slashes(path)), &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     if (!there) return FILE_KIND_NONE;
@@ -470,11 +605,11 @@ bool os_make_directories(String path) {
 // without RENAME_NOREPLACE.
 static int rename_unless_there(const char *from, const char *to) {
     struct stat st;
-    if (lstat(to, &st) == 0) {
+    if (path_stat(to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         errno = EEXIST;
         return -1;
     }
-    return rename(from, to);
+    return path_rename(from, to);
 }
 
 // renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
@@ -486,7 +621,7 @@ bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
 #ifdef __APPLE__
-    int result = renameatx_np(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_EXCL);
+    int result = path_rename(cfrom, cto, RENAME_EXCL);
     if (result != 0 && (errno == ENOTSUP || errno == EINVAL)) result = rename_unless_there(cfrom, cto);
 #else
     int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
@@ -503,8 +638,8 @@ bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *c_from = string_cstr(&scratch, from), *c_to = string_cstr(&scratch, to);
     struct stat st;
-    if (stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) chmod(c_from, st.st_mode & 07777);
-    bool ok = rename(c_from, c_to) == 0;
+    if (path_stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) path_chmod(c_from, st.st_mode & 07777);
+    bool ok = path_rename(c_from, c_to) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
@@ -589,15 +724,15 @@ bool os_remove_tree(String path) {
     const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
     struct stat st;
     bool ok = true;
-    if (lstat(cpath, &st) != 0) {
+    if (path_stat(cpath, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         ok = errno == ENOENT ? true : os_fail();
     } else if (!S_ISDIR(st.st_mode)) {
-        ok = (unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        ok = (path_unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
     } else {
-        int fd = open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = path_open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ok = fd >= 0 ? empty_directory(&fd) : os_fail();
         if (fd >= 0) close(fd);
-        if (ok) ok = (rmdir(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        if (ok) ok = (path_unlink(cpath, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
     }
     arena_free(&scratch);
     return ok;
@@ -625,7 +760,7 @@ String os_host_name(Arena *a) {
 bool os_file_age(String path, s64 *seconds) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = lstat(string_cstr(&scratch, path), &st) == 0 || os_fail();
+    bool ok = path_stat(string_cstr(&scratch, path), &st, AT_SYMLINK_NOFOLLOW) == 0 || os_fail();
     arena_free(&scratch);
     if (!ok) return false;
     struct timespec now;
@@ -647,8 +782,13 @@ static int compare_strings(const void *x, const void *y) {
 }
 
 bool os_list_directory(Arena *a, String dir, Array<String> *names) {
-    DIR *d = opendir(string_cstr(a, dir));
-    if (!d) return os_fail();
+    int fd = path_open(string_cstr(a, dir), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = fd >= 0 ? fdopendir(fd) : nullptr;
+    if (!d) {
+        os_fail();
+        if (fd >= 0) close(fd);
+        return false;
+    }
     s64 first = names->count;
     while (struct dirent *e = readdir(d)) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;

@@ -5,7 +5,6 @@
 # does a line naming no test: take such a line off, so the list only
 # shrinks.
 
-unit cache_install_writes_the_longest_path_on_either_host
 unit clang_api_missing
 unit every_instruction_of_every_run_test_has_a_line
 unit interp_library_calls_its_dynamic_file
