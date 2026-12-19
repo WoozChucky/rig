@@ -525,6 +525,14 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // input_is_terminal (input.rig) asks it of the standard input handle.
     c_get_console_mode :: (handle: *void, mode: *u32) -> s32 #foreign libc "GetConsoleMode";
 
+    // Reads up to count UTF-16 units that were typed at the console handle
+    // names into buffer, waiting for a line, and writes how many it read to
+    // read: not 0 when it could. Basic passes null for control, the
+    // console's own line editing. Basic's input.rig reads a console's
+    // standard input with it, as UTF-16, where ReadFile would give the
+    // console's code page.
+    c_read_console_w :: (handle: *void, buffer: *u16, count: u32, read: *u32, control: *void) -> s32 #foreign libc "ReadConsoleW";
+
     // GetLastError's ERROR_BROKEN_PIPE: a read from a pipe that is empty
     // and whose every write end is closed, which is the pipe's end.
     C_ERROR_BROKEN_PIPE :: 109;

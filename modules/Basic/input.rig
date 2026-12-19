@@ -94,20 +94,19 @@ read_line :: (allocator: Allocator = context.allocator, loc: Source_Code_Locatio
 
 // Waits for at least a byte of standard input and reads up to
 // buffer.count of them into buffer: how many. 0 at the end, when a read
-// fails, and for an empty buffer, which reads nothing. Bytes the buffer
-// holds already are given first, with no read from the system.
+// fails, and for an empty buffer, which reads nothing. Bytes the shared
+// buffer holds already are given first, with no read from the system;
+// otherwise the buffer is filled and given from, so a read of any size,
+// one byte even, takes whole characters from a Windows console, whose
+// text the shared buffer holds as UTF-8.
 read_input :: (buffer: []u8) -> int {
     if buffer.count <= 0 { return 0; }
-    if input_start < input_end {
-        count := input_end - input_start;
-        if count > buffer.count { count = buffer.count; }
-        copy_memory(buffer.data, *input_buffer[input_start], count);
-        input_start += count;
-        return count;
-    }
-    got := read_from_system(buffer.data, buffer.count);
-    if got < 0 { return 0; }
-    return got;
+    if input_start == input_end && fill_input_buffer() <= 0 { return 0; }
+    count := input_end - input_start;
+    if count > buffer.count { count = buffer.count; }
+    copy_memory(buffer.data, *input_buffer[input_start], count);
+    input_start += count;
+    return count;
 }
 
 // Whether standard input is a terminal, a person typing, rather than a
@@ -171,7 +170,9 @@ copied_to :: (gathered: String_Builder, allocator: Allocator, loc: Source_Code_L
 // before the program waits: the bytes read, 0 at the end, or -1 when the
 // read failed.
 //
-// On Windows a pipe whose writer has closed says so with a failure,
+// On Windows a console is read as UTF-16 and given as UTF-8
+// (read_console, below). A pipe whose writer has closed says so with a
+// failure,
 // ERROR_BROKEN_PIPE, which is its end, not a failure; a program started
 // with no standard input at all, whose handle is null or invalid, is at
 // its end too. One ReadFile asks for at most FILE_PIECE_MAX bytes, as
@@ -182,6 +183,8 @@ read_from_system :: (into: *u8, count: int) -> int {
     #if OS == .WINDOWS {
         handle := c_get_std_handle(C_STD_INPUT_HANDLE);
         if handle == null || cast(int) handle == -1 { return 0; }
+        mode : u32 = 0;
+        if c_get_console_mode(handle, *mode) != 0 { return read_console(handle, into, count); }
         piece := count;
         if piece > FILE_PIECE_MAX { piece = FILE_PIECE_MAX; }
         read : u32 = 0;
@@ -195,6 +198,59 @@ read_from_system :: (into: *u8, count: int) -> int {
             got := cast(int) c_read(0, into, cast(u64) count);
             if got < 0 && c_errno_location().* == C_EINTR { continue; }
             return got;
+        }
+        return -1;
+    }
+}
+
+// Windows' alone: reading a console (read_from_system).
+#if OS == .WINDOWS {
+    // The UTF-16 units one read of a Windows console asks for: 1024, whose
+    // UTF-8 is at most 3072 bytes, 3 a unit, or 4 for a pair of two, so it
+    // always fits the shared buffer read_from_system is given.
+    CONSOLE_UNITS :: 1024;
+    console_units: [CONSOLE_UNITS]u16;
+
+    // The first half of a surrogate pair that ended the last console read,
+    // kept for the next, where its second half is: alone it is no character,
+    // and WideCharToMultiByte would make it U+FFFD. 0 when there is none.
+    console_high_surrogate : u16 = 0;
+
+    // One read of a Windows console, handle, into into, which has room for
+    // count bytes, at least INPUT_BUFFER_SIZE: the text typed, as UTF-8, and
+    // the bytes it took; 0 at the end, -1 when the read failed.
+    //
+    // A console's bytes, read with ReadFile, are in its code page, so café
+    // typed in would come as something else; ReadConsoleW gives what was
+    // typed as UTF-16, which WideCharToMultiByte makes UTF-8, as every other
+    // string Basic gives is. The line comes as the console has it, with \r\n
+    // at its end. Ctrl+Z typed at a line's start, which the console gives as
+    // the unit 26 before that line's \r\n, is the end of the input, as C's
+    // runtime has it; the rest of that read is dropped.
+    read_console :: (handle: *void, into: *u8, count: int) -> int {
+        while true {
+            units := 0;
+            if console_high_surrogate != 0 {
+                console_units[0] = console_high_surrogate;
+                console_high_surrogate = 0;
+                units = 1;
+            }
+            read : u32 = 0;
+            if c_read_console_w(handle, *console_units[units], cast(u32) (CONSOLE_UNITS - units), *read, null) == 0 { return -1; }
+            if units == 0 && read > 0 && console_units[0] == 26 { return 0; }
+            if read == 0 { return 0; }
+            units += cast(int) read;
+            last := console_units[units - 1];
+            if last >= 55296 && last <= 56319 {
+                console_high_surrogate = last;
+                units -= 1;
+            }
+            // A read of a first half alone has nothing to give yet: the next
+            // read brings the second.
+            if units == 0 { continue; }
+            bytes := c_wide_char_to_multi_byte(C_CP_UTF8, 0, *console_units[0], cast(s32) units, into, cast(s32) count, null, null);
+            if bytes <= 0 { return -1; }
+            return cast(int) bytes;
         }
         return -1;
     }
