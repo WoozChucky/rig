@@ -3138,7 +3138,9 @@ static void check_undecided_branches(Checker *c, Ast_If_Directive *first) {
 // never checked. A condition that failed checks no branch, so the locals a
 // branch declares are declared nowhere: the rest of the body says nothing
 // about them (Checker.lost_a_local), the condition's message being the only
-// one; which they are is kept (lose_branch_locals).
+// one; which they are is kept (lose_branch_locals). Such an #if is
+// `failed`, and a #run that reaches it doesn't run (check_run.cpp's walk):
+// with no branch, the body isn't the code that was written (issue #350).
 //
 // In a generic's shadow a condition on T fails, and every branch is
 // checked (check_undecided_branches) before its locals are lost, so an
@@ -3547,7 +3549,11 @@ static String case_key(Type *t, Ast *value) {
 // known while compiling". Neither the pointer's message nor that one is
 // said of a value that needs a #run with no value (has_failed_run), which
 // might have been known; report_member_on_pointer's is, as its value's
-// type is known. Never evaluated at run time.
+// type is known. Never evaluated at run time. A case with no constant (a
+// constant's or an enum member's whose declaration had an error, said
+// there, or one of those messages) leaves lowering nothing to compare
+// with, so a #run that reaches the switch doesn't run (check_run.cpp's
+// walk, issue #350).
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so

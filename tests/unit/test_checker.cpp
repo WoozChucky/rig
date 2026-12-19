@@ -9449,6 +9449,82 @@ TEST(a_run_reaches_through_a_switch) {
     arena_free(&a);
 }
 
+TEST(a_run_reaching_a_failed_case_doesnt_run) {
+    // A case's value must be a constant (spec 6.14), and a body's #if's
+    // condition decided (spec 4.9): K's and Q.B's declarations had errors,
+    // so f's case and g's have no value to compare with, and h's #if took
+    // no branch. A #run that reaches either doesn't run (spec 7.8, issue
+    // #350), and says nothing more: the errors were said at K and at B.
+    // Before, X and Z ran silently, giving 1 and 3, and Y ran and failed,
+    // its .B compared as 0, which is .A. A sound constant's case, J's in s,
+    // still runs.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "K :: 1 / 0;\n"
+                                 "J :: 2;\n"
+                                 "Q :: enum { A; B :: Nope; }\n"
+                                 "zero :: () -> int { return 0; }\n"
+                                 "f :: (x: int) -> int { if x == { case K; return 1 / zero(); } return 1; }\n"
+                                 "g :: (q: Q) -> int { if q == { case .B; return 1 / zero(); } return 2; }\n"
+                                 "h :: () -> int { #if K == 1 { return 1 / zero(); } return 3; }\n"
+                                 "s :: (x: int) -> int { if x == { case J; return 40; case; return 4; } }\n"
+                                 "X :: #run f(1);\n"
+                                 "Y :: #run g(.A);\n"
+                                 "Z :: #run h();\n"
+                                 "W :: #run s(2);\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "1:8: division by zero\n"
+              "3:21: unknown identifier 'Nope'\n");
+    const char *refused[] = {"X", "Y", "Z"};
+    for (s64 i = 0; i < 3; i++) CHECK(!top_level_named(tree, refused[i])->is_constant);
+    Ast *w = top_level_named(tree, "W");
+    CHECK(w->is_constant);
+    CHECK_EQ(w->constant, 40);
+    arena_free(&a);
+}
+
+TEST(a_run_reaches_every_kind_of_sound_case) {
+    // The walk refuses a case with no constant (issue #350), and passes
+    // every kind of case that has one (check_run.cpp's walk_node): a named
+    // constant, K + 1, a case's #run, a local constant, a qualified enum
+    // member in a #complete switch, a flags value, a pointer's null, a
+    // bool's true and false, and a tagged union's member; and a body's #if
+    // whose condition is decided. Each kind of case adds to its own digit
+    // (b's true 1 and false 2), so S is 131111111 only if every switch ran.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "K :: 2;\n"
+                                 "Mode :: enum { A; B; C; }\n"
+                                 "Color :: enum_flags { R; G; B; }\n"
+                                 "Shape :: union #tagged { circle: int; empty: void; }\n"
+                                 "four :: () -> int { return 4; }\n"
+                                 "n :: (x: int) -> int {\n"
+                                 "    LC :: 9;\n"
+                                 "    if x == { case K; return 1; case K + 1; return 10; case #run four(); return 100; case LC; return 1000; }\n"
+                                 "    return 0;\n"
+                                 "}\n"
+                                 "m :: (x: Mode) -> int { if #complete x == { case .A; return 0; case Mode.B; return 10000; case .C; return 0; } }\n"
+                                 "fl :: (x: Color) -> int { if x == { case .R | .G; return 100000; } return 0; }\n"
+                                 "p :: (x: *int) -> int { if x == { case null; return 1000000; } return 0; }\n"
+                                 "b :: (x: bool) -> int { if x == { case true; return 10000000; case false; return 20000000; } return 0; }\n"
+                                 "u :: (x: Shape) -> int { if x == { case .circle; return 100000000; case .empty; } return 0; }\n"
+                                 "all :: () -> int {\n"
+                                 "    #if K != 2 { return 0; }\n"
+                                 "    return n(2) + n(3) + n(4) + n(9) + m(.B) + fl(.R | .G) + p(null) + b(true) + b(false) + u(.{circle = 5});\n"
+                                 "}\n"
+                                 "S :: #run all();\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "");
+    Ast *s = top_level_named(tree, "S");
+    CHECK(s->is_constant);
+    CHECK_EQ(s->constant, 131111111);
+    arena_free(&a);
+}
+
 TEST(the_temporary_allocator_while_compiling) {
     // Preload's temporary allocator, run by the compile-time world's #runs,
     // which share its storage, in declaration order: a resize of the last
