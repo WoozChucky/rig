@@ -73,3 +73,9 @@ tests/errors/if_condition_recovery.rig:73:24: error: expected '{', found identif
 tests/errors/if_condition_recovery.rig:78:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
+tests/errors/if_condition_recovery.rig:86:12: error: expected '{', found '::'
+        #if OS :: 1 { } else { } v = "a string";
+               ^
+tests/errors/if_condition_recovery.rig:86:34: error: a value of type 'string' doesn't convert to 'int' implicitly
+        #if OS :: 1 { } else { } v = "a string";
+                                     ^

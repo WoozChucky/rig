@@ -77,3 +77,11 @@ not_a_branch :: () {
     }
     wrong: int = "a string";
 }
+
+// But an assignment or a call after the branch's '}' (its else's), its
+// ';' on that line and no '{' before it, is a statement of its own, and
+// checked.
+statement_after :: () {
+    v: int;
+    #if OS :: 1 { } else { } v = "a string";
+}

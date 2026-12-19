@@ -1459,10 +1459,10 @@ static s32 brace_indent(Parser *p) {
 // branch's. A second ';', or one followed by a declaration or a keyword's
 // statement (`#if A x; while y {`, `#if F :: 1; operator + :: (a: V, b:
 // V) -> V {`, `#if F :: 1; #run {`, `#if F :: 1; .f :: () {`), ends the
-// search as any ';' does; and a line that ends after the ';' passed is
-// NO_BRACE too, the statement ended on its line. parse_if_directive reads
-// only a '{' found, though: without one, note_missing_brace asks again, as
-// for any statement, and that ';' ends the statement there all the same.
+// search as any ';' does. parse_if_directive reads only a '{' found,
+// though: without one, note_missing_brace asks again, as for any
+// statement, and there the ';' passed is one like any other, so a line
+// that ends after it is NO_BRACE, the statement ended on its line.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
@@ -1478,7 +1478,7 @@ static s64 header_brace(Parser *p, bool if_header = false) {
     bool past_init = false;  // an #if's header passed a ';', the end of a statement before its condition
     for (s64 i = failed; i == failed || !begins_line(p, i); i++) {
         switch (p->tokens[i].kind) {
-        case TOKEN_EOF: return ended || past_init ? NO_BRACE : BRACE_MISSING;
+        case TOKEN_EOF: return ended ? NO_BRACE : BRACE_MISSING;
         case TOKEN_SEMICOLON:
             if (open != 0) break;
             // The token after a ';' exists: the last is TOKEN_EOF.
@@ -1509,7 +1509,7 @@ static s64 header_brace(Parser *p, bool if_header = false) {
         default: break;
         }
     }
-    return ended || past_init ? NO_BRACE : BRACE_MISSING;
+    return ended ? NO_BRACE : BRACE_MISSING;
 }
 
 // After a statement's header failed at the next token, its error said:
@@ -2590,6 +2590,35 @@ static bool ends_in_literal(Parser *p, s64 i, Token *first, Open_Count *open) {
     return begins_line(p, next) && p->tokens[next].pos.col <= first->pos.col;
 }
 
+// Whether token i, after a given-up #if's branch's '}' on its line
+// (statement_end), begins an assignment or a call, the next statement
+// (`#if A :: 1 { } y = 2;`): a name or `context` whose ';' follows on its
+// line, with no '{' before it but a literal's, right after a '.' (`v =
+// .{1};`). Another would be the #if's branch's, the name its condition's
+// (`#if A f :: () {} g {`); and before a line's end, or a '}' that closes
+// the block the #if is in, no statement was written whole.
+static bool assignment_or_call_at(Parser *p, s64 i) {
+    Token_Kind kind = p->tokens[i].kind;
+    if (kind != TOKEN_IDENT && kind != TOKEN_CONTEXT) return false;
+    s64 literals = 0;  // the literals' braces open, each '{' right after a '.'
+    for (s64 j = i; j == i || !begins_line(p, j); j++) {
+        switch (p->tokens[j].kind) {
+        case TOKEN_SEMICOLON: return true;
+        case TOKEN_LBRACE:
+            if (p->tokens[j - 1].kind != TOKEN_DOT) return false;
+            literals++;
+            break;
+        case TOKEN_RBRACE:
+            if (literals == 0) return false;
+            literals--;
+            break;
+        case TOKEN_EOF: return false;
+        default: break;
+        }
+    }
+    return false;
+}
+
 // Where a body goes on after its statement that began at token `start`
 // failed at token `failed`, its error said: the token after the
 // statement's last (spec 9.2). Counting, from `start` on, the braces the
@@ -2676,10 +2705,12 @@ static bool ends_in_literal(Parser *p, s64 i, Token *first, Open_Count *open) {
 // else's header, a '}' or a line that begins with no '{' (nor an #if) ends
 // it. So `#if F :: 1; true {` in column 1 doesn't take the indented
 // statements after its branch. But when that '}' is followed on its line
-// by a token that is no else, no '}' and starts no statement, the '{' was
-// none of its branches' (`#if () {} true { }`, `#if OS == { a } := 1;`,
-// `#if OS == .A f :: () {} {`): the statement goes on from that token as
-// any other does, by the rules above.
+// by a token that is no else, no '}' and starts no statement, neither a
+// declaration nor a keyword's (starts_a_statement) nor an assignment or a
+// call (assignment_or_call_at: `#if A :: 1 { } y = 2;` reads y's), the '{'
+// was none of its branches' (`#if () {} true { }`, `#if OS == { a } :=
+// 1;`, `#if OS == .A f :: () {} {`): the statement goes on from that token
+// as any other does, by the rules above.
 //
 // When the statement's header failed with no '{' after it on its line
 // (`missing`, note_missing_brace), that '{' is taken as open at `failed`:
@@ -2730,7 +2761,8 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
                     if (t->kind == TOKEN_RBRACE && begins_line(p, i) && t->pos.col < first->pos.col) break;
                 } else if (t->kind == TOKEN_ELSE) {
                     else_arm = true;
-                } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE && !starts_a_statement(p, i)) {
+                } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE && !starts_a_statement(p, i) &&
+                           !assignment_or_call_at(p, i)) {
                     branches = false;  // the '{' was no branch's: on as any statement goes
                 } else if (!else_arm || t->kind == TOKEN_RBRACE ||
                            (begins_line(p, i) && t->kind != TOKEN_LBRACE && !is_directive(t, "if"))) {

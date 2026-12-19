@@ -3954,6 +3954,44 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
                         &errors),
               "(block (error (declares f) (might_declare)) (var y _ (int 2)))");
     CHECK_STR(errors, "2:11: expected '{', found identifier 'f'\n");
+    // But a name or `context` there whose ';' is on its line, with no '{'
+    // before it but a literal's, '.{', begins the next statement, an
+    // assignment or a call: the #if ends at the '}', its else's too, and
+    // that statement is read.
+    CHECK_STR(body_dump(&a, "#if A :: 1 { } y = 2;", &errors),
+              "(block (error (declares A) (might_declare)) (assign = (name y) (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n");
+    CHECK_STR(body_dump(&a, "#if A :: 1 { } else { } v = .{1};\n    y := 2;", &errors),
+              "(block (error (declares A) (might_declare)) (assign = (name v) (literal _ (int 1))) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n");
+    CHECK_STR(body_dump(&a, "#if A :: 1 { } context.n = 1;", &errors),
+              "(block (error (declares A) (might_declare)) (assign = (member (context) n) (int 1)))");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n");
+    // Any other '{' before it is the branch's, the name the condition's,
+    // whatever follows the branch.
+    CHECK_STR(body_dump(&a, "#if A f :: () {} g(x) { x := 1; } y = 2;\n    z := 3;", &errors),
+              "(block (error (declares f) (might_declare)) (var z _ (int 3)))");
+    CHECK_STR(errors, "2:11: expected '{', found identifier 'f'\n");
+    // Nor is one whose line ends first, or whose block closes, a statement
+    // of its own.
+    CHECK_STR(body_dump(&a, "#if A f :: () {} x\n    y := 2;", &errors),
+              "(block (error (declares f) (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found identifier 'f'\n");
+    CHECK_STR(body_dump(&a, "if c { #if A :: 1 { } g() }", &errors),
+              "(block (if (name c) (block (error (declares A) (might_declare)))))");
+    CHECK_STR(errors, "2:18: expected '{', found '::'\n");
+    CHECK_STR(parse_src(&a, "f :: () {\n    #if A :: 1 { } x", &errors),
+              "(proc f (params) (block (error (declares A) (might_declare))))\n");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n2:21: expected '}', found end of file\n");
+    // A '}' after the branch's on its line closes the block the #if is in,
+    // though a ';' follows it; and a line after the branch's '}' is read as
+    // ever, whatever it begins with.
+    CHECK_STR(parse_src(&a, "f :: () {\n    #if A :: 1 { } };\ng :: () {}\n", &errors),
+              "(proc f (params) (block (error (declares A) (might_declare))))\n(broken)\n(proc g (params) (block))\n");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n2:21: expected identifier, found ';'\n");
+    CHECK_STR(body_dump(&a, "x := 1;\n#if A; {\n}\n    -x;", &errors),
+              "(block (var x _ (int 1)) (error (might_declare)) (unary - (name x)))");
+    CHECK_STR(errors, "3:6: expected '{', found ';'\n");
     // A '}' that begins a line left of the #if closes the block it's in,
     // the branch's '}' forgotten: here the body's, which still closes it.
     CHECK_STR(body_dump(&a, "#if A; {\n        x := 1;\n    y := 2;", &errors), "(block (error (might_declare)))");
