@@ -2661,6 +2661,17 @@ static bool ends_in_literal(Parser *p, s64 i, Token *first, Open_Count *open) {
 //   else, which go on with what came before (a call's ')' on a line of its
 //   own, `}` then `else {`).
 //
+// An #if given up at its branch's '{' (`failed`, parse_if_directive) ends
+// with its branches instead, whatever their columns, as C's #ifdef is
+// written, in column 1 with its branches' statements: at the token after
+// the '}' that closes that '{', unless an else follows it, whose block's
+// '{' (or its #if's branch's: the first not right after a '.') is matched
+// the same way, and so on. Before that, a '}' that begins a line left of
+// the #if closes the block it's in, its branch's '}' forgotten; and in an
+// else's header, a '}' or a line that begins with no '{' (nor an #if) ends
+// it. So `#if F :: 1; true {` in column 1 doesn't take the indented
+// statements after its branch.
+//
 // When the statement's header failed with no '{' after it on its line
 // (`missing`, note_missing_brace), that '{' is taken as open at `failed`:
 // a '}' on its line closes it (`if n == }`), and the lines right of the
@@ -2681,13 +2692,18 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
     Token *first = &p->tokens[start];
     RIG_ASSERT(first->kind != TOKEN_EOF && failed >= start);
     bool unindented = is_directive(first, "if");  // its branches' statements may be unindented
+    // An #if given up at its branch's '{' (parse_if_directive).
+    bool branches = unindented && !missing && p->tokens[failed].kind == TOKEN_LBRACE;
     s64 ran_into = missing ? -1 : statement_on_failed_line(p, start, failed);
-    Open_Count open = {};  // what it opened before token i
-    bool opened = false;   // a '{' came before token i
+    Open_Count open = {};   // what it opened before token i
+    bool opened = false;    // a '{' came before token i
+    s64 outer = 0;          // the braces it opened before `failed`
+    bool else_arm = false;  // an else came after a branch, and its block's '{' not yet
     s64 i = start;
     for (;; i++) {
         Token *t = &p->tokens[i];
         if (missing && i == failed) open = {1, 0, 0, 0};  // the '{' it lacks
+        if (i == failed) outer = open.braces;
         if (i > start) {
             bool left = begins_line(p, i) && t->pos.col <= first->pos.col;
             bool line = open.braces <= 0 && left;
@@ -2700,6 +2716,17 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
             }
             if (i < failed) {
                 if (line && (starts_a_statement(p, i) || (open.groups > 0 && line_is_a_statement(p, i)))) break;
+            } else if (branches && i > failed) {
+                if (open.braces > outer) {
+                    if (t->kind == TOKEN_RBRACE && begins_line(p, i) && t->pos.col < first->pos.col) break;
+                } else if (t->kind == TOKEN_ELSE) {
+                    else_arm = true;
+                } else if (!else_arm || t->kind == TOKEN_RBRACE ||
+                           (begins_line(p, i) && t->kind != TOKEN_LBRACE && !is_directive(t, "if"))) {
+                    break;
+                } else if (t->kind == TOKEN_LBRACE && p->tokens[i - 1].kind != TOKEN_DOT) {
+                    else_arm = false;  // the else's block, or its #if's branch
+                }
             } else if (left && literal_innermost(&open) && !unindented && starts_a_statement(p, i)) {
                 break;
             } else if (missing && left && open.braces == 1) {
@@ -2724,7 +2751,8 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
         }
         count_open_token(p, &open, i);
         if (t->kind == TOKEN_LBRACE) opened = true;
-        if (t->kind == TOKEN_SEMICOLON && i >= failed && (open.braces <= 0 || ends_in_literal(p, i, first, &open)) &&
+        if (t->kind == TOKEN_SEMICOLON && i >= failed && !branches &&
+            (open.braces <= 0 || ends_in_literal(p, i, first, &open)) &&
             (open.groups <= 0 || !group_closes_later_on_line(p, i))) {
             i++;
             break;

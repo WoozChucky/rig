@@ -3913,6 +3913,27 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     CHECK_STR(body_dump(&a, "#if A; {\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := x;", &errors),
               "(block (error (might_declare)) (var y _ (name x)))");
     CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // The statement ends with its branch's '}' and its else's, whatever
+    // their columns: an #if in column 1, its branches' statements too, as
+    // C's #ifdef is written, doesn't take the indented statements after it.
+    CHECK_STR(body_dump(&a, "x := 1;\n#if OS == .WINDOWS; {\ny := 2;\n}\n    z := 3;", &errors),
+              "(block (var x _ (int 1)) (error (might_declare)) (var z _ (int 3)))");
+    CHECK_STR(errors, "3:19: expected '{', found ';'\n");
+    CHECK_STR(body_dump(&a, "x := 1;\n#if F :: 1; true {\ny := 2;\n} else #if B {\ny := 3;\n} else {\ny := 4;\n}\n    z := 3;",
+                        &errors),
+              "(block (var x _ (int 1)) (error (declares F) (might_declare)) (var z _ (int 3)))");
+    CHECK_STR(errors, "3:7: expected '{', found '::'\n");
+    // A literal's braces in an else's #if aren't its block's.
+    CHECK_STR(body_dump(&a, "#if A; {\n    } else #if V == .{1, 2} {\n        x := 1;\n    } z := 3;", &errors),
+              "(block (error (might_declare)) (var z _ (int 3)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // In a body the top level's checks after the ';' don't apply: a #run
+    // there starts no statement (starts_a_statement), and a body holds no
+    // #run { }, so its '{' is taken as the branch's, and the #run is given
+    // up with the #if, one mistake.
+    CHECK_STR(body_dump(&a, "#if A; #run { x := 1; }\n    y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
     // A keyword's statement after the ';' is the next statement, not the
     // condition: the #if ends at the ';', and the while is read.
     CHECK_STR(body_dump(&a, "#if A x; while y { }", &errors),
@@ -3936,6 +3957,10 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
               "2:24: expected '{', found identifier 'B'\n");
     CHECK_STR(check_source(&a, "main :: () {\n    #if F :: 1; true { x := 1; }\n    y := x + F;\n}\n"),
               "2:11: expected '{', found '::'\n");
+    // But the statements after an #if given up in column 1 are still
+    // checked, a type error among them reported.
+    CHECK_STR(check_source(&a, "main :: () {\n    x := 1;\n#if OS == .WINDOWS; {\ny := 2;\n}\n    z: int = \"s\";\n}\n"),
+              "3:19: expected '{', found ';'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
     arena_free(&a);
 }
 

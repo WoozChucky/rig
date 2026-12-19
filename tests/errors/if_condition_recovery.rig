@@ -49,3 +49,18 @@ main :: () {
     s: string = h();
     wrong: int = "a string";
 }
+
+// An #if in a body written in column 1, as C's #ifdef is, its branches'
+// statements too: the statement given up ends with its branches, so the
+// indented statements after it are still checked.
+unindented :: () {
+#if OS == .WINDOWS; {
+i := 1;
+}
+#if J :: 1; true {
+j := 1;
+} else {
+j := 2;
+}
+    wrong: int = "a string";
+}

@@ -58,3 +58,12 @@ tests/errors/if_condition_recovery.rig:49:17: error: a value of type 'int' doesn
 tests/errors/if_condition_recovery.rig:50:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
+tests/errors/if_condition_recovery.rig:57:19: error: expected '{', found ';'
+    #if OS == .WINDOWS; {
+                      ^
+tests/errors/if_condition_recovery.rig:60:7: error: expected '{', found '::'
+    #if J :: 1; true {
+          ^
+tests/errors/if_condition_recovery.rig:65:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
