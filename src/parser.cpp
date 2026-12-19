@@ -2675,7 +2675,11 @@ static bool ends_in_literal(Parser *p, s64 i, Token *first, Open_Count *open) {
 // the #if closes the block it's in, its branch's '}' forgotten; and in an
 // else's header, a '}' or a line that begins with no '{' (nor an #if) ends
 // it. So `#if F :: 1; true {` in column 1 doesn't take the indented
-// statements after its branch.
+// statements after its branch. But when that '}' is followed on its line
+// by a token that is no else, no '}' and starts no statement, the '{' was
+// none of its branches' (`#if () {} true { }`, `#if OS == { a } := 1;`,
+// `#if OS == .A f :: () {} {`): the statement goes on from that token as
+// any other does, by the rules above.
 //
 // When the statement's header failed with no '{' after it on its line
 // (`missing`, note_missing_brace), that '{' is taken as open at `failed`:
@@ -2726,6 +2730,8 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool mi
                     if (t->kind == TOKEN_RBRACE && begins_line(p, i) && t->pos.col < first->pos.col) break;
                 } else if (t->kind == TOKEN_ELSE) {
                     else_arm = true;
+                } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE && !starts_a_statement(p, i)) {
+                    branches = false;  // the '{' was no branch's: on as any statement goes
                 } else if (!else_arm || t->kind == TOKEN_RBRACE ||
                            (begins_line(p, i) && t->kind != TOKEN_LBRACE && !is_directive(t, "if"))) {
                     break;

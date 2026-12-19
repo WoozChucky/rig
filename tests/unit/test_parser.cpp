@@ -3940,6 +3940,20 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     CHECK_STR(body_dump(&a, "#if A == .{1 ; {\n        x := 1;\n    }\n    y := 2;", &errors),
               "(block (error (might_declare)) (var y _ (int 2)))");
     CHECK_STR(errors, "2:18: expected '}', found ';'\n");
+    // A '{' whose '}' more of the line follows, no else, no '}' and no
+    // statement, was no branch's: the statement goes on from there as any
+    // other does, to its ';' or its line's end, the else and the block
+    // after it with it.
+    CHECK_STR(body_dump(&a, "#if () {} true { } else if false { }\n    y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:10: expected an expression, found ')'\n");
+    CHECK_STR(body_dump(&a, "#if A == { a } := 1; y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found '=='\n");
+    CHECK_STR(body_dump(&a, "#if A f :: () {} {\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := 2;",
+                        &errors),
+              "(block (error (declares f) (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found identifier 'f'\n");
     // A '}' that begins a line left of the #if closes the block it's in,
     // the branch's '}' forgotten: here the body's, which still closes it.
     CHECK_STR(body_dump(&a, "#if A; {\n        x := 1;\n    y := 2;", &errors), "(block (error (might_declare)))");

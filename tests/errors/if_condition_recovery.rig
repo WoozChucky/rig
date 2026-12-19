@@ -64,3 +64,16 @@ j := 2;
 }
     wrong: int = "a string";
 }
+
+// A '{' whose '}' more of the line follows, neither an else nor a
+// statement, was no branch's: the statement goes on from there as any
+// other, here to the end of its else, and the statements after it are
+// still checked.
+not_a_branch :: () {
+    #if OS == .WINDOWS f :: () {} {
+        k := 1;
+    } else {
+        k := 2;
+    }
+    wrong: int = "a string";
+}
