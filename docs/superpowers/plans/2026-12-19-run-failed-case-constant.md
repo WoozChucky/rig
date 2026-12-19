@@ -5,7 +5,7 @@
 **Goal:** Issue #350. A `#run` that reaches a switch's `case` whose value is a constant with an error at its declaration (`K :: 1 / 0;` used as `case K;`) doesn't run, and says nothing more. Today it runs, comparing with 0, and may add `#run failed: ...`. The same fix covers a body's `#if` whose condition had such an error. Today that one either runs silently or, when every branch returns, crashes rig with an internal error before any message is printed.
 
 **Architecture:** The `#run` walk (`check_run.cpp`'s `walk_node`) refuses two statements whose code the checker couldn't finish:
-- a switch that isn't on a tagged union, when the switch is `failed` or one of its non-string cases has no constant value;
+- a switch whose value has no type or that is `failed` (a tagged union's too: it is `failed` only after an error said, `check_tagged_switch`), or one that isn't on a tagged union or a string whose case has no constant value;
 - a body `#if` whose condition failed (`Ast_If_Directive.failed`).
 
 No new AST field is needed: the checker already records both. Lowering asserts it never meets either, as #324 did for `Ast_Assign.unserved`. One task.
@@ -41,7 +41,7 @@ No new AST field is needed: the checker already records both. Lowering asserts i
    - A case that isn't known is said there: "a case's value must be known while compiling". The exception is a value `has_failed_run` covers. That is a `#run` with no value, which said its own error, or never ran (untrusted `rig lsp-check`, `Ast_File.no_compile_time_code`).
    - A name of a failed constant takes the constant's `is_constant` (`src/check_expr.cpp:1255-1258`), which is false. It is reported nowhere else: the error was K's.
    - `.B` and `Q.B` for an enum member whose value failed get no constant either (`find_enum_member`, `src/check_expr.cpp:719-740`, `:877-885`).
-   - `Ast_Switch.failed` (`src/ast.h:1062-1066`) is set when the switched value had an error, `#complete` was refused, or a `#complete` switch doesn't cover every value. The last includes an enum with a failed member, since `check_enum_values` can't know every value (`src/checker.cpp:3680-3706`).
+   - `Ast_Switch.failed` (`src/ast.h:1062-1066`) is set when the switched value had an error, `#complete` was refused, or a `#complete` switch doesn't cover every value. For a tagged union's switch (`check_tagged_switch`, `src/checker.cpp:3414-3492`) it is set when a case's value had a mistake or a member has no case and there is no `case;`, each said (a case naming no member after its own error, or an `Ast_Error` value, says nothing more). The `#complete` one includes an enum with a failed member, since `check_enum_values` can't know every value (`src/checker.cpp:3680-3706`).
 4. **Why `if x == K` already works.** `walk_expression` reaches a name's declaration (`src/check_run.cpp:282-292`). `walk_node`'s `AST_CONST` then refuses a constant with `had_errors` or no type (`:348-355`). A case's value is the one place a constant's name is never walked.
    - Walking the values would still miss `.B` and `Q.B`. A member is a leaf of the walk (`push_operands`, `:129-133`), and its enum's member declaration is no node the walk reaches. The walk deliberately doesn't look at enum members' values (`walk_type`'s comment, `:505-510`).
 5. **A body `#if` whose condition failed.**
@@ -81,8 +81,9 @@ No new AST field is needed: the checker already records both. Lowering asserts i
 ## Decisions
 
 1. **The walk checks what lowering reads; no new field.**
-   - In `walk_node`'s `AST_SWITCH`, with `t = sw->value->type` and `tagged = t->kind == TYPE_STRUCT && t->is_tagged` (as `lower_switch`, `src/lower.cpp:4213`):
-     - `if (!t || sw->failed) return false;`
+   - In `walk_node`'s `AST_SWITCH`, with `t = sw->value->type`:
+     - `if (!t || sw->failed) return false;` first, for every switch, a tagged union's included (Fact 3: its `failed` follows an error said);
+     - then `tagged = t->kind == TYPE_STRUCT && t->is_tagged` (as `lower_switch`, `src/lower.cpp:4213`; not before the `!t` test);
      - a tagged union's case values are skipped: lowering reads `Ast_Case.member`, not the value;
      - a string switch's case values are walked as today;
      - any other case whose value has no type or `!is_constant` fails the walk.
@@ -120,7 +121,7 @@ No new AST field is needed: the checker already records both. Lowering asserts i
 - Test: `tests/unit/test_checker.cpp`, a new `TEST(a_run_reaching_a_failed_case_doesnt_run)` after `TEST(a_run_reaches_through_a_switch)` (which ends at `:9450`)
 
 **Interfaces:**
-- Produces: nothing new. `walk_node` returns false for an `Ast_Switch` that isn't on a tagged union when `!sw->value->type`, `sw->failed`, or a non-string case's value has no type or no constant. It also returns false for an `Ast_If_Directive` with `failed`.
+- Produces: nothing new. `walk_node` returns false for an `Ast_Switch` when `!sw->value->type` or `sw->failed` (a tagged union's too), and for one not on a tagged union when a non-string case's value has no type or no constant. It also returns false for an `Ast_If_Directive` with `failed`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -336,8 +337,8 @@ The new error test is covered in five ways:
 - `rig build` (the `.err`);
 - `rig check`, from a file and from stdin;
 - the names sweep;
-- `rig lsp-check` trusted, whose diagnostics' heads must equal the `.err`'s (`lsp_index_error_test`, `tests/runner.cpp:9207`);
-- `rig lsp-check` untrusted, whose diagnostics must be among the trusted ones (`lsp_index_untrusted_test`, `:9238`).
+- `rig lsp-check` trusted, whose diagnostics' heads must equal the `.err`'s (`lsp_index_error_test`, `tests/runner.cpp:9225`);
+- `rig lsp-check` untrusted, whose diagnostics must be among the trusted ones (`lsp_index_untrusted_test`, `:9256`).
 
 No `.check.err` is needed: `rig check` says what `rig build` says (checked: identical).
 
@@ -347,7 +348,7 @@ No `.check.err` is needed: `rig check` says what `rig build` says (checked: iden
 git add src/check_run.cpp src/lower.cpp src/checker.cpp src/checker.h \
         tests/errors/run_reaches_failed_case.rig tests/errors/run_reaches_failed_case.err \
         tests/unit/test_checker.cpp
-git commit -m "Don't run a #run that reaches a case or #if a failed constant decides (#350)"
+git commit -m "Don't run a #run reaching a case or #if a failed constant decides"
 ```
 
 ## Fuzzing (for the reviewer: what was run, and what it found)
