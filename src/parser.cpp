@@ -1451,17 +1451,21 @@ static s32 brace_indent(Parser *p) {
 // An #if's header (`if_header`, parse_if_directive) may pass over one ';':
 // an #if's condition is never followed by one, so the first ';' outside
 // them, when what follows starts no statement (starts_a_statement) nor an
-// operator's declaration (operator_at), ends a statement written before
+// operator's declaration (operator_at), nor, at the top level, a
+// declaration of its own (is_top_level_directive) or one after stray
+// tokens (declaration_after_stray_tokens), ends a statement written before
 // the condition, as C++ and Go take one (`#if x := f(); x > 0 {`), or is
 // stray (`#if OS == .WINDOWS; {`), and the '{' after it is still the
 // branch's. A second ';', or one followed by a declaration or a keyword's
 // statement (`#if A x; while y {`, `#if F :: 1; operator + :: (a: V, b:
-// V) -> V {`), ends the search as any ';' does; and a line that ends after
-// the ';' passed is NO_BRACE too, the statement ended on its line.
+// V) -> V {`, `#if F :: 1; #run {`, `#if F :: 1; .f :: () {`), ends the
+// search as any ';' does; and a line that ends after the ';' passed is
+// NO_BRACE too, the statement ended on its line.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
 static bool starts_a_statement(Parser *p, s64 i);
+static s64 declaration_after_stray_tokens(Parser *p, s64 start);
 
 static s64 header_brace(Parser *p, bool if_header = false) {
     s64 failed = p->next;
@@ -1476,7 +1480,9 @@ static s64 header_brace(Parser *p, bool if_header = false) {
         case TOKEN_SEMICOLON:
             if (open != 0) break;
             // The token after a ';' exists: the last is TOKEN_EOF.
-            if (if_header && !ended && !past_init && !starts_a_statement(p, i + 1) && !operator_at(p, i + 1)) {
+            if (if_header && !ended && !past_init && !starts_a_statement(p, i + 1) && !operator_at(p, i + 1) &&
+                (p->statement >= 0 ||
+                 (!is_top_level_directive(&p->tokens[i + 1]) && declaration_after_stray_tokens(p, i + 1) < 0))) {
                 past_init = true;
             } else {
                 ended = true;
@@ -1855,8 +1861,6 @@ static Ast *parse_if(Parser *p) {
     last->else_part = parse_block(p);
     return last->else_part ? finish_arms(p, first) : nullptr;
 }
-
-static s64 declaration_after_stray_tokens(Parser *p, s64 start);
 
 // Whether the top-level #if being read, its condition failed, is a stray
 // directive in front of a declaration that takes a block (issue #322): the

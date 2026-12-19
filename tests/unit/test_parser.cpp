@@ -3869,6 +3869,17 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
         // as a procedure's is: its '{' isn't the branch's.
         {"#if F :: 1; operator + :: (a: V, b: V) -> V { return a; }\n", "1:7: expected '{', found '::'\n",
          "(const F (int 1))\n(proc operator+ (params (a V) (b V)) (returns V) (block (return (name a))))\n", false},
+        // So is a #run { } after it, a top-level declaration of its own, and
+        // a declaration after stray tokens.
+        {"#if F :: 1; #run { }\nmain :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(const F (int 1))\n(run (block))\n(proc main (params) (block))\n", false},
+        {"#if F :: 1; .f :: () {}\n", "1:7: expected '{', found '::'\n1:13: expected identifier, found '.'\n",
+         "(const F (int 1))\n(proc f (params) (block))\n", false},
+        // The #if given up doesn't stop the recovery from going back to a
+        // declaration the next one's expression read.
+        {"#if F :: 1; true { X :: 1; }\n#run main :: () {}\n",
+         "1:7: expected '{', found '::'\n2:11: expected ';', found '::'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
         // Given up for an else with no '{', a branch never closed or no '{'
         // on its line, the #if might have declared any name all the same.
         {"#if A { X :: 1; } else Y :: 2;\nmain :: () {}\n", "1:24: expected '{', found identifier 'Y'\n",
@@ -3885,6 +3896,9 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
         CHECK_EQ(file->lost_a_file, cases[i].lost);
         token_list_free(list);
     }
+    // A stray #if loses no name, so a real unknown one is still said.
+    CHECK_STR(check_source(&a, "#if F :: 1; #run { }\nmain :: () { b := Q; }\n"),
+              "1:7: expected '{', found '::'\n2:19: unknown identifier 'Q'\n");
     // In a body the #if is given up whole, to the end of its branch, past
     // the statement before its condition; nothing after it is unknown.
     String errors;
