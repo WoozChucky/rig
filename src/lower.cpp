@@ -4281,8 +4281,9 @@ static void lower_switch(Lowering *l, Ast_Switch *s, Ast_Proc *source) {
             // zero-extended from it, as IR_CONST's are. A tagged union's
             // case's is its member's index, which every tag type holds. Any
             // other case has a constant: one whose value had an error (a
-            // constant's declaration, an enum's member) never gets here, the
-            // #run walk stopping at its switch (check_run.cpp).
+            // constant's declaration, an enum's member) never gets here: the
+            // program has an error, and the #run walk stops at its switch
+            // (check_run.cpp).
             RIG_ASSERT(tagged || case_value->is_constant);
             u64 bits = tagged ? (u64)s->cases[i]->member : case_value->constant;
             if (ir_bits(type) < 64) bits &= ((u64)1 << ir_bits(type)) - 1;

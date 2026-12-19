@@ -9489,9 +9489,10 @@ TEST(a_run_reaches_every_kind_of_sound_case) {
     // The walk refuses a case with no constant (issue #350), and passes
     // every kind of case that has one (check_run.cpp's walk_node): a named
     // constant, K + 1, a case's #run, a local constant, a qualified enum
-    // member, a flags value, a pointer's null, a bool's true and false, and
-    // a tagged union's member. Each kind of case adds to its own digit (b's
-    // true 1 and false 2), so S is 131111111 only if every switch ran.
+    // member in a #complete switch, a flags value, a pointer's null, a
+    // bool's true and false, and a tagged union's member; and a body's #if
+    // whose condition is decided. Each kind of case adds to its own digit
+    // (b's true 1 and false 2), so S is 131111111 only if every switch ran.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
@@ -9505,12 +9506,13 @@ TEST(a_run_reaches_every_kind_of_sound_case) {
                                  "    if x == { case K; return 1; case K + 1; return 10; case #run four(); return 100; case LC; return 1000; }\n"
                                  "    return 0;\n"
                                  "}\n"
-                                 "m :: (x: Mode) -> int { if x == { case Mode.B; return 10000; } return 0; }\n"
+                                 "m :: (x: Mode) -> int { if #complete x == { case .A; return 0; case Mode.B; return 10000; case .C; return 0; } }\n"
                                  "fl :: (x: Color) -> int { if x == { case .R | .G; return 100000; } return 0; }\n"
                                  "p :: (x: *int) -> int { if x == { case null; return 1000000; } return 0; }\n"
                                  "b :: (x: bool) -> int { if x == { case true; return 10000000; case false; return 20000000; } return 0; }\n"
                                  "u :: (x: Shape) -> int { if x == { case .circle; return 100000000; case .empty; } return 0; }\n"
                                  "all :: () -> int {\n"
+                                 "    #if K != 2 { return 0; }\n"
                                  "    return n(2) + n(3) + n(4) + n(9) + m(.B) + fl(.R | .G) + p(null) + b(true) + b(false) + u(.{circle = 5});\n"
                                  "}\n"
                                  "S :: #run all();\n"

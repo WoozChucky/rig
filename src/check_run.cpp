@@ -461,8 +461,12 @@ static bool walk_node(Reach *r, Ast *node) {
     // whose declaration had an error, an enum's member with no value, a
     // #run with no value) has no value to compare with: its mistake was
     // said where it is (issue #350). So was a switch that failed
-    // (Ast_Switch.failed): its value's error, a #complete refused or not
-    // complete, a tagged union's case that named no member.
+    // (Ast_Switch.failed): its value's error, or a value no switch takes;
+    // a #complete refused, or one that doesn't cover every value (a member
+    // with no case, a case's error, its enum's); a tagged union's switch
+    // with a mistake in a case's value (no member named, one named twice,
+    // a union with no layout), or that doesn't handle every member and has
+    // no `case;`.
     case AST_SWITCH: {
         Ast_Switch *sw = (Ast_Switch *)node;
         Type *t = sw->value->type;

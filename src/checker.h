@@ -786,8 +786,8 @@
 //   anywhere there stops it, saying nothing new: the error was said where
 //   it is. So does code the checker couldn't finish because of an error
 //   elsewhere: a case's value with no constant (a constant or an enum's
-//   member whose declaration had an error), a body's #if whose condition
-//   failed. The #run keeps its type but has no value, and what needs that
+//   member whose declaration had an error), a #complete switch on an enum
+//   with such a member, a body's #if whose condition failed. The #run keeps its type but has no value, and what needs that
 //   value (an array's count, a constant, a global) says nothing more
 //   either. Each body, global and constant records whether its own check
 //   had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
