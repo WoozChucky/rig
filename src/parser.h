@@ -535,7 +535,12 @@
 // declaration of its own (Ast_File.ifs), its branches in none of the
 // file's lists: which is taken is the loader's to decide, a body's the
 // checker's. The parser reads every branch alike, so a syntax error in a
-// branch not taken is reported too. A struct's fields can't be
+// branch not taken is reported too, unless the #if is given up for an
+// error in its condition, its branch's '{' on its line, whose branches
+// aren't read: at the top level it's a broken entry with no name, and the
+// program counts as lacking a file (Ast_File.lost_a_file), as its branches
+// might have declared any name; in a body, a statement that ends with its
+// branches. A struct's fields can't be
 // conditional, for now: an #if among them is "#if can't be among a
 // struct's fields, for now", at the '#if', and the struct is given up. #if
 // is no expression (`x := #if A {};` is "expected an expression"). A
