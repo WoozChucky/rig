@@ -8,7 +8,7 @@
 // might have declared any name, so no name is said to be unknown (spec
 // 9.2), and in a body no name after it is. An #if in front of a
 // procedure's declaration is still a stray directive (issue #322): the
-// procedure is read whole.
+// procedure is read whole, so its call is checked (main's `s`).
 #if F :: 1; true { X :: 1; }
 #if x :: 1 {
     Y :: 1;
@@ -46,5 +46,6 @@ conditions :: () {
 
 main :: () {
     m := X + Y + Z + W + V + U + T + S + R + Q + P + F;
+    s: string = h();
     wrong: int = "a string";
 }

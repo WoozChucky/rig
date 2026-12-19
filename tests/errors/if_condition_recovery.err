@@ -52,6 +52,9 @@ tests/errors/if_condition_recovery.rig:38:23: error: expected '{', found ';'
 tests/errors/if_condition_recovery.rig:44:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/if_condition_recovery.rig:49:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/if_condition_recovery.rig:49:17: error: a value of type 'int' doesn't convert to 'string' implicitly
+        s: string = h();
+                    ^
+tests/errors/if_condition_recovery.rig:50:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^

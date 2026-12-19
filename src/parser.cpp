@@ -49,7 +49,9 @@ struct Parser {
     // lacks it (Ast_File.lost_a_file): one with no string (parse_load), one
     // where only the top level can have it (error_misplaced_load), or one
     // the recovery passed over (skip_to_next_declaration,
-    // resume_after_stray_tokens, statement_end, skip_to_header_brace).
+    // resume_after_stray_tokens, statement_end, skip_to_header_brace); or
+    // whether a top-level #if was given up for a syntax error, whose
+    // branches might have declared any name (parse_top_level_declaration).
     bool lost_a_file;
     // While a statement in a body's run of column-1 declarations is read
     // (parse_block_rest): that run's loads not reported yet, to which the
@@ -1448,13 +1450,14 @@ static s32 brace_indent(Parser *p) {
 //
 // An #if's header (`if_header`, parse_if_directive) may pass over one ';':
 // an #if's condition is never followed by one, so the first ';' outside
-// them, when what follows starts no statement (starts_a_statement), ends
-// a statement written before the condition, as C++ and Go take one (`#if
-// x := f(); x > 0 {`), or is stray (`#if OS == .WINDOWS; {`), and the '{'
-// after it is still the branch's. A second ';', or one followed by a
-// declaration or a keyword's statement (`#if A x; while y {`), ends the
-// search as any ';' does; and a line that ends after the ';' passed is
-// NO_BRACE too, the statement ended on its line.
+// them, when what follows starts no statement (starts_a_statement) nor an
+// operator's declaration (operator_at), ends a statement written before
+// the condition, as C++ and Go take one (`#if x := f(); x > 0 {`), or is
+// stray (`#if OS == .WINDOWS; {`), and the '{' after it is still the
+// branch's. A second ';', or one followed by a declaration or a keyword's
+// statement (`#if A x; while y {`, `#if F :: 1; operator + :: (a: V, b:
+// V) -> V {`), ends the search as any ';' does; and a line that ends after
+// the ';' passed is NO_BRACE too, the statement ended on its line.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
@@ -1473,7 +1476,7 @@ static s64 header_brace(Parser *p, bool if_header = false) {
         case TOKEN_SEMICOLON:
             if (open != 0) break;
             // The token after a ';' exists: the last is TOKEN_EOF.
-            if (if_header && !ended && !past_init && !starts_a_statement(p, i + 1)) {
+            if (if_header && !ended && !past_init && !starts_a_statement(p, i + 1) && !operator_at(p, i + 1)) {
                 past_init = true;
             } else {
                 ended = true;
