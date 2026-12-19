@@ -1,0 +1,16 @@
+// Basic's read_line with a line longer than its buffer for standard input
+// (4096 bytes): basic_input_long_line.in is 10000 x's and a line feed, then
+// a y with none. The long line comes back whole.
+#import "Basic";
+
+main :: () {
+    while true {
+        line, ok := read_line();
+        if !ok { break; }
+        all_x := true;
+        // 120 is x.
+        for i: 0..line.count - 1 { if line[i] != 120 { all_x = false; } }
+        print("{} {}\n", line.count, all_x);
+        free(line.data);
+    }
+}
