@@ -1460,7 +1460,9 @@ static s32 brace_indent(Parser *p) {
 // statement (`#if A x; while y {`, `#if F :: 1; operator + :: (a: V, b:
 // V) -> V {`, `#if F :: 1; #run {`, `#if F :: 1; .f :: () {`), ends the
 // search as any ';' does; and a line that ends after the ';' passed is
-// NO_BRACE too, the statement ended on its line.
+// NO_BRACE too, the statement ended on its line. parse_if_directive reads
+// only a '{' found, though: without one, note_missing_brace asks again, as
+// for any statement, and that ';' ends the statement there all the same.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
@@ -1921,11 +1923,14 @@ static Ast_Block *parse_top_level_block(Parser *p);
 //   missing (note_missing_brace).
 // - At the top level, with that '{' the #if was given up
 //   (p->if_given_up), and parse_top_level_declaration doesn't go back to a
-//   name its condition read; without it, or when the name declares a
-//   procedure, an operator, a struct, a union or an enum, whose '{' is its
-//   own (if_hides_block_declaration), the #if was a stray directive in
-//   front of that declaration (issue #322), which is read from its name:
-//   `#if h :: () -> int { return 3; }` and `#if N :: 5;` read h and N.
+//   name its condition read. When the condition read a declaration's name
+//   on its line (declaration_after_stray_tokens), and there's no '{' or the
+//   name declares a procedure, an operator, a struct, a union or an enum,
+//   whose '{' is its own (if_hides_block_declaration), the #if was a stray
+//   directive in front of that declaration (issue #322), which is read from
+//   its name: `#if h :: () -> int { return 3; }` and `#if N :: 5;` read h
+//   and N. Otherwise it's given up as a broken entry all the same
+//   (parse_top_level_declaration): `#if f();`.
 static Ast *parse_if_directive(Parser *p, bool top_level) {
     Ast_If_Directive *first = nullptr;
     Ast_If_Directive *last = nullptr;  // the arm read last, whose else part comes next

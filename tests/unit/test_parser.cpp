@@ -3849,6 +3849,10 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
          "(broken)\n(proc main (params) (block))\n", true},
         {"#if A { X :: 1; } else #if F :: 1; true { X :: 2; }\nmain :: () {}\n",
          "1:30: expected '{', found '::'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // After a branch's '{', a procedure in an else's #if is given up with
+        // the chain: it isn't a stray directive's.
+        {"#if A { X :: 1; } else #if h :: () -> int { return 3; }\nmain :: () {}\n",
+         "1:30: expected '{', found '::'\n", "(broken)\n(proc main (params) (block))\n", true},
         {"#if A {\n    #if F :: 1; true { X :: 1; }\n    N :: 2;\n}\n", "2:11: expected '{', found '::'\n",
          "(#if (name A) (block (broken) (const N (int 2))))\n", true},
         {"#if h :: () -> int { return 3; }\n", "1:7: expected '{', found '::'\n",
@@ -3927,6 +3931,30 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     CHECK_STR(body_dump(&a, "#if A; {\n    } else #if V == .{1, 2} {\n        x := 1;\n    } z := 3;", &errors),
               "(block (error (might_declare)) (var z _ (int 3)))");
     CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // Nor is a ';' in it the statement's end.
+    CHECK_STR(body_dump(&a, "#if A; {\n    } else #if B; {\n        x := 1;\n    }\n    y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // A literal's '{' a condition leaves open before the branch's isn't one
+    // the branch's '}' closes: the statement ends at that '}' all the same.
+    CHECK_STR(body_dump(&a, "#if A == .{1 ; {\n        x := 1;\n    }\n    y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:18: expected '}', found ';'\n");
+    // A '}' that begins a line left of the #if closes the block it's in,
+    // the branch's '}' forgotten: here the body's, which still closes it.
+    CHECK_STR(body_dump(&a, "#if A; {\n        x := 1;\n    y := 2;", &errors), "(block (error (might_declare)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // An else's header ends at a '}', which closes the block it's in, or at
+    // a line that begins with no '{' (nor an #if), a statement of the body.
+    CHECK_STR(body_dump(&a, "#if F :: 1; true {\n        x := 1;\n    } else\n    y := 3;", &errors),
+              "(block (error (declares F) (might_declare)) (var y _ (int 3)))");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n");
+    CHECK_STR(parse_src(&a, "f :: () {\n    #if A; { } else }\nmain :: () {}\n", &errors),
+              "(proc f (params) (block (error (might_declare))))\n(proc main (params) (block))\n");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    CHECK_STR(body_dump(&a, "#if A; {\n    } else\n    #if B {\n        x := 1;\n    }\n    y := 2;", &errors),
+              "(block (error (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
     // In a body the top level's checks after the ';' don't apply: a #run
     // there starts no statement (starts_a_statement), and a body holds no
     // #run { }, so its '{' is taken as the branch's, and the #run is given
@@ -3940,8 +3968,9 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
               "(block (error (might_declare)) (while (name y) (block)))");
     CHECK_STR(errors, "2:11: expected '{', found identifier 'x'\n");
     // A line that ends after the ';' passed has no '{' for the branch: the
-    // statement ended on its line, and the lines after it aren't its block.
-    CHECK_STR(body_dump(&a, "#if F :: 1;\n    f();\n    y := 2;", &errors),
+    // statement ended on its line, and the lines after it aren't its block,
+    // even right of it.
+    CHECK_STR(body_dump(&a, "#if F :: 1;\n        f();\n    y := 2;", &errors),
               "(block (error (declares F) (might_declare)) (call f) (var y _ (int 2)))");
     CHECK_STR(errors, "2:11: expected '{', found '::'\n");
     // A second ';' ends the search: two statements before the condition are
@@ -3961,6 +3990,21 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     // checked, a type error among them reported.
     CHECK_STR(check_source(&a, "main :: () {\n    x := 1;\n#if OS == .WINDOWS; {\ny := 2;\n}\n    z: int = \"s\";\n}\n"),
               "3:19: expected '{', found ';'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // So are those after a branch whose '}' was forgotten: a '}' left of the
+    // #if closes the block it's in, the next procedure, or the if's block,
+    // the statements after it the body's.
+    CHECK_STR(check_source(&a, "main :: () {\n    #if F :: 1; true {\n        x := 1;\n}\nf :: () { a: int = \"s\"; }\n"),
+              "2:11: expected '{', found '::'\n5:20: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_source(&a, "main :: () {\n    c := true;\n    if c {\n        #if A; {\n            x := 1;\n    }\n"
+                               "    y: int = \"s\";\n}\n"),
+              "4:14: expected '{', found ';'\n7:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // And those after a literal's '{' the condition left open, and after an
+    // else's header that a statement's line ended.
+    CHECK_STR(check_source(&a, "main :: () {\n    #if A == .{1 ; {\n        x := 1;\n    }\n    y := 2;\n    z: int = \"s\";\n}\n"),
+              "2:18: expected '}', found ';'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_source(&a, "main :: () {\n    #if F :: 1; true {\n        x := 1;\n    } else\n    y := 2;\n"
+                               "    z: int = \"s\";\n}\n"),
+              "2:11: expected '{', found '::'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
     arena_free(&a);
 }
 
