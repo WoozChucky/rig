@@ -1,0 +1,37 @@
+// Basic's three readers of standard input share one buffer, so mixing them
+// loses nothing: a line, then three bytes with read_input, then the rest
+// with read_all_input. read_input of an empty view reads nothing and gives
+// 0.
+#import "Basic";
+
+// Prints s between brackets, a carriage return as \r, so a line keeps no
+// byte hidden and an empty one shows as [].
+show :: (s: string) {
+    print_string("[");
+    for i: 0..s.count - 1 {
+        if s[i] == 13 { print_string("\\r"); } else { print_byte(s[i]); }
+    }
+    print_string("]\n");
+}
+
+main :: () {
+    line, line_ok := read_line();
+    show(line);
+    free(line.data);
+
+    buffer : [3]u8;
+    got := read_input(buffer);
+    piece : string;
+    piece.data = *buffer[0];
+    piece.count = got;
+    print("{} ", got);
+    show(piece);
+
+    none : []u8;
+    print("{}\n", read_input(none));
+
+    rest, ok := read_all_input();
+    print("{} {} ", rest.count, ok);
+    show(rest);
+    free(rest.data);
+}

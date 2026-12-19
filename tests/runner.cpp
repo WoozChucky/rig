@@ -13,7 +13,9 @@
 // on any number of lines: add_flags), then --quiet, and run, with the
 // lines of NAME.args after its path when there is one (its command-line
 // arguments, spec 7.4: one a line, as UTF-8 text, an empty line an empty
-// argument, so none holds a line break: add_args); its stdout must equal
+// argument, so none holds a line break: add_args), and the bytes of
+// NAME.in on its standard input when there is one, the null device when
+// there isn't (run_program); its stdout must equal
 // NAME.out, its exit code the number in NAME.exit (0 when there's none),
 // and its stderr NAME.err (a runtime error's message, say), or be empty
 // when there's no NAME.err. What rig build itself prints to stdout, what
@@ -78,7 +80,8 @@
 // and the library built from it, .build/tests/NAME_c.dll or libNAME_c.so,
 // linked by the linker beside RIG, and then, when there is a NAME.args, `--`
 // and its lines, which interpret mode passes to main after the file's path,
-// as the compiled program's are after its own (spec 10.8), runs it on the
+// as the compiled program's are after its own (spec 10.8), and NAME.in on
+// its standard input as the compiled program has it, runs it on the
 // compiler's IR interpreter (tests/unit/interpret_mode.cpp; the runner has no
 // compiler in it), which must give what the compiled program gives, held to
 // the same NAME.out, NAME.exit and NAME.err (or nothing on stderr), its
@@ -1250,17 +1253,18 @@ static bool run(Arena *a, Array<String> argv, String directory, Process_Result *
     return run_within(a, argv, directory, TIMEOUT, result, why);
 }
 
-// run(), with `input` on the program's stdin.
+// run(), with `input` on the program's stdin; or run_within(), given its
+// seconds.
 static bool run_with_input(Arena *a, Array<String> argv, String directory, String input, Process_Result *result,
-                           String *why) {
-    if (!os_run_with_input(a, argv, directory, TIMEOUT, input, result)) {
+                           String *why, s32 seconds = TIMEOUT) {
+    if (!os_run_with_input(a, argv, directory, seconds, input, result)) {
         *why = string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(argv[0]), STR_ARG(os_error_message(a)));
         return false;
     }
     result->out = normalise_newlines(a, result->out);
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
-        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), TIMEOUT),
+        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
                            result->err);
         return false;
     }
@@ -1784,6 +1788,20 @@ static String c_archive(Arena *a, String rig, Array<String> objects, String arch
 #endif
 }
 
+// Runs a program of DIR, compiled or interpreted, within `seconds`: with
+// the bytes of DIR/NAME.in on its stdin, as they are, when there is one
+// (.gitattributes keeps them as committed), and otherwise with the null
+// device there, as every program the runner starts has, so it reads the
+// end at once.
+static bool run_program(Arena *a, Array<String> argv, const Program_Dir *place, String name, s32 seconds,
+                        Process_Result *result, String *why) {
+    String input = {};
+    if (os_read_file(a, program_file(a, place, name, ".in"), &input)) {
+        return run_with_input(a, argv, {}, input, result, why, seconds);
+    }
+    return run_within(a, argv, {}, seconds, result, why);
+}
+
 // A program of DIR (tests/run, a project's tests/) that must build, with
 // --quiet, into OUT/NAME, printing its .build.out (nothing without one),
 // run with its .args (add_args) and print its .out. With a DIR/NAME.c, its
@@ -1814,7 +1832,7 @@ static String run_test(Arena *a, String rig, const Program_Dir *place, String na
     array_add(&command, program);
     add_args(a, &command, place, name, false);
     Process_Result ran = {};
-    bool started = run(a, command, {}, &ran, &why);
+    bool started = run_program(a, command, place, name, TIMEOUT, &ran, &why);
     array_free(&command);
     if (!started) return why;
     // A runtime error in a module names its file as rig found it.
@@ -1846,7 +1864,7 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
     add_args(a, &argv, place, name, true);
     Process_Result ran = {};
     String why = {};
-    bool started = run_within(a, argv, {}, INTERPRETED_TIMEOUT, &ran, &why);
+    bool started = run_program(a, argv, place, name, INTERPRETED_TIMEOUT, &ran, &why);
     array_free(&argv);
     if (!started) return why;
     // A module's file named as bin/unit-tests's loader found it.

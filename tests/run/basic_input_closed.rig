@@ -1,0 +1,26 @@
+// A program whose standard input is closed, or whose handle is no longer
+// one of the process's, reads the end there, not a failure, as from the
+// null device: read_all_input gives "" and true. On Linux the program
+// closes descriptor 0 itself, as `prog <&-` starts it; on Windows it puts
+// a handle that names nothing in its standard input's place, as a parent
+// that passed one it didn't let the child inherit does.
+#import "Basic";
+
+#if OS == .WINDOWS {
+    set_std_handle :: (which: u32, handle: *void) -> s32 #foreign libc "SetStdHandle";
+} else {
+    close_descriptor :: (descriptor: s32) -> s32 #foreign libc "close";
+}
+
+main :: () {
+    #if OS == .WINDOWS {
+        set_std_handle(C_STD_INPUT_HANDLE, cast(*void) 4660);
+    } else {
+        close_descriptor(0);
+    }
+    text, ok := read_all_input();
+    print("{} {}\n", text.count, ok);
+    line, line_ok := read_line();
+    print("{}\n", line_ok);
+    print("{}\n", input_is_terminal());
+}

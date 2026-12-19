@@ -520,6 +520,42 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // them reads and writes where the program does.
     c_get_std_handle :: (which: u32) -> *void #foreign libc "GetStdHandle";
 
+    // Whether handle is a console's: not 0 when it is, with its mode
+    // written to mode, and 0 for anything else, a pipe or a file. Basic's
+    // input_is_terminal (input.rig) asks it of the standard input handle.
+    c_get_console_mode :: (handle: *void, mode: *u32) -> s32 #foreign libc "GetConsoleMode";
+
+    // Reads up to count UTF-16 units that were typed at the console handle
+    // names into buffer, waiting for a line, and writes how many it read to
+    // read: not 0 when it could. Basic passes null for control, the
+    // console's own line editing. Basic's input.rig reads a console's
+    // standard input with it, as UTF-16, where ReadFile would give the
+    // console's code page.
+    c_read_console_w :: (handle: *void, buffer: *u16, count: u32, read: *u32, control: *void) -> s32 #foreign libc "ReadConsoleW";
+
+    // GetLastError's ERROR_BROKEN_PIPE: a read from a pipe that is empty
+    // and whose every write end is closed, which is the pipe's end.
+    C_ERROR_BROKEN_PIPE :: 109;
+
+    // GetLastError's ERROR_INVALID_HANDLE: a handle that names nothing in
+    // this process, as a standard input handle a parent didn't let the
+    // program inherit. Basic's input.rig reads it as the end.
+    C_ERROR_INVALID_HANDLE :: 6;
+
+    // GetLastError's ERROR_MORE_DATA: a read from a message-mode pipe that
+    // took part of a longer message, its bytes given, the rest left for the
+    // next read. Basic's input.rig gives the part and reads on.
+    C_ERROR_MORE_DATA :: 234;
+
+    // Writes what is asked for of the pipe handle names, its flags, buffer
+    // sizes and instances, to the four that aren't null: not 0 when handle
+    // is a pipe, anonymous or named, and 0 for anything else, a socket
+    // among them, which GetFileType would call a pipe too. Basic's input.rig
+    // asks it of standard input with all four null, where a read that
+    // succeeds with no bytes is a pipe's empty message but a file's or a
+    // socket's end.
+    c_get_named_pipe_info :: (handle: *void, flags: *u32, out_size: *u32, in_size: *u32, instances: *u32) -> s32 #foreign libc "GetNamedPipeInfo";
+
     // Starts a process that runs command_line, a program and its
     // arguments ended by a zero unit, which the call may change while it
     // reads it, so it is never a literal's: not 0 when it could, with
@@ -610,6 +646,11 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // reads and writes on a descriptor try such a call again.
     C_EINTR :: 4;
 
+    // errno's EBADF: a file descriptor that isn't open, as descriptor 0 in a
+    // program started with its standard input closed. Basic's input.rig
+    // reads it as the end.
+    C_EBADF :: 9;
+
     // Basic's run_command_with_output (environment.rig) reads a command's
     // output through POSIX's popen, fileno, read and pclose, from the
     // pipe's descriptor.
@@ -632,4 +673,9 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // bytes it read, which may be fewer, 0 at the end, or -1 when it
     // couldn't.
     c_read :: (descriptor: s32, buffer: *void, count: u64) -> s64 #foreign libc "read";
+
+    // Whether the file descriptor is a terminal: 1 when it is, and 0 for
+    // anything else, a pipe, a file, /dev/null. Basic's input_is_terminal
+    // (input.rig) asks it of descriptor 0, standard input.
+    c_isatty :: (descriptor: s32) -> s32 #foreign libc "isatty";
 }
