@@ -84,6 +84,14 @@ for /f "delims=" %%v in ('call "%CXX%" --version') do if not defined CXX_VERSION
 if not defined CXX_VERSION goto bad_cxx
 echo build.bat: %CXX%: %CXX_VERSION%
 
+rem Progress: a unity build's compiles each take a while and print nothing
+rem when they succeed, so each step says what it's doing as it starts
+rem (:step, below), numbered against the STEPS there are, and the end says
+rem how long it all took (:clock, below).
+call :clock START
+set STEP=0
+set STEPS=5
+
 rem clang finds Visual Studio's headers and libraries itself, but when another
 rem product of the Visual Studio installer is newer (SQL Server Management
 rem Studio, say) it can pick that one, which has no C++ tools. So unless a
@@ -138,17 +146,21 @@ rem till a later build (del names it on stdout, and says why on stderr:
 rem neither is shown).
 if not exist .build\old mkdir .build\old
 del /q .build\old\rig-*.exe >nul 2>nul
+call :step "compiling rig, src\rig.cpp (the whole compiler)"
 "%CXX%" %FLAGS% src\rig.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% %RIG_LINK% -Wl,/PDB:bin\rig.pdb -o .build\rig-new.exe || exit /b 1
 if exist bin\rig.exe move /y bin\rig.exe .build\old\rig-%RANDOM%%RANDOM%.exe >nul || exit /b 1
 move /y .build\rig-new.exe bin\rig.exe >nul || exit /b 1
 rem The unit tests: the whole compiler again, with the tests and their own main.
+call :step "compiling the unit tests, tests\unit\unit.cpp (the whole compiler again)"
 "%CXX%" %FLAGS% tests\unit\unit.cpp -L"%LLVM%\lib" %LLVM_LIBS% %SYSTEM_LIBS% -o bin\unit-tests.exe || exit /b 1
 rem The end-to-end tests' runner: no LLVM library, it only runs rig and its
 rem programs; it reads libclang's file name from bindings.h, whose headers
 rem (clang-c, llvm-config.h) it needs, as -I gives them.
+call :step "compiling the test runner, tests\runner.cpp"
 "%CXX%" %FLAGS% tests\runner.cpp -o bin\run-tests.exe || exit /b 1
 
 rem Rig links programs with LLVM's lld-link, beside rig.exe (spec 10.6).
+call :step "copying LLVM's linker, libclang and clang's headers into bin\"
 copy /y "%LLVM%\bin\lld-link.exe" bin\lld-link.exe >nul || exit /b 1
 
 rem rig bindings reads C headers with libclang, which it loads at run time
@@ -186,6 +198,7 @@ rem starts under one goes through its frame, as a debugger's walk of the
 rem stack does.
 rem lld-link /lib, LLVM's lib.exe, puts the objects into a static library,
 rem whose members a link takes only when it needs them.
+call :step "compiling Rig's runtime and its import libraries"
 if not exist .build\runtime mkdir .build\runtime
 set RUNTIME_FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 -Wall -Wextra
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows.c -o .build\runtime\windows.obj || exit /b 1
@@ -205,6 +218,32 @@ rem they export, runtime\ucrtbase.def and runtime\kernel32.def (made by
 rem scripts\def_from_dll.ps1), in place of the Windows SDK's.
 "%LLVM%\bin\lld-link.exe" /lib /nologo /machine:x64 /def:runtime\ucrtbase.def /out:bin\ucrtbase.lib || exit /b 1
 "%LLVM%\bin\lld-link.exe" /lib /nologo /machine:x64 /def:runtime\kernel32.def /out:bin\kernel32.lib || exit /b 1
+
+rem How long it took, in whole seconds, from the two clocks; a build that
+rem ran past midnight has a day added back.
+call :clock END
+set /a ELAPSED=(END-START)/100
+if %ELAPSED% lss 0 set /a ELAPSED+=86400
+set /a ELAPSED_MINUTES=ELAPSED/60
+set /a ELAPSED_SECONDS=ELAPSED%%60
+if %ELAPSED_SECONDS% lss 10 set ELAPSED_SECONDS=0%ELAPSED_SECONDS%
+echo build.bat: built Rig (%BUILD%) in %ELAPSED_MINUTES%m%ELAPSED_SECONDS%s
+exit /b 0
+
+rem call :step "WHAT" says the next step is starting: build.bat: [2/5] WHAT.
+:step
+set /a STEP+=1
+echo build.bat: [%STEP%/%STEPS%] %~1
+exit /b 0
+
+rem call :clock NAME sets NAME to the time of day in hundredths of a
+rem second, from %TIME%: 9:05:03.27, or 09:05:03,27 where the decimal mark
+rem is a comma. The space before a one-digit hour becomes a 0, so each
+rem field is two digits, and 1HH-100 reads one with a leading 0 as decimal
+rem (set /a reads 08 as a bad octal number).
+:clock
+set "CLOCK=%TIME: =0%"
+for /f "tokens=1-4 delims=:.," %%a in ("%CLOCK%") do set /a "%1=(((1%%a-100)*60+(1%%b-100))*60+(1%%c-100))*100+(1%%d-100)"
 exit /b 0
 
 rem call :stamp sets STAMP, the defines that stamp the build (src\version.h):
