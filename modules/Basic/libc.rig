@@ -542,6 +542,20 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // program inherit. Basic's input.rig reads it as the end.
     C_ERROR_INVALID_HANDLE :: 6;
 
+    // GetLastError's ERROR_MORE_DATA: a read from a message-mode pipe that
+    // took part of a longer message, its bytes given, the rest left for the
+    // next read. Basic's input.rig gives the part and reads on.
+    C_ERROR_MORE_DATA :: 234;
+
+    // Writes what is asked for of the pipe handle names, its flags, buffer
+    // sizes and instances, to the four that aren't null: not 0 when handle
+    // is a pipe, anonymous or named, and 0 for anything else, a socket
+    // among them, which GetFileType would call a pipe too. Basic's input.rig
+    // asks it of standard input with all four null, where a read that
+    // succeeds with no bytes is a pipe's empty message but a file's or a
+    // socket's end.
+    c_get_named_pipe_info :: (handle: *void, flags: *u32, out_size: *u32, in_size: *u32, instances: *u32) -> s32 #foreign libc "GetNamedPipeInfo";
+
     // Starts a process that runs command_line, a program and its
     // arguments ended by a zero unit, which the call may change while it
     // reads it, so it is never a literal's: not 0 when it could, with

@@ -173,7 +173,11 @@ copied_to :: (gathered: String_Builder, allocator: Allocator, loc: Source_Code_L
 // On Windows a console is read as UTF-16 and given as UTF-8
 // (read_console, below). A pipe whose writer has closed says so with a
 // failure,
-// ERROR_BROKEN_PIPE, which is its end, not a failure; a program started
+// ERROR_BROKEN_PIPE, which is its end, not a failure; so a read from a pipe
+// that succeeds with no bytes is no end, but an empty message, which a
+// writer's WriteFile of 0 bytes sends on a message-mode pipe, and is read
+// again; a message longer than the read fails it with ERROR_MORE_DATA,
+// having given the read's bytes, and the next read gives the rest; a program started
 // with no standard input at all, whose handle is null or invalid, is at
 // its end too, and so is one whose handle names nothing in this process
 // (ERROR_INVALID_HANDLE), as when a parent passed one it didn't let the
@@ -192,13 +196,23 @@ read_from_system :: (into: *u8, count: int) -> int {
         if c_get_console_mode(handle, *mode) != 0 { return read_console(handle, into, count); }
         piece := count;
         if piece > FILE_PIECE_MAX { piece = FILE_PIECE_MAX; }
-        read : u32 = 0;
-        if c_read_file(handle, into, cast(u32) piece, *read, null) == 0 {
-            error := c_get_last_error();
-            if error == C_ERROR_BROKEN_PIPE || error == C_ERROR_INVALID_HANDLE { return 0; }
-            return -1;
+        // A pipe, anonymous or named; not a socket, whose read of no bytes is its
+        // end.
+        is_pipe := c_get_named_pipe_info(handle, null, null, null, null) != 0;
+        while true {
+            read : u32 = 0;
+            if c_read_file(handle, into, cast(u32) piece, *read, null) == 0 {
+                error := c_get_last_error();
+                // Part of a longer message: the rest comes with the next read.
+                if error == C_ERROR_MORE_DATA { return cast(int) read; }
+                if error == C_ERROR_BROKEN_PIPE || error == C_ERROR_INVALID_HANDLE { return 0; }
+                return -1;
+            }
+            // An empty message, not the pipe's end, which is a failure.
+            if read == 0 && is_pipe { continue; }
+            return cast(int) read;
         }
-        return cast(int) read;
+        return -1;
     } else {
         while true {
             got := cast(int) c_read(0, into, cast(u64) count);
@@ -223,6 +237,12 @@ read_from_system :: (into: *u8, count: int) -> int {
     // and WideCharToMultiByte would make it U+FFFD. 0 when there is none.
     console_high_surrogate : u16 = 0;
 
+    // Whether the next unit the console gives starts a line: true at first
+    // and after a read that ended with the line feed of a line's \r\n. A
+    // line longer than a read comes in several, and a Ctrl+Z at the start
+    // of a later one is inside the line, not at its start.
+    console_line_start := true;
+
     // One read of a Windows console, handle, into into, which has room for
     // count bytes, at least INPUT_BUFFER_SIZE: the text typed, as UTF-8, and
     // the bytes it took; 0 at the end, -1 when the read failed.
@@ -233,7 +253,8 @@ read_from_system :: (into: *u8, count: int) -> int {
     // string Basic gives is. The line comes as the console has it, with \r\n
     // at its end. Ctrl+Z typed at a line's start, which the console gives as
     // the unit 26 before that line's \r\n, is the end of the input, as C's
-    // runtime has it; the rest of that read is dropped.
+    // runtime has it; the rest of that read is dropped. Elsewhere in a line,
+    // a long one's later reads among them, it is the line's own byte.
     read_console :: (handle: *void, into: *u8, count: int) -> int {
         while true {
             units := 0;
@@ -244,9 +265,17 @@ read_from_system :: (into: *u8, count: int) -> int {
             }
             read : u32 = 0;
             if c_read_console_w(handle, *console_units[units], cast(u32) (CONSOLE_UNITS - units), *read, null) == 0 { return -1; }
-            if units == 0 && read > 0 && console_units[0] == 26 { return 0; }
-            if read == 0 { return 0; }
+            // No units: Ctrl+C or Ctrl+Break stopped the read
+            // (ERROR_OPERATION_ABORTED). That is no end of the input, which
+            // Ctrl+Z gives as a unit: a program that handles Ctrl+C and goes
+            // on reads on. A first half kept for this read is kept again.
+            if read == 0 {
+                if units == 1 { console_high_surrogate = console_units[0]; }
+                continue;
+            }
+            if console_line_start && units == 0 && console_units[0] == 26 { return 0; }
             units += cast(int) read;
+            console_line_start = console_units[units - 1] == 10;
             last := console_units[units - 1];
             if last >= 55296 && last <= 56319 {
                 console_high_surrogate = last;
