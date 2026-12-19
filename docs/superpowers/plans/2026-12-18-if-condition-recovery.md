@@ -19,6 +19,8 @@
 
 ## Facts (main at d11789c3)
 
+origin/main has since moved to 9da6f059 (#352), which the branch is based on. It changes only the build and install scripts and CONTRIBUTING.md, so every `src/`, `tests/` and `docs/rig-spec.md` reference below holds there; each was rechecked at 9da6f059.
+
 1. **What fixed the assertion: 4b652df2, PR #326 (issue #322).**
    - Before it, `parse_top_level_declaration` asserted `RIG_ASSERT(p->next <= resume)` (`src/parser.cpp:5105` at 4b652df2^).
    - `declaration_after_stray_tokens` returned `F`, a name the `#if`'s condition had already read, so `p->next` was past `resume`.
@@ -33,21 +35,21 @@
    a.rig:1:13: error: expected identifier, found 'true'
    ```
    The second message is a knock-on of the first, and so is `unknown identifier 'X'` if `X` is used. Step by step:
-   - `parse_if_directive` (`:1851`) reads the condition `F`. Next is `::`, so `parse_top_level_block`'s `expect` (`:5240`) says `expected '{'`, and the `#if` returns null (`:1859-1868` and `:1876`).
-   - `parse_top_level_declaration` (`:5107`, the `!decl` path at `:5140`) asks `declaration_after_stray_tokens(p, start)` (`:4895-4924`). That function returns `F`, because a declaration that starts with a directive is "not named" (`:4898-4900`, `:4910-4913`; comment `:4887-4894`).
+   - `parse_if_directive` (`:1851`) reads the condition `F`. Next is `::`, so `parse_top_level_block`'s `expect` (`:5240`) says `expected '{'`, and the `#if` returns null (`:1871-1872`).
+   - `parse_top_level_declaration` (`:5107`, the `!decl` path at `:5141`) asks `declaration_after_stray_tokens(p, start)` (`:4895-4924`). That function returns `F`, because a declaration that starts with a directive is "not named" (`:4897-4899`, `:4912-4915`; comment `:4891-4894`).
    - The recovery goes back to `F`, and `F :: 1;` is read as a constant.
    - `true` is then a top-level declaration with no name: `expected identifier, found 'true'`.
    - `skip_to_next_declaration` passes over `{ X :: 1; }`.
    - The give-up path (`:5177-5184`) never sets `p->lost_a_file`. So `X` is unknown, as in any program where a top-level `#if` is dropped for a syntax error (`#if := 1 { Y :: 1; }` then a use of `Y` is `unknown identifier 'Y'`). Spec 9.2 (`docs/rig-spec.md:5441`) already says no name is unknown while "a top-level `#if` whose condition has an error" is in the program. The loader does this for a condition the checker refuses (`src/load.cpp:1395`), but not for one the parser refused.
 3. **The header search.**
-   - `header_brace` (`:1444-1476`) finds a header's `{` on its line, but a `;` ends the search (`:1452-1454`). Spec 9.2 says so: "one after a `;` outside the braces opened after the error, are not the block's" (`:5447`).
-   - Its `}` case reads `begins_line(p, p->statement)` (`:1462`). `p->statement` is -1 at the top level, which nothing called it at until now.
+   - `header_brace` (`:1444-1476`) finds a header's `{` on its line, but a `;` ends the search (`:1453-1454`). Spec 9.2 says so: "one after a `;` outside the braces opened after the error, are not the block's" (`:5447`).
+   - Its `}` case reads `begins_line(p, p->statement)` (`:1462-1463`). `p->statement` is -1 at the top level, which nothing called it at until now.
    - A body's `#if` uses it only through `note_missing_brace` (`:1484`). The `#if` "is given up whole, its `}` its own all the same" (spec `:5447`). `recover_statement` (`:2775`) gives it `(error (might_declare))`, so no name after it is unknown (`tests/unit/test_parser.cpp:3794`, `:6163`, `:6377`).
    - `statement_end` (`:2593`) ends a statement at the token after a `;` when that token is where it failed (`:2610-2612`). It already knows an `#if` statement (`unindented`, `:2596`).
 4. **#326's stray-directive rule, which stays settled.**
    - `#if main :: () {}` and `#if h :: () -> int { return 3; }` read the procedure whole (`tests/unit/test_parser.cpp:262`, `tests/errors/double_colon_after_a_global.rig` line 30).
    - `#if g: int = 5;` reads the global (`test_parser.cpp:260`).
-   - `#if OS == .WINDOWS :: 2; } else { k :: 3; }` is `(broken)`, one message (`:276`).
+   - `#if OS == .WINDOWS :: 2; } else { k :: 3; }` is `(broken)`, one message (`:275`).
    - A block-taking declaration is what `parse_declaration` dispatches on (`:4640-4645`): `procedure_follows` (`:1077`) and not `proc_type_alias_follows` (`:1097`), `struct`/`union`, `enum`/`enum_flags`. An operator is `operator_at` (`:1048`).
 5. **The test sweep** (`tests/runner.cpp:759-781`). Every `tests/errors/NAME.rig` gets:
    - `bin/unit-tests --names`;
@@ -101,7 +103,7 @@ Each input ran under `rig check` and untrusted `rig lsp-check`, with main's rele
 
 ## Decisions
 
-1. **The `#if` is given up whole, at the top level as in a body.** Its branches are not read, so a mistake inside them is said once the condition is fixed. This is already the body's rule ("A body's `#if` with an error is given up whole", spec 9.2), and the same choice main makes for `#if := 1 {`. It sets `lost_a_file`, so spec 9.2's "no name anywhere is unknown" holds for it as for a condition the checker refuses. Variant A, which reads the branches, is weighed in Fuzzing and asked as Question 1.
+1. **The `#if` is given up whole, at the top level as in a body.** Its branches are not read, so a mistake inside them is said once the condition is fixed. This is already the body's rule ("A body's `#if` with an error is given up whole", spec 9.2), and the same choice main makes for `#if := 1 {`. It sets `lost_a_file`, so spec 9.2's "no name anywhere is unknown" holds for it as for a condition the checker refuses. Variant A, which reads the branches, is weighed in Fuzzing and is not built (Settled by the maintainer 1).
 2. **The `#if` is given up whole only when its branch's `{` follows on its line.** `header_brace` finds it as it finds an `if`'s. Then the recovery doesn't go back to a name the condition read. Otherwise #326's rule stands, and the declaration on the line is read from its name (`#if N :: 5;`, `#if g: int = 5;`, `#if F :: 1; X :: 2;`).
 3. **A block-taking declaration keeps #326's reading even with a `{` on the line,** since that `{` is its own. This covers a procedure's, an operator's, a struct's, a union's and an enum's declaration, found as `declaration_after_stray_tokens` finds it, from `p->declaration`. `#if h :: () -> int { return 3; }` still reads `h`. Only the first declaration on the `#if`'s line counts. An `else #if h :: () {}` arm after a `{` on the same line is given up with the chain.
 4. **One `;` is passed in an `#if`'s header, when what follows it starts no statement.**
@@ -124,14 +126,14 @@ Each input ran under `rig check` and untrusted `rig lsp-check`, with main's rele
 2. **`header_brace` at the top level reads `p->statement`** in its `}` case. It must not index `tokens[-2]`: guard with `p->statement >= 0`. #326's `#if OS == .WINDOWS :: 2; } else { k :: 3; }` reaches that case (the first `;` is passed, then `}`). Under the debug build's bounds checks it would assert without the guard.
 3. **A body `#if` given up past a `;` must not swallow the next statements.** The rule is: what follows `;` is a statement → stop. `#if A x; while y { }` keeps the `while`. `y := 2;` and `y := x;` after a given-up `#if` are read in the unit test. A statement on the same line after the branch's `}` is swallowed, as on main (`#if x :: 1 { } y := 2;`).
 4. **`lost_a_file` is set for a given-up `#if` only, not for a stray one.** A real unknown name elsewhere is then still reported. The unit test checks `file->lost_a_file` per row (false for the stray rows).
-5. **The branch's own mistakes are not reported** (`#if L :: 1; true { P :: ; }` says only the `::`), and the error test pins that. This is what Question 1 asks about.
+5. **The branch's own mistakes are not reported** (`#if L :: 1; true { P :: ; }` says only the `::`), and the error test pins that, as Settled by the maintainer 1 decided.
 
 ---
 
 ### Task 1: An #if's broken condition is one mistake
 
 **Files:**
-- Modify: `src/parser.cpp` (`Parser` `:119` and its initializer `:5312-5313`; `header_brace` `:1424-1476`; a new helper before `parse_if_directive` `:1830`; `parse_if_directive` `:1851-1868`; `statement_end` `:2610-2612`; `parse_top_level_declaration` `:5124-5184`; comments at `:1-19`, `:1832-1850`, `:4887-4894`, `:5146-5154`)
+- Modify: `src/parser.cpp` (`Parser` `:119` and its initializer `:5312-5313`; `header_brace` `:1424-1476`; a new helper before `parse_if_directive` `:1830`; `parse_if_directive` `:1851-1872`; `statement_end` `:2610-2612`; `parse_top_level_declaration` `:5124-5184`; comments at `:1-19`, `:1832-1850`, `:4891-4894`, `:5144-5155`)
 - Modify: `docs/rig-spec.md` (9.2: `:5441`, `:5447`, `:5471`)
 - Create: `tests/errors/if_condition_recovery.rig`, `tests/errors/if_condition_recovery.err`
 - Test: `tests/unit/test_parser.cpp` (new TEST after `parse_if_directive_errors`, which ends at `:3812`)
@@ -377,10 +379,10 @@ Expected: `FAIL tests/errors/if_condition_recovery` and the `rig check` ones. Ma
 3. **New `static bool if_hides_block_declaration(Parser *p)`,** right before the `if_directive` comment (`:1830`). Forward-declare `declaration_after_stray_tokens` there.
    - `s64 at = declaration_after_stray_tokens(p, p->declaration);`
    - `false` when `at < 0`. `true` when `operator_at(p, at)`.
-   - Otherwise `true` only when `p->tokens[at + 1]` is `::` and the token after it begins a block-taking declaration, as `parse_declaration` dispatches (`:4643-4645`): `procedure_follows` and not `proc_type_alias_follows`, `struct`, `union`, `enum`, `enum_flags`.
+   - Otherwise `true` only when `p->tokens[at + 1]` is `::` and the token after it begins a block-taking declaration, as `parse_declaration` dispatches (`:4642-4644`): `procedure_follows` and not `proc_type_alias_follows`, `struct`, `union`, `enum`, `enum_flags`.
    - Those two helpers take an offset from `p->next`. Set `p->next = at + 2` around the calls and restore it (`declaration_after_stray_tokens` reads `p->next`, so call it first).
 
-4. **`parse_if_directive` (`:1858-1868`):** replace the two early returns with one `broken` path for both levels:
+4. **`parse_if_directive` (`:1861-1870`):** replace the two early returns with one `broken` path for both levels:
    ```cpp
    arm->condition = parse_expression(p, 1);
    bool broken = !arm->condition;
@@ -409,10 +411,10 @@ Expected: `FAIL tests/errors/if_condition_recovery` and the `rig check` ones. Ma
    - Right after `Ast *decl = parse_declaration(p);` (`:5124`), read and clear the flag: `bool if_given_up = p->if_given_up; p->if_given_up = false;`.
    - In the `!decl` path (`:5141`): `s64 resume = if_given_up ? -1 : declaration_after_stray_tokens(p, start);`.
    - In the give-up path (`:5183`), before `skip_to_next_declaration`: `if (is_directive(&p->tokens[start], "if")) p->lost_a_file = true;`, with a comment (Decision 6).
-   - Update the comment at `:5146-5154` ("a #run's or an #if's expression may have read the name resumed at") to say an `#if` does so only when no branch's `{` follows on its line, or when the declaration takes a block.
+   - Update the comment at `:5144-5155` (its `:5152-5154`, "a #run's or an #if's expression may have read the name resumed at") to say an `#if` does so only when no branch's `{` follows on its line, or when the declaration takes a block.
 
 7. **Comments elsewhere:**
-   - `declaration_after_stray_tokens` (`:4889-4894`): an `#if`'s condition reading the name is a stray directive only when no branch's `{` follows on the line, or the declaration takes a block (`parse_if_directive`).
+   - `declaration_after_stray_tokens` (`:4891-4894`): an `#if`'s condition reading the name is a stray directive only when no branch's `{` follows on the line, or the declaration takes a block (`parse_if_directive`).
    - The file header (`:1-19`): after "skips to the next one", add a sentence for the `#if` given up whole.
 
 - [ ] **Step 5: Run the tests to verify they pass**
@@ -440,7 +442,7 @@ Expected: all pass (2161 with the new test, on the prototype).
 Run: `bin\run-tests.exe`.
 Expected: 0 failed (3729 passed, 4 skipped, on the prototype). This includes the spec examples, `tests/errors/double_colon_after_a_global.err` and `tests/errors/body_recovery_if_directive.err`, both unchanged.
 
-Linux, in WSL's `~/rig`, driven by a stdin heredoc: `./build.sh && bin/unit-tests && bin/run-tests`. Expected: the same, and the new `.err` unchanged.
+Linux, in WSL's `~/rig-wt/277` (after pushing and `git pull --ff-only` there), driven by a stdin heredoc, `RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux` exported: `./build.sh && bin/unit-tests && bin/run-tests`. Expected: the same, and the new `.err` unchanged.
 
 - [ ] **Step 8: Commit**
 
