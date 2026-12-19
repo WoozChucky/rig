@@ -9,9 +9,12 @@
 // which needs every member's value. A body's #if whose condition is such
 // a constant took no branch, so a #run that reaches it doesn't run either
 // (it used to reach the end of a procedure that returns a value, an
-// internal error). The procedures are reached from constants' #runs, a
-// global's, an array's count's, a body's and a #modify block. Every way
-// through each procedure divides by zero, so a #run that ran would say so.
+// internal error). A generic's #if whose condition reads its type
+// argument, an enum with an error, takes no branch either: the instance's
+// own check fails it (it crashed too). The procedures are reached from
+// constants' #runs, a global's, an array's count's, a body's and a
+// #modify block. Every way through each procedure divides by zero, so a
+// #run that ran would say so.
 
 zero :: () -> int { return 0; }
 broken :: () -> int { return 1 / zero(); }
@@ -33,6 +36,7 @@ named :: () -> int { q := Q.A; if q == { case Q.B; return 1 / zero(); } return 1
 flags :: () -> int { l := L.R; if l == { case .R | .G; return 1 / zero(); } return 1 / zero(); }
 complete :: () -> int { q := Q.A; if #complete q == { case .A; return 1 / zero(); case; return 1 / zero(); } }
 decided :: () -> int { #if K == 1 { return 1 / zero(); } else { return 1 / zero(); } }
+kind :: (v: $T) -> int { #if #run type_info(T).tag == .ENUM { return 1 / zero(); } else { return 1 / zero(); } }
 
 A1 :: #run by_name();
 A2 :: #run unknown();
@@ -42,6 +46,7 @@ A5 :: #run sum();
 A6 :: #run member();
 A7 :: #run named();
 A8 :: #run decided();
+A9 :: #run kind(Q.A);
 g := #run flags();
 counts: [#run complete()]int;
 
