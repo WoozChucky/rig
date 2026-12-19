@@ -175,9 +175,14 @@ copied_to :: (gathered: String_Builder, allocator: Allocator, loc: Source_Code_L
 // failure,
 // ERROR_BROKEN_PIPE, which is its end, not a failure; a program started
 // with no standard input at all, whose handle is null or invalid, is at
-// its end too. One ReadFile asks for at most FILE_PIECE_MAX bytes, as
+// its end too, and so is one whose handle names nothing in this process
+// (ERROR_INVALID_HANDLE), as when a parent passed one it didn't let the
+// program inherit. One ReadFile asks for at most FILE_PIECE_MAX bytes, as
 // file_read does. On Linux a read a signal stopped before it read anything
-// is made again.
+// is made again, and a descriptor 0 that is closed (EBADF), as `prog <&-`
+// starts a program, is the end, as the null device would be. A program
+// started that way may get descriptor 0 back from its own next open, and
+// Basic would then read that file: that is how Unix gives out descriptors.
 read_from_system :: (into: *u8, count: int) -> int {
     c_fflush(null);
     #if OS == .WINDOWS {
@@ -189,7 +194,8 @@ read_from_system :: (into: *u8, count: int) -> int {
         if piece > FILE_PIECE_MAX { piece = FILE_PIECE_MAX; }
         read : u32 = 0;
         if c_read_file(handle, into, cast(u32) piece, *read, null) == 0 {
-            if c_get_last_error() == C_ERROR_BROKEN_PIPE { return 0; }
+            error := c_get_last_error();
+            if error == C_ERROR_BROKEN_PIPE || error == C_ERROR_INVALID_HANDLE { return 0; }
             return -1;
         }
         return cast(int) read;
@@ -197,6 +203,7 @@ read_from_system :: (into: *u8, count: int) -> int {
         while true {
             got := cast(int) c_read(0, into, cast(u64) count);
             if got < 0 && c_errno_location().* == C_EINTR { continue; }
+            if got < 0 && c_errno_location().* == C_EBADF { return 0; }
             return got;
         }
         return -1;
