@@ -3811,6 +3811,86 @@ TEST(parse_if_directive_errors) {
     arena_free(&a);
 }
 
+TEST(if_condition_with_a_declaration_is_one_mistake) {
+    // What isn't an expression in an #if's condition (issue #277) is one
+    // mistake, said once. A statement before the condition, as C++ and Go
+    // take one, ends at its ';' when an expression follows it, and the '{'
+    // after that is the branch's. At the top level the #if is given up
+    // whole when its branch's '{' follows on its line: the recovery doesn't
+    // go back to a name the condition read, unless that name declares a
+    // procedure, an operator, a struct, a union or an enum (issue #322),
+    // whose '{' is its own. With no '{' on the line, a declaration the
+    // condition read is still the one a stray #if hid. A top-level #if given
+    // up might have declared any name (Ast_File.lost_a_file).
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+        bool lost;
+    };
+    Case cases[] = {
+        {"#if F :: 1; true { X :: 1; }\nmain :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if x :: 1 {\n    Y :: 1;\n}\nmain :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if v := 1; v > 0 { V :: 1; }\nmain :: () {}\n", "1:7: expected '{', found ':='\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if return; true { T :: 1; }\nmain :: () {}\n", "1:5: expected an expression, found 'return'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if f(); true { T :: 1; }\nmain :: () {}\n", "1:8: expected '{', found ';'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if := 1 { Z :: 1; }\nmain :: () {}\n", "1:5: expected an expression, found ':='\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if F :: 1; true { X :: 1; } else { X :: 2; }\nmain :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A { X :: 1; } else #if F :: 1; true { X :: 2; }\nmain :: () {}\n",
+         "1:30: expected '{', found '::'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    #if F :: 1; true { X :: 1; }\n    N :: 2;\n}\n", "2:11: expected '{', found '::'\n",
+         "(#if (name A) (block (broken) (const N (int 2))))\n", true},
+        {"#if h :: () -> int { return 3; }\n", "1:7: expected '{', found '::'\n",
+         "(proc h (params) (returns int) (block (return (int 3))))\n", false},
+        {"#if S :: struct { a: int; }\n", "1:7: expected '{', found '::'\n", "(struct S (a int))\n", false},
+        {"#if F :: 1; X :: 2;\n", "1:7: expected '{', found '::'\n", "(const F (int 1))\n(const X (int 2))\n", false},
+        {"#if F :: 1; f :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(const F (int 1))\n(proc f (params) (block))\n", false},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Token_List *list = src(cases[i].text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_STR(messages(&a, &list->diag), cases[i].errors);
+        CHECK_STR(ast_dump(&a, file), cases[i].dump);
+        CHECK_EQ(file->lost_a_file, cases[i].lost);
+        token_list_free(list);
+    }
+    // In a body the #if is given up whole, to the end of its branch, past
+    // the statement before its condition; nothing after it is unknown.
+    String errors;
+    CHECK_STR(body_dump(&a, "#if F :: 1; true { x := 1; }\n    y := 2;", &errors),
+              "(block (error (declares F) (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found '::'\n");
+    CHECK_STR(body_dump(&a, "#if b := 1; b > 0 {\n        c := b;\n    }\n    y := 2;", &errors),
+              "(block (error (declares b) (might_declare)) (var y _ (int 2)))");
+    CHECK_STR(errors, "2:11: expected '{', found ':='\n");
+    // A ';' right before the branch's '{' is passed over the same way, the
+    // else with it.
+    CHECK_STR(body_dump(&a, "#if A; {\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := x;", &errors),
+              "(block (error (might_declare)) (var y _ (name x)))");
+    CHECK_STR(errors, "2:10: expected '{', found ';'\n");
+    // A keyword's statement after the ';' is the next statement, not the
+    // condition: the #if ends at the ';', and the while is read.
+    CHECK_STR(body_dump(&a, "#if A x; while y { }", &errors),
+              "(block (error (might_declare)) (while (name y) (block)))");
+    CHECK_STR(errors, "2:11: expected '{', found identifier 'x'\n");
+    // The checker says nothing more: no name the #if might have declared is
+    // unknown, at the top level or after it in a body.
+    CHECK_STR(check_source(&a, "#if F :: 1; true { X :: 1; }\nmain :: () { a := X + F; }\n"),
+              "1:7: expected '{', found '::'\n");
+    CHECK_STR(check_source(&a, "main :: () {\n    #if F :: 1; true { x := 1; }\n    y := x + F;\n}\n"),
+              "2:11: expected '{', found '::'\n");
+    arena_free(&a);
+}
+
 TEST(parse_if_directives_nested_too_deeply) {
     // A top-level #if's branches are blocks too (MAX_DEPTH): 1000 nested
     // parse, 1001 is the message at the '{' one too many, and the branches

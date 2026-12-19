@@ -145,7 +145,7 @@ Each input ran under `rig check` and untrusted `rig lsp-check`, with main's rele
   - `static s64 header_brace(Parser *p, bool if_header = false)`.
   - `static bool if_hides_block_declaration(Parser *p)`.
 
-- [ ] **Step 1: Write the failing unit test**
+- [x] **Step 1: Write the failing unit test**
 
 In `tests/unit/test_parser.cpp`, right after `TEST(parse_if_directive_errors)`:
 
@@ -233,7 +233,7 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
 
 Every expected value above is what the prototype printed.
 
-- [ ] **Step 2: Write the failing error test**
+- [x] **Step 2: Write the failing error test**
 
 `tests/errors/if_condition_recovery.rig`:
 
@@ -357,7 +357,7 @@ Why the output looks like this:
 - Both `wrong`s are reported, which shows both bodies are read to their end.
 - `h` is read whole: `h()` says nothing.
 
-- [ ] **Step 3: Build and run both to verify they fail**
+- [x] **Step 3: Build and run both to verify they fail**
 
 Run: `build.bat`, then `bin\unit-tests.exe if_condition_with_a_declaration_is_one_mistake`.
 Expected: FAIL. On the first row, `messages` gets a second line, `1:13: expected identifier, found 'true'`, and `lost_a_file` is false. The body rows get `expected ';', found '{'` too.
@@ -365,7 +365,7 @@ Expected: FAIL. On the first row, `messages` gets a second line, `1:13: expected
 Run: `bin\run-tests.exe --only if_condition_recovery`.
 Expected: `FAIL tests/errors/if_condition_recovery` and the `rig check` ones. Main prints 38 messages for this file: the knock-ons, 11 `unknown identifier`s on line 48, and line 44's `wrong` missing, because the body ended early.
 
-- [ ] **Step 4: Implement in `src/parser.cpp`**
+- [x] **Step 4: Implement in `src/parser.cpp`**
 
 1. **`struct Parser`:** add `bool if_given_up;` after `cut_level` (`:119`). Comment it: the top-level `#if` being read was given up with its branch's `{` on its line (`parse_if_directive`), so `parse_top_level_declaration` doesn't go back to a name its condition read. Add `false` at the end of `parse_into`'s initializer (`:5312-5313`), so the build stays free of `-Wmissing-field-initializers`.
 
@@ -417,7 +417,7 @@ Expected: `FAIL tests/errors/if_condition_recovery` and the `rig check` ones. Ma
    - `declaration_after_stray_tokens` (`:4891-4894`): an `#if`'s condition reading the name is a stray directive only when no branch's `{` follows on the line, or the declaration takes a block (`parse_if_directive`).
    - The file header (`:1-19`): after "skips to the next one", add a sentence for the `#if` given up whole.
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `build.bat`, then `bin\unit-tests.exe if_condition` and `bin\unit-tests.exe parse_if` and `bin\unit-tests.exe a_name_a_failed`.
 Expected: all PASS. The last is #326's test, unchanged.
@@ -425,7 +425,7 @@ Expected: all PASS. The last is #326's test, unchanged.
 Run: `bin\run-tests.exe --only if_condition_recovery`.
 Expected: 5 passed. If it fails, regenerate the `.err` with the build and strip `\r`; it must equal Step 2's text.
 
-- [ ] **Step 6: Update the spec, `docs/rig-spec.md` 9.2**
+- [x] **Step 6: Update the spec, `docs/rig-spec.md` 9.2**
    - **`:5441`:** after "So is a top-level `#if` whose condition has an error, whose branches might have declared any name (section 4.9)" add ", and one given up for a syntax error".
    - **`:5447`:** replace "A body's `#if` with an error is given up whole, its `}` its own all the same." with:
 
@@ -434,7 +434,7 @@ Expected: 5 passed. If it fails, regenerate the `.err` with the build and strip 
 
      "A top-level `#if` whose condition has an error, its branch's `{` on its line (found as a body's `#if` finds it), is given up whole, its branches and their `else`s with it, and the recovery goes on at the next declaration after them, not at a name its condition read: `#if F :: 1; true { X :: 1; }` is one error, at the `::`. An `#if` in front of a procedure's, an operator's, a struct's, a union's or an enum's declaration on its line, `#if h :: () -> int { return 3; }`, is a stray directive, and the declaration is read whole from its name, its `{` its own; so is one in front of any declaration when no branch's `{` follows on the line (`#if N :: 5;`)."
 
-- [ ] **Step 7: Run every test**
+- [x] **Step 7: Run every test**
 
 Run: `bin\unit-tests.exe`.
 Expected: all pass (2161 with the new test, on the prototype).
@@ -444,7 +444,7 @@ Expected: 0 failed (3729 passed, 4 skipped, on the prototype). This includes the
 
 Linux, in WSL's `~/rig-wt/277` (after pushing and `git pull --ff-only` there), driven by a stdin heredoc, `RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux` exported: `./build.sh && bin/unit-tests && bin/run-tests`. Expected: the same, and the new `.err` unchanged.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/parser.cpp docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/if_condition_recovery.rig tests/errors/if_condition_recovery.err docs/superpowers/plans/2026-12-18-if-condition-recovery.md
