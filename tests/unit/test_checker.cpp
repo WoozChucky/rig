@@ -9449,6 +9449,42 @@ TEST(a_run_reaches_through_a_switch) {
     arena_free(&a);
 }
 
+TEST(a_run_reaching_a_failed_case_doesnt_run) {
+    // A case's value must be a constant (spec 6.14), and a body's #if's
+    // condition decided (spec 4.9): K's and Q.B's declarations had errors,
+    // so f's case and g's have no value to compare with, and h's #if took
+    // no branch. A #run that reaches either doesn't run (spec 7.8, issue
+    // #350), and says nothing more: the errors were said at K and at B.
+    // Before, X and Z ran silently, giving 1 and 3, and Y ran and failed,
+    // its .B compared as 0, which is .A. A sound constant's case, J's in s,
+    // still runs.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "K :: 1 / 0;\n"
+                                 "J :: 2;\n"
+                                 "Q :: enum { A; B :: Nope; }\n"
+                                 "zero :: () -> int { return 0; }\n"
+                                 "f :: (x: int) -> int { if x == { case K; return 1 / zero(); } return 1; }\n"
+                                 "g :: (q: Q) -> int { if q == { case .B; return 1 / zero(); } return 2; }\n"
+                                 "h :: () -> int { #if K == 1 { return 1 / zero(); } return 3; }\n"
+                                 "s :: (x: int) -> int { if x == { case J; return 40; case; return 4; } }\n"
+                                 "X :: #run f(1);\n"
+                                 "Y :: #run g(.A);\n"
+                                 "Z :: #run h();\n"
+                                 "W :: #run s(2);\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "1:8: division by zero\n"
+              "3:21: unknown identifier 'Nope'\n");
+    const char *refused[] = {"X", "Y", "Z"};
+    for (s64 i = 0; i < 3; i++) CHECK(!top_level_named(tree, refused[i])->is_constant);
+    Ast *w = top_level_named(tree, "W");
+    CHECK(w->is_constant);
+    CHECK_EQ(w->constant, 40);
+    arena_free(&a);
+}
+
 TEST(the_temporary_allocator_while_compiling) {
     // Preload's temporary allocator, run by the compile-time world's #runs,
     // which share its storage, in declaration order: a resize of the last

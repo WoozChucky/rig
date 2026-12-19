@@ -21,10 +21,11 @@
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
 // compound assignment a declared operator should have served but didn't
-// (Ast_Assign.unserved), a #run with no value, a procedure that is broken
-// or had errors, a struct still being laid out, a struct field whose type
-// is still unknown, an enum described with a member whose value is
-// unknown.
+// (Ast_Assign.unserved), a switch's case with no constant to compare with,
+// or a switch that failed, a body's #if whose condition failed, a #run
+// with no value, a procedure that is broken or had errors, a struct still
+// being laid out, a struct field whose type is still unknown, an enum
+// described with a member whose value is unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -412,9 +413,13 @@ static bool walk_node(Reach *r, Ast *node) {
     }
     case AST_IF_DIRECTIVE: {
         // Only the taken branch is code (spec 4.9): the others were never
-        // checked, and the condition, decided, is no code either.
-        Ast_Block *taken = ((Ast_If_Directive *)node)->taken;
-        if (taken) array_add(nodes, taken);
+        // checked, and the condition, decided, is no code either. A
+        // condition that failed took neither branch, its error said, so no
+        // branch is code: the body can't be lowered as it was written
+        // (issue #350).
+        Ast_If_Directive *directive = (Ast_If_Directive *)node;
+        if (directive->failed) return false;
+        if (directive->taken) array_add(nodes, directive->taken);
         return true;
     }
     case AST_WHILE: {
@@ -448,15 +453,30 @@ static bool walk_node(Reach *r, Ast *node) {
         return true;
     }
     // A switch's expression, then each case's value and block (spec 6.14),
-    // as an if's condition and blocks. Only a string case's value is code:
+    // as an if's condition and blocks. A tagged union's cases name its
+    // members, and their values are no code. A string case's value is code:
     // lowering writes its bytes (a #run's string, or a constant's, reached
-    // by its name); any other case's is a constant, which reaches no code.
+    // by its name). Any other case's value must be a constant, which
+    // lowering reads and which reaches no code. One with none (a constant
+    // whose declaration had an error, an enum's member with no value, a
+    // #run with no value) has no value to compare with: its mistake was
+    // said where it is (issue #350). So was a switch that failed
+    // (Ast_Switch.failed): its value's error, a #complete refused or not
+    // complete, a tagged union's case that named no member.
     case AST_SWITCH: {
         Ast_Switch *sw = (Ast_Switch *)node;
+        Type *t = sw->value->type;
+        if (!t || sw->failed) return false;
+        bool tagged = t->kind == TYPE_STRUCT && t->is_tagged;
         for (s64 i = sw->cases.count - 1; i >= 0; i--) {
             Ast_Case *k = sw->cases[i];
             array_add(nodes, k->block);
-            if (k->value && sw->value->type == &type_string) array_add(nodes, k->value);
+            if (!k->value || tagged) continue;
+            if (t == &type_string) {
+                array_add(nodes, k->value);
+            } else if (!k->value->type || !k->value->is_constant) {
+                return false;
+            }
         }
         array_add(nodes, sw->value);
         return true;

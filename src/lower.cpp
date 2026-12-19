@@ -4279,7 +4279,11 @@ static void lower_switch(Lowering *l, Ast_Switch *s, Ast_Proc *source) {
             // Ast.constant is extended to 64 bits by the sign of the
             // constant's type; cut to the switch type's width, the bits are
             // zero-extended from it, as IR_CONST's are. A tagged union's
-            // case's is its member's index, which every tag type holds.
+            // case's is its member's index, which every tag type holds. Any
+            // other case has a constant: one whose value had an error (a
+            // constant's declaration, an enum's member) never gets here, the
+            // #run walk stopping at its switch (check_run.cpp).
+            RIG_ASSERT(tagged || case_value->is_constant);
             u64 bits = tagged ? (u64)s->cases[i]->member : case_value->constant;
             if (ir_bits(type) < 64) bits &= ((u64)1 << ir_bits(type)) - 1;
             array_add(&dispatch->cases, Ir_Case{bits, -1});
@@ -4901,7 +4905,10 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         // the branch starts a scope that lasts to the end of the enclosing
         // block, as its name does; a defer in it is the enclosing block's
         // too, run when that block is left (spec 6.12: the branch takes no
-        // mark of its own, leave_block).
+        // mark of its own, leave_block). One whose condition failed took
+        // neither branch, and never gets here: the program has an error,
+        // and the #run walk stops at it (check_run.cpp).
+        RIG_ASSERT(!((Ast_If_Directive *)s)->failed);
         Ast_Block *taken = ((Ast_If_Directive *)s)->taken;
         if (taken) lower_statements(l, taken, source);
         break;

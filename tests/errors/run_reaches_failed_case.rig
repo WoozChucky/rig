@@ -1,0 +1,53 @@
+// A #run that reaches a switch whose case's value is a constant with an
+// error where it's declared (issue #350, spec 7.8, 6.14): the case has no
+// value to compare with, so the #run doesn't run, and says nothing more,
+// as for any error in what it reaches. Each mistake is said once, at the
+// declaration: a constant's value (a division by zero, an unknown name, a
+// refused cast, a #run that failed), an enum's member's and an
+// enum_flags' member's. Cases name them directly, as .B and as Q.B, in a
+// constant expression, in a flags expression, and in a #complete switch,
+// which needs every member's value. A body's #if whose condition is such
+// a constant took no branch, so a #run that reaches it doesn't run either
+// (it used to reach the end of a procedure that returns a value, an
+// internal error). The procedures are reached from constants' #runs, a
+// global's, an array's count's, a body's and a #modify block. Every way
+// through each procedure divides by zero, so a #run that ran would say so.
+
+zero :: () -> int { return 0; }
+broken :: () -> int { return 1 / zero(); }
+
+K :: 1 / 0;
+N :: Nope.A;
+C :: cast(int) "a";
+R :: #run broken();
+Q :: enum { A; B :: Nope; }
+L :: enum_flags { R; G :: 1 / 0; }
+
+by_name :: () -> int { x := 1; if x == { case K; return 1 / zero(); } return 1 / zero(); }
+unknown :: () -> int { x: u8 = 1; if x == { case N; return 1 / zero(); } return 1 / zero(); }
+refused :: () -> int { x := 1; if x == { case 2; return 1 / zero(); case C; return 1 / zero(); } return 1 / zero(); }
+ran :: () -> int { x := 1; if x == { case R; return 1 / zero(); } return 1 / zero(); }
+sum :: () -> int { x := 1; if x == { case K + 1; return 1 / zero(); } return 1 / zero(); }
+member :: () -> int { q := Q.A; if q == { case .B; return 1 / zero(); } return 1 / zero(); }
+named :: () -> int { q := Q.A; if q == { case Q.B; return 1 / zero(); } return 1 / zero(); }
+flags :: () -> int { l := L.R; if l == { case .R | .G; return 1 / zero(); } return 1 / zero(); }
+complete :: () -> int { q := Q.A; if #complete q == { case .A; return 1 / zero(); case; return 1 / zero(); } }
+decided :: () -> int { #if K == 1 { return 1 / zero(); } else { return 1 / zero(); } }
+
+A1 :: #run by_name();
+A2 :: #run unknown();
+A3 :: #run refused();
+A4 :: #run ran();
+A5 :: #run sum();
+A6 :: #run member();
+A7 :: #run named();
+A8 :: #run decided();
+g := #run flags();
+counts: [#run complete()]int;
+
+widen :: (v: $T) -> T #modify { n := decided(); return true; } { return v; }
+
+main :: () {
+    y := #run complete();
+    z := widen(1);
+}

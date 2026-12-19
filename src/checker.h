@@ -784,7 +784,10 @@
 //   then holds in its own memory, so a #run describes a struct or an enum
 //   declared after it as compiled code does (spec 3.16, 10.8). An error
 //   anywhere there stops it, saying nothing new: the error was said where
-//   it is. The #run keeps its type but has no value, and what needs that
+//   it is. So does code the checker couldn't finish because of an error
+//   elsewhere: a case's value with no constant (a constant or an enum's
+//   member whose declaration had an error), a body's #if whose condition
+//   failed. The #run keeps its type but has no value, and what needs that
 //   value (an array's count, a constant, a global) says nothing more
 //   either. Each body, global and constant records whether its own check
 //   had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
