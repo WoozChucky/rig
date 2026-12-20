@@ -4060,6 +4060,360 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     arena_free(&a);
 }
 
+TEST(if_missing_brace_is_one_mistake) {
+    // A top-level #if whose branch's '{' is missing (issue #362) is one
+    // mistake, said once: its branch is the lines right of the #if's line's
+    // column, or every line when its first one isn't (unindented, as C's
+    // #ifdef is written), up to the first '}' none of them opens; the #if is
+    // given up whole there, its else parts with it, and it might have
+    // declared any name (Ast_File.lost_a_file). An else's '{' missing is the
+    // same. A '}' too many in a branch, which closes the #if early, is one
+    // mistake too, when the lines after it are right of the #if's column up
+    // to a '}' in that column: said at the '}' too many, naming that later
+    // one. With no such '}', the recovery is as before.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+        bool lost;
+    };
+    Case cases[] = {
+        {"#if A\n    X :: 1;\n    f :: () {}\n} else {\n    X :: 2;\n    f :: () {}\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\nX :: 1;\nf :: () {}\n} else {\nX :: 2;\nf :: () {}\n}\nmain :: () {}\n",
+         "2:1: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n}\nN :: 2;\n", "2:5: expected '{', found identifier 'X'\n", "(broken)\n(const N (int 2))\n",
+         true},
+        {"#if A ||\n    B\n    X :: 1;\n}\nmain :: () {}\n", "3:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A = 1\n    X :: 1;\n}\nmain :: () {}\n", "1:7: expected '{', found '='\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n} else #if B\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "4:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n} else\n    X :: 2;\n    Y :: 2;\n}\nmain :: () {}\n",
+         "4:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} {\n    X :: 2;\n}\nmain :: () {}\n", "2:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // The else parts after the '}' go with it: an `else #if`'s '{' is
+        // the first on its line outside parentheses and brackets, and not a
+        // literal's; without one, its branch is found by indentation, as an
+        // else's whose '{' is missing is. An else never closed runs to the
+        // end of the file.
+        {"#if A\n    X :: 1;\n} else #if B {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if f(.{1, 2}) {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A '{' in parentheses isn't the branch's, after no '.' too (the
+        // condition is left unread, so it needn't be valid).
+        {"#if A\n    X :: 1;\n} else #if f(x {1}) {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B == .{1} || C {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A condition going on past the else's line has its '{' at the end
+        // of a later line, before a line that starts a declaration; with
+        // none, the branch is found by indentation.
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C {\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A '{' in parentheses left open on the else's line, or a literal's
+        // on a later line, isn't the branch's.
+        {"#if A\n    X :: 1;\n} else #if f(\n    x {1}) {\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C == .{1} {\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B\n    X :: 2;\n} else\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B {\n    X :: 2;\n} else #if C\n    X :: 3;\n} else {\n    X :: 4;\n}\nmain :: () "
+         "{}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else {\n    X :: 2;\n", "2:5: expected '{', found identifier 'X'\n", "(broken)\n", true},
+        // A '}' ending the else's own line closes its branch too.
+        {"#if A {\n    X :: 1;\n} else X :: 2; }\nmain :: () {}\n", "3:8: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    #if B\n        X :: 1;\n    }\n    N :: 2;\n}\n", "3:9: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken) (const N (int 2))))\n", true},
+        // A '}' on the #if's own line closes the branch too.
+        {"#if A X :: 1; } else { X :: 2; }\nmain :: () {}\n", "1:7: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A X :: 1; f :: () {} }\nmain :: () {}\n", "1:7: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // A declaration the header failed at, its branch on the lines after
+        // it up to a '}', is the branch's, not a stray directive's (#326).
+        {"#if N :: 5\n    X :: 1;\n}\nmain :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // Only after a ';' or a '}' after the token the header failed at:
+        // after anything else the recovery is as before.
+        {"#if return; true }\n{ T :: 1; }\nmain :: () {}\n", "1:5: expected an expression, found 'return'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if OS == .}\nWINDOWS { X :: 1; }\nmain :: () {}\n", "1:11: expected an expression, found '.'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A; }\n{ T :: 1; }\nmain :: () {}\n", "1:6: expected '{', found ';'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // And only when that '}' ends the line, or the file, or an else
+        // follows it: with more after it on its line too.
+        {"#if A X :: 1; } Y :: 2;\nmain :: () {}\n",
+         "1:7: expected '{', found identifier 'X'\n1:15: expected identifier, found '}'\n",
+         "(const X (int 1))\n(const Y (int 2))\n(proc main (params) (block))\n", false},
+        {"main :: () {}\n#if A X :: 1; }", "2:7: expected '{', found identifier 'X'\n",
+         "(proc main (params) (block))\n(broken)\n", true},
+        // With no '}' before a line at the #if's column, the recovery is as
+        // before: it doesn't take the declarations after the #if.
+        {"#if A\n    X :: 1;\nmain :: () {}\nM :: 2;\n", "2:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n(const M (int 2))\n", true},
+        // So too for an else's '{' missing, after a branch read or one whose
+        // '{' is missing and whose '}' was found.
+        {"#if A {\n    X :: 1;\n} else\n    X :: 2;\nmain :: () {}\nM :: 2;\n", "4:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n(const M (int 2))\n", true},
+        {"#if A\n    X :: 1;\n} else\n    X :: 2;\nmain :: () {}\n", "2:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(const X (int 2))\n(proc main (params) (block))\n", true},
+        // Unindented, every line is the branch's up to a '}' none of them
+        // opens: a stray one later takes what comes before it.
+        {"#if A\nX :: 1;\nmain :: () {}\n}\nM :: 2;\n", "2:1: expected '{', found identifier 'X'\n",
+         "(broken)\n(const M (int 2))\n", true},
+        // A '}' left of the #if's column is the branch's around it.
+        {"#if A {\n    #if B\n    X :: 1;\n}\nN :: 2;\n", "3:5: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken)))\n(const N (int 2))\n", true},
+        // So is one in its column with no '}' after it to close the branch
+        // around it, as a style indenting braces with the lines writes it.
+        {"#if A {\n    #if B\n        X :: 1;\n    }\nN :: 2;\n", "3:9: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken)))\n(const N (int 2))\n", true},
+        // A line left of its column ends the search for its '}' too: the
+        // '}' after it isn't its, and the outer #if is given up.
+        {"#if A {\n    #if B\nX :: 1;\n    }\n}\nmain :: () {}\n", "3:1: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // A '}' too many: said at it, the '}' that closed the branch while
+        // lines of the branch follow, naming the '}' in the #if's column.
+        {"#if A {\n    X :: 1;\n}\n    Y :: 1;\n} else {\n    X :: 2;\n    Y :: 2;\n}\nmain :: () {}\n",
+         "3:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:5:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n    }\n} else {\n    X :: 2;\n}\nmain :: () {}\n",
+         "3:5: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:4:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n} else {\n    X :: 2;\n}\n    Y :: 1;\n}\nmain :: () {}\n",
+         "5:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:7:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // An else after the later '}' whose '{' is missing and whose '}'
+        // isn't found: the #if is given up as any declaration is.
+        {"#if A {\n    X :: 1;\n}\n    Y :: 1;\n} else\n    Y :: 2;\nmain :: () {}\n",
+         "3:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:5:1\n",
+         "(broken)\n(const Y (int 2))\n(proc main (params) (block))\n", true},
+        // An else #if after it whose condition goes on past its line.
+        {"#if A {\n    X :: 1;\n}\n    Y :: 1;\n} else #if B ||\n    C {\n    X :: 2;\n}\nmain :: () {}\n",
+         "3:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:5:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // In a branch, an #if right of the column the branch's #if's line
+        // begins at is checked too, so the message is at the '}' added; the
+        // outer #if is read on.
+        {"#if A {\n    #if B {\n        X :: 1;\n        }\n        Y :: 1;\n    }\n    Z :: 1;\n}\nmain :: () {}\n",
+         "4:9: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:6:5\n",
+         "(#if (name A) (block (broken) (const Z (int 1))))\n(proc main (params) (block))\n", true},
+        // Unless no '}' after the later one closes the branches around it:
+        // the later one was the branch's around it, its braces indented
+        // with its lines, and the #if is valid.
+        {"#if A {\n    #if B {\n        X :: 1;\n        }\n    }\nY :: 1;\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))))))\n(const Y (int 1))\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"#if A {\n  #if B {\n    X :: 1;\n  } else {\n    X :: 2;\n    }\n  }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n(proc main "
+         "(params) (block))\n",
+         false},
+        {"#if A {\n    #if B { X :: 1; }\n        Y :: 1;\n    }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1)))) (const Y (int 1))))\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"#if A {\n    #if B {\n        #if C {\n            X :: 1;\n            }\n        }\n    }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (#if (name C) (block (const X (int 1))))))))\n(proc main (params) "
+         "(block))\n",
+         false},
+        // So too when the lines after the later '}', up to the '}' that would
+        // close the branch around it, aren't indented right of that branch's
+        // #if's column: a stray '}' further on isn't the branch's.
+        {"#if A {\n    #if B {\n        X :: 1;\n        } else {\n        X :: 2;\n        }\n    }\nmain :: () {}\n}\n",
+         "9:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n(proc main "
+         "(params) (block))\n(broken)\n",
+         false},
+        // One in that column isn't checked: the '}' its indented lines lead
+        // to is the branch's around it, even with a '}' after it to close
+        // that branch.
+        {"#if A {\n#if B {\nX :: 1;\n}\n    Y :: 1;\n}\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1)))) (const Y (int 1))))\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"#if A {\n#if B {\nX :: 1;\n} else {\nX :: 2;\n}\n    Y :: 1;\n}\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2)))) (const Y (int "
+         "1))))\n(proc main (params) (block))\n",
+         false},
+        {"#if A {\n#if B {\nX :: 1;\n}\n    Y :: 1;\n}\n}\nmain :: () {}\n", "7:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1)))) (const Y (int 1))))\n(broken)\n(proc main "
+         "(params) (block))\n",
+         false},
+        // A branch's own error said, the '}' it closed the branch at too
+        // early says nothing more.
+        {"#if A {\n    X :: } 1;\n    Y :: 1;\n}\nmain :: () {}\n", "2:10: expected an expression, found '}'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // A '}' right after a one-line #if is no branch's: the #if is kept.
+        {"#if A { X :: 1; }\n}\nmain :: () {}\n", "2:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (const X (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
+        // Nor one after more on the #if's line: no line came between.
+        {"#if A { X :: 1; } Y :: 1;\n}\nmain :: () {}\n", "2:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (const X (int 1))))\n(const Y (int 1))\n(broken)\n(proc main (params) (block))\n",
+         false},
+        // Nor a '}' in the middle of a line after it, which isn't in its
+        // column.
+        {"#if A { X :: 1; }\n    Y :: } 1;\nZ :: 1;\n}\nmain :: () {}\n",
+         "2:10: expected an expression, found '}'\n4:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (const X (int 1))))\n(broken Y)\n(const Z (int 1))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        // Nor is a '}' after a line in the #if's column, or one beginning a
+        // line right of it.
+        {"#if A { X :: 1; }\nmain :: () {}\n}\nM :: 2;\n", "3:1: expected identifier, found '}'\n",
+         "(#if (name A) (block (const X (int 1))))\n(proc main (params) (block))\n(broken)\n(const M (int 2))\n", false},
+        {"#if A { X :: 1; }\n    Y :: 1;\n    }\nmain :: () {}\n", "3:5: expected identifier, found '}'\n",
+         "(#if (name A) (block (const X (int 1))))\n(const Y (int 1))\n(broken)\n(proc main (params) (block))\n", false},
+        // Indented declarations after an #if up to a '}' in its column were
+        // its branch's, whatever they hold: the #if's '}' was one too many.
+        {"#if A { X :: 1; }\n    f :: ()\n        x := 1;\n}\nmain :: () {}\n",
+         "1:17: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:4:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        // Indented declarations after an #if, with no '}' after them, are the
+        // top level's.
+        {"#if A { X :: 1; }\n    Y :: 1;\nmain :: () {}\n", "",
+         "(#if (name A) (block (const X (int 1))))\n(const Y (int 1))\n(proc main (params) (block))\n", false},
+        // An #if in column 1 that ended a struct's fields or a body whose
+        // '}' is missing (#355) isn't checked: the '}' after the lines
+        // after it is the struct's or the body's, and the #if is kept.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n    z: int;\n}\nmain :: () {}\n",
+         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"S :: struct {\n    x: int;\n#if A { y: int; } z: int;\n}\nmain :: () {}\n",
+         "3:1: expected '}', found directive\n4:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"f :: () {\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
+         "3:1: expected '}', found directive\n7:1: expected identifier, found '}'\n",
+         "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
+         "x))\n(broken)\n(proc main (params) (block))\n",
+         false},
+        // Nor is one the skipping after a declaration's error resumed at
+        // inside braces the declaration left open, where it failed, after
+        // its signature, or after the declaration ran over lines, as one
+        // whose '{' is missing does. The '}' after its lines may be the
+        // declaration's.
+        {"f :: (a: int {\n    x := 1;\n#if A { X :: 1; }\n    y := 2;\n}\nmain :: () {}\n",
+         "1:14: expected ')', found '{'\n5:1: expected identifier, found '}'\n",
+         "(broken f)\n(#if (name A) (block (const X (int 1))))\n(var y _ (int 2))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"f :: (a: int {\n#if A { X :: 1; }\n    y := 2;\n}\nmain :: () {}\n",
+         "1:14: expected ')', found '{'\n4:1: expected identifier, found '}'\n",
+         "(broken f)\n(#if (name A) (block (const X (int 1))))\n(var y _ (int 2))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"f :: () -> int\n#if A { X :: 1; }\n    return 1;\n}\nmain :: () {}\n",
+         "2:1: expected '{', found directive\n3:5: expected identifier, found 'return'\n",
+         "(broken f)\n(#if (name A) (block (const X (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
+        {"S :: struct\n    a: int;\n#if A { b: int; }\n    c: int;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'a'\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var b int)))\n(var c int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"E :: enum\n    A;\n#if X { B :: 1; }\n    C;\n}\nmain :: () {}\n",
+         "2:6: expected '{', found ';'\n4:6: expected '::', found ';'\n",
+         "(broken E)\n(#if (name X) (block (const B (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
+        {"X :: 1 +\n    2 3;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "2:7: expected ';', found integer literal\n7:1: expected identifier, found '}'\n",
+         "(broken X)\n(#if (name A) (block (const Y (int 1))))\n(const Z (int 2))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"f :: ()\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
+         "2:5: expected ';', found identifier 'x'\n7:1: expected identifier, found '}'\n",
+         "(broken f)\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name x))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        // One resumed at after a declaration that failed on its only line,
+        // the skipping passing the rest of that line, is checked as any
+        // other: the '}' after its lines is its own.
+        {"X :: 1 +;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "1:9: expected an expression, found ';'\n4:1: '}' closes the #if's branch, but more of it follows, up to the '}' at "
+         "test.rig:6:1\n",
+         "(broken X)\n(broken)\n(proc main (params) (block))\n", true},
+        {"x: int = 1 2;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "1:12: expected ';', found integer literal\n4:1: '}' closes the #if's branch, but more of it follows, up to the '}' "
+         "at test.rig:6:1\n",
+         "(broken x)\n(broken)\n(proc main (params) (block))\n", true},
+        // An #if in its branch's #if's column whose '{' is missing: its
+        // lines in that column are its branch's, up to its '}', and the
+        // lines after it in that column the outer branch's.
+        {"#if A {\n#if B\nX :: 1;\n}\nY :: 1;\n}\nmain :: () {}\n", "3:1: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))))\n(proc main (params) (block))\n", true},
+        // Past the innermost branch's '}', an else of the branch around it
+        // may hold lines in any column.
+        {"#if A {\n    #if B {\n        #if C {\n            X :: 1;\n            }\n            Y :: 1;\n        }\n    } "
+         "else {\nZ :: 1;\n    }\n}\nmain :: () {}\n",
+         "5:13: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:7:9\n",
+         "(#if (name A) (block (#if (name B) (block (broken)) (block (const Z (int 1))))))\n(proc main (params) "
+         "(block))\n",
+         true},
+        // A '{' beginning the line after the '}' isn't an else's.
+        {"#if A\n    X :: 1;\n}\n{ T :: 1; }\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n4:1: expected identifier, found '{'\n",
+         "(broken)\n(broken)\n(proc main (params) (block))\n", true},
+        // An else #if's condition going on past its line has no '{' after a
+        // ';', nor one that doesn't end its line: its branch is found by
+        // indentation.
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C;\n    D {\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n7:1: expected identifier, found '}'\n",
+         "(broken)\n(const X (int 2))\n(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C { X :: 2; }\n    Y :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A '}' left of its column begins no line of its branch: it's the
+        // '}' of the branch around it, and the outer #if, its '}' too many
+        // found, is given up whole.
+        {"#if A {\n    #if B\n        X :: 1;\n}\n    Y :: 1;\n}\nN :: 2;\n", "3:9: expected '{', found identifier 'X'\n",
+         "(broken)\n(const N (int 2))\n", true},
+        // A ';' ending the header's line, a stray #if in front of a
+        // declaration (#326), isn't a branch on the lines after it.
+        {"#if N :: 5;\n    X :: 1;\n}\nmain :: () {}\n", "1:7: expected '{', found '::'\n3:1: expected identifier, found '}'\n",
+         "(const N (int 5))\n(const X (int 1))\n(broken)\n(proc main (params) (block))\n", false},
+        // An else #if's condition going on past its line ends before a line
+        // starting a declaration: no '{' ending that line is its branch's.
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C\n    f :: () {\n    }\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // An else's branch, or an else #if's, is the lines right of the
+        // column the chain's first #if's line begins at, not the else's.
+        {"#if A {\n    X :: 1;\n    } else\n        X :: 2;\n    Y :: 2;\n    }\nmain :: () {}\n",
+         "4:9: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n    } else #if B\n        X :: 2;\n    Y :: 2;\n    }\nmain :: () {}\n",
+         "4:9: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A stray #if in front of a procedure whose '{' begins the next line
+        // (#322) is no branch whose '{' is missing: the procedure is read.
+        {"#if h :: () -> int\n    {\n        return 3;\n    }\n}\nmain :: () {}\n",
+         "1:7: expected '{', found '::'\n5:1: expected identifier, found '}'\n",
+         "(proc h (params) (returns int) (block (return (int 3))))\n(broken)\n(proc main (params) (block))\n", false},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Token_List *list = src(cases[i].text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_STR(messages(&a, &list->diag), cases[i].errors);
+        CHECK_STR(ast_dump(&a, file), cases[i].dump);
+        CHECK_EQ(file->lost_a_file, cases[i].lost);
+        token_list_free(list);
+    }
+    // Nothing the #if might have declared is unknown, nor does the other
+    // branch's declaration clash with the first's.
+    CHECK_STR(check_source(&a, "#if A\n    X :: 1;\n} else {\n    X :: 2;\n}\nmain :: () { a := X; }\n"),
+              "2:5: expected '{', found identifier 'X'\n");
+    // In a body the #if's missing '{' was already one mistake
+    // (statement_end): its block is the lines right of it, to its '}'.
+    String errors;
+    CHECK_STR(body_dump(&a, "#if A\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := x;", &errors),
+              "(block (error (might_declare)) (var y _ (name x)))");
+    CHECK_STR(errors, "3:9: expected '{', found identifier 'x'\n");
+    arena_free(&a);
+}
+
 TEST(parse_if_directives_nested_too_deeply) {
     // A top-level #if's branches are blocks too (MAX_DEPTH): 1000 nested
     // parse, 1001 is the message at the '{' one too many, and the branches
