@@ -20817,6 +20817,21 @@ TEST(a_run_reaching_a_failed_library_doesnt_run) {
     Ast *z = top_level_named(tree, "Z");
     CHECK(z->is_constant);
     CHECK_EQ(z->constant, 3);
+    // #foreign libc names the C runtime, never a library declared libc, so
+    // a broken one by that name doesn't stop strlen's #run.
+    tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "libc :: #system_library \"\";\n"
+                                 "strlen :: (s: *u8) -> u64 #foreign libc;\n"
+                                 "Z :: #run strlen(\"abc\");\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "1:1: 'libc' is the C library's name; a library needs another\n"
+              "1:25: a system library's name can't be empty\n");
+    CHECK(((Ast_Library *)top_level_named(tree, "libc"))->had_errors);
+    z = top_level_named(tree, "Z");
+    CHECK(z->is_constant);
+    CHECK_EQ(z->constant, 3);
     arena_free(&a);
 }
 

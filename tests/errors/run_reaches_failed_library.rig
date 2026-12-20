@@ -7,7 +7,8 @@
 // '{'. Each mistake is said once, where it is. The procedures are
 // reached from a constant's #run, a global's, an array count's, a body's,
 // a body's #if's, a generic's, a #modify block's, and through a procedure
-// value. A call of libc's strlen beside them still runs.
+// value. A call of libc's strlen beside them still runs: neg's count is
+// its 5 less 6.
 
 crc :: #system_library ;
 fast :: #library,static "lib/fast";
@@ -42,6 +43,7 @@ A4 :: #run semi_f();
 N :: #run strlen("hello");
 g := #run fast_add(1, 2);
 counts: [#run empty_f() & 3]int;
+neg: [cast(int) N - 6]int;
 
 main :: () {
     y := #run crc32(0, "a", 1);
