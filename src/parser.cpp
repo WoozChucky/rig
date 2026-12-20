@@ -2117,30 +2117,30 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
     return end >= 0 && closes_branches_after(p, end, col) ? end : -1;
 }
 
-// Whether the top-level #if chain just read, which began at token if_at
-// at a file's top level, or in a branch right of the column the branch's
-// #if's line begins at (parse_if_directive), was closed early by a '}' too
-// many: lines right of the column its line begins at follow it, up to a
-// '}' beginning a line at that column (branch_close's extra). (An #if that
-// ended a body, a struct or an enum whose '}' is missing, or that the
-// skipping after a declaration's error resumed at while it may still be in
-// that declaration, isn't checked: that '}' may be theirs, as after #355's
-// `#if A { b: int; }` among a struct's fields, parse_if_directive.) A '}'
-// on the line after a one-line #if isn't (`#if A { b: int; }` then a '}'),
-// even with more after the #if on its line (`#if A { b: int; } c: int;`):
-// lines must come between, or the chain's last '}' must begin a line right
-// of the column, as the branch's lines do. Nor is one in a branch with no '}' after the later '}' to
-// close that branch, after lines still that branch's
+// Whether the top-level #if chain just read, which began at token if_at at a
+// file's top level, or in a branch right of the column the branch's #if's
+// line begins at (parse_if_directive), was closed early by a '}' too many:
+// lines right of the column its line begins at follow it, up to a '}'
+// beginning a line at that column (branch_close's extra). (An #if that ended
+// a body, a struct or an enum whose '}' is missing, or that the skipping
+// after a declaration's error resumed at while it may still be in that
+// declaration, isn't checked: that '}' may be theirs, as after #355's `#if A
+// { b: int; }` among a struct's fields, parse_if_directive.) A '}' on the
+// line after a one-line #if isn't (`#if A { b: int; }` then a '}'), even
+// with more after the #if on its line (`#if A { b: int; } c: int;`): lines
+// must come between, or the chain's last '}' must begin a line right of the
+// column, as the branch's lines do. Nor is one in a branch with no '}' after
+// the later '}' to close that branch, after lines still that branch's
 // (closes_branches_after): the later '}' is that branch's, its braces
-// indented with its lines (`#if A {` then `    #if B {`,
-// `        X :: 1;`, `        }`, `    }`). Then the chain's last '}', the
-// one too many, is "'}' closes the #if's branch, but more of it follows,
-// up to the '}' at PATH:L:C", naming the later '}' as "'x' is already
-// declared at PATH:L:C" names a place, unless the #if said a message
-// already (more than `said` in all), which is the one; the later '}' says
-// nothing. The #if is given up whole, up to the later '}' and its else
-// parts (p->if_end), as one whose '{' is missing is; when an else part's
-// '}' isn't found, from the chain on as any declaration is (if_end -1).
+// indented with its lines (`#if A {` then `    #if B {`, `        X :: 1;`,
+// `        }`, `    }`). Then the chain's last '}', the one too many, is
+// "'}' closes the #if's branch, but more of it follows, up to the '}' at
+// PATH:L:C", naming the later '}' as "'x' is already declared at PATH:L:C"
+// names a place, unless the #if said a message already (more than `said` in
+// all), which is the one; the later '}' says nothing. The #if is given up
+// whole, up to the later '}' and its else parts (p->if_end), as one whose
+// '{' is missing is; when an else part's '}' isn't found, from the chain on
+// as any declaration is (if_end -1).
 static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
     s32 col = line_column(p, if_at);
     s64 stray = branch_close(p, p->next, col, true);
@@ -2226,17 +2226,17 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // after the chain to close the branches around the #if
 // (closes_branches_after), the #if is given up as any declaration is.
 //
-// A '}' too many in a branch closes the #if early. It's looked for after
-// an #if at a file's top level, or in a branch right of the column the
-// branch's #if's line begins at; not after one in column 1 that ended a
-// body, a struct's fields or an enum's members whose '}' is missing, nor
-// one the skipping after a declaration's error resumed at where the
-// declaration failed, inside braces it left open, or after the
-// declaration ran over lines (p->resumed_at), as the '}' its lines lead to
-// may be theirs. When lines right of the #if's column follow the chain up
-// to a '}' beginning a line at that column, and the '}'s after that one, after lines still those branches',
-// close the branches around the #if, it's said at the '}' too many, and
-// the #if is given up whole as one whose '{' is missing is
+// A '}' too many in a branch closes the #if early. It's looked for after an
+// #if at a file's top level, or in a branch right of the column the branch's
+// #if's line begins at; not after one in column 1 that ended a body, a
+// struct's fields or an enum's members whose '}' is missing, nor one the
+// skipping after a declaration's error resumed at where the declaration
+// failed, inside braces it left open, or after the declaration ran over
+// lines (p->resumed_at), as the '}' its lines lead to may be theirs. When
+// lines right of the #if's column follow the chain up to a '}' beginning a
+// line at that column, and the '}'s after that one, after lines still those
+// branches', close the branches around the #if, it's said at the '}' too
+// many, and the #if is given up whole as one whose '{' is missing is
 // (closed_too_early): its branches were read, their errors said, and the
 // lines up to that later '}' and the else parts after it are left unread.
 // When an else part's '}' after it isn't found, the #if is given up as any
