@@ -133,6 +133,11 @@ struct Parser {
     // missing, or that has a '}' too many (parse_if_directive): where
     // parse_top_level_declaration resumes; -1 otherwise.
     s64 if_end;
+    // The column the line of the #if whose branch is being read begins at,
+    // the innermost (parse_top_level_block); 0 outside any branch. An #if in
+    // a branch is checked for a '}' too many only right of it
+    // (closed_too_early).
+    s32 branch_column;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -1895,7 +1900,7 @@ static bool if_hides_block_declaration(Parser *p) {
     return block;
 }
 
-static Ast_Block *parse_top_level_block(Parser *p);
+static Ast_Block *parse_top_level_block(Parser *p, s32 column);
 
 // The column the line holding token i begins at.
 static s32 line_column(Parser *p, s64 i) {
@@ -2023,19 +2028,21 @@ static s64 if_chain_end(Parser *p, s64 i, s32 col) {
 }
 
 // Whether the top-level #if chain just read, which began at token if_at
-// at a file's top level (not in a branch, so the next '}' can't be a
-// branch's around it), was closed early by a '}' too many: lines right of
-// the column its line begins at follow it, up to a '}' beginning a line at
-// that column (branch_close's extra). A '}' right after a one-line #if
-// isn't (#355's `#if A { b: int; }` among a struct's fields, then the
-// struct's '}'): lines must come between, or the chain's last '}' must
-// begin a line right of the column, as the branch's lines do. Then the
-// chain's last '}', the one too many, is "'}' closes the #if's branch, but
-// more of it follows, up to the '}' at PATH:L:C", naming the later '}' as
-// "'x' is already declared at PATH:L:C" names a place, unless the #if
-// said a message already (more than `said` in all), which is the one; the
-// later '}' says nothing. The #if is given up whole, up to the later '}'
-// and its else parts (p->if_end), as one whose '{' is missing is.
+// at a file's top level, or in a branch right of the column the branch's
+// #if's line begins at (parse_if_directive), so that a '}' in its own
+// column can't be a branch's around it, was closed early by a '}' too
+// many: lines right of the column its line begins at follow it, up to a
+// '}' beginning a line at that column (branch_close's extra). A '}' right
+// after a one-line #if isn't (#355's `#if A { b: int; }` among a struct's
+// fields, then the struct's '}'): lines must come between, or the chain's
+// last '}' must begin a line right of the column, as the branch's lines
+// do. Then the chain's last '}', the one too many, is "'}' closes the
+// #if's branch, but more of it follows, up to the '}' at PATH:L:C", naming
+// the later '}' as "'x' is already declared at PATH:L:C" names a place,
+// unless the #if said a message already (more than `said` in all), which
+// is the one; the later '}' says nothing. The #if is given up whole, up to
+// the later '}' and its else parts (p->if_end), as one whose '{' is
+// missing is.
 static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
     s32 col = line_column(p, if_at);
     s64 stray = branch_close(p, p->next, col, true);
@@ -2099,29 +2106,40 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 //
 // At the top level, a branch's '{' missing, after the condition or an else,
 // is one mistake too (issue #362): "expected '{'", and the #if is given up
-// whole, its branches unread, up to the '}' meant to close that branch and
-// the else parts after it (p->if_end), so the other system's declarations
-// never become the program's. That '}' is found by indentation
-// (branch_close): the branch is the lines right of the column the #if's
-// (or the else's) line begins at, or every line when its first one isn't
-// right of it, as C's #ifdef is written, up to the first '}' none of them
-// opens; a '}' ending the header's own line after a statement closes it
-// too (missing_brace_close). The else parts after it are passed by their
-// braces (if_chain_end). With no such '}' before a line left of that
-// column, a line at it in the indented style, or the end of the file, the
-// #if is given up as any declaration is. A '}' too many in a branch of an
-// #if at a file's top level closes it early, the branch's lines after it
-// read as top-level declarations: when lines right of its column come
-// after the chain up to a '}' at its column, that's said at the '}' too
-// many and the #if given up whole the same way (closed_too_early). In a
-// body none of this is needed: statement_end already takes the lines
-// right of a statement whose '{' is missing as its block.
+// whole, up to the '}' meant to close that branch and the else parts after
+// it (p->if_end), so the other system's declarations never become the
+// program's. That '}' is found by indentation (branch_close): the branch
+// is the lines right of the column the #if's (or the else's) line begins
+// at, or every line when its first one isn't right of it, as C's #ifdef is
+// written, up to the first '}' none of them opens; a '}' ending the
+// header's own line after a statement closes it too (missing_brace_close).
+// The else parts after it are passed by their braces (if_chain_end). That
+// branch and those else parts are left unread; the arms before an else
+// whose '{' is missing were read already, their errors said. With no such
+// '}' before a line left of that column, a line at it in the indented
+// style, or the end of the file, the #if is given up as any declaration
+// is. A '}' too many in a branch closes the #if early, the branch's lines
+// after it read as top-level declarations: for an #if at a file's top
+// level, or in a branch right of the column the branch's #if's line begins
+// at, when lines right of its column come after the chain up to a '}' at
+// its column, that's said at the '}' too many and the #if given up whole
+// the same way (closed_too_early), its branches read already, the lines up
+// to that later '}' and the else parts after it left unread. In a body
+// none of this is needed: statement_end already takes the lines right of a
+// statement whose '{' is missing as its block.
 static Ast *parse_if_directive(Parser *p, bool top_level) {
     s64 first_at = p->next;              // the chain's '#if'
     s64 said = p->diag->messages.count;  // the messages said before the chain
+    // The column the #if's line begins at, and whether a '}' too many is
+    // looked for after the chain: at a file's top level, or in a branch
+    // right of the column the branch's #if's line begins at. One in that
+    // column may be unindented, as C's #ifdef is written, and then the '}'
+    // the indented lines after it lead to is the branch's around it.
+    s32 column = top_level ? line_column(p, first_at) : 0;
+    bool check_closed = top_level && column > p->branch_column;
     Ast_If_Directive *first = nullptr;
     Ast_If_Directive *last = nullptr;  // the arm read last, whose else part comes next
-    s64 else_at = -1;                  // the else before the chain's last arm
+    s64 else_at = -1;                  // the chain's last else, whose block comes next (its '{' maybe missing)
     for (;;) {
         s64 directive_at = p->next;
         Token *directive = advance(p);  // the '#if'
@@ -2156,10 +2174,10 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
             }
             return nullptr;
         }
-        arm->then_block = top_level ? parse_top_level_block(p) : parse_then_block(p);
+        arm->then_block = top_level ? parse_top_level_block(p, column) : parse_then_block(p);
         if (!arm->then_block) return nullptr;
         if (peek(p)->kind != TOKEN_ELSE) {
-            if (top_level && p->branches == 0 && closed_too_early(p, first_at, said)) return nullptr;
+            if (check_closed && closed_too_early(p, first_at, said)) return nullptr;
             return finish_arms(p, first);
         }
         else_at = p->next;
@@ -2188,9 +2206,9 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         p->if_given_up = p->if_end >= 0;
         return nullptr;
     }
-    last->else_part = top_level ? parse_top_level_block(p) : parse_block(p);
+    last->else_part = top_level ? parse_top_level_block(p, column) : parse_block(p);
     if (!last->else_part) return nullptr;
-    if (top_level && p->branches == 0 && closed_too_early(p, first_at, said)) return nullptr;
+    if (check_closed && closed_too_early(p, first_at, said)) return nullptr;
     return finish_arms(p, first);
 }
 
@@ -5627,7 +5645,8 @@ static void take_visibility(Parser *p, Ast *decl) {
 // stops at the '}' that closes the branch (skip_to_next_declaration), so
 // the branch still closes there. p->declaration is the #if's again once
 // the branch is read, so the #if's own recovery, if what follows the
-// branch fails, counts the braces from the '#if'.
+// branch fails, counts the braces from the '#if'. p->branch_column is
+// `column`, the one the #if's line begins at, while the branch is read.
 //
 // A branch may be written unindented, as C's #ifdef has it: no column-1
 // rule ends it, only its '}'. The end of the file before that '}' is
@@ -5641,7 +5660,7 @@ static void take_visibility(Parser *p, Ast *decl) {
 // A branch is a block for MAX_DEPTH, counted in p->blocks with a body's:
 // the stages that walk the branches recurse into each, and into the bodies
 // in them. It isn't one of a body's levels, though (body_blocks).
-static Ast_Block *parse_top_level_block(Parser *p) {
+static Ast_Block *parse_top_level_block(Parser *p, s32 column) {
     Token *open = expect(p, TOKEN_LBRACE);
     if (!open) return nullptr;
     if (p->blocks == MAX_DEPTH) {
@@ -5650,6 +5669,8 @@ static Ast_Block *parse_top_level_block(Parser *p) {
     }
     p->blocks++;
     p->branches++;
+    s32 branch_column = p->branch_column;
+    p->branch_column = column;
     s64 declaration = p->declaration;
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
     while (peek(p)->kind != TOKEN_RBRACE) {
@@ -5668,6 +5689,7 @@ static Ast_Block *parse_top_level_block(Parser *p) {
         block->end = advance(p)->pos;
         finish(p, block);
     }
+    p->branch_column = branch_column;
     p->branches--;
     p->blocks--;
     return block;
@@ -5715,7 +5737,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);

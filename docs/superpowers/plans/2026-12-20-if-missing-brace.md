@@ -133,7 +133,7 @@ Results:
 
 ## Decisions
 
-1. **A top-level `#if` whose branch's `{` is missing is given up whole, as #277 gives one up.** This covers the first arm's `{`, an `else #if`'s and an `else`'s. Its branches aren't read: a mistake inside one is reported once the `{` is there. This is #277's settled rule (its "Settled by the maintainer" 1), applied to the brace.
+1. **A top-level `#if` whose branch's `{` is missing is given up whole, as #277 gives one up.** This covers the first arm's `{`, an `else #if`'s and an `else`'s. The branch whose `{` is missing and the `else` parts after it aren't read: a mistake inside one is reported once the `{` is there. The arms before an `else` whose `{` is missing were read already, and their errors are reported. This is #277's settled rule (its "Settled by the maintainer" 1), applied to the brace.
 2. **The branch is found by indentation** (`branch_close`).
    - `col` is the column the line holding the `#if` (or the `else`) begins at.
    - From the header's end, the first line decides the style: right of `col` is indented, at `col` is unindented (C's `#ifdef`).
@@ -153,7 +153,8 @@ Results:
 5. **A `}` on the header's own line closes the branch too**, as the body's rule takes `if n > 2 return 1; }` (spec 9.2). That is when `header_brace` says `NO_BRACE` and the line's first unopened `}` comes after a `;` or a `}`, after the token the header failed at, and ends the line or is followed by `else` (`#if A X :: 1; } else { X :: 2; }`).
 
    Any other `NO_BRACE` keeps main's reading: #326's stray `#if N :: 5;`, and `#if OS == .}`.
-6. **A `}` too many** (`closed_too_early`) is checked only for an `#if` at a file's top level (`p->branches == 0`), so the next `}` can't be a branch's around it.
+6. **A `}` too many** (`closed_too_early`) is checked for an `#if` at a file's top level, or in a branch right of the column the line of that branch's `#if` begins at (`p->branch_column`, set by `parse_top_level_block`), so a `}` in the `#if`'s own column can't be a branch's around it. An `#if` in a branch in that branch's `#if`'s column isn't checked: it may be unindented, as C's `#ifdef` is written, and the `}` after its indented lines is then the branch's around it. A nested `#if`'s `}` too many is so said at the `}` added, and the outer `#if` read on (review round 1).
+   - The branches before the `}` too many were read, and their errors reported (then the new message is left out); only the lines after it, up to the later `}`, and the `else` parts after that aren't read.
    - After its chain ends, `branch_close` runs in its `extra` mode: lines right of `col`, then a `}` that begins a line at `col`.
    - The `#if` must not be a one-line `#if` followed directly by a `}`: either lines came between, or the chain's last `}` began a line right of `col`. That keeps #355's `#if A { b: int; }` then the struct's `}` as main has it.
    - Then the chain's last `}` (`p->next - 1`, the one that closed it early) is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, PATH:L:C that later `}`'s place (`p->diag->files[pos.file].path`, as the checker's `already declared at PATH:L:C` writes it), unless the `#if` reported an error already. The later `}` says nothing. The `#if` is given up whole up to the later `}` and its `else` parts. (Settled by the maintainer 1; the wording keeps the maintainer's suggestion, with the house's PATH:L:C for a place and "up to" saying what that `}` is.)
