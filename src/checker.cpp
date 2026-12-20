@@ -4206,8 +4206,8 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // src\main.rig, and a module's lib/foo ...\modules\foo\lib\foo, with a
 // backslash throughout; a system library's NAME as it is. Whether it said a
 // mistake, or the parser did (its missing ';', Ast_Library.syntax_error),
-// is kept (Ast_Library.had_errors), recomputed by a re-check, so a #run that
-// calls one of the library's procedures doesn't run (spec 7.8).
+// is kept (Ast_Library.had_errors), so a #run that calls one of the
+// library's procedures doesn't run (spec 7.8).
 static void check_library(Checker *c, Ast_Library *library) {
     s64 errors = c->diag->error_count;
     if (string_eq(library->name, str("libc"))) {

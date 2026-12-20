@@ -4,7 +4,7 @@
 // into: one given up by the parser (no string, a modifier refused), one
 // kept missing its ';', one whose string was refused (empty, a slash, a
 // zero byte), or one declared in a top-level #if given up for its missing
-// '{'. Each mistake is said once, at the declaration. The procedures are
+// '{'. Each mistake is said once, where it is. The procedures are
 // reached from a constant's #run, a global's, an array count's, a body's,
 // a body's #if's, a generic's, a #modify block's, and through a procedure
 // value. A call of libc's strlen beside them still runs.
