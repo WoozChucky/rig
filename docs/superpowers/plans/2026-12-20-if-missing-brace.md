@@ -198,7 +198,7 @@ Results:
   - `static s64 if_chain_end(Parser *p, s64 i, s32 col)`;
   - `static bool closed_too_early(Parser *p, s64 if_at, s64 said)`.
 
-- [ ] **Step 1: Write the failing unit test**
+- [x] **Step 1: Write the failing unit test**
 
 In `tests/unit/test_parser.cpp`, right after `TEST(if_condition_with_a_declaration_is_one_mistake)`:
 
@@ -303,7 +303,7 @@ TEST(if_missing_brace_is_one_mistake) {
 
 The prototype, with the new message of Step 4's `closed_too_early`, printed every expected value above (the pre-implementation check built it in a scratch clone and ran this test). Of the existing tests, `parse_if_directive_errors`, `if_condition_with_a_declaration_is_one_mistake` and `a_name_a_failed_declaration_read_is_not_a_fresh_start` pass unchanged.
 
-- [ ] **Step 2: Write the failing error test**
+- [x] **Step 2: Write the failing error test**
 
 `tests/errors/if_missing_brace.rig`:
 
@@ -420,7 +420,7 @@ What the output shows:
 - No `already declared`, no `unknown identifier` (for `A` to `H`, `CRC`, `f`), and no `#run failed` at `rig build`.
 - `wrong` is reported, so `main` is read to its end.
 
-- [ ] **Step 3: Build and run both to verify they fail**
+- [x] **Step 3: Build and run both to verify they fail**
 
 Run: `build.bat`, then `bin\unit-tests.exe if_missing_brace_is_one_mistake`.
 Expected: FAIL. On the first row `messages` gets more lines after the first: `4:1: expected identifier, found '}'` and `7:1: expected identifier, found '}'`. The dump holds the branches' declarations. The `}`-too-many rows get their branches' declarations as top-level entries.
@@ -428,7 +428,7 @@ Expected: FAIL. On the first row `messages` gets more lines after the first: `4:
 Run: `bin\run-tests.exe --only if_missing_brace`.
 Expected: `FAIL tests/errors/if_missing_brace` and the `rig check` ones. Main prints 24 messages for this file.
 
-- [ ] **Step 4: Implement in `src/parser.cpp`**
+- [x] **Step 4: Implement in `src/parser.cpp`**
 
 1. **`struct Parser`:** after `if_given_up` (`:127`) add `s64 if_end;`. Its comment: the token after a top-level `#if` given up whole whose branch's `{` is missing, or that has a `}` too many (`parse_if_directive`), where `parse_top_level_declaration` resumes; -1 otherwise. Append `-1` to `parse_into`'s initializer (`:5489`).
 
@@ -537,7 +537,7 @@ Expected: `FAIL tests/errors/if_missing_brace` and the `rig check` ones. Main pr
    - `src/parser.cpp:16-19` (file header): a top-level `#if` whose branch's `{` is missing, or with a `}` too many, is given up whole up to the `}` its indentation says closes it, its else parts with it (`parse_if_directive`).
    - `src/parser.h:535-542`: "unless the `#if` is given up for an error in its condition, its branch's `{` on its line" becomes "…on its line, or for its branch's `{` missing, or a `}` too many in a branch".
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `build.bat`, then each of:
 - `bin\unit-tests.exe if_missing_brace`
@@ -550,13 +550,14 @@ Expected: all PASS.
 Run: `bin\run-tests.exe --only if_missing_brace`.
 Expected: 5 passed. If it fails, regenerate the `.err` with the build, strip `\r`, and compare it with Step 2's text.
 
-- [ ] **Step 6: Update the spec, `docs/rig-spec.md`**
+- [x] **Step 6: Update the spec, `docs/rig-spec.md`**
    - **4.9, `:2271`:** replace "unless its `#if` was given up for a syntax error in its condition, whose branches aren't parsed" with "unless its `#if` was given up for a syntax error in its condition, its branch's `{` missing or a `}` too many in a branch (section 9.2), whose branches aren't parsed".
    - **9.2, `:5471`:** after the sentence ending "…so a syntax error inside one is reported once the condition is fixed." add:
 
-     "So is one whose branch's `{` is missing, `expected '{'` after its condition (or after an `else`), when the `}` meant to close that branch is found. The branch is the lines after the header right of the column the `#if`'s line begins at, or every line when the first of them isn't right of it, as C's `#ifdef` is written. It ends at the first `}` that none of them opens, and the `else`s after it go with it, a `{` right after that `}` on its line being an `else`'s whose `else` was forgotten. A `}` on the header's own line after a `;` (`#if OS == .WINDOWS X :: 1; }`) closes it too. With no such `}` before a line left of that column, before a line at it once one right of it came, or before the end of the file, the `#if` is given up as any declaration is. A `}` too many in a branch of an `#if` at a file's top level closes the `#if` early. When lines right of its column follow it (or its last `}` was right of its column) up to a `}` beginning a line at its column, the `}` that closed it is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, naming that later `}`, which says nothing (unless the `#if` reported an error already, its one message), and the `#if` is given up whole, up to the later `}` and its `else`s."
+     "So is one whose branch's `{` is missing, `expected '{'` after its condition (or after an `else`), when the `}` meant to close that branch is found. The branch is the lines after the header right of the column the `#if`'s line begins at, or every line when the first of them isn't right of it, as C's `#ifdef` is written. It ends at the first `}` that none of them opens, and the `else`s after it go with it, a `{` right after that `}` on its line being an `else`'s whose `else` was forgotten. A `}` on the header's own line after a `;` or a `}` (`#if OS == .WINDOWS X :: 1; }`) closes it too. With no such `}` before a line left of that column, before a line at it once one right of it came, or before the end of the file, the `#if` is given up as any declaration is. A `}` too many in a branch of an `#if` at a file's top level closes the `#if` early. When lines right of its column follow it (or its last `}` was right of its column) up to a `}` beginning a line at its column, the `}` that closed it is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, naming that later `}`, which says nothing (unless the `#if` reported an error already, its one message), and the `#if` is given up whole, up to the later `}` and its `else`s."
+   - **9.2, its last sentence:** "unless its `#if` was given up for a syntax error in its condition" gains ", its branch's `{` missing or a `}` too many" (done in the implementation: that sentence says the same as 4.9's).
 
-- [ ] **Step 7: Run every test**
+- [x] **Step 7: Run every test**
 
 Run: `bin\unit-tests.exe`.
 Expected: all pass, 2165 with the new test (on the prototype's scratch copy, 2160 passed and the same 5 environment-bound failures as main).
@@ -566,7 +567,7 @@ Expected: 0 failed. That covers the spec examples and every existing `tests/erro
 
 Linux, in WSL's `~/rig-wt/362` (after pushing and `git pull --ff-only` there), driven by a stdin heredoc with `RIG_LLVM_DIR=$HOME/rig/deps/llvm-linux` exported: `./build.sh && bin/unit-tests && bin/run-tests`. Expected: the same, and the new `.err` unchanged.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/parser.cpp src/parser.h docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/if_missing_brace.rig tests/errors/if_missing_brace.err docs/superpowers/plans/2026-12-20-if-missing-brace.md
