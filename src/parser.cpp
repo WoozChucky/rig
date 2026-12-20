@@ -46,8 +46,10 @@ struct Parser {
     // After a body or a struct's braces found never closed: the token where
     // the top level resumes (parse_block_rest, parse_members), or -1.
     s64 resume;
-    // The token the top level last resumed at after one (p->resume), or -1:
-    // an #if there isn't checked for a '}' too many (parse_if_directive).
+    // The token the top level last resumed at after one (p->resume), or
+    // after a declaration's error where it failed or inside braces it left
+    // open (parse_top_level_declaration), or -1: an #if there isn't checked
+    // for a '}' too many (parse_if_directive).
     s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
@@ -2220,7 +2222,8 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // up as any declaration is. A '}' too many in a branch closes the #if
 // early, the branch's lines after it read as top-level declarations: for
 // an #if at a file's top level (not one that ended a body or a struct
-// whose '}' is missing), or in a branch right of the column the branch's
+// whose '}' is missing, nor one the recovery after a declaration's error
+// resumed at where it failed or inside its braces), or in a branch right of the column the branch's
 // #if's line begins at, when lines right of its column come
 // after the chain up to a '}' at its column, and '}'s after that one, after
 // lines still those branches', close the branches around the #if, that's
@@ -2240,8 +2243,9 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // column may be unindented, as C's #ifdef is written, and then the '}'
     // the indented lines after it lead to is the branch's around it. Nor
     // is one in column 1 that ended a body, a struct's fields or an enum's
-    // members whose '}' is missing (p->resumed_at): the '}' its lines lead
-    // to is theirs (#355).
+    // members whose '}' is missing, or one the recovery after a
+    // declaration's error resumed at where it failed or inside braces it
+    // left open (p->resumed_at): the '}' its lines lead to is theirs (#355).
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
@@ -5706,7 +5710,16 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         if (if_end >= 0) {
             p->next = if_end;
         } else {
+            s64 failed_at = p->next;
             skip_to_next_declaration(p, start);
+            // An #if resumed at where the declaration failed, after its
+            // signature, or inside braces it left open isn't checked for a
+            // '}' too many (p->resumed_at): the '}' after its lines may be
+            // the declaration's.
+            s64 depth = 0;
+            s64 parens = 0;
+            for (s64 i = start; i < p->next; i++) count_open(p, i, &depth, &parens);
+            if (p->next == failed_at || depth > 0) p->resumed_at = p->next;
         }
     }
     // With its ';' or its '}'; a broken entry with what was skipped of it.
