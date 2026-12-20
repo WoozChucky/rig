@@ -4298,9 +4298,10 @@ TEST(if_missing_brace_is_one_mistake) {
          "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
          "x))\n(broken)\n(proc main (params) (block))\n",
          false},
-        // Nor is one the skipping after a declaration's error resumed at,
-        // inside braces the declaration left open, or where it failed, after
-        // its signature: the '}' after its lines may be the declaration's.
+        // Nor is one the skipping after a declaration's error resumed at:
+        // inside braces the declaration left open, where it failed, after
+        // its signature, or after lines of a declaration whose '{' is
+        // missing. The '}' after its lines may be the declaration's.
         {"f :: (a: int {\n    x := 1;\n#if A { X :: 1; }\n    y := 2;\n}\nmain :: () {}\n",
          "1:14: expected ')', found '{'\n5:1: expected identifier, found '}'\n",
          "(broken f)\n(#if (name A) (block (const X (int 1))))\n(var y _ (int 2))\n(broken)\n(proc main (params) "
@@ -4309,6 +4310,14 @@ TEST(if_missing_brace_is_one_mistake) {
         {"f :: () -> int\n#if A { X :: 1; }\n    return 1;\n}\nmain :: () {}\n",
          "2:1: expected '{', found directive\n3:5: expected identifier, found 'return'\n",
          "(broken f)\n(#if (name A) (block (const X (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
+        {"S :: struct\n    a: int;\n#if A { b: int; }\n    c: int;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'a'\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var b int)))\n(var c int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"f :: ()\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
+         "2:5: expected ';', found identifier 'x'\n7:1: expected identifier, found '}'\n",
+         "(broken f)\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name x))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
         // An #if in its branch's #if's column whose '{' is missing: its
         // lines in that column are its branch's, up to its '}', and the
         // lines after it in that column the outer branch's.
@@ -4334,6 +4343,30 @@ TEST(if_missing_brace_is_one_mistake) {
          "(broken)\n(const X (int 2))\n(broken)\n(proc main (params) (block))\n", true},
         {"#if A\n    X :: 1;\n} else #if B ||\n    C { X :: 2; }\n    Y :: 2;\n}\nmain :: () {}\n",
          "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A '}' left of its column begins no line of its branch: it's the
+        // '}' of the branch around it, and the outer #if, its '}' too many
+        // found, is given up whole.
+        {"#if A {\n    #if B\n        X :: 1;\n}\n    Y :: 1;\n}\nN :: 2;\n", "3:9: expected '{', found identifier 'X'\n",
+         "(broken)\n(const N (int 2))\n", true},
+        // A ';' ending the header's line, a stray #if in front of a
+        // declaration (#326), isn't a branch on the lines after it.
+        {"#if N :: 5;\n    X :: 1;\n}\nmain :: () {}\n", "1:7: expected '{', found '::'\n3:1: expected identifier, found '}'\n",
+         "(const N (int 5))\n(const X (int 1))\n(broken)\n(proc main (params) (block))\n", false},
+        // An else #if's condition going on past its line ends before a line
+        // starting a declaration: no '{' ending that line is its branch's.
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C\n    f :: () {\n    }\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // An else's branch, or an else #if's, is the lines right of the
+        // column the chain's first #if's line begins at, not the else's.
+        {"#if A {\n    X :: 1;\n    } else\n        X :: 2;\n    Y :: 2;\n    }\nmain :: () {}\n",
+         "4:9: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A {\n    X :: 1;\n    } else #if B\n        X :: 2;\n    Y :: 2;\n    }\nmain :: () {}\n",
+         "4:9: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A stray #if in front of a procedure whose '{' begins the next line
+        // (#322) is no branch whose '{' is missing: the procedure is read.
+        {"#if h :: () -> int\n    {\n        return 3;\n    }\n}\nmain :: () {}\n",
+         "1:7: expected '{', found '::'\n5:1: expected identifier, found '}'\n",
+         "(proc h (params) (returns int) (block (return (int 3))))\n(broken)\n(proc main (params) (block))\n", false},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         Token_List *list = src(cases[i].text);

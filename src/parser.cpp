@@ -47,9 +47,9 @@ struct Parser {
     // the top level resumes (parse_block_rest, parse_members), or -1.
     s64 resume;
     // The token the top level last resumed at after one (p->resume), or
-    // after a declaration's error where it failed or inside braces it left
-    // open (parse_top_level_declaration), or -1: an #if there isn't checked
-    // for a '}' too many (parse_if_directive).
+    // after the skipping past a declaration's error
+    // (parse_top_level_declaration), or -1: an #if there isn't checked for
+    // a '}' too many (parse_if_directive).
     s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
@@ -128,11 +128,13 @@ struct Parser {
     s32 body_level;
     s64 cut_at;
     s32 cut_level;
-    // Whether the top-level #if being read was given up with its branch's
-    // '{' on its line (parse_if_directive): parse_top_level_declaration then
-    // doesn't go back to a name its condition read, as at a stray directive.
-    // Set too when it's given up for its branch's '{' missing or a '}' too
-    // many (if_end).
+    // Whether the top-level #if being read was given up whole
+    // (parse_if_directive): for an error in its condition, its branch's '{'
+    // on its line; for a branch's or an else's '{' missing, the '}' meant to
+    // close that branch found (if_end); or for a '}' too many in a branch
+    // (if_end, or -1 when an else part after the later '}' has no '}').
+    // parse_top_level_declaration then doesn't go back to a name its
+    // condition read, as at a stray directive.
     bool if_given_up;
     // The token after a top-level #if given up whole whose branch's '{' is
     // missing, or that has a '}' too many (parse_if_directive): where
@@ -141,7 +143,9 @@ struct Parser {
     // The column the line of the #if whose branch is being read begins at,
     // the innermost (parse_top_level_block); 0 outside any branch. An #if in
     // a branch is checked for a '}' too many only right of it
-    // (closed_too_early).
+    // (parse_if_directive), and the lines up to that branch's '}' are its
+    // only right of it, or at it after an #if in that column
+    // (closes_branches_after).
     s32 branch_column;
 };
 
@@ -2118,8 +2122,9 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
 // #if's line begins at (parse_if_directive), was closed early by a '}' too
 // many: lines right of the column its line begins at follow it, up to a
 // '}' beginning a line at that column (branch_close's extra). (An #if that
-// ended a body, a struct or an enum whose '}' is missing isn't checked:
-// that '}' is theirs, as after #355's `#if A { b: int; }` among a struct's
+// ended a body, a struct or an enum whose '}' is missing, or that the
+// skipping after a declaration's error resumed at, isn't checked: that '}'
+// may be theirs, as after #355's `#if A { b: int; }` among a struct's
 // fields, parse_if_directive.) A '}' on the line after a one-line #if
 // isn't (`#if A { b: int; }` then a '}'), even with more after the #if on
 // its line (`#if A { b: int; } c: int;`): lines must come between, or the
@@ -2209,31 +2214,36 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // whole, up to the '}' meant to close that branch and the else parts after
 // it (p->if_end), so the other system's declarations never become the
 // program's. That '}' is found by indentation (branch_close): the branch
-// is the lines right of the column the #if's (or the else's) line begins
-// at, or every line when its first one isn't right of it, as C's #ifdef is
-// written, up to the first '}' none of them opens; a '}' ending the
-// header's own line after a statement closes it too (missing_brace_close).
-// The else parts after it are passed by their braces (if_chain_end). That
-// branch and those else parts are left unread; the arms before an else
-// whose '{' is missing were read already, their errors said. With no such
-// '}' before a line left of that column, a line at it in the indented
-// style, or the end of the file, or with no '}' after the chain to close
-// the branches around the #if (closes_branches_after), the #if is given
-// up as any declaration is. A '}' too many in a branch closes the #if
-// early, the branch's lines after it read as top-level declarations: for
-// an #if at a file's top level (not one that ended a body or a struct
-// whose '}' is missing, nor one the recovery after a declaration's error
-// resumed at where it failed or inside its braces), or in a branch right of the column the branch's
-// #if's line begins at, when lines right of its column come
-// after the chain up to a '}' at its column, and '}'s after that one, after
-// lines still those branches', close the branches around the #if, that's
-// said at the '}' too many and the #if given up whole the same way
-// (closed_too_early), its branches read already, the lines up to that
-// later '}' and the else parts after it left unread; or, when an else
-// part's '}' after it isn't found, given up as any declaration is. In a
-// body none of this is needed:
-// statement_end already takes the lines right of a statement whose '{' is
-// missing as its block.
+// is the lines right of the column the chain's first #if's line begins
+// at (an else's too), or every line when its first one isn't right of it,
+// as C's #ifdef is written, up to the first '}' none of them opens; a '}'
+// ending the header's own line after a statement closes it too
+// (missing_brace_close). The else parts after it are passed by their
+// braces (if_chain_end). That branch and those else parts are left unread;
+// the arms before an else whose '{' is missing were read already, their
+// errors said. With no such '}' before a line left of that column, a line
+// at it in the indented style, or the end of the file, or with no '}'
+// after the chain to close the branches around the #if
+// (closes_branches_after), the #if is given up as any declaration is.
+//
+// A '}' too many in a branch closes the #if early. It's looked for after
+// an #if at a file's top level, or in a branch right of the column the
+// branch's #if's line begins at; not after one in column 1 that ended a
+// body, a struct's fields or an enum's members whose '}' is missing, nor
+// one the skipping after a declaration's error resumed at (p->resumed_at),
+// as the '}' its lines lead to may be theirs. When lines right of the
+// #if's column follow the chain up to a '}' beginning a line at that
+// column, and the '}'s after that one, after lines still those branches',
+// close the branches around the #if, it's said at the '}' too many, and
+// the #if is given up whole as one whose '{' is missing is
+// (closed_too_early): its branches were read, their errors said, and the
+// lines up to that later '}' and the else parts after it are left unread.
+// When an else part's '}' after it isn't found, the #if is given up as any
+// declaration is. Otherwise the lines after the chain are read as top-level
+// declarations, as before.
+//
+// In a body none of this is needed: statement_end already takes the lines
+// right of a statement whose '{' is missing as its block.
 static Ast *parse_if_directive(Parser *p, bool top_level) {
     s64 first_at = p->next;              // the chain's '#if'
     s64 said = p->diag->messages.count;  // the messages said before the chain
@@ -2243,16 +2253,14 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // column may be unindented, as C's #ifdef is written, and then the '}'
     // the indented lines after it lead to is the branch's around it. Nor
     // is one in column 1 that ended a body, a struct's fields or an enum's
-    // members whose '}' is missing, or one the recovery after a
-    // declaration's error resumed at where it failed or inside braces it
-    // left open (p->resumed_at): the '}' its lines lead to is theirs (#355).
+    // members whose '}' is missing, or one the skipping after a
+    // declaration's error resumed at (p->resumed_at): the '}' its lines lead
+    // to may be theirs (#355).
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
     Ast_If_Directive *last = nullptr;  // the arm read last, whose else part comes next
-    s64 else_at = -1;                  // the chain's last else, whose block comes next (its '{' maybe missing)
     for (;;) {
-        s64 directive_at = p->next;
         Token *directive = advance(p);  // the '#if'
         Ast_If_Directive *arm = ast_new<Ast_If_Directive>(p->arena, AST_IF_DIRECTIVE, directive->pos);
         arm->is_top_level = top_level;
@@ -2273,7 +2281,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
                     // Its branch's '{' missing: given up up to the '}'
                     // meant to close the branch and its else parts, when
                     // that '}' is found.
-                    p->if_end = missing_brace_end(p, brace, line_column(p, directive_at));
+                    p->if_end = missing_brace_end(p, brace, column);
                     p->if_given_up = p->if_end >= 0;
                 }
             } else if (brace >= 0) {
@@ -2289,7 +2297,6 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
             if (check_closed && closed_too_early(p, first_at, said)) return nullptr;
             return finish_arms(p, first);
         }
-        else_at = p->next;
         advance(p);
         if (peek(p)->kind == TOKEN_IF) {
             diag_error(p->diag, peek(p)->pos,
@@ -2307,7 +2314,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         // The else's '{' missing: given up as an #if's is.
         error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
         s64 brace = header_brace(p);
-        if (brace < 0) p->if_end = missing_brace_end(p, brace, line_column(p, else_at));
+        if (brace < 0) p->if_end = missing_brace_end(p, brace, column);
         p->if_given_up = p->if_end >= 0;
         return nullptr;
     }
@@ -5627,9 +5634,13 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 start = p->next;
     p->declaration = start;
     Ast *decl = parse_declaration(p);
-    bool if_given_up = p->if_given_up;  // an #if's, its branch's '{' on its line (parse_if_directive)
+    // An #if given up whole (parse_if_directive): for its condition, its
+    // branch's '{' on its line; for a branch's or an else's '{' missing; or
+    // for a '}' too many in a branch. if_end is where it ends, the '}' meant
+    // to close the branch found and the else parts after it passed, or -1.
+    bool if_given_up = p->if_given_up;
     p->if_given_up = false;
-    s64 if_end = p->if_end;  // or up to there, its '{' missing or a '}' too many
+    s64 if_end = p->if_end;
     p->if_end = -1;
     if (decl && p->resume >= 0) {
         // A body never closed ended where the top level goes on
@@ -5710,16 +5721,13 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         if (if_end >= 0) {
             p->next = if_end;
         } else {
-            s64 failed_at = p->next;
             skip_to_next_declaration(p, start);
-            // An #if resumed at where the declaration failed, after its
-            // signature, or inside braces it left open isn't checked for a
-            // '}' too many (p->resumed_at): the '}' after its lines may be
-            // the declaration's.
-            s64 depth = 0;
-            s64 parens = 0;
-            for (s64 i = start; i < p->next; i++) count_open(p, i, &depth, &parens);
-            if (p->next == failed_at || depth > 0) p->resumed_at = p->next;
+            // An #if resumed at isn't checked for a '}' too many
+            // (p->resumed_at): the '}' after its lines may be the
+            // declaration's, whose '{' was missing (`S :: struct` then
+            // indented fields), left open, or not reached (`f :: () ->
+            // int` then the #if).
+            p->resumed_at = p->next;
         }
     }
     // With its ';' or its '}'; a broken entry with what was skipped of it.
