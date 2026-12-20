@@ -538,10 +538,11 @@
 // branch not taken is reported too, unless the #if is given up for an
 // error in its condition, its branch's '{' on its line, whose branches
 // aren't read, or for a branch's '{' missing, or (at the top level) a '}'
-// too many in a branch, which leave unread only what comes after: the
-// branch whose '{' is missing, or the branch's lines after the '}' too
-// many up to the '}' its indentation says closes it, and the else parts
-// after them; the branches read before stay read, their errors reported.
+// too many in a branch, which leave unread only what comes after when the
+// '}' meant to close that branch is found: the branch whose '{' is
+// missing, or the branch's lines after the '}' too many up to the '}' its
+// indentation says closes it, and the else parts after them; the branches
+// read before stay read, their errors reported.
 // At the top level it's a broken entry with no name, and the program
 // counts as lacking a file (Ast_File.lost_a_file), as its branches might
 // have declared any name; in a body, a statement that ends with its

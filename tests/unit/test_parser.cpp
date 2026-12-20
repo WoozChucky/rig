@@ -4270,17 +4270,45 @@ TEST(if_missing_brace_is_one_mistake) {
         // top level's.
         {"#if A { X :: 1; }\n    Y :: 1;\nmain :: () {}\n", "",
          "(#if (name A) (block (const X (int 1))))\n(const Y (int 1))\n(proc main (params) (block))\n", false},
-        // #355's struct whose #if in column 1 ends its fields: with more
-        // fields on lines after the #if, the struct's '}' is taken as the
-        // later '}' (Review Focus 3, until #355 makes the struct own both);
-        // with more after it on its line, it isn't.
+        // An #if in column 1 that ended a struct's fields or a body whose
+        // '}' is missing (#355) isn't checked: the '}' after the lines
+        // after it is the struct's or the body's, and the #if is kept.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n    z: int;\n}\nmain :: () {}\n",
-         "3:1: expected '}', found directive\n3:17: '}' closes the #if's branch, but more of it follows, up to the '}' at "
-         "test.rig:5:1\n",
-         "(broken S)\n(broken)\n(proc main (params) (block))\n", true},
+         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
         {"S :: struct {\n    x: int;\n#if A { y: int; } z: int;\n}\nmain :: () {}\n",
          "3:1: expected '}', found directive\n4:1: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"f :: () {\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
+         "3:1: expected '}', found directive\n7:1: expected identifier, found '}'\n",
+         "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
+         "x))\n(broken)\n(proc main (params) (block))\n",
+         false},
+        // An #if in its branch's #if's column whose '{' is missing: its
+        // lines in that column are its branch's, up to its '}', and the
+        // lines after it in that column the outer branch's.
+        {"#if A {\n#if B\nX :: 1;\n}\nY :: 1;\n}\nmain :: () {}\n", "3:1: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))))\n(proc main (params) (block))\n", true},
+        // Past the innermost branch's '}', an else of the branch around it
+        // may hold lines in any column.
+        {"#if A {\n    #if B {\n        #if C {\n            X :: 1;\n            }\n            Y :: 1;\n        }\n    } "
+         "else {\nZ :: 1;\n    }\n}\nmain :: () {}\n",
+         "5:13: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:7:9\n",
+         "(#if (name A) (block (#if (name B) (block (broken)) (block (const Z (int 1))))))\n(proc main (params) "
+         "(block))\n",
+         true},
+        // A '{' beginning the line after the '}' isn't an else's.
+        {"#if A\n    X :: 1;\n}\n{ T :: 1; }\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n4:1: expected identifier, found '{'\n",
+         "(broken)\n(broken)\n(proc main (params) (block))\n", true},
+        // An else #if's condition going on past its line has no '{' after a
+        // ';', nor one that doesn't end its line: its branch is found by
+        // indentation.
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C;\n    D {\n    X :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n7:1: expected identifier, found '}'\n",
+         "(broken)\n(const X (int 2))\n(broken)\n(proc main (params) (block))\n", true},
+        {"#if A\n    X :: 1;\n} else #if B ||\n    C { X :: 2; }\n    Y :: 2;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         Token_List *list = src(cases[i].text);

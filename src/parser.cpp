@@ -46,6 +46,9 @@ struct Parser {
     // After a body or a struct's braces found never closed: the token where
     // the top level resumes (parse_block_rest, parse_members), or -1.
     s64 resume;
+    // The token the top level last resumed at after one (p->resume), or -1:
+    // an #if there isn't checked for a '}' too many (parse_if_directive).
+    s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
     // lacks it (Ast_File.lost_a_file): one with no string (parse_load), one
@@ -1927,9 +1930,10 @@ static s64 after_block(Parser *p, s64 open) {
 // branch's; a line at col is too when not `extra` and the branch's first
 // line is (unindented, as C's #ifdef is written). A line left of col, one
 // at col otherwise, or the end of the file first: -1, no such '}'. With
-// `extra`, only a '}' beginning a line at col counts. Braces are counted
-// alone, with no rule for groups or literals: the branch's tokens are
-// skipped, not read.
+// `extra`, only a '}' beginning a line at col is the one: a '}' beginning
+// a line elsewhere ends the search (-1), and one mid-line is passed over.
+// Braces are counted alone, with no rule for groups or literals: the
+// branch's tokens are skipped, not read.
 static s64 branch_close(Parser *p, s64 from, s32 col, bool extra) {
     s64 depth = 0;
     bool first_line = true;
@@ -2111,9 +2115,11 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
 // at a file's top level, or in a branch right of the column the branch's
 // #if's line begins at (parse_if_directive), was closed early by a '}' too
 // many: lines right of the column its line begins at follow it, up to a
-// '}' beginning a line at that column (branch_close's extra). A '}' on the
-// line after a one-line #if isn't (#355's `#if A { b: int; }` among a
-// struct's fields, then the struct's '}'), even with more after the #if on
+// '}' beginning a line at that column (branch_close's extra). (An #if that
+// ended a body, a struct or an enum whose '}' is missing isn't checked:
+// that '}' is theirs, as after #355's `#if A { b: int; }` among a struct's
+// fields, parse_if_directive.) A '}' on the line after a one-line #if
+// isn't (`#if A { b: int; }` then a '}'), even with more after the #if on
 // its line (`#if A { b: int; } c: int;`): lines must come between, or the
 // chain's last '}' must begin a line right of the column, as the branch's
 // lines do. Nor is one in a branch with no '}' after the later '}' to
@@ -2213,8 +2219,9 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // the branches around the #if (closes_branches_after), the #if is given
 // up as any declaration is. A '}' too many in a branch closes the #if
 // early, the branch's lines after it read as top-level declarations: for
-// an #if at a file's top level, or in a branch right of the column the
-// branch's #if's line begins at, when lines right of its column come
+// an #if at a file's top level (not one that ended a body or a struct
+// whose '}' is missing), or in a branch right of the column the branch's
+// #if's line begins at, when lines right of its column come
 // after the chain up to a '}' at its column, and '}'s after that one, after
 // lines still those branches', close the branches around the #if, that's
 // said at the '}' too many and the #if given up whole the same way
@@ -2231,9 +2238,12 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // looked for after the chain: at a file's top level, or in a branch
     // right of the column the branch's #if's line begins at. One in that
     // column may be unindented, as C's #ifdef is written, and then the '}'
-    // the indented lines after it lead to is the branch's around it.
+    // the indented lines after it lead to is the branch's around it. Nor
+    // is one in column 1 that ended a body, a struct's fields or an enum's
+    // members whose '}' is missing (p->resumed_at): the '}' its lines lead
+    // to is theirs (#355).
     s32 column = top_level ? line_column(p, first_at) : 0;
-    bool check_closed = top_level && column > p->branch_column;
+    bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
     Ast_If_Directive *last = nullptr;  // the arm read last, whose else part comes next
     s64 else_at = -1;                  // the chain's last else, whose block comes next (its '{' maybe missing)
@@ -5623,6 +5633,7 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         // nothing was read after it; its procedure is kept, its statements
         // up to there its body.
         RIG_ASSERT(p->resume > start && p->next == p->resume);
+        p->resumed_at = p->resume;
         p->resume = -1;
     } else if (!decl && p->resume >= 0) {
         // A struct never closed said where the top level goes on
@@ -5632,6 +5643,7 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         RIG_ASSERT(p->resume > start);
         decl = broken_entry(p, start);
         p->next = p->resume;
+        p->resumed_at = p->resume;
         p->resume = -1;
     } else if (!decl) {
         s64 resume = if_given_up ? -1 : declaration_after_stray_tokens(p, start);
@@ -5827,7 +5839,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
-    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
+    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
                 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
