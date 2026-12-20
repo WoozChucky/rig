@@ -4298,12 +4298,18 @@ TEST(if_missing_brace_is_one_mistake) {
          "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
          "x))\n(broken)\n(proc main (params) (block))\n",
          false},
-        // Nor is one the skipping after a declaration's error resumed at:
+        // Nor is one the skipping after a declaration's error resumed at
         // inside braces the declaration left open, where it failed, after
-        // its signature, or after lines of a declaration whose '{' is
-        // missing. The '}' after its lines may be the declaration's.
+        // its signature, or after the declaration ran over lines, as one
+        // whose '{' is missing does. The '}' after its lines may be the
+        // declaration's.
         {"f :: (a: int {\n    x := 1;\n#if A { X :: 1; }\n    y := 2;\n}\nmain :: () {}\n",
          "1:14: expected ')', found '{'\n5:1: expected identifier, found '}'\n",
+         "(broken f)\n(#if (name A) (block (const X (int 1))))\n(var y _ (int 2))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"f :: (a: int {\n#if A { X :: 1; }\n    y := 2;\n}\nmain :: () {}\n",
+         "1:14: expected ')', found '{'\n4:1: expected identifier, found '}'\n",
          "(broken f)\n(#if (name A) (block (const X (int 1))))\n(var y _ (int 2))\n(broken)\n(proc main (params) "
          "(block))\n",
          false},
@@ -4313,11 +4319,30 @@ TEST(if_missing_brace_is_one_mistake) {
         {"S :: struct\n    a: int;\n#if A { b: int; }\n    c: int;\n}\nmain :: () {}\n",
          "2:5: expected '{', found identifier 'a'\n5:1: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var b int)))\n(var c int)\n(broken)\n(proc main (params) (block))\n", false},
+        {"E :: enum\n    A;\n#if X { B :: 1; }\n    C;\n}\nmain :: () {}\n",
+         "2:6: expected '{', found ';'\n4:6: expected '::', found ';'\n",
+         "(broken E)\n(#if (name X) (block (const B (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
+        {"X :: 1 +\n    2 3;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "2:7: expected ';', found integer literal\n7:1: expected identifier, found '}'\n",
+         "(broken X)\n(#if (name A) (block (const Y (int 1))))\n(const Z (int 2))\n(broken)\n(proc main (params) "
+         "(block))\n",
+         false},
         {"f :: ()\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
          "2:5: expected ';', found identifier 'x'\n7:1: expected identifier, found '}'\n",
          "(broken f)\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name x))\n(broken)\n(proc main (params) "
          "(block))\n",
          false},
+        // One resumed at after a declaration that failed on its only line,
+        // the skipping passing the rest of that line, is checked as any
+        // other: the '}' after its lines is its own.
+        {"X :: 1 +;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "1:9: expected an expression, found ';'\n4:1: '}' closes the #if's branch, but more of it follows, up to the '}' at "
+         "test.rig:6:1\n",
+         "(broken X)\n(broken)\n(proc main (params) (block))\n", true},
+        {"x: int = 1 2;\n#if A {\n    Y :: 1;\n}\n    Z :: 2;\n}\nmain :: () {}\n",
+         "1:12: expected ';', found integer literal\n4:1: '}' closes the #if's branch, but more of it follows, up to the '}' "
+         "at test.rig:6:1\n",
+         "(broken x)\n(broken)\n(proc main (params) (block))\n", true},
         // An #if in its branch's #if's column whose '{' is missing: its
         // lines in that column are its branch's, up to its '}', and the
         // lines after it in that column the outer branch's.

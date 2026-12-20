@@ -47,9 +47,9 @@ struct Parser {
     // the top level resumes (parse_block_rest, parse_members), or -1.
     s64 resume;
     // The token the top level last resumed at after one (p->resume), or
-    // after the skipping past a declaration's error
-    // (parse_top_level_declaration), or -1: an #if there isn't checked for
-    // a '}' too many (parse_if_directive).
+    // after the skipping past a declaration's error, when it may still be
+    // in that declaration (parse_top_level_declaration), or -1: an #if
+    // there isn't checked for a '}' too many (parse_if_directive).
     s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
@@ -2123,9 +2123,9 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
 // many: lines right of the column its line begins at follow it, up to a
 // '}' beginning a line at that column (branch_close's extra). (An #if that
 // ended a body, a struct or an enum whose '}' is missing, or that the
-// skipping after a declaration's error resumed at, isn't checked: that '}'
-// may be theirs, as after #355's `#if A { b: int; }` among a struct's
-// fields, parse_if_directive.) A '}' on the line after a one-line #if
+// skipping after a declaration's error resumed at while it may still be in
+// that declaration, isn't checked: that '}' may be theirs, as after #355's
+// `#if A { b: int; }` among a struct's fields, parse_if_directive.) A '}' on the line after a one-line #if
 // isn't (`#if A { b: int; }` then a '}'), even with more after the #if on
 // its line (`#if A { b: int; } c: int;`): lines must come between, or the
 // chain's last '}' must begin a line right of the column, as the branch's
@@ -2230,8 +2230,10 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // an #if at a file's top level, or in a branch right of the column the
 // branch's #if's line begins at; not after one in column 1 that ended a
 // body, a struct's fields or an enum's members whose '}' is missing, nor
-// one the skipping after a declaration's error resumed at (p->resumed_at),
-// as the '}' its lines lead to may be theirs. When lines right of the
+// one the skipping after a declaration's error resumed at where the
+// declaration failed, inside braces it left open, or after the
+// declaration ran over lines (p->resumed_at), as the '}' its lines lead to
+// may be theirs. When lines right of the
 // #if's column follow the chain up to a '}' beginning a line at that
 // column, and the '}'s after that one, after lines still those branches',
 // close the branches around the #if, it's said at the '}' too many, and
@@ -2254,8 +2256,9 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // the indented lines after it lead to is the branch's around it. Nor
     // is one in column 1 that ended a body, a struct's fields or an enum's
     // members whose '}' is missing, or one the skipping after a
-    // declaration's error resumed at (p->resumed_at): the '}' its lines lead
-    // to may be theirs (#355).
+    // declaration's error resumed at while it may still be in that
+    // declaration (p->resumed_at): the '}' its lines lead to may be theirs
+    // (#355).
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
@@ -5721,13 +5724,24 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         if (if_end >= 0) {
             p->next = if_end;
         } else {
+            s64 failed_at = p->next;
             skip_to_next_declaration(p, start);
-            // An #if resumed at isn't checked for a '}' too many
+            // An #if resumed at where the declaration failed (`f :: () ->
+            // int` then the #if), inside braces it left open (`f :: (a:
+            // int {`), or after the declaration ran over lines (`S ::
+            // struct` then indented fields, its '{' missing; `E :: enum`
+            // then `A;`, read as its type) isn't checked for a '}' too many
             // (p->resumed_at): the '}' after its lines may be the
-            // declaration's, whose '{' was missing (`S :: struct` then
-            // indented fields), left open, or not reached (`f :: () ->
-            // int` then the #if).
-            p->resumed_at = p->next;
+            // declaration's. One after a declaration that failed on its
+            // only line (`X :: 1 +;`) is checked as any other.
+            s64 depth = 0;
+            s64 parens = 0;
+            bool lines = false;
+            for (s64 i = start; i < p->next; i++) {
+                count_open(p, i, &depth, &parens);
+                if (i > start && begins_line(p, i)) lines = true;
+            }
+            if (p->next == failed_at || depth > 0 || lines) p->resumed_at = p->next;
         }
     }
     // With its ';' or its '}'; a broken entry with what was skipped of it.
