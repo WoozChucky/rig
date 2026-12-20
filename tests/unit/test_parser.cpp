@@ -4104,6 +4104,10 @@ TEST(if_missing_brace_is_one_mistake) {
          "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
         {"#if A\n    X :: 1;\n} else #if f(.{1, 2}) {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
          "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
+        // A '{' in parentheses isn't the branch's, after no '.' too (the
+        // condition is left unread, so it needn't be valid).
+        {"#if A\n    X :: 1;\n} else #if f(x {1}) {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
+         "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
         {"#if A\n    X :: 1;\n} else #if B == .{1} || C {\n    X :: 2;\n} else {\n    X :: 3;\n}\nmain :: () {}\n",
          "2:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
         {"#if A\n    X :: 1;\n} else #if B\n    X :: 2;\n} else\n    X :: 3;\n}\nmain :: () {}\n",
@@ -4120,6 +4124,8 @@ TEST(if_missing_brace_is_one_mistake) {
         // A '}' on the #if's own line closes the branch too.
         {"#if A X :: 1; } else { X :: 2; }\nmain :: () {}\n", "1:7: expected '{', found identifier 'X'\n",
          "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A X :: 1; f :: () {} }\nmain :: () {}\n", "1:7: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
         // Only after a ';' or a '}' after the token the header failed at:
         // after anything else the recovery is as before.
         {"#if return; true }\n{ T :: 1; }\nmain :: () {}\n", "1:5: expected an expression, found 'return'\n",
@@ -4132,12 +4138,22 @@ TEST(if_missing_brace_is_one_mistake) {
         // before: it doesn't take the declarations after the #if.
         {"#if A\n    X :: 1;\nmain :: () {}\nM :: 2;\n", "2:5: expected '{', found identifier 'X'\n",
          "(broken)\n(proc main (params) (block))\n(const M (int 2))\n", true},
+        // So too for an else's '{' missing, after a branch read or one whose
+        // '{' is missing and whose '}' was found.
+        {"#if A {\n    X :: 1;\n} else\n    X :: 2;\nmain :: () {}\nM :: 2;\n", "4:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(proc main (params) (block))\n(const M (int 2))\n", true},
+        {"#if A\n    X :: 1;\n} else\n    X :: 2;\nmain :: () {}\n", "2:5: expected '{', found identifier 'X'\n",
+         "(broken)\n(const X (int 2))\n(proc main (params) (block))\n", true},
         // Unindented, every line is the branch's up to a '}' none of them
         // opens: a stray one later takes what comes before it.
         {"#if A\nX :: 1;\nmain :: () {}\n}\nM :: 2;\n", "2:1: expected '{', found identifier 'X'\n",
          "(broken)\n(const M (int 2))\n", true},
         // A '}' left of the #if's column is the branch's around it.
         {"#if A {\n    #if B\n    X :: 1;\n}\nN :: 2;\n", "3:5: expected '{', found identifier 'X'\n",
+         "(#if (name A) (block (broken)))\n(const N (int 2))\n", true},
+        // So is one in its column with no '}' after it to close the branch
+        // around it, as a style indenting braces with the lines writes it.
+        {"#if A {\n    #if B\n        X :: 1;\n    }\nN :: 2;\n", "3:9: expected '{', found identifier 'X'\n",
          "(#if (name A) (block (broken)))\n(const N (int 2))\n", true},
         // A '}' too many: said at it, the '}' that closed the branch while
         // lines of the branch follow, naming the '}' in the #if's column.
@@ -4150,12 +4166,36 @@ TEST(if_missing_brace_is_one_mistake) {
         {"#if A {\n    X :: 1;\n} else {\n    X :: 2;\n}\n    Y :: 1;\n}\nmain :: () {}\n",
          "5:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:7:1\n",
          "(broken)\n(proc main (params) (block))\n", true},
+        // An else after the later '}' whose '{' is missing and whose '}'
+        // isn't found: the #if is given up as any declaration is.
+        {"#if A {\n    X :: 1;\n}\n    Y :: 1;\n} else\n    Y :: 2;\nmain :: () {}\n",
+         "3:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:5:1\n",
+         "(broken)\n(const Y (int 2))\n(proc main (params) (block))\n", true},
         // In a branch, an #if right of the column the branch's #if's line
         // begins at is checked too, so the message is at the '}' added; the
         // outer #if is read on.
         {"#if A {\n    #if B {\n        X :: 1;\n        }\n        Y :: 1;\n    }\n    Z :: 1;\n}\nmain :: () {}\n",
          "4:9: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:6:5\n",
          "(#if (name A) (block (broken) (const Z (int 1))))\n(proc main (params) (block))\n", true},
+        // Unless no '}' after the later one closes the branches around it:
+        // the later one was the branch's around it, its braces indented
+        // with its lines, and the #if is valid.
+        {"#if A {\n    #if B {\n        X :: 1;\n        }\n    }\nY :: 1;\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))))))\n(const Y (int 1))\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"#if A {\n  #if B {\n    X :: 1;\n  } else {\n    X :: 2;\n    }\n  }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n(proc main "
+         "(params) (block))\n",
+         false},
+        {"#if A {\n    #if B { X :: 1; }\n        Y :: 1;\n    }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1)))) (const Y (int 1))))\n(proc main (params) "
+         "(block))\n",
+         false},
+        {"#if A {\n    #if B {\n        #if C {\n            X :: 1;\n            }\n        }\n    }\nmain :: () {}\n", "",
+         "(#if (name A) (block (#if (name B) (block (#if (name C) (block (const X (int 1))))))))\n(proc main (params) "
+         "(block))\n",
+         false},
         // One in that column isn't: the '}' its indented lines lead to is the
         // branch's around it.
         {"#if A {\n#if B {\nX :: 1;\n}\n    Y :: 1;\n}\nmain :: () {}\n", "",

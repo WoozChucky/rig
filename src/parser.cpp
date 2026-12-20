@@ -2027,36 +2027,69 @@ static s64 if_chain_end(Parser *p, s64 i, s32 col) {
     }
 }
 
+// Whether the '}'s from token i to the end of the file close every branch
+// around the #if being read (p->branches of them, none at a file's top
+// level), each '{' among them taking one of them. When they don't, the
+// '}' found as the #if's own, closing a branch whose '{' is missing or
+// following a '}' too many, was the '}' of the branch around it, indented
+// with that branch's lines as some styles write a block's braces.
+static bool closes_branches_after(Parser *p, s64 i) {
+    s64 depth = 0;
+    for (; depth > -p->branches; i++) {
+        Token_Kind kind = p->tokens[i].kind;
+        if (kind == TOKEN_EOF) return false;
+        if (kind == TOKEN_LBRACE) depth++;
+        if (kind == TOKEN_RBRACE) depth--;
+    }
+    return true;
+}
+
+// The token after a top-level #if given up for its branch's '{' missing
+// (p->if_end), `brace` and col as missing_brace_close takes them: past the
+// '}' meant to close that branch and the else parts after it
+// (if_chain_end). -1 when that '}', or an else part's, isn't found, or
+// when it was a branch's around the #if (closes_branches_after).
+static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
+    s64 close = missing_brace_close(p, brace, col);
+    if (close < 0) return -1;
+    s64 end = if_chain_end(p, close + 1, col);
+    return end >= 0 && closes_branches_after(p, end) ? end : -1;
+}
+
 // Whether the top-level #if chain just read, which began at token if_at
 // at a file's top level, or in a branch right of the column the branch's
-// #if's line begins at (parse_if_directive), so that a '}' in its own
-// column can't be a branch's around it, was closed early by a '}' too
+// #if's line begins at (parse_if_directive), was closed early by a '}' too
 // many: lines right of the column its line begins at follow it, up to a
 // '}' beginning a line at that column (branch_close's extra). A '}' right
 // after a one-line #if isn't (#355's `#if A { b: int; }` among a struct's
 // fields, then the struct's '}'): lines must come between, or the chain's
 // last '}' must begin a line right of the column, as the branch's lines
-// do. Then the chain's last '}', the one too many, is "'}' closes the
-// #if's branch, but more of it follows, up to the '}' at PATH:L:C", naming
-// the later '}' as "'x' is already declared at PATH:L:C" names a place,
-// unless the #if said a message already (more than `said` in all), which
-// is the one; the later '}' says nothing. The #if is given up whole, up to
-// the later '}' and its else parts (p->if_end), as one whose '{' is
-// missing is.
+// do. Nor is one in a branch with no '}' after the later '}' to close that
+// branch (closes_branches_after): the later '}' is that branch's, its
+// braces indented with its lines (`#if A {` then `    #if B {`,
+// `        X :: 1;`, `        }`, `    }`). Then the chain's last '}', the
+// one too many, is "'}' closes the #if's branch, but more of it follows,
+// up to the '}' at PATH:L:C", naming the later '}' as "'x' is already
+// declared at PATH:L:C" names a place, unless the #if said a message
+// already (more than `said` in all), which is the one; the later '}' says
+// nothing. The #if is given up whole, up to the later '}' and its else
+// parts (p->if_end), as one whose '{' is missing is; when an else part's
+// '}' isn't found, from the chain on as any declaration is (if_end -1).
 static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
     s32 col = line_column(p, if_at);
     s64 stray = branch_close(p, p->next, col, true);
     if (stray < 0) return false;
     s64 last = p->next - 1;  // the chain's last '}'
     if (stray == p->next && !(begins_line(p, last) && p->tokens[last].pos.col > col)) return false;
+    s64 end = if_chain_end(p, stray + 1, col);
+    if (!closes_branches_after(p, end >= 0 ? end : stray + 1)) return false;
     if (p->diag->messages.count == said) {
         Position at = p->tokens[stray].pos;
         diag_error(p->diag, p->tokens[last].pos,
                    "'}' closes the #if's branch, but more of it follows, up to the '}' at " STR_FMT ":%d:%d",
                    STR_ARG(p->diag->files[at.file].path), at.line, at.col);
     }
-    s64 end = if_chain_end(p, stray + 1, col);
-    p->if_end = end >= 0 ? end : stray + 1;
+    p->if_end = end;
     p->if_given_up = true;
     return true;
 }
@@ -2079,7 +2112,7 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // compiled whatever the conditions, the else part, which is never what's
 // meant: it's "an #if's else is a block or another #if, as in else #if OS
 // == .LINUX { ... }", at the `if`. Anything else after the else is
-// "expected '{'", from the block.
+// "expected '{'" (below).
 //
 // A condition that fails, or one read whole with more after it before the
 // '{' (`#if x :: 1 {`, "expected '{'"), gives the whole #if up, its
@@ -2117,16 +2150,19 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // branch and those else parts are left unread; the arms before an else
 // whose '{' is missing were read already, their errors said. With no such
 // '}' before a line left of that column, a line at it in the indented
-// style, or the end of the file, the #if is given up as any declaration
-// is. A '}' too many in a branch closes the #if early, the branch's lines
-// after it read as top-level declarations: for an #if at a file's top
-// level, or in a branch right of the column the branch's #if's line begins
-// at, when lines right of its column come after the chain up to a '}' at
-// its column, that's said at the '}' too many and the #if given up whole
-// the same way (closed_too_early), its branches read already, the lines up
-// to that later '}' and the else parts after it left unread. In a body
-// none of this is needed: statement_end already takes the lines right of a
-// statement whose '{' is missing as its block.
+// style, or the end of the file, or with no '}' after the chain to close
+// the branches around the #if (closes_branches_after), the #if is given
+// up as any declaration is. A '}' too many in a branch closes the #if
+// early, the branch's lines after it read as top-level declarations: for
+// an #if at a file's top level, or in a branch right of the column the
+// branch's #if's line begins at, when lines right of its column come
+// after the chain up to a '}' at its column, and '}'s after that one
+// still close the branches around the #if, that's said at the '}' too
+// many and the #if given up whole the same way (closed_too_early), its
+// branches read already, the lines up to that later '}' and the else
+// parts after it left unread. In a body none of this is needed:
+// statement_end already takes the lines right of a statement whose '{' is
+// missing as its block.
 static Ast *parse_if_directive(Parser *p, bool top_level) {
     s64 first_at = p->next;              // the chain's '#if'
     s64 said = p->diag->messages.count;  // the messages said before the chain
@@ -2162,9 +2198,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
                     // Its branch's '{' missing: given up up to the '}'
                     // meant to close the branch and its else parts, when
                     // that '}' is found.
-                    s32 col = line_column(p, directive_at);
-                    s64 close = missing_brace_close(p, brace, col);
-                    if (close >= 0) p->if_end = if_chain_end(p, close + 1, col);
+                    p->if_end = missing_brace_end(p, brace, line_column(p, directive_at));
                     p->if_given_up = p->if_end >= 0;
                 }
             } else if (brace >= 0) {
@@ -2198,11 +2232,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         // The else's '{' missing: given up as an #if's is.
         error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
         s64 brace = header_brace(p);
-        if (brace < 0) {
-            s32 col = line_column(p, else_at);
-            s64 close = missing_brace_close(p, brace, col);
-            if (close >= 0) p->if_end = if_chain_end(p, close + 1, col);
-        }
+        if (brace < 0) p->if_end = missing_brace_end(p, brace, line_column(p, else_at));
         p->if_given_up = p->if_end >= 0;
         return nullptr;
     }
