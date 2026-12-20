@@ -6,7 +6,7 @@
 
 **Architecture:** The `#run` walk's `walk_proc` (`src/check_run.cpp`) refuses a foreign procedure that has no usable library. That covers two cases:
 - its `#foreign` names something other than `libc` but the checker found no library (`Ast_Proc.library` null);
-- the library it found had an error in its own check, recorded in a new `Ast_Library.had_errors`, which `check_library` sets the way `resolve_global` sets `Ast_Var.had_errors`.
+- the library it found had an error in its own check, or was kept by the parser after its missing `;` (a new `Ast_Library.syntax_error`, set by `parse_library`), recorded in a new `Ast_Library.had_errors`, which `check_library` sets the way `resolve_global` sets `Ast_Var.had_errors` (and `check_body` folds in `Ast_Proc.syntax_error`).
 
 Lowering asserts it never meets either, as #324 and #350 did. One task.
 
@@ -55,6 +55,8 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
    - a library called `libc`.
 
    It still makes `written_base`, and nothing records the error. So `Ast_Proc.library` points at a library with an error.
+
+   Likewise a library missing only its `;` (`crc :: #system_library "nope"` and a newline) is kept whole by `parse_library` (`src/parser.cpp:4569-4570`'s comment, the `else` at `:4613-4620`): `expected ';', found identifier 'f'` at the next line's first token, and nothing records it on the library. On main a `#run` calling into it then adds `#run can't call 'h': semi has no dynamic library here (looked for C:\WINDOWS\system32\nope.dll)` (checked).
 4. **Why the `#run` goes ahead.**
    - `walk_proc` (`src/check_run.cpp:216-234`) checks `is_broken`, the signature and `had_errors`, and nothing about the library. A foreign procedure has no body to walk.
    - Lowering (`declare_proc`, `src/lower.cpp:6053-6055`) gives the procedure a library index only when `source->library` is set. Otherwise it stays -1: libc.
@@ -75,6 +77,7 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
    - `#load "missing.rig";` declaring nothing else: `cannot read 'missing.rig': ...`.
    - `crc :: (a: int {` (a broken procedure of that name): `expected ')', found '{'`.
    - `crc :: #system_library "";`, `"a/ntdll"`, `"nt\0dll"`, `#library ""`: the string's error. Main adds `crc has no dynamic library here (looked for ...)`.
+   - `crc :: #system_library "nope"` with no `;` (the settled question): `expected ';', found identifier ...` at the next line. Main adds `crc has no dynamic library here (looked for ...nope...)`. Not in the prototype: Task 1 adds it.
    - A module `crcmod` declaring `crc :: #system_library ;` or `""` and `crc32`, with `CRC :: #run crc32(...)` in the main file: the module's error.
    - **Already refused on main, unchanged:** `crc :: 3;` ("'crc' isn't a library"), a library in a branch not taken ("isn't a library"), and an ambiguous `crc` from two imports ("'crc' is both a's ... and b's").
    - **Not refused, rightly:** a library named `libc` with an error. `#foreign libc` never looks it up, so the C runtime is called.
@@ -102,10 +105,13 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
    - Rejected: setting `proc->had_errors` in `find_foreign_library`'s silent paths. Fact 5 says why.
    - Rejected: a new `Ast_Proc` flag. `library` and `foreign_library` already carry it, as `is_constant` carried #350's.
    - Rejected: refusing every `#run` in a program that lost a file. That is too broad: it would hide genuine `#run` failures in code that has nothing to do with the lost file.
-2. **`Ast_Library.had_errors`.** A `bool had_errors;` after `is_dynamic` (`src/ast.h:1167`). Its comment: the checker's; its check (`check_library`) said a mistake (its name, or its string's), so a `#run` that calls one of its procedures doesn't run (spec 7.8).
-   - `check_library` takes `s64 errors = c->diag->error_count;` first, and ends with `library->had_errors = c->diag->error_count != errors;`. That is an assignment, so a re-check (the server's) recomputes it.
-   - `Ast_Library` is never cloned, so `ast_clone` needs nothing.
-   - This flag doesn't cover a library the parser kept after its missing `;` (Question 1). That library is whole by design (`parse_library`'s comment, `src/parser.cpp:4566-4567`), and the `;` error is the parser's.
+2. **`Ast_Library.syntax_error` and `Ast_Library.had_errors`** (the settled question, below).
+   - `bool syntax_error;` after `is_dynamic` (`src/ast.h:1167`), the parser's. Its comment: its `;` was missing, said by the parser (`parse_library`); it's kept, its name declared and its string checked, but a `#run` never calls into it (spec 7.8, 9.2), as for a procedure with a syntax error (`Ast_Proc.syntax_error`).
+   - `parse_library` sets `library->syntax_error = true;` in its `else` (`src/parser.cpp:4613`), where `expect(p, TOKEN_SEMICOLON)` failed. The library is still returned, so its name stays declared and nothing else of the recovery changes.
+   - `bool had_errors;` after it. Its comment: the checker's; its check (`check_library`) said a mistake (its name, or its string's), or the parser did (`syntax_error`), so a `#run` that calls one of its procedures doesn't run (spec 7.8).
+   - `check_library` takes `s64 errors = c->diag->error_count;` first, and ends with `library->had_errors = c->diag->error_count != errors || library->syntax_error;`, as `check_body` folds in `Ast_Proc.syntax_error` (`src/checker.cpp:4028`). That is an assignment, so a re-check (the server's) recomputes it.
+   - `Ast_Library` is never cloned (`ast_clone`'s `case AST_LIBRARY: break;` falls to its assertion, `src/ast.cpp:1289-1291`), so `ast_clone` needs nothing. The dump (`src/ast.cpp:806`) doesn't show the flag; it needs nothing either.
+   - Rejected: returning null from `parse_library` after the missing `;` (a broken entry, as a constant's). The maintainer settled that the library stays declared and is recorded as having the error; the recovery after a missing `;` stays as it is.
 3. **Lowering asserts**, as #324 and #350 did. Before `src/lower.cpp:6055`:
 
    ```cpp
@@ -116,16 +122,21 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
    - `rig build` never lowers a program with errors, and the walk now guards every `#run` and `#modify`.
    - Checked in the prototype: with the walk's line disabled, the issue's repro ends with `src\lower.cpp:6056: internal compiler error: assertion failed: ...`, not a wrong call.
 4. **Comments to update:**
-   - `src/check_run.cpp:21-28`, the header's list of where the walk fails: add "a foreign procedure whose library isn't there to call (its declaration given up or its string refused, or a name that found no library)".
-   - `:204-215`, `walk_proc`'s comment: a foreign procedure has no body, but needs its library. It has none when its declaration was given up or found nowhere (said, Fact 2). It is unusable when the library's check said a mistake (`Ast_Library.had_errors`). Lowering would call the C runtime's function of that name instead.
+   - `src/check_run.cpp:21-28`, the header's list of where the walk fails: add "a foreign procedure whose library isn't there to call (its declaration given up, its `;` missing or its string refused, or a name that found no library)".
+   - `:204-215`, `walk_proc`'s comment: a foreign procedure has no body, but needs its library. It has none when its declaration was given up or found nowhere (said, Fact 2). It is unusable when the library's check said a mistake, or the parser kept it after its missing `;` (`Ast_Library.had_errors`). Lowering would call the C runtime's function of that name instead.
    - `src/checker.cpp:4153-4173`, `find_foreign_library`'s comment: "The procedure then has no library" (`:4172`) gains "and a `#run` that calls it doesn't run (check_run.cpp's walk_proc): it isn't libc's".
-   - `:4189-4206`, `check_library`'s comment: whether it said a mistake is kept (`Ast_Library.had_errors`), so a `#run` that calls one of the library's procedures doesn't run.
+   - `:4189-4206`, `check_library`'s comment: whether it said a mistake, or the parser did (its missing `;`, `Ast_Library.syntax_error`), is kept (`Ast_Library.had_errors`), so a `#run` that calls one of the library's procedures doesn't run.
+   - `src/parser.cpp:4569-4570`, `parse_library`'s comment: a library missing only its `;` is reported, and kept, so its name is declared, but marked (`Ast_Library.syntax_error`): a `#run` never calls into it, as it never runs a procedure with a syntax error.
+   - `src/parser.h:496-497`: "one missing only its ';' is kept, as a #load is" gains "but marked, so a #run never calls into it".
    - `src/ast.h:355-357`, `Ast_Proc.library`: null for libc, and for a name that found no library (an error said), which a `#run` never calls.
    - `src/checker.h:786-791`, the walk's summary: add "a foreign procedure whose library's declaration had an error, or that found none" to "code the checker couldn't finish because of an error elsewhere".
-5. **Spec, 7.8 (`:3895`):** "the procedures its operand calls or takes as values" becomes "the procedures its operand calls or takes as values (a foreign one's library's declaration with it, section 7.6)". The rest of the sentence already says the `#run` doesn't run and says nothing more.
+5. **Spec.**
+   - **7.8 (`:3895`):** "the procedures its operand calls or takes as values" becomes "the procedures its operand calls or takes as values (a foreign one's library's declaration with it, section 7.6)". The rest of the sentence already says the `#run` doesn't run and says nothing more. A library missing its `;` is a declaration with an error, so these words cover it too.
+   - **9.2 (`:5441`, the paragraph starting "An identifier found is named"):** after "so one mistake gives one message.", add: "A library's declaration missing only its `;` (section 7.6) is kept, its name declared and its string checked, but a `#run` never calls its procedures (section 7.8): it has an error, as a procedure with a syntax error in its body does." The spec says nothing of the kept library today (checked: 2.13's `#load` line, `:307`, and 9.2 only).
 6. **Unchanged on purpose:**
    - **A sound library whose file is missing** still runs and fails at the call: `#run can't call 'f': lib has no dynamic library here (looked for ...)`. That is a runtime error, not a declaration's. It is pinned by `TEST(no_compile_time_code_opens_no_library)` (`tests/unit/test_checker.cpp:21028`) and `tests/libraries/run_constant`, `missing_library`.
    - **A library declared twice:** the first declaration is sound and is the one used. The duplicate error is at the second.
+   - **The parser's recovery after a library's missing `;`:** unchanged (`library_mistakes` in `tests/unit/test_parser.cpp` pins it); only the flag is new.
    - **A top-level `#if` given up for its missing `{`, when the `#if` has an `else`:** spec 9.2's recovery reads the rest of both branches as top-level declarations. So the other system's `crc :: #system_library "z";` becomes the program's `crc`, sound, and the `#run` reaches only sound code. It fails at run time (`z.dll` isn't on Windows; `RtlComputeCrc32` isn't in `libz.so`). This is a recovery effect, not #360's cause (fuzz, below).
 
 ## Review Focus
@@ -142,6 +153,7 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
 3. **The editor's check:** trusted `rig lsp-check` gives only the declaration's diagnostics. The untrusted check is unchanged. The runner's lsp-check sweeps run the new error test both ways.
 4. **A re-check of the same tree** (the language server) recomputes `Ast_Library.had_errors` with `=`, never `|=`, so a library fixed in an overlay is usable again.
 5. **Linux system libraries:** the walk refuses before any `dlopen`, so no library is loaded for a refused `#run`. Linux's suites, run with the prototype, pass.
+6. **A library missing its `;`** (settled): the parser's output and recovery are unchanged (`library_mistakes`), only `syntax_error` is new; `check_library` folds it into `had_errors` with `||`, still an assignment, so a fixed overlay (re-parsed) is usable again.
 
 ---
 
@@ -149,16 +161,18 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
 
 **Files:**
 - Modify: `src/check_run.cpp:21-28` (header list), `:204-217` (`walk_proc` and its comment)
-- Modify: `src/ast.h:1167` (`Ast_Library.had_errors`), `:355-357` (`Ast_Proc.library`'s comment)
+- Modify: `src/ast.h:1167` (`Ast_Library.syntax_error`, `Ast_Library.had_errors`), `:355-357` (`Ast_Proc.library`'s comment)
+- Modify: `src/parser.cpp:4569-4570` (comment), `:4613` (`parse_library` sets `syntax_error`)
+- Modify: `src/parser.h:496-497` (comment)
 - Modify: `src/checker.cpp:4153-4173` (comment), `:4189-4231` (`check_library` and its comment)
 - Modify: `src/lower.cpp:6053-6055` (the assertion)
 - Modify: `src/checker.h:786-791` (the walk's summary)
-- Modify: `docs/rig-spec.md:3895` (Decision 5)
+- Modify: `docs/rig-spec.md:3895` (7.8) and `:5441` (9.2) (Decision 5)
 - Create: `tests/errors/run_reaches_failed_library.rig`, `tests/errors/run_reaches_failed_library.err`
 - Test: `tests/unit/test_checker.cpp`: a new `TEST(a_run_reaching_a_failed_library_doesnt_run)` after `TEST(foreign_names_a_broken_library)` (which ends at `:20779`)
 
 **Interfaces:**
-- Produces: `Ast_Library.had_errors` (`bool`, set by `check_library`). `walk_proc` returns false for a foreign procedure when `library ? library->had_errors : foreign_library != "libc"`.
+- Produces: `Ast_Library.syntax_error` (`bool`, set by `parse_library` when its `;` is missing) and `Ast_Library.had_errors` (`bool`, set by `check_library`, `syntax_error` folded in). `walk_proc` returns false for a foreign procedure when `library ? library->had_errors : foreign_library != "libc"`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -168,11 +182,14 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
   ```
   broken :: #system_library ;
   empty :: #library "";
+  semi :: #system_library "nope"
   f :: () -> s32 #foreign broken;
   g :: () -> s32 #foreign empty;
+  h :: () -> s32 #foreign semi;
   strlen :: (s: *u8) -> u64 #foreign libc;
   X :: #run f();
   Y :: #run g();
+  W :: #run h();
   Z :: #run strlen("abc");
   main :: () { }
   ```
@@ -182,31 +199,34 @@ Lowering asserts it never meets either, as #324 and #350 did. One task.
   ```
   1:27: expected a string after #system_library, as in opengl :: #system_library "opengl32";
   2:19: a library's path can't be empty
+  4:1: expected ';', found identifier 'f'
   ```
 
 - Assertions:
-  - `!top_level_named(tree, "X")->is_constant` and the same for `"Y"`;
+  - `!top_level_named(tree, "X")->is_constant` and the same for `"Y"` and `"W"`;
+  - `semi` (`(Ast_Library *)top_level_named(tree, "semi")`, which finds libraries) has `syntax_error` and `had_errors`; `empty` has `had_errors` and not `syntax_error`;
   - `Z` is constant, and its `constant` is 3.
 
-The comment says that on main X ran and looked `f` up in the C runtime, and Y ran and looked for `empty`'s `.dll` or `.so`, each adding a `#run failed`.
+The comment says that on main X ran and looked `f` up in the C runtime, Y ran and looked for `empty`'s `.dll` or `.so`, and W ran and looked for `nope`'s, each adding a `#run failed`; and that a library missing only its `;` is kept, its name declared, but never called into (the settled question).
 
-`tests/errors/run_reaches_failed_library.rig` (this exact text was run in the prototype):
+`tests/errors/run_reaches_failed_library.rig` (the prototype's text, with the settled question's `semi`, `semi_f` and `A4` added; this text was run on main's code):
 
 ```rig
 // A #run that calls a foreign procedure whose library's declaration has an
 // error (issue #360, spec 7.6, 7.8) doesn't run, and says nothing more, as
 // for any error in what it reaches. The procedure has no library to call
 // into: one given up by the parser (no string, a modifier refused), one
-// whose string was refused (empty, a slash, a zero byte), or one declared
-// in a top-level #if given up for its missing '{'. Each mistake is said
-// once, at the declaration. The procedures are reached from a constant's
-// #run, a global's, an array count's, a body's, a body's #if's, a
-// generic's, a #modify block's, and through a procedure value. A call of
-// libc's strlen beside them still runs.
+// kept missing its ';', one whose string was refused (empty, a slash, a
+// zero byte), or one declared in a top-level #if given up for its missing
+// '{'. Each mistake is said once, at the declaration. The procedures are
+// reached from a constant's #run, a global's, an array count's, a body's,
+// a body's #if's, a generic's, a #modify block's, and through a procedure
+// value. A call of libc's strlen beside them still runs.
 
 crc :: #system_library ;
 fast :: #library,static "lib/fast";
 gl :: #system_library,dynamic "GL";
+semi :: #system_library "nope"
 empty :: #library "";
 slash :: #system_library "GL/gl";
 zero :: #library "lib/gr\0eet";
@@ -217,6 +237,7 @@ zero :: #library "lib/gr\0eet";
 crc32 :: (crc: u32, data: *u8, n: u32) -> u32 #foreign crc "RtlComputeCrc32";
 fast_add :: (a: s32, b: s32) -> s32 #foreign fast;
 gl_flush :: () #foreign gl "glFlush";
+semi_f :: () -> s32 #foreign semi;
 empty_f :: () -> s32 #foreign empty;
 slash_f :: () -> s32 #foreign slash;
 zero_f :: () -> s32 #foreign zero;
@@ -231,6 +252,7 @@ generic :: (v: $T) -> T { return cast(T) #run lost_f(); }
 A1 :: #run crc32(0, "hello", 5);
 A2 :: #run flush();
 A3 :: #run through();
+A4 :: #run semi_f();
 N :: #run strlen("hello");
 g := #run fast_add(1, 2);
 counts: [#run empty_f() & 3]int;
@@ -255,43 +277,48 @@ tests/errors/run_reaches_failed_library.rig:13:18: error: unknown #library modif
 tests/errors/run_reaches_failed_library.rig:14:23: error: #system_library takes no modifier: a system library is always linked dynamically
     gl :: #system_library,dynamic "GL";
                           ^
-tests/errors/run_reaches_failed_library.rig:15:19: error: a library's path can't be empty
+tests/errors/run_reaches_failed_library.rig:16:1: error: expected ';', found identifier 'empty'
+    empty :: #library "";
+    ^
+tests/errors/run_reaches_failed_library.rig:16:19: error: a library's path can't be empty
     empty :: #library "";
                       ^
-tests/errors/run_reaches_failed_library.rig:16:26: error: 'GL/gl' can't be a system library's name: it has a slash
+tests/errors/run_reaches_failed_library.rig:17:26: error: 'GL/gl' can't be a system library's name: it has a slash
     slash :: #system_library "GL/gl";
                              ^
-tests/errors/run_reaches_failed_library.rig:17:18: error: a library's path can't contain a zero byte
+tests/errors/run_reaches_failed_library.rig:18:18: error: a library's path can't contain a zero byte
     zero :: #library "lib/gr\0eet";
                      ^
-tests/errors/run_reaches_failed_library.rig:19:5: error: expected '{', found identifier 'lost'
+tests/errors/run_reaches_failed_library.rig:20:5: error: expected '{', found identifier 'lost'
         lost :: #system_library "ntdll";
         ^
 ```
 
 - One `.err` serves both systems: with the fix, no message depends on the system. On main the extra messages differ by system, which is why there is no per-OS file.
-- Main adds ten `#run failed` (and one `#modify failed`) messages, at `33:23` (`widen`), `34:42`, `36:7`, `37:7`, `38:7`, `40:6`, `41:10`, `44:10` and `45:9`.
+- Main adds nine `#run failed` messages and one `#modify failed`: the `#modify failed` at `35:23` (`widen`), the others at `36:42`, `38:7`, `39:7`, `40:7`, `41:7`, `43:6`, `44:10`, `47:10` and `48:9` (checked on main's code, Windows).
 - Each library shape is needed:
   - without the walk's null-library half, `crc`, `fast`, `gl` and `lost` still knock on;
-  - without `had_errors`, `empty`, `slash` and `zero` do.
+  - without `had_errors`, `empty`, `slash` and `zero` do;
+  - without `syntax_error`, `semi` does (`A4`).
 
 - [ ] **Step 2: Run the tests to see them fail**
 
 Build: `build.bat`.
 
 Run: `bin/unit-tests a_run_reaching_a_failed_library`
-Expected: FAIL. `CHECK_STR` got two more messages, then `0 passed, 1 failed`:
-- `6:6: #run failed: runtime error: 'f' isn't in the C library at compile time`;
-- `7:6: #run failed: runtime error: #run can't call 'g': empty has no dynamic library here (looked for .dll)` (`lib.so` on Linux).
+Expected: FAIL to compile until `Ast_Library.syntax_error` and `had_errors` exist (the test reads them). With the two fields declared but nothing setting them, `CHECK_STR` got three more messages, then `0 passed, 1 failed`:
+- `8:6: #run failed: runtime error: 'f' isn't in the C library at compile time`;
+- `9:6: #run failed: runtime error: #run can't call 'g': empty has no dynamic library here (looked for .dll)` (`lib.so` on Linux);
+- `10:6: #run failed: runtime error: #run can't call 'h': semi has no dynamic library here (looked for C:\WINDOWS\system32\nope.dll)` (`libnope.so` on Linux).
 
 Run: `bin/run-tests --only run_reaches_failed_library`
 Expected: `1 passed, 4 failed`.
-- `names`, `rig build`, `rig check` and `rig lsp-check` fail at stderr line 22 (the index's diagnostics line 8) with `#modify failed: runtime error: #run can't call 'zero_f': zero has no dynamic library here (looked for tests/errors/lib/gr.dll)`.
+- `names`, `rig build`, `rig check` and `rig lsp-check` fail at stderr line 25 (the ninth diagnostic) with `#modify failed: runtime error: #run can't call 'zero_f': zero has no dynamic library here (looked for tests/errors/lib/gr.dll)`.
 - `rig lsp-check untrusted` passes.
 
 - [ ] **Step 3: Implement**
 
-Decisions 1-5: the walk's line, `Ast_Library.had_errors` and `check_library`'s two lines, the lowering assertion, the comments, and the spec's words.
+Decisions 1-5: the walk's line, `Ast_Library.syntax_error` and `parse_library`'s line setting it, `Ast_Library.had_errors` and `check_library`'s two lines, the lowering assertion, the comments, and the spec's words.
 
 - [ ] **Step 4: Run the tests to see them pass**
 
@@ -299,7 +326,10 @@ Run: `bin/unit-tests a_run_reach`
 Expected: `8 passed, 0 failed` (the prototype's count, on both systems).
 
 Run: `bin/unit-tests library`
-Expected: `59 passed, 0 failed` (the prototype, Windows).
+Expected: `59 passed, 0 failed` (the prototype, Windows; 58 before the new test). `os_loads_a_library` (`tests/unit/test_os.cpp`) failed once in this filter's parallel run on the unchanged branch and passed alone: rerun it alone before treating it as a failure.
+
+Run: `bin/unit-tests library_mistakes` (the parser's recovery after a library's missing `;`, unchanged).
+Expected: `1 passed, 0 failed`.
 
 Run: `bin/run-tests --only run_reaches_failed`
 Expected: `15 passed, 0 failed`: five each for the new test, #350's and #324's (the prototype, on both systems).
@@ -313,6 +343,7 @@ On Windows (`bin/rig check FILE`, `RIG_CACHE` set to a scratch directory) and in
 - **Fact 7's sites** each give only the declaration's error. Use the issue's repro with `CRC` replaced by `g := #run ...`, `a: [#run ... & 3]int;`, `x := #run ...` in `main`, `#if #run ... == 1 { }`, a generic `f :: (x: $T) -> T { return cast(T) #run crc32(...); }`, a struct `#modify` that calls `crc32`, and a procedure value.
 - **A build program** with the repro as `prog.rig`: `#import "Compiler"; #run { w := create_workspace("prog"); add_build_file(w, "prog.rig"); }`, under `rig build build.rig`. Main prints the declaration's error and the `#run failed`. Fixed, it prints the declaration's error only, on both systems.
 - **`rig lsp-check`** with `{"main": REPRO, "mode": "program", "run_compile_time_code": true, "overlays": {}}`. Main gives two diagnostics, the second the `#run failed`. Fixed, one: the declaration's. With `false`, both give one.
+- **The settled question's shape:** the issue's repro with `crc :: #system_library "nope"` and no `;` prints only `expected ';', found identifier 'crc32'`, on both systems.
 - **Fact 4's silent wrong call** (`m :: #system_library ; cbrt ... #foreign m; R :: #run cbrt(27.0); a: [cast(int) R - 4]int;`): fixed, it prints only `expected a string after #system_library`. Main adds `an array's count can't be negative (-1)`.
 - **Sound shapes still run:** `tests/run/system_library.rig` (`rig build`, then run: its `.out`), and the unit test's `Z`.
 
@@ -321,7 +352,7 @@ On Windows (`bin/rig check FILE`, `RIG_CACHE` set to a scratch directory) and in
 Run on Windows: `bin/unit-tests`, then `bin/run-tests`.
 Run on Linux, in WSL: `./build.sh && bin/unit-tests && bin/run-tests`.
 Expected: everything passes. The prototype (debug, every change in this task):
-- Windows: unit tests `2162 passed, 2 failed`. The two failures were `vscode_grammar_is_current` and `vscode_grammar_reads_a_dereference_as_the_lexer_does`: the prototype's copy had no `editors/` directory, so they don't count. Run-tests `3787 passed, 0 failed, 4 skipped`.
+- Windows: unit tests `2162 passed, 2 failed`. The two failures were `vscode_grammar_is_current` and `vscode_grammar_reads_a_dereference_as_the_lexer_does`: the prototype's copy had no `editors/` directory, so they don't count. The worktree has `editors/`, so expect `2164 passed, 0 failed`. Run-tests `3787 passed, 0 failed, 4 skipped`.
 - Linux: unit tests `2143 passed, 0 failed`; run-tests `3765 passed, 0 failed, 6 skipped`.
 
 The new error test is covered in five ways:
@@ -336,7 +367,7 @@ The new error test is covered in five ways:
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/check_run.cpp src/ast.h src/checker.cpp src/checker.h src/lower.cpp docs/rig-spec.md \
+git add src/check_run.cpp src/ast.h src/parser.cpp src/parser.h src/checker.cpp src/checker.h src/lower.cpp docs/rig-spec.md \
         tests/errors/run_reaches_failed_library.rig tests/errors/run_reaches_failed_library.err \
         tests/unit/test_checker.cpp
 git commit -m "Don't run a #run calling a foreign procedure whose library failed"
@@ -384,10 +415,11 @@ A **crash** is an exit status other than 0 or 1, or an internal compiler error. 
   - `crc32` then calls into it, and the `#run` fails for real: `#run can't call 'RtlComputeCrc32': crc has no dynamic library here (looked for C:\WINDOWS\system32\z.dll)`, or `'RtlComputeCrc32' isn't in crc's dynamic library /usr/lib/x86_64-linux-gnu/libz.so`.
   - The code the walk reaches has no error. That is a recovery effect: a given-up `#if` leaks the other branch's declarations. It could be filed on its own.
   - The issue's own given-up-`#if` shape, with no `else`, loses the library's name and is fixed.
-- **2 on Linux: a library kept after its missing `;`** (`crc :: #system_library "ntdll" "z";` is `expected ';', found string literal`, the library kept as `"ntdll"`). The `#run` then fails for real: `crc has no dynamic library here (looked for libntdll.so ...)`. See Question 1.
+- **2 on Linux: a library kept after its missing `;`** (`crc :: #system_library "ntdll" "z";` is `expected ';', found string literal`, the library kept as `"ntdll"`). The `#run` then fails for real on the prototype: `crc has no dynamic library here (looked for libntdll.so ...)`. Settled below: Task 1 refuses these too (`Ast_Library.syntax_error`), so they are no longer knock-ons once it is done.
 
 ## Settled by the maintainer
 
 1. **A library missing only its `;` is refused, not kept whole for a `#run`.** The parser records the missing `;` on the library (it stays declared, so its name isn't unknown), and the library has `had_errors`, so a `#run` calling a foreign procedure from it doesn't run and only `expected ';'` is printed, as for a constant missing its `;`. The implementer adds this to Task 1, with a test case in `run_reaches_failed_library` (e.g. `crc :: #system_library "nope"` without `;`) and a unit check, and updates the spec 9.2/7.8 wording and the plan's Facts and Decisions that said such a library is kept whole for a `#run`.
+   - **Folded into Task 1** by the pre-implementation check: Fact 3's last paragraph, Decision 2 (`Ast_Library.syntax_error`), Decisions 4 and 5 (the parser's comments, spec 9.2), the unit test's `semi`/`W`, and the error test's `semi`/`semi_f`/`A4`.
 
 The `#if ... else` missing `{` knock-on found by the fuzz is filed as #362; don't fix it here.
