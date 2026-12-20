@@ -2,14 +2,14 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A top-level `#if` whose branch's `{` is missing (the condition on its own line, the branch's lines after it, then `} else {` ... `}`) is one error: `expected '{'`, at the token after the condition. The same holds for an `else` whose `{` is missing, and for a `}` too many inside a branch that closes the `#if` early. The `#if` is given up whole, up to the `}` that closes that branch and its `else` parts, so the other system's declarations never become the program's. It sets `lost_a_file`, so none of its names is reported unknown.
+**Goal:** A top-level `#if` whose branch's `{` is missing (the condition on its own line, the branch's lines after it, then `} else {` ... `}`) is one error: `expected '{'`, at the token after the condition. The same holds for an `else` whose `{` is missing, and for a `}` too many inside a branch that closes the `#if` early: that one is a new message at the `}` too many, `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C` (Settled by the maintainer 1). The `#if` is given up whole, up to the `}` that closes that branch and its `else` parts, so the other system's declarations never become the program's. It sets `lost_a_file`, so none of its names is reported unknown.
 
 **Architecture:** Parser only (`src/parser.cpp`).
 - A top-level `#if`'s header can fail with no branch `{` on its line: `header_brace` says `BRACE_MISSING`, or `NO_BRACE` with a `}` closing the line after a `;`. Then a new `branch_close` looks for the `}` meant to close the branch, by indentation. The branch is the lines right of the column the `#if`'s line begins at, or every line when its first one isn't indented (C's `#ifdef` style). It ends at the first `}` that none of its lines opens.
 - `if_chain_end` passes the `else` parts after that `}`.
 - `parse_if_directive` leaves the token after them in a new `Parser.if_end`. `parse_top_level_declaration` resumes there instead of calling `skip_to_next_declaration`.
 - With no such `}` before a line at or left of that column, the recovery is unchanged.
-- After a file-top-level `#if` chain that parsed fine, `closed_too_early` looks for lines right of its column followed by a `}` in its column. Such a `}` means the chain was closed early by a `}` too many, and the `#if` is given up the same way.
+- After a file-top-level `#if` chain that parsed fine, `closed_too_early` looks for lines right of its column followed by a `}` in its column. Such a `}` means the chain was closed early by a `}` too many, the chain's last `}`: the message is said there, naming the later `}`, which says nothing, and the `#if` is given up the same way.
 
 **Tech Stack:** C++ (unity build, `build.bat` / `build.sh`), Rig tests (`tests/errors`, `tests/unit/test_parser.cpp`).
 
@@ -18,7 +18,7 @@
 ## Global Constraints
 
 - `docs/rig-spec.md` is the spec. It is updated in the same commit as the code (Task 1 Step 6).
-- The messages don't change. The one message is the one main already prints first: `expected '{', found identifier 'crc'`, and so on. For a `}` too many it is main's `expected identifier, found '}'`, at the `}` in the `#if`'s column.
+- The messages don't change, but for one new message (Settled by the maintainer 1). For a missing `{` the one message is the one main already prints first: `expected '{', found identifier 'crc'`, and so on. For a `}` too many it is new: `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, at the `}` too many (the chain's last `}`, the one that closed it while lines of the branch follow), PATH:L:C being the later `}` in the `#if`'s column, as `'x' is already declared at PATH:L:C` names its place. That later `}` says nothing.
 - Valid programs are untouched. Every new path runs only after a syntax error, or after an `#if` chain when a `}` that no top-level declaration starts with comes after it.
 - Only the top level changes. A body's `#if` whose `{` is missing is already one error (Fact 1).
 - `.err` files are LF-only. Rig on Windows writes CRLF to a redirected stderr, so strip the `\r` before committing.
@@ -48,7 +48,7 @@
 3. **Pieces reused.**
    - `header_brace` (`:1472-1513`):
      - It returns `BRACE_MISSING` when the line ends, or when the token it failed at begins a line.
-     - It returns `NO_BRACE` when a `}` that none of the header's tokens opens is on the line. At the top level (`p->statement` is -1) that is always the result (`:1501`).
+     - It returns `NO_BRACE` when a `}` that none of the header's tokens opens is on the line. At the top level (`p->statement` is -1) that is always the result (`:1500`).
      - For an `#if` it passes one `;` (#277). A line that ends after that `;` is still `BRACE_MISSING`, because only `ended` is tested at `:1512`.
    - `if_hides_block_declaration` (`:1875-1888`) keeps #322's reading of `#if h :: () -> int` followed by a `{` on the next line. #326's `#if N :: 5;` (a `;` ends the line: `NO_BRACE`, no `}`) is untouched.
    - `Parser.if_given_up` (`:124-127`) is read and cleared in `parse_top_level_declaration` (`:5290-5291`). While it's set, `declaration_after_stray_tokens` isn't asked (`:5309`).
@@ -75,7 +75,7 @@
 | branch on the `#if`'s line (`#if A X :: 1;`, then `}`) | 2 | 1 |
 | one-line `#if A X :: 1; } else { X :: 2; }` | 2 | 1 |
 | `{` missing and no `}` at all | 1 | 1, unchanged (same recovery) |
-| `}` inserted in the then branch (own line, or `} crc32 ...` at a line's start) | 4-5 | 1 (`expected identifier, found '}'` at the `}` in column 1) |
+| `}` inserted in the then branch (own line, or `} crc32 ...` at a line's start) | 4-5 | 1 (the new message at the inserted `}`, naming the `}` of `} else {`) |
 | `}` inserted mid-line in the else branch (`math :: } #system_library "m";`) | 5 | 1 (`expected an expression, found '}'`) |
 | `}` too many, indented (`    }` then `} else {`) | 3 | 1 |
 | `} else {` with `else {` deleted (the else branch's lines follow the then branch) | 4 | 1 |
@@ -156,7 +156,7 @@ Results:
 6. **A `}` too many** (`closed_too_early`) is checked only for an `#if` at a file's top level (`p->branches == 0`), so the next `}` can't be a branch's around it.
    - After its chain ends, `branch_close` runs in its `extra` mode: lines right of `col`, then a `}` that begins a line at `col`.
    - The `#if` must not be a one-line `#if` followed directly by a `}`: either lines came between, or the chain's last `}` began a line right of `col`. That keeps #355's `#if A { b: int; }` then the struct's `}` as main has it.
-   - Then that `}` is `expected identifier, found '}'` (main's message there), unless the `#if` reported an error already. The `#if` is given up whole up to it and its `else` parts.
+   - Then the chain's last `}` (`p->next - 1`, the one that closed it early) is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, PATH:L:C that later `}`'s place (`p->diag->files[pos.file].path`, as the checker's `already declared at PATH:L:C` writes it), unless the `#if` reported an error already. The later `}` says nothing. The `#if` is given up whole up to the later `}` and its `else` parts. (Settled by the maintainer 1; the wording keeps the maintainer's suggestion, with the house's PATH:L:C for a place and "up to" saying what that `}` is.)
 7. **How it travels.**
    - `parse_if_directive` sets `p->if_end` (the token after the given-up chain) and `p->if_given_up`.
    - `parse_top_level_declaration` reads and clears both, skips `declaration_after_stray_tokens` (`if_given_up`), and in the give-up path moves `p->next` to `if_end` instead of calling `skip_to_next_declaration`.
@@ -166,8 +166,8 @@ Results:
 ## Review Focus
 
 1. **An unindented branch with no `}` of its own takes everything up to a stray `}` later in the file.** One message, and the declarations in between are given up. A reasonable person would expect the `}` to belong to a nearby mistake, not to this `#if`. Pinned by the unit row `"#if A\nX :: 1;\nmain :: () {}\n}\nM :: 2;\n"`. That needs two mistakes, so it is accepted; the indented style never does it.
-2. **A valid `#if` followed by indented top-level declarations, then a `}` in its column, is given up** (Decision 6). The real mistake may be in those declarations: `    f :: ()` with its `{` missing. The message is then at the `}`, not at `f`. Pinned by the unit row `"#if A { X :: 1; }\n    f :: ()\n        x := 1;\n}\n..."` (`4:1: expected identifier, found '}'`). Top-level declarations indented right after an `#if` are what a `}` too many leaves, so that reading is kept.
-3. **#355's struct with more fields after its column-1 `#if`** (`#if A { b: int; }`, then `    c: int;`, then `}`). Decision 6 gives the `#if` up: the same 2 messages as main, but `lost_a_file` is now set, so an unrelated unknown name elsewhere goes unreported until the struct is fixed. The one-line shape keeps the `#if` (unit row `"#if A { X :: 1; }\n}\n..."`, lost false). #355's fix would make the struct own both.
+2. **A valid `#if` followed by indented top-level declarations, then a `}` in its column, is given up** (Decision 6). The real mistake may be in those declarations: `    f :: ()` with its `{` missing. The message is then at the `#if`'s own `}`, naming the later `}`, not at `f`. Pinned by the unit row `"#if A { X :: 1; }\n    f :: ()\n        x := 1;\n}\n..."` (`1:17: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:4:1`). Top-level declarations indented right after an `#if` are what a `}` too many leaves, so that reading is kept.
+3. **#355's struct with more fields after its column-1 `#if`** (`#if A { b: int; }`, then `    c: int;`, then `}`). Decision 6 gives the `#if` up: 2 messages, as on main, but the second is the new one at the `#if`'s own `}` (`3:30: '}' closes the #if's branch, but more of it follows, up to the '}' at PATH:5:1`) instead of main's `expected identifier, found '}'` at the struct's `}`, and `lost_a_file` is now set, so an unrelated unknown name elsewhere goes unreported until the struct is fixed. The one-line shape keeps the `#if` (unit row `"#if A { X :: 1; }\n}\n..."`, lost false). #355's fix would make the struct own both.
 4. **A `}` left of the `#if`'s column closes the branch around it.** An inner `#if B` whose `{` is missing, inside `#if A {`, never takes A's `}` when indented. Unindented nesting can take it. Pinned by the unit rows with `#if A {\n    #if B` (indented: B given up, N read) and `"#if A {\n    #if B\n    X :: 1;\n}\nN :: 2;\n"`.
 5. **A procedure whose `{` is missing, its body's `#if` read at the top level.** The `#if`'s branch is now found by indentation, so the body's lines after it are read, and may say more (the fuzz's 2 mutants). Pinned by the `body_recovery_if_directive` suite file staying unchanged. The `{`-deleted mutant isn't a test: it is the deleted `{`'s own knock-on.
 
@@ -212,7 +212,8 @@ TEST(if_missing_brace_is_one_mistake) {
     // declared any name (Ast_File.lost_a_file). An else's '{' missing is the
     // same. A '}' too many in a branch, which closes the #if early, is one
     // mistake too, when the lines after it are right of the #if's column up
-    // to a '}' in that column. With no such '}', the recovery is as before.
+    // to a '}' in that column: said at the '}' too many, naming that later
+    // one. With no such '}', the recovery is as before.
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -253,11 +254,14 @@ TEST(if_missing_brace_is_one_mistake) {
         // A '}' left of the #if's column is the branch's around it.
         {"#if A {\n    #if B\n    X :: 1;\n}\nN :: 2;\n", "3:5: expected '{', found identifier 'X'\n",
          "(#if (name A) (block (broken)))\n(const N (int 2))\n", true},
-        // A '}' too many: said at the '}' in the #if's column.
+        // A '}' too many: said at it, the '}' that closed the branch while
+        // lines of the branch follow, naming the '}' in the #if's column.
         {"#if A {\n    X :: 1;\n}\n    Y :: 1;\n} else {\n    X :: 2;\n    Y :: 2;\n}\nmain :: () {}\n",
-         "5:1: expected identifier, found '}'\n", "(broken)\n(proc main (params) (block))\n", true},
+         "3:1: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:5:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
         {"#if A {\n    X :: 1;\n    }\n} else {\n    X :: 2;\n}\nmain :: () {}\n",
-         "4:1: expected identifier, found '}'\n", "(broken)\n(proc main (params) (block))\n", true},
+         "3:5: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:4:1\n",
+         "(broken)\n(proc main (params) (block))\n", true},
         // A branch's own error said, the '}' it closed the branch at too
         // early says nothing more.
         {"#if A {\n    X :: } 1;\n    Y :: 1;\n}\nmain :: () {}\n", "2:10: expected an expression, found '}'\n",
@@ -266,8 +270,9 @@ TEST(if_missing_brace_is_one_mistake) {
         {"#if A { X :: 1; }\n}\nmain :: () {}\n", "2:1: expected identifier, found '}'\n",
          "(#if (name A) (block (const X (int 1))))\n(broken)\n(proc main (params) (block))\n", false},
         // Indented declarations after an #if up to a '}' in its column were
-        // its branch's, whatever they hold.
-        {"#if A { X :: 1; }\n    f :: ()\n        x := 1;\n}\nmain :: () {}\n", "4:1: expected identifier, found '}'\n",
+        // its branch's, whatever they hold: the #if's '}' was one too many.
+        {"#if A { X :: 1; }\n    f :: ()\n        x := 1;\n}\nmain :: () {}\n",
+         "1:17: '}' closes the #if's branch, but more of it follows, up to the '}' at test.rig:4:1\n",
          "(broken)\n(proc main (params) (block))\n", true},
         // Indented declarations after an #if, with no '}' after them, are the
         // top level's.
@@ -296,7 +301,7 @@ TEST(if_missing_brace_is_one_mistake) {
 }
 ```
 
-The prototype printed every expected value above. Of the existing tests, `parse_if_directive_errors`, `if_condition_with_a_declaration_is_one_mistake` and `a_name_a_failed_declaration_read_is_not_a_fresh_start` pass unchanged.
+The prototype, with the new message of Step 4's `closed_too_early`, printed every expected value above (the pre-implementation check built it in a scratch clone and ran this test). Of the existing tests, `parse_if_directive_errors`, `if_condition_with_a_declaration_is_one_mistake` and `a_name_a_failed_declaration_read_is_not_a_fresh_start` pass unchanged.
 
 - [ ] **Step 2: Write the failing error test**
 
@@ -378,7 +383,7 @@ main :: () {
 }
 ```
 
-`tests/errors/if_missing_brace.err` holds exactly this, with LF line endings. It is what the prototype printed under both `rig check` and `rig build`, which are identical. Every message is the parser's, or a type error outside the `#if`s, so it is the same on Linux.
+`tests/errors/if_missing_brace.err` holds exactly this, with LF line endings. It is what the prototype, with the new message, printed under both `rig check` and `rig build`, which are identical (`bin/run-tests --only if_missing_brace` passed its 5 with it). Every message is the parser's, or a type error outside the `#if`s, so it is the same on Linux.
 
 ```text
 tests/errors/if_missing_brace.rig:11:5: error: expected '{', found identifier 'crc'
@@ -396,12 +401,12 @@ tests/errors/if_missing_brace.rig:38:5: error: expected '{', found identifier 'C
 tests/errors/if_missing_brace.rig:43:9: error: expected '{', found identifier 'D'
             D :: 1;
             ^
-tests/errors/if_missing_brace.rig:52:1: error: expected identifier, found '}'
-    } else {
+tests/errors/if_missing_brace.rig:50:1: error: '}' closes the #if's branch, but more of it follows, up to the '}' at tests/errors/if_missing_brace.rig:52:1
+    }
     ^
-tests/errors/if_missing_brace.rig:60:1: error: expected identifier, found '}'
-    } else {
-    ^
+tests/errors/if_missing_brace.rig:59:5: error: '}' closes the #if's branch, but more of it follows, up to the '}' at tests/errors/if_missing_brace.rig:60:1
+        }
+        ^
 tests/errors/if_missing_brace.rig:66:9: error: expected '{', found identifier 'x'
             x := 1;
             ^
@@ -411,7 +416,7 @@ tests/errors/if_missing_brace.rig:72:18: error: a value of type 'string' doesn't
 ```
 
 What the output shows:
-- One message per mistake: seven `#if`s and the body's.
+- One message per mistake: seven `#if`s and the body's. The two `}` too many are said at themselves (50:1, and the indented 59:5), naming the `}` of the `} else {` after them, which says nothing.
 - No `already declared`, no `unknown identifier` (for `A` to `H`, `CRC`, `f`), and no `#run failed` at `rig build`.
 - `wrong` is reported, so `main` is read to its end.
 
@@ -477,7 +482,13 @@ Expected: `FAIL tests/errors/if_missing_brace` and the `rig check` ones. Main pr
      if (stray < 0) return false;
      s64 last = p->next - 1;  // the chain's last '}'
      if (stray == p->next && !(begins_line(p, last) && p->tokens[last].pos.col > col)) return false;
-     if (p->diag->messages.count == said) diag_error(p->diag, p->tokens[stray].pos, "expected identifier, found '}'");
+     if (p->diag->messages.count == said) {
+         // Said at the '}' too many, naming the one meant to close the #if.
+         Position at = p->tokens[stray].pos;
+         diag_error(p->diag, p->tokens[last].pos,
+                    "'}' closes the #if's branch, but more of it follows, up to the '}' at " STR_FMT ":%d:%d",
+                    STR_ARG(p->diag->files[at.file].path), at.line, at.col);
+     }
      s64 end = if_chain_end(p, stray + 1, col);
      p->if_end = end >= 0 ? end : stray + 1;
      p->if_given_up = true;
@@ -520,7 +531,7 @@ Expected: `FAIL tests/errors/if_missing_brace` and the `rig check` ones. Main pr
          skip_to_next_declaration(p, start);
      }
      ```
-   - Extend the comment at `:5352-5358`: the `#if` given up up to the end of its chain (`p->if_end`), its `{` missing or a `}` too many.
+   - Extend the comment at `:5354-5358`: the `#if` given up up to the end of its chain (`p->if_end`), its `{` missing or a `}` too many.
 
 5. **Comments elsewhere:**
    - `src/parser.cpp:16-19` (file header): a top-level `#if` whose branch's `{` is missing, or with a `}` too many, is given up whole up to the `}` its indentation says closes it, its else parts with it (`parse_if_directive`).
@@ -543,7 +554,7 @@ Expected: 5 passed. If it fails, regenerate the `.err` with the build, strip `\r
    - **4.9, `:2271`:** replace "unless its `#if` was given up for a syntax error in its condition, whose branches aren't parsed" with "unless its `#if` was given up for a syntax error in its condition, its branch's `{` missing or a `}` too many in a branch (section 9.2), whose branches aren't parsed".
    - **9.2, `:5471`:** after the sentence ending "…so a syntax error inside one is reported once the condition is fixed." add:
 
-     "So is one whose branch's `{` is missing, `expected '{'` after its condition (or after an `else`), when the `}` meant to close that branch is found. The branch is the lines after the header right of the column the `#if`'s line begins at, or every line when the first of them isn't right of it, as C's `#ifdef` is written. It ends at the first `}` that none of them opens, and the `else`s after it go with it, a `{` right after that `}` on its line being an `else`'s whose `else` was forgotten. A `}` on the header's own line after a `;` (`#if OS == .WINDOWS X :: 1; }`) closes it too. With no such `}` before a line left of that column, before a line at it once one right of it came, or before the end of the file, the `#if` is given up as any declaration is. A `}` too many in a branch of an `#if` at a file's top level closes the `#if` early. When lines right of its column follow it (or its last `}` was right of its column) up to a `}` beginning a line at its column, that `}` is `expected identifier, found '}'` (unless the `#if` reported an error already), and the `#if` is given up whole, up to it and its `else`s."
+     "So is one whose branch's `{` is missing, `expected '{'` after its condition (or after an `else`), when the `}` meant to close that branch is found. The branch is the lines after the header right of the column the `#if`'s line begins at, or every line when the first of them isn't right of it, as C's `#ifdef` is written. It ends at the first `}` that none of them opens, and the `else`s after it go with it, a `{` right after that `}` on its line being an `else`'s whose `else` was forgotten. A `}` on the header's own line after a `;` (`#if OS == .WINDOWS X :: 1; }`) closes it too. With no such `}` before a line left of that column, before a line at it once one right of it came, or before the end of the file, the `#if` is given up as any declaration is. A `}` too many in a branch of an `#if` at a file's top level closes the `#if` early. When lines right of its column follow it (or its last `}` was right of its column) up to a `}` beginning a line at its column, the `}` that closed it is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C`, naming that later `}`, which says nothing (unless the `#if` reported an error already, its one message), and the `#if` is given up whole, up to the later `}` and its `else`s."
 
 - [ ] **Step 7: Run every test**
 
@@ -566,7 +577,7 @@ git commit -m "A top-level #if missing its '{' is one error (#362)"
 
 - **#353** (init statements in a body's `if`/`while`/`for` headers): not fixed, not changed. It is body recovery; this plan touches only the top level.
 - **#354** (a body's `#if` with its keyword deleted): not fixed, not changed, for the same reason.
-- **#355** (a column-1 `#if` among a struct's fields; the struct's `}` is a second error): not fixed. Its issue's shape gives the same messages and keeps the `#if`, by Decision 6's one-line exception. With more fields after the `#if` (`    c: int;` then `}`), the count is the same (2), but `closed_too_early` now gives the `#if` up and sets `lost_a_file` (Review Focus 3).
+- **#355** (a column-1 `#if` among a struct's fields; the struct's `}` is a second error): not fixed. Its issue's shape gives the same messages and keeps the `#if`, by Decision 6's one-line exception. With more fields after the `#if` (`    c: int;` then `}`), the count is the same (2), but `closed_too_early` now gives the `#if` up, says the second at the `#if`'s `}` and sets `lost_a_file` (Review Focus 3).
 - **#356** (a column-1 procedure in a given-up `#if`'s unindented branch): not fixed, not changed (Decision 8). The variant that fixes it was measured worse.
 
 ## Follow-ups (pre-existing, same on main and with the fix, found by the fuzz)
@@ -577,3 +588,5 @@ git commit -m "A top-level #if missing its '{' is one error (#362)"
 ## Settled by the maintainer
 
 1. **A `}` too many is reported at the `}` that was really added, with a new message**, not with main's `expected identifier, found '}'` at the later, correct-looking `}`. The stray `}` is the one that closed the branch while more of its lines (indented like the branch) follow. Suggested wording, to settle in the house style: `'}' closes the #if's branch, but more of it follows (the '}' at L:C)`, where L:C is the later `}` in the `#if`'s column. That later `}` then says nothing. The Global Constraint "messages don't change" is relaxed for this shape only. The implementer folds this into Task 1 (Decisions, the error test's .err, the unit test, and a spec 9.2 sentence if the spec lists recovery messages).
+
+   Folded in by the pre-implementation check: the wording is `'}' closes the #if's branch, but more of it follows, up to the '}' at PATH:L:C` (the house's PATH:L:C, as `already declared at PATH:L:C`), at the chain's last `}`. Goal, Architecture, Global Constraints, Fact table, Decision 6, Review Focus 2, Step 1's rows, Step 2's `.err`, Step 4's `closed_too_early` and Step 6's spec sentence say so. A scratch build of the prototype with that change passed Step 1's test, the related unit tests and `bin/run-tests --only if_missing_brace` (5).
