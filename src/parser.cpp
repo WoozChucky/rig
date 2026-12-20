@@ -2125,11 +2125,11 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
 // ended a body, a struct or an enum whose '}' is missing, or that the
 // skipping after a declaration's error resumed at while it may still be in
 // that declaration, isn't checked: that '}' may be theirs, as after #355's
-// `#if A { b: int; }` among a struct's fields, parse_if_directive.) A '}' on the line after a one-line #if
-// isn't (`#if A { b: int; }` then a '}'), even with more after the #if on
-// its line (`#if A { b: int; } c: int;`): lines must come between, or the
-// chain's last '}' must begin a line right of the column, as the branch's
-// lines do. Nor is one in a branch with no '}' after the later '}' to
+// `#if A { b: int; }` among a struct's fields, parse_if_directive.) A '}'
+// on the line after a one-line #if isn't (`#if A { b: int; }` then a '}'),
+// even with more after the #if on its line (`#if A { b: int; } c: int;`):
+// lines must come between, or the chain's last '}' must begin a line right
+// of the column, as the branch's lines do. Nor is one in a branch with no '}' after the later '}' to
 // close that branch, after lines still that branch's
 // (closes_branches_after): the later '}' is that branch's, its braces
 // indented with its lines (`#if A {` then `    #if B {`,
@@ -2233,9 +2233,8 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // one the skipping after a declaration's error resumed at where the
 // declaration failed, inside braces it left open, or after the
 // declaration ran over lines (p->resumed_at), as the '}' its lines lead to
-// may be theirs. When lines right of the
-// #if's column follow the chain up to a '}' beginning a line at that
-// column, and the '}'s after that one, after lines still those branches',
+// may be theirs. When lines right of the #if's column follow the chain up
+// to a '}' beginning a line at that column, and the '}'s after that one, after lines still those branches',
 // close the branches around the #if, it's said at the '}' too many, and
 // the #if is given up whole as one whose '{' is missing is
 // (closed_too_early): its branches were read, their errors said, and the
