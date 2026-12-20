@@ -353,8 +353,9 @@ struct Ast_Proc : Ast {
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
-                                // it; null for libc, the C runtime, which is never looked up. Never
-                                // cloned: a generic can't be #foreign
+                                // it; null for libc, the C runtime, which is never looked up, and for a
+                                // name that found no library (an error said), which a #run never calls
+                                // (check_run.cpp's walk_proc). Never cloned: a generic can't be #foreign
     bool has_c_name;            // #foreign libc "free": a string after the library names the C
                                 // function (spec 7.6); without one, its name is the procedure's
     String c_name;              // that string's bytes, escapes decoded; empty without one
@@ -1165,6 +1166,13 @@ struct Ast_Library : Ast {
     Position path_pos;       // the string, where messages about its files point
     bool is_system;          // #system_library
     bool is_dynamic;         // #library,dynamic
+    bool syntax_error;       // its ';' was missing, said by the parser (parser.cpp's parse_library): it's
+                             // kept, its name declared and its string checked, but a #run never calls
+                             // into it (spec 7.8, 9.2), as for a procedure with a syntax error
+                             // (Ast_Proc.syntax_error)
+    bool had_errors;         // the checker's: its check (checker.cpp's check_library) said a mistake,
+                             // its name's or its string's, or the parser did (syntax_error), so a #run
+                             // that calls one of its procedures doesn't run (spec 7.8)
     Visibility visibility;   // the #scope_* before it in its file (spec 2.14)
     String written_base;     // the checker's: PATH joined to the declaring file's path (base.h's
                              // load_path), as messages show it; the NAME itself for a system library

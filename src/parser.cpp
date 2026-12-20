@@ -4567,7 +4567,9 @@ static Ast *parse_load(Parser *p, Token *alias) {
 // declared.
 //
 // A library missing only its ';' is reported, but kept, as a load is
-// (parse_load): it's whole without it, and the recovery goes on as there.
+// (parse_load): it's whole without it, so its name is declared, and the
+// recovery goes on as there. It's marked (Ast_Library.syntax_error): a #run
+// never calls into it, as it never runs a procedure with a syntax error.
 static Ast *parse_library(Parser *p, Token *name) {
     s64 start = p->next;
     Token *directive = advance(p);
@@ -4611,6 +4613,7 @@ static Ast *parse_library(Parser *p, Token *name) {
     if (expect(p, TOKEN_SEMICOLON)) {
         finish(p, library);
     } else {
+        library->syntax_error = true;
         s64 resume = declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
             resume_after_stray_tokens(p, p->next, resume);

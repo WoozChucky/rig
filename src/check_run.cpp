@@ -23,9 +23,11 @@
 // compound assignment a declared operator should have served but didn't
 // (Ast_Assign.unserved), a switch's case with no constant to compare with,
 // or a switch that failed, a body's #if whose condition failed, a #run
-// with no value, a procedure that is broken or had errors, a struct still
-// being laid out, a struct field whose type is still unknown, an enum
-// described with a member whose value is unknown.
+// with no value, a procedure that is broken or had errors, a foreign
+// procedure whose library isn't there to call (its declaration given up,
+// its ';' missing or its string refused, or a name that found no
+// library), a struct still being laid out, a struct field whose type is
+// still unknown, an enum described with a member whose value is unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -212,9 +214,19 @@ static bool uses_no_locals(Checker *c, Ast *operand) {
 // what it calls is walked as the body's calls are, whether or not a call
 // the #run makes leaves it out. A foreign procedure has no body, nor has
 // a #compiler one: C's code is called as it is, and the compiler does the
-// other itself.
+// other itself. But a foreign one needs its library (spec 7.6), unless it
+// is libc's: it has none when the library's declaration was given up or
+// found nowhere (said, checker.cpp's find_foreign_library), and can't use
+// one whose check said a mistake, or that the parser kept after its
+// missing ';' (Ast_Library.had_errors). Lowering would call the C
+// runtime's function of that name instead, or look for a file the string
+// doesn't name (issue #360).
 static bool walk_proc(Reach *r, Ast_Proc *proc) {
     if (proc->is_broken || !check_proc_signature(r->c, proc) || proc->had_errors) return false;
+    if (proc->is_foreign &&
+        (proc->library ? proc->library->had_errors : !string_eq(proc->foreign_library, str("libc")))) {
+        return false;
+    }
     if (!check_reached_body(r->c, proc, r->at)) return false;
     for (s64 i = 0; i < proc->params.count; i++) {
         if (!proc->params[i]->type) return false;

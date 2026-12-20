@@ -20778,6 +20778,48 @@ TEST(foreign_names_a_broken_library) {
     arena_free(&a);
 }
 
+TEST(a_run_reaching_a_failed_library_doesnt_run) {
+    // A foreign procedure is called through its library (spec 7.6), so a
+    // #run that calls one whose library's declaration had an error doesn't
+    // run (spec 7.8, issue #360), and says nothing more: the errors were
+    // said at broken, at empty and at semi's missing ';'. Before, X ran and
+    // looked f up in the C runtime, Y ran and looked for empty's .dll or
+    // .so, and W ran and looked for nope's, each adding a #run failed. A
+    // library missing only its ';' is kept, its name declared, but never
+    // called into (Ast_Library.syntax_error). libc's strlen, Z, still runs.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "broken :: #system_library ;\n"
+                                 "empty :: #library \"\";\n"
+                                 "semi :: #system_library \"nope\"\n"
+                                 "f :: () -> s32 #foreign broken;\n"
+                                 "g :: () -> s32 #foreign empty;\n"
+                                 "h :: () -> s32 #foreign semi;\n"
+                                 "strlen :: (s: *u8) -> u64 #foreign libc;\n"
+                                 "X :: #run f();\n"
+                                 "Y :: #run g();\n"
+                                 "W :: #run h();\n"
+                                 "Z :: #run strlen(\"abc\");\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "1:27: expected a string after #system_library, as in opengl :: #system_library \"opengl32\";\n"
+              "2:19: a library's path can't be empty\n"
+              "4:1: expected ';', found identifier 'f'\n");
+    const char *refused[] = {"X", "Y", "W"};
+    for (s64 i = 0; i < 3; i++) CHECK(!top_level_named(tree, refused[i])->is_constant);
+    Ast_Library *semi = (Ast_Library *)top_level_named(tree, "semi");
+    CHECK(semi->syntax_error);
+    CHECK(semi->had_errors);
+    Ast_Library *empty = (Ast_Library *)top_level_named(tree, "empty");
+    CHECK(empty->had_errors);
+    CHECK(!empty->syntax_error);
+    Ast *z = top_level_named(tree, "Z");
+    CHECK(z->is_constant);
+    CHECK_EQ(z->constant, 3);
+    arena_free(&a);
+}
+
 TEST(module_readmes_list_their_public_names) {
     // Each module that ships with rig but raylib, whose README names
     // raylib.h as its list of names (spec 2.14), lists in its README.md its
