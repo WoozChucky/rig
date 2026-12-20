@@ -1978,6 +1978,47 @@ static s64 missing_brace_close(Parser *p, s64 brace, s32 col) {
     return on_the_line && after_a_statement && ends ? close : -1;
 }
 
+// The '{' of an `else #if` whose condition goes on past its line, none on
+// that line (if_chain_end), from token k, the next line's first, `groups`
+// parentheses and brackets left open on that line: the first '{' after it
+// outside them and outside literals' braces, when it ends its line, as
+// skip_to_header_brace takes a header's '{' ending its first line. Before
+// it, a ';' or a '}' outside them, which no condition holds, or a line
+// starting a declaration means the lines are the branch's, its '{'
+// missing: -1, as for a '{' that doesn't end its line.
+static s64 condition_brace_after_line(Parser *p, s64 k, s64 groups) {
+    for (;; k++) {
+        Token *t = &p->tokens[k];
+        if (t->kind == TOKEN_EOF) return -1;
+        if (groups == 0 && begins_line(p, k) &&
+            (starts_a_statement(p, k) || operator_at(p, k) || is_top_level_directive(t))) {
+            return -1;
+        }
+        switch (t->kind) {
+        case TOKEN_SEMICOLON:
+            if (groups == 0) return -1;
+            break;
+        case TOKEN_LBRACE:
+            if (groups == 0 && p->tokens[k - 1].kind != TOKEN_DOT) {
+                return begins_line(p, k + 1) || p->tokens[k + 1].kind == TOKEN_EOF ? k : -1;
+            }
+            groups++;
+            break;
+        case TOKEN_RBRACE:
+            if (groups == 0) return -1;
+            groups--;
+            break;
+        case TOKEN_LPAREN:
+        case TOKEN_LBRACKET: groups++; break;
+        case TOKEN_RPAREN:
+        case TOKEN_RBRACKET:
+            if (groups > 0) groups--;
+            break;
+        default: break;
+        }
+    }
+}
+
 // The token after a given-up top-level #if's chain, from token i right
 // after a branch's '}': past its else parts, each block matched by its
 // braces (one never closed runs to the end of the file), an else's '{'
@@ -1985,8 +2026,9 @@ static s64 missing_brace_close(Parser *p, s64 brace, s32 col) {
 // #if's line begins at), and a '{' right after the '}' on its line taken
 // as an else's whose else was forgotten. An `else #if`'s '{' is the first
 // on its line outside parentheses and brackets, and not after a '.', which
-// would make it a literal's. -1 when a branch whose '{' is missing has no
-// '}'.
+// would make it a literal's, or with none there, one ending a later line
+// its condition goes on to (condition_brace_after_line). -1 when a branch
+// whose '{' is missing has no '}'.
 static s64 if_chain_end(Parser *p, s64 i, s32 col) {
     for (;;) {
         if (p->tokens[i].kind == TOKEN_LBRACE && !begins_line(p, i)) {
@@ -2008,6 +2050,7 @@ static s64 if_chain_end(Parser *p, s64 i, s32 col) {
                     break;
                 }
             }
+            if (brace < 0) brace = condition_brace_after_line(p, k, groups);
             if (brace < 0) {
                 // Its branch starts on the next line (k).
                 s64 close = branch_close(p, k, col, false);
@@ -2029,17 +2072,25 @@ static s64 if_chain_end(Parser *p, s64 i, s32 col) {
 
 // Whether the '}'s from token i to the end of the file close every branch
 // around the #if being read (p->branches of them, none at a file's top
-// level), each '{' among them taking one of them. When they don't, the
-// '}' found as the #if's own, closing a branch whose '{' is missing or
-// following a '}' too many, was the '}' of the branch around it, indented
-// with that branch's lines as some styles write a block's braces.
-static bool closes_branches_after(Parser *p, s64 i) {
+// level), each '{' among them taking one of them, with the lines up to the
+// '}' closing the innermost still that branch's: beginning right of the
+// column its #if's line begins at (p->branch_column), or at it when the
+// #if's line, at col, does, the branch unindented as C's #ifdef is written.
+// When they don't, the '}' found as the #if's own, closing a branch whose
+// '{' is missing or following a '}' too many, was the '}' of the branch
+// around it, indented with that branch's lines as some styles write a
+// block's braces, and a '}' further on, after lines of the top level, a
+// stray one.
+static bool closes_branches_after(Parser *p, s64 i, s32 col) {
+    s32 least = col > p->branch_column ? p->branch_column + 1 : col;
     s64 depth = 0;
     for (; depth > -p->branches; i++) {
-        Token_Kind kind = p->tokens[i].kind;
-        if (kind == TOKEN_EOF) return false;
-        if (kind == TOKEN_LBRACE) depth++;
-        if (kind == TOKEN_RBRACE) depth--;
+        Token *t = &p->tokens[i];
+        if (t->kind == TOKEN_EOF) return false;
+        if (depth == 0 && begins_line(p, i) && t->kind != TOKEN_RBRACE && t->pos.col < least) return false;
+        if (t->kind == TOKEN_LBRACE) depth++;
+        // Past the innermost branch's '}', the lines are the branches' around it.
+        if (t->kind == TOKEN_RBRACE && --depth < 0) least = 0;
     }
     return true;
 }
@@ -2053,20 +2104,22 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
     s64 close = missing_brace_close(p, brace, col);
     if (close < 0) return -1;
     s64 end = if_chain_end(p, close + 1, col);
-    return end >= 0 && closes_branches_after(p, end) ? end : -1;
+    return end >= 0 && closes_branches_after(p, end, col) ? end : -1;
 }
 
 // Whether the top-level #if chain just read, which began at token if_at
 // at a file's top level, or in a branch right of the column the branch's
 // #if's line begins at (parse_if_directive), was closed early by a '}' too
 // many: lines right of the column its line begins at follow it, up to a
-// '}' beginning a line at that column (branch_close's extra). A '}' right
-// after a one-line #if isn't (#355's `#if A { b: int; }` among a struct's
-// fields, then the struct's '}'): lines must come between, or the chain's
-// last '}' must begin a line right of the column, as the branch's lines
-// do. Nor is one in a branch with no '}' after the later '}' to close that
-// branch (closes_branches_after): the later '}' is that branch's, its
-// braces indented with its lines (`#if A {` then `    #if B {`,
+// '}' beginning a line at that column (branch_close's extra). A '}' on the
+// line after a one-line #if isn't (#355's `#if A { b: int; }` among a
+// struct's fields, then the struct's '}'), even with more after the #if on
+// its line (`#if A { b: int; } c: int;`): lines must come between, or the
+// chain's last '}' must begin a line right of the column, as the branch's
+// lines do. Nor is one in a branch with no '}' after the later '}' to
+// close that branch, after lines still that branch's
+// (closes_branches_after): the later '}' is that branch's, its braces
+// indented with its lines (`#if A {` then `    #if B {`,
 // `        X :: 1;`, `        }`, `    }`). Then the chain's last '}', the
 // one too many, is "'}' closes the #if's branch, but more of it follows,
 // up to the '}' at PATH:L:C", naming the later '}' as "'x' is already
@@ -2080,9 +2133,13 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
     s64 stray = branch_close(p, p->next, col, true);
     if (stray < 0) return false;
     s64 last = p->next - 1;  // the chain's last '}'
-    if (stray == p->next && !(begins_line(p, last) && p->tokens[last].pos.col > col)) return false;
+    bool lines_between = false;
+    for (s64 k = p->next; k < stray; k++) {
+        if (begins_line(p, k)) lines_between = true;
+    }
+    if (!lines_between && !(begins_line(p, last) && p->tokens[last].pos.col > col)) return false;
     s64 end = if_chain_end(p, stray + 1, col);
-    if (!closes_branches_after(p, end >= 0 ? end : stray + 1)) return false;
+    if (!closes_branches_after(p, end >= 0 ? end : stray + 1, col)) return false;
     if (p->diag->messages.count == said) {
         Position at = p->tokens[stray].pos;
         diag_error(p->diag, p->tokens[last].pos,
@@ -2134,8 +2191,10 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 //   whose '{' is its own (if_hides_block_declaration), the #if was a stray
 //   directive in front of that declaration (issue #322), which is read from
 //   its name: `#if h :: () -> int { return 3; }` and `#if N :: 5;` read h
-//   and N. Otherwise it's given up as a broken entry all the same
-//   (parse_top_level_declaration): `#if f();`.
+//   and N. Not when it was given up for its branch's '{' missing, that
+//   branch's '}' found (below, p->if_end): `#if N :: 5` then indented lines
+//   and a '}' doesn't read N. Otherwise it's given up as a broken entry all
+//   the same (parse_top_level_declaration): `#if f();`.
 //
 // At the top level, a branch's '{' missing, after the condition or an else,
 // is one mistake too (issue #362): "expected '{'", and the #if is given up
@@ -2156,11 +2215,13 @@ static bool closed_too_early(Parser *p, s64 if_at, s64 said) {
 // early, the branch's lines after it read as top-level declarations: for
 // an #if at a file's top level, or in a branch right of the column the
 // branch's #if's line begins at, when lines right of its column come
-// after the chain up to a '}' at its column, and '}'s after that one
-// still close the branches around the #if, that's said at the '}' too
-// many and the #if given up whole the same way (closed_too_early), its
-// branches read already, the lines up to that later '}' and the else
-// parts after it left unread. In a body none of this is needed:
+// after the chain up to a '}' at its column, and '}'s after that one, after
+// lines still those branches', close the branches around the #if, that's
+// said at the '}' too many and the #if given up whole the same way
+// (closed_too_early), its branches read already, the lines up to that
+// later '}' and the else parts after it left unread; or, when an else
+// part's '}' after it isn't found, given up as any declaration is. In a
+// body none of this is needed:
 // statement_end already takes the lines right of a statement whose '{' is
 // missing as its block.
 static Ast *parse_if_directive(Parser *p, bool top_level) {
@@ -5320,7 +5381,8 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // it. An #if's only when no branch's '{' follows on its line, or the
 // declaration takes a block, its '{' its own (parse_if_directive): `#if F
 // :: 1; true { X :: 1; }` is an #if given up, its condition what's wrong,
-// and the recovery isn't asked.
+// and the recovery isn't asked; nor is it for one given up up to its
+// branch's '}' (`#if N :: 5` then indented lines and a '}').
 static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     s32 line = p->tokens[start].pos.line;
     // A declaration that begins with a name, as a global does; a #run or an
@@ -5587,7 +5649,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // (`#run main :: () {}`), and the recovery goes back to it: an
             // #if's only when no branch's '{' follows on its line (`#if N
             // :: 5;`), or when the declaration takes a block, its '{' its
-            // own (`#if h :: () -> int { return 3; }`, parse_if_directive).
+            // own (`#if h :: () -> int { return 3; }`, parse_if_directive),
+            // and it wasn't given up up to its branch's '}' (`#if N :: 5`
+            // then indented lines and a '}', p->if_end).
             // Either way resume > start, so the caller moves on.
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
@@ -5625,12 +5689,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         // One given up for its branch's '{' missing or a '}' too many is
         // skipped to the end of its chain (p->if_end, parse_if_directive),
         // where the '}' its indentation says closes it and its else parts
-        // end, any #load in it passed over as the skip passes one.
+        // end; the #if's lost_a_file covers any #load in it.
         if (is_directive(&p->tokens[start], "if")) p->lost_a_file = true;
         if (if_end >= 0) {
-            for (s64 k = p->next; k < if_end; k++) {
-                if (is_load_or_import(&p->tokens[k])) p->lost_a_file = true;
-            }
             p->next = if_end;
         } else {
             skip_to_next_declaration(p, start);
