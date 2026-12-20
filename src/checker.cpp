@@ -4170,7 +4170,8 @@ static String shown_string(Arena *a, String name) {
 // "'gl' is declared in a top-level #if, so it can't decide another
 // top-level #if" (check_in_a_branch), as any such name is, never "isn't a
 // library". The procedure then has no library, but the program has that
-// error.
+// error, and a #run that calls it doesn't run (check_run.cpp's walk_proc):
+// it isn't libc's.
 static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (string_eq(proc->foreign_library, str("libc"))) return;
     Ast *found = find_name(c, proc->foreign_library, proc->library_pos);
@@ -4203,8 +4204,12 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // file's is, and on Windows in its directory's separator, so lib/greet from
 // main.rig, src/lib/greet from src/main.rig, src\lib\greet from
 // src\main.rig, and a module's lib/foo ...\modules\foo\lib\foo, with a
-// backslash throughout; a system library's NAME as it is.
+// backslash throughout; a system library's NAME as it is. Whether it said a
+// mistake, or the parser did (its missing ';', Ast_Library.syntax_error),
+// is kept (Ast_Library.had_errors), so a #run that calls one of the
+// library's procedures doesn't run (spec 7.8).
 static void check_library(Checker *c, Ast_Library *library) {
+    s64 errors = c->diag->error_count;
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
     }
@@ -4228,6 +4233,7 @@ static void check_library(Checker *c, Ast_Library *library) {
     library->written_base = library->is_system ? library->path
                                                : load_path(c->arena, c->diag->files[library->pos.file].path,
                                                            library->path, HOST_IS_WINDOWS);
+    library->had_errors = c->diag->error_count != errors || library->syntax_error;
 }
 
 // A foreign procedure's C name, `#foreign libc "free"` (spec 7.6), at the

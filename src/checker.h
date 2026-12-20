@@ -787,12 +787,13 @@
 //   it is. So does code the checker couldn't finish because of an error
 //   elsewhere: a case's value with no constant (a constant or an enum's
 //   member whose declaration had an error), a #complete switch on an enum
-//   with such a member, a body's #if whose condition failed. The #run
-//   keeps its type but has no value, and what needs that value (an
-//   array's count, a constant, a global) says nothing more
-//   either. Each body, global and constant records whether its own check
-//   had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
-//   Ast_Const.had_errors).
+//   with such a member, a body's #if whose condition failed, a foreign
+//   procedure whose library's declaration had an error, or that found
+//   none. The #run keeps its type but has no value, and what needs that
+//   value (an array's count, a constant, a global) says nothing more
+//   either. Each body, global, constant and library records whether its
+//   own check had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
+//   Ast_Const.had_errors, Ast_Library.had_errors).
 // - It runs in the compilation's one compile-time world (run.h), and its
 //   result is baked into the tree, a typed constant (run.cpp): a number, a
 //   bool or null as one, a procedure value as the procedure's name, and

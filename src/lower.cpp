@@ -6051,7 +6051,12 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         p->c_name = string_copy(l->arena, source->name);
     }
     // #foreign raylib: the library its C function is in, which the
-    // interpreter finds it in (interp.h); libc's names none.
+    // interpreter finds it in (interp.h); libc's names none. Any other's
+    // library is there and had no error: a program with an error isn't
+    // lowered, and a #run never reaches such a procedure (check_run.cpp's
+    // walk_proc, issue #360).
+    RIG_ASSERT(!source->is_foreign || (source->library ? !source->library->had_errors
+                                                        : string_eq(source->foreign_library, str("libc"))));
     if (source->library) p->library = lower_library_index(l, source->library);
     p->debug_scope = debug_scope_at(l, source->instance ? source->instance->generic->pos : source->pos);
     p->is_variadic = source->is_c_variadic;  // C's '..', a foreign one: the checker made sure

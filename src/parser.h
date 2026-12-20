@@ -494,10 +494,10 @@
 // takes no modifier: a system library is always linked dynamically", each
 // at what follows the comma. After any of these the declaration is given
 // up, its broken entry keeping the name; one missing only its ';' is kept,
-// as a #load is. After a signature, either directive is where the body
-// should be ("expected '{'"); and a library's declaration in column 1 ends
-// a body never closed, as a struct's does, since only the top level holds
-// one.
+// as a #load is, but marked, so a #run never calls into it. After a
+// signature, either directive is where the body should be ("expected
+// '{'"); and a library's declaration in column 1 ends a body never closed,
+// as a struct's does, since only the top level holds one.
 //
 // Code runs while compiling with #run (spec 7.8). #run e is a prefix
 // operator, binding as - and ! do (spec 5.2): #run f() + 1 is
