@@ -4830,7 +4830,8 @@ enum Braced_Next : u8 {
 // there to the end of the file are too few to close it and the top-level
 // #ifs' branches around it (closes_to_come), or a declaration only the top
 // level has (declaration_at) comes before it outside the #ifs' branches, so
-// that a '}' too many further on isn't taken for it.
+// that a '}' too many further on isn't taken for it. Another #if is never
+// one, even with a procedure in a branch: it may be among the fields too.
 static s64 type_close(Parser *p) {
     s32 fields = p->anonymous + 1;  // the braces open where a field goes
     if (closes_to_come(p) < p->branches + fields) return -1;
@@ -5870,11 +5871,12 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     return -1;
 }
 
-// Resumes at token `resume`, the declaration declaration_after_stray_tokens
-// found, passing over the tokens from index `from` on. A #load among them
+// Moves on to token `resume`, passing over the tokens from index `from` on:
+// the declaration declaration_after_stray_tokens found, or the '}' of a type
+// given up at an #if among its fields (braced_next). A #load among them
 // isn't reported, as one skip_to_next_declaration passes over isn't, but
 // the file it names isn't loaded either, so the program lacks it
-// (p->lost_a_file), whether the next declaration shares the line or not.
+// (p->lost_a_file), whether token `resume` shares the line or not.
 static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume) {
     for (s64 i = from; i < resume; i++) {
         if (is_load_or_import(&p->tokens[i])) p->lost_a_file = true;

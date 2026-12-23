@@ -3587,6 +3587,9 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
         // a procedure in a branch, after an indented #if too.
         {"S :: struct {\n    #if A {\nf :: () { if x { } }\n}\n#if B { y: int; }\n}\n",
          "2:5: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        // A #run of a call in column 1 doesn't say the '}' is missing.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n#run g();\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
         // Loads before it are misplaced.
         {"S :: struct {\n#load \"a.rig\";\n#if A { y: int; }\n}\n",
          "2:1: #load can only be at the top level\n3:1: #if can't be among a struct's fields, for now\n",
@@ -3606,7 +3609,14 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
         {"S :: struct {\n    union {\n        x: int;\n#if A { y: int; }\n    };\n",
          "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n"},
-        // A '}' too many after a procedure isn't taken for it.
+        // So are the loads in column 1 right before it.
+        {"S :: struct {\n    x: int;\n#load \"a.rig\";\n#if A { f :: () {} }\n",
+         "3:1: expected '}', found directive\n",
+         "(broken S)\n(load \"a.rig\")\n(#if (name A) (block (proc f (params) (block))))\n"},
+        // With the '}' missing, an indented #if is still the type's.
+        {"S :: struct {\n    x: int;\n    #if A { y: int; }\n",
+         "3:5: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        // A '}' too many after a procedure isn't taken for the type's.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\nf :: () { } }\n",
          "3:1: expected '}', found directive\n4:13: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(proc f (params) (block))\n(broken)\n"},
@@ -8264,6 +8274,12 @@ TEST(a_body_never_closed_keeps_its_procedure) {
     // With no inner #if to take it, the else is said to be no declaration.
     lex_and_parse(&a, "#if A {\n    X :: 1;\n else {\n    X :: 2;\n}\n/* never closed\n", &errors);
     CHECK_STR(errors, "6:1: unterminated block comment\n3:2: expected identifier, found 'else'\n");
+    // A type's '}' is still said to be missing, at an #if in column 1 among
+    // its fields (issue #355), which is read as the top level's.
+    CHECK_STR(lex_and_parse(&a, "main :: () {}\nS :: struct {\n    x: int;\n#if A { y: int; }\n/* never closed\n",
+                            &errors),
+              "(proc main (params) (block))\n(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n");
+    CHECK_STR(errors, "5:1: unterminated block comment\n4:1: expected '}', found directive\n");
     // Any other mistake the lexer finds on the last line swallows no '}':
     // a string ends at its line, and a refused character is one. The '}'
     // is missing all the same, a mistake of its own.
