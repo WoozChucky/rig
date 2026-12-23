@@ -7746,6 +7746,10 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (call g) (var x _ (error)) (var y _ (int 3)))", "2:20: expected '}', found integer literal\n"},
         {"g(); g(V.{1 2,\n        3\n    });\n    y := 3;", "(block (call g) (error) (var y _ (int 3)))",
          "2:17: expected '}', found integer literal\n"},
+        {"g(); g(V.{1 2,\n        3\n    }, 4);\n    y := 3;", "(block (call g) (error) (var y _ (int 3)))",
+         "2:17: expected '}', found integer literal\n"},
+        {"g(); a[V.{1 2,\n        3\n    }] = 3;\n    y := 3;", "(block (call g) (error) (var y _ (int 3)))",
+         "2:17: expected '}', found integer literal\n"},
         // But a literal that lost its '}' doesn't take the block's, though
         // it's right of the column the block's line begins at.
         {"g(); if m {\n            x := V.{1 2\n        }\n    y := 3;",
@@ -7754,6 +7758,37 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"g(); if m {\n            x := V.{\n                1 2\n        } else {\n        }\n    y := 3;",
          "(block (call g) (if (name m) (block (var x _ (error))) (block)) (var y _ (int 3)))",
          "4:19: expected '}', found integer literal\n"},
+        // But one in a lost header's block does, the header's '}' then left
+        // for the body's.
+        {" m {\n        x := V.{1, 2\n    }\n    y := 3;", "(block (error (might_declare)))",
+         "2:8: expected ';', found '{'\n"},
+        // Nor does a stray '{' in the block take it, the block's '}' being
+        // left of its statements: those before the broken one, or that one.
+        {"g(); if m {\n            h();\n            g(1) { ;\n        }\n    y := 3;",
+         "(block (call g) (if (name m) (block (call h) (error (might_declare)))) (var y _ (int 3)))",
+         "4:18: expected ';', found '{'\n"},
+        {"g(); if m {\n            g(1) { ;\n            h();\n        }\n    y := 3;",
+         "(block (call g) (if (name m) (block (error (might_declare)))) (var y _ (int 3)))",
+         "3:18: expected ';', found '{'\n"},
+        {"if n == {\n    case 1; if m {\n            h();\n            #if A B {\n        }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (if (name m) (block (call h) (error (might_declare)))))) (case "
+         "(int 2) (block (call h)))))",
+         "5:19: expected '{', found identifier 'B'\n"},
+        {"if n == {\n    case 1; if m {\n            g(1) { ;\n            h();\n        }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (if (name m) (block (error (might_declare)))))) (case (int 2) "
+         "(block (call h)))))",
+         "4:18: expected ';', found '{'\n"},
+        {"g(); if n == {\n        case 1; h();\n            g(1) { ;\n        }\n    y := 3;",
+         "(block (call g) (switch (name n) (case (int 1) (block (call h) (error (might_declare))))) (var y _ (int 3)))",
+         "4:18: expected ';', found '{'\n"},
+        // Nor a broken call, the ';' after it said to be too many.
+        {"g(); if m {\n            foo bar\n        };\n    y := 3;",
+         "(block (call g) (if (name m) (block (error (declares foo)))) (error) (var y _ (int 3)))",
+         "3:17: expected ';', found identifier 'bar'\n4:10: expected an expression, found ';'\n"},
+        // A lost header after another statement of such a block keeps its own.
+        {"g(); if m {\n            h();\n             m {\n            }\n        }\n    y := 3;",
+         "(block (call g) (if (name m) (block (call h) (error (might_declare)))) (var y _ (int 3)))",
+         "4:16: expected ';', found '{'\n"},
         // But after a '{' on its line, which may be a stray one, the '}' is
         // that one's.
         {"while { m {\n        g();\n    }\n    y := 3;",

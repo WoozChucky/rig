@@ -661,24 +661,26 @@
 // starts no statement), its block's '}' (one beginning a line left of the
 // statement's first token is, though a '{' it opened is open, unless it's
 // right of the column the block's '{' line begins at, that '{' ending its
-// line, with a block's '{' it opened open or a ';', ',', ')' or ']' after
-// it; one a ')' or ']' later on its line closes a group opened before it
-// around, and one a ';' follows, aren't, but in a call the statement
-// opened no '{' in), a case or #through in a case, or the next line whose
-// first token is at or left of the statement's first, outside the braces
-// it opened (but a line starting with ')', ']' or else), whichever comes
-// first, at least one token on; a line at or left of it that starts a
-// declaration or a keyword's statement ends it inside a literal's '{' it
-// opened too (but not in an #if). Or back at a line it ran into before its
-// error, one at or left of it that starts a declaration or a keyword's
-// statement, or, a group open, holds a ';' and closes none, or one that
-// starts with a name and its ':=', ':' or '::', at any column, when the
-// statement failed by them with no group open, nor a brace but a
-// literal's. Whatever it opened, it ends at the end of the file or where a
-// body never closed ends (above): a block it opened and never closed ends
-// there, and the top level resumes there, as it would without the error;
-// "expected '}'" isn't said there when the statement's error was (`x :=
-// [1` at the end of the file).
+// line, and at or right of where the statement's line begins (or one
+// column left of the statement, when it begins its line), with a block's
+// '{' it opened open or a ';', ',', ')' or ']' after it; one a ')' or ']'
+// later on its line closes a group opened before it around, and one a ';'
+// follows, aren't, but in a call the statement opened no '{' in), a case
+// or #through in a case, or the next line whose first token is at or left
+// of the statement's first, outside the braces it opened (but a line
+// starting with ')', ']' or else, or a '{' whose header's keyword was
+// forgotten, below), whichever comes first, at least one token on; a line
+// at or left of it that starts a declaration or a keyword's statement ends
+// it inside a literal's '{' it opened too (but not in an #if). Or back at
+// a line it ran into before its error, one at or left of it that starts a
+// declaration or a keyword's statement, or, a group open, holds a ';' and
+// closes none, or one that starts with a name and its ':=', ':' or '::',
+// at any column, when the statement failed by them with no group open, nor
+// a brace but a literal's. Whatever it opened, it ends at the end of the
+// file or where a body never closed ends (above): a block it opened and
+// never closed ends there, and the top level resumes there, as it would
+// without the error; "expected '}'" isn't said there when the statement's
+// error was (`x := [1` at the end of the file).
 //
 // The names it would have declared are declared still: `x := 1 +;`, `x:
 // Vec2 = ;`, `N :: ;` and `a, b := ;` are the Ast_Var, Ast_Const or
@@ -712,25 +714,31 @@
 // block is read as any. The error declares the names the header would have
 // (x, and i; `for i 0..9 {` i), and a for's might declare any (`for : 0..9
 // {`). Unlike a broken statement's, its names hide any declaration of them
-// around the statement. An else with neither an 'if' nor a '{' after it is
-// an arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
-// switch whose '==' was ("expected '=='"). A header whose '{' is missing is
-// given up with the lines right of it and a '}' at its column, a switch's
-// cases too, as its block; on the header's own line, a '}' is its block's
-// when the statement begins the line. An else where a statement starts in
-// an if's block, or a 'case' in a block inside a switch's case, ends the
-// blocks up to the if's (the case's statements), "expected '}'", its '}'
-// forgotten (an else that neither a '{' nor an 'if' follows, nor a '{' at
-// its line's end, is a statement that fails); and in a body whose '{'
-// nothing in the file closes, a line left of the block's first statement (a
-// case's 'case', its first on its line) and at or left of the column its
-// block's (or switch's) '{' line begins at, that '{' ending its line, but
-// not in column 1, ends that block or switch, once. The procedure is kept,
+// around the statement. A statement that is an expression with a '{'
+// where its ';' goes, on its line or beginning the next, or a switch's
+// '== {', is a header whose keyword was forgotten (`OS == .WINDOWS {`):
+// it's given up with its block and the elses after it, as an #if with a
+// broken condition is; but a '{' that begins the line after a call is a
+// block of the body's own, unless an else follows it. An else with
+// neither an 'if' nor a '{' after it is an arm whose 'if' was forgotten,
+// and an if whose '{' a 'case' follows a switch whose '==' was ("expected
+// '=='"). A header whose '{' is missing is given up with the lines right
+// of it and a '}' at its column, a switch's cases too, as its block; on
+// the header's own line, a '}' is its block's when the statement begins
+// the line. An else where a statement starts in an if's block, or a
+// 'case' in a block inside a switch's case, ends the blocks up to the
+// if's (the case's statements), "expected '}'", its '}' forgotten (an
+// else that neither a '{' nor an 'if' follows, nor a '{' at its line's
+// end, is a statement that fails); and in a body whose '{' nothing in the
+// file closes, a line left of the block's first statement (a case's
+// 'case', its first on its line) and at or left of the column its block's
+// (or switch's) '{' line begins at, that '{' ending its line, but not in
+// column 1, ends that block or switch, once. The procedure is kept,
 // marked (Ast_Proc.syntax_error), so the checker says nothing of its
-// missing return and never runs it; a message said again, the same text at
-// the same place, as by a statement read again, is dropped. A misplaced
-// #load or #import the skipping passes over isn't reported, but its file is
-// lost, as above.
+// missing return and never runs it; a message said again, the same text
+// at the same place, as by a statement read again, is dropped. A
+// misplaced #load or #import the skipping passes over isn't reported, but
+// its file is lost, as above.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is

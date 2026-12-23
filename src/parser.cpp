@@ -1458,7 +1458,7 @@ static bool is_assignment_operator(Token_Kind kind) {
 
 static Ast_Block *parse_block(Parser *p);
 static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 indent = 0, s32 column = 0);
-static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 indent, bool brace_missing);
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 close_col, bool brace_missing);
 static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
 static bool begins_line(Parser *p, s64 i);
@@ -3306,15 +3306,14 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
 //   A '}' that begins a line left of the statement's first token closes
 //   the block too, though a '{' the statement opened is open, since that
 //   one's '}' would be at or right of it: `x := V.{1, 2` with its '}'
-//   forgotten doesn't take the body's. But not one right of `indent`, the
-//   column the line of the block's '{' begins at (0 when that '{' doesn't
-//   end its line): it's the statement's own, whose first token isn't where
-//   its line was meant to begin (`if x {` with its 'if' deleted, the space
-//   after it left), or doesn't begin it (`case 1; #if A B {`). Unless only
-//   '{'s after a '.' are open, a literal's, and no ';', ',', ')' or ']'
-//   follows the '}', as none follows a block's: a block may begin after a
-//   statement on its line too, its '}' right of `indent` (`g(); if x {`),
-//   and a literal in it that lost its '}' doesn't take that one;
+//   forgotten doesn't take the body's. But not one right of `close_col`,
+//   the last column the block's '}' may begin a line at (parse_statements;
+//   0 when the block's '{' doesn't end its line): it's the statement's own,
+//   whose first token isn't where its line was meant to begin (`if x {`
+//   with its 'if' deleted, the space after it left), or doesn't begin it
+//   (`case 1; #if A B {`). Unless only '{'s after a '.' are open, a
+//   literal's, and no ';', ',', ')' or ']' follows the '}', as none follows
+//   a block's: a literal that lost its '}' takes no other;
 // - in a switch's case (`in_case`), a 'case' or a '#through' outside the
 //   braces it opened, which begin the next case or end this one;
 // - the first token of a line at or left of the statement's first,
@@ -3360,7 +3359,7 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
 // the body always moves on. The file a #load or an #import skipped names
 // isn't loaded, so the program lacks it (p->lost_a_file), as after the top
 // level's skipping.
-static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 indent, bool missing) {
+static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 close_col, bool missing) {
     Token *first = &p->tokens[start];
     RIG_ASSERT(first->kind != TOKEN_EOF && failed >= start);
     bool unindented = is_directive(first, "if");  // its branches' statements may be unindented
@@ -3382,14 +3381,14 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 ind
             bool left = begins_line(p, i) && t->pos.col <= first->pos.col;
             bool line = open.braces <= 0 && left;
             // A '}' of the block around it, whatever it opened. Right of
-            // `indent` it's that block's only with no block's '{' open here,
-            // and nothing after it that goes on with a literal.
+            // `close_col` it's that block's only with no block's '{' open
+            // here, and nothing after it that goes on with a literal.
             bool outer_close = false;
             if (t->kind == TOKEN_RBRACE && left && t->pos.col < first->pos.col) {
                 Token_Kind after = p->tokens[i + 1].kind;
                 bool in_literal = after == TOKEN_SEMICOLON || after == TOKEN_COMMA || after == TOKEN_RPAREN ||
                                   after == TOKEN_RBRACKET;
-                outer_close = indent == 0 || t->pos.col <= indent ||
+                outer_close = close_col == 0 || t->pos.col <= close_col ||
                               (every_brace_in(&open, open.dotted) && !in_literal);
             }
             bool closer = t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET;
@@ -3577,13 +3576,13 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 // [4]` then `z := 2;` read [4]z), or when what follows it is neither its
 // '=' nor another line (`t: Table string, int);`, which read Table alone);
 // one read whole before it is kept (`x: Vec2 = foo.` then `y := 2;`).
-static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 indent) {
+static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close_col) {
     s64 failed = p->next;
     // Its header's '{' missing before `failed` (note_missing_brace): read
     // here, and this statement's only.
     s64 missing = p->brace_missing_of == start && p->brace_missing_at == failed ? failed : -1;
     p->brace_missing_of = -1;
-    s64 end = statement_end(p, start, failed, in_case, indent, missing >= 0);
+    s64 end = statement_end(p, start, failed, in_case, close_col, missing >= 0);
     p->next = end;
     p->recovered++;
     bool whole = end >= failed;  // not ended at a line it ran into
@@ -3792,6 +3791,7 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
     s64 run_said = 0;              // the messages said before the run
     bool run_lost_a_file = false;  // p->lost_a_file before the run
     Array<Token *> loads = {};     // the run's loads, not reported yet
+    s32 line_col = column;         // the column the last statement to begin a line is at
     while (peek(p)->kind != TOKEN_RBRACE) {
         if (in_case && (peek(p)->kind == TOKEN_CASE || is_directive(peek(p), "through"))) break;
         if (peek(p)->kind == TOKEN_EOF || starts_declaration(p)) {
@@ -3854,6 +3854,15 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
             break;
         }
         if (starts_line && column == 0) column = col;
+        // The last column the block's '}' may begin a line at, for this
+        // statement's error (statement_end): `indent`; or right of it, as a
+        // block may begin after a statement on its line (`g(); if x {`),
+        // any column left of the statement's line. That begins at the first
+        // statement on it, or a 'case', or one column left of this one, as
+        // the space after a deleted keyword may be left.
+        if (starts_line) line_col = col;
+        s32 close_col = starts_line ? col - 2 : line_col - 1;
+        if (indent == 0 || close_col < indent) close_col = indent;
         if (!declares_in_column_1(p)) {
             report_misplaced_loads(p, &loads);
             run = -1;
@@ -3895,7 +3904,7 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
         // statement is null only after its own error.
         if (!statement) {
             RIG_ASSERT(p->resume < 0);
-            statement = recover_statement(p, start, in_case, indent);
+            statement = recover_statement(p, start, in_case, close_col);
         }
         // With its ';', or what was skipped of it; an expression statement
         // is its expression, which has its range already.
