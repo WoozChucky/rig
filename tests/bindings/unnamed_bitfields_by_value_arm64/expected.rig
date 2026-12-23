@@ -7,6 +7,11 @@
 //   take_b3: it passes 'B3', an empty struct, by value
 //   take_b160: it passes 'B160', an empty struct, by value
 //   make_held_b3: it passes 'HeldB3', an empty struct, by value
+//   take_or_none: it passes 'OrNone', which arm64's C passes without its unnamed bit-fields, by value
+//   take_or_nones: it passes 'OrNones', which arm64's C passes without its unnamed bit-fields, by value
+//   take_held_or: it passes 'HeldOr', which arm64's C passes without its unnamed bit-fields, by value
+//   make_or_zero: it passes 'OrZero', which arm64's C passes without its unnamed bit-fields, by value
+//   call_held_ors: it passes 'HeldOrs', which arm64's C passes without its unnamed bit-fields, by value
 
 FloatU :: struct {
     f: float32;
@@ -258,3 +263,66 @@ take_ftl :: (v: FloatThenLong) -> s32 #foreign unnamed_bitfields_by_value_arm64;
 take_sti :: (v: ShortThenInt) -> s32 #foreign unnamed_bitfields_by_value_arm64;
 take_fz :: (v: FZ) -> s32 #foreign unnamed_bitfields_by_value_arm64;
 take_fzl :: (v: FZL) -> s32 #foreign unnamed_bitfields_by_value_arm64;
+
+None32 :: struct {
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+}
+
+None64 :: struct {
+    // an unnamed bit-field (64 bits), which Rig doesn't have
+    _bitfields_0: [8]u8;
+}
+
+OrNone :: union {
+    f: float32;
+    b: None32;
+}
+
+OrNones :: union {
+    d: float64;
+    b: [2]None32;
+}
+
+HeldOr :: struct {
+    u: OrNone;
+    g: float32;
+}
+
+OrZero :: union {
+    f: float32;
+    // an unnamed bit-field (0 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
+}
+
+HeldOrs :: struct {
+    u: [2]OrNone;
+    g: [2]float32;
+}
+
+OrMore :: union {
+    f: float32;
+    b: None64;
+}
+
+Mixed :: union {
+    f: float32;
+    b: None32;
+    d: float64;
+}
+
+OrNoArray :: union {
+    f: float32;
+    b: None32;
+    none: [0]s32;
+}
+
+Five :: union {
+    f: [5]float32;
+    b: None32;
+}
+
+take_or_more :: (v: OrMore) -> s32 #foreign unnamed_bitfields_by_value_arm64;
+take_mixed :: (v: Mixed) -> s32 #foreign unnamed_bitfields_by_value_arm64;
+take_or_no_array :: (v: OrNoArray) -> s32 #foreign unnamed_bitfields_by_value_arm64;
+take_five :: (v: Five) -> s32 #foreign unnamed_bitfields_by_value_arm64;

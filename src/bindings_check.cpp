@@ -163,7 +163,7 @@ static String bindings_passed_otherwise_line(Arena *a, const Bindings *b, const 
                          "' in C, which %s C passes without its unnamed bit-fields; skip it with the "
                          "options file, as in skip " STR_FMT,
                          STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
-                         STR_ARG(spelling), b->aapcs64 ? "arm64's" : "System V's", STR_ARG(d->c_name));
+                         STR_ARG(spelling), bindings_target_c(b), STR_ARG(d->c_name));
 }
 
 // How C passes a value of a type, and holds it in a struct C passes: the

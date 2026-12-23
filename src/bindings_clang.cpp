@@ -17,8 +17,15 @@ String clang_resource_dir(Arena *a) {
 
 bool clang_use_host_sdk(Arena *a, String *said) {
 #ifdef __APPLE__
+    // xcrun answers with SDKROOT's SDK when that's set, an iPhone's say.
+    const char *variable = getenv("SDKROOT");
+    String own = variable ? string_printf(a, "%s", variable) : String{};
+    unsetenv("SDKROOT");
     String path = {}, version = {}, error = {};
-    if (!macos_sdk(a, &path, &version, &error, said)) return false;
+    if (!macos_sdk(a, &path, &version, &error, said)) {
+        if (variable) setenv("SDKROOT", string_cstr(a, own), 1);
+        return false;
+    }
     setenv("SDKROOT", string_cstr(a, path), 1);
     setenv("MACOSX_DEPLOYMENT_TARGET", MACOS_OLDEST, 1);
 #else
@@ -1522,6 +1529,24 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         api->clang_disposeIndex(index);
         return false;
     }
+    // The target clang read the header for, the host's unless --target
+    // named another, says how its C passes records: arm64's (arm64 or
+    // aarch64) by its own rules on every system; every other Windows target's
+    // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
+    // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
+    // UEFI's has -uefi, whose C passes them as Windows' does; every other
+    // x86-64 target, Linux's among them, passes them as System V does. And
+    // whether its C symbols start with a '_', as Apple's do. Known even when
+    // the header has errors, which mean otherwise for each system.
+    CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
+    CXString triple = api->clang_TargetInfo_getTriple(target);
+    const char *triple_text = api->clang_getCString(triple);
+    out->aapcs64 = triple_text && (!strncmp(triple_text, "arm64", 5) || !strncmp(triple_text, "aarch64", 7));
+    out->system_v =
+        !out->aapcs64 && !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
+    out->symbol_prefix = triple_text && strstr(triple_text, "-apple-");
+    api->clang_disposeString(triple);
+    api->clang_TargetInfo_dispose(target);
     // Spec 10.10: clang's errors, as it prints them; its warnings aren't.
     unsigned diagnostics = api->clang_getNumDiagnostics(tu);
     for (unsigned i = 0; i < diagnostics; i++) {
@@ -1540,24 +1565,6 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         api->clang_disposeIndex(index);
         return false;
     }
-    // The target clang read the header for, the host's unless --target
-    // named another, says how its C passes records: arm64's (arm64 or
-    // aarch64) by its own rules on every system; every other Windows target's
-    // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
-    // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
-    // UEFI's has -uefi, whose C passes them as Windows' does; every other
-    // x86-64 target, Linux's among them, passes them as System V does. And
-    // whether its C symbols start with a '_', as Apple's do.
-    CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
-    CXString triple = api->clang_TargetInfo_getTriple(target);
-    const char *triple_text = api->clang_getCString(triple);
-    out->aapcs64 = triple_text && (!strncmp(triple_text, "arm64", 5) || !strncmp(triple_text, "aarch64", 7));
-    out->system_v =
-        !out->aapcs64 && !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
-    out->symbol_prefix = triple_text && strstr(triple_text, "-apple-");
-    api->clang_disposeString(triple);
-    api->clang_TargetInfo_dispose(target);
-
     Clang_Reader r = {};
     r.a = a;
     r.api = api;

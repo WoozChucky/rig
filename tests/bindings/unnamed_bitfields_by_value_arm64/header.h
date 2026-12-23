@@ -4,8 +4,13 @@
 // integer register in both, and what System V's C passes otherwise is bound.
 // Only a struct of unnamed bit-fields alone is passed as nothing, whatever
 // its size: B3, B160, which System V's C passes in memory, and HeldB3, which
-// holds B3 alone. The args make clang read the header for macOS, so the
-// output is the same on every host.
+// holds B3 alone. C ignores such a struct, and a : 0, in what holds it too:
+// where only floats are left, up to 4 of one type and as large as the whole,
+// they go in float registers, where Rig would pass the run's bytes in an
+// integer one: OrNone, OrNones, HeldOr, OrZero and HeldOrs are skipped, and
+// OrMore, whose struct is larger, Mixed, OrNoArray, which holds an array of
+// none, and Five are bound. The args make clang read the header for macOS, so
+// the output is the same on every host.
 struct FloatU { float f; int : 32; };
 struct LeadU { long long : 64; double d; };
 struct DoubleU { double d; long long : 64; };
@@ -81,3 +86,23 @@ int take_ftl(struct FloatThenLong v);
 int take_sti(struct ShortThenInt v);
 int take_fz(struct FZ v);
 int take_fzl(struct FZL v);
+struct None32 { int : 32; };
+struct None64 { long long : 64; };
+union OrNone { float f; struct None32 b; };
+union OrNones { double d; struct None32 b[2]; };
+struct HeldOr { union OrNone u; float g; };
+union OrZero { float f; int : 0; };
+struct HeldOrs { union OrNone u[2]; float g[2]; };
+union OrMore { float f; struct None64 b; };
+union Mixed { float f; struct None32 b; double d; };
+union OrNoArray { float f; struct None32 b; int none[0]; };
+union Five { float f[5]; struct None32 b; };
+int take_or_none(union OrNone v);
+int take_or_nones(union OrNones v);
+int take_held_or(struct HeldOr v);
+union OrZero make_or_zero(void);
+int call_held_ors(int (*cb)(struct HeldOrs v));
+int take_or_more(union OrMore v);
+int take_mixed(union Mixed v);
+int take_or_no_array(union OrNoArray v);
+int take_five(union Five v);

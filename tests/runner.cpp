@@ -11257,8 +11257,8 @@ static void add_bindings_case_tests(Job_List *list) {
 // say, since the bindings of one header are the same on every Mac; the
 // user's words after -- win; another system's target reads none of the
 // SDK's. Without an SDK the headers aren't found, and what to install is
-// said after clang's error, while a header that needs none is bound as
-// ever. {} when all that holds, otherwise why not.
+// said after clang's error, unless the header was read for another system,
+// while a header that needs none is bound as ever. {} when all that holds, otherwise why not.
 static String bindings_macos_sdk_test(Arena *a, String rig) {
     String dir = str(".build/tests/bindings-sdk");
     os_remove_tree(dir);
@@ -11278,22 +11278,23 @@ static String bindings_macos_sdk_test(Arena *a, String rig) {
         const char *words[2];  // after --
         const char *written;   // in what's written, exit 0 and nothing printed; null for exit 1
         const char *said;      // in stderr
+        bool install;          // and what to install, after it
     };
     const char *not_found = "'stdio.h' file not found";
     const Sdk_Case cases[] = {
-        {nullptr, nullptr, "system.h", {}, "MINIMUM :: 140000;\n", nullptr},
-        {"MACOSX_DEPLOYMENT_TARGET", "13.0", "system.h", {}, "MINIMUM :: 140000;\n", nullptr},
-        {nullptr, nullptr, "system.h", {"--target=arm64-apple-macos15.0"}, "MINIMUM :: 150000;\n", nullptr},
-        {nullptr, nullptr, "system.h", {"-isysroot", "/nonexistent"}, nullptr, not_found},
-        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found},
-        {"DEVELOPER_DIR", "/nonexistent", "system.h", {}, nullptr, not_found},
-        {nullptr, nullptr, "own.h", {}, "count :: (n: u64) -> s32 #foreign lib;\n", nullptr},
+        {nullptr, nullptr, "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"SDKROOT", "/nonexistent", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"MACOSX_DEPLOYMENT_TARGET", "13.0", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"--target=arm64-apple-macos15.0"}, "MINIMUM :: 150000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"-isysroot", "/nonexistent"}, nullptr, not_found, false},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {"DEVELOPER_DIR", "/nonexistent", "system.h", {}, nullptr, not_found, true},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {nullptr, nullptr, "own.h", {}, "count :: (n: u64) -> s32 #foreign lib;\n", nullptr, false},
     };
-    bool no_sdk = false;
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         const Sdk_Case &c = cases[i];
         if (c.variable) variable_set(a, c.variable, c.value);
-        if (c.variable && !strcmp(c.variable, "DEVELOPER_DIR")) no_sdk = true;
         String header = string_printf(a, STR_FMT "/%s", STR_ARG(dir), c.header);
         os_remove_tree(output);
         Array<String> argv = {};
@@ -11336,8 +11337,8 @@ static String bindings_macos_sdk_test(Arena *a, String rig) {
         String install = str("rig: error: the C library's headers are in the macOS SDK, which rig didn't find; "
                              "install Apple's Command Line Tools with xcode-select --install (xcrun said: ");
         String both = string_printf(a, STR_FMT STR_FMT, STR_ARG(line), STR_ARG(install));
-        if (find_from(r.err, 0, str(c.said)) < 0 || find_from(r.err, 0, no_sdk ? both : line) < 0 ||
-            (find_from(r.err, 0, install) >= 0) != no_sdk) {
+        if (find_from(r.err, 0, str(c.said)) < 0 || find_from(r.err, 0, c.install ? both : line) < 0 ||
+            (find_from(r.err, 0, install) >= 0) != c.install) {
             return with_stderr(a, string_printf(a, STR_FMT " didn't say what it should", STR_ARG(what)), r.err);
         }
     }
