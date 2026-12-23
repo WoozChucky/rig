@@ -479,8 +479,8 @@ test_no_destination :: (t: *Test_State) #test {
 }
 
 // A connected socket whose peer's port is closed gets REFUSED from a later
-// receive, on every system (on Linux a send may give it first). The loop is
-// bounded: the report comes with the ICMP message, a moment after the first
+// receive, on every system (on Linux and macOS a send may give it first). The
+// loop is bounded: the report comes with the ICMP message, a moment after the first
 // send; and the receive has a read timeout, so if the report never came the
 // test would fail, not hang.
 test_connected_refused :: (t: *Test_State) #test {

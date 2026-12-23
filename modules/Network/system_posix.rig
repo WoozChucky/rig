@@ -8,7 +8,7 @@
 //
 // Neither needs a start-up: ensure_started is true. What a call gives back is
 // errno turned into a Net_Error at once, by map_system_error, in this file:
-// the codes onto the design's names. A code that has no name of its own is
+// the codes onto Net_Error's names. A code that has no name of its own is
 // OTHER, and is kept for net_last_system_error. A send never raises SIGPIPE
 // (MSG_NOSIGNAL on Linux; on macOS, which has no such flag, SO_NOSIGPIPE,
 // set on each socket as it is made), so a write to a connection the peer
@@ -277,8 +277,8 @@
     // Not a descriptor.
     INVALID_SYSTEM_SOCKET :: -1;
 
-    // The last system error code of a call mapped to OTHER (the design's
-    // net_last_system_error).
+    // The last system error code of a call mapped to OTHER, which
+    // net_last_system_error gives.
     last_other_error: s32 = 0;
 
     // Neither system needs anything started.
@@ -371,6 +371,8 @@
     // whose length is at length (its room on the way in, its size on the
     // way out). Interrupted, it tries again. With wait false, on a blocking
     // socket, it doesn't wait: WOULD_BLOCK when no connection is there.
+    // macOS gives an IPv6 connection the peer reset while it waited as a
+    // socket with no peer, its sockaddr empty: that is ABORTED.
     sys_accept :: (handle: SYSTEM_SOCKET, address: *void, length: *s32, wait: bool = true) -> SYSTEM_SOCKET, Net_Error {
         if !wait {
             stopped := sys_set_blocking(handle, false);
@@ -381,7 +383,15 @@
             wide: u32 = cast(u32) length.*;
             accepted := os_accept(handle, address, *wide);
             length.* = cast(s32) wide;
-            if accepted >= 0 { return accepted, .NONE; }
+            if accepted >= 0 {
+                #if OS == .MACOS {
+                    if wide == 0 {
+                        os_close(accepted);
+                        return INVALID_SYSTEM_SOCKET, .ABORTED;
+                    }
+                }
+                return accepted, .NONE;
+            }
             if system_error() == ERRNO_INTERRUPTED { continue; }
             return INVALID_SYSTEM_SOCKET, last_error();
         }
@@ -552,11 +562,31 @@
         return .NONE;
     }
 
-    // Sets an integer option.
+    // Sets an integer option. macOS gives EINVAL for any option of a stream
+    // that is over, both directions down, where the other systems take it:
+    // it is NONE there too, as there is nothing left for it to change.
     sys_set_option :: (handle: SYSTEM_SOCKET, level: s32, name: s32, value: s32) -> Net_Error {
         v := value;
-        if os_setsockopt(handle, level, name, *v, 4) != 0 { return last_error(); }
+        if os_setsockopt(handle, level, name, *v, 4) != 0 {
+            #if OS == .MACOS {
+                if system_error() == ERRNO_INVALID {
+                    if is_over(handle) { return .NONE; }
+                    return .INVALID;
+                }
+            }
+            return last_error();
+        }
         return .NONE;
+    }
+
+    #if OS == .MACOS {
+        // Whether handle is a stream that is over: getpeername gives EINVAL
+        // for that alone (a socket with no peer yet gives ENOTCONN).
+        is_over :: (handle: SYSTEM_SOCKET) -> bool {
+            storage: [16]u64;
+            length: u32 = 128;
+            return os_getpeername(handle, *storage[0], *length) != 0 && system_error() == ERRNO_INVALID;
+        }
     }
 
     // Reads an integer option.
@@ -605,35 +635,32 @@
 
     #if OS == .MACOS {
         // macOS's poll answers only the last of the entries that name one
-        // descriptor, and gives EINVAL for more entries than the program may
-        // have descriptors open. So the last entry of each descriptor asks
-        // for what all of its entries want, and the others are passed over,
+        // descriptor. So the last entry of each descriptor asks for what all
+        // of its entries want, and the others are passed over,
         // their handle made negative (-2 - handle, which part_repeated turns
         // back). An entry's returned is read by what its own item wants, so
         // one that asked for more says no more to it. True when a descriptor
         // was in more than one entry.
         //
         // Most calls repeat none, and are told so by one bit for each
-        // descriptor below JOIN_BITS; every pair of entries is compared only
-        // when a bit was set already, or a descriptor is above them.
-        JOIN_BITS :: 8192;
+        // descriptor, which those JOIN_BITS apart share: every pair of
+        // entries is compared only when a bit was set already. macOS's poll
+        // takes 10240 entries at most, so descriptors in a row share none.
+        JOIN_BITS :: 16384;
         join_repeated :: (entries: *System_Poll, count: int) -> bool {
             if count < 2 { return false; }
-            seen: [128]u64;
+            seen: [256]u64;
             repeated := false;
             for i: 0..count - 1 {
                 handle := cast(int) entries[i].handle;
                 if handle < 0 { continue; }
-                if handle >= JOIN_BITS {
-                    repeated = true;
-                    break;
-                }
+                word := (handle & (JOIN_BITS - 1)) >> 6;
                 bit := cast(u64) 1 << cast(u64) (handle & 63);
-                if (seen[handle >> 6] & bit) != 0 {
+                if (seen[word] & bit) != 0 {
                     repeated = true;
                     break;
                 }
-                seen[handle >> 6] |= bit;
+                seen[word] |= bit;
             }
             if !repeated { return false; }
 

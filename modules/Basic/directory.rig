@@ -249,8 +249,8 @@ list_directory :: (path: string, allocator: Allocator = context.allocator, loc: 
 
 // Appends name and a zero byte after it to gathered, list_directory's
 // builder of the names it lists, and gives true; gives false, appending
-// nothing, for . and .., which a listing leaves out. Both systems' listings
-// gather their names through it.
+// nothing, for . and .., which a listing leaves out. Every system's listing
+// gathers its names through it.
 gather_directory_name :: (gathered: *String_Builder, name: string) -> bool {
     if name == "." || name == ".." { return false; }
     append_string(gathered, name);

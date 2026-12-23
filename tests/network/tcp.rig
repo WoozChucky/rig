@@ -109,7 +109,7 @@ read_all :: (stream: Tcp_Stream, buffer: []u8) -> int, Net_Error {
     return got, Net_Error.NONE;
 }
 
-// The echo of the design: hello across, the endpoints agree, and a shutdown
+// An echo: hello across, the endpoints agree, and a shutdown
 // of the writing side reads as the end.
 echo :: (t: *Test_State, address: Address) {
     listener: Tcp_Listener;
@@ -496,9 +496,10 @@ test_out_of_range_arguments :: (t: *Test_State) #test {
 }
 
 // A connection the peer reset while it waited to be accepted is accepted,
-// on every system, and its first read is RESET; the listener goes on.
-test_reset_before_accept :: (t: *Test_State) #test {
-    listener, ok := listen_on(t, IPV4_LOOPBACK);
+// on every system, and its first read is RESET; or, on macOS over IPv6,
+// where the system gives it with no peer, ABORTED. The listener goes on.
+reset_before_accept :: (t: *Test_State, address: Address) {
+    listener, ok := listen_on(t, address);
     defer tcp_listener_close(*listener);
     if !ok { return; }
     where, error := local_endpoint(listener.socket);
@@ -513,11 +514,20 @@ test_reset_before_accept :: (t: *Test_State) #test {
     expect_equal(t, set_read_timeout(listener.socket, 5000), Net_Error.NONE);
     server, from, error3 := tcp_accept(listener);
     defer stream_close(*server);
-    if !expect_equal(t, error3, Net_Error.NONE) { return; }
-    buffer: [8]u8;
-    n, error4 := stream_read(server, view_of(*buffer[0], 8));
-    expect_equal(t, n, 0);
-    expect_equal(t, error4, Net_Error.RESET);
+    dropped := false;
+    #if OS == .MACOS { dropped = address.family == .IPV6; }
+    if dropped {
+        expect_equal(t, error3, Net_Error.ABORTED);
+        expect_equal(t, server.socket.stored, cast(u64) 0);
+    } else {
+        if !expect_equal(t, error3, Net_Error.NONE) { return; }
+        // An option set on it is no error, though it is over.
+        expect_equal(t, set_no_delay(server, true), Net_Error.NONE);
+        buffer: [8]u8;
+        n, error4 := stream_read(server, view_of(*buffer[0], 8));
+        expect_equal(t, n, 0);
+        expect_equal(t, error4, Net_Error.RESET);
+    }
 
     // The listener goes on.
     again, error5 := tcp_connect(where);
@@ -526,6 +536,14 @@ test_reset_before_accept :: (t: *Test_State) #test {
     next, from2, error6 := tcp_accept(listener);
     defer stream_close(*next);
     expect_equal(t, error6, Net_Error.NONE);
+}
+
+test_reset_before_accept_ipv4 :: (t: *Test_State) #test {
+    reset_before_accept(t, IPV4_LOOPBACK);
+}
+
+test_reset_before_accept_ipv6 :: (t: *Test_State) #test {
+    reset_before_accept(t, IPV6_LOOPBACK);
 }
 
 // After the peer's reset the stream has no peer: NOT_CONNECTED on Linux and

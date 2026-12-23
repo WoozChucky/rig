@@ -219,7 +219,7 @@ run_command :: (command: string, allocator: Allocator = context.allocator, loc: 
 // back, with loc, the place of the call unless given, as get_environment's
 // are. The copy is given back as the call returns, after the output's
 // memory is asked for, on every system, so an allocator sees the same calls
-// in the same order on both.
+// in the same order on each.
 run_command_with_output :: (command: string, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string, int {
     empty : string;
     if find_byte(command, 0) >= 0 { return empty, -1; }

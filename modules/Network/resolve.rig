@@ -5,8 +5,8 @@
 // DNS. It blocks until the system answers, and can't be polled: the system
 // gives no portable way to.
 //
-// What it answers is the same on every system where the design says so. A
-// numeric address ("127.0.0.1", "::1") is itself, with no lookup. An empty
+// What it answers for these is the same on every system. A numeric address
+// ("127.0.0.1", "::1") is itself, with no lookup. An empty
 // name, one with a zero byte, one longer than 255 bytes (a name can't be),
 // one with a byte of 0x80 or more, and one with a ":" that is not an address
 // are INVALID, rather than going to a system that would read them its own
@@ -16,9 +16,9 @@
 // forms ("127.1", "0x7f000001", "0177.0.0.1": one to four parts, each
 // digits or 0x and hex digits), with or without a dot at the end
 // ("1.2.3.4.", which glibc reads as 1.2.3.4), but that parse_address
-// refused is NOT_FOUND, with no lookup, since one system reads those and
-// the other doesn't: dotted decimal, exactly, is the one numeric form. The
-// name "invalid", and any name ending in ".invalid", in any case and with or
+// refused is NOT_FOUND, with no lookup, since the systems don't
+// agree on which they read: dotted decimal, exactly, is the one numeric
+// form. The name "invalid", and any name ending in ".invalid", in any case and with or
 // without a dot at the end, is NOT_FOUND with no lookup: RFC 6761 (6.4)
 // keeps that domain from ever existing, and asks that it be answered so
 // locally, so no query for it goes out on any network. A name the system

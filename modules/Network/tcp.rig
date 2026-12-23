@@ -11,9 +11,8 @@
 // A Tcp_Listener and a Tcp_Stream each hold a Socket (socket.rig); one that
 // is zeroed, closed or never opened gives INVALID from every call. Closing
 // takes a pointer, closes the system's handle and zeroes the handle, so
-// closing twice does nothing. The one name for both types the design hoped
-// for isn't possible, since Rig has no overloading: stream_close and
-// tcp_listener_close.
+// closing twice does nothing. That has a name for each type, stream_close and
+// tcp_listener_close, since Rig has no overloading.
 //
 // Every failure is a returned Net_Error, the same on every system. A peer
 // that ends its side in an orderly way is not one: stream_read gives 0 bytes
@@ -75,7 +74,8 @@ tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Erro
 // read timeout is the longest it waits (TIMED_OUT); a non-blocking listener
 // with no connection waiting gives WOULD_BLOCK. A connection the peer reset
 // while it waited is taken all the same, on every system, and its first
-// read gives RESET. ABORTED is for a connection the system itself dropped
+// read gives RESET; but macOS gives an IPv6 one with no peer, and that is
+// ABORTED. ABORTED is otherwise for a connection the system itself dropped
 // before it could be taken (ECONNABORTED, or Windows' WSAECONNRESET
 // from accept), which the systems give rarely; the listener goes on.
 tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {

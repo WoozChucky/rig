@@ -10,7 +10,8 @@
 
 // setsockopt, for the system's own SO_RCVTIMEO, which Network never sets
 // but a test does, to see whether a socket is blocking (waits_to_read); and
-// on Linux and macOS getrlimit and setrlimit, to let a test have more descriptors.
+// on Linux and macOS getrlimit and setrlimit, to let a test have more
+// descriptors.
 #if OS == .WINDOWS {
     winsock :: #system_library "ws2_32";
     test_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign winsock "setsockopt";
