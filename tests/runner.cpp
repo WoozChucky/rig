@@ -6364,17 +6364,18 @@ static const Command_Case COMMAND_CASES[] = {
 // CHECK_CASES' "-o --stdin-for" case would build in the repository's root if
 // rig took --stdin-for for -o's name: that case can't aim it into
 // .build/tests, as the others aim theirs, since the word is the name. On
-// Windows the linker writes a PDB beside it, there too. Each is removed
-// before the case runs, so a last run's doesn't count; writing one fails the
-// case, and the ones in the root are removed again, so none is left there.
+// Windows the linker writes a PDB beside it, there too, and on macOS there
+// is its .dSYM, a directory. Each is removed before the case runs, so a last
+// run's doesn't count; writing one fails the case, and the ones in the root
+// are removed again, so none is left there.
 static String command_test(Arena *a, String rig, const Command_Case *c) {
     remove(".build/tests/output.RIG");  // what the last case must not write
 #ifdef _WIN32
     const char *strays[] = {"--stdin-for.exe", "--stdin-for.pdb"};
 #else
-    const char *strays[] = {"--stdin-for"};
+    const char *strays[] = {"--stdin-for", "--stdin-for.dSYM"};
 #endif
-    for (const char *stray : strays) remove(stray);
+    for (const char *stray : strays) os_remove_tree(str(stray));
     Array<String> argv = {};
     array_add(&argv, rig);
     for (s64 i = 0; i < 9 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
@@ -6386,7 +6387,7 @@ static String command_test(Arena *a, String rig, const Command_Case *c) {
     String wrote = {};
     for (const char *stray : strays) {
         if (!os_file_exists(str(stray))) continue;
-        remove(stray);
+        os_remove_tree(str(stray));
         wrote = wrote.count ? string_printf(a, STR_FMT " and %s", STR_ARG(wrote), stray) : str(stray);
     }
     if (wrote.count) return string_printf(a, "rig wrote " STR_FMT, STR_ARG(wrote));
@@ -12694,6 +12695,75 @@ static String output_directory_made_test(Arena *a, String rig, bool workspace) {
     return expect_result(a, "the program", &ran, 0, str("made\n"), {});
 }
 
+// The UUID the linker gave the program or the .dSYM at `path`, by which a
+// debugger pairs the two (dwarfdump --uuid's second word), or {} with *why.
+static String macos_uuid(Arena *a, String path, String *why) {
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dwarfdump"));
+    array_add(&argv, str("--uuid"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), path, false));
+    Process_Result r = {};
+    bool started = run(a, argv, {}, &r, why);
+    array_free(&argv);
+    if (!started) return {};
+    String said = str("UUID: ");
+    if (r.exit_code != 0 || r.out.count < said.count + 36 || !starts_with(r.out, "UUID: ")) {
+        *why = string_printf(a, "dwarfdump --uuid " STR_FMT " said " STR_FMT STR_FMT, STR_ARG(path), STR_ARG(r.out),
+                             STR_ARG(r.err));
+        return {};
+    }
+    return string_slice(r.out, said.count, 36);
+}
+
+// On macOS, rig build main.rig -o "out dir/-x" --quiet in .build/tests/dsym
+// (emptied first): beside the program, whose name is an option's to
+// dsymutil, there must be -x.dSYM, with the program's UUID. Another main.rig
+// built to the same name must replace it: a new UUID, the program's again.
+// And with a file where the .dSYM goes, the build must exit 1 saying so,
+// the file left as it was.
+static String dsym_test(Arena *a, String rig) {
+    String dir = str(".build/tests/dsym");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    String source = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/out dir/-x", STR_ARG(dir));
+    String dsym = string_printf(a, STR_FMT ".dSYM", STR_ARG(program));
+    String inside = string_printf(a, STR_FMT "/Contents/Resources/DWARF/-x", STR_ARG(dsym));
+    const char *sources[] = {"main :: () { }\n", "f :: () -> int { return 1; }\nmain :: () { x := f(); }\n"};
+    String before = {};
+    for (const char *text : sources) {
+        if (!write_test_file(source, str(text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+        Process_Result built = {};
+        if (!build_quietly_into(a, rig, dir, "out dir/-x", &built, &why)) return why;
+        why = expect_result(a, "rig build", &built, 0, {}, {});
+        if (why.count) return why;
+        if (!os_file_exists(inside)) return string_printf(a, "no " STR_FMT " was made", STR_ARG(inside));
+        String of_program = macos_uuid(a, program, &why);
+        if (why.count) return why;
+        String of_dsym = macos_uuid(a, dsym, &why);
+        if (why.count) return why;
+        if (!string_eq(of_program, of_dsym)) {
+            return string_printf(a, "the program's UUID is " STR_FMT ", its .dSYM's " STR_FMT, STR_ARG(of_program),
+                                 STR_ARG(of_dsym));
+        }
+        if (string_eq(of_program, before)) return str("two programs have one UUID, so the .dSYM may be the first's");
+        before = of_program;
+    }
+    if (!os_remove_tree(dsym) || !write_test_file(dsym, str("a file\n"))) {
+        return string_printf(a, "couldn't put a file at " STR_FMT, STR_ARG(dsym));
+    }
+    Process_Result refused = {};
+    if (!build_quietly_into(a, rig, dir, "out dir/-x", &refused, &why)) return why;
+    why = expect_result(a, "rig build with a file at the .dSYM's name", &refused, 1, {},
+                        str("rig: error: couldn't write 'out dir/-x.dSYM': cannot create bundle: Not a directory\n"
+                            "rig: error: linking failed\n"));
+    if (why.count) return why;
+    String left = {};
+    if (!os_read_file(a, dsym, &left) || !string_eq(left, str("a file\n"))) return str("the file at the .dSYM's name was changed");
+    return {};
+}
+
 // Removes output_directory_spaced_test's directories "d " and "d \e " in
 // `dir`, by their names with a '/' after them, as that keeps their spaces,
 // the inner one first: os_remove_tree goes into a directory by the names it
@@ -17438,6 +17508,10 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, false)); });
     add_test(&list, "a workspace's output_name in directories that aren't there makes them", "one-off",
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, true)); });
+    if (HOST_IS_MACOS) {
+        add_test(&list, "rig build writes the program's .dSYM beside it, again at each build", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, dsym_test(a, runner_rig)); });
+    }
     if (HOST_IS_WINDOWS) {
         add_test(&list, "rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
                  "one-off", [](Job *job, Arena *a) { job_report(job, output_directory_spaced_test(a, runner_rig)); });

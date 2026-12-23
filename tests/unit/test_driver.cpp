@@ -1019,6 +1019,19 @@ TEST(program_writes_lists_program_pdb_and_copies) {
         CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
     }
     array_free(&list);
+    // macOS writes a .dSYM beside the program, listed where Windows' PDB is.
+    list = program_writes(&a, string_printf(&a, STR_FMT "/out/game", STR_ARG(dir)), object, libraries,
+                          TARGET_MACOS_ARM64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) {
+        CHECK(list[0].kind == WRITTEN_PROGRAM);
+        CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game");
+        CHECK(list[1].kind == WRITTEN_DSYM);
+        CHECK_STR(written_text(&a, dir, list[1]), "dSYM D/out/game.dSYM");
+        CHECK(list[2].kind == WRITTEN_COPY);
+        CHECK(list[3].kind == WRITTEN_OBJECT);
+    }
+    array_free(&list);
     // The PDB is named as the linker names it (link_pdb_path): .exe in any
     // case gives way to .pdb.
     list = program_writes(&a, string_printf(&a, STR_FMT "/out/GAME.EXE", STR_ARG(dir)), object, libraries,
@@ -1093,6 +1106,26 @@ TEST(written_clash_folds_names_by_their_own_volume) {
     arena_free(&a);
 }
 #endif
+
+TEST(written_clash_says_a_dsym) {
+    // A .dSYM is said as a PDB is: a later workspace's program over an
+    // earlier one's, and a library's copy over the program's own.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_says_a_dsym");
+    Array<Written_File> earlier =
+        written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "p", nullptr}, {WRITTEN_DSYM, "p.dSYM", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.dSYM", nullptr}}), {}),
+              "its program 'D/p.dSYM' would replace the dSYM of workspace 'one'");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q", nullptr},
+                             {WRITTEN_DSYM, "q.dSYM", nullptr},
+                             {WRITTEN_COPY, "q.dSYM", "lib/q.dSYM"}}),
+                    {}),
+              "the library copy 'D/q.dSYM' would replace the program's dSYM");
+    array_free(&earlier);
+    arena_free(&a);
+}
 
 TEST(written_clash_says_each_pair) {
     // Each kind of file over each kind an earlier workspace wrote, said

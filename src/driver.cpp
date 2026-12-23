@@ -1069,7 +1069,7 @@ static int build_executable(Compilation *c, String name, String executable, bool
 // What a file a program writes is (spec 7.9, 10.1): its executable, its
 // PDB beside it on Windows, a copy of one of its libraries beside it, or
 // its object in .build.
-enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_COPY, WRITTEN_OBJECT };
+enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_DSYM, WRITTEN_COPY, WRITTEN_OBJECT };
 
 // A file a program writes (program_writes). A workspace's are kept once it
 // has built, in the build program's arena while the workspaces are built,
@@ -1079,16 +1079,18 @@ enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_COPY, WRITTEN_OBJECT }
 // after the other.
 struct Written_File {
     Written_Kind kind;
-    String path;       // as the program writes it: the executable, link_pdb_path's, library_copy_target's, the object
+    String path;       // as the program writes it: the executable, link_pdb_path's or link_dsym_path's,
+                       // library_copy_target's, the object
     String file;       // a copy's library file, absolute; {} for the others
     String workspace;  // the workspace's name, as given; {} until it is kept
 };
 
-// Kind k as a message says it: "program", "PDB", "library copy" or
+// Kind k as a message says it: "program", "PDB", "dSYM", "library copy" or
 // "object".
 static const char *written_kind_name(Written_Kind k) {
     if (k == WRITTEN_PROGRAM) return "program";
     if (k == WRITTEN_PDB) return "PDB";
+    if (k == WRITTEN_DSYM) return "dSYM";
     if (k == WRITTEN_OBJECT) return "object";
     return "library copy";
 }
@@ -1097,18 +1099,20 @@ static const char *written_kind_name(Written_Kind k) {
 // through a link there, and into a file that has other names too (a hard
 // link), rather than as a new file put at that name: LLVM opens the object
 // and writes it in place (LLVMTargetMachineEmitToFile), and so does
-// write_library_copy on Windows (os_write_file). The linkers write the
+// write_library_copy on Windows (os_write_file), and dsymutil writes into
+// the directory a link at the .dSYM's name leads to. The linkers write the
 // program, and lld-link the PDB, beside the path and rename that over it,
 // as write_library_copy does on Linux, so a link at the path is replaced,
 // and the file it led to, or the file another name has, is left as it was.
 static bool written_through(Written_Kind k) {
-    return k == WRITTEN_OBJECT || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
+    return k == WRITTEN_OBJECT || k == WRITTEN_DSYM || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
 }
 
 // The files a program written as `executable` for target t, linking
 // `libraries` as choose_linking chose them, with its object at `object`,
 // writes, in this order: the executable; on Windows its PDB, named as the
-// linker names it (link_pdb_path); each library's copy beside it
+// linker names it (link_pdb_path), and on macOS its .dSYM (link_dsym_path),
+// a directory; each library's copy beside it
 // (library_copy_target), in the libraries' order, leaving out those that
 // copy_libraries skips, by the same test, a copy whose target is its
 // library's own file (load_same_file, the file being there): the program
@@ -1122,6 +1126,7 @@ static Array<Written_File> program_writes(Arena *a, String executable, String ob
     Array<Written_File> list = {};
     array_add(&list, {WRITTEN_PROGRAM, executable, {}, {}});
     if (t == TARGET_WINDOWS_X64) array_add(&list, {WRITTEN_PDB, link_pdb_path(a, executable), {}, {}});
+    if (t == TARGET_MACOS_ARM64) array_add(&list, {WRITTEN_DSYM, link_dsym_path(a, executable), {}, {}});
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
@@ -1256,7 +1261,7 @@ static bool same_written_path(Arena *a, String x, bool through, String y, bool f
 //     way:
 //       the program would be written to 'lib/shared.dll', which is a file it links
 //       the program's object would be written to '.build/helper.o', which is a file it links
-//   - one of its copies over its own program or PDB, which copy_libraries
+//   - one of its copies over its own program, PDB or dSYM, which copy_libraries
 //     would replace once the linker had written them:
 //       the library copy 'out/shared.dll' would replace the program
 //       the library copy 'out/shared.dll' would replace the program's PDB
@@ -1303,10 +1308,13 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
     for (s64 i = 0; i < own.count; i++) {
         if (own[i].kind != WRITTEN_COPY) continue;
         for (s64 j = 0; j < own.count; j++) {
-            if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB) continue;
+            if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB && own[j].kind != WRITTEN_DSYM) continue;
             if (!same_written_path(a, own[i].path, written_through(WRITTEN_COPY), own[j].path, false)) continue;
             *error = string_printf(a, "the library copy '" STR_FMT "' would replace the program%s",
-                                   STR_ARG(own[i].path), own[j].kind == WRITTEN_PDB ? "'s PDB" : "");
+                                   STR_ARG(own[i].path),
+                                   own[j].kind == WRITTEN_PDB    ? "'s PDB"
+                                   : own[j].kind == WRITTEN_DSYM ? "'s dSYM"
+                                                                 : "");
             return true;
         }
     }

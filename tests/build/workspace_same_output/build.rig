@@ -6,12 +6,14 @@
 // output name, so both would be one. Upper's SAME is first's same on
 // Windows and macOS, where a name's case doesn't matter, and another file
 // on Linux, where it builds. Pdb's program y.pdb would be debugged's PDB on
-// Windows; the others write no PDB, and it builds there. Other's sub/same is a file of
-// its own. Broken passes the check, its output z being nobody's yet, and
-// then its top-level #run fails, so it wrote nothing. Unlinked passes it
-// too, and gets past its #runs, but its link fails, as it calls a C
-// function no library has: a workspace that failed keeps no files, however
-// far it got, so after, writing z, builds.
+// Windows; the others write no PDB, and it builds there. Dsym's program
+// y.dSYM would be debugged's dSYM on macOS alone, a directory that's there
+// by then, and beside's dSYM would be bundle's program; elsewhere all build.
+// Other's sub/same is a file of its own. Broken passes the check, its
+// output z being nobody's yet, and then its top-level #run fails, so it
+// wrote nothing. Unlinked passes it too, and gets past its #runs, but its
+// link fails, as it calls a C function no library has: a workspace that
+// failed keeps no files, however far it got, so after, writing z, builds.
 #import "Compiler";
 
 ws :: (name: string, output: string, file: string) {
@@ -30,6 +32,9 @@ ws :: (name: string, output: string, file: string) {
     ws("upper", "SAME", "two.rig");
     ws("debugged", "y", "one.rig");
     ws("pdb", "y.pdb", "two.rig");
+    ws("dsym", "y.dSYM", "two.rig");
+    ws("bundle", "w.dSYM", "two.rig");
+    ws("beside", "w", "two.rig");
     ws("other", "sub/same", "two.rig");
     ws("broken", "z", "broken.rig");
     ws("unlinked", "z", "unlinked.rig");

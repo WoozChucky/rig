@@ -85,6 +85,10 @@ String link_pdb_path(Arena *a, String output) {
     return string_printf(a, STR_FMT ".pdb", STR_ARG(stem));
 }
 
+String link_dsym_path(Arena *a, String output) {
+    return string_printf(a, STR_FMT ".dSYM", STR_ARG(output));
+}
+
 Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
                                    Array<Link_Library> libraries, String output) {
     Array<String> argv = {};
