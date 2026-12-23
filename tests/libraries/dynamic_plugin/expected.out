@@ -1,0 +1,6 @@
+3 + 4 = 7
+3 + -5 = -2
+a symbol it hasn't is null: true
+the first reference given back: true
+the same library, called 2 times
+the second given back: true
