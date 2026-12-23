@@ -1,0 +1,6 @@
+breakpoint set --file hiding.rig --line 8
+breakpoint set --file hiding.rig --line 10
+run
+expression -- g
+continue
+expression -- g

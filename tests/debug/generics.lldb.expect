@@ -1,0 +1,22 @@
+generics`pick(result$=0x
+context=0x
+a=0x
+b=0x
+first=false) at generics.rig:20
+-> 20
+chosen := b;
+generics`pick(T = Vec2) + 
+at generics.rig:20
+(Vec2) $1 = (x = 1, y = 2)
+generics`ring(result$=0x
+context=0x
+) at generics.rig:26
+-> 26
+r: [N]T;
+generics`ring(N = 2, T = int) + 
+at generics.rig:26
+generics`pick(context=0x
+a=3, b=4, first=true) at generics.rig:20
+-> 20
+chosen := b;
+!error:

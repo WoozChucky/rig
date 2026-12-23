@@ -1,0 +1,25 @@
+breakpoint set --file implicit_context.rig --line 21
+breakpoint set --file implicit_context.rig --line 23
+run
+expression -- context == &default_context
+expression -- context->allocator.proc
+continue
+expression -- context == &other
+expression -- twice(context, 3)
+breakpoint set --shlib implicit_context --name "twice"
+continue
+frame variable --no-locals
+expression -- Context *$inner = context
+up
+expression -- $inner == &other
+breakpoint delete --force
+breakpoint set --file implicit_context.rig --line 14
+breakpoint set --file implicit_context.rig --line 16
+continue
+frame variable --no-args
+expression -- twice(&default_context, 3)
+expression -- halve(8)
+continue
+expression -- context == &default_context
+next
+expression -- context

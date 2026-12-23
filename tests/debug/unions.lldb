@@ -1,0 +1,15 @@
+breakpoint set --file unions.rig --line 43
+run
+expression -- v
+frame variable -T v
+expression -- e
+frame variable -T e
+expression -- e.key.code
+expression -- e.mouse
+expression -- w
+frame variable -T w
+expression -- w.hi
+expression -- deep
+frame variable -T deep
+expression -- deep.b
+expression -- deep.c

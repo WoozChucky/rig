@@ -1,0 +1,88 @@
+aggregates`make(result$=0x
+context=0x
+n=5) at aggregates.rig:20
+-> 20
+p := Pair.{n, n + 1};
+(Pair *) $0 = 0x
+aggregates`main at aggregates.rig:51
+-> 51
+l := little(7);
+(Pair) $1 = (a = 5, b = 6)
+aggregates`little(result$=0x
+context=0x
+n=7) at aggregates.rig:25
+-> 25
+s := Small.{n, n + 2};
+aggregates`main at aggregates.rig:52
+-> 52
+w := name(1);
+(Small) $2 = (a = 7, b = 9)
+aggregates`name(result$=0x
+context=0x
+n=1) at aggregates.rig:30
+-> 30
+if n == 1 { return "one"; }
+aggregates`main at aggregates.rig:53
+-> 53
+b := both(3);
+(string) $3 = (count = 3, data = "one")
+aggregates`both(result$=0x
+context=0x
+n=3) at aggregates.rig:35
+-> 35
+a : [2]int = .[n, n * 2];
+aggregates`main at aggregates.rig:54
+-> 54
+s := sum(q);
+(long[2]) $4 = ([0] = 3, [1] = 6)
+aggregates`sum(context=0x
+p=0x
+) at aggregates.rig:40
+-> 40
+s := p.a + p.b;
+(Context *) context = 0x
+(Pair *) p = 0x
+(long) $5 = 5
+(long) $6 = 6
+(Pair) $7 = (a = 5, b = 6)
+(long) $8 = 8
+Return value: (long) $9 = 11
+aggregates`main at aggregates.rig:54
+-> 54
+s := sum(q);
+(long) $10 = 11
+(Pair) $11 = (a = 7, b = 8)
+(long[2]) $12 = ([0] = 4, [1] = 8)
+aggregates`words(context=0x
+) at aggregates.rig:64
+-> 64
+total := new + this;
+(long) $13 = 1
+(long) $14 = 2
+(long) $15 = 6
+aggregates`main at aggregates.rig:56
+-> 56
+words();
+(Pair) $16 = (a = 3, b = 4)
+(Pair) $17 = (a = 6, b = 9)
+(long) $18 = 12
+(Pair) $19 = (a = 4, b = 5)
+aggregates`pairs(result$1=0x
+result$2=0x
+context=0x
+n=2) at aggregates.rig:68
+-> 68
+p := Pair.{n, n + 1};
+aggregates`pairs(result$1=0x
+result$2=0x
+context=0x
+n=2) at aggregates.rig:68
+aggregates`split(result$=0x
+context=0x
+n=4) at aggregates.rig:73
+-> 73
+p := Pair.{n, n + 1};
+aggregates`split(result$=0x
+context=0x
+n=4) at aggregates.rig:73
+!error:

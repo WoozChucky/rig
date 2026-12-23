@@ -1,0 +1,59 @@
+operators`operator-(Vec(2), Vec(2)) at operators.rig:48
+operators`operator+=(*Vec2, Vec2) at operators.rig:68
+operators`operator+(Vec2, Vec2) at operators.rig:31
+operators`operator*(Vec2, int) at operators.rig:36
+operators`operator<(Vec2, Vec2) at operators.rig:41
+operators`operator-(Vec2, [2]int) at operators.rig:73
+operators`operator*(result$=0x
+context=0x
+v=0x
+s=2) at operators.rig:37
+-> 37
+r := Vec2.{v.x * s, v.y * s};
+operators`operator*(Vec2, int) + 
+at operators.rig:37
+operators`operator*(result$=0x
+context=0x
+v=0x
+s=2) at operators.rig:37
+operators`main at operators.rig:57
+(Vec2 *) result$ = 0x
+(Context *) context = 0x
+(Vec2 *) v = 0x
+(long) s = 2
+(Vec2) $1 = (x = 4, y = 6)
+operators`operator<(Vec2, Vec2)(context=0x
+a=0x
+b=0x
+) at operators.rig:42
+-> 42
+r := a.x < b.x && a.y < b.y;
+operators`operator<(Vec2, Vec2) + 
+at operators.rig:42
+operators`operator-(result$=0x
+context=0x
+a=0x
+b=0x
+), Vec(2)) at operators.rig:49
+-> 49
+r: Vec(N);
+operators`operator-(Vec(2), Vec(2)) + 
+at operators.rig:49
+operators`operator+=(context=0x
+a=0x
+b=0x
+) at operators.rig:69
+-> 69
+a.x = a.x + b.x;
+operators`operator+=(*Vec2, Vec2) + 
+at operators.rig:69
+operators`operator-(result$=0x
+context=0x
+a=0x
+b=0x
+) at operators.rig:74
+-> 74
+r := Vec2.{a.x - b[0], a.y - b[1]};
+operators`operator-(Vec2, [2]int) + 
+at operators.rig:74
+!error:

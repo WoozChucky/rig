@@ -1,0 +1,55 @@
+tagged_unions`main at tagged_unions.rig:37
+-> 37
+putchar(10);
+(Shape) $0 = {
+tag = circle
+circle = {
+r = 3
+rect = {
+w = 3
+(Shape) s = {
+((unnamed enum)) tag = circle
+((anonymous union))  = {
+(Circle) circle = {
+(float) r = 3
+(Rect) rect = {
+(float) w = 3
+(Circle) $1 = (r = 3)
+(Event) $2 = {
+tag = quit
+= (key = 0)
+(float) $3 = 3
+(Circle) $4 = (r = 3)
+(Token) $5 = {
+tag = tag
+= (word = 5, tag$ = 5)
+(Token) k = {
+((unnamed enum)) tag = tag
+((anonymous union))  = {
+(int) word = 5
+(int) tag$ = 5
+((unnamed enum)) $6 = tag
+(int) $7 = 5
+tagged_unions`main at tagged_unions.rig:44
+-> 44
+putchar(10);
+(float) $8 = 6
+(float) $9 = 5
+(float) $10 = 6
+((unnamed enum)) $11 = rect
+tagged_unions`main at tagged_unions.rig:47
+-> 47
+if s == {
+tagged_unions`main at tagged_unions.rig:51
+-> 51
+putchar(10);
+(float) $12 = 6
+tagged_unions`main at tagged_unions.rig:55
+-> 55
+putchar(10);
+use of undeclared identifier 'it'
+!-> 48
+!-> 49
+!-> 50
+!parsing error
+!interrupted

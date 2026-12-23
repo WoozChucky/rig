@@ -1,0 +1,17 @@
+breakpoint set --shlib module_scopes --name "helper"
+run
+bt
+expression -- *shapes_color
+frame variable -T shapes_color
+expression -- *shapes_node
+expression -- *shapes_node2
+expression -- box_s->held
+expression -- box_p->held
+expression -- shapes_holder.items.data->r2
+image lookup --regex --name "^(helper|measure|operator)" module_scopes
+continue
+bt 1
+expression -- *paint_color
+expression -- *paint_node
+expression -- paint_view.data->r
+continue

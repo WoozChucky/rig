@@ -1,0 +1,13 @@
+image lookup --regex --name "^widen" modify
+breakpoint set --shlib modify --func-regex "^widen\(T = int\)$"
+run
+image lookup --address `$pc`
+frame variable --no-locals
+continue
+continue
+breakpoint delete --force
+breakpoint set --file modify.rig --line 32
+run
+frame variable -T b
+expression -- b
+continue

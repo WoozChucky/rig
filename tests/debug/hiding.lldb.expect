@@ -1,0 +1,8 @@
+hiding`main at hiding.rig:8
+-> 8
+y := g;
+(long) $0 = 5
+hiding`main at hiding.rig:10
+-> 10
+y = g + y;
+(long) $1 = 10

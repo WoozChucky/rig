@@ -1,0 +1,27 @@
+breakpoint set --file tagged_unions.rig --line 37
+run
+# --raw, as lldb has a summary of its own for any type named Rect, the Mac's
+# old one, and fails to write this one with it.
+expression --raw -- s
+frame variable --raw -T s
+expression -- s.circle
+expression -- e
+expression -- it->r
+expression -- *it
+expression -- k
+frame variable -T k
+expression -- k.tag
+expression -- k.tag$
+breakpoint set --file tagged_unions.rig --line 44
+continue
+expression -- it->w
+expression -- it->h
+expression -- s.rect.w
+expression -- s.tag
+breakpoint set --file tagged_unions.rig --line 47
+continue
+next
+expression -- it->w
+breakpoint set --file tagged_unions.rig --line 55
+continue
+expression -- it

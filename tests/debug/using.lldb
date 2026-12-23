@@ -1,0 +1,11 @@
+breakpoint set --file using.rig --line 26
+breakpoint set --file using.rig --line 33
+run
+expression -- p
+expression -- p.entity.position.x
+expression -- p.position
+expression -- s.transform->x
+continue
+expression -- e->position
+expression -- *e
+expression -- position

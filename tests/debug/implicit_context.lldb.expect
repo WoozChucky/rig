@@ -1,0 +1,34 @@
+implicit_context`main at implicit_context.rig:21
+-> 21
+other := context;
+(bool) $0 = true
+(void *(*)(Context *, Allocator_Mode, long, long, void *, void *)) $1 = 0x
+(implicit_context`heap_allocator_proc at module.rig:86)
+implicit_context`main at implicit_context.rig:23
+-> 23
+n := twice(4);
+(bool) $2 = true
+(long) $3 = 6
+implicit_context`twice(context=0x
+n=4) at implicit_context.rig:9
+-> 9
+t := n * 2;
+(Context *) context = 0x
+(long) n = 4
+implicit_context`main at implicit_context.rig:23
+-> 23
+n := twice(4);
+(bool) $4 = true
+implicit_context`callback at implicit_context.rig:14
+-> 14
+y := 1;
+(long) $5 = 6
+(long) $6 = 4
+implicit_context`callback at implicit_context.rig:16
+-> 16
+x := twice(y);
+(bool) $7 = true
+implicit_context`callback at implicit_context.rig:18
+-> 18
+use of undeclared identifier 'context'
+!interrupted

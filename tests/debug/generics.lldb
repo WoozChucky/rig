@@ -1,0 +1,24 @@
+breakpoint set --shlib generics --func-regex "^ring\(N = 2, T = int\)$"
+breakpoint set --shlib generics --func-regex "^pick\(T = Vec2\)$"
+run
+image lookup --address `$pc`
+expression -- *a
+continue
+image lookup --address `$pc`
+breakpoint list --brief
+breakpoint delete --force
+breakpoint set --file generics.rig --line 20
+run
+image lookup --address `$pc`
+frame variable --no-locals
+continue
+image lookup --address `$pc`
+continue
+breakpoint delete --force
+breakpoint set --shlib generics --func-regex "^pick\("
+run
+image lookup --address `$pc`
+continue
+image lookup --address `$pc`
+continue
+breakpoint set --shlib generics --name "pick"

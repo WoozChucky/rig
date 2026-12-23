@@ -330,8 +330,8 @@
 // libgreet.so on Linux, libgreet.dylib on macOS) and no other library; the program, run by its
 // absolute path from the repository's root, so only its own directory can hold
 // its libraries, must print NAME/expected.out and exit with NAME/expected.exit
-// (0 without one). A case with a debugger script, NAME/debug.gdb and
-// NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
+// (0 without one). A case with a debugger script, NAME/debug.gdb,
+// NAME/debug.lldb and NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
 // then has each build's program run under the host's debugger, as the
 // debugger tests below run theirs, with the absolute paths of the script and
 // the program, and what it prints must hold NAME/debug.gdb.expect or
@@ -1015,7 +1015,7 @@
 #include "../src/lsp_index.cpp"
 
 // The host's suffixes of an executable and an object file, and its
-// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
+// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb, NAME.lldb):
 // the debugger tests' and the tests/libraries cases' (both in the header).
 #ifdef _WIN32
 static const char *EXE = ".exe";
@@ -10216,7 +10216,7 @@ static String run_under_debugger(Arena *a, String script, String program, String
                                  bool *skipped);
 
 // Whether the program `name` of `place` (a project's tests/) has a
-// debugger script, for either host's debugger: NAME.gdb or NAME.cdb.
+// debugger script, for any host's debugger: NAME.gdb, NAME.lldb or NAME.cdb.
 static bool has_debugger_script(Arena *a, const Program_Dir *place, String name) {
     return os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
            os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
@@ -10224,7 +10224,7 @@ static bool has_debugger_script(Arena *a, const Program_Dir *place, String name)
 
 // The project program `name` of `place` (a project's tests/), which has a
 // debugger script (has_debugger_script), built by run_test, run under the
-// host's debugger with the host's script, NAME.gdb or NAME.cdb, what it
+// host's debugger with the host's script, NAME.gdb, NAME.lldb or NAME.cdb, what it
 // prints held to the script's .expect, as a tests/debug program's is
 // (run_under_debugger). {} when it holds, otherwise why not; with *skipped
 // set when the debugger can't be started and isn't required.
@@ -16880,8 +16880,8 @@ static void add_spec_tests(Job_List *list, s64 fetched) {
 
 // --- Debugger tests ----------------------------------------------------------
 //
-// See the header: tests/debug/NAME.rig run under gdb or cdb, with what the
-// debugger prints held to NAME.gdb.expect or NAME.cdb.expect. A
+// See the header: tests/debug/NAME.rig run under the host's debugger, with what
+// it prints held to NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect. A
 // tests/libraries case with a debugger script runs its programs under the
 // debugger the same way, with read_debugger_expectations and
 // run_under_debugger (case_debug_test).

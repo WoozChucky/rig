@@ -1,0 +1,72 @@
+basic_generic`table_set(context=0x
+table=0x
+key=0x
+value=36, loc=0x
+) at table.rig:
+key_hash := hash(key);
+basic_generic`table_set(K = string, V = int) + 
+at table.rig:
+basic_generic`table_set(context=0x
+table=0x
+key=0x
+value=36, loc=0x
+) at table.rig:
+basic_generic`main at basic_generic.rig:30
+(Basic::Table(string, int)) *table = {
+(long) count = 0
+(long) removed = 0
+(long) capacity = 0
+(Basic::Table_Entry(string, int) *) entries = NULL
+(Allocator) allocator = {
+(void *(*)(Context *, Allocator_Mode, long, long, void *, void *)) proc = 0x0000000000000000
+(void *) data = 0x0000000000000000
+(string) $1 = (count = 3, data = "ada")
+basic_generic`hash(context=0x
+key=0x
+) at table.rig:
+return hash_bytes(key.data, key.count);
+basic_generic`hash(T = string) + 
+at table.rig:
+basic_generic`hash(context=0x
+key=0x
+) at table.rig:
+basic_generic`table_set(context=0x
+table=0x
+key=0x
+value=36, loc=0x
+) at table.rig:
+(string) $3 = (count = 3, data = "ada")
+basic_generic`sort(context=0x
+items=0x
+less=(basic_generic`less_int at sort.rig:
+allocator=0x
+loc=0x
+) at sort.rig:
+count := items.count;
+basic_generic`sort(T = int) + 
+at sort.rig:
+(long) $5 = 3
+basic_generic`min(context=0x
+a='\x03', b='\x04') at math.rig:
+if b < a { return b; }
+basic_generic`min(T = u8) + 
+at math.rig:
+Return value: (unsigned char) $7 = '\x03'
+basic_generic`main at basic_generic.rig:33
+-> 33
+small := min(cast(u8) 3, 4);
+basic_generic`sqrt(context=0x
+x=2) at math.rig:
+#if T == float32 { return c_sqrtf(x); } else { return c_sqrt(x); }
+basic_generic`sqrt(T = float64) + 
+at math.rig:
+(double) $9 = 2
+basic_generic`binary_search(context=0x
+items=0x
+key=2, compare=(basic_generic`compare_int at sort.rig:
+at sort.rig:
+count := items.count;
+basic_generic`binary_search(T = int, K = int) + 
+at sort.rig:
+(long) $11 = 2
+!error:
