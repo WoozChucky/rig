@@ -108,7 +108,14 @@ jobs:
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
 
+      # lldb may start a program without someone at the screen to allow it
+      # only with the system's developer mode on.
+      - name: Developer mode
+        run: sudo DevToolsSecurity -enable
+
       - name: End-to-end tests
+        env:
+          RIG_DEBUGGER_TESTS: required
         run: bin/run-tests
 
   # The same build's tests on a system with glibc's shared libraries

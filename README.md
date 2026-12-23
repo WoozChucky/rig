@@ -100,7 +100,7 @@ total 20, dearest: cheese
 - **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
 - **Libraries:** `rig get https://github.com/OWNER/REPO@TAG` locks a library and its own dependencies in `rig.lock` by their files' checksums, `rig fetch` fills the cache over HTTPS, `rig vendor` copies them into the project, and builds stay offline. The first libraries in repositories of their own are [rig-json](https://github.com/WoozChucky/rig-json), for JSON, and [rig-utf8](https://github.com/WoozChucky/rig-utf8), which it uses.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.
-- **Debug information in every build:** a PDB or DWARF, for gdb, cdb, Visual Studio and VS Code.
+- **Debug information in every build:** a PDB or DWARF, for gdb, lldb, cdb, Visual Studio and VS Code.
 
 The full list, with examples, is on [the website's Features page](https://woozchucky.github.io/rig/features).
 
