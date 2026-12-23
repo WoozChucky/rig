@@ -4,7 +4,7 @@
 
 **Goal:** An `#if` in column 1 among the fields of a struct, or the members of a union or an enum, that has its `}` gives one error, the one the indented `#if` has. The type's own `}` closes it. When that `}` is missing, the `#if` is still the next top-level declaration, with one error.
 
-**Architecture:** Parser only (`src/parser.cpp`). One new function, `type_close`, finds the `}` that closes the type, or says it is missing. It uses the brace count #365 added (`Parser.closes`) and a walk to that `}`. `braced_next`, which every struct, union and enum asks before each field or member, uses it for an `#if`: with the `}` there, the `#if` is refused and the type is given up, up to its `}`.
+**Architecture:** Parser only (`src/parser.cpp`). One new function, `type_close`, finds the `}` that closes the type, or says it is missing. It uses the brace count #365 added (`Parser.closes`), a second one like it that stops at a declaration only the top level has (`closes_before_declaration`), and a walk to that `}`. `braced_next`, which every struct, union and enum asks before each field or member, uses it for an `#if`: with the `}` there, the `#if` is refused and the type is given up, up to its `}`.
 
 **Tech Stack:** C++ (unity build, `build.bat` / `build.sh`), Rig tests (`tests/errors`, `tests/unit/test_parser.cpp`).
 
@@ -36,7 +36,7 @@
 
 1. **The rule.** An `#if` where a field or a member goes is among them when the type's `}` is there. It is missing when either is so:
    - The `}`s from the `#if` to the end of the file are too few to close the type (with the anonymous members open in it) and every top-level `#if` branch around it.
-   - A declaration that only the top level has (`declaration_at`: a procedure, a type, a library, an operator, `#run {` or a `#scope_` directive, in column 1) comes before that `}`, outside the `#if`s' branches. A `#run g();` isn't one: a body can hold it, so it counts for nothing here, though in column 1 it ends a struct's fields by itself.
+   - A declaration that only the top level has (`declaration_at`: a procedure, a type, a library, an operator, `#run {` or a `#scope_` directive, in column 1) comes before that `}`, outside any braces opened after the `#if`: a branch's, or an anonymous member's. A `#run g();` isn't one: a body can hold it, so it counts for nothing here, though in column 1 it ends a struct's fields by itself.
 
    With the `}` missing, main's code runs as it is.
 2. **Why both conditions.** The count alone is right for one mistake. With a second one, a `}` too many further on, it takes that `}` for the type's and loses every declaration before it: in 800 of 1,500 generated inputs with a brace mistake after the type, a procedure main reads was lost. With the second condition, none. The second alone fails for a type in a top-level `#if`'s branch: it takes the branch's `}`.
@@ -50,6 +50,7 @@
    - A mistake before the `#if` in the same type (`a int;`, then a column-1 `#if`) still gives a second message at the type's `}`: the skipping after the first resumes at the `#if`. As on main.
    - An `#if` and then a procedure in column 1, both in a closed struct, give main's two messages.
    - A type whose `}` is missing, with only globals, constants and `#run g();`s between the `#if` and a `}` too many, reads as a closed struct whose fields aren't indented. The message is the `#if`'s, and those globals are unknown where they are used.
+   - A column-1 procedure in an anonymous member after the `#if` doesn't say the `}` is missing. When that member's `}` was forgotten and there are enough `}`s later, the procedure is given up with the type, and its uses are unknown. Main reads it.
    - With the branch's own `}` missing, the count is one short, so the `#if` is the top level's: one message, `expected '}'`, at the `#if`. As on main.
 
 ### Main and the fix (`rig check`)
@@ -122,15 +123,17 @@ Numbers are messages. Each `#if` is in column 1 unless the row says otherwise.
   | the same, its `}` missing | 0.06 s (1) | 0.06 s (1) |
   | valid types | 0.11 s | 0.10 s |
 
+  Measured after the final review, debug: 2,000 indented types whose `}` is missing, 20,000 indented procedures, then 2,000 column-1 procedures each followed by a `}`: 1.74 s on main and with the fix (4,000 messages), 2.47 s before `closes_before_declaration`.
+
   The seconds are the messages', whose printing takes time that grows with the square of their number (#391): half as many take a quarter of it on both.
 
 Linux and macOS weren't run.
 
 ## Review Focus
 
-1. **`type_close`'s two conditions** decide everything. Take each away and the unit test fails; so it does without the line that lowers `fields`, or without the move to the `}`.
-2. **`fields` goes down** as the walk leaves an anonymous member. Otherwise a column-1 procedure in a later `#if`'s branch, one brace deep, counts as the top level's.
-3. **The walk can't reach the end of the file:** the count says the `}` comes, and an assert holds it to that.
+1. **`type_close`'s two conditions** decide everything. Take each away and the unit test fails; so it does without the move to the `}`.
+2. **`closes_before_declaration` passes over braces opened after the token it is asked at,** by keeping the count after each `}` until its `{`. Otherwise a column-1 procedure in a later `#if`'s branch counts as the top level's. It is one pass over the file: a walk at each type took time that grew with the square of the file when many types' `}`s are missing and as many come later.
+3. **The walk can't reach the end of the file:** the counts say the `}` comes, and an assert holds it to that.
 4. **An indented `#if` in a type whose `}` is missing** is refused where it is, and the skipping goes on from it, as on main.
 5. **The `#load`s in column 1 before the `#if`:** misplaced when the type is closed, read again at the top level when it isn't, as before.
 
@@ -149,6 +152,7 @@ Linux and macOS weren't run.
 - Consumes: `Parser.closes`, `p->branches`, `p->anonymous`, `declaration_at`, `resume_after_stray_tokens` (its declaration moves up from before `parse_load`)
 - Produces:
   - `static s32 closes_to_come(Parser *p)`: the count at the next token
+  - `static s32 closes_before_declaration(Parser *p)`: the same, but only those before a declaration only the top level has
   - `static s64 type_close(Parser *p)`: the token of the `}` that closes the type around the next token, or -1
   - `static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Array<Token *> *loads)`
 
@@ -222,6 +226,10 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
          "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n"
          "6:13: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n(proc f (params) (block))\n(broken)\n"},
+        // But one inside braces opened after the #if doesn't say the '}' is
+        // missing, an anonymous member's too.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n    union {\n        z: int;\nf :: () { }\n    };\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -380,7 +388,7 @@ Expected: `parse_if_directive_in_column_1_in_a_type` and `if_missing_brace_is_on
    }
    ```
 
-2. `BRACED_ENDED` now also stands for an `#if` among them, and `type_close` goes after `Braced_Next`. The declaration of `resume_after_stray_tokens` before `parse_load` moves to before `Braced_Next`.
+2. `BRACED_ENDED` now also stands for an `#if` among them, and `closes_before_declaration` (its counts in `Parser.closes_before`) and `type_close` go after `Braced_Next`. The declaration of `resume_after_stray_tokens` before `parse_load` moves to before `Braced_Next`.
 
    ```cpp
    enum Braced_Next : u8 {
@@ -390,24 +398,52 @@ Expected: `parse_if_directive_in_column_1_in_a_type` and `if_missing_brace_is_on
                         // ("expected '}'", p->resume set), or an #if is among them
    };
 
+   // How many of the braces open before the next token the '}'s from it on
+   // close before a declaration only the top level has (declaration_at). One
+   // inside braces opened after the next token, an #if's branch or an
+   // anonymous member's, isn't looked at. Nor is an #if one, even with a
+   // procedure in a branch: it may be among a type's fields too. The count is
+   // made once for every token, as closes_to_come's is, so a file of many
+   // types whose '}' is missing isn't read up to that declaration at each.
+   static s32 closes_before_declaration(Parser *p) {
+       if (!p->closes_before) {
+           s64 last = p->tokens.count - 1;  // its TOKEN_EOF
+           p->closes_before = arena_new_array<s32>(p->arena, p->tokens.count);
+           Array<s32> after = {};  // the count after each '}' whose '{' isn't reached yet
+           for (s64 i = last - 1; i >= 0; i--) {
+               Token *t = &p->tokens[i];
+               s32 closes = p->closes_before[i + 1];
+               if (t->kind == TOKEN_RBRACE) {
+                   array_add(&after, closes);
+                   closes++;
+               } else if (t->kind == TOKEN_LBRACE) {
+                   closes = after.count ? array_pop(&after) : 0;
+               } else if (!is_directive(t, "if") && declaration_at(p, i)) {
+                   closes = 0;
+               }
+               p->closes_before[i] = closes;
+           }
+           array_free(&after);
+       }
+       return p->closes_before[p->next];
+   }
+
    // The '}' that closes the struct, union or enum given up at the next token,
    // an #if where one of its fields or members goes (braced_next), past those
    // of the anonymous members open there. -1 when it's missing: the '}'s from
    // there to the end of the file are too few to close it and the top-level
    // #ifs' branches around it (closes_to_come), or a declaration only the top
-   // level has (declaration_at) comes before it outside the #ifs' branches, so
-   // that a '}' too many further on isn't taken for it.
+   // level has comes before it, outside any braces opened after the #if
+   // (closes_before_declaration), so that a '}' too many further on isn't
+   // taken for it.
    static s64 type_close(Parser *p) {
-       s32 fields = p->anonymous + 1;  // the braces open where a field goes
-       if (closes_to_come(p) < p->branches + fields) return -1;
-       s32 open = fields;
+       s32 open = p->anonymous + 1;  // the braces open where a field goes
+       if (closes_to_come(p) < p->branches + open || closes_before_declaration(p) < open) return -1;
        for (s64 i = p->next;; i++) {
-           Token *t = &p->tokens[i];
-           RIG_ASSERT(t->kind != TOKEN_EOF);  // the count says the '}' comes
-           if (open <= fields && !is_directive(t, "if") && declaration_at(p, i)) return -1;
-           if (t->kind == TOKEN_LBRACE) open++;
-           if (t->kind == TOKEN_RBRACE && --open == 0) return i;
-           if (open < fields) fields = open;  // an anonymous member's '}'
+           Token_Kind kind = p->tokens[i].kind;
+           RIG_ASSERT(kind != TOKEN_EOF);  // the counts say the '}' comes
+           if (kind == TOKEN_LBRACE) open++;
+           if (kind == TOKEN_RBRACE && --open == 0) return i;
        }
    }
    ```
@@ -474,7 +510,7 @@ In 4.9 (`:2346`), "and the struct is given up, unless it is in column 1, where i
 
 In 9.2 (`:5474`), the sentence that begins "Any `#if` in column 1 ends a struct's fields or an enum's members" becomes:
 
-> An `#if` in column 1 ends a struct's fields, a union's or an enum's members when their `}` is missing: when too few `}`s follow it in the file to close them and every branch around them, or when a declaration in column 1 that ends a body too (a procedure's, say, but not a `#run g();`) comes before that `}`, outside the `#if`s' branches. Any other `#if` among them, in column 1 or not, is `#if can't be among a struct's fields, for now` (`#if can't be among a union's members, for now`, `#if can't be among an enum's members, for now`), and the declaration is given up, up to its `}` when it has one, whatever is in column 1 before it.
+> An `#if` in column 1 ends a struct's fields, a union's or an enum's members when their `}` is missing: when too few `}`s follow it in the file to close them and every branch around them, or when a declaration in column 1 that ends a body too (a procedure's, say, but not a `#run g();`, nor another `#if`, whatever its branches declare) comes before that `}`, outside any braces opened after the `#if` (a branch's, or an anonymous member's). Any other `#if` among them, in column 1 or not, is `#if can't be among a struct's fields, for now` (`#if can't be among a union's members, for now`, `#if can't be among an enum's members, for now`), and the declaration is given up, up to its `}` when it has one, whatever is in column 1 before it.
 
 3.18 and 3.19 say an `#if` among the members is refused, which now holds in column 1 too: they stay.
 

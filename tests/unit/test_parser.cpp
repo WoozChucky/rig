@@ -3624,6 +3624,10 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
          "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n"
          "6:13: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n(proc f (params) (block))\n(broken)\n"},
+        // But one inside braces opened after the #if doesn't say the '}' is
+        // missing, an anonymous member's too.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n    union {\n        z: int;\nf :: () { }\n    };\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

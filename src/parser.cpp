@@ -173,6 +173,10 @@ struct Parser {
     // For each token, how many of the braces open before it the '}'s from it
     // to the end of the file close; null until asked for (closes_to_come).
     s32 *closes;
+    // For each token, how many of them the '}'s before the next declaration
+    // only the top level has close; null until asked for
+    // (closes_before_declaration).
+    s32 *closes_before;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -4824,25 +4828,52 @@ enum Braced_Next : u8 {
                      // ("expected '}'", p->resume set), or an #if is among them
 };
 
+// How many of the braces open before the next token the '}'s from it on
+// close before a declaration only the top level has (declaration_at). One
+// inside braces opened after the next token, an #if's branch or an
+// anonymous member's, isn't looked at. Nor is an #if one, even with a
+// procedure in a branch: it may be among a type's fields too. The count is
+// made once for every token, as closes_to_come's is, so a file of many
+// types whose '}' is missing isn't read up to that declaration at each.
+static s32 closes_before_declaration(Parser *p) {
+    if (!p->closes_before) {
+        s64 last = p->tokens.count - 1;  // its TOKEN_EOF
+        p->closes_before = arena_new_array<s32>(p->arena, p->tokens.count);
+        Array<s32> after = {};  // the count after each '}' whose '{' isn't reached yet
+        for (s64 i = last - 1; i >= 0; i--) {
+            Token *t = &p->tokens[i];
+            s32 closes = p->closes_before[i + 1];
+            if (t->kind == TOKEN_RBRACE) {
+                array_add(&after, closes);
+                closes++;
+            } else if (t->kind == TOKEN_LBRACE) {
+                closes = after.count ? array_pop(&after) : 0;
+            } else if (!is_directive(t, "if") && declaration_at(p, i)) {
+                closes = 0;
+            }
+            p->closes_before[i] = closes;
+        }
+        array_free(&after);
+    }
+    return p->closes_before[p->next];
+}
+
 // The '}' that closes the struct, union or enum given up at the next token,
 // an #if where one of its fields or members goes (braced_next), past those
 // of the anonymous members open there. -1 when it's missing: the '}'s from
 // there to the end of the file are too few to close it and the top-level
 // #ifs' branches around it (closes_to_come), or a declaration only the top
-// level has (declaration_at) comes before it outside the #ifs' branches, so
-// that a '}' too many further on isn't taken for it. Another #if is never
-// one, even with a procedure in a branch: it may be among the fields too.
+// level has comes before it, outside any braces opened after the #if
+// (closes_before_declaration), so that a '}' too many further on isn't
+// taken for it.
 static s64 type_close(Parser *p) {
-    s32 fields = p->anonymous + 1;  // the braces open where a field goes
-    if (closes_to_come(p) < p->branches + fields) return -1;
-    s32 open = fields;
+    s32 open = p->anonymous + 1;  // the braces open where a field goes
+    if (closes_to_come(p) < p->branches + open || closes_before_declaration(p) < open) return -1;
     for (s64 i = p->next;; i++) {
-        Token *t = &p->tokens[i];
-        RIG_ASSERT(t->kind != TOKEN_EOF);  // the count says the '}' comes
-        if (open <= fields && !is_directive(t, "if") && declaration_at(p, i)) return -1;
-        if (t->kind == TOKEN_LBRACE) open++;
-        if (t->kind == TOKEN_RBRACE && --open == 0) return i;
-        if (open < fields) fields = open;  // an anonymous member's '}'
+        Token_Kind kind = p->tokens[i].kind;
+        RIG_ASSERT(kind != TOKEN_EOF);  // the counts say the '}' comes
+        if (kind == TOKEN_LBRACE) open++;
+        if (kind == TOKEN_RBRACE && --open == 0) return i;
     }
 }
 
@@ -6340,7 +6371,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
                 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0,
-                nullptr};
+                nullptr, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
