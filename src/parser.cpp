@@ -255,27 +255,29 @@ static bool is_load_or_import(Token *t) {
     return is_directive(t, "load") || is_directive(t, "import");
 }
 
-// Whether token t is #library or #system_library (spec 7.6), which declare
-// a C library after a name at the top level (parse_library).
+// Whether token t is #library, #system_library or #system_framework (spec
+// 7.6), which declare a C library after a name at the top level
+// (parse_library).
 static bool is_library_directive(Token *t) {
-    return is_directive(t, "library") || is_directive(t, "system_library");
+    return is_directive(t, "library") || is_directive(t, "system_library") || is_directive(t, "system_framework");
 }
 
-// The declaration a message about #library, or #system_library when
-// is_system, gives as its example.
-static const char *library_example(bool is_system) {
-    return is_system ? "opengl :: #system_library \"opengl32\";" : "raylib :: #library \"lib/raylib\";";
+// The declaration a message about `directive`, one of the three
+// (is_library_directive), gives as its example.
+static const char *library_example(Token *directive) {
+    if (is_directive(directive, "system_library")) return "opengl :: #system_library \"opengl32\";";
+    if (is_directive(directive, "system_framework")) return "cocoa :: #system_framework \"Cocoa\";";
+    return "raylib :: #library \"lib/raylib\";";
 }
 
-// A #library or a #system_library (`directive`) where a value goes, in a
-// body or a global's value, at its '#': "#library can only be at the top
+// A library's directive (`directive`) where a value goes, in a body or a global's value, at its '#': "#library can only be at the top
 // level, as in raylib :: #library "lib/raylib";". A library is a
 // declaration of its own, which only a file's top level makes, a top-level
 // #if's branch included: a procedure calls into it, and the program links
 // it, whatever runs.
 static void error_misplaced_library(Parser *p, Token *directive) {
     diag_error(p->diag, directive->pos, "#" STR_FMT " can only be at the top level, as in %s",
-               STR_ARG(directive->text), library_example(is_directive(directive, "system_library")));
+               STR_ARG(directive->text), library_example(directive));
 }
 
 // Whether token t is #scope_module, #scope_file or #scope_export (spec
@@ -562,8 +564,8 @@ static Ast *parse_type_value(Parser *p, Token *at) {
 //
 // A #load where an expression starts (`x := #load "a.rig";`) is "#load can
 // only be at the top level" rather than "expected an expression", unless
-// the recovery resumes at it (error_expected_or_load). A #library or a
-// #system_library there (`x :: #library "lib/x";` in a body) is always
+// the recovery resumes at it (error_expected_or_load). A #library, a
+// #system_library or a #system_framework there (`x :: #library "lib/x";` in a body) is always
 // "#library can only be at the top level", with no such exception, its
 // message giving a declaration as the example (error_misplaced_library).
 //
@@ -1198,8 +1200,8 @@ static bool type_declaration_follows(Parser *p, s64 ahead) {
 // Whether the next tokens are a procedure's, a type's (a struct's, a
 // union's or an enum's) or a library's declaration with the name in column
 // 1, IDENT '::' '(' ..., IDENT '::' 'struct' (or 'union', 'enum',
-// 'enum_flags') or IDENT '::' '#library' (or '#system_library'), the way a
-// top-level one starts, or a #run { in column 1: inside a body (or a
+// 'enum_flags') or IDENT '::' and a library's directive
+// (is_library_directive), the way a top-level one starts, or a #run { in column 1: inside a body (or a
 // struct's, a union's or an enum's braces), a body that was never closed.
 // A constant (`N :: 5;`) isn't, in column 1 or not: it's a local constant,
 // a statement of the body, and indentation means nothing to the language.
@@ -1232,8 +1234,8 @@ static bool starts_declaration(Parser *p) {
 // Whether a branch of the #if chain at the next token declares a procedure,
 // a type (a struct, a union or an enum) or a library, or holds a #run { },
 // right inside its braces, IDENT '::' '(' ..., IDENT '::' 'struct' (or
-// 'union', 'enum', 'enum_flags'), IDENT '::' '#library' (or
-// '#system_library'), an operator's `operator + :: (` (operator_at) or
+// 'union', 'enum', 'enum_flags'), IDENT '::' and a library's directive
+// (is_library_directive), an operator's `operator + :: (` (operator_at) or
 // #run '{', indented or not: no body can hold any of them (a #run in a
 // body takes an expression), so it can only be a top-level #if, its
 // branches holding declarations, as the writer's indentation says (an #if
@@ -4488,7 +4490,7 @@ static bool parse_generic_modify(Parser *p, Ast_Modify **modify) {
 // the top level", and a #scope_ directive "#scope_file can only be at the
 // top level", unless the recovery resumes at it: the '{' is then what's
 // missing (error_expected_or_load). A #run, an #if, a #caller_location, a
-// #type, a #complete, a #through, a #tagged, a #library or a #system_library
+// #type, a #complete, a #through, a #tagged or a library's directive
 // there is "expected '{'" (on the next line, a #run, an #if or a #scope_
 // directive is the top-level declaration the recovery resumes at). A string
 // after #foreign's library is the C function's name, when it isn't the
@@ -4634,9 +4636,9 @@ static Ast_Proc *parse_procedure_rest(Parser *p, Ast_Proc *proc) {
         // a #scope_ directive starting the next line is where the recovery
         // resumes, as a #load is. A #caller_location is a value, as a #run
         // is, a #type starts one, a #complete or a #through is part of a
-        // switch, a #tagged part of a union's declaration, and a #library or
-        // a #system_library part of a library's, so none is an unknown
-        // directive here either (spec 2.7).
+        // switch, a #tagged part of a union's declaration, and a #library, a
+        // #system_library or a #system_framework part of a library's, so none
+        // is an unknown directive here either (spec 2.7).
         if (is_top_level_directive(t) || is_directive(t, "caller_location") || is_directive(t, "type") ||
             is_directive(t, "complete") || is_directive(t, "through") || is_directive(t, "tagged") ||
             is_library_directive(t)) {
@@ -5151,12 +5153,14 @@ static Ast *parse_load(Parser *p, Token *alias) {
 
 // library = IDENT '::' '#library' [',' IDENT] STRING ';'
 //         | IDENT '::' '#system_library' STRING ';'
+//         | IDENT '::' '#system_framework' STRING ';'
 //
 // A C library the program calls into (spec 7.6): an Ast_Library at `name`,
 // which the caller read with its '::' (parse_declaration), so only a
 // file's top level declares one, a top-level #if's branch included. The
-// caller saw the '#library' or the '#system_library'. The string is decoded
-// as any string literal is, by the lexer; what it may hold is the
+// caller saw the '#library', the '#system_library' or the
+// '#system_framework'. The string is decoded as any string literal is, by
+// the lexer; what it may hold, and that only macOS has frameworks, is the
 // checker's to say, and where the files are the driver's.
 //
 // The modifier after a comma, as after cast's, says how #library links:
@@ -5164,10 +5168,12 @@ static Ast *parse_load(Parser *p, Token *alias) {
 // name is "unknown #library modifier 'static'; the one there is is
 // 'dynamic'", at it. A system library is always linked dynamically, so
 // #system_library takes none: "#system_library takes no modifier: a system
-// library is always linked dynamically", at what follows the comma. No
+// library is always linked dynamically", at what follows the comma, and
+// #system_framework neither, "a framework is always linked dynamically". No
 // string after the directive is "expected a string after #library, as in
 // raylib :: #library "lib/raylib";" (#system_library's example is
-// `opengl :: #system_library "opengl32";`). After any of these the
+// `opengl :: #system_library "opengl32";`, #system_framework's `cocoa ::
+// #system_framework "Cocoa";`). After any of these the
 // declaration is given up, and its broken entry keeps the name, as any
 // declaration's does after `NAME ::` (broken_entry), so the name is still
 // declared.
@@ -5179,7 +5185,8 @@ static Ast *parse_load(Parser *p, Token *alias) {
 static Ast *parse_library(Parser *p, Token *name) {
     s64 start = p->next;
     Token *directive = advance(p);
-    bool is_system = is_directive(directive, "system_library");
+    bool is_framework = is_directive(directive, "system_framework");
+    bool is_system = is_framework || is_directive(directive, "system_library");
     bool is_dynamic = false;
     if (peek(p)->kind == TOKEN_COMMA) {
         advance(p);
@@ -5188,7 +5195,9 @@ static Ast *parse_library(Parser *p, Token *name) {
             // A TOKEN_ERROR was reported by the lexer already.
             if (modifier->kind != TOKEN_ERROR) {
                 diag_error(p->diag, modifier->pos,
-                           "#system_library takes no modifier: a system library is always linked dynamically");
+                           is_framework
+                               ? "#system_framework takes no modifier: a framework is always linked dynamically"
+                               : "#system_library takes no modifier: a system library is always linked dynamically");
             }
             return nullptr;
         }
@@ -5204,7 +5213,7 @@ static Ast *parse_library(Parser *p, Token *name) {
     if (path->kind != TOKEN_STRING) {
         if (path->kind != TOKEN_ERROR) {
             diag_error(p->diag, path->pos, "expected a string after #" STR_FMT ", as in %s", STR_ARG(directive->text),
-                       library_example(is_system));
+                       library_example(directive));
         }
         return nullptr;
     }
@@ -5214,6 +5223,7 @@ static Ast *parse_library(Parser *p, Token *name) {
     library->path = path->string_value;
     library->path_pos = path->pos;
     library->is_system = is_system;
+    library->is_framework = is_framework;
     library->is_dynamic = is_dynamic;
     finish(p, library);  // as a load's (parse_load)
     if (expect(p, TOKEN_SEMICOLON)) {
@@ -5323,7 +5333,7 @@ static Ast *parse_operator(Parser *p) {
 //           | IDENT ':' type ['=' (expression | '---')] ';'   a global variable
 //           | IDENT ':=' expression ';'                       a global variable
 //           | load                                            #load or #import, a named one too
-//           | library                                         #library or #system_library (spec 7.6)
+//           | library                                         a #library, #system_library or #system_framework (spec 7.6)
 //           | run
 //           | if_directive                                    its branches holding top_level*
 //
@@ -5360,8 +5370,8 @@ static Ast *parse_operator(Parser *p) {
 // is for a field or a parameter, as in using entity: Entity;" (spec 3.21:
 // Rig brings no module's or enum's names into scope with it), at the
 // keyword, with the same recovery too. A library is declared by its name,
-// so a #library or a #system_library that starts a declaration is
-// "#library needs a name, as in raylib :: #library "lib/raylib";", at it,
+// so a #library, #system_library or #system_framework that starts a
+// declaration is "#library needs a name, as in raylib :: #library "lib/raylib";", at it,
 // with the same recovery as well.
 static bool variable_follows(Parser *p, s64 open);
 
@@ -5385,7 +5395,7 @@ static Ast *parse_declaration(Parser *p) {
     if (is_library_directive(peek(p))) {
         Token *directive = peek(p);
         diag_error(p->diag, directive->pos, "#" STR_FMT " needs a name, as in %s", STR_ARG(directive->text),
-                   library_example(is_directive(directive, "system_library")));
+                   library_example(directive));
         return nullptr;
     }
     // An else at which a branch inside this one ended has said its message

@@ -20772,6 +20772,53 @@ TEST(library_string_checks) {
     arena_free(&a);
 }
 
+TEST(framework_string_checks) {
+    // A framework's name is checked as a system library's is, when building
+    // for macOS.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "a :: #system_framework \"\";\n"
+                           "b :: #system_framework \"Core/Video\";\n"
+                           "c :: #system_framework \"Core\\0Video\";\n"
+                           "d :: #system_framework \"Core\\0/Video\";\n"
+                           "e :: #system_framework \"Cocoa\";\n"
+                           "main :: () {}\n",
+                           SYSTEM_MACOS),
+              "1:24: a framework's name can't be empty\n"
+              "2:24: 'Core/Video' can't be a framework's name: it has a slash\n"
+              "3:24: a framework's name can't contain a zero byte\n"
+              "4:24: a framework's name can't contain a zero byte\n");
+    arena_free(&a);
+}
+
+TEST(framework_is_macoss) {
+    // Only macOS has frameworks: building for another system, the one
+    // mistake is the declaration's, at its name, whatever its string. In a
+    // branch not taken, nothing is said.
+    Arena a = arena_make();
+    const char *alone = "cocoa :: #system_framework \"Cocoa\";\nbad :: #system_framework \"\";\nmain :: () {}\n";
+    const char *refused =
+        "1:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n"
+        "2:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n";
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_WINDOWS), refused);
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_LINUX), refused);
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_MACOS), "2:26: a framework's name can't be empty\n");
+    const char *guarded = "#if OS == .MACOS { cocoa :: #system_framework \"Cocoa\"; }\nmain :: () {}\n";
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_WINDOWS), "");
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_LINUX), "");
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_MACOS), "");
+    // A #run that calls into a refused one doesn't run, so it says nothing
+    // more (had_errors).
+    CHECK_STR(check_loaded(&a,
+                           "cocoa :: #system_framework \"Cocoa\";\n"
+                           "f :: () -> s32 #foreign cocoa;\n"
+                           "X :: #run f();\n"
+                           "main :: () {}\n",
+                           SYSTEM_LINUX),
+              "1:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n");
+    arena_free(&a);
+}
+
 TEST(library_named_libc) {
     // libc is the C runtime's name, which #foreign never looks up, so no
     // library can take it.

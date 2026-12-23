@@ -1155,7 +1155,10 @@ struct Ast_Load : Ast {
 // - `fast :: #library,dynamic "lib/fast";`, the same, linked only through
 //   its dynamic file;
 // - `opengl :: #system_library "opengl32";`, a library of the system, found
-//   by its NAME where the system keeps its libraries, always dynamic.
+//   by its NAME where the system keeps its libraries, always dynamic;
+// - `cocoa :: #system_framework "Cocoa";`, a framework of macOS, found by
+//   its NAME in the SDK, a system library in all else. Building for another
+//   system, it's an error.
 // Only a file's top level, a top-level #if's branch included, declares one
 // (parser.cpp's parse_library). Its name is declared, scoped and made public
 // as any top-level name, and is named only after #foreign (`InitWindow :: ()
@@ -1163,9 +1166,10 @@ struct Ast_Load : Ast {
 // the debug information.
 struct Ast_Library : Ast {
     String name;
-    String path;             // the string's bytes, escapes decoded: PATH, or a system library's NAME
+    String path;             // the string's bytes, escapes decoded: PATH, or a system library's or framework's NAME
     Position path_pos;       // the string, where messages about its files point
-    bool is_system;          // #system_library
+    bool is_system;          // #system_library, or #system_framework
+    bool is_framework;       // #system_framework
     bool is_dynamic;         // #library,dynamic
     bool syntax_error;       // its ';' was missing, said by the parser (parser.cpp's parse_library): it's
                              // kept, its name declared and its string checked, but a #run never calls
@@ -1760,7 +1764,8 @@ const char *operator_word(Token_Kind op);
 // Globals print as locals do, (var counter int) and (const LIMIT (int 100)),
 // a load as (load "world/map.rig"), an import as (import "Basic") or
 // (import J "json"), a library as (library raylib "lib/raylib"), (library
-// fast "lib/fast" dynamic) or (system_library opengl "opengl32"), and a
+// fast "lib/fast" dynamic), (system_library opengl "opengl32") or
+// (system_framework cocoa "Cocoa"), and a
 // top-level run and #if as above, each on a line of its own among the
 // procedures, in source order. On a loaded tree the declarations of the
 // branches the loader took are in the lists too (ast_add_declaration), so
