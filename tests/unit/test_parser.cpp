@@ -7752,6 +7752,15 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         // broken literal.
         {" 0..3 {\n        g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
          "2:7: expected ';', found '..'\n"},
+        // A for's over a range too with its '{' on the next line, and the
+        // statement after its block on the line kept; but only a for's, so it
+        // declares no name. A ';' ends it before the '{'.
+        {"0..n\n    {\n        x := it;\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
+         "2:6: expected ';', found '..'\n"},
+        {"g(1)..n { g(); } h();", "(block (error) (call h))", "2:9: expected ';', found '..'\n"},
+        {"0..n; g(); m { }", "(block (error) (call g) (error (might_declare)))",
+         "2:6: expected ';', found '..'\n"
+         "2:18: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"g(); #if A B {\n        h();\n    } else {\n    }\n    y := 3;",
          "(block (call g) (error (might_declare)) (var y _ (int 3)))", "2:16: expected '{', found identifier 'B'\n"},
         {"g(); x := V.{1 2,\n        3\n    };\n    y := 3;",
@@ -7820,6 +7829,10 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"if m {\n    g(); g(1) { ;\n    }\n    y := 3;",
          "(block (if (name m) (block (call g) (error (might_declare)))) (var y _ (int 3)))",
          "3:15: expected ';', found '{'\n"},
+        // Nor one in a case's value the switch's.
+        {"if n == {\n        case {1, 2\n        }\n    y := 3;",
+         "(block (switch (name n) (case (error) (block))) (var y _ (int 3)))",
+         "3:14: expected an expression, found '{'\n"},
         // Nor a broken call, the ';' after it said to be too many.
         {"g(); if m {\n            foo bar\n        };\n    y := 3;",
          "(block (call g) (if (name m) (block (error (declares foo)))) (error) (var y _ (int 3)))",
@@ -7866,6 +7879,17 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"if m {\n    g(); m\n    {\n    g();\n    }\n    h();\n    }\n    y := 3;",
          "(block (if (name m) (block (call g) (error (might_declare)) (call h))) (var y _ (int 3)))",
          "4:5: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // Whatever blocks are in it, and whether its first '{' or only its
+        // else's begins a line.
+        {"if n == {\n    case 1; m\n    {\n        if k {\n            g();\n        }\n    }\n    case 2; h();\n    }\n    "
+         "y := 3;",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))) (var "
+         "y _ (int 3)))",
+         "4:5: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"if n == {\n    case 1; m { g(); }\n    else\n    {\n        g();\n    }\n    case 2; h();\n    }\n    y := 3;",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))) (var "
+         "y _ (int 3)))",
+         "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // But a '}' left of that line is the block's, the lost header's own
         // forgotten.
         {"if m {\n        g(); m\n        {\n            g();\n    }\n    y := 3;",
@@ -7925,6 +7949,86 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_ends_a_block_under_a_wrapped_header) {
+    // The '}' of a block goes where its header or its procedure begins, not
+    // where the last line of one written over several does, the '{' on it. So
+    // a '}' right of that is the lost header's own (issue #354).
+    Arena a = arena_make();
+    String errors;
+    CHECK_STR(parse_src(&a,
+                        "f :: (first: int,\n"
+                        "      second: int) {\n"
+                        "     OS == .WINDOWS {\n"
+                        "        g();\n"
+                        "    } else {\n"
+                        "        g();\n"
+                        "    }\n"
+                        "    y := 3;\n"
+                        "}\n",
+                        &errors),
+              "(proc f (params (first int) (second int)) (block (error (might_declare)) (var y _ (int 3))))\n");
+    CHECK_STR(errors, "3:21: an expression takes a block only after a keyword, as in if x > 0 { ... }\n");
+    CHECK_STR(parse_src(&a,
+                        "f :: (\n"
+                        "    first: int,\n"
+                        "    second: int) {\n"
+                        "     m {\n"
+                        "        g();\n"
+                        "    }\n"
+                        "    g(); m {\n"
+                        "        g();\n"
+                        "    }\n"
+                        "    y := 3;\n"
+                        "}\n",
+                        &errors),
+              "(proc f (params (first int) (second int)) (block (error (might_declare)) (call g) (error "
+              "(might_declare)) (var y _ (int 3))))\n");
+    CHECK_STR(errors,
+              "4:8: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"
+              "7:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n");
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        {"while m ||\n            n {\n         k {\n            g();\n        }\n        y := 3;\n    }\n    z := 4;",
+         "(block (while (binary || (name m) (name n)) (block (error (might_declare)) (var y _ (int 3)))) (var z _ (int "
+         "4)))",
+         "4:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"if m ||\n            n == {\n        case 1;\n             k {\n                g();\n            }\n        "
+         "case 2; h();\n    }",
+         "(block (switch (binary || (name m) (name n)) (case (int 1) (block (error (might_declare)))) (case (int 2) "
+         "(block (call h)))))",
+         "5:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // The header after the end of a statement begun on a line before:
+        // where that one's line begins.
+        {"g(1 +\n        1); while m {\n         k {\n            g();\n        }\n        y := 3;\n    }\n    z := 4;",
+         "(block (call g (binary + (int 1) (int 1))) (while (name m) (block (error (might_declare)) (var y _ (int 3)))) "
+         "(var z _ (int 4)))",
+         "4:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // Unless no statement of the block began a line: where its own does.
+        {"if m { g(1 +\n        1); while m {\n             k {\n                g();\n            }\n            y := "
+         "3;\n        }\n    }\n    z := 4;",
+         "(block (if (name m) (block (call g (binary + (int 1) (int 1))) (while (name m) (block (error (might_declare)) "
+         "(var y _ (int 3)))))) (var z _ (int 4)))",
+         "4:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"if m { while m ||\n            n {\n         k {\n            g();\n        }\n        y := 3;\n    }\n    }\n    "
+         "z := 4;",
+         "(block (if (name m) (block (while (binary || (name m) (name n)) (block (error (might_declare)) (var y _ (int "
+         "3)))))) (var z _ (int 4)))",
+         "4:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // A '{' that begins its line has its '}' in its own column, so a
+        // stray '{' in the block doesn't take that one.
+        {"if m\n      {\n       g(1) { ;\n      }\n    y := 3;",
+         "(block (if (name m) (block (error (might_declare)))) (var y _ (int 3)))", "4:13: expected ';', found '{'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }

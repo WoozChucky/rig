@@ -668,11 +668,13 @@
 // starts no statement), its block's '}' (one beginning a line left of the
 // statement's first token is, though a '{' it opened is open, unless it's
 // right of the column the block's '{' line begins at, that '{' ending its
-// line, and at or right of where the statement's line begins (or where an
-// earlier statement's of the same block or case does, further left, whose
-// end that line begins with; or one column left of the statement, when it
-// begins its line), with a block's '{' it opened open or a ';', ',', ')'
-// or ']' after it; or it's in a block of a header whose keyword was
+// line (or, that line a later one of its header or its parameters, where
+// their statement or declaration begins its line), and at or right of
+// where the statement's line begins (or where an earlier statement's of
+// the same block or case does, further left, whose end that line begins
+// with; or one column left of the statement, when it begins its line),
+// with a block's '{' it opened open or a ';', ',', ')' or ']' after it;
+// or it's in a block of a header whose keyword was
 // forgotten, below, or in an #if's branch, and at or right of where the
 // line of that block's '{' begins, a line after the statement's first; one
 // a ')' or ']' later on its line closes a group opened before it around,
@@ -704,7 +706,8 @@
 // type a ':=' or ':' was forgotten before (`count int = 5;`), or the names
 // of a list one is missing from (Ast_Error.declares); one starting with
 // #if, a header whose keyword, an #if maybe, is missing (`OS == .WINDOWS
-// {`), or one whose declaration's name is (`:= 5;`, `a, , c := f();`),
+// {`, but not a for's, `0..n {`), or one whose declaration's name is (`:=
+// 5;`, `a, , c := f();`),
 // might have declared any (Ast_Error.might_declare). Each name is a guess,
 // which gives way to a declaration of it in its block, before or after it,
 // silently; one in Ast_Error.declares, of a statement not written as a
@@ -729,9 +732,10 @@
 // {`). Unlike a broken statement's, its names hide any declaration of them
 // around the statement. A statement that is an expression with a '{'
 // where its ';' goes, on its line or beginning the next, or a switch's
-// '== {', is a header whose keyword was forgotten (`OS == .WINDOWS {`):
-// it's given up with its block and the elses after it, as an #if with a
-// broken condition is; but a '{' that begins the line after a call is a
+// '== {', or a for's range before the '{' (`0..n {`), is a header whose
+// keyword was forgotten (`OS == .WINDOWS {`): it's given up with its block
+// and the elses after it, as an #if with a broken condition is; but a '{'
+// that begins the line after a call is a
 // block of the body's own, unless an else follows it. An else with
 // neither an 'if' nor a '{' after it is an arm whose 'if' was forgotten,
 // and an if whose '{' a 'case' follows a switch whose '==' was ("expected
