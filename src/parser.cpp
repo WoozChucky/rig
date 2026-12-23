@@ -2190,8 +2190,9 @@ static Ast_Block *parse_then_branch(Parser *p, s32 column) {
 // anything in one, comes after a '}' forgotten: the '}'s from there to the
 // end of the file are too few to close every branch around it
 // (p->branches). With them all there, the else itself is the mistake. A
-// block comment never closed may hold the missing ones, and is then the one
-// message (ends_in_comment).
+// block comment never closed may hold the missing ones, so none is said to
+// be missing then (ends_in_comment): the else is an inner #if's, or is read
+// as a declaration, "expected identifier, found 'else'".
 static bool else_after_missing_close(Parser *p) {
     if (p->open_then_branches == 0 || peek(p)->kind != TOKEN_ELSE) return false;
     s64 depth = 0;

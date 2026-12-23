@@ -34,7 +34,7 @@ Planned at 055b5dd2. #369 (the Encoding module) came after it and changed nothin
 1. **The rule.** An `else` in a then branch, or in any branch inside one, is that branch's `}` forgotten when the `}`s from it to the end of the file can't close every branch around it. "Then branch" is an `#if`'s or an `else #if`'s.
    - The count replaces the body's `else_of_an_if` test. An `else` typed in a program whose braces balance keeps main's one message. Without the count, a stray declaration between a nested `}` and its `else` gave up to 8 messages more than main.
    - No column is needed for a branch that isn't nested: indented, unindented and one-line branches work alike.
-   - A block comment never closed may hold the `}`s after it, so none is said to be missing and `unterminated block comment` stays the one message.
+   - A block comment never closed may hold the `}`s after it, so none is said to be missing beside `unterminated block comment`. The `else` is then a nested `#if`'s with no `else` yet, or gets main's message, `expected identifier, found 'else'`.
 2. **Which `#if`.** The `else` goes to the innermost `#if` with a then branch open, as in a body: an `#if` that has had its `else` can't take another. Each branch on the way ends at the `else`, with one message.
    - When too few `}`s are missing for the `else` to reach that `#if` (`else {` in a nested `#if`'s `else` branch, only that branch's `}` forgotten), only as many branches end there, and the `else` is passed over with its block, its message said.
    - An `#if` given up for a second mistake after such an `else` (` else if B {`) doesn't wait for the `}` said to be missing (`Parser.unclosed`): the recovery stops where it would with that `}` there.

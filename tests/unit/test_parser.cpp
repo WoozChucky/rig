@@ -4535,7 +4535,12 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
         {"#if A {\n    X :: 1;\n else #if B\n#load \"x.rig\";\nN :: 3;\n",
          "3:2: expected '}', found 'else'\n4:1: expected '{', found directive\n",
          "(broken)\n(load \"x.rig\")\n(const N (int 3))\n", true},
-        // Not at one in the middle of a line, typed in the declaration.
+        // Not at one inside braces the failed declaration opened, which is
+        // that declaration's: the '}' missing may be its own too.
+        {"#if A {\n    f :: () 3 {\n        if x {\n        }\n        else {\n        }\n else {\n    Y :: 1;\n}\nN :: 3;\n",
+         "2:13: expected '{', found integer literal\n11:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        // Nor at one in the middle of a line, typed in the declaration.
         {"#if A {\n    X :: else { 2;\n}\nN :: 3;\n",
          "2:10: expected an expression, found 'else'\n5:1: expected '}', found end of file\n",
          "(broken)\n", true},
@@ -7339,6 +7344,9 @@ TEST(a_body_never_closed_keeps_its_procedure) {
                   "#if A {\n    #if B {\n        X :: 1;\n    }\n  else {\n        X :: 2;\n    }\n/* never closed\n}\n",
                   &errors);
     CHECK_STR(errors, "8:1: unterminated block comment\n");
+    // With no inner #if to take it, the else is said to be no declaration.
+    lex_and_parse(&a, "#if A {\n    X :: 1;\n else {\n    X :: 2;\n}\n/* never closed\n", &errors);
+    CHECK_STR(errors, "6:1: unterminated block comment\n3:2: expected identifier, found 'else'\n");
     // Any other mistake the lexer finds on the last line swallows no '}':
     // a string ends at its line, and a refused character is one. The '}'
     // is missing all the same, a mistake of its own.
