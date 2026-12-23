@@ -455,8 +455,9 @@
 // the script's .expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. Except on macOS, it draws on a software OpenGL, Mesa's llvmpipe, which each
-// tests/raylib program's job asks for, for its own programs alone
+// bin/unit-tests. Except on macOS, it draws on a software OpenGL, Mesa's
+// llvmpipe, which each tests/raylib program's job asks for, for its own
+// programs alone
 // (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
 // OpenGL whatever the X server's is; and on both
@@ -476,7 +477,8 @@
 // Without them it's said as SKIP, with the reason (naming the get_raylib or
 // get_mesa script when it's their files that are missing), and counted,
 // unless RIG_RAYLIB_TESTS is "required", when it fails with that reason
-// (raylib_gate).
+// (raylib_gate). A window on a Mac with no OpenGL drawn by a GPU, a virtual
+// one, is a SKIP even then: raylib can't open one there.
 //
 // Then the lock cases (add_lock_tests), each in a fresh
 // .build/tests/lock/CASE with its own cache, CASE/cache, which RIG_CACHE
@@ -10187,20 +10189,42 @@ static bool run_rig_online(Arena *a, String rig, String dir, Process_Result *res
 }
 
 // {} when `r` exited with `exit_code`, printed `out` and wrote `err` to
-// stderr, exactly; otherwise how it didn't, `what` naming the command.
+// stderr, exactly; otherwise how it didn't, `what` naming the command. A
+// wrong exit code is said with all the program wrote, stdout included,
+// where a test program says why it stopped.
 static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
                             String err) {
     if (r->exit_code != exit_code) {
-        return with_stderr(a,
-                           string_printf(a, "%s exited with " STR_FMT ", expected %d", what,
-                                         STR_ARG(exit_code_text(a, r->exit_code)), exit_code),
-                           r->err);
+        String why = with_stderr(a,
+                                 string_printf(a, "%s exited with " STR_FMT ", expected %d", what,
+                                               STR_ARG(exit_code_text(a, r->exit_code)), exit_code),
+                                 r->err);
+        if (!r->out.count) return why;
+        return string_printf(a, STR_FMT "; its stdout:\n" STR_FMT, STR_ARG(why), STR_ARG(r->out));
     }
     if (!string_eq(r->err, err)) {
         return first_difference(a, string_cstr(a, string_printf(a, "%s's stderr", what)), err, r->err);
     }
     if (!string_eq(r->out, out)) {
         return first_difference(a, string_cstr(a, string_printf(a, "%s's stdout", what)), out, r->out);
+    }
+    return {};
+}
+
+// expect_result's own check: a wrong exit code's message holds what the
+// program wrote to each stream, and names neither when it wrote nothing.
+static String expect_result_test(Arena *a) {
+    Process_Result ran = {};
+    ran.exit_code = 1;
+    String why = expect_result(a, "it", &ran, 0, {}, {});
+    if (!string_eq(why, str("it exited with 1, expected 0"))) {
+        return string_printf(a, "a silent program's message is \"" STR_FMT "\"", STR_ARG(why));
+    }
+    ran.out = str("said\n");
+    ran.err = str("warned\n");
+    why = expect_result(a, "it", &ran, 0, {}, {});
+    if (!string_eq(why, str("it exited with 1, expected 0; its stderr:\nwarned\n; its stdout:\nsaid\n"))) {
+        return string_printf(a, "a talking program's message is \"" STR_FMT "\"", STR_ARG(why));
     }
     return {};
 }
@@ -12074,6 +12098,42 @@ static String macos_displays_unavailable(Arena *a) {
     if (!started) return string_printf(a, STR_FMT " (" STR_FMT ")", STR_ARG(why), STR_ARG(failed));
     return macos_displays_now(a);
 }
+
+// Why no raylib window can open on this Mac when it has no OpenGL of the
+// kind `attributes` asks for (CGLChoosePixelFormat's, ended by 0), or {}.
+// Only macOS's own answer that it has none counts, either no format or
+// kCGLBadPixelFormat, as GitHub's virtual Macs give; with any other failure
+// the window is tried, and fails for itself. OpenGL.framework is loaded
+// here since the runner links only libSystem.
+static String macos_opengl_unavailable(const s32 *attributes) {
+    const s32 BAD_PIXEL_FORMAT = 10002;  // kCGLBadPixelFormat
+    void *opengl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY);
+    if (!opengl) return {};
+    auto choose = (s32 (*)(const s32 *, void **, s32 *))dlsym(opengl, "CGLChoosePixelFormat");
+    auto destroy = (s32 (*)(void *))dlsym(opengl, "CGLDestroyPixelFormat");
+    if (!choose || !destroy) return {};
+    void *format = nullptr;
+    s32 count = 0;
+    s32 error = choose(attributes, &format, &count);
+    if (format) destroy(format);
+    if (format || (error && error != BAD_PIXEL_FORMAT)) return {};
+    return str("this Mac has no OpenGL 3.2 drawn by a GPU, which raylib's window needs");
+}
+
+// What GLFW asks of macOS for raylib's window: OpenGL's 3.2 core profile
+// (kCGLPFAOpenGLProfile, kCGLOGLPVersion_3_2_Core), drawn by the GPU
+// (kCGLPFAAccelerated).
+static const s32 MACOS_WINDOW_OPENGL[] = {73, 99, 0x3200, 0};
+
+// macos_opengl_unavailable's own check: a renderer no Mac has
+// (kCGLPFARendererID, 1) is said to be missing, and an attribute that isn't
+// one, another failure, isn't.
+static String macos_opengl_unavailable_test() {
+    const s32 no_renderer[] = {70, 1, 0}, no_attribute[] = {9999, 0};
+    if (!macos_opengl_unavailable(no_renderer).count) return str("a renderer no Mac has isn't said to be missing");
+    if (macos_opengl_unavailable(no_attribute).count) return str("an unknown attribute is said to be no OpenGL");
+    return {};
+}
 #endif
 
 // Why a raylib program that opens a window can't open it here, or {} when
@@ -12690,7 +12750,8 @@ static const Raylib_Program RAYLIB_PROGRAMS[] = {{"colors", false}, {"window", t
 
 // The program of tests/raylib `program` (raylib_program_test), into `job`:
 // gated (raylib_gate) when it can't be tested here, with a SKIP line first
-// when its debugger can't be started.
+// when its debugger can't be started. A window on a Mac whose OpenGL no GPU
+// draws (macos_opengl_unavailable) is only ever a SKIP.
 static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program) {
     raylib_variables_set(a);
     String mesa = {};
@@ -12700,6 +12761,15 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
         raylib_gate(a, job, program->name, why);
         return;
     }
+#ifdef __APPLE__
+    // Not raylib_gate's: nothing that could be installed or woken gives a
+    // virtual Mac a GPU, so it's a SKIP though the programs are required.
+    if (program->window) why = macos_opengl_unavailable(MACOS_WINDOW_OPENGL);
+    if (why.count) {
+        job_skip(job, string_printf(a, "tests/raylib/%s: " STR_FMT, program->name, STR_ARG(why)));
+        return;
+    }
+#endif
     bool debugger_skipped = false;
     why = raylib_program_test(a, runner_rig, runner_unit_tests, program->name, program->window, mesa,
                               &debugger_skipped);
@@ -12727,6 +12797,8 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
 // required) is said as SKIP and counted, the rest of it reported, as a
 // tests/libraries case is.
 static void add_raylib_tests(Job_List *list) {
+    add_test(list, "a wrong exit code is said with what the program wrote", "raylib",
+             [](Job *job, Arena *a) { job_report(job, expect_result_test(a)); });
     add_test(list, "the bindings check passes a version alone and fails any other byte", "raylib",
              [](Job *job, Arena *a) { job_report(job, raylib_bindings_check_test(a)); });
     add_test(list, "modules/raylib/raylib_windows.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
@@ -12755,6 +12827,8 @@ static void add_raylib_tests(Job_List *list) {
 #ifdef __APPLE__
     add_test(list, "a raylib window needs a display that's awake", "raylib",
              [](Job *job, Arena *) { job_report(job, displays_unavailable_test()); });
+    add_test(list, "a raylib window needs a GPU's OpenGL", "raylib",
+             [](Job *job, Arena *) { job_report(job, macos_opengl_unavailable_test()); });
 #endif
     for (const Raylib_Program &program : RAYLIB_PROGRAMS) {
         add_test(list, string_printf(&runner_arena, "tests/raylib/%s", program.name), "raylib",
