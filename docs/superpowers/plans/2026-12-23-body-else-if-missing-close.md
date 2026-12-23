@@ -16,7 +16,7 @@
 - No new message: `expected '}', found 'else'` is what an `else {` there already gives.
 - One mistake gives one message. Valid programs are untouched.
 - Only an `else` followed by `#if` changes. An `else` followed by `{` or `if`, or whose line ends with `{`, stays as on main.
-- #353 to #356 and #377 are not fixed here.
+- #353 to #356 and #377 to #379 are not fixed here.
 - `.err` files are LF-only (Rig on Windows writes CRLF to a redirected stderr: strip the `\r`).
 - Commit as Nuno Silva, with no AI attribution trailers. The PR gets the `bug` label and milestone 7: Tools, and closes #372.
 
@@ -34,7 +34,7 @@
 3. **The count is of the innermost then block, not of the block the `else` is in** (`p->then_level`, not `p->blocks`). In `#if A { while x { g(); else #if B { h(); } }` only one `}` is missing, too few for the `else` to be the `#if`'s. Counting from the `while`'s block ended that block, then refused the `else` in the next one: two messages at one place. `then_level` takes the place of `open_ifs`, so there is no new field.
 4. **Whose `else`.** The innermost then block's, as for any other `else` today. In a plain `if`'s block that leaves the stray `#` as a second, true mistake: `expected '}', found 'else'`, then `expected '{', found directive`, as already said when the line ends with `{`.
 5. **Limits, all as on main:**
-   - an `else #if` right after the `}` of an `if` or of an `#if` with no `else` yet belongs to that one (Found, 1);
+   - an `else #if` right after the `}` of an `if` or of an `#if` with no `else` yet belongs to that one (#378; Found, 1);
    - an `else` in an `else` branch, or in no if's block, is `expected an expression, found 'else'`;
    - a `}` too many later in the file hides the missing one, so the output is main's.
 
@@ -72,7 +72,7 @@
   | generated: unedited | 450 | 0 | 0 | all unchanged | |
 
   - All 42 inputs with more messages (1 more in 34, 2 in 8) had `else #if true {` or `else #if true { x` typed in: a `{` really is unclosed, and the body, or the block, is now read on, so the typed text's own second mistake is said too (the `x` with no `;`, the `#` after a plain `if`'s block). None is a message at a place already reported.
-  - The 38 `else #if` deletions that still give more than their one message, or one in the wrong place, are Found 1's: the branch ends with an `if`, an `#if` or a switch, which takes the `else`. The output is main's.
+  - The 38 `else #if` deletions that still give more than their one message, or one in the wrong place, are #378's (Found, 1): the branch ends with an `if`, an `#if` or a switch, which takes the `else`. The output is main's.
   - The files' counts include `body_recovery_blocks.rig` with Step 2's two procedures.
 
 ## Review Focus
@@ -88,7 +88,7 @@
 ### Task 1: An `else #if` ends a branch whose '}' is missing
 
 **Files:**
-- Modify: `src/parser.cpp`: `struct Parser` (`:113-119`, and the comments at `:153` and `:163`), `parse_then_block` (`:1631-1638`), `else_after_missing_close` (`:2193-2217`, and the comment at `:2185`), `else_of_an_if` (`:3520-3530`), `parse_statements` (`:3581`)
+- Modify: `src/parser.cpp`: `struct Parser` (`:113-119`, and the comments at `:153` and `:163`), `parse_then_block` (`:1631-1638`), `else_after_missing_close` (`:2193-2217`, and the comment at `:2185`), the comment of `ends_in_comment` (`:3486`), `else_of_an_if` (`:3520-3530`), `parse_statements` (`:3581`)
 - Modify: `docs/rig-spec.md:5447` (9.2)
 - Modify: `tests/errors/body_recovery_blocks.rig`, `.err`
 - Test: `tests/unit/test_parser.cpp`, before `body_recovery_marks_the_procedure` (`:7264`)
@@ -215,7 +215,7 @@ Expected: `FAIL body_recovery_ends_a_branch_at_an_else_if_directive`, its first 
 - [ ] **Step 4: Implement in `src/parser.cpp`**
 
 1. Rename `open_ifs` to `then_level`: the level of the innermost then block of an if or an `#if` open around the next token (`p->blocks` inside it), 0 with none. `parse_then_block` sets it to `p->blocks + 1` around `parse_block` and puts the outer one back after. `:3581` asks `p->then_level > 0`. Reword the comments at `:153` and `:2185`, which compare with `open_ifs`.
-2. Split `too_few_closes(p, open)` out of `else_after_missing_close`: the table, and `return p->closes[p->next] < open && !ends_in_comment(p, last);`. `else_after_missing_close` keeps its two conditions and asks it with `p->branches`; its behaviour doesn't change.
+2. Split `too_few_closes(p, open)` out of `else_after_missing_close`: the table, and `return p->closes[p->next] < open && !ends_in_comment(p, last);`. `else_after_missing_close` keeps its two conditions and asks it with `p->branches`; its behaviour doesn't change. The comments that name it for the table or for a comment never closed name `too_few_closes` now: `p->closes`'s (`:163`) and `ends_in_comment`'s (`:3486`, which the prototype missed).
 3. In `else_of_an_if`, after the `TOKEN_LBRACE` / `TOKEN_IF` line, and the shape in its comment:
 
 ```cpp
@@ -236,7 +236,7 @@ In the paragraph that begins "A header with an error", replace "An `else` where 
 - [ ] **Step 7: Run every test**
 
 Run: `bin\unit-tests.exe`, then `bin\run-tests.exe`.
-Expected: 0 failed, no other `.err` changed. Then the same on Linux, in a WSL worktree: `./build.sh && bin/unit-tests && bin/run-tests`.
+Expected: 0 failed, no other `.err` changed. Then the same on Linux, in WSL's `~/rig-wt/372`: `./build.sh && bin/unit-tests && bin/run-tests`.
 
 - [ ] **Step 8: Commit**
 
@@ -247,11 +247,11 @@ git commit -m "A body's else #if after a missing } is one mistake (#372)"
 
 ## Related issues
 
-#353, #354, #355, #356 and #377 are neither fixed nor changed: their repros, and #354's, #355's and #377's shapes with an `else #if`, give the same messages on main and with the fix.
+#353 to #356 and #377 to #379 are neither fixed nor changed: their repros, and #354's, #355's and #377's shapes with an `else #if`, give the same messages on main and with the fix.
 
 ## Found (same on main, not fixed here)
 
-1. **A branch missing its `}` whose last statement is an `if`** gives the `else #if` to that `if`, over several lines too, and ends the body early:
+1. **A branch missing its `}` whose last statement is an `if`** (#378) gives the `else #if` to that `if`, over several lines too, and ends the body early:
 
    ```rig
    main :: () {
@@ -268,7 +268,7 @@ git commit -m "A body's else #if after a missing } is one mistake (#372)"
    ```
 
    `7:10: expected '{', found directive`, then `10:5: expected '}', found identifier 'w'`. An `if` can't take an `else #if`, so it could be the `#if`'s. A switch there takes the `else` the same way: `a switch takes no else; its 'case;' runs when no case does`. The code is `parse_if`'s, not `else_of_an_if`'s.
-2. **An `else` in a block inside a switch's case, the switch in an if's block**, says two messages at one place, `expected '}', found 'else'` and `expected an expression, found 'else'`: `if x { if n == { case 1; while x { x = false; else { x = true; } } }`.
-3. **An `else {` typed in a body's `#if` or `if` with every `}` there**, `#if A { a := 1; else { a := 2; } }`, gives `expected '}', found 'else'` and then `expected identifier, found '}'` at the body's `}`. The count this plan uses for `else #if` would make it one.
-4. **#377 in a body.** `#if A { a := "x; }` then `else #if B { a := "y"; }` gives `unterminated string literal` and then a second message, `expected '}'`, where the body ends early. #377 says only the top level has it.
+2. **An `else` in a block inside a switch's case, the switch in an if's block** (#379), says two messages at one place, `expected '}', found 'else'` and `expected an expression, found 'else'`: `if x { if n == { case 1; while x { x = false; else { x = true; } } }`.
+3. **An `else {` typed in a body's `#if` or `if` with every `}` there** (#379), `#if A { a := 1; else { a := 2; } }`, gives `expected '}', found 'else'` and then `expected identifier, found '}'` at the body's `}`. The count this plan uses for `else #if` would make it one.
+4. **#377 in a body.** `#if A { a := "x; }` then `else #if B { a := "y"; }` gives `unterminated string literal` and then a second message, `expected '}'`, where the body ends early. #377 now has a body's case too.
 
