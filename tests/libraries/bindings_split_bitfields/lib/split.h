@@ -9,11 +9,12 @@
 // aligned in Rig than in C, so rig bindings splits it where each unit
 // starts, one _bitfields_N for each.
 //
-// ftl_take is never called: FloatThenLong's first eightbyte holds f and
-// its unnamed bit-field, which System V's C passes as a float alone, so
-// rig bindings skips it on Linux. Linux's bindings and Windows' differ by
-// that alone, and rig bindings writes split_windows.rig on one and
-// split_linux.rig on the other.
+// ftl_take is never called on Linux: FloatThenLong's first eightbyte holds
+// f and its unnamed bit-field, which System V's C passes as a float alone,
+// so rig bindings skips it there. Windows' C and arm64's, macOS's, pass it
+// as Rig does. The systems' bindings differ by that alone, and rig bindings
+// writes split_windows.rig, split_linux.rig and split_macos.rig, on each its
+// own.
 //
 // SPLIT_API is empty here, and so rig bindings skips it; split.c defines
 // it as RIG_TEST_EXPORT before including this file, which exports the

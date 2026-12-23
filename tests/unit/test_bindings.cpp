@@ -173,7 +173,9 @@ TEST(clang_api_missing) {
     CHECK_STR(error, string_cstr(&a, expected));
 
     // A library of the system's, which has none of clang's functions.
-    String other = HOST_IS_WINDOWS ? path_join(&a, os_system_directory(&a), str("kernel32.dll")) : str("libm.so.6");
+    String other = HOST_IS_WINDOWS ? path_join(&a, os_system_directory(&a), str("kernel32.dll"))
+                   : HOST_IS_MACOS ? str("/usr/lib/libSystem.B.dylib")
+                                   : str("libm.so.6");
     api = {};
     CHECK(!clang_api_load(&a, other, &api, &error));
     expected = string_printf(&a, STR_FMT " isn't the libclang %d rig bindings needs: it has no clang_getClangVersion",

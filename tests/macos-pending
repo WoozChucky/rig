@@ -3,12 +3,4 @@
 # unit NAME for one of bin/unit-tests', test NAME for one of bin/run-tests'.
 # A listed test that fails is PENDING; one that passes fails the run, as
 # does a line naming no test: take such a line off, so the list only
-# shrinks. What is left is rig bindings': its tests, and those of programs
-# built with what it writes.
-
-unit clang_api_missing
-
-test tests/libraries/bindings_per_platform
-test tests/libraries/bindings_program
-test tests/libraries/bindings_split_bitfields
-test tests/libraries/bindings_wide_bitfields
+# shrinks. There is none now.
