@@ -1650,7 +1650,7 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end, s64 m
 // (int i, n = a * b; ...` i and n). A name alone before an '=' may be a typo
 // for '==' (`if n = 1 {`). Both keep what they mean.
 static void declare_header_names(Parser *p, Ast_Error *error, s64 from) {
-    // The next token is the block's '{', so a '(' is always before it.
+    // The next token is the block's '{', so neither loop goes past it.
     while (p->tokens[from].kind == TOKEN_LPAREN) from++;
     declare_names(p, error, from, p->next, -1);
     s64 end = from;  // the first ';' or '{'

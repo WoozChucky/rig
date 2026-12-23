@@ -7257,6 +7257,9 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if a b, c { g(b); }",
          "(block (if (error) (block (call g (name b)))))",
          "2:10: expected '{', found identifier 'b'\n"},
+        {"if n + 1 m, n; { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:14: expected '{', found identifier 'm'\n"},
         {"if x := a * b; x > b { g(b); }",
          "(block (if (error (declares x)) (block (call g (name b)))))",
          "2:10: 'if' takes only a condition; declare 'x' before it\n"},
@@ -7306,6 +7309,9 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"for (int i = 0; i < 9; i++) if m {\n        g(i);\n    } else {\n        g(2);\n    }\n    y := 2;",
          "(block (error) (var y _ (int 2)))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) if m { g(i); }\n    { g(n); }\n    y := 2;",
+         "(block (error) (block (call g (name n))) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         {"for (int i = 0; i < 9; i++) if n == { case 1; g(i); }\n    y := 2;",
          "(block (error) (var y _ (int 2)))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
@@ -7320,7 +7326,7 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
          "2:14: expected ')', found ':='\n"},
         // Not after another ')', nor one that takes no '{' of its own, or has
         // none on the line before a ';'.
-        {"for i := 0; i < f(n); i += 1 if m { g(i); }",
+        {"for i := 0; i < 9; g(i) if m { g(i); }",
          "(block (for it (error (declares i)) (block (call g (name i)))))",
          "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
         {"if (x := f(); x > 0) return; else { g(); }",

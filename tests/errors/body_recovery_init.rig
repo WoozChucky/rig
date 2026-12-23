@@ -18,6 +18,8 @@ inits :: (n: int, x: string) {
         b: int = x + y + z;
         c: int = "checked";
     }
+    // A later condition's use of the name too.
+    if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
     while line: int = next(); line > 0 { d: int = line; }
     for i := 0; i < 10; i += 1 {
         print("{}\n", i);
@@ -56,6 +58,7 @@ generic :: (v: $T) {
     } else {
         print("{}\n", x + y + z);
     }
+    if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
     while line := next(); line > 0 { print("{}\n", line); }
     for i := 0; i < 10; i += 1 { print("{}\n", i); }
     if kind := next(); kind == { case kind; print("{}\n", kind); }
