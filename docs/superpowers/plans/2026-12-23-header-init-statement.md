@@ -4,7 +4,7 @@
 
 **Goal:** A C-style init statement in an `if`, `while` or `for` header in a body (`if x := f(); x > 0 {`, `for i := 0; i < 10; i += 1 {`) gives one error. The block and the rest of the body are read, and the names it declares are not unknown in the block.
 
-**Architecture:** The parser's search for a broken header's `{` (`header_brace`, `src/parser.cpp`) already passes one `;` for an `#if` (#277). The other headers now pass up to two, and also take a `{` that begins the next line. The header's `Ast_Error` lists the names the header would have declared, as a `for`'s already does. The checker declares them in the block, and in an `if`'s `else` parts. Task 2 gives two of these mistakes a clearer message.
+**Architecture:** The parser's search for a broken header's `{` (`header_brace`, `src/parser.cpp`) already passes one `;` for an `#if` (#277). The other headers now pass up to two, and also take a `{` that begins the next line. The header's `Ast_Error` lists the names the header would have declared, as a `for`'s already does. The checker declares them in the block, and in an `if`'s `else` parts; the walk over a generic body's names (`src/check_generic.cpp`) knows them there too. Task 2 gives two of these mistakes a clearer message.
 
 **Tech Stack:** C++ (unity build, `build.bat` / `build.sh`), Rig tests (`tests/errors`, `tests/unit/test_parser.cpp`).
 
@@ -15,7 +15,7 @@
 - `docs/rig-spec.md` is the spec; it changes in the same commit as the code.
 - One mistake gives one message. Valid programs are untouched, their `rig lsp-check` index included.
 - An `#if`'s header stays exactly as #277 left it.
-- #354, #355, #356, #377, #378 and #379 are not fixed here.
+- #354, #355, #356, #377, #378, #379, #381, #382, #383 and #384 are not fixed here.
 - `.err` files are LF-only (Rig on Windows writes CRLF to a redirected stderr: strip the `\r`).
 - Commit as Nuno Silva, with no AI attribution trailers. The PR gets the `bug` label and milestone 7: Tools, and closes #353.
 
@@ -24,7 +24,7 @@
 1. **The cause.** After a header's error, `skip_to_header_brace` (`src/parser.cpp:1582`) asks `header_brace` (`:1514`) for the block's `{` on the line. A `;` ends that search, so the whole statement is given up at the init's `;`. `x > 0 { }` is then read as a statement (`expected ';', found '{'`). Over several lines, the block's `}` then closes the body.
 2. **What #277 has.** `header_brace(p, true)`, called only by `parse_if_directive` (`:2343`), passes one `;` when neither a declaration nor a keyword's statement follows it (`starts_a_statement`, `operator_at`). `note_missing_brace` (`:1563`) asks again without the flag, so an `#if` with no `{` on its line ends at its `;` as before.
 3. **One place covers every body header.** `parse_if` (switches included), `parse_while`, `recover_for_header` and `parse_push_context` all go through `skip_to_header_brace` and `header_error` (`:1607`).
-4. **Names.** `recover_for_header` (`:2448`) puts a `for`'s guessed names in `Ast_Error.declares`, and `check_for` (`src/checker.cpp:3253`) declares them in the loop. For an `if`, a `while`, a switch or a `push_context`, `declares` stays empty and the checker never looks. So even `if x := f() { g(x); }`, with no `;`, gives a second error on main.
+4. **Names.** `recover_for_header` (`:2448`) puts a `for`'s guessed names in `Ast_Error.declares`, and `check_for` (`src/checker.cpp:3253`) declares them in the loop. For an `if`, a `while`, a switch or a `push_context`, `declares` stays empty and the checker never looks. So even `if x := f() { g(x); }`, with no `;`, gives a second error on main. `rig check` never type-checks a generic's own body: `names_statement` (`src/check_generic.cpp`) looks its names up, and it too reads `declares` for a `for`'s header alone.
 5. **`declare_names`** (`:3266`) finds the names before `:=`, `:` and `::` in a range of tokens, lists too, outside braces and groups.
 6. **Messages today.** `for i := 0; ...` says `expected ':' after the iterator's name, as in for i: 0..9`, which names Rig's own form (spec 6.7) and stays. `if x := 1; ...` says `expected '{', found ':='`. `for (int i = 0; ...` says `expected ')', found identifier 'i'`.
 
@@ -51,6 +51,8 @@
    - a third `;`: `for i := 0; i < 9; i += 1; {`;
    - C's type without parentheses in a `for`: `for int i = 0; ...` is one message, but declares `int` too.
 
+   One limit is new: a `;` typed inside a `push_context`'s literal that holds another literal's `{` later (`push_context .{a.; {b, c}, d} {`) goes from 1 message to 4, that `{` taken for the block's. Knowing it apart needs the tokens before the error; it's 2 of the 51966 fuzzed inputs, and stays.
+
 ### Main and the fix (`rig check`, inside a body)
 
 | Input | main | fix |
@@ -71,6 +73,7 @@
 
 ### Checked on a scratch build of the prototype (debug, asserts on, Windows)
 
+- **A generic's body** wasn't in the prototype: each use of a header's names in one was `unknown identifier 'x'`. The pre-implementation check found it, added Step 5's item 5 and the test's `generic` and `gone` to a copy, and ran both suites there: the same counts as below.
 - **Suites.** `bin/unit-tests`: 2170 passed. `bin/run-tests`: 3807 passed, 5 skipped. Both with this plan's tests.
 - **Valid programs.** `rig check` and the untrusted `rig lsp-check` index are the same for all 1007 tracked `.rig` files (1009 less `tests/lsp/session/cancel` and `hang`).
 - **Fuzz.** 51966 inputs through `rig check` and the untrusted `rig lsp-check`, main against the prototype. No crash, assert or internal compiler error on either.
@@ -92,7 +95,7 @@
 
 1. **A block after a forgotten `{` must not lose its `}`.** `if m { if n return; }` then `{ g(); }` on the next line: the second block is the body's, not the inner `if`'s. Unit row.
 2. **A name in scope with another type.** With a parameter `x: string`, `if x := next(); x > 0 { a: int = x; }` says nothing about `x`'s type. In the error test.
-3. **`else` parts see the names, statements after the chain don't.** The scopes `check_if` opens are all closed, also after `else if`s with inits of their own. In the error test.
+3. **`else` parts see the names, statements after the chain don't.** The scopes `check_if` opens are all closed, also after `else if`s with inits of their own. In the error test (`gone`, and the last `print` of `generic`).
 4. **A typo for `==` keeps the variable's type.** `if n = 1 { g(n); }` declares nothing. Unit row.
 5. **A valid `for` with parentheses and semicolons in its body.** `is_c_for` stops at the first `{` and at the line's end, and never passes the header's closing `)`. `for (0..n) { }` keeps its own message. In the error test (Task 2).
 
@@ -103,14 +106,15 @@
 **Files:**
 - Modify: `src/parser.cpp`: `header_brace` and its comment (`:1474-1555`), `skip_to_header_brace` (`:1569-1600`), `header_error` (`:1602-1619`), `parse_if_directive` (`:2343`), `recover_for_header` (`:2435-2466`)
 - Modify: `src/checker.cpp`: `check_if` (`:3040`), `check_while` (`:3165`), `check_for` (`:3252-3257`), `check_push_context` (`:3327`), `check_switch` (at its `push_scope(c, k)`)
-- Modify: comments in `src/parser.h:695-699` and `src/ast.h:1237-1242`, `:1258-1261`, which say only a `for`'s header declares names
+- Modify: `src/check_generic.cpp`: `names_statement` (`:3182`), its `AST_IF`, `AST_WHILE`, `AST_FOR`, `AST_PUSH_CONTEXT` and `AST_SWITCH`
+- Modify: comments in `src/parser.h:695-699` and `src/ast.h:1237-1242`, `:1258-1261`, which say only a `for`'s header declares names; `src/ast.h:1307` (`Kept_Scope`) and the Scopes part of `src/names.h`'s header: an `if` whose failed header declares names owns a scope too, its own range, and the names of a failed header other than a `for`'s are visible from the header's end
 - Modify: `docs/rig-spec.md:5447` (9.2)
 - Create: `tests/errors/body_recovery_init.rig`, `.err`
 - Test: `tests/unit/test_parser.cpp`, before `body_recovery_finds_the_block_of_a_header_missing_its_brace` (`:7184`)
 
 **Interfaces:**
 - Consumes: `declare_names`, `add_declared`, `is_broken_value`, `declare`, `push_scope`, `pop_scope`
-- Produces: `static s64 header_brace(Parser *p, s64 inits = 0, bool next_line = false)`; `static void declare_header_names(Parser *p, Ast_Error *error, s64 from)` (parser); `static void declare_header_names(Checker *c, Ast *header)` (checker)
+- Produces: `static s64 header_brace(Parser *p, s64 inits = 0, bool next_line = false)`; `static void declare_header_names(Parser *p, Ast_Error *error, s64 from)` (parser); `static void declare_header_names(Checker *c, Ast *header)` (checker); `static void add_header_names(Name_Walk *w, Ast *header)` (check_generic)
 
 - [ ] **Step 1: Write the failing unit test**
 
@@ -252,11 +256,29 @@ inits :: (n: int, x: string) {
     if h := next() { print("{}\n", h); }
     // Not an init's: the statement of a block whose '{' is missing.
     if n > 0 return; if n > 1 { j: int = "checked"; }
+    // The names end with the if's else parts.
+    gone: int = z;
     wrong: int = "a string";
 }
 
 main :: () {
     inits(1, "x");
+}
+
+// A generic's body alike, though its types are never checked.
+generic :: (v: $T) {
+    if x := next(); x > 0 {
+        print("{}\n", x);
+    } else if y, z := pair(); y > z {
+        print("{}\n", x + y);
+    } else {
+        print("{}\n", x + y + z);
+    }
+    while line := next(); line > 0 { print("{}\n", line); }
+    for i := 0; i < 10; i += 1 { print("{}\n", i); }
+    if kind := next(); kind == { case 1; print("{}\n", kind); }
+    push_context c := context; c { d := c; }
+    print("{}\n", z);
 }
 ```
 
@@ -277,7 +299,15 @@ Its `.err` holds these messages, each with its source line and caret as in the o
 37:10: error: expected '{', found ':='
 39:14: error: expected '{', found 'return'
 39:42: error: a value of type 'string' doesn't convert to 'int' implicitly
-40:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+41:17: error: unknown identifier 'z'
+42:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+51:10: error: expected '{', found ':='
+53:16: error: expected '{', found ','
+58:16: error: expected '{', found ':='
+59:11: error: expected ':' after the iterator's name, as in for i: 0..9
+60:13: error: expected '{', found ':='
+61:20: error: expected '{', found ':='
+62:19: error: unknown identifier 'z'
 ```
 
 - [ ] **Step 3: Build and run both to verify they fail**
@@ -294,7 +324,7 @@ Expected: `FAIL body_recovery_reads_the_block_after_an_init_statement`, its firs
 
 - [ ] **Step 5: Implement the names**
 
-1. `src/parser.cpp`: `declare_header_names`, called by `header_error` before it takes `p->partial`. It skips `(`s from `from`, calls `declare_names(p, error, from, p->next, -1)`, then adds each name of Decision 5's second kind.
+1. `src/parser.cpp`: `declare_header_names`, called by `header_error` before it takes `p->partial`. It skips `(`s from `from`, calls `declare_names(p, error, from, p->next, -1)`, then adds each name of Decision 5's second kind. `add_declared` and `declare_names` are defined further down (`:3246`, `:3266`): declare them before it. `guessed_var`'s declaration at `:2435` then has no use.
 2. `recover_for_header`: add names with `add_declared`, since `header_error` may have them already, and add the name in C's `(i = 0`: after one or more `(`, a name followed by `=`. Only after a `(`: in `for i: int = 0` that name would be `int`.
 3. `src/checker.cpp`: `declare_header_names` declares each of the header's `declares` in the innermost scope, or does nothing when the header isn't an `Ast_Error`. Call it:
    - in `check_while`, after `push_scope(c, loop)`;
@@ -302,7 +332,8 @@ Expected: `FAIL body_recovery_reads_the_block_after_an_init_statement`, its firs
    - in `check_switch`, after `push_scope(c, k)`;
    - in `check_push_context`, between a `push_scope(c, push->block)` and `check_block`, in place of `check_scoped_block`.
 4. `check_if`: when an arm's condition is an `Ast_Error` with names, `push_scope(c, branch)` and declare them before its block. Pop every scope opened so once the chain ends.
-5. In `body_recovery_declares_what_a_broken_statement_would` (`tests/unit/test_parser.cpp:6976`), the row `for v, i: a {` now dumps `(declares i) (declares v)`. The order means nothing.
+5. `src/check_generic.cpp`: `add_header_names` adds the header's `declares` to `w->names`, or nothing when the header is null or no `Ast_Error`. `names_statement` calls it for an `if`'s arms (the names stay for the later arms and the `else`), a `while`, a `push_context` and each case of a switch, setting `w->names.count` back after the statement (a switch does after each case already), and for a `for` in place of its loop (`might_declare` stays).
+6. In `body_recovery_declares_what_a_broken_statement_would` (`tests/unit/test_parser.cpp:6976`), the row `for v, i: a {` now dumps `(declares i) (declares v)`. The order means nothing.
 
 - [ ] **Step 6: Run the tests to verify they pass**
 
@@ -326,7 +357,7 @@ Expected: 0 failed, no other `.err` changed. Then the same on Linux, in a WSL wo
 - [ ] **Step 9: Commit**
 
 ```bash
-git add src/parser.cpp src/parser.h src/ast.h src/checker.cpp docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/body_recovery_init.rig tests/errors/body_recovery_init.err docs/superpowers/plans/2026-12-23-header-init-statement.md
+git add src/parser.cpp src/parser.h src/ast.h src/names.h src/checker.cpp src/check_generic.cpp docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/body_recovery_init.rig tests/errors/body_recovery_init.err docs/superpowers/plans/2026-12-23-header-init-statement.md
 git commit -m "A statement before a header's condition is one mistake (#353)"
 ```
 
@@ -373,16 +404,16 @@ c_fors :: (n: int) {
 }
 ```
 
-In the `.err`, the messages at 12:10, 15:16, 27:13, 32:10 and 37:10 become `'if' takes only a condition; declare 'NAME' before it`, with `x`, `y`, `kind`, `g` and `h`. It also gains:
+In the `.err`, the messages at 12:10, 15:16, 27:13, 32:10, 37:10, 51:10, 53:16 and 60:13 become `'if' takes only a condition; declare 'NAME' before it`, with `x`, `y`, `kind`, `g`, `h`, `x`, `y` and `kind`, and the one at 58:16 the `while`'s, with `line`. It also gains:
 
 ```text
-49:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-51:18: error: a value of type 'string' doesn't convert to 'int' implicitly
-53:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-57:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-57:29: error: a value of type 'string' doesn't convert to 'int' implicitly
-58:11: error: expected ')', found '..'
-59:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+67:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+69:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+71:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+75:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+75:29: error: a value of type 'string' doesn't convert to 'int' implicitly
+76:11: error: expected ')', found '..'
+77:18: error: a value of type 'string' doesn't convert to 'int' implicitly
 ```
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -418,7 +449,7 @@ git commit -m "Say what to write for a C-style if or for header (#353)"
 
 ## Related issues
 
-The repros of #354, #355, #356, #377, #378 and #379 give the same messages on main and with the fix.
+The repros of #354, #355, #356, #377, #378, #379, #382, #383 and #384 give the same messages on main and with the fix. #381's gives as many, at the same places; its first, at the init, is Task 2's `'if' takes only a condition; ...`.
 
 ## Found (on main, not fixed here)
 
