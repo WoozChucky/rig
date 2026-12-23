@@ -377,12 +377,19 @@
 // The bodies of if, else, while and for are always blocks in braces (spec
 // 6.1), and a condition needs no parentheses: the body's '{' ends it, or
 // an '==' right before a '{', which makes the if a switch (parse_switch,
-// spec 6.14). A for whose first expression the body's '{' follows, not
-// '..', goes over that expression's elements; with no iterator named, a
-// name and then anything else but a #load or an '==' before a '{'
-// (`for i 0..9`, `for x in 0..9`) is "expected ':' after the iterator's
-// name, as in for i: 0..9", at what came instead of the ':'; anything else
-// is "expected '..' or the loop's '{'", or a #load misplaced (below).
+// spec 6.14). Names declared with ':=' before the condition, as C++ and Go
+// take them (`if x := f(); x > 0 {`, a while's too), are "'if' takes only a
+// condition; declare 'x' before it", at the ':=', or at the ',' after the
+// first of several names; one with a type (`if x: int = 1; ...`) or in
+// parentheses is still "expected '{'" or "expected ')'". A for whose first
+// expression the body's '{' follows, not '..', goes over that expression's
+// elements; with no iterator named, a name and then anything else but a #load
+// or an '==' before a '{' (`for i 0..9`, `for x in 0..9`) is "expected ':'
+// after the iterator's name, as in for i: 0..9", at what came instead of the
+// ':'; C's own header, a ';' first or in the '(' it begins with (`for (int i
+// = 0; i < 10; i++) {`), is "'for' goes over a range or a sequence, as in for
+// i: 0..9", at its start; anything else is "expected '..' or the loop's '{'",
+// or a #load misplaced (below).
 //
 // `defer S` (spec 6.12) runs S when the block the defer is written in is
 // left, by any way out; `defer { ... }` runs a block, a block being a
@@ -695,10 +702,14 @@
 // A header's expression that fails (an if's, an else's, a while's, a for's
 // after its iterator, a switch's, a push_context's), or is read whole with
 // more after it before the '{', is an Ast_Error alone when its block's '{'
-// follows on its line, and the block is read as any; a for's declares the
-// names its header would have (`for i 0..9 {` i), or might declare any
-// (`for : 0..9 {`). An else with neither an 'if' nor a '{' after it is an
-// arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
+// follows on its line, past the ';' of a statement written before the
+// condition too, as C, C++ and Go take one (`if x := f(); x > 0 {`; a for's
+// two: `for i := 0; i < 9; i += 1 {`), or begins the next line, and the
+// block is read as any. The error declares the names the header would have
+// (x, and i; `for i 0..9 {` i), and a for's might declare any (`for : 0..9
+// {`). Unlike a broken statement's, its names hide any declaration of them
+// around the statement. An else with neither an 'if' nor a '{' after it is
+// an arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
 // switch whose '==' was ("expected '=='"). A header whose '{' is missing is
 // given up with the lines right of it and a '}' at its column, a switch's
 // cases too, as its block; on the header's own line, a '}' is its block's
