@@ -1,0 +1,21 @@
+// Rename in the folder navigation, with documentChanges: main.rig open, as
+// version 7, with its file's text. print is Basic's, refused at once; the
+// field x to px, its declaration, a member and a literal's field name, in
+// main.rig with its version; World's size to area, in main.rig, open, and
+// world.rig, closed, whose version is null; length to v, which would make
+// a call name the local v; Color to Vec2, declared already; x to y, a
+// field of Vec2 already; the local c to print, which would make print's
+// call name c.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/navigation","name":"navigation"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}},"workspace":{"workspaceEdit":{"documentChanges":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig","languageId":"rig","version":7,"text":"#import \"Basic\";\n#load \"world.rig\";\n\n// A colour.\nColor :: enum { RED; GREEN; }\n\n// A point\n// in space.\nVec2 :: struct {\n    x: float32;\n    y: float32;\n}\n\nlength :: (v: Vec2) -> float32 {\n    return v.x + v.y;\n}\n\nmain :: () {\n    v := Vec2.{x = 1, y = 2};\n    c: Color = .GREEN;\n    n := length(v);\n    w := make_world();\n    print(\"% % %\\n\", w.size, n, c);\n}\n"}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":22,"character":4}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":9,"character":4},"newName":"px"}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/world.rig"},"position":{"line":1,"character":18},"newName":"area"}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":13,"character":0},"newName":"v"}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":4,"character":0},"newName":"Vec2"}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":9,"character":4},"newName":"y"}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/navigation/main.rig"},"position":{"line":19,"character":4},"newName":"print"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

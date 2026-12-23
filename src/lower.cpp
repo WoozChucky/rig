@@ -4288,7 +4288,12 @@ static void lower_switch(Lowering *l, Ast_Switch *s, Ast_Proc *source) {
             // Ast.constant is extended to 64 bits by the sign of the
             // constant's type; cut to the switch type's width, the bits are
             // zero-extended from it, as IR_CONST's are. A tagged union's
-            // case's is its member's index, which every tag type holds.
+            // case's is its member's index, which every tag type holds. Any
+            // other case has a constant: one whose value had an error (a
+            // constant's declaration, an enum's member) never gets here: the
+            // program has an error, and the #run walk stops at its switch
+            // (check_run.cpp).
+            RIG_ASSERT(tagged || case_value->is_constant);
             u64 bits = tagged ? (u64)s->cases[i]->member : case_value->constant;
             if (ir_bits(type) < 64) bits &= ((u64)1 << ir_bits(type)) - 1;
             array_add(&dispatch->cases, Ir_Case{bits, -1});
@@ -4841,7 +4846,12 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
             array_free(&results);
         } else {
             // x op= e is x = x op e, x read once (a built-in operator takes
-            // only numbers, pointers and flags: never an aggregate).
+            // only numbers, pointers and flags: never an aggregate). One the
+            // checker decided with neither call (Ast_Assign.unserved: a
+            // declared operator that would have served it failed, or its
+            // use's mistake was said) never gets here: the program has an
+            // error, and the #run walk stops at it (check_run.cpp).
+            RIG_ASSERT(!assign->unserved);
             Ir_Instr *load = emit(l, IR_LOAD, t);
             load->a = slot;
             value = lower_operation(l, compound_operator(assign->op), type, load->result, assign->value, assign->pos);
@@ -4905,7 +4915,10 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
         // the branch starts a scope that lasts to the end of the enclosing
         // block, as its name does; a defer in it is the enclosing block's
         // too, run when that block is left (spec 6.12: the branch takes no
-        // mark of its own, leave_block).
+        // mark of its own, leave_block). One whose condition failed took
+        // neither branch, and never gets here: the program has an error,
+        // and the #run walk stops at it (check_run.cpp).
+        RIG_ASSERT(!((Ast_If_Directive *)s)->failed);
         Ast_Block *taken = ((Ast_If_Directive *)s)->taken;
         if (taken) lower_statements(l, taken, source);
         break;
@@ -6047,7 +6060,12 @@ static s32 declare_proc(Lowering *l, Ast_Proc *source) {
         p->c_name = string_copy(l->arena, source->name);
     }
     // #foreign raylib: the library its C function is in, which the
-    // interpreter finds it in (interp.h); libc's names none.
+    // interpreter finds it in (interp.h); libc's names none. Any other's
+    // library is there and had no error: a program with an error isn't
+    // lowered, and a #run never reaches such a procedure (check_run.cpp's
+    // walk_proc, issue #360).
+    RIG_ASSERT(!source->is_foreign || (source->library ? !source->library->had_errors
+                                                        : string_eq(source->foreign_library, str("libc"))));
     if (source->library) p->library = lower_library_index(l, source->library);
     p->debug_scope = debug_scope_at(l, source->instance ? source->instance->generic->pos : source->pos);
     p->is_variadic = source->is_c_variadic;  // C's '..', a foreign one: the checker made sure

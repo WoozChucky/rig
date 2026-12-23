@@ -1,0 +1,868 @@
+// The benchmarks' driver: it builds each pair of programs in bench/, a
+// Rig one and a C one doing the same work, runs them, checks that they
+// print the same, and prints a table of their build and run times.
+//
+// Built and run from the repository's root, after rig itself:
+//
+//     bin/rig build bench/bench.rig -o bench/.out/bench
+//     bench/.out/bench [FILTER] [--runs N] [--rig PATH]
+//
+// A pair is bench/NAME.rig with a bench/NAME.c beside it, bench.rig
+// itself aside; FILTER keeps the pairs whose names contain it. Each pair
+// gives three programs, in bench/.out/: NAME-rig, built by rig build
+// --optimize; NAME-rig-nbc, the same with --no-bounds-checks; and NAME-c,
+// compiled by the pinned clang with -O2 and linked by the linker rig
+// links with, against the runtime and C library rig links a program
+// against, with rig's own command line (src/link.cpp). The pinned clang
+// is looked for in $RIG_LLVM_DIR/bin, when RIG_LLVM_DIR is set, as the
+// build scripts and the tests look for it, and then in deps/llvm-windows/bin
+// or deps/llvm-linux/bin. rig's linker and runtime are looked for beside
+// rig, as rig looks for them: beside the file a link to rig leads to, on
+// Linux, and beside the link itself on Windows. Each build is done three
+// times and its mean taken. Each program then runs once untimed, and
+// --runs times (5 unless given) timed, in rounds, each program once a
+// round, each round starting at the next program (rig, rig-nbc, c; then
+// rig-nbc, c, rig; ...), so that a machine slowing down as it warms up,
+// or a program that gains or loses by the one before it, weighs on each
+// alike.
+//
+// Everything is timed from outside, as a whole process started through
+// the system's shell, by the system's monotonic clock, which no change to
+// the time of day moves, so a time holds the shell's start-up and the
+// program's. A program may print one line `time MILLISECONDS` of its own,
+// the time of its hot loop; the table shows the mean of those too, in a
+// column of its own, when any program printed one.
+//
+// The three programs of a pair must print the same, but for \r and the
+// `time` lines; if they don't, the pair's row is MISMATCH and the first
+// lines that differ. A build that fails or a program that exits with a
+// status other than 0 is said in its pair's row, with what the command
+// printed above the table, and the driver goes on to the next pair. It
+// exits with 1 when a build or a run failed, a pair's programs printed
+// different things, a tool it needs is missing, bench/.out can't be made
+// or FILTER matches no pair; 2 for a command line it doesn't take or when
+// it isn't run from the repository's root; and 0 otherwise.
+//
+// rig test bench/bench.rig runs the tests of its parts that do no I/O, at
+// the end of this file.
+#import "Basic";
+#import "Testing";
+
+// C's exit, which ends the program at once with status, flushing what it
+// wrote.
+exit :: (status: s32) #foreign libc;
+
+#if OS == .WINDOWS {
+    EXE :: ".exe";
+    OBJECT :: ".obj";
+    DEFAULT_RIG :: "bin/rig.exe";
+    CLANG_NAME :: "clang++.exe";
+    CLANG :: "deps/llvm-windows/bin/clang++.exe";
+    // clang++ compiles C when told to with -x c.
+    CLANG_OPTIONS :: "-x c -O2";
+
+    // The console's code page, which main sets to UTF-8 for the table's ±
+    // and puts back before the driver exits, as rig does (src/main.cpp).
+    get_console_output_cp :: () -> u32 #foreign libc "GetConsoleOutputCP";
+    set_console_output_cp :: (code_page: u32) -> s32 #foreign libc "SetConsoleOutputCP";
+} else {
+    EXE :: "";
+    OBJECT :: ".o";
+    DEFAULT_RIG :: "bin/rig";
+    CLANG_NAME :: "clang";
+    CLANG :: "deps/llvm-linux/bin/clang";
+    CLANG_OPTIONS :: "-O2";
+
+    // realpath(3), which gives a path with every link in it followed, in
+    // memory from C's malloc when given no buffer, or null.
+    c_realpath :: (path: *u8, resolved: *u8) -> *u8 #foreign libc "realpath";
+}
+
+// The system's monotonic clock, which only goes forward, and which setting
+// the time of day doesn't move: QueryPerformanceCounter on Windows, and
+// clock_gettime's CLOCK_MONOTONIC on Linux and macOS, which number it
+// differently. Basic's Timer has only the wall clock (Basic's README, time).
+#if OS == .WINDOWS {
+    query_performance_counter :: (count: *s64) -> s32 #foreign libc "QueryPerformanceCounter";
+    query_performance_frequency :: (frequency: *s64) -> s32 #foreign libc "QueryPerformanceFrequency";
+} else {
+    #if OS == .MACOS { CLOCK_MONOTONIC :: 6; } else { CLOCK_MONOTONIC :: 1; }
+    clock_gettime :: (clock: s32, time: *C_Timespec) -> s32 #foreign libc;
+}
+
+USAGE :: "usage: bench [FILTER] [--runs N] [--rig PATH]\n";
+
+// The directory the programs are built in, which .gitignore leaves out.
+OUT :: "bench/.out";
+
+// How many times each build is timed.
+BUILDS :: 3;
+
+// The three programs of a pair, by the suffix of their names, NAME-rig,
+// NAME-rig-nbc and NAME-c, and in the order of their columns.
+KINDS :: string.["rig", "rig-nbc", "c"];
+RIG :: 0;
+RIG_NBC :: 1;
+C :: 2;
+
+// What the command line asks for.
+Options :: struct {
+    filter: string;  // "" for every pair
+    runs: int;       // the timed runs of each program
+    rig: string;     // "" for the repository's own
+}
+
+// The programs the driver runs and the files it links with, rig's and
+// those beside it: lld-link.exe, rig's runtime and the import libraries
+// of the Universal C Runtime and kernel32 on Windows; ld.lld and rig's
+// runtime on Linux, with the directory where glibc's libc.so.6 and
+// libm.so.6 are.
+Tools :: struct {
+    rig: string;
+    clang: string;
+    linker: string;
+    runtime: string;
+    ucrt: string;
+    kernel32: string;
+    libc_directory: string;
+}
+
+// The mean of some times in milliseconds, and their standard deviation as
+// a percentage of the mean.
+Sample :: struct {
+    mean: float64;
+    spread: float64;
+}
+
+// One program's timed runs: the whole process's, and the mean of the
+// `time` lines it printed, when it printed one.
+Timing :: struct {
+    whole: Sample;
+    hot: float64;
+    has_hot: bool;
+}
+
+// One pair's row of the table: what went wrong, or "" when nothing did,
+// and then its times.
+Row :: struct {
+    name: string;
+    failure: string;
+    build_rig: float64;
+    build_c: float64;
+    timings: [3]Timing;
+}
+
+main :: () {
+    #if OS == .WINDOWS {
+        code_page := get_console_output_cp();
+        set_console_output_cp(C_CP_UTF8);
+    }
+    status := run(get_command_line_arguments());
+    #if OS == .WINDOWS {
+        // 0 is no console: standard output goes elsewhere.
+        if code_page != 0 { set_console_output_cp(code_page); }
+    }
+    exit(cast(s32) status);
+}
+
+// The driver, given its command line, its own name first; gives the
+// status it exits with.
+run :: (arguments: []string) -> int {
+    given : []string;
+    if arguments.count > 1 {
+        given.data = arguments.data + 1;
+        given.count = arguments.count - 1;
+    }
+    options, ok := parse_arguments(given);
+    if !ok {
+        print_error(USAGE);
+        return 2;
+    }
+    if !file_exists("bench/bench.rig") {
+        print_error("bench: error: run me from the repository's root; there's no bench/bench.rig here\n");
+        return 2;
+    }
+
+    tools, missing := find_tools(options.rig);
+    if missing.count > 0 {
+        print_error("bench: error: can't find {}\n", missing);
+        return 1;
+    }
+    if !is_directory(OUT) && !make_directory(OUT) {
+        print_error("bench: error: can't make {}\n", OUT);
+        return 1;
+    }
+
+    names := find_pairs(options.filter);
+    if names.count == 0 {
+        print_error("bench: error: no pair in bench/ has a name containing '{}'\n", options.filter);
+        return 1;
+    }
+
+    rows : [..]Row;
+    for names {
+        print("{} ...\n", it);
+        array_add(*rows, run_pair(tools, it, options.runs));
+    }
+    print("\n");
+    print_table(rows);
+
+    for rows {
+        if it.failure.count > 0 { return 1; }
+    }
+    return 0;
+}
+
+// Reads the command line, without the driver's own name: at most one
+// FILTER, --runs N with N at least 1, and --rig PATH, in any order. False
+// for anything else, which is a usage error.
+parse_arguments :: (arguments: []string) -> Options, bool {
+    options := Options.{runs = 5};
+    has_filter := false;
+    i := 0;
+    while i < arguments.count {
+        argument := arguments[i];
+        has_value := i + 1 < arguments.count;
+        if argument == "--runs" {
+            if !has_value { return options, false; }
+            runs, is_number := parse_int(arguments[i + 1], 10);
+            if !is_number || runs < 1 { return options, false; }
+            options.runs = runs;
+            i += 2;
+        } else if argument == "--rig" {
+            if !has_value { return options, false; }
+            options.rig = arguments[i + 1];
+            i += 2;
+        } else if starts_with(argument, "-") || has_filter {
+            return options, false;
+        } else {
+            options.filter = argument;
+            has_filter = true;
+            i += 1;
+        }
+    }
+    return options, true;
+}
+
+// The tools the driver needs, rig the one given or the repository's, and
+// "" when every file is there; otherwise the first that isn't.
+find_tools :: (rig: string) -> Tools, string {
+    tools : Tools;
+    tools.rig = rig;
+    if rig.count == 0 { tools.rig = DEFAULT_RIG; }
+    if !file_exists(tools.rig) { return tools, tools.rig; }
+    llvm_dir := get_environment("RIG_LLVM_DIR", TEMPORARY_ALLOCATOR);
+    from_llvm_dir, from_deps := clang_paths(llvm_dir);
+    tools.clang = from_deps;
+    if from_llvm_dir.count > 0 && file_exists(from_llvm_dir) { tools.clang = from_llvm_dir; }
+    if !file_exists(tools.clang) {
+        if from_llvm_dir.count > 0 { return tools, tprint("{} or {}", from_llvm_dir, from_deps); }
+        return tools, from_deps;
+    }
+
+    // Beside rig, as rig looks for them (src/link.cpp): beside the file it
+    // is, where a link to it leads, on Linux, where rig finds itself by
+    // /proc/self/exe.
+    beside := path_directory(real_path(tools.rig));
+    if beside.count == 0 { beside = "."; }
+    #if OS == .WINDOWS {
+        tools.linker = path_join(beside, "lld-link.exe");
+        tools.runtime = path_join(beside, "rig_runtime.lib");
+        tools.ucrt = path_join(beside, "ucrtbase.lib");
+        tools.kernel32 = path_join(beside, "kernel32.lib");
+        files := string.[tools.linker, tools.runtime, tools.ucrt, tools.kernel32];
+    } else {
+        tools.linker = path_join(beside, "ld.lld");
+        tools.runtime = path_join(beside, "rig_runtime.o");
+        files := string.[tools.linker, tools.runtime];
+    }
+    for files {
+        if !file_exists(it) { return tools, it; }
+    }
+
+    #if OS == .LINUX {
+        // glibc's libc.so.6 and libm.so.6, side by side, in the first of
+        // the directories rig looks in that has both
+        // (linux_libc_candidates, src/link.cpp).
+        CANDIDATES :: string.["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64"];
+        for CANDIDATES {
+            if file_exists(tprint("{}/libc.so.6", it)) && file_exists(tprint("{}/libm.so.6", it)) {
+                tools.libc_directory = it;
+                break;
+            }
+        }
+        if tools.libc_directory.count == 0 {
+            return tools, "glibc's libc.so.6 and libm.so.6 side by side in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64";
+        }
+    }
+    return tools, "";
+}
+
+// The places to look for the pinned clang, in order: in llvm_dir's bin,
+// llvm_dir RIG_LLVM_DIR's value, as the build scripts and the tests look
+// for it, or "" when llvm_dir is ""; then in the repository's deps.
+clang_paths :: (llvm_dir: string) -> string, string {
+    if llvm_dir.count == 0 { return "", CLANG; }
+    return path_join(llvm_dir, tprint("bin/{}", CLANG_NAME), TEMPORARY_ALLOCATOR), CLANG;
+}
+
+// path with every link in it followed, in the temporary storage, on Linux,
+// as rig finds itself (/proc/self/exe); path itself when that can't be
+// done, and on Windows, where rig finds itself by the path it was started
+// by (GetModuleFileNameW), a link's own.
+real_path :: (path: string) -> string {
+    #if OS == .LINUX {
+        resolved := c_realpath(to_c_string(path, TEMPORARY_ALLOCATOR), null);
+        if resolved == null { return path; }
+        text : string;
+        text.data = resolved;
+        while (resolved + text.count).* != 0 { text.count += 1; }
+        copy := tprint("{}", text);
+        c_free(resolved);
+        return copy;
+    }
+    return path;
+}
+
+// The system's monotonic clock (above), in nanoseconds from a start of its
+// own: only the difference of two means anything.
+monotonic_ns :: () -> int {
+    #if OS == .WINDOWS {
+        count : s64;
+        frequency : s64;
+        query_performance_counter(*count);
+        query_performance_frequency(*frequency);
+        // count / frequency seconds, the whole ones and the rest apart, so
+        // that the nanoseconds don't overflow.
+        return count / frequency * 1000000000 + count % frequency * 1000000000 / frequency;
+    } else {
+        time : C_Timespec;
+        clock_gettime(CLOCK_MONOTONIC, *time);
+        return time.seconds * 1000000000 + time.nanoseconds;
+    }
+}
+
+// Milliseconds since start, a monotonic_ns.
+milliseconds_since :: (start: int) -> float64 {
+    return cast(float64) (monotonic_ns() - start) / 1000000;
+}
+
+// Which of a pair's programs, RIG, RIG_NBC or C, runs turn's place (0 to 2)
+// in round: each round starts at the next program.
+turn_kind :: (round: int, turn: int) -> int {
+    return (round + turn) % KINDS.count;
+}
+
+// The pairs' names, in order: each bench/NAME.rig but bench.rig with a
+// bench/NAME.c beside it, whose NAME contains filter.
+find_pairs :: (filter: string) -> [..]string {
+    names : [..]string;
+    listed, ok := list_directory("bench");
+    if !ok { return names; }
+    for listed {
+        if !ends_with(it, ".rig") || it == "bench.rig" { continue; }
+        name := path_without_extension(it);
+        if !contains(name, filter) || !file_exists(tprint("bench/{}.c", name)) { continue; }
+        array_add(*names, name);
+    }
+    return names;
+}
+
+// Builds and runs one pair, and gives its row.
+run_pair :: (tools: Tools, name: string, runs: int) -> Row {
+    row : Row;
+    row.name = name;
+
+    source := tprint("bench/{}.rig", name);
+    builds := string.[
+        tprint("{} build {} --optimize --quiet -o {}", shell_word(tools.rig), shell_word(source), shell_word(program_base(name, RIG))),
+        tprint("{} build {} --optimize --no-bounds-checks --quiet -o {}", shell_word(tools.rig), shell_word(source), shell_word(program_base(name, RIG_NBC))),
+    ];
+    LABELS :: string.["rig build", "rig -nbc build"];
+    for builds {
+        mean, failed := time_build(it, "", name, LABELS[it_index]);
+        if failed {
+            row.failure = tprint("{} failed", LABELS[it_index]);
+            return row;
+        }
+        if it_index == RIG { row.build_rig = mean; }
+    }
+    compile, link := c_commands(tools, name);
+    mean, failed := time_build(compile, link, name, "c build");
+    if failed {
+        row.failure = "c build failed";
+        return row;
+    }
+    row.build_c = mean;
+
+    // The untimed runs, whose outputs are compared.
+    outputs : [3]string;
+    for KINDS {
+        output, status := run_shell(shell_word(program_path(name, it_index)));
+        if status != 0 {
+            row.failure = run_failure(name, it_index, status, output);
+            return row;
+        }
+        outputs[it_index] = normalize_output(output);
+        free(output.data);
+    }
+    for kind: int.[RIG, RIG_NBC] {
+        differ, from_rig, from_c := first_difference(outputs[kind], outputs[C]);
+        if differ {
+            row.failure = tprint("MISMATCH ({}): {} / {}", KINDS[kind], from_rig, from_c);
+            return row;
+        }
+    }
+
+    // The timed runs, in rounds, each program once a round, each round
+    // starting at the next (turn_kind).
+    times : [3][..]float64;
+    hots : [3][..]float64;
+    for round: 0..runs - 1 {
+        for turn: 0..2 {
+            kind := turn_kind(round, turn);
+            start := monotonic_ns();
+            output, status := run_shell(shell_word(program_path(name, kind)));
+            elapsed := milliseconds_since(start);
+            if status != 0 {
+                row.failure = run_failure(name, kind, status, output);
+                return row;
+            }
+            array_add(*times[kind], elapsed);
+            hot, has_hot := hot_time(output);
+            if has_hot { array_add(*hots[kind], hot); }
+            free(output.data);
+        }
+    }
+    for kind: 0..2 {
+        timing := *row.timings[kind];
+        timing.whole.mean, timing.whole.spread = mean_and_spread(times[kind]);
+        if hots[kind].count > 0 {
+            timing.hot = mean_and_spread(hots[kind]);
+            timing.has_hot = true;
+        }
+    }
+    return row;
+}
+
+// The path of a pair's program, without the system's extension: what rig
+// build's -o takes.
+program_base :: (name: string, kind: int) -> string {
+    return tprint("{}/{}-{}", OUT, name, KINDS[kind]);
+}
+
+// The path of a pair's program, with the system's extension.
+program_path :: (name: string, kind: int) -> string {
+    return tprint("{}{}", program_base(name, kind), EXE);
+}
+
+// The commands that build a pair's C program: clang's, which compiles it
+// to an object, and the linker's, rig's own line (link_command_windows
+// and link_command_linux, src/link.cpp) with that object in place of
+// rig's.
+c_commands :: (tools: Tools, name: string) -> string, string {
+    object := tprint("{}/{}-c{}", OUT, name, OBJECT);
+    output := program_path(name, C);
+    compile := tprint("{} {} -c {} -o {}", shell_word(tools.clang), CLANG_OPTIONS, shell_word(tprint("bench/{}.c", name)), shell_word(object));
+    #if OS == .WINDOWS {
+        pdb := tprint("{}/{}-c.pdb", OUT, name);
+        link := tprint("{} /NOLOGO /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /MACHINE:X64 /OUT:{} /DEBUG:FULL /PDB:{} /NODEFAULTLIB /lldignoreenv /ENTRY:mainCRTStartup {} {} {} {}",
+                       shell_word(tools.linker), shell_word(output), shell_word(pdb), shell_word(object),
+                       shell_word(tools.runtime), shell_word(tools.ucrt), shell_word(tools.kernel32));
+    } else {
+        link := tprint("{} -o {} --eh-frame-hdr -m elf_x86_64 -dynamic-linker /lib64/ld-linux-x86-64.so.2 {} {} {} --as-needed /lib64/ld-linux-x86-64.so.2 --no-as-needed {}",
+                       shell_word(tools.linker), shell_word(output), shell_word(tools.runtime), shell_word(object),
+                       shell_word(tprint("{}/libc.so.6", tools.libc_directory)),
+                       shell_word(tprint("{}/libm.so.6", tools.libc_directory)));
+    }
+    return compile, link;
+}
+
+// Runs a build BUILDS times, command and then second when it isn't "",
+// and gives the mean of its times in milliseconds, and false; or true
+// when a command failed, once what it printed is printed, under a line
+// naming the pair and what failed.
+time_build :: (command: string, second: string, name: string, label: string) -> float64, bool {
+    total : float64 = 0;
+    for 1..BUILDS {
+        start := monotonic_ns();
+        for step: string.[command, second] {
+            if step.count == 0 { continue; }
+            output, status := run_shell(tprint("{} 2>&1", step));
+            defer free(output.data);
+            if status != 0 {
+                print("{}: {} failed:\n{}\n", name, label, trim_right(output));
+                return 0, true;
+            }
+        }
+        total += milliseconds_since(start);
+    }
+    return total / BUILDS, false;
+}
+
+// The failure of a pair's program that ended with status, which is
+// printed with what the program printed, and said in its row.
+run_failure :: (name: string, kind: int, status: int, output: string) -> string {
+    failure := tprint("{}-{} exited {}", name, KINDS[kind], exit_code_text(status));
+    print("{}: {}; its output:\n{}\n", name, failure, trim_right(output));
+    free(output.data);
+    return failure;
+}
+
+// An exit code as it is shown: on Windows, one outside 0 to 255 is a
+// status such as 0xC0000005 (access violation), in eight hex digits as the
+// test runner shows them; any other is decimal.
+exit_code_text :: (status: int) -> string {
+    code := exit_code(status);
+    #if OS == .WINDOWS {
+        if code < 0 || code > 255 {
+            value := code & 0xFFFFFFFF;
+            digits : [8]u8;
+            for 0..7 {
+                digits[7 - it] = "0123456789ABCDEF"[(value >> (it * 4)) & 15];
+            }
+            text : string;
+            text.data = digits.data;
+            text.count = 8;
+            return tprint("0x{}", text);
+        }
+    }
+    return tprint("{}", code);
+}
+
+// A program's exit code, from the status run_command_with_output gives:
+// the code itself on Windows. On Linux it is a wait status, the code
+// times 256, or the signal that killed the program, given as a shell
+// gives it, 128 and the signal.
+exit_code :: (status: int) -> int {
+    #if OS == .WINDOWS {
+        return status;
+    } else {
+        signal := status & 127;
+        if signal != 0 { return 128 + signal; }
+        return (status >> 8) & 255;
+    }
+}
+
+// path as one word of the shell's command line, in quotes, and on Windows
+// with \ for /, since cmd.exe takes a / in a program's path as an
+// option's.
+shell_word :: (path: string) -> string {
+    #if OS == .WINDOWS {
+        return tprint("\"{}\"", replace(path, "/", "\\", TEMPORARY_ALLOCATOR));
+    } else {
+        return tprint("'{}'", path);
+    }
+}
+
+// Runs command through the system's shell, and gives what it wrote to its
+// standard output, which the caller frees, and its status. cmd.exe takes
+// the quotes off the ends of a command that starts with one and holds
+// more than two, so on Windows the command goes in a pair of quotes of its
+// own, for cmd.exe to take off.
+run_shell :: (command: string) -> string, int {
+    #if OS == .WINDOWS {
+        output, status := run_command_with_output(tprint("\"{}\"", command));
+    } else {
+        output, status := run_command_with_output(command);
+    }
+    return output, status;
+}
+
+// output's lines, with every \r taken out and every line that starts with
+// "time " left out, in memory from the context's allocator, which the
+// caller frees.
+normalize_output :: (output: string) -> string {
+    builder : String_Builder;
+    builder_init(*builder, HEAP_ALLOCATOR);
+    defer builder_free(*builder);
+    rest := output;
+    while rest.count > 0 {
+        line, ended := next_line(*rest);
+        if starts_with(line, "time ") { continue; }
+        for line {
+            if it != "\r"[0] { append_byte(*builder, it); }
+        }
+        if ended { append_byte(*builder, "\n"[0]); }
+    }
+    return builder_to_string(*builder);
+}
+
+// The first line of rest, without its \n, and whether it had one; rest is
+// moved past it.
+next_line :: (rest: *string) -> string, bool {
+    end := find_byte(rest.*, "\n"[0]);
+    if end < 0 {
+        line := rest.*;
+        rest.* = advance(rest.*, rest.*.count);
+        return line, false;
+    }
+    line := slice(rest.*, 0, end);
+    rest.* = advance(rest.*, end + 1);
+    return line, true;
+}
+
+// Whether two outputs differ, line by line, and if they do the first
+// lines that differ, each a view into its output, or "(nothing)" for an
+// output that ended before the other.
+first_difference :: (from_rig: string, from_c: string) -> bool, string, string {
+    rest_rig := from_rig;
+    rest_c := from_c;
+    while rest_rig.count > 0 || rest_c.count > 0 {
+        line_rig := "(nothing)";
+        line_c := "(nothing)";
+        has_rig := rest_rig.count > 0;
+        has_c := rest_c.count > 0;
+        if has_rig { line_rig = next_line(*rest_rig); }
+        if has_c { line_c = next_line(*rest_c); }
+        if !has_rig || !has_c || line_rig != line_c { return true, line_rig, line_c; }
+    }
+    return false, "", "";
+}
+
+// The value of the first line of output that starts with "time ", in
+// milliseconds, and true; or false when there is none, or it isn't a
+// number.
+hot_time :: (output: string) -> float64, bool {
+    rest := output;
+    while rest.count > 0 {
+        line := next_line(*rest);
+        if !starts_with(line, "time ") { continue; }
+        value, ok := parse_float(trim(advance(line, 5)));
+        return value, ok;
+    }
+    return 0, false;
+}
+
+// The mean of values, and their standard deviation, the population's, as
+// a percentage of the mean; 0 and 0 for no values.
+mean_and_spread :: (values: []float64) -> float64, float64 {
+    if values.count == 0 { return 0, 0; }
+    total : float64 = 0;
+    for values { total += it; }
+    mean := total / cast(float64) values.count;
+    squares : float64 = 0;
+    for values { squares += (it - mean) * (it - mean); }
+    deviation := sqrt(squares / cast(float64) values.count);
+    if mean == 0 { return mean, 0; }
+    return mean, deviation / mean * 100;
+}
+
+// value with decimals digits after the point, in the temporary storage.
+decimal_text :: (value: float64, decimals: int) -> string {
+    buffer : [32]u8;
+    return tprint("{}", format_float(buffer, value, decimals));
+}
+
+// A spread, a percentage, to one decimal.
+spread_text :: (spread: float64) -> string {
+    return decimal_text(spread, 1);
+}
+
+// Rig's time over C's, to two decimals.
+ratio_text :: (rig: float64, c: float64) -> string {
+    return decimal_text(rig / c, 2);
+}
+
+// A run's cell of the table: the mean, a whole number of milliseconds
+// right-aligned in four places, and the spread.
+run_text :: (sample: Sample) -> string {
+    return tprint("{} ± {}%", right_aligned(decimal_text(sample.mean, 0), 4), spread_text(sample.spread));
+}
+
+// text with spaces before it to make it width wide.
+right_aligned :: (text: string, width: int) -> string {
+    if text.count >= width { return text; }
+    return tprint("{}{}", repeat(" ", width - text.count, TEMPORARY_ALLOCATOR), text);
+}
+
+// Adds spaces to line until it reaches column, counting characters, not
+// bytes, so a ± counts once; one at least after anything but a space,
+// when line is that wide already.
+pad_to :: (line: *String_Builder, column: int) {
+    width := 0;
+    for i: 0..line.count - 1 {
+        if (line.data[i] & 0xC0) != 0x80 { width += 1; }
+    }
+    if width >= column && line.count > 0 && line.data[line.count - 1] != " "[0] {
+        append_byte(line, " "[0]);
+    }
+    while width < column {
+        append_byte(line, " "[0]);
+        width += 1;
+    }
+}
+
+// Where each of the table's columns starts: the pair's name; the builds'
+// times; the runs' times; the ratios; and the hot loops' times, when any
+// program printed one.
+AT_BUILD :: int.[11, 19];
+AT_RUN :: int.[28, 42, 56];
+AT_RATIO :: int.[69, 75, 81];
+AT_HOT :: int.[88, 98, 108];
+
+// Prints the table, its two lines of headings and a row for each pair.
+print_table :: (rows: []Row) {
+    any_hot := false;
+    for rows {
+        for timing: it.timings {
+            if timing.has_hot { any_hot = true; }
+        }
+    }
+
+    line : String_Builder;
+    builder_init(*line, HEAP_ALLOCATOR);
+    defer builder_free(*line);
+
+    pad_to(*line, 13);
+    append_string(*line, "build (ms)");
+    pad_to(*line, 31);
+    append_string(*line, "run (ms, mean ± sd)");
+    pad_to(*line, AT_RATIO[0]);
+    append_string(*line, "Rig / C");
+    if any_hot {
+        pad_to(*line, AT_HOT[0]);
+        append_string(*line, "hot (ms)");
+    }
+    print_line_of(*line);
+
+    append_string(*line, "pair");
+    for string.["rig", "c"] {
+        pad_to(*line, AT_BUILD[it_index]);
+        append_string(*line, it);
+    }
+    for string.["rig", "rig -nbc", "c"] {
+        pad_to(*line, AT_RUN[it_index]);
+        append_string(*line, it);
+    }
+    for string.["run", "-nbc", "build"] {
+        pad_to(*line, AT_RATIO[it_index]);
+        append_string(*line, it);
+    }
+    if any_hot {
+        for string.["rig", "rig -nbc", "c"] {
+            pad_to(*line, AT_HOT[it_index]);
+            append_string(*line, it);
+        }
+    }
+    print_line_of(*line);
+
+    for row: rows {
+        append_string(*line, row.name);
+        pad_to(*line, AT_BUILD[0]);
+        if row.failure.count > 0 {
+            append_string(*line, row.failure);
+            print_line_of(*line);
+            continue;
+        }
+        append_string(*line, decimal_text(row.build_rig, 0));
+        pad_to(*line, AT_BUILD[1]);
+        append_string(*line, decimal_text(row.build_c, 0));
+        for row.timings {
+            pad_to(*line, AT_RUN[it_index]);
+            append_string(*line, run_text(it.whole));
+        }
+        c := row.timings[C].whole.mean;
+        ratios := string.[ratio_text(row.timings[RIG].whole.mean, c), ratio_text(row.timings[RIG_NBC].whole.mean, c),
+                          ratio_text(row.build_rig, row.build_c)];
+        for ratios {
+            pad_to(*line, AT_RATIO[it_index]);
+            append_string(*line, right_aligned(it, 5));
+        }
+        if any_hot {
+            for row.timings {
+                pad_to(*line, AT_HOT[it_index]);
+                if it.has_hot {
+                    append_string(*line, decimal_text(it.hot, 0));
+                } else {
+                    append_string(*line, "-");
+                }
+            }
+        }
+        print_line_of(*line);
+    }
+}
+
+// Prints line and a \n, and empties it for the next.
+print_line_of :: (line: *String_Builder) {
+    text : string;
+    text.data = line.data;
+    text.count = line.count;
+    print("{}\n", text);
+    builder_reset(line);
+}
+
+// The tests of the parts above that do no I/O: rig test bench/bench.rig.
+
+test_normalize_output :: (t: *Test_State) #test {
+    normalized := normalize_output("a\r\ntime 12.5\nb\n");
+    expect_equal(t, normalized, "a\nb\n");
+    free(normalized.data);
+}
+
+test_first_difference :: (t: *Test_State) #test {
+    differ, from_rig, from_c := first_difference("a\nb\n", "a\nc\n");
+    expect(t, differ, "a\\nb\\n and a\\nc\\n differ");
+    expect_equal(t, from_rig, "b");
+    expect_equal(t, from_c, "c");
+    differ, from_rig, from_c = first_difference("a\nb\n", "a\nb\n");
+    expect(t, !differ, "equal texts don't differ");
+}
+
+test_mean_and_spread :: (t: *Test_State) #test {
+    mean, spread := mean_and_spread(.[100, 110, 90]);
+    expect_equal(t, mean, 100.0);
+    expect_equal(t, spread_text(spread), "8.2");
+}
+
+test_ratio_text :: (t: *Test_State) #test {
+    expect_equal(t, ratio_text(1020, 985), "1.04");
+}
+
+test_exit_code_text :: (t: *Test_State) #test {
+    #if OS == .WINDOWS {
+        expect_equal(t, exit_code_text(3), "3");
+        expect_equal(t, exit_code_text(-1073741819), "0xC0000005");
+        expect_equal(t, exit_code_text(256), "0x00000100");
+    } else {
+        expect_equal(t, exit_code_text(3 * 256), "3");
+        expect_equal(t, exit_code_text(11), "139");
+    }
+}
+
+test_clang_paths :: (t: *Test_State) #test {
+    from_llvm_dir, from_deps := clang_paths("");
+    expect_equal(t, from_llvm_dir, "");
+    expect_equal(t, from_deps, CLANG);
+    from_llvm_dir, from_deps = clang_paths("llvm");
+    expect_equal(t, from_llvm_dir, tprint("llvm/bin/{}", CLANG_NAME));
+    expect_equal(t, from_deps, CLANG);
+}
+
+test_turn_kind :: (t: *Test_State) #test {
+    for round: 0..2 {
+        expect_equal(t, int.[turn_kind(round, 0), turn_kind(round, 1), turn_kind(round, 2)],
+                     int.[round, (round + 1) % 3, (round + 2) % 3]);
+    }
+    expect_equal(t, turn_kind(3, 0), RIG);
+    expect_equal(t, turn_kind(1, 0), RIG_NBC);
+    expect_equal(t, turn_kind(2, 0), C);
+}
+
+test_monotonic_ns :: (t: *Test_State) #test {
+    start := monotonic_ns();
+    sleep_milliseconds(5);
+    elapsed := monotonic_ns() - start;
+    expect_in_range(t, elapsed, 1000000, 10000000000);
+}
+
+test_parse_arguments :: (t: *Test_State) #test {
+    options, ok := parse_arguments(.["nb", "--runs", "3"]);
+    expect(t, ok, "nb --runs 3 is a command line");
+    expect_equal(t, options.filter, "nb");
+    expect_equal(t, options.runs, 3);
+    options, ok = parse_arguments(.["--runs", "0"]);
+    expect(t, !ok, "--runs 0 is a usage error");
+    options, ok = parse_arguments(.["a", "b"]);
+    expect(t, !ok, "a second filter is a usage error");
+}

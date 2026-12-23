@@ -1,5 +1,6 @@
 # Builds the website (site/) from the specification on every change to
-# either, and publishes it to GitHub Pages from main.
+# either, and publishes it to GitHub Pages from main. A change to
+# src/lsp.cpp builds it too, for the check of the editors page's settings.
 name: docs
 
 on:
@@ -9,12 +10,14 @@ on:
       - 'docs/**'
       - 'site/**'
       - 'editors/vscode/syntaxes/**'
+      - 'src/lsp.cpp'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs/**'
       - 'site/**'
       - 'editors/vscode/syntaxes/**'
+      - 'src/lsp.cpp'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -42,7 +45,8 @@ jobs:
 
       - run: npm ci
 
-      # Fails on a broken link in docs/rig-spec.md.
+      # Fails on a broken link in docs/rig-spec.md, and when the settings
+      # src/lsp.cpp reads and site/editors.md's settings table differ.
       - run: npm run docs:build
 
       - uses: actions/upload-pages-artifact@v5

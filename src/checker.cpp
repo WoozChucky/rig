@@ -2857,7 +2857,10 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
 // declared operator, x read once (spec 7.13, check_expr.cpp's
 // choose_assign_operator); but a flags value's |=, &= and ^= of a value
 // the built-in takes stay built in. With neither matching, the built-in
-// operator says what it says.
+// operator says what it says. One decided there with neither call is
+// unserved (Ast_Assign.unserved): a mistake was said in the use itself (at
+// the op= or its operand e) or at the declaration that would have served
+// it, so it has no code, and a #run that reaches it doesn't run (spec 7.8).
 static void check_assign(Checker *c, Ast_Assign *assign) {
     if (assign->targets.count > 1) {
         check_multi_assign(c, assign);
@@ -2871,7 +2874,10 @@ static void check_assign(Checker *c, Ast_Assign *assign) {
         if (!check_convert(c, assign->value, to)) report_no_conversion(c, assign->value, to);
         return;
     }
-    if (choose_assign_operator(c, assign, to)) return;
+    if (choose_assign_operator(c, assign, to)) {
+        assign->unserved = !assign->call && !assign->derived;
+        return;
+    }
     if (value == &type_untyped_literal) {
         check_default_type(c, assign->value);  // no built-in operator takes a struct
         return;
@@ -3132,7 +3138,9 @@ static void check_undecided_branches(Checker *c, Ast_If_Directive *first) {
 // never checked. A condition that failed checks no branch, so the locals a
 // branch declares are declared nowhere: the rest of the body says nothing
 // about them (Checker.lost_a_local), the condition's message being the only
-// one; which they are is kept (lose_branch_locals).
+// one; which they are is kept (lose_branch_locals). Such an #if is
+// `failed`, and a #run that reaches it doesn't run (check_run.cpp's walk):
+// with no branch, the body isn't the code that was written (issue #350).
 //
 // In a generic's shadow a condition on T fails, and every branch is
 // checked (check_undecided_branches) before its locals are lost, so an
@@ -3541,7 +3549,11 @@ static String case_key(Type *t, Ast *value) {
 // known while compiling". Neither the pointer's message nor that one is
 // said of a value that needs a #run with no value (has_failed_run), which
 // might have been known; report_member_on_pointer's is, as its value's
-// type is known. Never evaluated at run time.
+// type is known. Never evaluated at run time. A case with no constant (a
+// constant's or an enum member's whose declaration had an error, said
+// there, or one of those messages) leaves lowering nothing to compare
+// with, so a #run that reaches the switch doesn't run (check_run.cpp's
+// walk, issue #350).
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so
@@ -4158,7 +4170,8 @@ static String shown_string(Arena *a, String name) {
 // "'gl' is declared in a top-level #if, so it can't decide another
 // top-level #if" (check_in_a_branch), as any such name is, never "isn't a
 // library". The procedure then has no library, but the program has that
-// error.
+// error, and a #run that calls it doesn't run (check_run.cpp's walk_proc):
+// it isn't libc's.
 static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (string_eq(proc->foreign_library, str("libc"))) return;
     Ast *found = find_name(c, proc->foreign_library, proc->library_pos);
@@ -4191,8 +4204,12 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // file's is, and on Windows in its directory's separator, so lib/greet from
 // main.rig, src/lib/greet from src/main.rig, src\lib\greet from
 // src\main.rig, and a module's lib/foo ...\modules\foo\lib\foo, with a
-// backslash throughout; a system library's NAME as it is.
+// backslash throughout; a system library's NAME as it is. Whether it said a
+// mistake, or the parser did (its missing ';', Ast_Library.syntax_error),
+// is kept (Ast_Library.had_errors), so a #run that calls one of the
+// library's procedures doesn't run (spec 7.8).
 static void check_library(Checker *c, Ast_Library *library) {
+    s64 errors = c->diag->error_count;
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
     }
@@ -4216,6 +4233,7 @@ static void check_library(Checker *c, Ast_Library *library) {
     library->written_base = library->is_system ? library->path
                                                : load_path(c->arena, c->diag->files[library->pos.file].path,
                                                            library->path, HOST_IS_WINDOWS);
+    library->had_errors = c->diag->error_count != errors || library->syntax_error;
 }
 
 // A foreign procedure's C name, `#foreign libc "free"` (spec 7.6), at the

@@ -1,0 +1,51 @@
+// table, Rig's side: inserts COUNT keys into a Basic Table(int, int) with
+// table_set, each key's value its index, and then looks up COUNT keys with
+// table_find, half of them keys it set. table.c copies Basic's table by hand (hash, hash_bytes,
+// Table_Entry, table_probe, table_make_room, table_set and table_find), so
+// the two probe alike. The keys come from a 64-bit linear congruential
+// generator, x = x * 6364136223846793005 + 1442695040888963407, each key
+// x >> 33, a non-negative int below 2^31: the inserted keys from the seed
+// 42. The lookups alternate between two streams: an even one looks up the
+// next key of the seed-42 stream restarted, a key that was inserted, and an
+// odd one the next key of the seed-7 stream, which is mostly not there, so
+// about half of the lookups hit. Rig's integer arithmetic wraps, so the
+// generator is written as it is in C. The program prints the table's count,
+// which is less than COUNT when the generator repeats a key, the number of
+// lookups that found their key, and the sum of the values found, by
+// wrapping u64 arithmetic.
+#import "Basic";
+
+COUNT :: 4800000;
+
+main :: () {
+    table : Table(int, int);
+
+    x : u64 = 42;
+    for i: 0..COUNT - 1 {
+        x = x * 6364136223846793005 + 1442695040888963407;
+        table_set(*table, cast(int) (x >> 33), i);
+    }
+
+    hits := 0;
+    sum : u64 = 0;
+    x = 42;
+    y : u64 = 7;
+    for i: 0..COUNT - 1 {
+        key : int;
+        if i % 2 == 0 {
+            x = x * 6364136223846793005 + 1442695040888963407;
+            key = cast(int) (x >> 33);
+        } else {
+            y = y * 6364136223846793005 + 1442695040888963407;
+            key = cast(int) (y >> 33);
+        }
+        found := table_find(table, key);
+        if found != null {
+            hits += 1;
+            sum += cast(u64) found.*;
+        }
+    }
+    print("{}\n", table.count);
+    print("{}\n", hits);
+    print("{}\n", sum);
+}

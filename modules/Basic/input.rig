@@ -1,0 +1,293 @@
+// Basic's standard input: the program's own, read all at once
+// (read_all_input), a line at a time (read_line) or as raw bytes
+// (read_input), and whether a person is typing it (input_is_terminal).
+//
+// The three readers share one buffer, input_buffer, below, which holds
+// what the system gave and no reader has taken yet, so mixing them loses
+// nothing: a read_line and then a read_all_input gives the rest after the
+// line. Every read from the system goes through read_from_system alone,
+// which flushes C's output streams first: what print wrote is in C's
+// buffer until then, so a prompt with no line feed, print("Name: "), shows
+// before the program waits for the answer.
+//
+// Basic reads the system's standard input itself, not through C's stdin:
+// on Linux descriptor 0 with read, and on Windows the standard input handle
+// with ReadFile. So a program that also reads with C's own calls (scanf,
+// getchar) has two buffers on one input, and each may take what the other
+// was meant to have.
+//
+// The end of the input isn't kept: each reader asks the system again, so a
+// person at a terminal who ended the input (Ctrl+D on Linux, Ctrl+Z on
+// Windows) may type on, and the next read gets it.
+//
+// In a #run, standard input is rig's own, as its standard output is (spec
+// 7.8): a #run that reads it while rig builds a program reads what rig was
+// given.
+#load "libc.rig";
+#load "allocators.rig";
+#load "builder.rig";
+#load "memory.rig";
+#load "file.rig";
+
+// Gives everything left on standard input, up to its end, in memory from
+// allocator, which the caller frees with free(text.data, allocator), and
+// true. Bytes come as they were sent, \r\n and all. Empty input is "" and
+// true. A read the system fails, or an allocator with no memory for the
+// copy, gives the zeroed string and false.
+read_all_input :: (allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string, bool {
+    empty : string;
+    gathered : String_Builder;
+    builder_init(*gathered, HEAP_ALLOCATOR);
+    defer builder_free(*gathered);
+
+    while true {
+        if input_start == input_end {
+            got := fill_input_buffer();
+            if got < 0 { return empty, false; }
+            if got == 0 { break; }
+        }
+        append_string(*gathered, buffered_input(input_end - input_start));
+        input_start = input_end;
+    }
+    text, ok := copied_to(gathered, allocator, loc);
+    return text, ok;
+}
+
+// Gives the next line of standard input, without the \n that ends it or a
+// \r just before that, in memory from allocator, which the caller frees
+// with free(line.data, allocator), and true. An empty line is "" and true;
+// a \r anywhere else is the line's own byte. A last line with no \n is a
+// line all the same. At the end of the input, with nothing read, it gives
+// the zeroed string and false; so it does when a read fails, or the
+// allocator has no memory for the copy. A line longer than the buffer is
+// gathered across as many reads as it takes.
+read_line :: (allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string, bool {
+    empty : string;
+    gathered : String_Builder;
+    builder_init(*gathered, HEAP_ALLOCATOR);
+    defer builder_free(*gathered);
+
+    while true {
+        if input_start == input_end {
+            got := fill_input_buffer();
+            if got < 0 { return empty, false; }
+            if got == 0 {
+                if gathered.count == 0 { return empty, false; }
+                text, ok := copied_to(gathered, allocator, loc);
+                return text, ok;
+            }
+        }
+        at := input_start;
+        while at < input_end && input_buffer[at] != 10 { at += 1; }
+        append_string(*gathered, buffered_input(at - input_start));
+        if at < input_end {
+            // The \n is taken, not kept, and a \r before it with it.
+            input_start = at + 1;
+            if gathered.count > 0 && (gathered.data + (gathered.count - 1)).* == 13 { gathered.count -= 1; }
+            text, ok := copied_to(gathered, allocator, loc);
+            return text, ok;
+        }
+        input_start = at;
+    }
+    return empty, false;
+}
+
+// Waits for at least a byte of standard input and reads up to
+// buffer.count of them into buffer: how many. 0 at the end, when a read
+// fails, and for an empty buffer, which reads nothing. Bytes the shared
+// buffer holds already are given first, with no read from the system;
+// otherwise the buffer is filled and given from, so a read of any size,
+// one byte even, takes whole characters from a Windows console, whose
+// text the shared buffer holds as UTF-8.
+read_input :: (buffer: []u8) -> int {
+    if buffer.count <= 0 { return 0; }
+    if input_start == input_end && fill_input_buffer() <= 0 { return 0; }
+    count := input_end - input_start;
+    if count > buffer.count { count = buffer.count; }
+    copy_memory(buffer.data, *input_buffer[input_start], count);
+    input_start += count;
+    return count;
+}
+
+// Whether standard input is a terminal, a person typing, rather than a
+// pipe, a file or nothing: isatty on Linux, and on Windows whether
+// GetConsoleMode takes the handle, as it does only a console's.
+input_is_terminal :: () -> bool {
+    #if OS == .WINDOWS {
+        mode : u32 = 0;
+        return c_get_console_mode(c_get_std_handle(C_STD_INPUT_HANDLE), *mode) != 0;
+    } else {
+        return c_isatty(0) != 0;
+    }
+}
+
+// The module's own from here on (spec 2.14): the buffer the readers share,
+// and the steps under them. FILE_PIECE_MAX is file.rig's.
+#scope_module
+
+// The bytes read from the system that no reader has taken yet:
+// input_buffer[input_start] up to input_buffer[input_end]. Both are 0
+// whenever the buffer is empty and about to be filled.
+INPUT_BUFFER_SIZE :: 4096;
+input_buffer: [INPUT_BUFFER_SIZE]u8;
+input_start := 0;
+input_end := 0;
+
+// Fills the empty buffer with one read from the system: the bytes read, 0
+// at the end, or -1 when the read failed.
+fill_input_buffer :: () -> int {
+    input_start = 0;
+    input_end = 0;
+    got := read_from_system(*input_buffer[0], INPUT_BUFFER_SIZE);
+    if got > 0 { input_end = got; }
+    return got;
+}
+
+// The count bytes of the buffer from input_start on, as a view of it.
+buffered_input :: (count: int) -> string {
+    piece : string;
+    piece.data = *input_buffer[input_start];
+    piece.count = count;
+    return piece;
+}
+
+// The builder's text, copied into memory from allocator, and true; ""
+// and true for none; the zeroed string and false when the allocator has
+// no memory for it.
+copied_to :: (gathered: String_Builder, allocator: Allocator, loc: Source_Code_Location) -> string, bool {
+    text : string;
+    if gathered.count == 0 { return text, true; }
+    data := cast(*u8) alloc(gathered.count, allocator, loc);
+    if data == null { return text, false; }
+    copy_memory(data, gathered.data, gathered.count);
+    text.data = data;
+    text.count = gathered.count;
+    return text, true;
+}
+
+// One read from the system of up to count bytes of standard input into
+// into, after flushing C's output streams, so what print wrote shows
+// before the program waits: the bytes read, 0 at the end, or -1 when the
+// read failed.
+//
+// On Windows a console is read as UTF-16 and given as UTF-8
+// (read_console, below). A pipe whose writer has closed says so with a
+// failure,
+// ERROR_BROKEN_PIPE, which is its end, not a failure; so a read from a pipe
+// that succeeds with no bytes is no end, but an empty message, which a
+// writer's WriteFile of 0 bytes sends on a message-mode pipe, and is read
+// again; a message longer than the read fails it with ERROR_MORE_DATA,
+// having given the read's bytes, and the next read gives the rest; a program started
+// with no standard input at all, whose handle is null or invalid, is at
+// its end too, and so is one whose handle names nothing in this process
+// (ERROR_INVALID_HANDLE), as when a parent passed one it didn't let the
+// program inherit. One ReadFile asks for at most FILE_PIECE_MAX bytes, as
+// file_read does. On Linux a read a signal stopped before it read anything
+// is made again, and a descriptor 0 that is closed (EBADF), as `prog <&-`
+// starts a program, is the end, as the null device would be. A program
+// started that way may get descriptor 0 back from its own next open, and
+// Basic would then read that file: that is how Unix gives out descriptors.
+read_from_system :: (into: *u8, count: int) -> int {
+    c_fflush(null);
+    #if OS == .WINDOWS {
+        handle := c_get_std_handle(C_STD_INPUT_HANDLE);
+        if handle == null || cast(int) handle == -1 { return 0; }
+        mode : u32 = 0;
+        if c_get_console_mode(handle, *mode) != 0 { return read_console(handle, into, count); }
+        piece := count;
+        if piece > FILE_PIECE_MAX { piece = FILE_PIECE_MAX; }
+        // A pipe, anonymous or named; not a socket, whose read of no bytes is its
+        // end.
+        is_pipe := c_get_named_pipe_info(handle, null, null, null, null) != 0;
+        while true {
+            read : u32 = 0;
+            if c_read_file(handle, into, cast(u32) piece, *read, null) == 0 {
+                error := c_get_last_error();
+                // Part of a longer message: the rest comes with the next read.
+                if error == C_ERROR_MORE_DATA { return cast(int) read; }
+                if error == C_ERROR_BROKEN_PIPE || error == C_ERROR_INVALID_HANDLE { return 0; }
+                return -1;
+            }
+            // An empty message, not the pipe's end, which is a failure.
+            if read == 0 && is_pipe { continue; }
+            return cast(int) read;
+        }
+        return -1;
+    } else {
+        while true {
+            got := cast(int) c_read(0, into, cast(u64) count);
+            if got < 0 && c_errno_location().* == C_EINTR { continue; }
+            if got < 0 && c_errno_location().* == C_EBADF { return 0; }
+            return got;
+        }
+        return -1;
+    }
+}
+
+// Windows' alone: reading a console (read_from_system).
+#if OS == .WINDOWS {
+    // The UTF-16 units one read of a Windows console asks for: 1024, whose
+    // UTF-8 is at most 3072 bytes, 3 a unit, or 4 for a pair of two, so it
+    // always fits the shared buffer read_from_system is given.
+    CONSOLE_UNITS :: 1024;
+    console_units: [CONSOLE_UNITS]u16;
+
+    // The first half of a surrogate pair that ended the last console read,
+    // kept for the next, where its second half is: alone it is no character,
+    // and WideCharToMultiByte would make it U+FFFD. 0 when there is none.
+    console_high_surrogate : u16 = 0;
+
+    // Whether the next unit the console gives starts a line: true at first
+    // and after a read that ended with the line feed of a line's \r\n. A
+    // line longer than a read comes in several, and a Ctrl+Z at the start
+    // of a later one is inside the line, not at its start.
+    console_line_start := true;
+
+    // One read of a Windows console, handle, into into, which has room for
+    // count bytes, at least INPUT_BUFFER_SIZE: the text typed, as UTF-8, and
+    // the bytes it took; 0 at the end, -1 when the read failed.
+    //
+    // A console's bytes, read with ReadFile, are in its code page, so café
+    // typed in would come as something else; ReadConsoleW gives what was
+    // typed as UTF-16, which WideCharToMultiByte makes UTF-8, as every other
+    // string Basic gives is. The line comes as the console has it, with \r\n
+    // at its end. Ctrl+Z typed at a line's start, which the console gives as
+    // the unit 26 before that line's \r\n, is the end of the input, as C's
+    // runtime has it; the rest of that read is dropped. Elsewhere in a line,
+    // a long one's later reads among them, it is the line's own byte.
+    read_console :: (handle: *void, into: *u8, count: int) -> int {
+        while true {
+            units := 0;
+            if console_high_surrogate != 0 {
+                console_units[0] = console_high_surrogate;
+                console_high_surrogate = 0;
+                units = 1;
+            }
+            read : u32 = 0;
+            if c_read_console_w(handle, *console_units[units], cast(u32) (CONSOLE_UNITS - units), *read, null) == 0 { return -1; }
+            // No units: Ctrl+C or Ctrl+Break stopped the read
+            // (ERROR_OPERATION_ABORTED). That is no end of the input, which
+            // Ctrl+Z gives as a unit: a program that handles Ctrl+C and goes
+            // on reads on. A first half kept for this read is kept again.
+            if read == 0 {
+                if units == 1 { console_high_surrogate = console_units[0]; }
+                continue;
+            }
+            if console_line_start && units == 0 && console_units[0] == 26 { return 0; }
+            units += cast(int) read;
+            console_line_start = console_units[units - 1] == 10;
+            last := console_units[units - 1];
+            if last >= 55296 && last <= 56319 {
+                console_high_surrogate = last;
+                units -= 1;
+            }
+            // A read of a first half alone has nothing to give yet: the next
+            // read brings the second.
+            if units == 0 { continue; }
+            bytes := c_wide_char_to_multi_byte(C_CP_UTF8, 0, *console_units[0], cast(s32) units, into, cast(s32) count, null, null);
+            if bytes <= 0 { return -1; }
+            return cast(int) bytes;
+        }
+        return -1;
+    }
+}

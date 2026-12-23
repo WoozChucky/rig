@@ -1,0 +1,1 @@
+twice :: () -> int { return width * 2; }

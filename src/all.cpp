@@ -76,7 +76,8 @@
 // publishes (lsp_diagnostics.h), what its questions about the code read in
 // an index (lsp_navigation.h), what its completion, signature help and
 // inlay hints read in the text before the cursor and an index
-// (lsp_completion.h) and the server (lsp.h).
+// (lsp_completion.h), what its rename reads in an index and the texts
+// (lsp_rename.h) and the server (lsp.h).
 #include "json.cpp"
 #ifdef _WIN32
 #include "lsp_os_windows.cpp"
@@ -91,4 +92,5 @@
 #include "lsp_diagnostics.cpp"
 #include "lsp_navigation.cpp"
 #include "lsp_completion.cpp"
+#include "lsp_rename.cpp"
 #include "lsp.cpp"

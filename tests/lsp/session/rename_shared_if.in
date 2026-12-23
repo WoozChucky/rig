@@ -1,0 +1,15 @@
+// Rename in the folder rename_shared_if: a.rig and b.rig, two programs,
+// both load shared.rig, whose top-level #if declares limit in each branch,
+// and whose lim returns limit. a.rig's FAST takes the first branch and
+// b.rig's the second, so each program declares both limits, but links lim's
+// limit to its own branch's. Renaming either limit would edit that use,
+// which the other program reads as the other limit: a rename of the first
+// branch's, at its use in a.rig, and one of the second's refuse, each
+// naming the other program.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_shared_if","name":"rename_shared_if"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_shared_if/a.rig"},"position":{"line":2,"character":27},"newName":"cap"}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_shared_if/shared.rig"},"position":{"line":0,"character":32},"newName":"cap"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

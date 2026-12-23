@@ -353,8 +353,9 @@ struct Ast_Proc : Ast {
     String foreign_library;     // #foreign's library name
     Position library_pos;       // where that name is written
     Ast_Library *library;       // the checker's: the library that name names (spec 7.6), as #foreign finds
-                                // it; null for libc, the C runtime, which is never looked up. Never
-                                // cloned: a generic can't be #foreign
+                                // it; null for libc, the C runtime, which is never looked up, and for a
+                                // name that found no library (an error said), which a #run never calls
+                                // (check_run.cpp's walk_proc). Never cloned: a generic can't be #foreign
     bool has_c_name;            // #foreign libc "free": a string after the library names the C
                                 // function (spec 7.6); without one, its name is the procedure's
     String c_name;              // that string's bytes, escapes decoded; empty without one
@@ -737,6 +738,14 @@ struct Ast_Assign : Ast {
                             // call, made by the checker, its left operand x itself (args[0], or
                             // args[1] when reversed), read once at the place worked out for the
                             // store; its result, of x's type, is stored there. Null otherwise
+    bool unserved;          // x op= e that the checker decided with neither call, a mistake said
+                            // in the use itself, at the op= or its operand e (an ambiguity, an
+                            // operand that doesn't convert, a generic operator that makes no
+                            // instance, an operator whose result isn't of x's type), or at the
+                            // declaration that would have served it (given up on, refused, its
+                            // types unknown, in a circle) (check_expr.cpp's
+                            // choose_assign_operator). It has no code, so a #run that reaches
+                            // it doesn't run (spec 7.8)
 };
 
 // return;  return e;  return a, b;  one value per result of the procedure.
@@ -1157,6 +1166,13 @@ struct Ast_Library : Ast {
     Position path_pos;       // the string, where messages about its files point
     bool is_system;          // #system_library
     bool is_dynamic;         // #library,dynamic
+    bool syntax_error;       // its ';' was missing, said by the parser (parser.cpp's parse_library): it's
+                             // kept, its name declared and its string checked, but a #run never calls
+                             // into it (spec 7.8, 9.2), as for a procedure with a syntax error
+                             // (Ast_Proc.syntax_error)
+    bool had_errors;         // the checker's: its check (checker.cpp's check_library) said a mistake,
+                             // its name's or its string's, or the parser did (syntax_error), so a #run
+                             // that calls one of its procedures doesn't run (spec 7.8)
     Visibility visibility;   // the #scope_* before it in its file (spec 2.14)
     String written_base;     // the checker's: PATH joined to the declaring file's path (base.h's
                              // load_path), as messages show it; the NAME itself for a system library
@@ -1340,8 +1356,10 @@ struct Checker;
 // that file, so what it declares is unknown, as it is for a broken entry
 // whose name was lost, and the checker doesn't report a name as unknown,
 // or main as missing, because of it (checker.h). The loader sets it too
-// when a top-level #if's condition had an error (load.h, spec 4.9): the
-// program lacks what its branches might have declared.
+// when a top-level #if's condition had an error (load.h, spec 4.9), and
+// the parser when it gave a top-level #if up for a syntax error
+// (parse_top_level_declaration): the program lacks what its branches might
+// have declared.
 //
 // reaches_compiler and compiler_pos are the loader's (load.h): whether the
 // program reached the Compiler module, which with no main makes it a build

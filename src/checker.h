@@ -784,11 +784,16 @@
 //   then holds in its own memory, so a #run describes a struct or an enum
 //   declared after it as compiled code does (spec 3.16, 10.8). An error
 //   anywhere there stops it, saying nothing new: the error was said where
-//   it is. The #run keeps its type but has no value, and what needs that
+//   it is. So does code the checker couldn't finish because of an error
+//   elsewhere: a case's value with no constant (a constant or an enum's
+//   member whose declaration had an error), a #complete switch on an enum
+//   with such a member, a body's #if whose condition failed, a foreign
+//   procedure whose library's declaration had an error, or that found
+//   none. The #run keeps its type but has no value, and what needs that
 //   value (an array's count, a constant, a global) says nothing more
-//   either. Each body, global and constant records whether its own check
-//   had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
-//   Ast_Const.had_errors).
+//   either. Each body, global, constant and library records whether its
+//   own check had errors (Ast_Proc.had_errors, Ast_Var.had_errors,
+//   Ast_Const.had_errors, Ast_Library.had_errors).
 // - It runs in the compilation's one compile-time world (run.h), and its
 //   result is baked into the tree, a typed constant (run.cpp): a number, a
 //   bool or null as one, a procedure value as the procedure's name, and
@@ -800,9 +805,11 @@
 //   but in a union's bytes, which are baked as they are, "#run's result
 //   holds a pointer, which can't be baked, for now", a view or a string
 //   whose count is below zero, "#run failed: its result holds a view with a
-//   negative count" ("a string"), or a tagged union whose tag names no
-//   member, "#run failed: its result holds a tagged union whose tag names
-//   no member" (spec 3.20).
+//   negative count" ("a string"), one whose data is null though its count
+//   is above zero (a view's elements taking bytes), "#run failed: its
+//   result holds a view with a count but no data" ("a string"), or a
+//   tagged union whose tag names no member, "#run failed: its result holds
+//   a tagged union whose tag names no member" (spec 3.20).
 // - A baked string is a string literal's bytes: it converts to a *u8 and
 //   passes C's '...' as a literal does (is_literal_string). A constant may
 //   hold a baked view, its elements read-only data, as the #run's value or
@@ -1944,7 +1951,10 @@
 //   e: the statement is that call (Ast_Assign.call). Else x = x op e: op
 //   chosen for x and e, a #symmetric one swapped too, its result of x's
 //   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
-//   x's type. With neither, the built-in operator says what it says.
+//   x's type. With neither, the built-in operator says what it says. One
+//   decided with neither call, its operator's mistake said or its
+//   declaration failed, is unserved (Ast_Assign.unserved): it has no code,
+//   and a #run that reaches it doesn't run (check_run.cpp).
 // - A generic operator, its parameters' types declaring $T or $N, as in
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing

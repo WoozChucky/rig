@@ -119,6 +119,21 @@ fi
 CXX_VERSION=$(printf '%s\n' "$CXX_OUTPUT" | head -n 1)
 echo "build.sh: $CXX: $CXX_VERSION"
 
+# Progress: a unity build's compiles each take a while and print nothing
+# when they succeed, so each step says what it's doing as it starts,
+# numbered against the steps there are (STEPS: five, or four on macOS, which
+# has no runtime to compile, and mbedTLS's when it's compiled, below), and the
+# end says how long it all took. step's line names the step; its compile's
+# warnings, if any, follow it.
+START=$(date +%s)
+STEP=0
+STEPS=5
+if [ "$SYSTEM" = Darwin ]; then STEPS=4; fi
+step() {
+    STEP=$((STEP + 1))
+    echo "build.sh: [$STEP/$STEPS] $1"
+}
+
 # The stamp: the defines src/version.h reads.
 #   RIG_VERSION        VERSION's one line, three numbers: 0.1.0
 #   RIG_COMMIT         the commit's full hash, from git rev-parse HEAD
@@ -218,15 +233,18 @@ MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra $MACOS_MIN -D_FILE_OFFSET_BITS=64 -I$M
 MBEDTLS_COMPILER="$("$RUNTIME_CC" --version | head -n 1)"
 if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .build/mbedtls/stamp | head -n 1)" ] ||
     [ "$(cat .build/mbedtls/stamp)" != "$MBEDTLS_COMPILER" ]; then
-    echo "build.sh: compiling mbedTLS"
+    # The first step, so the count can still grow by it.
+    STEPS=$((STEPS + 1))
+    MBEDTLS_SOURCES=$(for directory in $MBEDTLS_DIRECTORIES; do
+        find "$MBEDTLS/$directory" -maxdepth 1 -type f -name '*.c'
+    done)
+    step "compiling mbedTLS ($(printf '%s\n' "$MBEDTLS_SOURCES" | wc -l | tr -d ' ') files, in parallel)"
     rm -rf .build/mbedtls
     mkdir -p .build/mbedtls
     export RUNTIME_CC MBEDTLS MBEDTLS_FLAGS
     # xargs runs the compiles in batches of 8 sources, as many batches at
     # once as there are processors; it fails when any batch did.
-    for directory in $MBEDTLS_DIRECTORIES; do
-        find "$MBEDTLS/$directory" -maxdepth 1 -type f -name '*.c'
-    done | xargs -n 8 -P "$JOBS" sh -c '
+    printf '%s\n' "$MBEDTLS_SOURCES" | xargs -n 8 -P "$JOBS" sh -c '
         for source; do
             object=.build/mbedtls/$(printf %s "${source#"$MBEDTLS"/}" | tr / _)
             "$RUNTIME_CC" $MBEDTLS_FLAGS -c "$source" -o "${object%.c}.o" || exit 1
@@ -244,14 +262,18 @@ mkdir -p bin
 # systemd-coredump, eu-unstrip, debuginfod and /usr/lib/debug/.build-id/.
 # (A Mach-O program carries its own UUID, which Apple's linker writes
 # unasked: LINK_ID is empty on macOS.)
+step "compiling rig, src/rig.cpp (the whole compiler)"
 $CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS $LINK_ID $LINK_LLVM -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
+step "compiling the unit tests, tests/unit/unit.cpp (the whole compiler again)"
 $CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS $LINK_LLVM -o bin/unit-tests
 # The end-to-end tests' runner: no LLVM library, it only runs rig and its
 # programs; it reads libclang's file name from bindings.h, whose headers
 # (clang-c, llvm-config.h) it needs, as -I gives them.
+step "compiling the test runner, tests/runner.cpp"
 $CXX $FLAGS tests/runner.cpp -o bin/run-tests
 
+step "copying LLVM's linker, libclang and clang's headers into bin/"
 # rig bindings reads C headers with libclang, which it loads at run time
 # from beside rig, never linked (spec 10.10): the library itself, copied
 # through its links (-L) as the one name rig loads, $LIBCLANG; and clang's
@@ -271,9 +293,9 @@ cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
 # a program's start-up is the system's, in libSystem (spec 10.6).
 if [ "$SYSTEM" = Darwin ]; then
     cp "$LLVM/bin/lld" bin/ld64.lld
-    exit 0
+else
+    cp "$LLVM/bin/lld" bin/ld.lld
 fi
-cp "$LLVM/bin/lld" bin/ld.lld
 
 # Rig's runtime, beside rig too, which rig links into every program against
 # glibc's libc.so.6 and libm.so.6 (spec 10.6): runtime/linux.c, the
@@ -284,5 +306,11 @@ cp "$LLVM/bin/lld" bin/ld.lld
 # freestanding: no header, no C library of its own (it is the C library's
 # static part), no builtin turned into a call of the C library's, and no
 # stack protector, which would need one more.
-"$RUNTIME_CC" --target=x86_64-linux-gnu -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 \
-    -Wall -Wextra -c runtime/linux.c -o bin/rig_runtime.o
+if [ "$SYSTEM" != Darwin ]; then
+    step "compiling Rig's runtime, runtime/linux.c"
+    "$RUNTIME_CC" --target=x86_64-linux-gnu -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 \
+        -Wall -Wextra -c runtime/linux.c -o bin/rig_runtime.o
+fi
+
+ELAPSED=$(($(date +%s) - START))
+printf 'build.sh: built Rig (%s) in %dm%02ds\n' "$BUILD" $((ELAPSED / 60)) $((ELAPSED % 60))

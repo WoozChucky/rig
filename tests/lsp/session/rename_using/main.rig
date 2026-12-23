@@ -1,0 +1,5 @@
+A :: struct { x: int; }
+B :: struct { y: int; }
+f :: (using a: *A, using b: *B) -> int { return x; }
+S :: struct { using al: Allocator; n: int; }
+main :: () { a: A; b: B; s: S; m := f(*a, *b) + b.y + s.n; }

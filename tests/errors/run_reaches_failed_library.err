@@ -1,0 +1,27 @@
+tests/errors/run_reaches_failed_library.rig:13:24: error: expected a string after #system_library, as in opengl :: #system_library "opengl32";
+    crc :: #system_library ;
+                           ^
+tests/errors/run_reaches_failed_library.rig:14:18: error: unknown #library modifier 'static'; the one there is is 'dynamic'
+    fast :: #library,static "lib/fast";
+                     ^
+tests/errors/run_reaches_failed_library.rig:15:23: error: #system_library takes no modifier: a system library is always linked dynamically
+    gl :: #system_library,dynamic "GL";
+                          ^
+tests/errors/run_reaches_failed_library.rig:17:1: error: expected ';', found identifier 'empty'
+    empty :: #library "";
+    ^
+tests/errors/run_reaches_failed_library.rig:17:19: error: a library's path can't be empty
+    empty :: #library "";
+                      ^
+tests/errors/run_reaches_failed_library.rig:18:26: error: 'GL/gl' can't be a system library's name: it has a slash
+    slash :: #system_library "GL/gl";
+                             ^
+tests/errors/run_reaches_failed_library.rig:19:18: error: a library's path can't contain a zero byte
+    zero :: #library "lib/gr\0eet";
+                     ^
+tests/errors/run_reaches_failed_library.rig:21:5: error: expected '{', found identifier 'lost'
+        lost :: #system_library "ntdll";
+        ^
+tests/errors/run_reaches_failed_library.rig:46:7: error: an array's count can't be negative (-1)
+    neg: [cast(int) N - 6]int;
+          ^
