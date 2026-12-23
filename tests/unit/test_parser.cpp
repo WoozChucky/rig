@@ -7277,6 +7277,14 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if x := V.{a = 1, b = 2} { g(b); }",
          "(block (if (error (declares x)) (block (call g (name b)))))",
          "2:10: expected '{', found ':='\n"},
+        // A call's argument written with its name is no declaration, whichever
+        // it is; a name after the call still is.
+        {"if f(1, n = 3) { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:15: expected ')', found '='\n"},
+        {"for (int i = f(1, n = 3), j = 9; i < j; i++) { g(n); }",
+         "(block (for it (error (declares i) (declares j)) (block (call g (name n)))))",
+         "2:14: expected ')', found identifier 'i'\n"},
         // A name assigned is declared by no typo for '=='.
         {"if n = 1 { g(n); }",
          "(block (if (error) (block (call g (name n)))))",

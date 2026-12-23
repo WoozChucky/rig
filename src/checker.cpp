@@ -3037,7 +3037,8 @@ static void check_condition(Checker *c, Ast *condition, const char *keyword) {
     }
 }
 
-// Declares in the innermost scope, its block's, the names `header`, what a
+// Declares in the innermost scope, a loop's or a push_context's block's, or
+// an if's or a switch's own (push_header_scope), the names `header`, what a
 // statement's header has for its expression, would have declared, when it
 // failed to parse (an Ast_Error, spec 9.2): `if x := f(); x > 0 {` x, each a
 // guess, with no type, so its uses say nothing more, whatever x is around

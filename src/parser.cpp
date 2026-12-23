@@ -1615,15 +1615,20 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end, s64 m
 // f(); x > 0 {` x), its leading '('s passed over (`if (x := f(); x > 0) {`);
 // and those C declares, before the first ';', a name before an '=' and
 // after a type's name, a '*' or a ',' (`for (int i = 0, n = 9; ...` i and
-// n). A name alone before an '=' may be a typo for '==' (`if n = 1 {`), and
-// keeps what it means.
+// n), outside the groups opened after those '('s: in one it's a call's
+// argument (`if f(1, n = 3) {`). A name alone before an '=' may be a typo
+// for '==' (`if n = 1 {`). Both keep what they mean.
 static void declare_header_names(Parser *p, Ast_Error *error, s64 from) {
     // The next token is the block's '{', so a '(' is always before it.
     while (p->tokens[from].kind == TOKEN_LPAREN) from++;
     declare_names(p, error, from, p->next, -1);
+    s64 groups = 0;  // those open
     for (s64 i = from; i < p->next; i++) {
         Token_Kind kind = p->tokens[i].kind;
         if (kind == TOKEN_SEMICOLON || kind == TOKEN_LBRACE) break;
+        if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) groups++;
+        if ((kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) && groups > 0) groups--;
+        if (groups > 0) continue;
         Token_Kind before = p->tokens[i - 1].kind;  // the header's keyword at least
         bool typed = before == TOKEN_IDENT || before == TOKEN_STAR || before == TOKEN_COMMA;
         if (kind == TOKEN_IDENT && typed && p->tokens[i + 1].kind == TOKEN_EQUAL) add_declared(p, error, &p->tokens[i]);
