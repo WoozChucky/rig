@@ -81,6 +81,13 @@ trap 'exit 1' INT TERM HUP
 mkdir "$stage/pack" "$stage/check" "$stage/debug"
 cp bin/rig bin/ld64.lld bin/libclang.dylib LICENSE README.md "$stage/pack/"
 cp -R bin/rig.dSYM "$stage/debug/"
+# What no one running them needs goes: rig's debug information, which
+# rig.dSYM holds, and the symbols of all three, some 50 MB. rig finds C
+# functions, and libclang's, by the names they export, which stay: -x takes
+# a library's local symbols alone. strip then signs each again, ad hoc. A
+# signature with an Apple certificate would be made here, after it.
+strip "$stage/pack/rig" "$stage/pack/ld64.lld"
+strip -x "$stage/pack/libclang.dylib"
 cp -R modules bin/clang "$stage/pack/"
 cp third_party/llvm/LICENSE.TXT "$stage/pack/LICENSE-LLVM.txt"
 cp third_party/lld/LICENSE.TXT "$stage/pack/LICENSE-LLD.txt"
@@ -112,8 +119,8 @@ done
 # Each tool's output is kept first, so that a file it can't read stops the
 # script (set -e) rather than pass.
 for file in rig ld64.lld libclang.dylib modules/raylib/lib/libraylib.dylib; do
-    symbols=$(nm -ap "$file")
-    if printf '%s\n' "$symbols" | grep -q ' OSO '; then
+    nm -ap "$file" > symbols.txt
+    if grep -q ' OSO ' symbols.txt; then
         die "the packed $file still has its debug information"
     fi
     codesign -v "$file" || die "the packed $file has no valid signature"
