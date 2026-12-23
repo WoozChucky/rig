@@ -1,0 +1,805 @@
+// Threads' tests. Each runs under Testing's memory debugger, as the
+// context's allocator; the bodies below leave no allocation behind: most
+// allocate nothing, and those that take memory take it from a temporary
+// storage of their own, over a block of their own stack.
+//
+// The bodies are #c_call procedures giving a *void, the one Thread_Body
+// signature on both systems, most giving null and the exit-code workers
+// giving what the join gives back. They are the pattern a
+// program's bodies follow: the work travels through the job the body was
+// given, and a body that calls the module's procedures — which have bodies,
+// and so take the context — pushes a context around them, for a
+// #c_call procedure has none until it pushes one (spec 7.10). Most push
+// default_context: its allocator is the heap's, thread-safe, and those
+// bodies allocate nothing and use no temporary storage, so pushing it in
+// many threads at once is safe. The context worker pushes one of its own,
+// over a temporary storage of its own, because it takes memory.
+//
+// The tests are about the threads being real: ids of their own while they
+// run, two of them meeting on a condition at the same time, a broadcast
+// waking every waiter, a mutex keeping a shared count exact however the
+// threads interleave, a wait that ends on its time when nothing signals, a
+// detached thread that runs to completion, threads taking temporary memory
+// in storages of their own at the same time, a thread finding its own slot
+// of a thread-local storage key and no other's, and what the body gave and
+// the join giving it back. Every wait that could
+// wait forever waits with a time, WAIT_LIMIT, and says so on failure, so
+// a broken system fails a test instead of hanging the run.
+
+#import "Basic";
+#import "Testing";
+#import "Threads";
+
+WAIT_LIMIT :: 5000; // the milliseconds a test's waits allow themselves
+
+// ---------------------------------------------------------------------------
+// What the tests share: a body that sums, the plainest of them.
+
+Sum_Job :: struct {
+    count: int;
+    result: int;
+}
+
+sum_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Sum_Job) arg;
+    sum := 0;
+    for 1..job.count { sum += it; }
+    job.result = sum;
+    return null;
+}
+
+test_a_thread_runs_its_body :: (t: *Test_State) #test {
+    job : Sum_Job;
+    job.count = 10;
+    thread := thread_spawn(sum_worker, *job);
+    thread_join(*thread);
+    expect_equal(t, job.result, 55);
+}
+
+test_two_threads_run_together :: (t: *Test_State) #test {
+    job_a : Sum_Job;
+    job_b : Sum_Job;
+    job_a.count = 7;
+    job_b.count = 9;
+    a := thread_spawn(sum_worker, *job_a);
+    b := thread_spawn(sum_worker, *job_b);
+    thread_join(*a);
+    thread_join(*b);
+    expect_equal(t, job_a.result, 28);
+    expect_equal(t, job_b.result, 45);
+}
+
+test_joining_a_thread_that_never_started_does_nothing :: (t: *Test_State) #test {
+    thread : Thread;
+    thread_join(*thread);
+    expect(t, true);
+}
+
+test_joining_twice_does_nothing_the_second_time :: (t: *Test_State) #test {
+    job : Sum_Job;
+    job.count = 4;
+    thread := thread_spawn(sum_worker, *job);
+    thread_join(*thread);
+    thread_join(*thread);
+    expect_equal(t, job.result, 10);
+}
+
+// ---------------------------------------------------------------------------
+// Ids: each thread's own while it runs.
+
+// What the two id workers share: the ids they record, the count of them
+// recorded, and the release that lets them end. Two conditions, one for
+// each direction, so a signal meant for the test is never the one a worker
+// takes: the workers signal progress and wait for release, and the test
+// waits for progress and signals release.
+Id_Shared :: struct {
+    mutex: Mutex;
+    progress: Condition;
+    release: Condition;
+    recorded: int;
+    released: bool;
+    timed_out: bool;
+}
+
+Id_Job :: struct {
+    id: u64;
+    shared: *Id_Shared;
+}
+
+id_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Id_Job) arg;
+    push_context default_context {
+        job.id = thread_current_id();
+        mutex_lock(*job.shared.mutex);
+        job.shared.recorded += 1;
+        condition_signal(*job.shared.progress);
+        while !job.shared.released {
+            if !condition_wait_for(*job.shared.release, *job.shared.mutex, WAIT_LIMIT) {
+                job.shared.timed_out = true;
+                break;
+            }
+        }
+        mutex_unlock(*job.shared.mutex);
+    }
+    return null;
+}
+
+test_thread_ids_differ_between_threads :: (t: *Test_State) #test {
+    shared : Id_Shared;
+    mutex_init(*shared.mutex);
+    condition_init(*shared.progress);
+    condition_init(*shared.release);
+
+    job_a : Id_Job;
+    job_b : Id_Job;
+    job_a.shared = *shared;
+    job_b.shared = *shared;
+
+    main_id := thread_current_id();
+    a := thread_spawn(id_worker, *job_a);
+    b := thread_spawn(id_worker, *job_b);
+
+    // Wait for both threads to have recorded their ids, in slices of 100
+    // milliseconds at most, so a worker that never runs fails the test
+    // instead of hanging the run: when the slices run out the test
+    // releases what it has and says it timed out. Each slice's wait gives
+    // the mutex back while it waits and takes it again before it returns,
+    // so the loop rechecks recorded under the mutex, where the workers'
+    // signals leave it. Both are still running then — each waiting for the
+    // release below — so the two ids and the main thread's are three ids
+    // of three running threads, distinct as the systems say running
+    // threads' ids are. An id alone proves little — the system may give
+    // one to another thread once its first thread has ended — so the test
+    // keeps all three threads alive while it compares them.
+    mutex_lock(*shared.mutex);
+    slices := WAIT_LIMIT / 100;
+    while shared.recorded < 2 && slices > 0 {
+        slices -= 1;
+        condition_wait_for(*shared.progress, *shared.mutex, 100);
+    }
+    shared.timed_out = shared.recorded < 2;
+    shared.released = true;
+    condition_broadcast(*shared.release);
+    mutex_unlock(*shared.mutex);
+
+    thread_join(*a);
+    thread_join(*b);
+
+    expect(t, !shared.timed_out, "the workers did not record their ids in time");
+    expect(t, job_a.id != 0);
+    expect(t, job_b.id != 0);
+    expect_not_equal(t, job_a.id, job_b.id);
+    expect_not_equal(t, job_a.id, main_id);
+    expect_not_equal(t, job_b.id, main_id);
+
+    mutex_free(*shared.mutex);
+    condition_free(*shared.progress);
+    condition_free(*shared.release);
+}
+
+// ---------------------------------------------------------------------------
+// The rendezvous: two threads meeting on a condition, each waiting for the
+// other. It ends only if the two ran at the same time.
+
+Rendezvous_Shared :: struct {
+    mutex: Mutex;
+    c: Condition;
+    flags: int;      // 1: one thread has arrived; 2: the other has
+    timed_out: bool;
+}
+
+Rendezvous_Job :: struct {
+    shared: *Rendezvous_Shared;
+    bit: int;        // the flag this thread sets: 1 or 2
+}
+
+rendezvous_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Rendezvous_Job) arg;
+    push_context default_context {
+        other := 3 - job.bit; // the bit the other thread sets
+        mutex_lock(*job.shared.mutex);
+        job.shared.flags |= job.bit;
+        condition_signal(*job.shared.c);
+        while (job.shared.flags & other) == 0 {
+            if !condition_wait_for(*job.shared.c, *job.shared.mutex, WAIT_LIMIT) {
+                job.shared.timed_out = true;
+                break;
+            }
+        }
+        mutex_unlock(*job.shared.mutex);
+    }
+    return null;
+}
+
+test_two_threads_rendezvous_on_a_condition :: (t: *Test_State) #test {
+    shared : Rendezvous_Shared;
+    mutex_init(*shared.mutex);
+    condition_init(*shared.c);
+
+    job_a : Rendezvous_Job;
+    job_b : Rendezvous_Job;
+    job_a.shared = *shared;
+    job_a.bit = 1;
+    job_b.shared = *shared;
+    job_b.bit = 2;
+
+    a := thread_spawn(rendezvous_worker, *job_a);
+    b := thread_spawn(rendezvous_worker, *job_b);
+    thread_join(*a);
+    thread_join(*b);
+
+    // Each thread set its bit, signalled, and then waited for the other's
+    // bit, so each ran while the other was waiting: the two ran at the
+    // same time, on two threads, and the condition woke each when the
+    // other arrived. One thread run in order could not do it: the first
+    // would have waited out its time before the second ever ran, and the
+    // test would say so.
+    expect(t, !shared.timed_out, "a thread waited out its time at the rendezvous");
+    expect_equal(t, shared.flags, 3);
+
+    mutex_free(*shared.mutex);
+    condition_free(*shared.c);
+}
+
+// ---------------------------------------------------------------------------
+// The broadcast: one signal waking every waiter.
+
+Broadcast_Shared :: struct {
+    mutex: Mutex;
+    c: Condition;
+    waiting: int;     // workers that have reached their wait
+    released: bool;
+}
+
+Broadcast_Job :: struct {
+    shared: *Broadcast_Shared;
+    timed_out: bool;
+}
+
+broadcast_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Broadcast_Job) arg;
+    push_context default_context {
+        mutex_lock(*job.shared.mutex);
+        job.shared.waiting += 1;
+        while !job.shared.released {
+            if !condition_wait_for(*job.shared.c, *job.shared.mutex, WAIT_LIMIT) {
+                job.timed_out = true;
+                break;
+            }
+        }
+        mutex_unlock(*job.shared.mutex);
+    }
+    return null;
+}
+
+test_a_broadcast_wakes_every_waiting_thread :: (t: *Test_State) #test {
+    shared : Broadcast_Shared;
+    mutex_init(*shared.mutex);
+    condition_init(*shared.c);
+
+    job_a : Broadcast_Job;
+    job_b : Broadcast_Job;
+    job_a.shared = *shared;
+    job_b.shared = *shared;
+
+    a := thread_spawn(broadcast_worker, *job_a);
+    b := thread_spawn(broadcast_worker, *job_b);
+
+    // A worker holds the mutex from before it counts itself as waiting
+    // until condition_wait_for gives the mutex back inside the wait, so
+    // the test, taking the mutex and reading waiting, sees each worker as
+    // either about to wait or inside the wait itself: when both are
+    // counted, both are inside, and the broadcast below cannot miss them.
+    // The test polls with the mutex held only to read, sleeping a little
+    // between polls to leave the machine to the workers; the polls are
+    // bounded, so a worker that never gets there fails the test instead
+    // of hanging it.
+    waiting := 0;
+    for 1..500 {
+        mutex_lock(*shared.mutex);
+        waiting = shared.waiting;
+        mutex_unlock(*shared.mutex);
+        if waiting >= 2 { break; }
+        sleep_milliseconds(1);
+    }
+
+    // Release both with one broadcast.
+    mutex_lock(*shared.mutex);
+    shared.released = true;
+    condition_broadcast(*shared.c);
+    mutex_unlock(*shared.mutex);
+
+    thread_join(*a);
+    thread_join(*b);
+
+    // Both workers reached their wait and woke on the broadcast: one
+    // thread run in order could not do it, the second finding released
+    // set and never waiting, and the first waiting out its time.
+    expect(t, waiting >= 2, "a worker never reached its wait");
+    expect(t, !job_a.timed_out, "worker A waited out its time");
+    expect(t, !job_b.timed_out, "worker B waited out its time");
+
+    mutex_free(*shared.mutex);
+    condition_free(*shared.c);
+}
+
+// ---------------------------------------------------------------------------
+// The mutex: a shared count that comes out exact however the threads
+// interleave.
+
+Counter_Shared :: struct {
+    mutex: Mutex;
+    count: int;
+}
+
+Counter_Job :: struct {
+    shared: *Counter_Shared;
+    increments: int;
+}
+
+counter_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Counter_Job) arg;
+    push_context default_context {
+        for 1..job.increments {
+            mutex_lock(*job.shared.mutex);
+            job.shared.count += 1;
+            mutex_unlock(*job.shared.mutex);
+        }
+    }
+    return null;
+}
+
+test_a_mutex_keeps_a_shared_count_exact :: (t: *Test_State) #test {
+    shared : Counter_Shared;
+    mutex_init(*shared.mutex);
+
+    // Four threads, twenty thousand increments each, one mutex: the count
+    // must be exactly eighty thousand. Without the mutex the increments
+    // would lose each other — two threads reading the count, adding one to
+    // what they read, and writing it back would drop the other's one — so
+    // an exact count is the mutex's proof, and the four threads running
+    // together is the test's.
+    jobs : [4]Counter_Job;
+    threads : [4]Thread;
+    for 0..3 {
+        jobs[it].shared = *shared;
+        jobs[it].increments = 20000;
+        threads[it] = thread_spawn(counter_worker, *jobs[it]);
+    }
+    for 0..3 { thread_join(*threads[it]); }
+
+    expect_equal(t, shared.count, 80000);
+
+    mutex_free(*shared.mutex);
+}
+
+// ---------------------------------------------------------------------------
+// The wait's own time: a wait that nothing signals ends on its time.
+
+test_condition_wait_for_times_out_when_nothing_signals :: (t: *Test_State) #test {
+    m : Mutex;
+    c : Condition;
+    mutex_init(*m);
+    condition_init(*c);
+
+    // No other thread, no signal: the wait ends on its time, and says it
+    // did. The mutex is held by this thread alone, as a wait's is: the
+    // wait gives the mutex back while it waits and takes it again before
+    // it returns.
+    mutex_lock(*m);
+    woken := condition_wait_for(*c, *m, 50);
+    expect(t, !woken, "the wait ended before its time, with nothing to signal it");
+    mutex_unlock(*m);
+
+    mutex_free(*m);
+    condition_free(*c);
+}
+
+// A wait of less than no time is a wait of none: it ends at once, timed out,
+// on both systems.
+test_condition_wait_for_a_negative_time_times_out_at_once :: (t: *Test_State) #test {
+    m : Mutex;
+    c : Condition;
+    mutex_init(*m);
+    condition_init(*c);
+    mutex_lock(*m);
+    timer := timer_start();
+    expect(t, !condition_wait_for(*c, *m, -1));
+    expect(t, !condition_wait_for(*c, *m, -5000));
+    expect(t, timer_elapsed_ns(timer) < 1000000000, "a negative wait waited");
+    mutex_unlock(*m);
+    mutex_free(*m);
+    condition_free(*c);
+}
+
+// A wait longer than a u32 of milliseconds, which is all Windows counts, is
+// still a wait: a signal ends it, and it doesn't time out early. The time is
+// 2^32 + 10 milliseconds, whose low 32 bits are 10, so a wait that kept only
+// those would time out before the 200 the test leaves it alone for.
+Long_Wait_Shared :: struct {
+    mutex: Mutex;
+    c: Condition;
+    milliseconds: int;
+    waiting: bool;
+    released: bool;
+    ended_early: bool; // the wait timed out with nothing released
+}
+
+long_wait_worker :: (arg: *void) -> *void #c_call {
+    shared := cast(*Long_Wait_Shared) arg;
+    push_context default_context {
+        mutex_lock(*shared.mutex);
+        shared.waiting = true;
+        while !shared.released {
+            if !condition_wait_for(*shared.c, *shared.mutex, shared.milliseconds) {
+                shared.ended_early = !shared.released;
+                break;
+            }
+        }
+        mutex_unlock(*shared.mutex);
+    }
+    return null;
+}
+
+test_condition_wait_for_a_time_past_32_bits_waits :: (t: *Test_State) #test {
+    times : [2]int = .[4294967296 + 10, 9223372036854775807];
+    for i: 0..1 {
+        shared : Long_Wait_Shared;
+        shared.milliseconds = times[i];
+        mutex_init(*shared.mutex);
+        condition_init(*shared.c);
+        thread := thread_spawn(long_wait_worker, *shared);
+        sleep_milliseconds(200);
+        mutex_lock(*shared.mutex);
+        expect(t, shared.waiting, "the worker never reached its wait");
+        shared.released = true;
+        condition_signal(*shared.c);
+        mutex_unlock(*shared.mutex);
+        thread_join(*thread);
+        expect(t, !shared.ended_early, "the wait timed out long before its time");
+        mutex_free(*shared.mutex);
+        condition_free(*shared.c);
+    }
+}
+
+// A mutex is not recursive, on either system: a thread that takes one it
+// holds waits for itself, for ever. So the thread here is detached and never
+// ends, the process's end ends it, and what it uses is global, there as long
+// as it is.
+Relock_Shared :: struct {
+    mutex: Mutex;       // the one taken twice
+    report: Mutex;      // over the two below
+    took_once: bool;
+    took_twice: bool;
+}
+
+relock_shared : Relock_Shared;
+
+relock_worker :: (arg: *void) -> *void #c_call {
+    push_context default_context {
+        mutex_lock(*relock_shared.mutex);
+        mutex_lock(*relock_shared.report);
+        relock_shared.took_once = true;
+        mutex_unlock(*relock_shared.report);
+        mutex_lock(*relock_shared.mutex);
+        mutex_lock(*relock_shared.report);
+        relock_shared.took_twice = true;
+        mutex_unlock(*relock_shared.report);
+    }
+    return null;
+}
+
+test_a_mutex_is_not_recursive :: (t: *Test_State) #test {
+    mutex_init(*relock_shared.mutex);
+    mutex_init(*relock_shared.report);
+    thread := thread_spawn(relock_worker, null);
+    thread_detach(*thread);
+    sleep_milliseconds(200);
+    mutex_lock(*relock_shared.report);
+    expect(t, relock_shared.took_once, "the worker never ran");
+    expect(t, !relock_shared.took_twice, "a thread took a mutex it already held");
+    mutex_unlock(*relock_shared.report);
+}
+
+// ---------------------------------------------------------------------------
+// Detach: a thread the system reclaims when it ends, run to completion.
+
+Detach_Shared :: struct {
+    mutex: Mutex;
+    c: Condition;
+    done: bool;
+}
+
+Detach_Job :: struct {
+    shared: *Detach_Shared;
+}
+
+detach_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Detach_Job) arg;
+    push_context default_context {
+        mutex_lock(*job.shared.mutex);
+        job.shared.done = true;
+        condition_signal(*job.shared.c);
+        mutex_unlock(*job.shared.mutex);
+    }
+    return null;
+}
+
+test_a_detached_thread_runs_to_completion :: (t: *Test_State) #test {
+    shared : Detach_Shared;
+    mutex_init(*shared.mutex);
+    condition_init(*shared.c);
+
+    job : Detach_Job;
+    job.shared = *shared;
+
+    thread := thread_spawn(detach_worker, *job);
+    thread_detach(*thread);
+
+    // The thread cannot be joined — it is detached — so the test waits on
+    // the condition the worker signals after setting done. The worker
+    // signals before it gives the mutex back, so by the time the test wakes
+    // and takes the mutex again the worker is done with both, and the test
+    // may take them down even while the thread is finishing its exit: it
+    // touches nothing after the unlock. A wait with a time fails the test
+    // instead of hanging it, were the thread never to run.
+    mutex_lock(*shared.mutex);
+    while !shared.done {
+        if !condition_wait_for(*shared.c, *shared.mutex, WAIT_LIMIT) {
+            break;
+        }
+    }
+    done := shared.done;
+    mutex_unlock(*shared.mutex);
+
+    expect(t, done, "the detached thread did not run to completion");
+
+    mutex_free(*shared.mutex);
+    condition_free(*shared.c);
+}
+
+test_detaching_a_thread_that_never_started_does_nothing :: (t: *Test_State) #test {
+    thread : Thread;
+    thread_detach(*thread);
+    expect(t, true);
+}
+
+// ---------------------------------------------------------------------------
+// The exit code: what the body gave, and what the join gives back.
+
+code_worker :: (arg: *void) -> *void #c_call {
+    return cast(*void) 42;
+}
+
+big_code_worker :: (arg: *void) -> *void #c_call {
+    return cast(*void) 0x123456789ABCDEF0;
+}
+
+test_join_gives_what_the_body_gave :: (t: *Test_State) #test {
+    thread := thread_spawn(code_worker, null);
+    expect_equal(t, thread_join(*thread), 42);
+
+    // An empty Thread is joined by doing nothing and gives 0, and so does
+    // the second join of a thread already joined.
+    empty : Thread;
+    expect_equal(t, thread_join(*empty), 0);
+    expect_equal(t, thread_join(*thread), 0);
+}
+
+test_the_join_gives_the_low_32_bits_on_both_systems :: (t: *Test_State) #test {
+    // A body giving more than 32 bits: Windows keeps the low 32 as the
+    // thread's exit code and Linux the whole pointer, so the join gives the
+    // low 32 on both.
+    thread := thread_spawn(big_code_worker, null);
+    expect_equal(t, thread_join(*thread), 0x9ABCDEF0);
+}
+
+// ---------------------------------------------------------------------------
+// The per-thread context: a thread's own temporary storage, so a body may
+// take memory while other threads take theirs, at the same time, each from
+// its own.
+
+CTX_WORKER_BLOCK :: 32768; // the thread's first block, a block of its stack
+CTX_WORKER_COUNT :: 2000;  // the ints the thread takes, within the block
+
+ctx_worker_job :: struct {
+    id: int;
+    result: int;  // the sum of what it wrote and read back
+    intact: bool; // whether every element read back what was written
+}
+
+// A body that takes memory: it sets up a temporary storage over a block of
+// its own stack and a context over that, and pushes the context, and from
+// then on talloc gives from the thread's own storage. It fills the memory
+// with a pattern of its own and reads it back, so memory another thread's
+// storage gave — which a shared storage's racing count would hand out —
+// would show in the reading.
+ctx_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*ctx_worker_job) arg;
+    data : [CTX_WORKER_BLOCK]u8;
+    storage : Temporary_Storage;
+    ctx : Context;
+    thread_context_setup(*ctx, *storage, cast(*u8) *data, CTX_WORKER_BLOCK);
+    push_context ctx {
+        n := CTX_WORKER_COUNT;
+        p := cast(*int) talloc(n * 8);
+        sum := 0;
+        intact := true;
+        for i: 0..n-1 {
+            p[i] = job.id * 1000000 + i;
+            sum += p[i];
+        }
+        for i: 0..n-1 {
+            if p[i] != job.id * 1000000 + i { intact = false; }
+        }
+        job.result = sum;
+        job.intact = intact;
+    }
+    return null;
+}
+
+test_threads_allocating_in_their_own_temporary_storages :: (t: *Test_State) #test {
+    // Four threads, each with a temporary storage and a context of its own,
+    // taking memory from their own storages at the same time and reading
+    // back what they wrote. default_context's temporary storage is the one
+    // global storage, and its count is not atomic, so threads sharing it
+    // would race and hand out overlapping memory, corrupting the patterns;
+    // each thread reading back exactly its own is the proof the storages
+    // are each their own.
+    jobs : [4]ctx_worker_job;
+    threads : [4]Thread;
+    for i: 0..3 {
+        jobs[i].id = i + 1;
+        threads[i] = thread_spawn(ctx_worker, cast(*void) *(jobs[i]));
+    }
+    for i: 0..3 {
+        thread_join(*threads[i]);
+    }
+    for i: 0..3 {
+        expect(t, jobs[i].intact, "the thread read back its own pattern");
+        want := 0;
+        for j: 0..CTX_WORKER_COUNT-1 { want += (i + 1) * 1000000 + j; }
+        expect_equal(t, jobs[i].result, want);
+    }
+}
+
+// A block at any address: temporary memory must be aligned to 8 whatever the
+// block is, since a [N]u8 is aligned to 1. The test tries each offset from
+// an aligned address, with no thread, as the setup is the same in one.
+test_temporary_memory_is_aligned_whatever_the_block :: (t: *Test_State) #test {
+    room : [16]u64;
+    for offset: 0..7 {
+        block := cast(*u8) *room[0] + offset;
+        storage : Temporary_Storage;
+        ctx : Context;
+        thread_context_setup(*ctx, *storage, block, 64);
+        push_context ctx {
+            p := cast(*u8) talloc(8);
+            expect_equal(t, cast(u64) p % 8, 0);
+            expect(t, p >= block && p + 8 <= block + 64, "the memory is outside the block");
+            // What is left of the block, asked for whole, stays inside it.
+            rest := storage.size - storage.occupied;
+            q := cast(*u8) talloc(rest);
+            expect(t, q + rest <= block + 64, "the storage reaches past the block");
+        }
+        expect(t, storage.overflow_pages == null);
+    }
+}
+
+// A block too small to hold an aligned byte, or none at all, is no block:
+// the memory comes from the heap's pages.
+test_a_block_too_small_to_align_is_left_alone :: (t: *Test_State) #test {
+    room : [2]u64;
+    storage : Temporary_Storage;
+    ctx : Context;
+    thread_context_setup(*ctx, *storage, cast(*u8) *room[0] + 1, 3);
+    push_context ctx {
+        p := cast(*int) talloc(8);
+        expect_equal(t, cast(u64) p % 8, 0);
+        p[0] = -1;
+        expect(t, storage.overflow_pages != null);
+        reset_temporary_storage();
+    }
+    expect_equal(t, room[0], 0);
+    expect_equal(t, room[1], 0);
+}
+
+// What didn't fit in the block came from the heap, and the reset the README
+// asks of a body gives it back.
+test_a_reset_gives_a_threads_overflow_back :: (t: *Test_State) #test {
+    room : [8]u64;
+    storage : Temporary_Storage;
+    ctx : Context;
+    thread_context_setup(*ctx, *storage, cast(*u8) *room[0], 64);
+    push_context ctx {
+        talloc(1000);
+        expect(t, storage.overflow_pages != null);
+        reset_temporary_storage();
+    }
+    expect(t, storage.overflow_pages == null);
+}
+
+// ---------------------------------------------------------------------------
+// Thread-local storage: a key whose value belongs to the thread that sets
+// it, so each thread has its own slot and the threads cannot see each
+// other's, nor the thread that made the key.
+
+tls_worker_job :: struct {
+    key: *TLS_Key;
+    id: int;
+    first: *void; // what the thread found in its slot before setting it
+    got: *void;   // what the thread got back after setting it
+}
+
+// A body that uses the key: it reads its slot before setting it, sets a
+// value of its own, and reads it back. It pushes default_context around the
+// module's procedures, as the other bodies do, and allocates nothing.
+tls_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*tls_worker_job) arg;
+    push_context default_context {
+        job.first = tls_get(job.key);
+        tls_set(job.key, cast(*void) job.id);
+        job.got = tls_get(job.key);
+    }
+    return null;
+}
+
+test_thread_local_storage_gives_each_thread_its_own_slot :: (t: *Test_State) #test {
+    // The thread that makes the key sets a marker, four threads each set a
+    // value of their own and read it back, and the maker reads its marker
+    // again. Each thread's slot is its own: a thread that has set none finds
+    // null, whatever the maker or the other threads have set, and a thread's
+    // set is invisible to the maker and to the others. A storage shared
+    // between the threads would show in the readings — the threads would
+    // find the marker or another's value instead of null and their own, and
+    // the marker would not survive.
+    key: TLS_Key;
+    expect(t, tls_key_create(*key), "the system gave a key");
+    tls_set(*key, cast(*void) 777);
+
+    jobs : [4]tls_worker_job;
+    threads : [4]Thread;
+    for i: 0..3 {
+        jobs[i].key = *key;
+        jobs[i].id = i + 1;
+        threads[i] = thread_spawn(tls_worker, cast(*void) *(jobs[i]));
+    }
+    for i: 0..3 {
+        thread_join(*threads[i]);
+    }
+
+    for i: 0..3 {
+        expect(t, jobs[i].first == null, "the thread found its own slot empty");
+        expect_equal(t, jobs[i].got, cast(*void) jobs[i].id);
+    }
+    expect_equal(t, tls_get(*key), cast(*void) 777);
+    tls_free(*key);
+}
+// ---------------------------------------------------------------------------
+// A #run can't start a thread, since C can't call a Rig procedure there, but
+// the rest of the module works in one.
+
+COMPILE_TIME :: #run locks_and_keys();
+
+locks_and_keys :: () -> int {
+    m : Mutex;
+    c : Condition;
+    key : TLS_Key;
+    mutex_init(*m);
+    condition_init(*c);
+    if !tls_key_create(*key) { return -1; }
+    tls_set(*key, cast(*void) 7);
+    mutex_lock(*m);
+    woken := condition_wait_for(*c, *m, 1);
+    mutex_unlock(*m);
+    found := cast(int) tls_get(*key);
+    tls_free(*key);
+    condition_free(*c);
+    mutex_free(*m);
+    if woken { return -2; }
+    return found;
+}
+
+test_a_run_locks_and_keeps_keys :: (t: *Test_State) #test {
+    expect_equal(t, COMPILE_TIME, 7);
+}

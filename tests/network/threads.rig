@@ -1,0 +1,117 @@
+// Network used from many threads at once (the Threads module): the timeouts,
+// which the module keeps in one table for every socket, stay each socket's
+// own while other threads set, drop and look up theirs.
+#import "Basic";
+#import "Network";
+#import "Testing";
+#import "Threads";
+
+WORKERS :: 8;
+ROUNDS :: 4000;
+TIME_LIMIT :: 30000; // the milliseconds the workers have before the test frees them
+
+// How many workers are done, for the test to wait for with a time.
+Finished :: struct {
+    mutex: Mutex;
+    changed: Condition;
+    count: int;
+}
+
+Timeout_Job :: struct {
+    finished: *Finished;
+    socket: Udp_Socket;
+    refused: int;      // settings that didn't give NONE
+    wrong: int;        // receives that didn't run out of time
+}
+
+// Sets and drops its own socket's timeouts, over and over, and now and then
+// receives with one, with nothing to come. With one socket to a thread every
+// setting is NONE and every such receive is TIMED_OUT. A receive on a socket
+// whose timeout was lost waits for a datagram, which the test sends once the
+// workers' time is up, and it then gives NONE.
+timeout_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Timeout_Job) arg;
+    push_context default_context {
+        bytes: [8]u8;
+        buffer: []u8;
+        buffer.data = *bytes[0];
+        buffer.count = 8;
+        for round: 1..ROUNDS {
+            if set_read_timeout(job.socket.socket, 1) != .NONE { job.refused += 1; }
+            if set_write_timeout(job.socket.socket, 1000) != .NONE { job.refused += 1; }
+            if round % 400 == 0 {
+                n, from, error := udp_receive_from(job.socket, buffer);
+                if error != .TIMED_OUT { job.wrong += 1; }
+            }
+            if set_non_blocking(job.socket.socket, true) != .NONE { job.refused += 1; }
+        }
+        mutex_lock(*job.finished.mutex);
+        job.finished.count += 1;
+        condition_signal(*job.finished.changed);
+        mutex_unlock(*job.finished.mutex);
+    }
+    return null;
+}
+
+test_threads_keep_their_own_sockets_timeouts :: (t: *Test_State) #test {
+    jobs: [WORKERS]Timeout_Job;
+    threads: [WORKERS]Thread;
+    finished: Finished;
+    mutex_init(*finished.mutex);
+    condition_init(*finished.changed);
+    for i: 0..WORKERS - 1 {
+        socket, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+        expect_equal(t, error, Net_Error.NONE);
+        jobs[i].socket = socket;
+        jobs[i].finished = *finished;
+    }
+    for i: 0..WORKERS - 1 { threads[i] = thread_spawn(timeout_worker, *jobs[i]); }
+
+    // A worker still at it when the time is up is stuck in a receive: a
+    // datagram to each socket, again and again, frees them all.
+    waker, opened := udp_open(.IPV4);
+    expect_equal(t, opened, Net_Error.NONE);
+    byte: [1]u8;
+    datagram: []u8 = byte;
+    timer := timer_start();
+    mutex_lock(*finished.mutex);
+    while finished.count < WORKERS {
+        condition_wait_for(*finished.changed, *finished.mutex, 100);
+        if timer_elapsed_ns(timer) < TIME_LIMIT * 1000000 { continue; }
+        for i: 0..WORKERS - 1 {
+            to, named := local_endpoint(jobs[i].socket.socket);
+            if named == .NONE { udp_send_to(waker, datagram, to); }
+        }
+    }
+    mutex_unlock(*finished.mutex);
+    udp_close(*waker);
+    for i: 0..WORKERS - 1 { thread_join(*threads[i]); }
+    for i: 0..WORKERS - 1 {
+        expect_equal(t, jobs[i].refused, 0);
+        expect_equal(t, jobs[i].wrong, 0);
+        udp_close(*jobs[i].socket);
+    }
+    condition_free(*finished.changed);
+    mutex_free(*finished.mutex);
+}
+
+// The first call that needs Winsock starts it, on whichever thread it comes,
+// and several may come at once.
+open_worker :: (arg: *void) -> *void #c_call {
+    job := cast(*Timeout_Job) arg;
+    push_context default_context {
+        for 1..50 {
+            socket, error := udp_open(.IPV4);
+            if error != .NONE { job.refused += 1; } else { udp_close(*socket); }
+        }
+    }
+    return null;
+}
+
+test_threads_open_sockets_at_once :: (t: *Test_State) #test {
+    jobs: [WORKERS]Timeout_Job;
+    threads: [WORKERS]Thread;
+    for i: 0..WORKERS - 1 { threads[i] = thread_spawn(open_worker, *jobs[i]); }
+    for i: 0..WORKERS - 1 { thread_join(*threads[i]); }
+    for i: 0..WORKERS - 1 { expect_equal(t, jobs[i].refused, 0); }
+}
