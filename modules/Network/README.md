@@ -1,6 +1,6 @@
 # Network
 
-Network is Rig's sockets library, written in Rig over the system's own calls: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and waiting on many sockets at once, on Windows, Linux and macOS, with the same names, the same results and the same errors on each. It is the raw level: no protocol, no buffering, no event loop. TLS and HTTP will be modules of their own, written on it. A program without threads (Rig has none yet) serves many clients by waiting on all of them with `net_poll`.
+Network is Rig's sockets library, written in Rig over the system's own calls: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and waiting on many sockets at once, on Windows, Linux and macOS, with the same names, the same results and the same errors on each. It is the raw level: no protocol, no buffering, no event loop. TLS and HTTP will be modules of their own, written on it. A program without threads serves many clients by waiting on all of them with `net_poll`; one with threads (the Threads module) may use Network from all of them (Threads, below).
 
 Nothing in Network prints, and nothing ends the program: a failure is always returned, as a `Net_Error` beside the result. Windows' start-up (`WSAStartup`) is done by the first call that needs it, so a program has no set-up call to make.
 
@@ -171,7 +171,7 @@ It blocks until the system answers, and can't be polled: the system gives no por
 - `local_endpoint(socket) -> Endpoint, Net_Error`: where the socket is, the port the system chose for port 0 included.
 - `set_non_blocking(socket, on: bool) -> Net_Error`, `set_read_timeout(socket, ms: int) -> Net_Error`, `set_write_timeout(socket, ms: int) -> Net_Error` (below).
 - `set_receive_buffer(socket, bytes: int) -> Net_Error`, `set_send_buffer(socket, bytes: int) -> Net_Error`: how much the system holds; it may round it, and Linux doubles it.
-- `net_last_system_error() -> s32`: the system's own code (`errno`, or `WSAGetLastError`'s) of the last failure that was given as `OTHER`; 0 before there was one.
+- `net_last_system_error() -> s32`: the system's own code (`errno`, or `WSAGetLastError`'s) of the last failure that was given as `OTHER`, on whichever thread it came; 0 before there was one.
 
 ## TCP (`tcp.rig`)
 
@@ -225,6 +225,10 @@ A socket is one of three: blocking, blocking with a limit, or non-blocking.
 - Network keeps the timeouts itself, never the system's `SO_RCVTIMEO` and `SO_SNDTIMEO`, which on Windows leave a socket in a state Winsock doesn't define once they fire. They are in a table of 1024 sockets (`MAX_TIMED_SOCKETS`), so keeping them allocates nothing: a 1025th socket with a timeout gets `NO_RESOURCES`. An entry goes when both timeouts are -1, when the socket is made non-blocking, and when it is closed through Network. A program with that many sockets to serve waits on them with `net_poll`.
 - Turning non-blocking on drops a socket's timeouts, and setting a timeout of 0 or more makes it blocking again.
 
+## Threads
+
+Threads (the Threads module's) may call Network at the same time, each on sockets of its own: the one thing the sockets share, the table of timeouts, has a lock, held only while the table is read or changed and never while a call waits. A socket is for one thread at a time. In particular, don't close one another thread is using: the system may give its handle to the next socket opened, and the other thread would go on with that. `net_last_system_error` is one value for the whole program.
+
 ## What it hides between the systems
 
 - **`SIGPIPE`.** Linux and macOS kill a program that writes to a connection the peer closed. Network sends with `MSG_NOSIGNAL` on Linux, and sets `SO_NOSIGPIPE` on each socket it makes on macOS, so the write is `RESET` on every system.
@@ -234,7 +238,7 @@ A socket is one of three: blocking, blocking with a limit, or non-blocking.
 - **A wait's end on macOS's sends.** macOS waits in a send that was told not to. For a socket with a write timeout Network makes each send non-blocking by the socket's mode, and puts the mode back after it.
 - **Long datagrams.** macOS sends none over 9216 bytes until the socket's send buffer is made larger. Network makes it large enough for any datagram; `set_send_buffer` can make it smaller again.
 - **`SIO_UDP_CONNRESET`.** Windows' UDP reports a connection reset after an ICMP port-unreachable, even for a socket that isn't connected; the others' don't. Network turns it off, and on again for a connected socket (UDP, above).
-- **Winsock's start-up.** The first call that needs Winsock starts it (`WSAStartup` 2.2), once, with a module-scope flag, and never cleans up; the process's end does. When it fails the call gives `NO_RESOURCES`. Rig has no threads, so the flag needs no lock; when threads come this must be revisited.
+- **Winsock's start-up.** The first call that needs Winsock starts it (`WSAStartup` 2.2), once, with a module-scope flag, and never cleans up; the process's end does. When it fails the call gives `NO_RESOURCES`. Threads whose first calls come at once may each start it, which Winsock allows.
 - **Accepted sockets and timeouts**, as above: accepted streams are blocking on each, and a timeout is Network's own on each.
 - **Errors Windows names its own way.** A write after the program shut its writing down (`WSAESHUTDOWN`) is `RESET`, as Linux's `EPIPE` is, and a read after it shut its reading down is 0 and `NONE`, as on Linux. A connection Windows aborted (`WSAECONNABORTED`) is `RESET` for a read as for a write. An accept the system failed for a pending connection it dropped is `ABORTED` on each (Windows says `WSAECONNRESET`). A port held on another address is `ADDRESS_IN_USE` (Windows says `WSAEACCES` under `SO_EXCLUSIVEADDRUSE`).
 - **No destination.** Linux connects and sends to `0.0.0.0` or `::` as to this machine; Windows refuses. For an IPv4-mapped address on an IPv6-only socket Linux says `UNREACHABLE` (and `INVALID` to bind one), Windows `ADDRESS_NOT_AVAILABLE`. For port 0 a TCP connect is `REFUSED` on Linux and `ADDRESS_NOT_AVAILABLE` on Windows; a UDP connect to it succeeds on both, and a UDP send to it is `INVALID` on Linux and sent on Windows. macOS connects to `0.0.0.0` as Linux does, and refuses port 0 as Windows' TCP does. Network gives `ADDRESS_NOT_AVAILABLE` for each, on every system, before any system call (to bind an IPv4-mapped address too).

@@ -1,0 +1,24 @@
+// Threads: real threads, over the systems' own.
+//
+// Threads ships with rig, so a program imports it by the module's name
+// (spec 2.14), beside Basic:
+//
+//     #import "Threads";
+//
+// It sees the names below the #scope_export of threads.rig: Thread,
+// Thread_Body, thread_spawn, thread_join, thread_detach, thread_current_id,
+// thread_context_setup, Mutex, Condition, TLS_Key and the mutex_*,
+// condition_* and tls_* procedures. README.md lists them and says what each
+// does. Everything else is #scope_module, the module's own: the systems'
+// thread calls, which it declares.
+//
+// On Windows the threads are kernel32's CreateThread, which every program
+// links (spec 10.6), and the mutexes and conditions are kernel32's slim locks
+// and condition variables. On Linux they are glibc's pthreads, which glibc
+// 2.34 and later keep in libc, with libpthread declared for the earlier ones.
+// The API is the same on both: the same types and signatures, so the same
+// program builds and runs on each, and a thread's body is written once. Its
+// tests are tests/threads'.
+#import "Basic";
+
+#load "threads.rig";

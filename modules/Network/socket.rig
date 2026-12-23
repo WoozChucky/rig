@@ -39,7 +39,9 @@
 // entry goes when both timeouts are -1, when the socket is made
 // non-blocking, and when it is closed through Network; a socket the system
 // makes (open, accept) starts with none, in case its handle's last owner
-// was closed some other way.
+// was closed some other way. Every socket shares the table, so a lock is
+// held over each use of it, never over a call that waits: threads may each
+// use sockets of their own at the same time.
 //
 // A timeout is for a blocking socket: a non-blocking one never waits. So
 // making a socket non-blocking drops its timeouts, and setting a timeout of
@@ -139,7 +141,7 @@ MAX_TIMED_SOCKETS :: 1024;
 
 // The system's own code (errno, or WSAGetLastError's) of the last failure
 // that was given as OTHER, for a program that wants to say more. 0 before
-// there was one.
+// there was one. It is the program's last, on whichever thread it came.
 net_last_system_error :: () -> s32 {
     return last_other_error;
 }
@@ -306,11 +308,13 @@ Timeouts :: struct {
     write_ms: int;
 }
 
-// The table of timeouts: its first timed_count entries are in use.
+// The table of timeouts: its first timed_count entries are in use. The two
+// are read and written with the timeouts' lock held (lock_timeouts, the
+// systems' files).
 timed: [MAX_TIMED_SOCKETS]Timeouts;
 timed_count := 0;
 
-// Where socket's entry is in the table, or -1.
+// Where socket's entry is in the table, or -1. With the lock held.
 find_timeouts :: (socket: Socket) -> int {
     for i: 0..timed_count - 1 {
         if timed[i].stored == socket.stored { return i; }
@@ -320,15 +324,22 @@ find_timeouts :: (socket: Socket) -> int {
 
 // Takes socket's entry out of the table, if it has one.
 forget_timeouts :: (socket: Socket) {
+    lock_timeouts();
+    defer unlock_timeouts();
     index := find_timeouts(socket);
-    if index < 0 { return; }
+    if index >= 0 { remove_timeouts(index); }
+}
+
+// Takes the entry at index out of the table. With the lock held.
+remove_timeouts :: (index: int) {
     timed_count -= 1;
     timed[index] = timed[timed_count];
 }
 
 // socket's read timeout (read true) or write timeout, -1 for none.
 timeout_of :: (socket: Socket, read: bool) -> int {
-    if timed_count == 0 { return -1; }
+    lock_timeouts();
+    defer unlock_timeouts();
     index := find_timeouts(socket);
     if index < 0 { return -1; }
     if read { return timed[index].read_ms; }
@@ -343,11 +354,13 @@ set_timeout :: (socket: Socket, ms: int, read: bool) -> Net_Error {
     if ms < -1 { return .INVALID; }
     limit := ms;
     if limit > MAX_TIMEOUT_MS { limit = MAX_TIMEOUT_MS; }
+    lock_timeouts();
+    defer unlock_timeouts();
     index := find_timeouts(socket);
     if limit == -1 {
         if index < 0 { return .NONE; }
         if read { timed[index].read_ms = -1; } else { timed[index].write_ms = -1; }
-        if timed[index].read_ms == -1 && timed[index].write_ms == -1 { forget_timeouts(socket); }
+        if timed[index].read_ms == -1 && timed[index].write_ms == -1 { remove_timeouts(index); }
         return .NONE;
     }
     if index < 0 && timed_count == MAX_TIMED_SOCKETS { return .NO_RESOURCES; }

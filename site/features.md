@@ -96,6 +96,66 @@ What works today, as [the specification](/spec/) describes it. The specification
       stream_write_all(stream, data);
   }
   ```
+- **Encoding:** `#import "Encoding";` turns bytes into base64, URL-safe base64 and hex, and back, written in Rig over Basic, in a `#run` too. The decoders are strict, as RFC 4648 is: text with a character outside the alphabet, the wrong padding or leftover bits that aren't zero gives `false`, not a guess ([its README](https://github.com/WoozChucky/rig/blob/main/modules/Encoding/README.md), [section 2.14](/spec/source-and-lexical-structure#214-modules-and-import)):
+  ```rig
+  #import "Basic";
+  #import "Encoding";
+
+  main :: () {
+      text := "foobar";
+      encoded := base64_encode(cast([]u8) text);
+      print("{}\n", encoded);                      // Zm9vYmFy
+
+      decoded, ok := base64_decode(encoded);
+      if ok { print("{}\n", cast(string) decoded); } // foobar
+
+      free(encoded.data);
+      free(decoded.data);
+  }
+  ```
+- **Dynamic:** `#import "Dynamic";` loads a C library while the program runs, a plugin or one the system may not have, and finds its functions by name, with the same calls on Windows (`LoadLibraryW`) and Linux (`dlopen`). A failure is returned, and `library_error` gives the system's reason; a symbol the library hasn't is null, which Rig checks before a call. A plugin is written in C for now, since `rig build` makes executables only ([its README](https://github.com/WoozChucky/rig/blob/main/modules/Dynamic/README.md), [section 2.14](/spec/source-and-lexical-structure#214-modules-and-import)):
+  ```rig
+  #import "Basic";
+  #import "Dynamic";
+
+  main :: () {
+      #if OS == .WINDOWS { PLUGIN :: "./plugin.dll"; } else { PLUGIN :: "./plugin.so"; }
+
+      lib, ok := library_load(PLUGIN);
+      if !ok {
+          reason := library_error();
+          print("no plugin: {}\n", reason);
+          free(reason.data);
+          return;
+      }
+      defer library_unload(lib);
+      add := cast((s32, s32) -> s32 #c_call) library_symbol(lib, "plugin_add"); // int plugin_add(int, int)
+      print("3 + 4 = {}\n", add(3, 4));
+  }
+  ```
+- **Threads:** `#import "Threads";` gives a program the system's own threads (`CreateThread` on Windows, pthreads on Linux), with mutexes, condition variables whose waits may have a time, and thread-local storage, the same on both. A thread's body is a `#c_call` procedure given one pointer, its work; to allocate or print it pushes a context of its own, and `thread_context_setup` gives it a temporary storage of its own. Threads are for programs that run: a `#run` can't start one ([its README](https://github.com/WoozChucky/rig/blob/main/modules/Threads/README.md), [section 2.14](/spec/source-and-lexical-structure#214-modules-and-import)):
+  ```rig
+  #import "Basic";
+  #import "Threads";
+
+  Sum_Job :: struct { first: int; last: int; sum: int; }
+
+  add_up :: (arg: *void) -> *void #c_call {
+      job := cast(*Sum_Job) arg;
+      for job.first..job.last { job.sum += it; }
+      return null;
+  }
+
+  main :: () {
+      low := Sum_Job.{1, 500, 0};
+      high := Sum_Job.{501, 1000, 0};
+      a := thread_spawn(add_up, *low);
+      b := thread_spawn(add_up, *high);
+      thread_join(*a);
+      thread_join(*b);
+      print("1..1000 sums to {}\n", low.sum + high.sum);   // 500500
+  }
+  ```
 - **Diagnostics** that name the file, line and column and show the line.
 - **Debug information** in every build: a PDB on Windows, DWARF on Linux. gdb, cdb, WinDbg, Visual Studio and VS Code stop at a line of any of the program's `.rig` files or at a procedure by its Rig name, show the call stack, step a line at a time, and show the variables and the named constants with their values, in an unoptimised build (`rig build` without `--optimize`). To cdb, WinDbg, Visual Studio and VS Code on Windows a module's declarations are in a namespace named after the module (`json::skip_spaces`, `Basic::Table(string, int)`); gdb keeps plain names for them, `skip_spaces`, but both write a module's types qualified where an instance, an operator or a view names them (`Table(string, json::Value)`, `[]json::Color`, `show(T = n1::Hidden)`), so two that read alike are told apart.
 - **VS Code:** [the extension](https://github.com/WoozChucky/rig/tree/main/editors/vscode) colours `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, with its hover, go to definition, references, outline, completion, signature help, inlay hints and rename, and builds, runs and debugs the current file; a task of `tasks.json` runs `rig test` on a file or a module's folder, its failed checks and runtime errors listed in the Problems panel, and a snippet writes a test. Its Libraries view, in the Explorer, lists the project's libraries from its `rig.lock`, those brought in `via` another under each that needs them and those missing from the cache marked, and adds, removes and fetches them with `rig get`, `rig remove` and `rig fetch`.

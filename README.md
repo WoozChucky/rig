@@ -88,6 +88,9 @@ total 20, dearest: cheese
 - **C bindings:** `rig bindings raylib.h -o raylib.rig --library raylib` writes a C header's declarations as Rig, through the libclang that ships with Rig.
 - **raylib:** `#import "raylib";` opens a window: raylib 6.2 ships with Rig, built from source, with bindings written by `rig bindings` ([examples/raylib_window.rig](examples/raylib_window.rig)).
 - **Network:** `#import "Network";` gives a program sockets, the same on Windows and Linux: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and `net_poll` to wait on many sockets at once, with errors returned as a `Net_Error` and never printed ([its README](modules/Network/README.md)). TLS and HTTP are left to modules of their own.
+- **Encoding:** `#import "Encoding";` turns bytes into base64, URL-safe base64 and hex, and back, refusing text that isn't well formed ([its README](modules/Encoding/README.md)).
+- **Dynamic:** `#import "Dynamic";` loads a C library while the program runs, a plugin say, and finds its functions by name, the same on Windows and Linux ([its README](modules/Dynamic/README.md)).
+- **Threads:** `#import "Threads";` starts and joins the system's threads, with mutexes, condition variables and thread-local storage, the same on Windows and Linux ([its README](modules/Threads/README.md)).
 - **Generics:** procedures with `$T` and constant `$N` parameters, and structs with parameters, `Map(string, int)`, each compiled once per set of types and values, with `#modify` to check or change those first; type aliases; and types written where values go.
 - **A generic library:** Basic's hash tables are typed by key and value, `Table(string, int)`, its `sort` and `binary_search` take any view, and `min`, `max`, `sqrt` and the rest of its maths serve every type they fit.
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.

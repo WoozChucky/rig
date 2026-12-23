@@ -1,0 +1,211 @@
+// Dynamic's tests: a library every system the module is for already has,
+// kernel32.dll on Windows and libm.so.6 on Linux, loaded, and one of its
+// functions called through the symbol the module gives; the failures: a
+// library or a symbol that isn't there, a library that isn't loaded, an empty
+// path and one with a zero byte in it; and the error text, which is the last
+// call's and no older one's. Each test runs under Testing's memory debugger
+// and frees what it is given. tests/libraries/dynamic_plugin loads a library
+// of its own.
+#import "Basic";
+#import "Dynamic";
+#import "Testing";
+
+// A library every system the module is for already has, and a symbol of it.
+#if OS == .WINDOWS {
+    PRESENT_LIBRARY :: "kernel32.dll";
+    PRESENT_SYMBOL :: "GetCurrentProcessId";
+} else {
+    PRESENT_LIBRARY :: "libm.so.6";
+    PRESENT_SYMBOL :: "sqrt";
+}
+
+// Loads a library the systems already have and calls one exported function of
+// it through a symbol the module gives: kernel32's GetCurrentProcessId, a
+// number above 0, on Windows, and libm's sqrt, whose sqrt(144) is 12, on
+// Linux. This is the whole point of the module: a library loaded at run time,
+// a symbol found in it, cast to a procedure type and called.
+test_loads_a_library_and_calls_a_symbol :: (t: *Test_State) #test {
+    #if OS == .WINDOWS {
+        lib, ok := library_load("kernel32.dll");
+        expect(t, ok);
+        expect(t, lib.handle != null);
+        raw := library_symbol(lib, "GetCurrentProcessId");
+        expect(t, raw != null);
+        get_pid := cast(() -> u32 #c_call) raw;
+        pid := get_pid();
+        expect(t, pid > 0);
+        expect(t, library_unload(lib));
+    } else {
+        lib, ok := library_load("libm.so.6");
+        expect(t, ok);
+        expect(t, lib.handle != null);
+        raw := library_symbol(lib, "sqrt");
+        expect(t, raw != null);
+        sqrt := cast((float64) -> float64 #c_call) raw;
+        result := sqrt(144.0);
+        expect(t, result == 12.0);
+        expect(t, library_unload(lib));
+    }
+}
+
+// A library that isn't there: the load fails and gives a library that isn't
+// loaded, and the error text after it says why — the system's message for the
+// error code the failed load set, on Windows, and dlerror's text, on Linux.
+test_load_of_a_library_that_is_not_there_fails :: (t: *Test_State) #test {
+    lib, ok := library_load("rig_no_such_library");
+    expect(t, !ok);
+    expect(t, lib.handle == null);
+    err := library_error();
+    expect(t, err.count > 0);
+    free(err.data);
+}
+
+// A symbol a loaded library hasn't: the module gives null, which is what Rig
+// checks just before a call through a procedure value, so a missing symbol is
+// caught there rather than jumped to.
+test_missing_symbol_gives_null :: (t: *Test_State) #test {
+    #if OS == .WINDOWS {
+        lib, ok := library_load("kernel32.dll");
+        expect(t, ok);
+        expect(t, library_symbol(lib, "no_such_function_in_kernel32") == null);
+        expect(t, library_unload(lib));
+    } else {
+        lib, ok := library_load("libm.so.6");
+        expect(t, ok);
+        expect(t, library_symbol(lib, "no_such_symbol_in_libm") == null);
+        expect(t, library_unload(lib));
+    }
+}
+
+// A symbol of, and an unload of, a library that isn't loaded: both give what
+// says nothing happened, without touching the system — a null symbol and a
+// false unload.
+test_operations_on_a_library_that_is_not_loaded :: (t: *Test_State) #test {
+    none: Library;
+    expect(t, library_symbol(none, "anything") == null);
+    expect(t, !library_unload(none));
+}
+
+// A path with a zero byte in it: C would see the path that ends at the zero,
+// a shorter one naming perhaps another library, so the module refuses it.
+// Built from a buffer, since a string literal can't hold a zero its count
+// includes.
+test_load_refuses_a_path_with_a_zero :: (t: *Test_State) #test {
+    raw: [7]u8;
+    raw[0] = "a"[0];
+    raw[1] = "b"[0];
+    raw[2] = "c"[0];
+    raw[3] = 0;
+    raw[4] = "d"[0];
+    raw[5] = "e"[0];
+    raw[6] = "f"[0];
+    s : string;
+    s.data = *raw[0];
+    s.count = 7;
+    lib, ok := library_load(s);
+    expect(t, !ok);
+    expect(t, lib.handle == null);
+}
+
+// The error's text is one line's worth: the system's message ends in a line
+// break on Windows, which the module takes off, so a program puts the text
+// in a line of its own.
+test_error_text_has_no_line_break_at_its_end :: (t: *Test_State) #test {
+    lib, ok := library_load("rig_no_such_library");
+    expect(t, !ok);
+    err := library_error();
+    if expect(t, err.count > 0) {
+        last := err[err.count - 1];
+        expect(t, last != 10 && last != 13 && last != 32, "the text ends in a line break or a space");
+    }
+    free(err.data);
+}
+
+// Reading the error takes it: a second read finds none.
+test_reading_the_error_clears_it :: (t: *Test_State) #test {
+    lib, ok := library_load("rig_no_such_library");
+    expect(t, !ok);
+    first := library_error();
+    expect(t, first.count > 0);
+    free(first.data);
+    second := library_error();
+    expect_equal(t, second, "");
+    free(second.data);
+}
+
+// A call that succeeds leaves no error behind, not the one of a failure
+// before it that nobody read.
+test_a_success_leaves_no_error :: (t: *Test_State) #test {
+    missing, found := library_load("rig_no_such_library");
+    expect(t, !found);
+    lib, ok := library_load(PRESENT_LIBRARY);
+    expect(t, ok);
+    err := library_error();
+    expect_equal(t, err, "");
+    free(err.data);
+
+    expect(t, library_symbol(lib, "no_such_symbol") == null);
+    expect(t, library_symbol(lib, PRESENT_SYMBOL) != null);
+    err = library_error();
+    expect_equal(t, err, "");
+    free(err.data);
+
+    expect(t, library_symbol(lib, "no_such_symbol") == null);
+    expect(t, library_unload(lib));
+    err = library_error();
+    expect_equal(t, err, "");
+    free(err.data);
+}
+
+// A call the module refuses itself never reaches the system, so there is no
+// system's text for it: the error is empty, not an earlier failure's.
+test_a_refused_call_leaves_no_older_error :: (t: *Test_State) #test {
+    none: Library;
+    raw: [3]u8;
+    raw[0] = "a"[0];
+    raw[2] = "b"[0];
+    with_zero: string;
+    with_zero.data = *raw[0];
+    with_zero.count = 3;
+    for call: 0..3 {
+        missing, found := library_load("rig_no_such_library");
+        expect(t, !found);
+        if call == 0 { lib, ok := library_load(with_zero); expect(t, !ok); }
+        if call == 1 { lib, ok := library_load(""); expect(t, !ok); }
+        if call == 2 { expect(t, library_symbol(none, "anything") == null); }
+        if call == 3 { expect(t, !library_unload(none)); }
+        err := library_error();
+        expect_equal(t, err, "");
+        free(err.data);
+    }
+}
+
+// An empty path names no library. Linux's dlopen would take it as the
+// program itself, and Windows' LoadLibraryW refuses it; the module refuses
+// it on both.
+test_load_refuses_an_empty_path :: (t: *Test_State) #test {
+    lib, ok := library_load("");
+    expect(t, !ok);
+    expect(t, lib.handle == null);
+}
+
+// The interpreter calls the same functions of the systems' (spec 10.8), so a
+// #run can load a library and call it too.
+COMPILE_TIME :: #run loads_and_calls();
+
+loads_and_calls :: () -> bool {
+    lib, ok := library_load(PRESENT_LIBRARY);
+    if !ok { return false; }
+    raw := library_symbol(lib, PRESENT_SYMBOL);
+    if raw == null { return false; }
+    #if OS == .WINDOWS {
+        good := (cast(() -> u32 #c_call) raw)() > 0;
+    } else {
+        good := (cast((float64) -> float64 #c_call) raw)(144.0) == 12.0;
+    }
+    return library_unload(lib) && good;
+}
+
+test_a_run_loads_a_library :: (t: *Test_State) #test {
+    expect(t, COMPILE_TIME);
+}

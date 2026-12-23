@@ -74,6 +74,18 @@
     os_poll :: (entries: *System_Poll, count: u64, timeout: s32) -> s32 #foreign libc "poll";
     os_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
 
+    // The lock over the table of timeouts: glibc's mutex, a pthread_mutex_t
+    // of 40 bytes, free when they are 0 (PTHREAD_MUTEX_INITIALIZER); on
+    // macOS, whose mutex isn't, libSystem's os_unfair_lock, 4 bytes, free
+    // when they are 0 (OS_UNFAIR_LOCK_INIT).
+    #if OS == .MACOS {
+        os_unfair_lock_lock :: (lock: *void) #foreign libc "os_unfair_lock_lock";
+        os_unfair_lock_unlock :: (lock: *void) #foreign libc "os_unfair_lock_unlock";
+    } else {
+        os_pthread_mutex_lock :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_lock";
+        os_pthread_mutex_unlock :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_unlock";
+    }
+
     // The system's numbers, under the names the module uses for every
     // system: those Linux and macOS give the same, and then each one's own.
     AF_INET :: 2;
@@ -280,6 +292,25 @@
     // The last system error code of a call mapped to OTHER, which
     // net_last_system_error gives.
     last_other_error: s32 = 0;
+
+    // The lock over the table of timeouts (socket.rig).
+    timeouts_lock: [5]u64;
+
+    lock_timeouts :: () {
+        #if OS == .MACOS {
+            os_unfair_lock_lock(*timeouts_lock[0]);
+        } else {
+            os_pthread_mutex_lock(*timeouts_lock[0]);
+        }
+    }
+
+    unlock_timeouts :: () {
+        #if OS == .MACOS {
+            os_unfair_lock_unlock(*timeouts_lock[0]);
+        } else {
+            os_pthread_mutex_unlock(*timeouts_lock[0]);
+        }
+    }
 
     // Neither system needs anything started.
     ensure_started :: () -> bool {
