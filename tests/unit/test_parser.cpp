@@ -7724,6 +7724,9 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "2:7: expected ';', found '=='\n"},
         {"n ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
          "2:7: expected ';', found '=='\n"},
+        // On a call too, whose ';' never goes before an '=='.
+        {"g(1) ==\n    {\n    case 1; g();\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:10: expected ';', found '=='\n"},
         // The space after the keyword left, or a statement before it on its
         // line: its '}' is left of it, but right of the body's.
         {" m {\n        g();\n    } else {\n        g();\n    }\n    y := 3;",
@@ -7741,6 +7744,16 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (call g) (error (might_declare)) (var y _ (int 3)))", "2:16: expected '{', found identifier 'B'\n"},
         {"g(); x := V.{1 2,\n        3\n    };\n    y := 3;",
          "(block (call g) (var x _ (error)) (var y _ (int 3)))", "2:20: expected '}', found integer literal\n"},
+        {"g(); g(V.{1 2,\n        3\n    });\n    y := 3;", "(block (call g) (error) (var y _ (int 3)))",
+         "2:17: expected '}', found integer literal\n"},
+        // But a literal that lost its '}' doesn't take the block's, though
+        // it's right of the column the block's line begins at.
+        {"g(); if m {\n            x := V.{1 2\n        }\n    y := 3;",
+         "(block (call g) (if (name m) (block (var x _ (error)))) (var y _ (int 3)))",
+         "3:23: expected '}', found integer literal\n"},
+        {"g(); if m {\n            x := V.{\n                1 2\n        } else {\n        }\n    y := 3;",
+         "(block (call g) (if (name m) (block (var x _ (error))) (block)) (var y _ (int 3)))",
+         "4:19: expected '}', found integer literal\n"},
         // But after a '{' on its line, which may be a stray one, the '}' is
         // that one's.
         {"while { m {\n        g();\n    }\n    y := 3;",
@@ -7752,6 +7765,15 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "2:25: expected ';', found '{'\n"},
         {"if n == { case 1; #if A B { g(); } case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "2:29: expected '{', found identifier 'B'\n"},
+        // And a #through ends its own.
+        {"if n == { case 1; m { g(); } #through; case 2; h(); }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
+         "h)))))",
+         "2:25: expected ';', found '{'\n"},
+        {"if n == { case 1; #if A B { g(); } #through; case 2; h(); }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
+         "h)))))",
          "2:29: expected '{', found identifier 'B'\n"},
         // In an if's block, whose else is the if's.
         {"if n { m { g(); } } else { h(); }",

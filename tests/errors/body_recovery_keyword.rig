@@ -87,6 +87,17 @@ generic :: (v: $T) {
     print("{}\n", w);
 }
 
+// The '}' of a block that begins after another statement on its line isn't
+// taken by a literal in it, whose own '}' a string never closed swallowed.
+literal :: (n: int) {
+    ready(); if n > 0 {
+            pair := Pair.{"abc, 2};
+        }
+    k: int = "checked";
+}
+
+Pair :: struct { word: string; count: int; }
+
 main :: () {
     directive();
     headers(1, .A);
@@ -94,4 +105,5 @@ main :: () {
     next_line(1);
     own_block();
     generic(1);
+    literal(1);
 }

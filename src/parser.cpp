@@ -2902,8 +2902,9 @@ static Ast *parse_statement(Parser *p) {
     }
     if (!expect(p, TOKEN_SEMICOLON)) {
         // An '==' ends an expression only before a '{' (parse_expression).
-        if (peek(p)->kind == TOKEN_EQUAL_EQUAL) advance(p);
-        if (peek(p)->kind == TOKEN_LBRACE && (e->kind != AST_CALL || !begins_line(p, p->next) ||
+        bool is_switch = peek(p)->kind == TOKEN_EQUAL_EQUAL;
+        if (is_switch) advance(p);
+        if (peek(p)->kind == TOKEN_LBRACE && (is_switch || e->kind != AST_CALL || !begins_line(p, p->next) ||
                                               p->tokens[after_block(p, p->next)].kind == TOKEN_ELSE)) {
             p->keyword_missing_at = p->next;
         }
@@ -3118,13 +3119,17 @@ static void count_open_token(Parser *p, Open_Count *open, s64 i) {
     }
 }
 
-// Whether every brace open in `open` is a literal's: no block is open, so a
-// ';' ends the statement, as no literal holds one.
-static bool only_literals_open(Open_Count *open) {
+// Whether every brace open in `open` has its bit in `bits`, its literals or
+// its dotted.
+static bool every_brace_in(Open_Count *open, u64 bits) {
     if (open->braces > 64) return false;
     u64 all = open->braces == 64 ? ~(u64)0 : ((u64)1 << open->braces) - 1;
-    return (open->literals & all) == all;
+    return (bits & all) == all;
 }
+
+// Whether every brace open in `open` is a literal's: no block is open, so a
+// ';' ends the statement, as no literal holds one.
+static bool only_literals_open(Open_Count *open) { return every_brace_in(open, open->literals); }
 
 // Whether the brace open innermost in `open` follows a '.', a literal's
 // (statement_end), counted for the 64 outermost.
@@ -3305,7 +3310,11 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
 //   column the line of the block's '{' begins at (0 when that '{' doesn't
 //   end its line): it's the statement's own, whose first token isn't where
 //   its line was meant to begin (`if x {` with its 'if' deleted, the space
-//   after it left), or doesn't begin it (`case 1; #if A B {`);
+//   after it left), or doesn't begin it (`case 1; #if A B {`). Unless only
+//   '{'s after a '.' are open, a literal's, and no ';', ',', ')' or ']'
+//   follows the '}', as none follows a block's: a block may begin after a
+//   statement on its line too, its '}' right of `indent` (`g(); if x {`),
+//   and a literal in it that lost its '}' doesn't take that one;
 // - in a switch's case (`in_case`), a 'case' or a '#through' outside the
 //   braces it opened, which begin the next case or end this one;
 // - the first token of a line at or left of the statement's first,
@@ -3372,9 +3381,17 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 ind
         if (i > start) {
             bool left = begins_line(p, i) && t->pos.col <= first->pos.col;
             bool line = open.braces <= 0 && left;
-            // A '}' of the block around it, whatever it opened.
-            bool outer_close = t->kind == TOKEN_RBRACE && left && t->pos.col < first->pos.col &&
-                               (indent == 0 || t->pos.col <= indent);
+            // A '}' of the block around it, whatever it opened. Right of
+            // `indent` it's that block's only with no block's '{' open here,
+            // and nothing after it that goes on with a literal.
+            bool outer_close = false;
+            if (t->kind == TOKEN_RBRACE && left && t->pos.col < first->pos.col) {
+                Token_Kind after = p->tokens[i + 1].kind;
+                bool in_literal = after == TOKEN_SEMICOLON || after == TOKEN_COMMA || after == TOKEN_RPAREN ||
+                                  after == TOKEN_RBRACKET;
+                outer_close = indent == 0 || t->pos.col <= indent ||
+                              (every_brace_in(&open, open.dotted) && !in_literal);
+            }
             bool closer = t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET;
             bool outside = open.groups <= 0 && (open.braces <= 0 || only_literals_open(&open));
             if (t->kind == TOKEN_EOF || declaration_at(p, i) || (i == ran_into && outside)) break;

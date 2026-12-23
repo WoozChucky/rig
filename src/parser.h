@@ -660,23 +660,25 @@
 // not ending its line, does too, unless the next line is further right and
 // starts no statement), its block's '}' (one beginning a line left of the
 // statement's first token is, though a '{' it opened is open, unless it's
-// right of the column the block's '{' line begins at; one a ')' or ']'
-// later on its line closes a group opened before it around, and one a ';'
-// follows, aren't, but in a call the statement opened no '{' in), a case
-// or #through in a case, or the next line whose first token is at or left
-// of the statement's first, outside the braces it opened (but a line
-// starting with ')', ']' or else), whichever comes first, at least one
-// token on; a line at or left of it that starts a declaration or a
-// keyword's statement ends it inside a literal's '{' it opened too (but not
-// in an #if). Or back at a line it ran into before its error, one at or
-// left of it that starts a declaration or a keyword's statement, or, a
-// group open, holds a ';' and closes none, or one that starts with a name
-// and its ':=', ':' or '::', at any column, when the statement failed by
-// them with no group open, nor a brace but a literal's. Whatever it opened,
-// it ends at the end of the file or where a body never closed ends (above):
-// a block it opened and never closed ends there, and the top level resumes
-// there, as it would without the error; "expected '}'" isn't said there
-// when the statement's error was (`x := [1` at the end of the file).
+// right of the column the block's '{' line begins at, that '{' ending its
+// line, with a block's '{' it opened open or a ';', ',', ')' or ']' after
+// it; one a ')' or ']' later on its line closes a group opened before it
+// around, and one a ';' follows, aren't, but in a call the statement
+// opened no '{' in), a case or #through in a case, or the next line whose
+// first token is at or left of the statement's first, outside the braces
+// it opened (but a line starting with ')', ']' or else), whichever comes
+// first, at least one token on; a line at or left of it that starts a
+// declaration or a keyword's statement ends it inside a literal's '{' it
+// opened too (but not in an #if). Or back at a line it ran into before its
+// error, one at or left of it that starts a declaration or a keyword's
+// statement, or, a group open, holds a ';' and closes none, or one that
+// starts with a name and its ':=', ':' or '::', at any column, when the
+// statement failed by them with no group open, nor a brace but a
+// literal's. Whatever it opened, it ends at the end of the file or where a
+// body never closed ends (above): a block it opened and never closed ends
+// there, and the top level resumes there, as it would without the error;
+// "expected '}'" isn't said there when the statement's error was (`x :=
+// [1` at the end of the file).
 //
 // The names it would have declared are declared still: `x := 1 +;`, `x:
 // Vec2 = ;`, `N :: ;` and `a, b := ;` are the Ast_Var, Ast_Const or
