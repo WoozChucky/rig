@@ -292,6 +292,9 @@ cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
 # Linux; ld64.lld, Apple's, on macOS. A Mac needs nothing more beside rig:
 # a program's start-up is the system's, in libSystem (spec 10.6).
 if [ "$SYSTEM" = Darwin ]; then
+    # Removed first, so it is a new file: macOS remembers a signed file it
+    # has run, and packed_into_bin.sh leaves the stripped one here.
+    rm -f bin/ld64.lld
     cp "$LLVM/bin/lld" bin/ld64.lld
 else
     cp "$LLVM/bin/lld" bin/ld.lld

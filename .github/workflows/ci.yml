@@ -3,9 +3,10 @@
 #
 # The checks run as parallel jobs, each on its own runner: the debug
 # build's tests, the same tests without libc6-dev, the release build
-# packed and tested, the VS Code extension, and the installers. Each job
-# builds what it tests (a build takes seconds with LLVM cached, by
-# .github/actions/prepare), so a run takes about as long as its longest
+# packed and tested, the VS Code extension, and the installers; and on macOS
+# the debug build's tests, and the release build packed, installed and
+# tested. Each job builds what it tests (a build takes seconds with LLVM
+# cached, by .github/actions/prepare and prepare-macos), so a run takes about as long as its longest
 # job, not the sum of them.
 #
 # Every Linux job runs on vars.CI_RUNNER, an image whose glibc makes
@@ -60,60 +61,19 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
 
   # The debug build and its tests on macOS (Apple Silicon), with Apple's
-  # Command Line Tools, which the image has. Rig on macOS doesn't yet do
-  # all it does on Linux: the tests it can't pass there are listed in
-  # tests/macos-pending, which both test programs read on macOS alone. A
-  # listed test that fails is PENDING; one that passes, or a line naming
-  # no test, fails the run, so the list only shrinks. The debugger and
-  # raylib tests are required here, the network ones aren't. The runner has
-  # a user logged in at its screen, so the raylib window opens on it, with
-  # macOS's own OpenGL. It has three cores to the Linux runner's many, so the suite takes longer.
+  # Command Line Tools, which the image has. A test it can't pass there
+  # would be listed in tests/macos-pending, which both test programs read on
+  # macOS alone; none is. The debugger, network and raylib tests are
+  # required, as on Linux. The runner has a user logged in at its screen, so the raylib window opens on it, with
+  # macOS's own OpenGL. It has three cores to the Linux runner's many, so
+  # the suite takes longer.
   macos:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
-      # LLVM's macOS release, as get_llvm.sh keeps it (prepare's Linux
-      # cache, for macOS).
-      - name: Cache LLVM
-        id: llvm
-        uses: actions/cache@v6
-        with:
-          path: deps/llvm-macos
-          key: llvm-23.1.5-macos-${{ hashFiles('scripts/get_llvm.sh') }}
-
-      - name: Get LLVM
-        if: steps.llvm.outputs.cache-hit != 'true'
-        run: scripts/get_llvm.sh
-
-      # mbedTLS's objects, as prepare caches them on Linux: the stamp is
-      # touched on a hit, since the checkout made every source newer.
-      - name: Cache mbedTLS
-        id: mbedtls
-        uses: actions/cache@v6
-        with:
-          path: .build/mbedtls
-          key: mbedtls-macos-${{ hashFiles('third_party/mbedtls/**', 'build.sh', 'scripts/get_llvm.sh') }}
-
-      - name: mbedTLS up to date
-        if: steps.mbedtls.outputs.cache-hit == 'true'
-        run: touch .build/mbedtls/stamp
-
-      # raylib's libraries, as prepare caches them on Linux. The runner's
-      # SDK isn't in the key: they're built for macOS 14 whichever it is.
-      # git diff fails the job when the committed raylib.h or LICENSE isn't
-      # the release's.
-      - name: Cache raylib
-        id: raylib
-        uses: actions/cache@v6
-        with:
-          path: modules/raylib/lib
-          key: raylib-6.2-macos-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
-
-      - name: Get raylib
-        if: steps.raylib.outputs.cache-hit != 'true'
-        run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
+      - uses: ./.github/actions/prepare-macos
 
       - name: Build
         run: ./build.sh
@@ -124,14 +84,46 @@ jobs:
       - name: Unit tests
         run: bin/unit-tests --self-test && bin/unit-tests
 
-      # lldb may start a program without someone at the screen to allow it
-      # only with the system's developer mode on.
-      - name: Developer mode
-        run: sudo DevToolsSecurity -enable
-
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
+          RIG_RAYLIB_TESTS: required
+        run: bin/run-tests
+
+  # The release compiler on macOS, built, packed and tested as release.yml
+  # does it, beside the job above: package_macos.sh packs it and tries the
+  # archive's rig, the whole suite runs with the packed files in bin/, and
+  # install.sh installs the archive as its users would. So a broken strip
+  # or signature, a missing notice, a file that needs a newer macOS than
+  # Rig supports, or an installer that fails there, stops the pull request,
+  # not the release.
+  macos-release:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare-macos
+
+      - name: Pack (release)
+        run: scripts/package_macos.sh
+
+      - name: install.sh
+        env:
+          RIG_TEST_ARCHIVE: dist/rig-macos-arm64.tar.gz
+        run: scripts/test_install.sh
+
+      - name: The packed files in bin/
+        run: scripts/packed_into_bin.sh
+
+      - name: Unit tests (release)
+        run: bin/unit-tests --self-test && bin/unit-tests
+
+      - name: End-to-end tests (release)
+        env:
+          RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
           RIG_RAYLIB_TESTS: required
         run: bin/run-tests
 
@@ -276,7 +268,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: shellcheck
-        run: shellcheck --version | head -2 && shellcheck site/public/install.sh scripts/test_install.sh
+        run: shellcheck --version | head -2 && shellcheck site/public/install.sh scripts/test_install.sh scripts/package_macos.sh scripts/packed_into_bin.sh
 
       - name: install.sh
         run: scripts/test_install.sh

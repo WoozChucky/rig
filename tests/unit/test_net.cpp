@@ -1669,3 +1669,22 @@ TEST(net_missing_ca_file) {
     arena_free(&a);
 }
 #endif
+
+#ifdef __APPLE__
+// With no SSL_CERT_FILE, macOS's own file of root certificates is read, as
+// a file: every Mac has it, and rig get and rig fetch need it for any
+// https:// URL.
+TEST(net_macos_ca_file) {
+    Arena a = arena_make();
+    Saved_Variable saved = variable_save(&a, "SSL_CERT_FILE");
+    variable_set(&a, "SSL_CERT_FILE", "");
+    mbedtls_x509_crt ca;
+    mbedtls_x509_crt_init(&ca);
+    Net_Failure failure = {};
+    CHECK(net_load_ca(&a, str("github.com"), &ca, &failure));
+    CHECK_STR(failure.reason, "");
+    mbedtls_x509_crt_free(&ca);
+    variable_restore(&a, saved);
+    arena_free(&a);
+}
+#endif

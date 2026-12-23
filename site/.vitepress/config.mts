@@ -38,7 +38,7 @@ function specWatcher(): Plugin {
 
 export default defineConfig({
   title: 'Rig',
-  description: 'Rig, a compiled systems programming language for Windows and Linux, in the spirit of Jai',
+  description: 'Rig, a compiled systems programming language for Windows, Linux and macOS, in the spirit of Jai',
   lang: 'en-GB',
   base: '/rig/',
   cleanUrls: true,

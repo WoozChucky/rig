@@ -298,7 +298,8 @@ Net_Failure net_failure(Arena *a, Net_Fault fault, String host);
 // value, isn't empty, that file alone; else the files that hold them on
 // the common distributions, Go's list (Debian and Ubuntu's, Fedora's,
 // openSUSE's, OpenELEC's, CentOS and RHEL 7's, Alpine's), then the
-// directory /etc/ssl/certs, the one entry that isn't a file. The first
+// directory /etc/ssl/certs, the one entry that isn't a file; on macOS its
+// one file of root certificates, /etc/ssl/cert.pem. The first
 // that holds a certificate rig can read is the one used. Pure, so tested
 // on both hosts.
 Array<String> ca_bundle_candidates(String ssl_cert_file);

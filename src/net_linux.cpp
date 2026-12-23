@@ -253,8 +253,8 @@ static bool net_load_ca(Arena *a, String host, mbedtls_x509_crt *ca, Net_Failure
         mbedtls_x509_crt_free(ca);
         mbedtls_x509_crt_init(ca);
         const char *path = string_cstr(a, candidates[i]);
-        bool directory = !ssl_cert_file.count && i == candidates.count - 1;
-        if (directory) {
+        // The one default that is a directory; macOS's is a file.
+        if (!ssl_cert_file.count && string_eq(candidates[i], str("/etc/ssl/certs"))) {
             mbedtls_x509_crt_parse_path(ca, path);
         } else {
             mbedtls_x509_crt_parse_file(ca, path);
