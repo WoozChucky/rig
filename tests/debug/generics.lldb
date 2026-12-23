@@ -8,6 +8,7 @@ image lookup --address `$pc`
 breakpoint list --brief
 breakpoint delete --force
 breakpoint set --file generics.rig --line 20
+process kill
 run
 image lookup --address `$pc`
 frame variable --no-locals

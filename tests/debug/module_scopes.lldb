@@ -8,7 +8,12 @@ expression -- *shapes_node2
 expression -- box_s->held
 expression -- box_p->held
 expression -- shapes_holder.items.data->r2
-image lookup --regex --name "^(helper|measure|operator)" module_scopes
+image lookup --regex --name "^measure\(T = paint::Node\)$" module_scopes
+image lookup --regex --name "^measure\(T = shapes::Node\)$" module_scopes
+image lookup --regex --name "^operator\+\(shapes::Node\$2, int\)$" module_scopes
+image lookup --regex --name "^operator\+\(shapes::Node, int\)$" module_scopes
+image lookup --regex --name "^helper$" module_scopes
+image lookup --regex --name "^helper$" module_scopes
 continue
 bt 1
 expression -- *paint_color

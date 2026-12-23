@@ -3052,8 +3052,9 @@ TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
     // the definition would read a pointer in rdi where C left its copy, and
     // a call through the value would pass one where the procedure reads its
     // copy; Rig calling Rig, both sides would agree, and only C would see it.
-    // On Windows the Matrix is passed by a pointer to the caller's copy, and
-    // returned through sret, both ways.
+    // On Windows and macOS the Matrix is passed by a pointer to the caller's
+    // copy, and returned through sret, both ways: on macOS that is C's x8,
+    // though a Rig procedure's own result pointer isn't marked there.
     Arena a = arena_make();
     const char *source = "Matrix :: struct {\n"
                          "    m0: float32; m1: float32; m2: float32; m3: float32;\n"
@@ -3076,6 +3077,12 @@ TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
     CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
     CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
     CHECK(!contains(text, "byval"));
+    if (target_is_built(TARGET_MACOS_ARM64)) {
+        text = llvm_text(&a, lower_source(&a, source, TARGET_MACOS_ARM64), TARGET_MACOS_ARM64);
+        CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
+        CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
+        CHECK(!contains(text, "byval"));
+    }
     arena_free(&a);
 }
 

@@ -19,4 +19,19 @@ generics`pick(context=0x
 a=3, b=4, first=true) at generics.rig:20
 -> 20
 chosen := b;
+generics`pick(T = int) + 
+at generics.rig:20
+(long) a = 3
+(long) b = 4
+(bool) first = true
+generics`pick(T = Vec2) + 
+at generics.rig:20
+exited with status = 0
+Breakpoint 4: 2 locations.
+generics`pick(T = int) + 
+at generics.rig:20
+generics`pick(T = Vec2) + 
+at generics.rig:20
+exited with status = 0
+Breakpoint 5: no locations (pending).
 !error:

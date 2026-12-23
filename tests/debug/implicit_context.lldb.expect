@@ -3,7 +3,7 @@ implicit_context`main at implicit_context.rig:21
 other := context;
 (bool) $0 = true
 (void *(*)(Context *, Allocator_Mode, long, long, void *, void *)) $1 = 0x
-(implicit_context`heap_allocator_proc at module.rig:86)
+(implicit_context`heap_allocator_proc at module.rig:
 implicit_context`main at implicit_context.rig:23
 -> 23
 n := twice(4);

@@ -15,11 +15,11 @@ module_scopes`main at module_scopes.rig:36
 (paint::Color) $4 = (g = 13, r = 14)
 (long) $5 = 2
 module_scopes`measure(T = paint::Node) at module.rig:6
-module_scopes`operator+(shapes::Node$2, int) at nodes.rig:17
 module_scopes`measure(T = shapes::Node) at module.rig:6
+module_scopes`operator+(shapes::Node$2, int) at nodes.rig:17
+module_scopes`operator+(shapes::Node, int) at module.rig:45
 module_scopes`helper at module.rig:35
 module_scopes`helper at module.rig:27
-module_scopes`operator+(shapes::Node, int) at module.rig:45
 module_scopes`helper(context=0x
 n=4) at module.rig:28
 -> 28

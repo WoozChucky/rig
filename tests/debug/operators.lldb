@@ -1,4 +1,9 @@
-image lookup --regex --name "^operator" operators
+image lookup --regex --name "^operator-\(Vec\(2\), Vec\(2\)\)$" operators
+image lookup --regex --name "^operator\+=\(\*Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator\+\(Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator\*\(Vec2, int\)$" operators
+image lookup --regex --name "^operator<\(Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator-\(Vec2, \[2\]int\)$" operators
 breakpoint set --shlib operators --func-regex "^operator\*\(Vec2, int\)$"
 run
 image lookup --address `$pc`

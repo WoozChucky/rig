@@ -23,7 +23,7 @@ y = 8
 (long) $14 = 20
 (Allocator) $15 = {
 proc = 0x
-(constants`heap_allocator_proc at module.rig:86)
+(constants`heap_allocator_proc at module.rig:
 data = 0x0000000000000000
 constants`main at constants.rig:30
 -> 30
