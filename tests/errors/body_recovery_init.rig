@@ -1,0 +1,86 @@
+// A statement before the condition in an if's, a while's or a for's header,
+// as C, C++ and Go take one (issue #353), is one mistake: the block after it
+// is read and checked, its uses of the names the statement declares say
+// nothing more, whatever those names are around it, and so do the else
+// parts'. The statements after it are the body's.
+#import "Basic";
+
+next :: () -> int { return 1; }
+pair :: () -> int, int { return 1, 2; }
+
+inits :: (n: int, x: string) {
+    if x := next(); x > 0 {
+        a: int = x;
+        b: int = "checked";
+    } else if y, z := pair(); y > z {
+        b: int = x + y;
+    } else {
+        b: int = x + y + z;
+        c: int = "checked";
+    }
+    // A later condition's use of the name too.
+    if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
+    while line: int = next(); line > 0 { d: int = line; }
+    for i := 0; i < 10; i += 1 {
+        print("{}\n", i);
+        e: int = "checked";
+    }
+    for i: int = 0; i < 10; i++ { print("{}\n", i); }
+    if kind := next(); kind == {
+        case kind; print("{}\n", kind);
+        case; f: int = "checked";
+    }
+    // Its '{' on a line of its own.
+    if g := next(); g > 0
+    {
+        print("{}\n", g);
+    }
+    // With no ';' too.
+    if h := next() { print("{}\n", h); }
+    push_context x := context; x { k: int = x; l: int = "checked"; }
+    // Not an init's: the statement of a block whose '{' is missing.
+    if n > 0 return; if n > 1 { j: int = "checked"; }
+    // The names end with the if's else parts.
+    gone: int = z;
+    wrong: int = "a string";
+}
+
+main :: () {
+    inits(1, "x");
+}
+
+// A generic's body alike, though its types are never checked.
+generic :: (v: $T) {
+    if x := next(); x > 0 {
+        print("{}\n", x);
+    } else if y, z := pair(); y > z {
+        print("{}\n", x + y);
+    } else {
+        print("{}\n", x + y + z);
+    }
+    if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
+    while line := next(); line > 0 { print("{}\n", line); }
+    for i := 0; i < 10; i += 1 { print("{}\n", i); }
+    if kind := next(); kind == { case kind; print("{}\n", kind); }
+    push_context c := context; c { d := c; }
+    // None of the names outlives its statement.
+    print("{}\n", z);
+    print("{}\n", line);
+    print("{}\n", kind);
+    d := c;
+}
+
+// C's own for says what a for takes instead, once, wherever its '{' is.
+c_fors :: (n: int) {
+    for (int i = 0; i < n; i++) {
+        print("{}\n", i);
+        a: int = "checked";
+    }
+    for (int i = 0; i < n; i++)
+    {
+        print("{}\n", i);
+    }
+    for ; n > 0; { b: int = "checked"; }
+    for (0..n) { print("{}\n", it); }
+    wrong: int = "a string";
+}

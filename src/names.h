@@ -124,10 +124,11 @@
 // and its block's (a tagged union's `case;` scopes its block), from its
 // 'case' on to the next case's 'case', the last case's to the switch's
 // '}' (text typed after a case's last statement is in the case), and an
-// enum's or any other block's own; owners of one range are one scope (a
-// procedure's default values' and its body's, a shadow's too, a defer's
-// and its block's, and a case's and its block's). A body's outermost
-// scope is in the top level,
+// enum's, an if's or a switch's (one whose broken header would have
+// declared names, which its else parts or its cases see) or any other
+// block's own; owners of one range are one scope (a procedure's default
+// values' and its body's, a shadow's too, a defer's and its block's, and a
+// case's and its block's). A body's outermost scope is in the top level,
 // and so is an enum's, whose members' values see nothing else. Nothing of
 // an instance is kept: its generic's shadow stands for its code. A
 // parameter, a shadow's binding, a #modify block's variable, a for's
@@ -136,8 +137,9 @@
 // statement's declarations (a variable, a constant, an enum's member, a
 // multiple declaration's names, a broken statement's guesses) from the
 // statement's end, as the checker declares them once their values are
-// checked: in x := x + 1;, the x read is an outer one. A declaration is in
-// each scope that holds it, once: a generic's $T in its #modify block's
+// checked: in x := x + 1;, the x read is an outer one; and those of any
+// other broken header than a for's from the header's end. A declaration is
+// in each scope that holds it, once: a generic's $T in its #modify block's
 // and in its shadow's body's. One in no scope is the top level's, a field,
 // a generic struct's parameter, a parameter of a procedure with neither a
 // body nor a default value, or one no scope of the checker held: in an

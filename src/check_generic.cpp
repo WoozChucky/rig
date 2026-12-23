@@ -3176,6 +3176,16 @@ static void names_if_directive(Name_Walk *w, Ast_If_Directive *first) {
     array_free(&declared);
 }
 
+// The names a statement's header that failed to parse would have declared,
+// `header` what it has for its expression, known from here on, as
+// checker.cpp's declare_header_names says; none for any other header, or
+// null.
+static void add_header_names(Name_Walk *w, Ast *header) {
+    if (!header || header->kind != AST_ERROR) return;
+    Array<Ast_Var *> &names = ((Ast_Error *)header)->declares;
+    for (s64 i = 0; i < names.count; i++) array_add(&w->names, names[i]->name);
+}
+
 // A statement's names, and what it declares, from after it to the end of
 // its block, as the checker declares each (a variable after its value, so
 // `x := x;` in an inner block reads the outer x).
@@ -3214,22 +3224,31 @@ static void names_statement(Name_Walk *w, Ast *statement) {
     case AST_BLOCK: names_block(w, (Ast_Block *)statement); return;
     case AST_IF: {
         // Along an else-if chain in a loop (parse_if says why), then the
-        // last else's block.
+        // last else's block. What a broken header declares, the arms after
+        // it know too, as checker.cpp's check_if says.
+        s64 outer = w->names.count;
         Ast *part = statement;
         while (part && part->kind == AST_IF) {
             Ast_If *branch = (Ast_If *)part;
             names_expression(w, branch->condition);
+            add_header_names(w, branch->condition);
             names_block(w, branch->then_block);
             part = branch->else_part;
         }
         if (part) names_block(w, (Ast_Block *)part);
+        w->names.count = outer;
         return;
     }
     case AST_IF_DIRECTIVE: names_if_directive(w, (Ast_If_Directive *)statement); return;
-    case AST_WHILE:
-        names_expression(w, ((Ast_While *)statement)->condition);
-        names_block(w, ((Ast_While *)statement)->body);
+    case AST_WHILE: {
+        Ast_While *loop = (Ast_While *)statement;
+        names_expression(w, loop->condition);
+        s64 outer = w->names.count;
+        add_header_names(w, loop->condition);
+        names_statements(w, loop->body);
+        w->names.count = outer;
         return;
+    }
     case AST_FOR: {
         // The iterator, it or its own name, and it_index are the body's.
         Ast_For *loop = (Ast_For *)statement;
@@ -3242,10 +3261,9 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         // A header that failed to parse declares what it would have, or
         // might have declared any name, as checker.cpp's check_for says.
         bool outer_any = w->any_field;
+        add_header_names(w, loop->sequence);
         if (loop->sequence && loop->sequence->kind == AST_ERROR) {
-            Ast_Error *error = (Ast_Error *)loop->sequence;
-            for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
-            w->any_field |= error->might_declare;
+            w->any_field |= ((Ast_Error *)loop->sequence)->might_declare;
         }
         names_statements(w, loop->body);
         w->any_field = outer_any;
@@ -3258,15 +3276,24 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         w->names.count = outer;
         return;
     }
-    case AST_PUSH_CONTEXT:
-        names_expression(w, ((Ast_Push_Context *)statement)->context);
-        names_block(w, ((Ast_Push_Context *)statement)->block);
+    case AST_PUSH_CONTEXT: {
+        Ast_Push_Context *push = (Ast_Push_Context *)statement;
+        names_expression(w, push->context);
+        s64 outer = w->names.count;
+        add_header_names(w, push->context);
+        names_statements(w, push->block);
+        w->names.count = outer;
         return;
+    }
     case AST_SWITCH: {
         // Whether the switch is on a tagged union, whose cases each have an
-        // it, depends on T: every case's block has one here.
+        // it, depends on T: every case's block has one here. What a broken
+        // header declares, each case's value knows too, as checker.cpp's
+        // check_switch says.
         Ast_Switch *s = (Ast_Switch *)statement;
         names_expression(w, s->value);
+        s64 before = w->names.count;
+        add_header_names(w, s->value);
         for (s64 i = 0; i < s->cases.count; i++) {
             Ast_Case *k = s->cases[i];
             names_expression(w, k->value);
@@ -3275,6 +3302,7 @@ static void names_statement(Name_Walk *w, Ast *statement) {
             names_statements(w, k->block);
             w->names.count = outer;
         }
+        w->names.count = before;
         return;
     }
     case AST_BREAK:
