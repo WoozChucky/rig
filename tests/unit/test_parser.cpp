@@ -4526,6 +4526,25 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
          "3:2: expected '}', found 'else'\n"
          "3:7: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n",
          "(broken)\n(const N (int 3))\n", true},
+        // One given up inside takes its own else with it, on a line of its own
+        // or on its '}'s: the else left of it is the one with a '}' missing
+        // before it, and with none there, the end of the file is.
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n9:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    } else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n8:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B {\n        X :: 1;\n    } else if C {\n        X :: 2;\n    }\n    else {\n        X :: 3;\n    }\n else {\n    X :: 4;\n}\nN :: 3;\n",
+         "4:12: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n"
+         "10:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken)) (block (const X (int 4))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n else {\n    X :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n5:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n",
+         "2:11: expected '{', found integer literal\n9:1: expected '}', found end of file\n",
+         "(broken)\n", true},
         // Nor is one missing in an #if inside the one given up, nor before a
         // #load where the '{' should be, which is the top level's.
         {"#if A {\n    #if B {\n        X :: 1;\n     else {\n        X :: 2;\n    }\n} else if C {\n    X :: 3;\n}\nN :: 3;\n",
@@ -8092,6 +8111,33 @@ TEST(a_walk_follows_10000_arms_along_a_loop) {
     s64 nodes = 0;
     count_nodes(file->procs[0], &nodes);
     CHECK(nodes > 2 * ARMS * 4);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_top_level_if_chain_of_10000_arms_on_one_line) {
+    // A generated chain may be long, and all on one line: whether an else is
+    // the #if's around the chain (parse_if_directive) is told without
+    // walking that line back at every arm, which took time that grew with
+    // the square of their count. Nothing here measures the time.
+    const s64 ARMS = 10000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
+    char *at = text;
+    at += sprintf(at, "#if A {\n    ");
+    for (s64 i = 0; i < ARMS; i++) {
+        at += sprintf(at, "%s#if B == %lld { X :: %lld; }", i ? " else " : "", (long long)i, (long long)i);
+    }
+    sprintf(at, "\n}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_Block *branch = file->ifs[0]->then_block;
+        CHECK_EQ(branch->statements.count, 1);
+        if (branch->statements.count == 1) CHECK_EQ(count_arms(branch->statements[0]), ARMS);
+    }
     token_list_free(list);
     arena_free(&a);
 }

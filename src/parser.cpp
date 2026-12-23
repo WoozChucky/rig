@@ -2189,10 +2189,11 @@ static Ast_Block *parse_then_branch(Parser *p, s32 column) {
 // Whether an else at the next token, in a top-level #if's then branch or in
 // anything in one, comes after a '}' forgotten: the '}'s from there to the
 // end of the file are too few to close every branch around it
-// (p->branches). With them all there, the else itself is the mistake. A
+// (p->branches). With them all there, none was forgotten: right after the
+// branch of an #if inside, the else is that #if's, and where a declaration
+// starts it's itself the mistake, "expected identifier, found 'else'". A
 // block comment never closed may hold the missing ones, so none is said to
-// be missing then (ends_in_comment): the else is an inner #if's, or is read
-// as a declaration, "expected identifier, found 'else'".
+// be missing then (ends_in_comment), and the else is taken the same way.
 static bool else_after_missing_close(Parser *p) {
     if (p->open_then_branches == 0 || peek(p)->kind != TOKEN_ELSE) return false;
     s64 depth = 0;
@@ -2336,9 +2337,13 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         arm->then_block = top_level ? parse_then_branch(p, column) : parse_then_block(p);
         if (!arm->then_block) return nullptr;
         // An else whose line begins left of this #if's, after a '}' forgotten,
-        // is the #if's around it: its branch's '}' is the one missing.
-        bool outer = top_level && line_column(p, p->next) < column && else_after_missing_close(p);
-        if (peek(p)->kind != TOKEN_ELSE || outer) {
+        // is the #if's around it: its branch's '}' is the one missing. One on
+        // this arm's '#if' line isn't left of it, and isn't asked about: a
+        // chain on one line would have its line walked back at every arm.
+        Token *next = peek(p);
+        bool outer = top_level && next->kind == TOKEN_ELSE && next->pos.line != directive->pos.line &&
+                     line_column(p, p->next) < column && else_after_missing_close(p);
+        if (next->kind != TOKEN_ELSE || outer) {
             if (check_closed && closed_too_early(p, first_at, said)) return nullptr;
             return finish_arms(p, first);
         }
@@ -5328,10 +5333,17 @@ static bool if_in_column_1(Parser *p) {
 // own '}' and what follows is read as the declarations after the #if. So it
 // does at an else beginning a line outside those braces, before which the
 // branch's '}' was forgotten (else_after_missing_close): `A :: 1` then
-// `else {`. One in the middle of a line was typed in the declaration.
+// `else {`. One in the middle of a line was typed in the declaration, and
+// when that declaration is an #if, given up whole, one not left of the
+// column its line begins at is its own, passed over with its block, as
+// parse_if_directive tells the else of an #if that's kept.
 static bool closes_branch(Parser *p, s64 depth) {
     if (p->branches == 0 || depth > 0) return false;
-    return peek(p)->kind == TOKEN_RBRACE || (begins_line(p, p->next) && else_after_missing_close(p));
+    Token *t = peek(p);
+    if (t->kind == TOKEN_RBRACE) return true;
+    if (t->kind != TOKEN_ELSE || !begins_line(p, p->next)) return false;
+    if (is_directive(&p->tokens[p->declaration], "if") && t->pos.col >= line_column(p, p->declaration)) return false;
+    return else_after_missing_close(p);
 }
 
 // Whether the recovery, once the top-level declaration being read fails
