@@ -43,7 +43,7 @@ wrong_c: string = C + D;
 wrong_e: string = E;
 
 // A declaration that fails at the else says the one message there, and a
-// procedure's or a struct's '}' missing leaves the branch without its own.
+// procedure's '}' missing leaves the branch without its own.
 #if OS == .WINDOWS {
     F :: 1
  else {

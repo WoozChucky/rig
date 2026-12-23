@@ -258,7 +258,8 @@ struct Ast_Block : Ast {
     Position end;    // its '}': where a procedure that runs off its end is reported; for a block never
                      // closed, the token the top level resumes at, and for one whose '}' was
                      // forgotten before an else, a 'case' or a line left of it, that token, no
-                     // '}' read (parser.cpp's parse_block_rest, parse_statements, end_never_closed)
+                     // '}' read (parser.cpp's parse_block_rest, parse_statements, end_never_closed;
+                     // parse_top_level_block for a top-level #if's branch, which only an else ends so)
     Ast_Proc *proc; // a procedure's body (a top-level #run { }'s too): its procedure, set by the parser;
                      // null for any other block
 };
