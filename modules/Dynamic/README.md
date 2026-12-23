@@ -28,7 +28,8 @@ main :: () {
         print("{} ticks since the system started\n", get_tick_count());
         library_unload(lib);
     } else {
-        lib, ok := library_load("libm.so.6");
+        #if OS == .MACOS { MATHS :: "libm.dylib"; } else { MATHS :: "libm.so.6"; }
+        lib, ok := library_load(MATHS);
         if !ok { return; }
         sqrt := cast((float64) -> float64 #c_call) library_symbol(lib, "sqrt");
         print("sqrt(144) = {}\n", sqrt(144.0));       // 12.0
@@ -52,7 +53,7 @@ int plugin_add(int a, int b) { return a + b; }
 ```
 
 ```rig
-#if OS == .WINDOWS { PLUGIN :: "./plugin.dll"; } else { PLUGIN :: "./plugin.so"; }
+#if OS == .WINDOWS { PLUGIN :: "./plugin.dll"; } else #if OS == .MACOS { PLUGIN :: "./plugin.dylib"; } else { PLUGIN :: "./plugin.so"; }
 
 lib, ok := library_load(PLUGIN);
 if ok {
