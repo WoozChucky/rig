@@ -7315,6 +7315,11 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
          "2:21: expected an expression, found 'else'\n"},
         {"g(); else #if B { a := 2; }\n    b := 3;", "(block (call g) (error) (var b _ (int 3)))",
          "2:10: expected an expression, found 'else'\n"},
+        // Every '}' there, after an #if closed inside the branch: it no longer
+        // counts.
+        {"#if A { #if B { } g(); else #if C { h(); } }\n    b := 3;",
+         "(block (#if (name A) (block (#if (name B) (block)) (call g) (error))) (var b _ (int 3)))",
+         "2:28: expected an expression, found 'else'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

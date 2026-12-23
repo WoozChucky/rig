@@ -3531,9 +3531,12 @@ static void end_never_closed(Parser *p) {
 // follows it, or its line ends with a '{', an arm whose 'if' was forgotten
 // (`else n % 3 == 0 {`). So is one an #if follows with a '}' missing
 // (`#if A { a := 1; else #if B { a := 2; }`): the '}'s after it are too few
-// to close the innermost then block and those around it (p->then_level).
-// Any other else (`else` then `print("x");`, in a while's block) is no if's,
-// and its statement fails as any (parse_statements).
+// to close the innermost then block and those around it (p->then_level). A
+// defer's statement is a block with no '}' of its own (parse_defer), so in
+// one the count is one short with every '}' there, and the else is taken as
+// the #if's too, as one a '{' follows is. Any other else (`else` then
+// `print("x");`, in a while's block) is no if's, and its statement fails as
+// any (parse_statements).
 static bool else_of_an_if(Parser *p) {
     Token_Kind after = peek(p, 1)->kind;
     if (after == TOKEN_LBRACE || after == TOKEN_IF) return true;
