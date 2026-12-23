@@ -7260,11 +7260,17 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if n + 1 m, n; { g(n); }",
          "(block (if (error) (block (call g (name n)))))",
          "2:14: expected '{', found identifier 'm'\n"},
+        {"if !m, n; { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:10: expected '{', found ','\n"},
         {"if x := a * b; x > b { g(b); }",
          "(block (if (error (declares x)) (block (call g (name b)))))",
          "2:10: 'if' takes only a condition; declare 'x' before it\n"},
         // Its ')' missing: the '{' is found past the '(' never closed.
         {"for (int i = 0; i < 9; i++ { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ((int i = 0; i < 9; i++ { g(i); }",
          "(block (for it (error (declares i)) (block (call g (name i)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         {"n += 1; for (int i = 0; i < 9; i++ {\n        g(i);\n    }\n    y := 2;",
@@ -7338,6 +7344,14 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"for (int i = 0; i < 9; i++) if m g(i); else { g(2); }",
          "(block (for it (error (declares i)) (block (call g (int 2)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Nor after a ')' whose '(' is on the line before, nor in a procedure
+        // literal in the header.
+        {"if f(1,\n         2 3) if m { g(1); }",
+         "(block (if (error) (block (call g (int 1)))))",
+         "3:12: expected ')', found integer literal\n"},
+        {"if x := f(() { for (;;) if m { } }) { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
         // In a block on one line, it ends at the '}' that closes the block, or
         // at a ';' that a declaration or a keyword's statement follows.
         {"if n > 1 { for (n; }\n    y := 2;",
