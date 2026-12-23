@@ -131,9 +131,11 @@ struct Checker {
     bool lost_a_local;           // a body's #if whose condition failed, in the body being checked:
                                  // neither branch's locals are declared, so from there on a name
                                  // declared nowhere may be one of them, and isn't reported as
-                                 // unknown (checker.cpp's check_if_directive); or a body's #if
-                                 // statement that failed to parse (Ast_Error.might_declare), the
-                                 // same; set aside with the scopes (leave_scopes)
+                                 // unknown (checker.cpp's check_if_directive); or a statement that
+                                 // failed to parse and might have declared any name, an #if's, one
+                                 // whose keyword, an #if maybe, is missing, or a declaration with no
+                                 // name (Ast_Error.might_declare), the same; set aside with the
+                                 // scopes (leave_scopes)
     Array<Lost_Name> lost_names;  // the locals lost so, each kept until its scope closes, innermost
                                   // last (checker.cpp's lose_a_local, pop_scope): a name found in a
                                   // scope outside one's may be hidden by it (shadow_unsure); set aside

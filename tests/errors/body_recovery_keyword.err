@@ -61,9 +61,15 @@ tests/errors/body_recovery_keyword.rig:80:19: error: unknown identifier 'z'
 tests/errors/body_recovery_keyword.rig:84:14: error: an expression takes a block only after a keyword, as in if x > 0 { ... }
         T == int {
                  ^
-tests/errors/body_recovery_keyword.rig:94:27: error: unterminated string literal
-                pair := Pair.{"abc, 2};
-                              ^
-tests/errors/body_recovery_keyword.rig:96:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_keyword.rig:92:7: error: an expression takes a block only after a keyword, as in if x > 0 { ... }
+        m == {
+          ^
+tests/errors/body_recovery_keyword.rig:95:19: error: unknown identifier 'u'
+        print("{}\n", u);
+                      ^
+tests/errors/body_recovery_keyword.rig:102:23: error: unterminated string literal
+            pair := Pair.{"abc, 2};
+                          ^
+tests/errors/body_recovery_keyword.rig:104:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         k: int = "checked";
                  ^

@@ -667,22 +667,15 @@
 // not ending its line, does too, unless the next line is further right and
 // starts no statement), its block's '}' (one beginning a line left of the
 // statement's first token is, though a '{' it opened is open, unless it's
-// right of the column the block's '{' line begins at, that '{' ending its
-// line (or, that line a later one of its header or its parameters, where
-// their statement or declaration begins its line), and at or right of
-// where the statement's line begins (or where an earlier statement's of
-// the same block or case does, further left, whose end that line begins
-// with; or one column left of the statement, when it begins its line),
-// with a block's '{' it opened open or a ';', ',', ')' or ']' after it;
-// or it's in a block of a header whose keyword was
-// forgotten, below, or in an #if's branch, and at or right of where the
-// line of that block's '{' begins, a line after the statement's first; one
-// a ')' or ']' later on its line closes a group opened before it around,
-// and one a ';' follows, aren't, but in a call the statement opened no '{'
-// in), a case
-// or #through in a case, or the next line whose first token is at or left
-// of the statement's first, outside the braces it opened (but a line
-// starting with ')', ']' or else, or a '{' whose header's keyword was
+// right of the column that '}' goes in, where the line the block's own
+// statement or procedure begins on does, or its '{' when that begins a
+// line (not known when the '{' doesn't end its line or a 'case' begins
+// that one), or at or right of where the statement's line begins; one a
+// ')' or ']' later on its line closes a group opened before it around, and
+// one a ';' follows, aren't, but in a call the statement opened no '{'
+// in), a case or #through in a case, or the next line whose first token is
+// at or left of the statement's first, outside the braces it opened (but a
+// line starting with ')', ']' or else, or a '{' whose header's keyword was
 // forgotten, below), whichever comes first, at least one token on; a line
 // at or left of it that starts a declaration or a keyword's statement ends
 // it inside a literal's '{' it opened too (but not in an #if). Or back at
@@ -706,9 +699,9 @@
 // type a ':=' or ':' was forgotten before (`count int = 5;`), or the names
 // of a list one is missing from (Ast_Error.declares); one starting with
 // #if, a header whose keyword, an #if maybe, is missing (`OS == .WINDOWS
-// {`, but not a for's, `0..n {`), or one whose declaration's name is (`:=
-// 5;`, `a, , c := f();`),
-// might have declared any (Ast_Error.might_declare). Each name is a guess,
+// {`, but not a for's, `0..n {`, a switch's or a push_context's), or one
+// whose declaration's name is (`:= 5;`, `a, , c := f();`), might have
+// declared any (Ast_Error.might_declare). Each name is a guess,
 // which gives way to a declaration of it in its block, before or after it,
 // silently; one in Ast_Error.declares, of a statement not written as a
 // declaration, to one visible there already too (`square 3;` hides no
@@ -735,8 +728,8 @@
 // '== {', or a for's range before the '{' (`0..n {`), is a header whose
 // keyword was forgotten (`OS == .WINDOWS {`): it's given up with its block
 // and the elses after it, as an #if with a broken condition is; but a '{'
-// that begins the line after a call is a
-// block of the body's own, unless an else follows it. An else with
+// that begins the line after a call is a block of the body's own, unless
+// an else follows it. An else with
 // neither an 'if' nor a '{' after it is an arm whose 'if' was forgotten,
 // and an if whose '{' a 'case' follows a switch whose '==' was ("expected
 // '=='"). A header whose '{' is missing is given up with the lines right

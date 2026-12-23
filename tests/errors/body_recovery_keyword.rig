@@ -87,12 +87,20 @@ generic :: (v: $T) {
     print("{}\n", w);
 }
 
+// A switch's keyword was no #if, so it declared no name used after it.
+after_switch :: (m: Mode) {
+    m == {
+        case .A; return;
+    }
+    print("{}\n", u);
+}
+
 // The '}' of a block that begins after another statement on its line isn't
 // taken by a literal in it, whose own '}' a string never closed swallowed.
 literal :: (n: int) {
     ready(); if n > 0 {
-            pair := Pair.{"abc, 2};
-        }
+        pair := Pair.{"abc, 2};
+    }
     k: int = "checked";
 }
 
@@ -105,5 +113,6 @@ main :: () {
     next_line(1);
     own_block();
     generic(1);
+    after_switch(.A);
     literal(1);
 }

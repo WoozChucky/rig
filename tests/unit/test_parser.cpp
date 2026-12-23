@@ -7694,7 +7694,9 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     // An expression with a '{' where its ';' goes is a header with its
     // keyword forgotten (issue #354): one error, and it's given up with its
     // block and that one's elses, as a broken #if is, any of whose names it
-    // might have declared. A block on the line after a call is the body's.
+    // might have declared, unless it can't have been an #if: a switch, a for
+    // over a range, a push_context. A block on the line after a call is the
+    // body's.
     // Of the expressions, only a call may lack just its ';', so only after
     // one does the message ask for it, as it does after an assignment or a
     // declaration, which are no header.
@@ -7729,14 +7731,37 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"x := 1\n    {\n        g();\n    }", "(block (var x _ (error)) (block (call g)))",
          "3:5: expected ';', found '{'\n"},
         // A switch.
-        {"n == { case 1; g(); } y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+        {"n == { case 1; g(); } y := 3;", "(block (error) (var y _ (int 3)))",
          "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        {"n ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+        {"n ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
          "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // On a call too, whose ';' never goes before an '=='.
-        {"g(1) ==\n    {\n    case 1; g();\n    }\n    y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))",
+        {"g(1) ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
          "2:10: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"context { g(); } y := 3;", "(block (error) (var y _ (int 3)))", "2:13: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // An else's condition over several lines, a broken #if's too; but a
+        // line right after the else, or one with a ';' before any '{', is
+        // the next statement, the else's block forgotten.
+        {"m {\n    } else if n >\n        1 {\n        g();\n    } else if (n &&\n     k(V.{1}) ||\n     k) {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"m {\n    } else if g(1,\n                2)\n    {\n    }\n    else {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"#if A B {\n    } else #if C ||\n        D {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:11: expected '{', found identifier 'B'\n"},
+        {"m {\n    } else\n    k {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (error (might_declare)) (var y _ (int 3)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"
+         "4:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"m { } else if n ||\n     k(V.{1})\n    h();\n    k { }",
+         "(block (error (might_declare)) (call h) (error (might_declare)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"
+         "5:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"m { } else if n\n    h();\n    k { }",
+         "(block (error (might_declare)) (call h) (error (might_declare)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"
+         "4:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"m { } else if n\n    if k { }", "(block (error (might_declare)) (if (name k) (block)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // The space after the keyword left, or a statement before it on its
         // line: its '}' is left of it, but right of the body's.
         {" m {\n        g();\n    } else {\n        g();\n    }\n    y := 3;",
@@ -7748,6 +7773,15 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"if n == {\n    case 1; m {\n            g();\n        }\n    case 2; h();\n    }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
          "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // In a switch's case, though in the column of the switch's own.
+        {"if n == {\n    case 1; m {\n        g();\n    }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // Both, and a keyword made a comment.
+        {" g(); m {\n        h();\n    }\n    y := 3;", "(block (call g) (error (might_declare)) (var y _ (int 3)))",
+         "2:13: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"/* if */ m {\n        g();\n    } else {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // So with a for's, which fails before its '{', a broken #if and a
         // broken literal.
         {" 0..3 {\n        g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
@@ -7771,76 +7805,49 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "2:17: expected '}', found integer literal\n"},
         {"g(); a[V.{1 2,\n        3\n    }] = 3;\n    y := 3;", "(block (call g) (error) (var y _ (int 3)))",
          "2:17: expected '}', found integer literal\n"},
-        // But a literal that lost its '}' doesn't take the block's, though
-        // it's right of the column the block's line begins at.
-        {"g(); if m {\n            x := V.{1 2\n        }\n    y := 3;",
+        // But a literal that lost its '}' doesn't take the '}' of a block that
+        // begins after a statement or a case on its line.
+        {"g(); if m {\n        x := V.{1 2\n    }\n    y := 3;",
          "(block (call g) (if (name m) (block (var x _ (error)))) (var y _ (int 3)))",
-         "3:23: expected '}', found integer literal\n"},
-        {"g(); if m {\n            x := V.{\n                1 2\n        } else {\n        }\n    y := 3;",
-         "(block (call g) (if (name m) (block (var x _ (error))) (block)) (var y _ (int 3)))",
-         "4:19: expected '}', found integer literal\n"},
-        // Nor the switch's, in its case's column.
-        {"g(); if n == {\n        case 1; x := V.{1 2\n        }\n    y := 3;",
-         "(block (call g) (switch (name n) (case (int 1) (block (var x _ (error))))) (var y _ (int 3)))",
-         "3:27: expected '}', found integer literal\n"},
-        {"g(); if n == {\n        case 1; x := V.{\n                1 2\n        }\n    y := 3;",
+         "3:19: expected '}', found integer literal\n"},
+        {"if n == {\n    case 1; if m {\n            x := V.{\n                1 2\n        } else {\n        }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (if (name m) (block (var x _ (error))) (block)))) (case (int 2) "
+         "(block (call h)))))",
+         "5:19: expected '}', found integer literal\n"},
+        // Nor the switch's.
+        {"g(); if n == {\n        case 1; x := V.{\n                1 2\n    }\n    y := 3;",
          "(block (call g) (switch (name n) (case (int 1) (block (var x _ (error))))) (var y _ (int 3)))",
          "4:19: expected '}', found integer literal\n"},
         // But one in a lost header's block does, the header's '}' then left
         // for the body's.
         {" m {\n        x := V.{1, 2\n    }\n    y := 3;", "(block (error (might_declare)))",
          "2:8: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        // Nor does a stray '{' in the block take it, the block's '}' being
-        // left of its statements: those before the broken one, or that one.
-        {"g(); if m {\n            h();\n            g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (if (name m) (block (call h) (error (might_declare)))) (var y _ (int 3)))",
-         "4:18: expected ';', found '{'\n"},
-        {"g(); if m {\n            g(1) { ;\n            h();\n        }\n    y := 3;",
+        // Nor does a stray '{' in the block take it.
+        {"g(); if m {\n        g(1) { ;\n        h();\n    }\n    y := 3;",
          "(block (call g) (if (name m) (block (error (might_declare)))) (var y _ (int 3)))",
-         "3:18: expected ';', found '{'\n"},
+         "3:14: expected ';', found '{'\n"},
         {"if n == {\n    case 1; if m {\n            h();\n            #if A B {\n        }\n    case 2; h();\n    }",
          "(block (switch (name n) (case (int 1) (block (if (name m) (block (call h) (error (might_declare)))))) (case "
          "(int 2) (block (call h)))))",
          "5:19: expected '{', found identifier 'B'\n"},
-        {"if n == {\n    case 1; if m {\n            g(1) { ;\n            h();\n        }\n    case 2; h();\n    }",
-         "(block (switch (name n) (case (int 1) (block (if (name m) (block (error (might_declare)))))) (case (int 2) "
-         "(block (call h)))))",
-         "4:18: expected ';', found '{'\n"},
-        {"g(); if n == {\n        case 1; h();\n            g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (switch (name n) (case (int 1) (block (call h) (error (might_declare))))) (var y _ (int 3)))",
-         "4:18: expected ';', found '{'\n"},
-        // So with one after another statement or a case on its line, and
-        // whatever the block is indented by.
-        {"g(); if m {\n            g(); g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (if (name m) (block (call g) (error (might_declare)))) (var y _ (int 3)))",
-         "3:23: expected ';', found '{'\n"},
-        {"g(); if n == {\n            case 1; g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (switch (name n) (case (int 1) (block (error (might_declare))))) (var y _ (int 3)))",
-         "3:26: expected ';', found '{'\n"},
-        {"g(); if m {\n          g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (if (name m) (block (error (might_declare)))) (var y _ (int 3)))",
-         "3:16: expected ';', found '{'\n"},
-        {"g(); if m {\n         g(); g(1) { ;\n        }\n    y := 3;",
-         "(block (call g) (if (name m) (block (call g) (error (might_declare)))) (var y _ (int 3)))",
-         "3:20: expected ';', found '{'\n"},
+        {"if n == {\n        case 1; g(1) { ;\n    }\n    y := 3;",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare))))) (var y _ (int 3)))",
+         "3:22: expected ';', found '{'\n"},
         {"if m {\n     g(1) { ;\n    }\n    y := 3;",
          "(block (if (name m) (block (error (might_declare)))) (var y _ (int 3)))",
          "3:11: expected ';', found '{'\n"},
-        {"if m {\n    g(); g(1) { ;\n    }\n    y := 3;",
-         "(block (if (name m) (block (call g) (error (might_declare)))) (var y _ (int 3)))",
-         "3:15: expected ';', found '{'\n"},
         // Nor one in a case's value the switch's.
         {"if n == {\n        case {1, 2\n        }\n    y := 3;",
          "(block (switch (name n) (case (error) (block))) (var y _ (int 3)))",
          "3:14: expected an expression, found '{'\n"},
         // Nor a broken call, the ';' after it said to be too many.
-        {"g(); if m {\n            foo bar\n        };\n    y := 3;",
+        {"g(); if m {\n        foo bar\n    };\n    y := 3;",
          "(block (call g) (if (name m) (block (error (declares foo)))) (error) (var y _ (int 3)))",
-         "3:17: expected ';', found identifier 'bar'\n4:10: expected an expression, found ';'\n"},
+         "3:13: expected ';', found identifier 'bar'\n4:6: expected an expression, found ';'\n"},
         // A lost header after another statement of such a block keeps its own.
-        {"g(); if m {\n            h();\n             m {\n            }\n        }\n    y := 3;",
+        {"g(); if m {\n        h();\n         m {\n        }\n    }\n    y := 3;",
          "(block (call g) (if (name m) (block (call h) (error (might_declare)))) (var y _ (int 3)))",
-         "4:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+         "4:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // So does one after a second case on its line, a broken #if too, or
         // after the end of a call begun on a line before, its '}' in the
         // column that line or the call's begins at.
@@ -7862,8 +7869,8 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (switch (name n) (case (int 1) (block (call g (binary + (int 1) (int 1))) (error (might_declare)))) "
          "(case (int 2) (block (call h)))))",
          "4:23: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        // And one whose '{' begins a line, or an else's line does, its '}' at
-        // or right of that line, though in the column of the block's own.
+        // And one whose '{' begins a line, or its else's does, though its '}'
+        // is in the column of the block's own.
         {"if n == {\n    case 1; m\n    {\n        g();\n    }\n    case 2; h();\n    }\n    y := 3;",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))) (var "
          "y _ (int 3)))",
@@ -7890,8 +7897,8 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))) (var "
          "y _ (int 3)))",
          "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        // But a '}' left of that line is the block's, the lost header's own
-        // forgotten.
+        // But a '}' left of its line in that column is the block's, the lost
+        // header's own forgotten.
         {"if m {\n        g(); m\n        {\n            g();\n    }\n    y := 3;",
          "(block (if (name m) (block (call g) (error (might_declare)))) (var y _ (int 3)))",
          "4:9: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
@@ -7905,6 +7912,11 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (switch (name n) (case (int 1) (block (error (might_declare))))) (var y _ (int 3)))",
          "2:25: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // A case on its line begins the next, after a broken #if too.
+        {"if n == {\n    case 1; m {\n        if k == {\n        case 3; g();\n        }\n    }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"m { g(); } case 1;\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"if n == { case 1; m { g(); } case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
          "2:25: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
@@ -7916,6 +7928,10 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
          "h)))))",
          "2:25: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        {"if n == {\n    case 1; m {\n        g();\n    }\n    #through;\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
+         "h)))))",
+         "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"if n == { case 1; #if A B { g(); } #through; case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
          "h)))))",
@@ -8006,18 +8022,7 @@ TEST(body_recovery_ends_a_block_under_a_wrapped_header) {
          "(block (switch (binary || (name m) (name n)) (case (int 1) (block (error (might_declare)))) (case (int 2) "
          "(block (call h)))))",
          "5:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        // The header after the end of a statement begun on a line before:
-        // where that one's line begins.
-        {"g(1 +\n        1); while m {\n         k {\n            g();\n        }\n        y := 3;\n    }\n    z := 4;",
-         "(block (call g (binary + (int 1) (int 1))) (while (name m) (block (error (might_declare)) (var y _ (int 3)))) "
-         "(var z _ (int 4)))",
-         "4:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
-        // Unless no statement of the block began a line: where its own does.
-        {"if m { g(1 +\n        1); while m {\n             k {\n                g();\n            }\n            y := "
-         "3;\n        }\n    }\n    z := 4;",
-         "(block (if (name m) (block (call g (binary + (int 1) (int 1))) (while (name m) (block (error (might_declare)) "
-         "(var y _ (int 3)))))) (var z _ (int 4)))",
-         "4:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
+        // One after another on its line: where the line begins.
         {"if m { while m ||\n            n {\n         k {\n            g();\n        }\n        y := 3;\n    }\n    }\n    "
          "z := 4;",
          "(block (if (name m) (block (while (binary || (name m) (name n)) (block (error (might_declare)) (var y _ (int "

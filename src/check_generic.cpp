@@ -3041,8 +3041,9 @@ struct Name_Walk {
     Checker *c;
     Array<String> names;  // the parameters, the type parameters, then what the body declared so far
     bool any_field;       // a using parameter: a name may be any of its fields, which depend on T; or a
-                          // broken #if statement walked (Ast_Error.might_declare): from there on, a
-                          // name may be one its branches declared. Either way none is unknown
+                          // broken statement walked that might have declared any name, an #if in its
+                          // branches, say (Ast_Error.might_declare): from there on, a name may be
+                          // one of those. Either way none is unknown
     s64 others;           // the errors said by the own checks of the generic structs the walk needed
                           // (at_body_name): theirs, never the generic's
 };
@@ -3309,9 +3310,9 @@ static void names_statement(Name_Walk *w, Ast *statement) {
     case AST_CONTINUE: return;
     case AST_ERROR: {
         // A statement that failed to parse declares what it would have, as
-        // check_statement says; after a broken #if, any name may have been
-        // declared, so none is reported unknown, as after a using
-        // parameter's.
+        // check_statement says; after a broken #if, or another that might
+        // have declared any name (Ast_Error.might_declare), none is reported
+        // unknown, as after a using parameter's.
         Ast_Error *error = (Ast_Error *)statement;
         for (s64 i = 0; i < error->declares.count; i++) array_add(&w->names, error->declares[i]->name);
         if (error->might_declare) w->any_field = true;
