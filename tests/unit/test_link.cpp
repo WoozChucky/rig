@@ -430,6 +430,16 @@ TEST(macos_looks_for_its_files_where_they_are) {
     arena_free(&a);
 }
 
+TEST(macos_dsym_is_named_after_the_whole_program) {
+    // Where lldb looks for a program's debug information: its name, any
+    // extension kept, with .dSYM added.
+    Arena a = arena_make();
+    CHECK_STR(link_dsym_path(&a, str("hello")), "hello.dSYM");
+    CHECK_STR(link_dsym_path(&a, str("out dir/a.b")), "out dir/a.b.dSYM");
+    CHECK_STR(link_dsym_path(&a, str("-x")), "-x.dSYM");
+    arena_free(&a);
+}
+
 TEST(macos_sdk_says_how_to_get_the_tools) {
     // Without Apple's Command Line Tools there is no SDK to link against:
     // rig says how to install them, and what xcrun said, trimmed.

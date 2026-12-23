@@ -94,6 +94,12 @@ struct Link_Library {
 // over it (written_clash).
 String link_pdb_path(Arena *a, String output);
 
+// The .dSYM beside a program on macOS, a directory holding its debug
+// information: its whole name with .dSYM added, hello's hello.dSYM and
+// a.b's a.b.dSYM, where lldb looks for it. link_executable has it written
+// (link_macos.cpp), and the driver lists it as it does the PDB.
+String link_dsym_path(Arena *a, String output);
+
 // lld-link's arguments, argv[0] included:
 //   LLD_LINK /NOLOGO /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /MACHINE:X64
 //            /OUT:OUTPUT /DEBUG:FULL /PDB:OUTPUT_WITHOUT_EXE.pdb
@@ -173,9 +179,10 @@ bool macos_sdk(Arena *a, String *path, String *version, String *error);
 // makes each dynamic library's import library on Windows, in
 // objects_dir/imports (objects_dir being the build's .build directory),
 // or on Linux the copies of those linked by name, in objects_dir/libs
-// (linux_linked_libraries), and runs the linker. False with `error` set:
+// (linux_linked_libraries), and runs the linker; then, on macOS, writes the
+// program's .dSYM beside it (link_dsym_path). False with `error` set:
 // what's missing, a linker's own output, or, as rig's own error ("rig:
 // error: 'PATH' isn't a 64-bit Windows DLL"), a DLL that can't be read or
-// isn't one, or an import library's file that can't be written.
+// isn't one, or an import library's file or a .dSYM that can't be written.
 bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String objects_dir,
                      String output, String *error);

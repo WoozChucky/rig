@@ -1,0 +1,10 @@
+breakpoint set --file acceptance_2c.rig --line 39
+run
+bt
+expression -- a->count
+expression -- x
+expression -- j
+up
+expression -- numbers
+down
+next

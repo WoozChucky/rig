@@ -1,0 +1,11 @@
+breakpoint set --file procedure_constant.rig --line 13
+breakpoint set --file procedure_constant.rig --line 15
+breakpoint set --file procedure_constant.rig --line 18
+run
+expression -- OP
+continue
+expression -- OP
+frame variable --no-args
+expression -- OP(context, 1, 2)
+continue
+expression -- OP

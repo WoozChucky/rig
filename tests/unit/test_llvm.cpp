@@ -1338,7 +1338,7 @@ TEST(llvm_debug_info_has_a_compile_unit) {
     // "clang", which nothing needs). The file is the source's absolute
     // path, in the directory rig ran in, with its MD5. Module flags say
     // which debug information LLVM writes: CodeView on Windows, DWARF 5 on
-    // Linux.
+    // Linux, and DWARF 4 on macOS, which an older Xcode's lldb needs.
     Arena a = arena_make();
     unsigned major = 0, minor = 0, patch = 0;
     LLVMGetVersion(&major, &minor, &patch);
@@ -1365,7 +1365,8 @@ TEST(llvm_debug_info_has_a_compile_unit) {
             CHECK(contains(text, "!\"CodeView\", i32 1}"));
             CHECK(!contains(text, "Dwarf Version"));
         } else {
-            CHECK(contains(text, "!\"Dwarf Version\", i32 5}"));
+            CHECK(contains(text, target == TARGET_MACOS_ARM64 ? "!\"Dwarf Version\", i32 4}"
+                                                              : "!\"Dwarf Version\", i32 5}"));
             CHECK(!contains(text, "CodeView"));
         }
     }
@@ -2262,19 +2263,26 @@ TEST(llvm_one_aggregate_result_is_returned_as_c_returns_a_struct) {
     // The hidden pointer of a procedure whose one result is an aggregate is
     // sret, on its definition and at every call, so LLVM returns it in rax
     // too, as C returns a struct in memory. With several results, none is.
+    // On macOS none is either: arm64 passes an sret pointer in a register of
+    // its own, x8, where a debugger's call, which passes result$ as the
+    // first parameter it's described as, doesn't put it.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, AGGREGATE_CALLS);
     for (int t = 0; t < TARGET_COUNT; t++) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
-        CHECK(contains(text, "define internal void @make(ptr sret([16 x i8]) %0, i64 %1)"));
-        CHECK(contains(text, "define internal void @row(ptr sret([16 x i8]) %0, i64 %1)"));
-        CHECK(contains(text, "call void @make(ptr sret([16 x i8]) %"));
-        CHECK(contains(text, "call void @row(ptr sret([16 x i8]) %"));
+        bool marked = t != TARGET_MACOS_ARM64;
+        const char *pointer = marked ? "ptr sret([16 x i8])" : "ptr";
+        const char *names[] = {"make", "row"};
+        for (const char *name : names) {
+            CHECK(contains(text, string_cstr(&a, string_printf(&a, "define internal void @%s(%s %%0, i64 %%1)", name,
+                                                               pointer))));
+            CHECK(contains(text, string_cstr(&a, string_printf(&a, "call void @%s(%s %%", name, pointer))));
+        }
         CHECK(contains(text, "define internal i64 @both(ptr %0, i64 %1)"));
         CHECK(contains(text, "define internal void @pairs(ptr %0, ptr %1, ptr %2)"));
         CHECK(contains(text, "call i64 @both(ptr %"));
-        CHECK(count_of(text, "sret(") == 4);
+        CHECK(count_of(text, "sret(") == (marked ? 4 : 0));
     }
     arena_free(&a);
 }
@@ -2283,7 +2291,9 @@ TEST(llvm_result_pointers_are_parameters) {
     // Each hidden result pointer is an artificial parameter variable,
     // result$ (result$1, result$2, ... for several), a pointer to the
     // result's type, declared on a slot the pointer is stored into. The
-    // visible parameters come after them, and count them.
+    // visible parameters come after them, and count them. On macOS it isn't
+    // marked artificial: lldb leaves such a parameter out of the
+    // procedure's type, so couldn't call it.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, AGGREGATE_CALLS);
     for (int t = 0; t < TARGET_COUNT; t++) {
@@ -2309,7 +2319,7 @@ TEST(llvm_result_pointers_are_parameters) {
                                                     e.name, e.arg, STR_ARG(procedure))));
             if (variable.count == 0) printf("    no %s in %s\n", e.name, e.procedure);
             CHECK(variable.count > 0);
-            CHECK(contains(variable, "flags: DIFlagArtificial)"));
+            CHECK(contains(variable, "DIFlagArtificial") == (t != TARGET_MACOS_ARM64));
             CHECK(string_eq(attached(&a, variable, "type:"), pointer_node(&a, text, e.points_at)));
             String declare = string_printf(&a, ", " STR_FMT ", !DIExpression(), !", STR_ARG(defined_node(variable)));
             CHECK(contains(line_with(text, string_cstr(&a, declare)), "#dbg_declare(ptr %"));
@@ -2388,7 +2398,9 @@ TEST(llvm_data_constant_is_private_constant) {
     // Issue #113: a data constant lowered from source is the same LLVM
     // constant, its string literal's and procedure's addresses inside it.
     // Issue #172: a debugger shows it, by a global variable named as the
-    // constant and attached to it.
+    // constant and attached to it. On macOS that needs a symbol, by which
+    // the linker's debug map places the data, so there it's internal; its
+    // string literal, which no debugger shows by a name, is private.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "puts :: (s: *u8) -> s32 #foreign libc;\n"
@@ -2400,7 +2412,8 @@ TEST(llvm_data_constant_is_private_constant) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String table = line_with(text, "@const.0 = ");
-        CHECK(contains(table, "private constant"));
+        CHECK(contains(table, t == TARGET_MACOS_ARM64 ? "internal constant" : "private constant"));
+        CHECK(contains(line_with(text, "@str.0 = "), "private unnamed_addr constant"));
         CHECK(contains(table, "ptr @str."));
         CHECK(contains(table, "ptr @add"));
         CHECK(contains(table, "align 8"));
@@ -2597,6 +2610,9 @@ TEST(llvm_constants_in_deferred_code) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(line_with(text, "@const.0 = "), "!dbg"), 2);
+        // Internal on macOS, for a debugger, as a top-level constant's is.
+        CHECK(contains(line_with(text, "@const.0 = "),
+                       t == TARGET_MACOS_ARM64 ? "internal constant" : "private constant"));
         CHECK_EQ(count_of(text, "!DIGlobalVariable(name: \"D\""), 2);
         // Each copy's D in that copy's block.
         const char *d = "!DIGlobalVariable(name: \"D\"";
@@ -2880,9 +2896,10 @@ TEST(llvm_calls_through_values_as_through_names) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK(contains(text, "call void %"));
-        CHECK(contains(text, "(ptr sret([16 x i8]) %"));
         CHECK(contains(text, "call { i64, i64 } %"));
-        CHECK(count_of(text, "sret(") == 2);  // make's definition and the call through m
+        // make's definition and the call through m, but on macOS
+        CHECK(count_of(text, "sret(") == (t == TARGET_MACOS_ARM64 ? 0 : 2));
+        CHECK(contains(text, "(ptr sret([16 x i8]) %") == (t != TARGET_MACOS_ARM64));
         CHECK(contains(text, "call zeroext i1 %"));
         CHECK(contains(text, "(i1 zeroext true)"));
         if ((Target)t != TARGET_WINDOWS_X64) {
@@ -3035,8 +3052,9 @@ TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
     // the definition would read a pointer in rdi where C left its copy, and
     // a call through the value would pass one where the procedure reads its
     // copy; Rig calling Rig, both sides would agree, and only C would see it.
-    // On Windows the Matrix is passed by a pointer to the caller's copy, and
-    // returned through sret, both ways.
+    // On Windows and macOS the Matrix is passed by a pointer to the caller's
+    // copy, and returned through sret, both ways: on macOS that is C's x8,
+    // though a Rig procedure's own result pointer isn't marked there.
     Arena a = arena_make();
     const char *source = "Matrix :: struct {\n"
                          "    m0: float32; m1: float32; m2: float32; m3: float32;\n"
@@ -3059,6 +3077,12 @@ TEST(llvm_c_call_bodies_and_values_mark_byval_and_sret) {
     CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
     CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
     CHECK(!contains(text, "byval"));
+    if (target_is_built(TARGET_MACOS_ARM64)) {
+        text = llvm_text(&a, lower_source(&a, source, TARGET_MACOS_ARM64), TARGET_MACOS_ARM64);
+        CHECK(contains(text, "define internal void @next_matrix(ptr sret([64 x i8]) %0, ptr %1)"));
+        CHECK(contains(line_with(text, "call void %"), "(ptr sret([64 x i8]) %"));
+        CHECK(!contains(text, "byval"));
+    }
     arena_free(&a);
 }
 
@@ -3325,6 +3349,27 @@ TEST(llvm_describes_c_signatures_by_value) {
     arena_free(&a);
 }
 
+TEST(llvm_c_parameter_passed_by_a_pointer_is_its_own_slot) {
+    // A Matrix is passed to a #c_call procedure by a pointer to a copy on
+    // Windows and macOS, and on the stack on Linux. The variable is the
+    // procedure's own slot of it, where the body reads it; only on Windows
+    // is it a slot holding that slot's address, which cdb reads so.
+    Arena a = arena_make();
+    const char *source = "Matrix :: struct { m: [16]float32; }\n"
+                         "first :: (m: Matrix) -> float32 #c_call { return m.m[0]; }\n"
+                         "main :: () { m: Matrix; x := first(m); }\n";
+    for (int t = 0; t < TARGET_COUNT; t++) {
+        if (!target_is_built((Target)t)) continue;
+        String text = llvm_text(&a, lower_source(&a, source, (Target)t), (Target)t);
+        String first = function_body(&a, text, "first");
+        String slot = declared_slot(&a, first, defined_node(line_with(text, "!DILocalVariable(name: \"m\", arg: 1, ")));
+        CHECK(first.count > 0 && slot.count > 0);
+        const char *holds = t == TARGET_WINDOWS_X64 ? "ptr" : "[64 x i8]";
+        CHECK(contains(first, string_cstr(&a, string_printf(&a, "  " STR_FMT " = alloca %s, ", STR_ARG(slot), holds))));
+    }
+    arena_free(&a);
+}
+
 TEST(a_returned_local_is_described_through_result) {
     // Issue #274: p, which make returns, lives in the caller's memory, so
     // it's declared on result$'s own slot, the one holding the result
@@ -3582,8 +3627,9 @@ TEST(llvm_optimised_module_takes_the_memory_functions_names) {
 
 TEST(llvm_describes_the_context) {
     // twice's hidden parameter is its first parameter variable, context,
-    // artificial, a pointer to Preload's Context, and n its second; main's
-    // slot is an artificial local context, and cb has none. __runtime_init
+    // artificial but on macOS (lldb couldn't call twice), a pointer to
+    // Preload's Context, and n its second; main's slot is an artificial
+    // local context, and cb has none. __runtime_init
     // has no subprogram, and main's call of it no location, so a debugger
     // steps over it. twice's type, and the type of a procedure value of
     // it, list the context's pointer after the (none) result pointers, so
@@ -3609,7 +3655,7 @@ TEST(llvm_describes_the_context) {
         const char *parameter_of_twice = string_cstr(
             &a, string_printf(&a, "!DILocalVariable(name: \"context\", arg: 1, scope: " STR_FMT ",", STR_ARG(twice)));
         String parameter = line_with(text, parameter_of_twice);
-        CHECK(contains(parameter, "flags: DIFlagArtificial)"));
+        CHECK(contains(parameter, "DIFlagArtificial") == (t != TARGET_MACOS_ARM64));
         CHECK(string_eq(attached(&a, parameter, "type:"), to_context));
         const char *n = string_cstr(
             &a, string_printf(&a, "!DILocalVariable(name: \"n\", arg: 2, scope: " STR_FMT ",", STR_ARG(twice)));

@@ -1,0 +1,9 @@
+loaded`helper(context=0x
+n=21) at helper.rig:5
+-> 5
+return doubled;
+@ROOT@/tests/debug/load/helper.rig:5
+loaded`helper(context=0x
+n=21) at helper.rig:5
+loaded`main at loaded.rig:11
+(long) $0 = 42

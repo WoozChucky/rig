@@ -45,7 +45,7 @@ features:
     link: /spec/compile-time-errors
     linkText: Compile-time errors
   - title: Debug information everywhere
-    details: Every build carries it, a PDB on Windows and DWARF 5 on Linux, and keeps frame pointers, so Visual Studio, WinDbg and gdb show procedures, lines and the call stack.
+    details: Every build carries it, a PDB on Windows, DWARF 5 on Linux and a .dSYM on macOS, and keeps frame pointers, so Visual Studio, WinDbg, gdb and lldb show procedures, lines and the call stack.
     link: /spec/implementation#107-debug-information
     linkText: Debug information
 ---

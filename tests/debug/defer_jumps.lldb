@@ -1,0 +1,14 @@
+breakpoint set --one-shot true --file defer_jumps.rig --line 11
+breakpoint set --file defer_jumps.rig --line 18
+run
+next
+next
+next
+next
+next
+continue
+next
+next
+next
+next
+next

@@ -1,0 +1,41 @@
+enums`main at enums.rig:30
+-> 30
+took := take(m);
+(Mode) $0 = FREE
+(int) $1 = 2
+(Small) $2 = B
+(int) $3 = 200
+(Tiny) $4 = DOWN
+(int) $5 = -2
+(Wide) $6 = LOW
+(int) $7 = -300
+(Large) $8 = FAR
+(int) $9 = -70000
+(Look) $10 = VISIBLE | GLOWING
+(Mode) $11 = FREE_ALL | 0x
+(Request) $12 = (mode = RESIZE, size = 8)
+(Mode) $13 = FREE_ALL
+enum Mode {
+ALLOCATE,
+RESIZE,
+FREE,
+FREE_ALL
+enum Small {
+A,
+B
+enum Tiny {
+DOWN,
+UP
+enum Wide {
+LOW,
+HIGH
+enum Large {
+FAR,
+NEAR
+enums`take(context=0x
+m=FREE) at enums.rig:35
+-> 35
+return n;
+(Mode) $14 = FREE
+(int) $15 = 2
+!error:

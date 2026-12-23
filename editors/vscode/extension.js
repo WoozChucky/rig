@@ -30,7 +30,7 @@
 //   twice;
 // - debugging: the debug type `rig`, which builds the file with the build
 //   task and then debugs the program with Microsoft's C/C++ extension
-//   (Visual Studio's debugger on Windows, gdb on Linux), and the command
+//   (Visual Studio's debugger on Windows, gdb on Linux, lldb on macOS), and the command
 //   "Rig: Debug Current File" (rig.debugFile), which starts it;
 // - the Explorer's view "Rig Libraries", in a workspace with a rig.lock or
 //   a .rig file: the libraries the project's rig.lock names, those brought
@@ -662,7 +662,7 @@ async function runFile(command, uri) {
 // --- Debugging ----------------------------------------------------------------
 //
 // A program rig builds carries debug information a C debugger reads (a PDB on
-// Windows, DWARF on Linux), so debugging it needs no debugger of Rig's own:
+// Windows, DWARF on Linux and macOS), so debugging it needs no debugger of Rig's own:
 // Microsoft's C/C++ extension has one for each platform, and debug.js makes
 // its launch configuration. What's left is the debug type `rig`, declared
 // in package.json: a launch configuration of that type ({ "type": "rig" } in

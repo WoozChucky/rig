@@ -26,10 +26,10 @@ a program (lldb, and VS Code). The test suite runs on macOS in CI and passes, as
 ## Constraints
 
 - **LLVM:** the pinned release, 23.1.5, from LLVM's own release files: `LLVM-23.1.5-macOS-ARM64.tar.xz`, checked by its
-  SHA-256 in `scripts/get_llvm.sh`, as the Linux archive is. Its lld (`ld64.lld`), clang, libclang and `dsymutil`
+  SHA-256 in `scripts/get_llvm.sh`, as the Linux archive is. Its lld (`ld64.lld`), clang and libclang
   serve as the Linux archive's do.
 - **Apple's Command Line Tools are required** on macOS (`xcode-select --install`): the SDK's stubs for libSystem and the
-  frameworks, which linking needs, and `lldb`. This is the one exception to "Rig needs nothing installed besides
+  frameworks, which linking needs, `dsymutil`, and `lldb`. This is the one exception to "Rig needs nothing installed besides
   itself", and the Requirements section says so. rig finds the SDK with `xcrun --show-sdk-path`; without the tools it
   is an error saying to install them.
 - **Minimum macOS: 14 (Sonoma).** Programs are built for it (`arm64-apple-macosx14.0`), and Rig's own binaries too.
@@ -106,10 +106,11 @@ the branch is merged into `main` when the last part is in, and released as a who
      a case's `bindings` and `builds` lines, and every case that branches on Windows or Linux.
    - The pending list holds only debugging, bindings and raylib cases, which come next.
 7. **Debug information and debugging** (spec 10.7).
-   - DWARF, as on Linux. On macOS the linker leaves it in the object files, so rig runs LLVM's `dsymutil` (beside rig,
-     from the archive) after linking, writing `PROGRAM.dSYM` beside the program, as Windows writes the PDB beside it.
+   - DWARF, version 4: Xcode 15.3's `lldb` refuses version 5, which Linux has. On macOS the linker leaves it in the
+     object files, so rig runs Apple's `dsymutil` (`xcrun dsymutil`) after linking, writing `PROGRAM.dSYM` beside the
+     program, as Windows writes the PDB beside it. LLVM's own `dsymutil` is 101 MB, too much to ship.
    - The debugger tests get `debug.lldb` scripts and expectations beside the `.gdb` and `.cdb` ones, run with
-     `lldb --batch`.
+     `lldb --batch`. They need macOS's developer mode (`sudo DevToolsSecurity -enable`), and are skipped without it.
    - VS Code's extension debugs with the C/C++ extension's `cppdbg` and `MIMode: lldb` on macOS.
 8. **`rig bindings`** (spec 10.10).
    - libclang (`libclang.dylib`) and clang's headers beside rig.

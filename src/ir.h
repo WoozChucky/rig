@@ -586,7 +586,8 @@ struct Ir_Var {
                                 // passed by a pointer to a copy (c_abi.h's C_PASS_REFERENCE: on
                                 // Windows, any size but 1, 2, 4 and 8), its slot the prologue's
                                 // copy of it (lower.cpp's receive_c_parameter), which the backend
-                                // describes as cdb reads it (llvm_backend.cpp's declare_variables)
+                                // describes on Windows as cdb reads it, elsewhere as any slot
+                                // (llvm_backend.cpp's declare_variables)
 };
 
 struct Ir_Proc {
@@ -715,7 +716,8 @@ struct Ir_Module {
 };
 
 // Whether p's first parameter is the hidden pointer its one aggregate
-// result is returned through, which the backend marks sret (spec 10.4): a C
+// result is returned through, which the backend marks sret, a Rig
+// procedure's on Linux and Windows alone (spec 10.4): a C
 // signature's when C returns the aggregate in memory (Ir_Proc.sret), and a
 // Rig procedure's when it has one result, an aggregate (one with several
 // has a pointer for each, none marked).

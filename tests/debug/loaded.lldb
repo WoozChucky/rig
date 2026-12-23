@@ -1,0 +1,5 @@
+breakpoint set --file helper.rig --line 5
+run
+source info
+bt
+expression -- doubled

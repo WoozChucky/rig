@@ -267,10 +267,10 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (add_project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
-// P.cdb, each with its .expect, is also run under the host's debugger once
+// (add_project_tests). A NAME/tests/P.rig with a debugger script, P.gdb,
+// P.lldb and P.cdb, each with its .expect, is also run under the host's debugger once
 // it's built, as a tests/debug program is (below), reported as
-// tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
+// tests/projects/NAME/tests/P under gdb (or lldb, or cdb), and skipped as those are
 // without the debugger; @CACHE@ in its expectations stands for the
 // runner's cache, as @ROOT@ does for the repository's root, so a locked
 // library's frame names its file there (add_project_debug_tests). A project
@@ -330,13 +330,13 @@
 // libgreet.so on Linux, libgreet.dylib on macOS) and no other library; the program, run by its
 // absolute path from the repository's root, so only its own directory can hold
 // its libraries, must print NAME/expected.out and exit with NAME/expected.exit
-// (0 without one). A case with a debugger script, NAME/debug.gdb and
-// NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
+// (0 without one). A case with a debugger script, NAME/debug.gdb,
+// NAME/debug.lldb and NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
 // then has each build's program run under the host's debugger, as the
 // debugger tests below run theirs, with the absolute paths of the script and
-// the program, and what it prints must hold NAME/debug.gdb.expect or
-// NAME/debug.cdb.expect, and also, on its own, the build's
-// NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when there's one, I
+// the program, and what it prints must hold NAME/debug.gdb.expect (or
+// debug.lldb.expect, or debug.cdb.expect), and also, on its own, the build's
+// NAME/debug.I.gdb.expect (or as those) when there's one, I
 // being the build's line in `builds`, from 0, for what tells the builds
 // apart (case_debug_test); a debugger that can't be started skips that step,
 // SKIP and counted, but the rest of the case is tested. A case with an error
@@ -448,9 +448,9 @@
 // declares). Each program, run by its absolute path, and `UNIT_TESTS
 // --interpret tests/raylib/NAME.rig` must print NAME.out, nothing on stderr,
 // and exit 0; each that doesn't is said, the others run all the same. With a
-// debugger script, NAME.gdb and NAME.cdb, both builds then run under the
-// host's debugger as a tests/debug program does, below, held to
-// NAME.gdb.expect or NAME.cdb.expect. A program that opens a window
+// debugger script, NAME.gdb, NAME.lldb and NAME.cdb, both builds then run
+// under the host's debugger as a tests/debug program does, below, held to
+// the script's .expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
 // bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which each
@@ -841,8 +841,12 @@
 // Last, the debugger tests: tests/debug/NAME.rig is built as a program of
 // tests/run is (to .build/tests/NAME), then run under the host's debugger
 // with a script of its commands, and what the debugger prints must hold
-// the expectations, NAME.gdb.expect or NAME.cdb.expect (debug_test):
+// the expectations, NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect
+// (debug_test):
 //   Linux:   gdb -batch -nx -x tests/debug/NAME.gdb .build/tests/NAME
+//   macOS:   xcrun lldb --batch --no-lldbinit
+//                -O "settings set interpreter.stop-command-source-on-error false"
+//                -s tests/debug/NAME.lldb .build/tests/NAME
 //   Windows: cdb -lines -y ROOT\.build\tests -c "$<ROOT\tests\debug\NAME.cdb"
 //                ROOT\.build\tests\NAME.exe
 // cdb is $RIG_CDB when that's set, and otherwise the Windows SDK's, at
@@ -875,7 +879,25 @@
 // in the output and in the summary's count, unless RIG_DEBUGGER_TESTS is
 // "required", as on CI: then it fails. Installing them: on Debian and
 // Ubuntu, `sudo apt install gdb`; on Windows, the Windows SDK's "Debugging
-// Tools for Windows" (an option of its installer, or of Visual Studio's).
+// Tools for Windows" (an option of its installer, or of Visual Studio's);
+// on macOS, lldb comes with the Command Line Tools rig needs anyway, but may
+// start programs only with the system's developer mode on, `sudo
+// DevToolsSecurity -enable`: with it off lldb would wait for a password at
+// the screen, so the tests are skipped, saying so (debugger_unavailable).
+//
+// An .lldb script names each command in full, and goes on after one that
+// fails, as gdb's does (the setting above). `breakpoint set --shlib NAME`
+// keeps a breakpoint by a procedure's name to the program: the system's
+// libraries have a `make` and a `pick` of their own. A generic instance or
+// an operator is found by --func-regex, its whole name escaped
+// ("^pick\\(T = int\\)$"): Xcode 15's lldb takes the parentheses in --name for
+// a C++ signature. A frame shows such a name without what's in them, so a
+// script asks for it, image lookup --address `$pc`. A script says `process
+// kill` before it runs a program that hasn't ended again: `run` alone kills
+// it too, but none of the script after it is read. `expression --` numbers
+// its results from $0. Its values print alike in every lldb, but not the
+// words of its errors ("use of undeclared identifier" is in all), so an
+// expectation keeps to few of those.
 //
 // cdb sets a breakpoint on a line only when the line's code is in one
 // piece ("Ambiguous symbol error" otherwise), so a .cdb script never breaks
@@ -995,7 +1017,7 @@
 #include "../src/lsp_index.cpp"
 
 // The host's suffixes of an executable and an object file, and its
-// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
+// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb, NAME.lldb):
 // the debugger tests' and the tests/libraries cases' (both in the header).
 #ifdef _WIN32
 static const char *EXE = ".exe";
@@ -1006,7 +1028,7 @@ static const char *DEBUGGER = "cdb";
 static const char *EXE = "";
 static const char *OBJ = ".o";
 static const char *DYNAMIC_EXTENSION = HOST_IS_MACOS ? ".dylib" : ".so";  // a dynamic library's
-static const char *DEBUGGER = "gdb";
+static const char *DEBUGGER = HOST_IS_MACOS ? "lldb" : "gdb";
 #endif
 
 // Seconds any one program may take, but an interpreted one
@@ -6364,17 +6386,18 @@ static const Command_Case COMMAND_CASES[] = {
 // CHECK_CASES' "-o --stdin-for" case would build in the repository's root if
 // rig took --stdin-for for -o's name: that case can't aim it into
 // .build/tests, as the others aim theirs, since the word is the name. On
-// Windows the linker writes a PDB beside it, there too. Each is removed
-// before the case runs, so a last run's doesn't count; writing one fails the
-// case, and the ones in the root are removed again, so none is left there.
+// Windows the linker writes a PDB beside it, there too, and on macOS there
+// is its .dSYM, a directory. Each is removed before the case runs, so a last
+// run's doesn't count; writing one fails the case, and the ones in the root
+// are removed again, so none is left there.
 static String command_test(Arena *a, String rig, const Command_Case *c) {
     remove(".build/tests/output.RIG");  // what the last case must not write
 #ifdef _WIN32
     const char *strays[] = {"--stdin-for.exe", "--stdin-for.pdb"};
 #else
-    const char *strays[] = {"--stdin-for"};
+    const char *strays[] = {"--stdin-for", "--stdin-for.dSYM"};
 #endif
-    for (const char *stray : strays) remove(stray);
+    for (const char *stray : strays) os_remove_tree(str(stray));
     Array<String> argv = {};
     array_add(&argv, rig);
     for (s64 i = 0; i < 9 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
@@ -6386,7 +6409,7 @@ static String command_test(Arena *a, String rig, const Command_Case *c) {
     String wrote = {};
     for (const char *stray : strays) {
         if (!os_file_exists(str(stray))) continue;
-        remove(stray);
+        os_remove_tree(str(stray));
         wrote = wrote.count ? string_printf(a, STR_FMT " and %s", STR_ARG(wrote), stray) : str(stray);
     }
     if (wrote.count) return string_printf(a, "rig wrote " STR_FMT, STR_ARG(wrote));
@@ -10195,15 +10218,16 @@ static String run_under_debugger(Arena *a, String script, String program, String
                                  bool *skipped);
 
 // Whether the program `name` of `place` (a project's tests/) has a
-// debugger script, for either host's debugger: NAME.gdb or NAME.cdb.
+// debugger script, for any host's debugger: NAME.gdb, NAME.lldb or NAME.cdb.
 static bool has_debugger_script(Arena *a, const Program_Dir *place, String name) {
     return os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
+           os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".lldb", STR_ARG(place->dir), STR_ARG(name))) ||
            os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
 }
 
 // The project program `name` of `place` (a project's tests/), which has a
 // debugger script (has_debugger_script), built by run_test, run under the
-// host's debugger with the host's script, NAME.gdb or NAME.cdb, what it
+// host's debugger with the host's script, NAME.gdb, NAME.lldb or NAME.cdb, what it
 // prints held to the script's .expect, as a tests/debug program's is
 // (run_under_debugger). {} when it holds, otherwise why not; with *skipped
 // set when the debugger can't be started and isn't required.
@@ -10812,10 +10836,10 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
 }
 
 // Build `index`'s program, `program`, run under the host's debugger with
-// the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
+// the case's script, `script` (debug.cdb, debug.gdb or debug.lldb in `source`), what it
 // prints held to `expected`, as a tests/debug program's is
 // (run_under_debugger), and to the build's own expectations too when the
-// case has them, debug.INDEX.cdb.expect or debug.INDEX.gdb.expect: both
+// case has them, debug.INDEX.cdb.expect or as the script is named: both
 // paths are given absolute, as cdb needs the program's. {} when it holds,
 // otherwise why not, naming the build; with *skipped set when the debugger
 // can't be started and isn't required.
@@ -10901,12 +10925,13 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
 
-    // The debugger script, the host's of debug.cdb and debug.gdb, when the
-    // case has either: one without the host's is an error, as a tests/debug
-    // program's is.
+    // The debugger script, the host's of debug.cdb, debug.gdb and
+    // debug.lldb, when the case has any: one without the host's is an error,
+    // as a tests/debug program's is.
     String script = {}, expected_debug = {};
     if (os_file_exists(string_printf(a, STR_FMT "/debug.cdb", STR_ARG(source))) ||
-        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source)))) {
+        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source))) ||
+        os_file_exists(string_printf(a, STR_FMT "/debug.lldb", STR_ARG(source)))) {
         script = string_printf(a, STR_FMT "/debug.%s", STR_ARG(source), DEBUGGER);
         if (!os_file_exists(script)) {
             return string_printf(a, "no " STR_FMT ": a case with a debugger script needs one for each host's debugger",
@@ -12012,11 +12037,12 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     String out_path = string_printf(a, "tests/raylib/%s.out", name);
     if (!os_read_file(a, out_path, &expected)) return string_printf(a, "no " STR_FMT, STR_ARG(out_path));
 
-    // The debugger script, the host's of NAME.gdb and NAME.cdb, when the
-    // program has either: one without the host's is an error, as a
+    // The debugger script, the host's of NAME.gdb, NAME.lldb and NAME.cdb,
+    // when the program has any: one without the host's is an error, as a
     // tests/debug program's is.
     String script = {}, expected_debug = {};
     if (os_file_exists(string_printf(a, "tests/raylib/%s.gdb", name)) ||
+        os_file_exists(string_printf(a, "tests/raylib/%s.lldb", name)) ||
         os_file_exists(string_printf(a, "tests/raylib/%s.cdb", name))) {
         script = string_printf(a, "tests/raylib/%s.%s", name, DEBUGGER);
         if (!os_file_exists(script)) {
@@ -12692,6 +12718,95 @@ static String output_directory_made_test(Arena *a, String rig, bool workspace) {
     array_free(&argv);
     if (!started) return why;
     return expect_result(a, "the program", &ran, 0, str("made\n"), {});
+}
+
+// The UUID the linker gave the program or the .dSYM at `path`, by which a
+// debugger pairs the two (dwarfdump --uuid's second word), or {} with *why.
+static String macos_uuid(Arena *a, String path, String *why) {
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dwarfdump"));
+    array_add(&argv, str("--uuid"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), path, false));
+    Process_Result r = {};
+    bool started = run(a, argv, {}, &r, why);
+    array_free(&argv);
+    if (!started) return {};
+    String said = str("UUID: ");
+    if (r.exit_code != 0 || r.out.count < said.count + 36 || !starts_with(r.out, "UUID: ")) {
+        *why = string_printf(a, "dwarfdump --uuid " STR_FMT " said " STR_FMT STR_FMT, STR_ARG(path), STR_ARG(r.out),
+                             STR_ARG(r.err));
+        return {};
+    }
+    return string_slice(r.out, said.count, 36);
+}
+
+// On macOS, rig build main.rig -o "out dir/-x" --quiet in .build/tests/dsym
+// (emptied first): beside the program, whose name is an option's to
+// dsymutil, there must be -x.dSYM, with the program's UUID. Another main.rig
+// built to the same name must replace it: a new UUID, the program's again,
+// and the variable of the new one described, once .build is gone.
+// And with a file where the .dSYM goes, the build must exit 1 saying so,
+// the file left as it was.
+static String dsym_test(Arena *a, String rig) {
+    String dir = str(".build/tests/dsym");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    String source = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/out dir/-x", STR_ARG(dir));
+    String dsym = string_printf(a, STR_FMT ".dSYM", STR_ARG(program));
+    String inside = string_printf(a, STR_FMT "/Contents/Resources/DWARF/-x", STR_ARG(dsym));
+    const char *sources[] = {"main :: () { }\n", "f :: () -> int { return 1; }\nmain :: () { x := f(); }\n"};
+    String before = {};
+    for (const char *text : sources) {
+        if (!write_test_file(source, str(text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+        Process_Result built = {};
+        if (!build_quietly_into(a, rig, dir, "out dir/-x", &built, &why)) return why;
+        why = expect_result(a, "rig build", &built, 0, {}, {});
+        if (why.count) return why;
+        if (!os_file_exists(inside)) return string_printf(a, "no " STR_FMT " was made", STR_ARG(inside));
+        String of_program = macos_uuid(a, program, &why);
+        if (why.count) return why;
+        String of_dsym = macos_uuid(a, dsym, &why);
+        if (why.count) return why;
+        if (!string_eq(of_program, of_dsym)) {
+            return string_printf(a, "the program's UUID is " STR_FMT ", its .dSYM's " STR_FMT, STR_ARG(of_program),
+                                 STR_ARG(of_dsym));
+        }
+        if (string_eq(of_program, before)) return str("two programs have one UUID, so the .dSYM may be the first's");
+        before = of_program;
+    }
+    // The .dSYM holds the debug information itself, so it does without the
+    // object file: the variable x, of the second main.rig.
+    if (!os_remove_tree(string_printf(a, STR_FMT "/.build", STR_ARG(dir)))) {
+        return string_printf(a, "couldn't remove " STR_FMT "/.build", STR_ARG(dir));
+    }
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dwarfdump"));
+    array_add(&argv, str("--name"));
+    array_add(&argv, str("x"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), dsym, false));
+    Process_Result dumped = {};
+    bool started = run(a, argv, {}, &dumped, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (dumped.exit_code != 0 || find_from(dumped.out, 0, str("DW_TAG_variable")) < 0) {
+        return string_printf(a, "the .dSYM describes no variable x without .build; dwarfdump said " STR_FMT STR_FMT,
+                             STR_ARG(dumped.out), STR_ARG(dumped.err));
+    }
+    if (!os_remove_tree(dsym) || !write_test_file(dsym, str("a file\n"))) {
+        return string_printf(a, "couldn't put a file at " STR_FMT, STR_ARG(dsym));
+    }
+    Process_Result refused = {};
+    if (!build_quietly_into(a, rig, dir, "out dir/-x", &refused, &why)) return why;
+    why = expect_result(a, "rig build with a file at the .dSYM's name", &refused, 1, {},
+                        str("rig: error: couldn't write 'out dir/-x.dSYM': cannot create bundle: Not a directory\n"
+                            "rig: error: linking failed\n"));
+    if (why.count) return why;
+    String left = {};
+    if (!os_read_file(a, dsym, &left) || !string_eq(left, str("a file\n"))) return str("the file at the .dSYM's name was changed");
+    return {};
 }
 
 // Removes output_directory_spaced_test's directories "d " and "d \e " in
@@ -16790,8 +16905,8 @@ static void add_spec_tests(Job_List *list, s64 fetched) {
 
 // --- Debugger tests ----------------------------------------------------------
 //
-// See the header: tests/debug/NAME.rig run under gdb or cdb, with what the
-// debugger prints held to NAME.gdb.expect or NAME.cdb.expect. A
+// See the header: tests/debug/NAME.rig run under the host's debugger, with what
+// it prints held to NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect. A
 // tests/libraries case with a debugger script runs its programs under the
 // debugger the same way, with read_debugger_expectations and
 // run_under_debugger (case_debug_test).
@@ -16892,7 +17007,8 @@ static s64 empty_forbidden_line(String expected) {
 // program's absolute path), and cdb looks for the program's PDB in the
 // program's directory alone (-y), never on Microsoft's symbol server; a
 // DLL's PDB it finds by the path the DLL records. On Linux gdb takes them
-// as they're given.
+// as they're given, and so does macOS's lldb, which `xcrun` finds in the
+// selected Command Line Tools or Xcode.
 static Array<String> debugger_command(Arena *a, String script, String program) {
     Array<String> argv = {};
 #ifdef _WIN32
@@ -16906,6 +17022,17 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, str("-c"));
     array_add(&argv, string_printf(a, "$<" STR_FMT, STR_ARG(script)));
     array_add(&argv, program);
+#elif defined(__APPLE__)
+    (void)a;
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("lldb"));
+    array_add(&argv, str("--batch"));
+    array_add(&argv, str("--no-lldbinit"));
+    array_add(&argv, str("-O"));
+    array_add(&argv, str("settings set interpreter.stop-command-source-on-error false"));
+    array_add(&argv, str("-s"));
+    array_add(&argv, script);
+    array_add(&argv, program);
 #else
     (void)a;
     array_add(&argv, str("gdb"));
@@ -16916,6 +17043,44 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, program);
 #endif
     return argv;
+}
+
+// Why the host's debugger can't be used, before it's run; {} when nothing
+// says so. On macOS, asked once for the whole run: no lldb in the selected
+// tools, or the system's developer mode off, when lldb asks for a password at
+// the screen before it starts a program, and waits.
+static String debugger_unavailable() {
+#ifdef __APPLE__
+    static Arena kept = arena_make();
+    static String reason = []() -> String {
+        Array<String> argv = {};
+        array_add(&argv, str("/usr/bin/xcrun"));
+        array_add(&argv, str("--find"));
+        array_add(&argv, str("lldb"));
+        Process_Result r = {};
+        bool found = os_run(&kept, argv, &r) && r.exit_code == 0;
+        array_free(&argv);
+        if (!found) return str("no lldb");
+        argv = {};
+        array_add(&argv, str("/usr/sbin/DevToolsSecurity"));
+        array_add(&argv, str("-status"));
+        r = {};
+        bool off = os_run(&kept, argv, &r) && find_from(r.out, 0, str("disabled")) >= 0;
+        array_free(&argv);
+        return off ? str("macOS's developer mode is off (sudo DevToolsSecurity -enable)") : String{};
+    }();
+    return reason;
+#else
+    return {};
+#endif
+}
+
+// Whether what the debugger printed says macOS wouldn't let it start the
+// program, though the developer mode is on (debugger_unavailable): seen once
+// in some hundreds of runs, on a busy Mac, and not again when asked again, so
+// it's asked once more.
+static bool debugger_was_refused(String output) {
+    return HOST_IS_MACOS && find_from(output, 0, str("cannot get permission to debug processes")) >= 0;
 }
 
 // Whether RIG_DEBUGGER_TESTS says a missing debugger fails the tests.
@@ -16955,9 +17120,16 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
                                  bool *skipped) {
     *skipped = false;
+    String unavailable = debugger_unavailable();
+    if (unavailable.count) {
+        *skipped = !debugger_required();
+        if (*skipped) return unavailable;
+        return string_printf(a, STR_FMT " (RIG_DEBUGGER_TESTS is required)", STR_ARG(unavailable));
+    }
     Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
+    if (started && debugger_was_refused(ran.out)) started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
     String debugger = argv[0];
     array_free(&argv);
     if (!started) {
@@ -17438,6 +17610,10 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, false)); });
     add_test(&list, "a workspace's output_name in directories that aren't there makes them", "one-off",
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, true)); });
+    if (HOST_IS_MACOS) {
+        add_test(&list, "rig build writes the program's .dSYM beside it, again at each build", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, dsym_test(a, runner_rig)); });
+    }
     if (HOST_IS_WINDOWS) {
         add_test(&list, "rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
                  "one-off", [](Job *job, Arena *a) { job_report(job, output_directory_spaced_test(a, runner_rig)); });

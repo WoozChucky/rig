@@ -58,6 +58,37 @@ bool macos_sdk(Arena *a, String *path, String *version, String *error) {
     return true;
 }
 
+// Gathers the debug information of `program`, just linked, into its .dSYM
+// (link_dsym_path): the linker leaves it in the object files, naming them in
+// the program, and Apple's dsymutil copies it from there, so that a debugger
+// needs neither .build nor the --link files. dsymutil comes with the Command
+// Line Tools, as the SDK does. Both paths are given absolute, since a name
+// starting with '-' would be an option of its own. A .dSYM already there is
+// written over. What dsymutil warns of, a linked file with no debug
+// information, is no fault of the program's, and isn't said. False with
+// `error` set, as rig's own, when it can't be run or written.
+static bool write_dsym(Arena *a, String program, String *error) {
+    String dsym = link_dsym_path(a, program);
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dsymutil"));
+    array_add(&argv, os_absolute_path(a, program));
+    array_add(&argv, str("-o"));
+    array_add(&argv, os_absolute_path(a, dsym));
+    Process_Result r = {};
+    bool ran = os_run(a, argv, &r);
+    array_free(&argv);
+    if (ran && r.exit_code == 0) return true;
+    String said = !ran ? os_error_message(a) : r.err.count ? r.err : r.out;
+    String prefix = str("error: ");
+    if (said.count > prefix.count && string_eq(string_slice(said, 0, prefix.count), prefix)) {
+        said = string_slice(said, prefix.count, said.count - prefix.count);
+    }
+    while (said.count && said.data[said.count - 1] == '\n') said.count--;
+    *error = string_printf(a, "rig: error: couldn't write '" STR_FMT "': " STR_FMT, STR_ARG(dsym), STR_ARG(said));
+    return false;
+}
+
 bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String objects_dir,
                      String output, String *error) {
     RIG_ASSERT(t == TARGET_MACOS_ARM64);  // no cross-linking yet
@@ -76,5 +107,5 @@ bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Libra
     array_free(&files);
     bool ok = run_linker(a, argv, error);
     array_free(&argv);
-    return ok;
+    return ok && write_dsym(a, output, error);
 }

@@ -300,7 +300,11 @@ static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_cal
 // begin_procedure_debug_info, and the pointer is the parameter result$,
 // declare_variables.) A Rig procedure with several results has none
 // marked: only one parameter can be sret, and a scalar result is returned
-// in rax itself.
+// in rax itself. On macOS none of Rig's is: arm64 has a register of its own
+// for an sret pointer, x8, and lldb, calling a procedure whose first
+// parameter is described as result$, passes it in x0, as it does any first
+// parameter. A C signature's is marked there too, and goes in x8, where C
+// looks for it.
 //
 // A parameter whose Ir_Param.byval is set, an aggregate C passes on the
 // stack on Linux (c_abi.h's MEMORY, over 16 bytes or out of registers), is
@@ -318,7 +322,7 @@ static void mark_extensions(Backend *b, Ir_Proc *p, LLVMValueRef function_or_cal
 // passes it.
 static void mark_c_parameters(Backend *b, Ir_Proc *p, LLVMValueRef function_or_call, bool is_call) {
     LLVMContextRef c = b->context;
-    if (ir_has_sret(p)) {
+    if (ir_has_sret(p) && (p->c_abi || b->target != TARGET_MACOS_ARM64)) {
         RIG_ASSERT(p->results.count == 0 && p->params.count > 0 && p->params[0].type == IR_PTR);
         RIG_ASSERT(p->source_results.count == 1 && type_is_aggregate(p->source_results[0]));
         unsigned kind = LLVMGetEnumAttributeKindForName("sret", strlen("sret"));
@@ -847,14 +851,16 @@ static void begin_debug_info(Backend *b, Ir_Module *m, Arena *a) {
 
     // The flags: which version of LLVM's debug metadata this is (a module
     // whose version LLVM doesn't know has its debug information dropped),
-    // and which format to write: CodeView on Windows, DWARF 5 elsewhere (as
-    // clang; gdb reads it).
+    // and which format to write: CodeView on Windows, DWARF 5 on Linux (as
+    // clang; gdb reads it), and DWARF 4 on macOS, since the lldb of Xcode
+    // 15.3 refuses version 5, and a later one reads both.
     LLVMTypeRef i32 = LLVMInt32TypeInContext(b->context);
     struct Flag {
         const char *key;
         unsigned value;
     };
-    Flag flags[2] = {{"Debug Info Version", LLVMDebugMetadataVersion()}, {"Dwarf Version", 5}};
+    Flag flags[2] = {{"Debug Info Version", LLVMDebugMetadataVersion()},
+                     {"Dwarf Version", b->target == TARGET_MACOS_ARM64 ? 4u : 5u}};
     if (b->target == TARGET_WINDOWS_X64) flags[1] = {"CodeView", 1};
     for (Flag &f : flags) {
         LLVMAddModuleFlag(b->module, LLVMModuleFlagBehaviorWarning, f.key, strlen(f.key),
@@ -876,6 +882,17 @@ static const unsigned DW_ATE_unsigned_char = 0x08;
 // replaceable composite and a declaration are made with (composite_tag).
 static const unsigned DW_TAG_structure_type = 0x13;
 static const unsigned DW_TAG_union_type = 0x17;
+
+// Attaches `variable`, a constant's, to the global that holds its data. On
+// macOS the global becomes internal, so that it has a symbol: the linker
+// leaves the DWARF in the object files, and a debugger (dsymutil too) finds
+// where a variable is in the program by its symbol, which private data
+// hasn't. A pointer to a literal that a constant names is the one literal
+// it changes: the others stay private.
+static void attach_constant(Backend *b, LLVMValueRef global, LLVMMetadataRef variable) {
+    if (b->target == TARGET_MACOS_ARM64) LLVMSetLinkage(global, LLVMInternalLinkage);
+    LLVMGlobalAddDebugInfo(global, variable);
+}
 
 // How many levels a debug type may have, as debug_type counts them: the
 // types in its longest chain of parts (a field's type, a pointee, an
@@ -1839,6 +1856,12 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
     return narrow;
 }
 
+// The flags of a parameter the compiler made, result$ or the context: marked
+// artificial, but for lldb (declare_variables says why).
+static LLVMDIFlags hidden_parameter_flags(Backend *b) {
+    return b->target == TARGET_MACOS_ARM64 ? LLVMDIFlagZero : LLVMDIFlagArtificial;
+}
+
 // Procedure p's variables (Ir_Var), each a DILocalVariable in its scope,
 // at its line, of its type, and declared where it lives: a declare record
 // (#dbg_declare) says the variable is the memory a stack slot (an alloca)
@@ -1878,7 +1901,9 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   the expression says, and showed `struct Matrix * m = 0x3f800000`
 //   again; and clang's own C, so declared, showed the same when its
 //   producer was made Rig's, or when it was linked into a Rig program. So
-//   the slot here holds the address cdb expects, with no expression.
+//   the slot here holds the address cdb expects, with no expression. On
+//   macOS, where such a struct of more than 16 bytes is passed by a pointer
+//   too, the variable is the struct's own slot, as on Linux.
 // - An aggregate parameter (IR_VAR_ADDRESS) is the address of the caller's
 //   copy, which arrives in a register, and a register is soon used for
 //   something else (gdb would say <optimized out>). So the address is
@@ -1915,7 +1940,10 @@ static u64 debug_constant_bits(Type *t, u64 bits) {
 //   memory for the result, holds the result once `return` has written it
 //   there, or, when a local the procedure returns lives there, as that
 //   local changes: below.) It's artificial (DW_AT_artificial): made by the
-//   compiler, not declared in the source.
+//   compiler, not declared in the source. But on macOS neither it nor the
+//   context is marked so (hidden_parameter_flags): lldb leaves an artificial
+//   parameter out of the procedure's type, and so refused `expression
+//   twice(context, 3)`, and took `twice(3)`, passing 3 as the context.
 // - A local the procedure returns, living in an aggregate result's memory
 //   (IR_VAR_RESULT, issue #274: lowering's find_returned_locals), has no
 //   slot of its own: it's declared on that result's result$ slot, the one
@@ -1982,13 +2010,14 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
         pointer_slots[i] = LLVMBuildAlloca(builder, llvm_type(c, IR_PTR), "");
     }
     LLVMValueRef *storage = arena_new_array<LLVMValueRef>(a, p->vars.count ? p->vars.count : 1);
+    bool cdb = b->target == TARGET_WINDOWS_X64;  // a referenced parameter's slot holds its address (see above)
     for (s64 i = 0; i < p->vars.count; i++) {
         Ir_Var *v = &p->vars[i];
         if (v->kind == IR_VAR_CONSTANT || v->kind == IR_VAR_GLOBAL) continue;
         if (v->kind == IR_VAR_RESULT) {
             RIG_ASSERT(v->value >= 0 && v->value < pointers);
             storage[i] = pointer_slots[v->value];
-        } else if (v->kind == IR_VAR_SLOT && !v->by_reference) {
+        } else if (v->kind == IR_VAR_SLOT && !(v->by_reference && cdb)) {
             storage[i] = value(body, v->value);
         } else {
             RIG_ASSERT(v->kind == IR_VAR_SLOT ||
@@ -1998,7 +2027,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
     }
     for (s64 i = 0; i < p->vars.count; i++) {
         // An aggregate parameter's address, or a referenced one's own slot's.
-        if (p->vars[i].kind == IR_VAR_ADDRESS || p->vars[i].by_reference) {
+        if (p->vars[i].kind == IR_VAR_ADDRESS || (p->vars[i].by_reference && cdb)) {
             LLVMBuildStore(builder, value(body, p->vars[i].value), storage[i]);
         }
     }
@@ -2018,7 +2047,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
         unsigned line = (unsigned)p->pos.line;
         LLVMMetadataRef variable = LLVMDIBuilderCreateParameterVariable(
             b->debug, body->scopes[0], (const char *)name.data, (size_t)name.count, (unsigned)i + 1, file, line,
-            type, 1, LLVMDIFlagArtificial);
+            type, 1, hidden_parameter_flags(b));
         unsigned column = b->target == TARGET_WINDOWS_X64 ? 0 : (unsigned)p->pos.col;
         LLVMMetadataRef location = LLVMDIBuilderCreateDebugLocation(c, line, column, body->scopes[0], nullptr);
         LLVMDIBuilderInsertDeclareRecordAtEnd(b->debug, pointer_slots[i], variable, plain, location,
@@ -2037,7 +2066,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
             // its const.N, in its block (see above).
             LLVMMetadataRef variable = LLVMDIBuilderCreateGlobalVariableExpression(
                 b->debug, scope, name, (size_t)v->name.count, "", 0, file, line, type, 1, plain, nullptr, 0);
-            LLVMGlobalAddDebugInfo(llvm_global(body, v->value), variable);
+            attach_constant(b, llvm_global(body, v->value), variable);
             continue;
         }
         // An aggregate parameter: a pointer in its slot (see above). A
@@ -2059,7 +2088,9 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
         // it). One the compiler made, the context (spec 7.10: the hidden
         // parameter, or a slot holding it: main's, a run's or a
         // push_context's), is artificial, as result$ is.
-        LLVMDIFlags flags = v->artificial ? LLVMDIFlagArtificial : LLVMDIFlagZero;
+        LLVMDIFlags flags = !v->artificial ? LLVMDIFlagZero
+                            : v->arg > 0   ? hidden_parameter_flags(b)
+                                           : LLVMDIFlagArtificial;
         LLVMMetadataRef variable =
             v->arg > 0 ? LLVMDIBuilderCreateParameterVariable(b->debug, scope, name, (size_t)v->name.count,
                                                               (unsigned)(pointers + v->arg), file, line, type, 1,
@@ -2386,7 +2417,7 @@ static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) 
             expression, nullptr, 0);
         if (v->kind == IR_VAR_GLOBAL) {
             RIG_ASSERT(v->value >= 0 && v->value < m->globals.count);
-            LLVMGlobalAddDebugInfo(globals[v->value], variable);
+            attach_constant(b, globals[v->value], variable);
         } else {
             RIG_ASSERT(v->kind == IR_VAR_CONSTANT);
         }
@@ -2473,7 +2504,8 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
             // A data constant's bytes, laid out as a variable of bytes is,
             // but a constant: the object file puts it with the read-only
             // data, and LLVM may read its bytes where the program does.
-            // Private, as a literal's bytes are, but not unnamed_addr, so
+            // Private, as a literal's bytes are (on macOS until a debugger's
+            // variable is attached: attach_constant), but not unnamed_addr, so
             // LLVM never merges it with an equal constant: each constant
             // has an address of its own.
             RIG_ASSERT(g->align > 0 && (g->align & (g->align - 1)) == 0);

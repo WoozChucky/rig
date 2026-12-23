@@ -1,0 +1,25 @@
+breakpoint set --file enums.rig --line 30
+run
+expression -- m
+expression -- (int) m
+expression -- s
+expression -- (int) s
+expression -- t
+expression -- (int) t
+expression -- w
+expression -- (int) w
+expression -- g
+expression -- (int) g
+expression -- f
+expression -- odd
+expression -- r
+expression -- DEFAULT
+type lookup Mode
+type lookup Small
+type lookup Tiny
+type lookup Wide
+type lookup Large
+breakpoint set --file enums.rig --line 35
+continue
+expression -- m
+expression -- (int) m
