@@ -24,6 +24,8 @@ static bool bindings_test_read(Arena *a, const char *name, const char *text, Bin
     bool loaded = clang_api_load(a, libclang_path(a), &api, &load_error);
     CHECK(loaded);
     if (!loaded) return false;
+    String said = {};
+    clang_use_host_sdk(a, &said);
     Array<String> args = {};
     if (arg) array_add(&args, str(arg));
     if (arg2) array_add(&args, str(arg2));
@@ -45,13 +47,22 @@ static void bindings_test_read_ok(Arena *a, const char *name, const char *text, 
 // Whether the platform's C headers, which a header's #include <stdio.h>
 // needs (spec 10.10), are here; otherwise the test is skipped (test_skip),
 // and returns. On Windows they're the Windows SDK's, which building the
-// tests needs, so always. On Linux they're the C library's, libc6-dev's
-// /usr/include/stdio.h, which a system with glibc's shared libraries alone,
-// as CI's debian:stable-slim container, hasn't. bin/run-tests asks the
-// same of a tests/bindings case with a c_headers file (c_headers_present).
+// tests needs, so always. On macOS they're the SDK's (macos_sdk). On Linux
+// they're the C library's, libc6-dev's /usr/include/stdio.h, which a system
+// with glibc's shared libraries alone, as CI's debian:stable-slim
+// container, hasn't. bin/run-tests asks the same of a tests/bindings case
+// with a c_headers file (c_headers_present).
 static bool bindings_test_c_headers() {
-#ifdef _WIN32
+#if defined(_WIN32)
     return true;
+#elif defined(__APPLE__)
+    Arena a = arena_make();
+    String sdk = {}, version = {}, error = {};
+    bool present = macos_sdk(&a, &sdk, &version, &error) &&
+                   os_file_exists(path_join(&a, sdk, str("usr/include/stdio.h")));
+    arena_free(&a);
+    if (!present) test_skip("the C library's headers aren't installed (no usr/include/stdio.h in a macOS SDK)");
+    return present;
 #else
     if (os_file_exists(str("/usr/include/stdio.h"))) return true;
     test_skip("the C library's headers aren't installed (no /usr/include/stdio.h: libc6-dev)");

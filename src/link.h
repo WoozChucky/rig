@@ -149,8 +149,12 @@ bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String obje
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
                                  Array<Link_Library> libraries, String output);
 
+// The oldest macOS Rig's programs run on: what they're compiled and linked
+// for, and what rig bindings reads a header for there.
+#define MACOS_OLDEST "14.0"
+
 // The ld64.lld command line that links `objects` and `libraries` into the
-// executable `output` on macOS, for Apple Silicon and macOS 14 or later:
+// executable `output` on macOS, for Apple Silicon and MACOS_OLDEST or later:
 //
 //     LD64_LLD -arch arm64 -platform_version macos 14.0 SDK_VERSION
 //              -syslibroot SDK -o OUTPUT OBJECTS... LIBRARIES... -lSystem
@@ -168,11 +172,14 @@ Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, 
 // Line Tools: how to install them, and what xcrun said, trimmed.
 String macos_sdk_message(Arena *a, String said);
 
+// `said`, what xcrun said, without the white space around it.
+String macos_sdk_said(String said);
+
 // macOS (link_macos.cpp): the SDK's path and version, from xcrun
 // --show-sdk-path and --show-sdk-version, asked once per run of rig and
 // kept. False with `error` set to macos_sdk_message of what xcrun said
-// when either fails.
-bool macos_sdk(Arena *a, String *path, String *version, String *error);
+// when either fails, and, when given, `said` to what xcrun said alone.
+bool macos_sdk(Arena *a, String *path, String *version, String *error, String *said = nullptr);
 
 // Links the objects and the libraries, in that order, into the executable
 // `output` for target t, which must be the host's: checks rig's files,

@@ -290,7 +290,7 @@ Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, 
     // which the program records (LC_BUILD_VERSION).
     array_add(&argv, str("-platform_version"));
     array_add(&argv, str("macos"));
-    array_add(&argv, str("14.0"));
+    array_add(&argv, str(MACOS_OLDEST));
     array_add(&argv, sdk_version);
     // The SDK's directory, where -lSystem and every system library is
     // found, as its usr/lib/*.tbd stubs: a Mac's own libraries are in the
@@ -313,7 +313,7 @@ Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, 
     return argv;
 }
 
-String macos_sdk_message(Arena *a, String said) {
+String macos_sdk_said(String said) {
     s64 start = 0, end = said.count;
     while (start < end && (said.data[start] == ' ' || said.data[start] == '\t' || said.data[start] == '\n' ||
                            said.data[start] == '\r')) {
@@ -323,10 +323,14 @@ String macos_sdk_message(Arena *a, String said) {
                            said.data[end - 1] == '\r')) {
         end--;
     }
+    return string_slice(said, start, end - start);
+}
+
+String macos_sdk_message(Arena *a, String said) {
     return string_printf(a,
                          "rig needs Apple's Command Line Tools to link on macOS; install them with xcode-select "
                          "--install (xcrun said: " STR_FMT ")",
-                         STR_ARG(string_slice(said, start, end - start)));
+                         STR_ARG(macos_sdk_said(said)));
 }
 
 // Runs a linker's command line. False with `error` set to why it couldn't

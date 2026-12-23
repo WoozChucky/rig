@@ -4,6 +4,7 @@
 #include "version.h"  // the debug information's producer
 
 #include "ast.h"  // a struct type's declaration (Type.decl): where it and its fields are
+#include "link.h"  // MACOS_OLDEST
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -28,7 +29,7 @@ const char *target_triple(Target t) {
     switch (t) {
     case TARGET_WINDOWS_X64: return "x86_64-pc-windows-msvc";
     case TARGET_LINUX_X64: return "x86_64-pc-linux-gnu";
-    case TARGET_MACOS_ARM64: return "arm64-apple-macosx14.0";
+    case TARGET_MACOS_ARM64: return "arm64-apple-macosx" MACOS_OLDEST;
     }
     RIG_ASSERT(!"unknown target");
     return "";

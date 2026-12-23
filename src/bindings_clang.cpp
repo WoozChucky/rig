@@ -4,6 +4,7 @@
 // model (bindings.h), the one place rig bindings calls it.
 
 #include "bindings.h"
+#include "link.h"  // macos_sdk, MACOS_OLDEST
 #include "os.h"
 
 String libclang_path(Arena *a) {
@@ -12,6 +13,19 @@ String libclang_path(Arena *a) {
 
 String clang_resource_dir(Arena *a) {
     return path_join(a, os_executable_directory(a), str("clang"));
+}
+
+bool clang_use_host_sdk(Arena *a, String *said) {
+#ifdef __APPLE__
+    String path = {}, version = {}, error = {};
+    if (!macos_sdk(a, &path, &version, &error, said)) return false;
+    setenv("SDKROOT", string_cstr(a, path), 1);
+    setenv("MACOSX_DEPLOYMENT_TARGET", MACOS_OLDEST, 1);
+#else
+    (void)a;
+    (void)said;
+#endif
+    return true;
 }
 
 bool clang_api_load(Arena *a, String path, Clang_Api *api, String *error) {

@@ -26,31 +26,30 @@ static bool xcrun(Arena *a, const char *question, String *answer, String *said) 
     return true;
 }
 
-bool macos_sdk(Arena *a, String *path, String *version, String *error) {
+bool macos_sdk(Arena *a, String *path, String *version, String *error, String *said_alone) {
     (void)a;  // what's kept outlives any arena: it's made once, below
     // Asked once: xcrun takes a moment, and the answer can't change while
     // rig runs. The strings are copied out of `a` into memory kept for it.
     static bool asked = false, found = false;
-    static String sdk_path = {}, sdk_version = {}, failure = {};
+    static String sdk_path = {}, sdk_version = {}, failure = {}, failure_said = {};
     if (!asked) {
         asked = true;
         Arena scratch = arena_make();
         String p = {}, v = {}, said = {};
         found = xcrun(&scratch, "--show-sdk-path", &p, &said) && xcrun(&scratch, "--show-sdk-version", &v, &said);
-        String kept = found ? string_printf(&scratch, STR_FMT "\n" STR_FMT, STR_ARG(p), STR_ARG(v))
-                            : macos_sdk_message(&scratch, said);
+        // The two answers, or the message and what xcrun said, in one block.
+        String first = found ? p : macos_sdk_message(&scratch, said);
+        String second = found ? v : macos_sdk_said(said);
+        String kept = string_printf(&scratch, STR_FMT "\n" STR_FMT, STR_ARG(first), STR_ARG(second));
         u8 *bytes = (u8 *)malloc(kept.count ? (size_t)kept.count : 1);
         memcpy(bytes, kept.data, (size_t)kept.count);
-        if (found) {
-            sdk_path = {bytes, p.count};
-            sdk_version = {bytes + p.count + 1, v.count};
-        } else {
-            failure = {bytes, kept.count};
-        }
+        (found ? sdk_path : failure) = {bytes, first.count};
+        (found ? sdk_version : failure_said) = {bytes + first.count + 1, second.count};
         arena_free(&scratch);
     }
     if (!found) {
         *error = failure;
+        if (said_alone) *said_alone = failure_said;
         return false;
     }
     *path = sdk_path;

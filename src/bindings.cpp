@@ -201,12 +201,22 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
-    // clang's own errors, as it prints them, then what they mean.
+    // clang's own errors, as it prints them, then what they mean, and what
+    // to install when the system's headers, which they may be about, aren't
+    // here.
+    String sdk_said = {};
+    bool sdk = clang_use_host_sdk(a, &sdk_said);
     Bindings bindings = {};
     String clang_errors = {};
     if (!bindings_read_header(a, &api, command.header, command.clang_args, clang_resource_dir(a), &bindings,
                               &clang_errors, &error)) {
         fprintf(stderr, STR_FMT "rig: error: " STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
+        if (!sdk && clang_errors.count) {
+            fprintf(stderr,
+                    "rig: error: the C library's headers are in the macOS SDK, which rig didn't find; install "
+                    "Apple's Command Line Tools with xcode-select --install (xcrun said: " STR_FMT ")\n",
+                    STR_ARG(sdk_said));
+        }
         return 1;
     }
     if (command.options.count && !bindings_apply_options(a, &bindings, command.options, options, &error)) {
