@@ -841,8 +841,12 @@
 // Last, the debugger tests: tests/debug/NAME.rig is built as a program of
 // tests/run is (to .build/tests/NAME), then run under the host's debugger
 // with a script of its commands, and what the debugger prints must hold
-// the expectations, NAME.gdb.expect or NAME.cdb.expect (debug_test):
+// the expectations, NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect
+// (debug_test):
 //   Linux:   gdb -batch -nx -x tests/debug/NAME.gdb .build/tests/NAME
+//   macOS:   xcrun lldb --batch --no-lldbinit
+//                -O "settings set interpreter.stop-command-source-on-error false"
+//                -s tests/debug/NAME.lldb .build/tests/NAME
 //   Windows: cdb -lines -y ROOT\.build\tests -c "$<ROOT\tests\debug\NAME.cdb"
 //                ROOT\.build\tests\NAME.exe
 // cdb is $RIG_CDB when that's set, and otherwise the Windows SDK's, at
@@ -875,7 +879,23 @@
 // in the output and in the summary's count, unless RIG_DEBUGGER_TESTS is
 // "required", as on CI: then it fails. Installing them: on Debian and
 // Ubuntu, `sudo apt install gdb`; on Windows, the Windows SDK's "Debugging
-// Tools for Windows" (an option of its installer, or of Visual Studio's).
+// Tools for Windows" (an option of its installer, or of Visual Studio's);
+// on macOS, lldb comes with the Command Line Tools rig needs anyway, but may
+// start programs only with the system's developer mode on, `sudo
+// DevToolsSecurity -enable`: with it off lldb would wait for a password at
+// the screen, so the tests are skipped, saying so (debugger_unavailable).
+//
+// An .lldb script names each command in full, and goes on after one that
+// fails, as gdb's does (the setting above). `breakpoint set --shlib NAME`
+// keeps a breakpoint by a procedure's name to the program: the system's
+// libraries have a `make` and a `pick` of their own. A generic instance or
+// an operator is found by --func-regex, its whole name escaped
+// ("^pick\\(T = int\\)$"): Xcode 15's lldb takes the parentheses in --name for
+// a C++ signature. A frame shows such a name without what's in them, so a
+// script asks for it, image lookup --address `$pc`. `expression --` numbers
+// its results from $0. Its values print alike in every lldb, but not the
+// words of its errors ("use of undeclared identifier" is in all), so an
+// expectation keeps to few of those.
 //
 // cdb sets a breakpoint on a line only when the line's code is in one
 // piece ("Ambiguous symbol error" otherwise), so a .cdb script never breaks
@@ -1006,7 +1026,7 @@ static const char *DEBUGGER = "cdb";
 static const char *EXE = "";
 static const char *OBJ = ".o";
 static const char *DYNAMIC_EXTENSION = HOST_IS_MACOS ? ".dylib" : ".so";  // a dynamic library's
-static const char *DEBUGGER = "gdb";
+static const char *DEBUGGER = HOST_IS_MACOS ? "lldb" : "gdb";
 #endif
 
 // Seconds any one program may take, but an interpreted one
@@ -16962,7 +16982,8 @@ static s64 empty_forbidden_line(String expected) {
 // program's absolute path), and cdb looks for the program's PDB in the
 // program's directory alone (-y), never on Microsoft's symbol server; a
 // DLL's PDB it finds by the path the DLL records. On Linux gdb takes them
-// as they're given.
+// as they're given, and so does macOS's lldb, which `xcrun` finds in the
+// selected Command Line Tools or Xcode.
 static Array<String> debugger_command(Arena *a, String script, String program) {
     Array<String> argv = {};
 #ifdef _WIN32
@@ -16976,6 +16997,17 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, str("-c"));
     array_add(&argv, string_printf(a, "$<" STR_FMT, STR_ARG(script)));
     array_add(&argv, program);
+#elif defined(__APPLE__)
+    (void)a;
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("lldb"));
+    array_add(&argv, str("--batch"));
+    array_add(&argv, str("--no-lldbinit"));
+    array_add(&argv, str("-O"));
+    array_add(&argv, str("settings set interpreter.stop-command-source-on-error false"));
+    array_add(&argv, str("-s"));
+    array_add(&argv, script);
+    array_add(&argv, program);
 #else
     (void)a;
     array_add(&argv, str("gdb"));
@@ -16986,6 +17018,36 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, program);
 #endif
     return argv;
+}
+
+// Why the host's debugger can't be used, before it's run; {} when nothing
+// says so. On macOS, asked once for the whole run: no lldb in the selected
+// tools, or the system's developer mode off, when lldb asks for a password at
+// the screen before it starts a program, and waits.
+static String debugger_unavailable() {
+#ifdef __APPLE__
+    static Arena kept = arena_make();
+    static String reason = []() -> String {
+        Array<String> argv = {};
+        array_add(&argv, str("/usr/bin/xcrun"));
+        array_add(&argv, str("--find"));
+        array_add(&argv, str("lldb"));
+        Process_Result r = {};
+        bool found = os_run(&kept, argv, &r) && r.exit_code == 0;
+        array_free(&argv);
+        if (!found) return str("no lldb");
+        argv = {};
+        array_add(&argv, str("/usr/sbin/DevToolsSecurity"));
+        array_add(&argv, str("-status"));
+        r = {};
+        bool off = os_run(&kept, argv, &r) && find_from(r.out, 0, str("disabled")) >= 0;
+        array_free(&argv);
+        return off ? str("macOS's developer mode is off (sudo DevToolsSecurity -enable)") : String{};
+    }();
+    return reason;
+#else
+    return {};
+#endif
 }
 
 // Whether RIG_DEBUGGER_TESTS says a missing debugger fails the tests.
@@ -17025,6 +17087,12 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
                                  bool *skipped) {
     *skipped = false;
+    String unavailable = debugger_unavailable();
+    if (unavailable.count) {
+        *skipped = !debugger_required();
+        if (*skipped) return unavailable;
+        return string_printf(a, STR_FMT " (RIG_DEBUGGER_TESTS is required)", STR_ARG(unavailable));
+    }
     Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
