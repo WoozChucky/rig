@@ -1,10 +1,11 @@
 // Threads over the systems' own threads: on Windows, kernel32's
 // CreateThread, which every program links (spec 10.6) and the interpreter
-// looks up in kernel32.dll (spec 10.8), as Basic's c_sleep is; on Linux,
+// looks up in kernel32.dll (spec 10.8), as Basic's c_sleep is; on macOS,
+// libSystem's pthreads; on Linux,
 // glibc's pthreads, which glibc 2.34 and later keep in libc, with
 // libpthread declared here for the earlier ones, as raylib declares it.
 //
-// The module's API is the same on both systems: the same types with the
+// The module's API is the same on every system: the same types with the
 // same signatures below the #scope_export, so the same program builds and
 // runs on each, and a thread's body is written once, as Thread_Body says.
 // Only the bodies of the procedures differ, over the systems' own threads.
@@ -16,7 +17,7 @@
 //
 // What the body gives back, thread_join gives to the one who joins: its low
 // 32 bits, all that Windows keeps of it as the thread's exit code, and so
-// all the module gives on Linux too — a result that must come out whole
+// all the module gives on Linux and macOS too — a result that must come out whole
 // travels through the job, not through the body's return.
 //
 // The context: a #c_call procedure has none until it pushes one (spec
@@ -71,7 +72,7 @@
     // gives it back. A lock needs nothing taken down afterwards. It is not
     // recursive, as glibc's default mutex isn't: the thread that holds it must
     // not take it again. A critical section is recursive, so a program could
-    // work on Windows and wait for ever on Linux, which is why it isn't one.
+    // work on Windows and wait for ever elsewhere, which is why it isn't one.
     c_initialize_srw_lock :: (lock: *void) #foreign libc "InitializeSRWLock";
     c_acquire_srw_lock_exclusive :: (lock: *void) #foreign libc "AcquireSRWLockExclusive";
     c_release_srw_lock_exclusive :: (lock: *void) #foreign libc "ReleaseSRWLockExclusive";
@@ -102,28 +103,31 @@
     c_tls_set_value :: (index: u32, value: *void) -> s32 #foreign libc "TlsSetValue";
     c_tls_free :: (index: u32) -> s32 #foreign libc "TlsFree";
 } else {
-    // glibc's threads, in libc since 2.34; libpthread is declared so the
-    // link line has it for the earlier glibc's, a stub on the later ones.
+    // The C library's threads, Linux's and macOS's: in glibc's libc since
+    // 2.34; libpthread is declared so the link line has it for the earlier
+    // glibc's, a stub on the later ones. On macOS they are libSystem's, which
+    // libpthread is a name of.
     pthread :: #system_library "pthread";
 
-    // glibc's pthread_create: writes the new thread's pthread_t into
+    // pthread_create: writes the new thread's pthread_t into
     // *thread, runs start(arg) on it, and gives 0 or the error's number. A
-    // pthread_t is an unsigned long, 8 bytes on x86-64, so a u64 holds it.
+    // pthread_t is an unsigned long in glibc and a pointer on macOS, 8 bytes
+    // on both, so a u64 holds it.
     c_pthread_create :: (thread: *u64, attr: *void, start: (*void) -> *void #c_call, arg: *void) -> s32 #foreign libc "pthread_create";
 
-    // glibc's pthread_join: waits for the thread to end, giving its result
+    // pthread_join: waits for the thread to end, giving its result
     // through *result, which may be null. 0 or the error's number.
     c_pthread_join :: (thread: u64, result: **void) -> s32 #foreign libc "pthread_join";
 
-    // glibc's pthread_detach: lets the system reclaim the thread when it
+    // pthread_detach: lets the system reclaim the thread when it
     // ends, so nobody joins it afterwards. 0 or the error's number.
     c_pthread_detach :: (thread: u64) -> s32 #foreign libc "pthread_detach";
 
-    // glibc's pthread_self: the current thread's pthread_t, unique among
+    // pthread_self: the current thread's pthread_t, unique among
     // the process's running threads.
     c_pthread_self :: () -> u64 #foreign libc "pthread_self";
 
-    // glibc's mutexes: pthread_mutex_init sets one up in place, with a null
+    // The C library's mutexes: pthread_mutex_init sets one up in place, with a null
     // attribute, pthread_mutex_lock waits until it is free and takes it,
     // pthread_mutex_unlock gives it back, and pthread_mutex_destroy takes
     // down one no longer used. Each gives 0 or the error's number; a mutex
@@ -134,8 +138,8 @@
     c_pthread_mutex_unlock :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_unlock";
     c_pthread_mutex_destroy :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_destroy";
 
-    // C's struct timespec as glibc has it on the 64-bit systems (Basic's
-    // C_Timespec is one for reading both C libraries'): whole
+    // C's struct timespec as glibc and macOS have it on 64 bits (Basic's
+    // C_Timespec is one for reading every C library's): whole
     // seconds and the nanoseconds after them, both 64-bit, which
     // pthread_cond_timedwait's absolute time is and clock_gettime fills.
     System_Time :: struct {
@@ -143,40 +147,72 @@
         nanoseconds: s64;
     }
 
-    // glibc's condition variables: pthread_cond_init sets one up in place,
-    // with the attribute given, pthread_cond_wait and pthread_cond_timedwait
-    // wait on it with a mutex held, giving the mutex back while they wait
-    // and taking it again before they return, until they are signaled or,
-    // for the timed one, the absolute time passes, which pthread_cond_timedwait
-    // reports with ETIMEDOUT, 110. pthread_cond_signal wakes one waiting
-    // thread, pthread_cond_broadcast wakes them all. Each gives 0 or the
-    // error's number.
+    // The C library's condition variables: pthread_cond_init sets one up in
+    // place, with the attribute given, null for the usual ones, and
+    // pthread_cond_wait waits on it with a mutex held, giving the mutex back
+    // while it waits and taking it again before it returns, until it is
+    // signaled. pthread_cond_signal wakes one waiting thread,
+    // pthread_cond_broadcast wakes them all. Each gives 0 or the error's
+    // number. The waits with an end are each system's own, below.
     c_pthread_cond_init :: (cond: *void, attr: *void) -> s32 #foreign libc "pthread_cond_init";
     c_pthread_cond_wait :: (cond: *void, mutex: *void) -> s32 #foreign libc "pthread_cond_wait";
-    c_pthread_cond_timedwait :: (cond: *void, mutex: *void, abstime: *System_Time) -> s32 #foreign libc "pthread_cond_timedwait";
     c_pthread_cond_signal :: (cond: *void) -> s32 #foreign libc "pthread_cond_signal";
     c_pthread_cond_broadcast :: (cond: *void) -> s32 #foreign libc "pthread_cond_broadcast";
     c_pthread_cond_destroy :: (cond: *void) -> s32 #foreign libc "pthread_cond_destroy";
 
-    // A condition variable's attribute, a pthread_condattr_t, at most 8 bytes
-    // in glibc: pthread_condattr_init sets one up in place,
-    // pthread_condattr_setclock says which clock the timed waits of the
-    // conditions made with it go by, the wall clock unless it is called, and
-    // pthread_condattr_destroy takes it down, which leaves those conditions
-    // as they are. Each gives 0 or the error's number.
-    c_pthread_condattr_init :: (attr: *void) -> s32 #foreign libc "pthread_condattr_init";
-    c_pthread_condattr_setclock :: (attr: *void, clock: s32) -> s32 #foreign libc "pthread_condattr_setclock";
-    c_pthread_condattr_destroy :: (attr: *void) -> s32 #foreign libc "pthread_condattr_destroy";
+    #if OS == .MACOS {
+        // macOS's wait with an end: pthread_cond_wait, but at most the time
+        // given from now on, by the steady clock, whatever the wall clock is
+        // set to; past it, ETIMEDOUT, 60. macOS has no
+        // pthread_condattr_setclock, and its pthread_cond_timedwait goes by
+        // the wall clock, so this is the one to use there.
+        c_pthread_cond_timedwait_relative_np :: (cond: *void, mutex: *void, reltime: *System_Time) -> s32 #foreign libc "pthread_cond_timedwait_relative_np";
 
-    // CLOCK_MONOTONIC, the steady clock, which only goes up, whatever the
-    // wall clock is set to.
-    CLOCK_MONOTONIC :: 1;
+        // A thread's attributes, a pthread_attr_t, 64 bytes on macOS, 8-aligned:
+        // pthread_attr_init sets them up in place, the usual ones,
+        // pthread_attr_setstacksize says how many bytes of stack a thread
+        // made with them has, and pthread_attr_destroy takes them down, which
+        // leaves those threads as they are. Each gives 0 or the error's
+        // number.
+        c_pthread_attr_init :: (attr: *void) -> s32 #foreign libc "pthread_attr_init";
+        c_pthread_attr_setstacksize :: (attr: *void, size: u64) -> s32 #foreign libc "pthread_attr_setstacksize";
+        c_pthread_attr_destroy :: (attr: *void) -> s32 #foreign libc "pthread_attr_destroy";
 
-    // glibc's clock_gettime: the time of clock, in seconds and nanoseconds,
-    // written to time. It is in libc since glibc 2.17. 0, or -1 on failure.
-    c_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
+        // The stack thread_spawn gives a thread: 8 MB, as Linux does. macOS
+        // gives a thread that isn't the main one 512 KB unless it is asked.
+        // Memory is taken as the stack is used, not when the thread starts.
+        STACK_SIZE :: 8388608;
 
-    // glibc's thread-local storage: pthread_key_create makes a key, giving
+        // A pthread_key_t: an unsigned long, 8 bytes.
+        C_TLS_Key :: u64;
+    } else {
+        // glibc's wait with an end: pthread_cond_wait, but until the absolute
+        // time passes, which it reports with ETIMEDOUT, 110.
+        c_pthread_cond_timedwait :: (cond: *void, mutex: *void, abstime: *System_Time) -> s32 #foreign libc "pthread_cond_timedwait";
+
+        // A condition variable's attribute, a pthread_condattr_t, at most 8 bytes
+        // in glibc: pthread_condattr_init sets one up in place,
+        // pthread_condattr_setclock says which clock the timed waits of the
+        // conditions made with it go by, the wall clock unless it is called, and
+        // pthread_condattr_destroy takes it down, which leaves those conditions
+        // as they are. Each gives 0 or the error's number.
+        c_pthread_condattr_init :: (attr: *void) -> s32 #foreign libc "pthread_condattr_init";
+        c_pthread_condattr_setclock :: (attr: *void, clock: s32) -> s32 #foreign libc "pthread_condattr_setclock";
+        c_pthread_condattr_destroy :: (attr: *void) -> s32 #foreign libc "pthread_condattr_destroy";
+
+        // CLOCK_MONOTONIC, the steady clock, which only goes up, whatever the
+        // wall clock is set to.
+        CLOCK_MONOTONIC :: 1;
+
+        // glibc's clock_gettime: the time of clock, in seconds and nanoseconds,
+        // written to time. It is in libc since glibc 2.17. 0, or -1 on failure.
+        c_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
+
+        // A pthread_key_t: an unsigned int, 4 bytes.
+        C_TLS_Key :: u32;
+    }
+
+    // The C library's thread-local storage: pthread_key_create makes a key, giving
     // 0 or the error's number, and writes the key into *key; the destructor
     // is null here, declared as the *void it is passed as, so the system
     // calls nothing when a thread ends with a value set.
@@ -184,26 +220,25 @@
     // null when it set none, for each thread has its own slot for each key;
     // pthread_setspecific sets it; pthread_key_delete takes the key down.
     // Each but pthread_key_create gives 0 or the error's number, which a key
-    // that was made well does not fail. A pthread_key_t is an unsigned int,
-    // 4 bytes, in glibc: a u32.
-    c_pthread_key_create :: (key: *u32, destructor: *void) -> s32 #foreign libc "pthread_key_create";
-    c_pthread_getspecific :: (key: u32) -> *void #foreign libc "pthread_getspecific";
-    c_pthread_setspecific :: (key: u32, value: *void) -> s32 #foreign libc "pthread_setspecific";
-    c_pthread_key_delete :: (key: u32) -> s32 #foreign libc "pthread_key_delete";
+    // that was made well does not fail.
+    c_pthread_key_create :: (key: *C_TLS_Key, destructor: *void) -> s32 #foreign libc "pthread_key_create";
+    c_pthread_getspecific :: (key: C_TLS_Key) -> *void #foreign libc "pthread_getspecific";
+    c_pthread_setspecific :: (key: C_TLS_Key, value: *void) -> s32 #foreign libc "pthread_setspecific";
+    c_pthread_key_delete :: (key: C_TLS_Key) -> s32 #foreign libc "pthread_key_delete";
 }
 
 #scope_export
 
-// The module's API, the same on both systems. A thread's body: what both
-// systems' start routines are on x64, a procedure taking *void and giving
+// The module's API, the same on every system. A thread's body: what the
+// systems' start routines are on 64 bits, a procedure taking *void and giving
 // *void — Windows's gives a DWORD, which the system reads the low 32 bits
-// of as the thread's exit code. thread_join gives those 32 bits on both, so
+// of as the thread's exit code. thread_join gives those 32 bits everywhere, so
 // a body may hand a small value out through its return; a result that must
 // come out whole travels through its argument, and a body that gives
-// nothing gives null, on both systems.
+// nothing gives null, on every system.
 Thread_Body :: (arg: *void) -> *void #c_call;
 
-// A thread: kernel32's handle on Windows, glibc's pthread_t on Linux, a
+// A thread: kernel32's handle on Windows, a pthread_t on Linux and macOS, a
 // number here, 0 when the thread didn't start — no thread's handle or
 // pthread_t is 0 — and thread_spawn gives that when the system refuses one.
 // The value is the system's; a program spawns, joins and detaches with the
@@ -211,18 +246,18 @@ Thread_Body :: (arg: *void) -> *void #c_call;
 Thread :: struct { value: u64; }
 
 // A mutex and a condition variable, each the system's inside: kernel32's
-// slim lock and condition variable on Windows, glibc's pthread_mutex_t and
-// pthread_cond_t on Linux, in a buffer here of 64 bytes, 8-aligned — each of
+// slim lock and condition variable on Windows, a pthread_mutex_t and a
+// pthread_cond_t on Linux and macOS, in a buffer here of 64 bytes, 8-aligned — each of
 // Windows' is 8 on x64, a pthread_mutex_t 40 on x86-64 and 48 on aarch64,
-// and a pthread_cond_t 48 on both — and the room is the system's to keep.
+// and a pthread_cond_t 48 on both; on macOS they are 64 and 48 — and the room is the system's to keep.
 // Initialize each before use, and take it down after, though Windows' need
-// nothing taken down. A mutex is not recursive, on either system.
+// nothing taken down. A mutex is not recursive, on any system.
 Mutex :: struct { value: [8]u64; }
 
 Condition :: struct { value: [8]u64; }
 
-// A thread-local storage key: kernel32's TLS index on Windows, glibc's
-// pthread_key_t on Linux, a number here. The value is the system's; a
+// A thread-local storage key: kernel32's TLS index on Windows, a
+// pthread_key_t on Linux and macOS, a number here. The value is the system's; a
 // program makes a key with tls_key_create and sets and gets what it likes
 // through the procedures below, and never reads the value itself.
 TLS_Key :: struct { value: u64; }
@@ -290,7 +325,7 @@ TLS_Key :: struct { value: u64; }
     }
 
     // A mutex on Windows needs nothing taken down; this is here so a program
-    // writes the same on both systems. No thread may hold it, and none may
+    // writes the same on every system. No thread may hold it, and none may
     // lock it afterwards.
     mutex_free :: (m: *Mutex) {
     }
@@ -343,7 +378,7 @@ TLS_Key :: struct { value: u64; }
     }
 
     // A condition variable on Windows needs nothing taken down; this is
-    // here so a program writes the same on both systems.
+    // here so a program writes the same on every system.
     condition_free :: (c: *Condition) {
     }
 
@@ -379,17 +414,27 @@ TLS_Key :: struct { value: u64; }
         c_tls_free(cast(u32) k.value);
     }
 } else {
-    // Starts a thread running body(arg) and gives the thread, glibc's
-    // pthread_t inside its value. On failure the value is 0, and a join of
-    // it does nothing.
+    // Starts a thread running body(arg) and gives the thread, its pthread_t
+    // inside its value. On failure the value is 0, and a join of it does
+    // nothing. On macOS the thread is asked for STACK_SIZE bytes of stack; on
+    // Linux it gets the system's usual size, 8 MB unless the program's limit
+    // says otherwise.
     thread_spawn :: (body: Thread_Body, arg: *void) -> Thread {
         thread: Thread;
-        if c_pthread_create(*thread.value, null, body, arg) != 0 { thread.value = 0; }
+        #if OS == .MACOS {
+            attr: [8]u64;
+            if c_pthread_attr_init(*attr) != 0 { return thread; }
+            c_pthread_attr_setstacksize(*attr, STACK_SIZE);
+            if c_pthread_create(*thread.value, *attr, body, arg) != 0 { thread.value = 0; }
+            c_pthread_attr_destroy(*attr);
+        } else {
+            if c_pthread_create(*thread.value, null, body, arg) != 0 { thread.value = 0; }
+        }
         return thread;
     }
 
     // Waits for the thread to end and gives the low 32 bits of what the body
-    // gave, all that Windows keeps of it, so that both systems give the same,
+    // gave, all that Windows keeps of it, so that every system gives the same,
     // leaving the Thread's value 0, so joining it again does nothing and
     // gives 0. A thread that never started is joined by doing nothing,
     // giving 0.
@@ -445,11 +490,15 @@ TLS_Key :: struct { value: u64; }
     // clock, which condition_wait_for reads. It must be taken down with
     // condition_free when no thread uses it any more.
     condition_init :: (c: *Condition) {
-        attr: u64 = 0;
-        c_pthread_condattr_init(*attr);
-        c_pthread_condattr_setclock(*attr, CLOCK_MONOTONIC);
-        c_pthread_cond_init(*c.value, *attr);
-        c_pthread_condattr_destroy(*attr);
+        #if OS == .MACOS {
+            c_pthread_cond_init(*c.value, null);
+        } else {
+            attr: u64 = 0;
+            c_pthread_condattr_init(*attr);
+            c_pthread_condattr_setclock(*attr, CLOCK_MONOTONIC);
+            c_pthread_cond_init(*c.value, *attr);
+            c_pthread_condattr_destroy(*attr);
+        }
     }
 
     // Waits on the condition with the mutex held, giving the mutex back
@@ -472,15 +521,22 @@ TLS_Key :: struct { value: u64; }
     condition_wait_for :: (c: *Condition, m: *Mutex, milliseconds: int) -> bool {
         wait := milliseconds;
         if wait < 0 { wait = 0; }
-        now: System_Time;
-        c_clock_gettime(CLOCK_MONOTONIC, *now);
-        now.seconds += cast(s64)(wait / 1000);
-        now.nanoseconds += cast(s64)((wait % 1000) * 1000000);
-        if now.nanoseconds >= 1000000000 {
-            now.nanoseconds -= 1000000000;
-            now.seconds += 1;
+        #if OS == .MACOS {
+            time: System_Time;
+            time.seconds = cast(s64)(wait / 1000);
+            time.nanoseconds = cast(s64)((wait % 1000) * 1000000);
+            return c_pthread_cond_timedwait_relative_np(*c.value, *m.value, *time) == 0;
+        } else {
+            now: System_Time;
+            c_clock_gettime(CLOCK_MONOTONIC, *now);
+            now.seconds += cast(s64)(wait / 1000);
+            now.nanoseconds += cast(s64)((wait % 1000) * 1000000);
+            if now.nanoseconds >= 1000000000 {
+                now.nanoseconds -= 1000000000;
+                now.seconds += 1;
+            }
+            return c_pthread_cond_timedwait(*c.value, *m.value, *now) == 0;
         }
-        return c_pthread_cond_timedwait(*c.value, *m.value, *now) == 0;
     }
 
     // Wakes one thread waiting on the condition, if one is. The caller holds
@@ -505,7 +561,7 @@ TLS_Key :: struct { value: u64; }
     // through it, and take it down with tls_free when no thread uses it any
     // more.
     tls_key_create :: (k: *TLS_Key) -> bool {
-        key: u32 = 0;
+        key: C_TLS_Key = 0;
         if c_pthread_key_create(*key, null) != 0 { return false; }
         k.value = cast(u64) key;
         return true;
@@ -516,19 +572,19 @@ TLS_Key :: struct { value: u64; }
     // gave does not fail; the value is the system's to keep, so a program
     // that sets a pointer to memory it owns frees that memory itself.
     tls_set :: (k: *TLS_Key, value: *void) {
-        c_pthread_setspecific(cast(u32) k.value, value);
+        c_pthread_setspecific(cast(C_TLS_Key) k.value, value);
     }
 
     // Gives the key's value for the calling thread, null when this thread
     // has set none: the slot is this thread's alone, so a thread that has not
     // set the key gets null whatever the other threads have set.
     tls_get :: (k: *TLS_Key) -> *void {
-        return c_pthread_getspecific(cast(u32) k.value);
+        return c_pthread_getspecific(cast(C_TLS_Key) k.value);
     }
 
     // Takes a key down. No thread sets or gets it afterwards.
     tls_free :: (k: *TLS_Key) {
-        c_pthread_key_delete(cast(u32) k.value);
+        c_pthread_key_delete(cast(C_TLS_Key) k.value);
     }
 }
 

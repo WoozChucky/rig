@@ -77,9 +77,7 @@ test tests/libraries/foreign_output_order
 test tests/libraries/run_constant
 test tests/libraries/stack_protector_thread_locals
 test tests/libraries/static_needs_system
-test tests/network/threads
 test tests/run/context_callback
 test tests/run/if_body
 test tests/run/locale_while_compiling
 test tests/run/os_constants
-test tests/threads/threads
