@@ -49,9 +49,9 @@
    - In a body whose lines aren't indented, or whose `{` doesn't end its line, a lost header with its space left still ends the body early. As on main.
    - So does one with its space left in a block that begins after a `case` on its line (`case 1; if m {`, then ` n > 1 {`). As on main, but with the `{` on the next line main gives one message.
    - A lost `for` with a named iterator, its `{` on the next line (`i: 0..n`, then `{`), reads as a declaration and a block of the body's own, whose `break` or `continue` is one more message. So does `x: k`, then `{`: two messages. As on main.
-   - A stray `{` after a `case` or another statement on its line (`case 1; g(2) { ;`) takes a `}` in that line's column, the switch's or the block's. One message more than on main: a lost header there looks the same.
+   - A stray `{` or a literal never closed after a `case` or another statement on its line (`case 1; g(2) { ;`) takes a `}` in that line's column, the switch's or the block's. One message more than on main: a lost header there looks the same.
    - So does a stray `{` or a literal never closed when the block's `}` is right of the line the block begins on, after another statement (`g(); if m {`, its `}` further right), or a `#modify {` on a line of its own.
-   - A keyword and something else missing are two mistakes: `n >` with the `{` on the next line, `m ==` with its `{` gone too, a block's `}`.
+   - A keyword and something else missing are two mistakes, a message each: an `else`'s `{` after a condition over several lines, `n >` with the `{` on the next line, `m ==` with its `{` gone too, a block's `}`.
    - An assignment or a declaration with a `{` for its `;` is not a header: `n = 1 {`. As on main.
 
 ### Main and the fix (`rig check`, inside a body)
@@ -122,6 +122,26 @@ The code has changed since: the final code's numbers are in the section after th
   | valid `if`s | 0.07 s | 0.07 s |
 
   The seconds are the messages'. Twice the messages take four times as long on main for any error (Found, 1): 10,000 broken `#if`s take 2.5 s and 20,000 take 9.8 s on both.
+
+### Checked on the final code (f8bbf354 against the branch before main was merged in, debug, asserts on, Windows)
+
+- **Fuzz.** Each input through `rig check` and the untrusted `rig lsp-check`. No crash, assert, hang or internal compiler error on either. A second statement that is a syntax error, at the body's end, tells whether the body was read to there. "Ends" counts bodies that end early.
+
+  | Inputs | count | fewer messages | more | ends, main | fix | only the fix |
+  |---|---|---|---|---|---|---|
+  | tracked files: a keyword and its space deleted | 2656 | 179 | 28 | 32 | 3 | 0 |
+  | the same, its space left | 2656 | 283 | 372 | 1012 | 4 | 0 |
+  | the same, the header put after the statement before it | 1411 | 190 | 205 | 593 | 1 | 0 |
+  | the same, the `{` put on a line of its own | 2646 | 805 | 3 | 155 | 0 | 0 |
+  | tracked files: tokens deleted, inserted or swapped | 14928 | 17 | 38 | 714 | 640 | 0 |
+  | tracked files: a literal broken over lines | 4000 | 36 | 34 | 1128 | 639 | 0 |
+  | generated bodies: one keyword deleted | 8003 | 913 | 0 | 1731 | 8 | 0 |
+  | generated bodies: several deleted | 5000 | 783 | 342 | 1710 | 10 | 1 |
+  | generated bodies: tokens deleted, inserted or swapped | 15000 | 118 | 9 | 1193 | 909 | 3 |
+
+  - **The 680 tracked inputs with more messages:** main ended the body early in 679, and the extra messages are the file's own, but in three: a stray `}` that unbalances the body, and two `OS == {`, which lack their `#if` and half their condition, read as a switch, so a name their block declares is unknown. The last is a `{` too many after a `case` (Limits).
+  - **The 342 generated ones** have several keywords deleted. Main ended the body early in 320; in 326 there is at most one message for each keyword and none of another kind.
+- **Time.** As in the table above, within what the messages cost. No search grows with the square of the file.
 
 ## Review Focus
 
