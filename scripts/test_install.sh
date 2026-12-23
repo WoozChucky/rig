@@ -281,7 +281,7 @@ pass "no network stops it"
 # (GitHub having trouble) for everything else. Only 404 means there is no
 # such file; any other status must be reported as itself.
 cat > "$work/server.py" <<'EOF'
-import http.server, os, sys
+import http.server, os, socketserver, sys
 
 class Errors(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -293,7 +293,9 @@ class Errors(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = http.server.HTTPServer(("127.0.0.1", 0), Errors)
+# Not http.server's own HTTPServer: as it starts it looks up this computer's
+# name, which can take longer than the wait below on a Mac.
+server = socketserver.TCPServer(("127.0.0.1", 0), Errors)
 with open(sys.argv[1] + ".new", "w") as port:
     port.write(str(server.server_address[1]))
 os.replace(sys.argv[1] + ".new", sys.argv[1])
@@ -304,7 +306,8 @@ server_pid=$!
 tries=0
 until [ -s "$work/port" ]; do
     tries=$((tries + 1))
-    [ "$tries" -lt 100 ] || fail "the test's HTTP server didn't start"
+    kill -0 "$server_pid" 2>/dev/null || fail "the test's HTTP server stopped as it started"
+    [ "$tries" -lt 600 ] || fail "the test's HTTP server didn't start in a minute"
     sleep 0.1
 done
 errors="http://127.0.0.1:$(cat "$work/port")"
