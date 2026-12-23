@@ -33,13 +33,15 @@
 1. **The rule is #277's, with two `;`s.** In a broken header, a `;` followed by neither a declaration nor a keyword's statement doesn't end the search for the `{`. An `if` or a `while` needs one, a `for` two. All of them get two, so the parser needn't ask which it is.
 2. **No test that the header "begins with an init".** I tried it: pass a `;` only when the header failed at `:=`, `:`, `,`, `;` or an assignment operator. It gave more messages than the plain rule in 549 of 15502 edited inputs and fewer in 24. Of the 24, 23 are modules checked alone, whose own errors (a missing `main`, names from other files) show again once the rest of the file isn't lost; the last is an error test whose own errors do the same. `if n > 0 g(); { h(); }` (a forgotten `{`, then a block) reads that block as the `if`'s: one message either way.
 3. **Where a forgotten `{` still ends the statement:**
-   - a declaration or a keyword after the `;`: `if n > 0 q := 1; if n > 1 { }` still reads the second `if`;
+   - a declaration, a keyword or a switch's next `case` after the `;`: `if n > 0 q := 1; if n > 1 { }` still reads the second `if`;
+   - an `if`, a `while`, a `for` or an `#if` right after the `)` of a header with a `;` in its parentheses, C's body of one statement, its `{` on the line before any `;`: `for (int i = 0; i < n; i++) if m { }` is given up whole;
    - no `{` before the line ends: `if x > 0 return;`, `if n > 0` with `y := 1;` on the next line;
    - a `}` that nothing on the line opens: `if m { if n return; }`.
 4. **The `{` may begin the next line.** `if x := f(); x > 0` with `{` on a line of its own is ordinary C and C# style, and Rig takes it after a valid header. The rule holds for any broken header except an `#if`'s: limiting it to headers with an init takes one more condition and leaves two bugs in place. `if n 2` / `{ ... }` / `else { ... }` gives two errors on main, and `for i 0..3` / `{ use(i); }` says `i` is unknown.
 5. **Names.** `header_error` fills `declares`, after skipping the header's leading `(`s:
    - what `declare_names` finds;
-   - a name before an `=` that follows a name, a `*` or a `,`, up to the first `;` or `{`: `int i = 0`, `T *p = q`, `i = 0, n = 9`.
+   - a name before an `=` that follows a name, a `*` or a `,`, up to the first `;` or `{`: `int i = 0`, `T *p = q`, `i = 0, n = 9`;
+   - when a `;` ends that statement and a type begins it, a name with no value too: `int i`, `int i, j = 0`.
 
    A name alone before `=` is not taken: in `if n = 1 {`, a typo for `==`, `n` keeps its real type in the block. C's `for (i = 0; ...` is the exception, as `for i = 0; ...` already declares `i`.
 6. **Scope.** The names are declared as guesses in the block's scope and hide an outer name. For an `if` they reach the later `else if`s and the `else`, as in C++ and Go. That takes one more scope around the arms, opened only when there are names, so other programs' indexes don't change.
@@ -114,7 +116,7 @@
 
 **Interfaces:**
 - Consumes: `declare_names`, `add_declared`, `is_broken_value`, `declare`, `push_scope`, `pop_scope`
-- Produces: `static s64 header_brace(Parser *p, s64 inits = 0, bool next_line = false)`; `static void declare_header_names(Parser *p, Ast_Error *error, s64 from)` (parser); `static void declare_header_names(Checker *c, Ast *header)` (checker); `static void add_header_names(Name_Walk *w, Ast *header)` (check_generic)
+- Produces: `static s64 header_brace(Parser *p, s64 inits = 0, bool body = false)`; `static void declare_header_names(Parser *p, Ast_Error *error, s64 from)` (parser); `static void declare_header_names(Checker *c, Ast *header)` (checker); `static void add_header_names(Name_Walk *w, Ast *header)` (check_generic)
 
 - [ ] **Step 1: Write the failing unit test**
 
@@ -343,7 +345,7 @@ Expected: `FAIL body_recovery_reads_the_block_after_an_init_statement`, its firs
 - [ ] **Step 4: Implement the search in `src/parser.cpp`**
 
 1. `header_brace`: `inits` takes the place of `if_header` and `past_init`. It is how many `;`s may still be passed; the conditions on what follows the `;` don't change, and each one passed takes one off. `parse_if_directive` passes 1.
-2. `header_brace`: with `next_line`, when the line ends with no `;` that ended the search and no group open (`open == 0`), and the next token is a `{`, return it. This goes after the loop only: a line with a `}` that nothing opens returns before.
+2. `header_brace`: with `body`, when the line ends with no `;` that ended the search and no group open (`open == 0`), and the next token is a `{`, return it. This goes after the loop only: a line with a `}` that nothing opens returns before.
 3. `skip_to_header_brace` calls `header_brace(p, 2, true)`. `note_missing_brace` still passes neither.
 4. Rewrite the comments of both: the `;` rule is no longer the `#if`'s alone.
 

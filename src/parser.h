@@ -377,17 +377,18 @@
 // The bodies of if, else, while and for are always blocks in braces (spec
 // 6.1), and a condition needs no parentheses: the body's '{' ends it, or
 // an '==' right before a '{', which makes the if a switch (parse_switch,
-// spec 6.14). A declaration before the condition, as C++ and Go take one
-// (`if x := f(); x > 0 {`, a while's too), is "'if' takes only a condition;
-// declare 'x' before it", at the ':=', or at the ',' after the first of
-// several names. A for whose first expression the body's '{' follows, not
-// '..', goes over that expression's elements; with no iterator named, a
-// name and then anything else but a #load or an '==' before a '{'
-// (`for i 0..9`, `for x in 0..9`) is "expected ':' after the iterator's
-// name, as in for i: 0..9", at what came instead of the ':'; C's own
-// header, a ';' first or in the '(' it begins with (`for (int i = 0; i <
-// 10; i++) {`), is "'for' goes over a range or a sequence, as in for i:
-// 0..9", at its start; anything else is "expected '..' or the loop's '{'",
+// spec 6.14). Names declared with ':=' before the condition, as C++ and Go
+// take them (`if x := f(); x > 0 {`, a while's too), are "'if' takes only a
+// condition; declare 'x' before it", at the ':=', or at the ',' after the
+// first of several names; one with a type (`if x: int = 1; ...`) or in
+// parentheses is still "expected '{'" or "expected ')'". A for whose first
+// expression the body's '{' follows, not '..', goes over that expression's
+// elements; with no iterator named, a name and then anything else but a #load
+// or an '==' before a '{' (`for i 0..9`, `for x in 0..9`) is "expected ':'
+// after the iterator's name, as in for i: 0..9", at what came instead of the
+// ':'; C's own header, a ';' first or in the '(' it begins with (`for (int i
+// = 0; i < 10; i++) {`), is "'for' goes over a range or a sequence, as in for
+// i: 0..9", at its start; anything else is "expected '..' or the loop's '{'",
 // or a #load misplaced (below).
 //
 // `defer S` (spec 6.12) runs S when the block the defer is written in is
