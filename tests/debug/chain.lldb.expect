@@ -1,0 +1,10 @@
+chain`main at chain.rig:12
+-> 12
+putchar(49);
+chain`main at chain.rig:13
+-> 13
+} else {
+chain`main at chain.rig:16
+-> 16
+putchar(10);
+!-> 15

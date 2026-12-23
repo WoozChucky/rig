@@ -349,6 +349,41 @@ RIG_TEST_EXPORT unsigned long long rig_test_five_rects(Rectangle a, Rectangle b,
     return h;
 }
 
+// After seven integers one integer register is left on Apple Silicon, x7,
+// so s, which needs two, goes on the stack whole, and nothing after it may
+// take x7. On Linux the seventh integer is already on the stack.
+RIG_TEST_EXPORT unsigned long long rig_test_seven_then_pair(long long a, long long b, long long c, long long d,
+                                                            long long e, long long f, long long g, S16 s) {
+    unsigned long long h = 0;
+    h = mix(h, a);
+    h = mix(h, b);
+    h = mix(h, c);
+    h = mix(h, d);
+    h = mix(h, e);
+    h = mix(h, f);
+    h = mix(h, g);
+    h = mix(h, s.a);
+    h = mix(h, s.b);
+    return h;
+}
+
+// After six doubles two float registers are left on Apple Silicon, so v, a
+// struct of three floats C passes in three of them, goes on the stack whole.
+RIG_TEST_EXPORT unsigned long long rig_test_six_doubles_then_vector3(double a, double b, double c, double d,
+                                                                     double e, double f, Vector3 v) {
+    double all[] = {a, b, c, d, e, f, v.x, v.y, v.z};
+    unsigned long long h = 0;
+    for (int k = 0; k < 9; k++) h = mix(h, (long long)(all[k] * 2));
+    return h;
+}
+
+// Integers narrower than 32 bits, widened by whoever C's convention says:
+// the caller on Linux and Apple Silicon. 0 when one arrives changed.
+RIG_TEST_EXPORT short rig_test_narrow(signed char a, short b, unsigned char c) {
+    if (a != -5 || b != -300 || c != 255) return 0;
+    return (short)(a + b + c);
+}
+
 // A struct before C's `...` is a fixed parameter like any other: on Linux
 // in xmm0, on Windows in rcx. The variadic arguments are left unread.
 RIG_TEST_EXPORT int rig_test_vfix(Vector2 v, const char *s, ...) {

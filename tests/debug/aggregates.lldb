@@ -1,0 +1,48 @@
+breakpoint set --shlib aggregates --name "make"
+run
+expression -- result$
+finish
+expression -- *$0
+breakpoint set --shlib aggregates --name "little"
+continue
+finish
+expression -- l
+breakpoint set --shlib aggregates --name "name"
+continue
+finish
+expression -- w
+breakpoint set --shlib aggregates --name "both"
+continue
+finish
+expression -- b
+breakpoint set --shlib aggregates --name "sum"
+continue
+frame variable --no-locals
+expression -- p->a
+expression -- p->b
+expression -- *p
+expression -- twice(context, 4)
+finish
+breakpoint delete --force
+expression -- sum(context, &q)
+expression -- make(&q, context, 7)
+expression -- q
+expression -- both(&b, context, 4)
+expression -- b
+breakpoint set --file aggregates.rig --line 64
+continue
+expression -- new
+expression -- this
+expression -- twice(context, 3)
+up
+expression -- pairs(&x, &y, context, 3)
+expression -- x
+expression -- y
+expression -- split(&z, context, 4)
+expression -- z
+breakpoint set --shlib aggregates --name "pairs"
+breakpoint set --shlib aggregates --name "split"
+continue
+bt 1
+continue
+bt 1

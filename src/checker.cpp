@@ -4194,7 +4194,8 @@ static String shown_string(Arena *a, String name) {
 // level, its file's scopes in sight), so #scope_file, #scope_module, an
 // import's public names and a taken #if branch's all apply, and must be a
 // library: anything else, or nothing, is "'kernel' isn't a library;
-// declare one with #library or #system_library", at the name. Nothing more
+// declare one with #library, #system_library or, on macOS,
+// #system_framework", at the name. Nothing more
 // is said of a name already said: one two imports both make public
 // (check_said_ambiguous), a declaration the parser gave up on (a broken
 // entry, `x :: #library;`, which keeps its name), or none at all once a
@@ -4219,7 +4220,8 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (!found && (check_said_ambiguous(c, proc->library_pos) || c->lost_a_file)) return;
     if (!found && c->deciding && check_in_a_branch(c, proc->foreign_library, proc->library_pos)) return;
     diag_error(c->diag, proc->library_pos,
-               "'" STR_FMT "' isn't a library; declare one with #library or #system_library",
+               "'" STR_FMT "' isn't a library; declare one with #library, #system_library or, on macOS, "
+               "#system_framework",
                STR_ARG(proc->foreign_library));
 }
 
@@ -4235,6 +4237,11 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // ("'GL/x' can't be a system library's name: it has a slash", the name
 // shown as Rig writes it, shown_string), each at the string, a name with a
 // zero byte saying only that. Any other path is taken, an absolute one too.
+// A framework (#system_framework) is macOS's alone: building for another
+// system, it's "#system_framework declares a framework of macOS; put it in
+// an #if OS == .MACOS", at its name, and nothing else is said of it.
+// Building for macOS, its name is checked as a system library's is ("a
+// framework's name can't be empty").
 // Its written_base is what messages about its files show: PATH joined to the
 // declaring file's path, as a #load's is (load_path), relative when that
 // file's is, and on Windows in its directory's separator, so lib/greet from
@@ -4246,12 +4253,21 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
 // library's procedures doesn't run (spec 7.8).
 static void check_library(Checker *c, Ast_Library *library) {
     s64 errors = c->diag->error_count;
+    if (library->is_framework && (c->file->system ? c->file->system : host_system()) != SYSTEM_MACOS) {
+        diag_error(c->diag, library->pos,
+                   "#system_framework declares a framework of macOS; put it in an #if OS == .MACOS");
+        library->written_base = library->path;
+        library->had_errors = true;
+        return;
+    }
+    const char *what = library->is_framework ? "a framework's name"
+                       : library->is_system  ? "a system library's name"
+                                             : "a library's path";
     if (string_eq(library->name, str("libc"))) {
         diag_error(c->diag, library->pos, "'libc' is the C library's name; a library needs another");
     }
     if (!library->path.count) {
-        diag_error(c->diag, library->path_pos,
-                   library->is_system ? "a system library's name can't be empty" : "a library's path can't be empty");
+        diag_error(c->diag, library->path_pos, "%s can't be empty", what);
     }
     bool slash = false, zero = false;
     for (s64 i = 0; i < library->path.count; i++) {
@@ -4259,12 +4275,10 @@ static void check_library(Checker *c, Ast_Library *library) {
         zero = zero || library->path.data[i] == 0;
     }
     if (zero) {
-        diag_error(c->diag, library->path_pos,
-                   library->is_system ? "a system library's name can't contain a zero byte"
-                                      : "a library's path can't contain a zero byte");
+        diag_error(c->diag, library->path_pos, "%s can't contain a zero byte", what);
     } else if (library->is_system && slash) {
-        diag_error(c->diag, library->path_pos, "'" STR_FMT "' can't be a system library's name: it has a slash",
-                   STR_ARG(shown_string(c->arena, library->path)));
+        diag_error(c->diag, library->path_pos, "'" STR_FMT "' can't be %s: it has a slash",
+                   STR_ARG(shown_string(c->arena, library->path)), what);
     }
     library->written_base = library->is_system ? library->path
                                                : load_path(c->arena, c->diag->files[library->pos.file].path,
@@ -5561,6 +5575,7 @@ struct Operating_System_Member {
 static const Operating_System_Member OPERATING_SYSTEM_MEMBERS[] = {
     {"WINDOWS", SYSTEM_WINDOWS},
     {"LINUX", SYSTEM_LINUX},
+    {"MACOS", SYSTEM_MACOS},
 };
 
 // The resizable arrays' procedures (spec 3.17), built into the language

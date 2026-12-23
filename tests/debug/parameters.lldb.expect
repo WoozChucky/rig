@@ -1,0 +1,18 @@
+parameters`choose(context=0x
+n=2) at parameters.rig:10
+-> 10
+if n == 1 {
+-> 12
+} else if n == 2 {
+-> 13
+puts("two");
+parameters`say(context=0x
+flag=true) at parameters.rig:19
+-> 19
+if flag {
+(bool) $0 = true
+(bool) $1 = false
+(bool) $2 = false
+the flag was cleared
+!(bool) $2 = true
+!error:

@@ -2,7 +2,7 @@
     "name": "rig-language",
     "displayName": "Rig",
     "description": "The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type (rig lsp), build, run and test commands, debugging, and a Libraries view (rig get, remove, fetch)",
-    "version": "0.18.0",
+    "version": "0.19.0",
     "publisher": "woozchucky",
     "license": "MIT",
     "homepage": "https://woozchucky.github.io/rig/",

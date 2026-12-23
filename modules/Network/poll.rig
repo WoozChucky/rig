@@ -9,18 +9,19 @@
 // when a datagram came; a socket is WRITE when a write would take some of
 // its data, and a connect in progress when it is over, either way.
 //
-// The two systems report a peer's end and an error each its own way, and
-// net_poll gives one meaning on both:
+// The systems report a peer's end and an error each its own way, and
+// net_poll gives one meaning on all of them:
 //
 // - HANG_UP: the peer will send nothing more, as it shut down its writing
 //   side or closed, gracefully or not. It always comes with READ, whether
 //   READ was wanted or not, and the read says which: 0 bytes and NONE for a
 //   graceful end, an error such as RESET otherwise. Linux gives POLLIN for a
 //   peer's half-close and POLLHUP only when both directions are down, so
-//   Linux is asked for POLLRDHUP too; Windows' WSAPoll gives POLLHUP for
-//   either. Both are HANG_UP. A connect that failed is HANG_UP as well (and
-//   WRITE, when wanted): there will be no peer, and tcp_connect_finish says
-//   why. The program's own writing side is untouched by HANG_UP.
+//   Linux is asked for POLLRDHUP too; Windows' WSAPoll and macOS's poll give
+//   POLLHUP for either. All are HANG_UP. A connect that failed is HANG_UP as
+//   well (and WRITE, when wanted): there will be no peer, and
+//   tcp_connect_finish says why. The program's own writing side is untouched
+//   by HANG_UP.
 // - An error the system holds for a socket is not a flag of its own: it is
 //   given by the next call, which a ready flag already leads to. With a
 //   peer's end, it is HANG_UP's (READ, and the read gives it); otherwise it
@@ -29,9 +30,9 @@
 //   unreachable port) is READ, when READ is wanted, and the receive gives
 //   REFUSED. Linux reports such an error as POLLERR, but Windows as
 //   readable for UDP, and Linux's POLLERR goes once the error is taken,
-//   Windows' stays; so a flag of its own couldn't be the same on both. An
+//   Windows' stays; so a flag of its own couldn't be the same on each. An
 //   item that wants neither READ nor WRITE is not told of such an error,
-//   on either system, and the wait goes on: Linux's poll reports POLLERR
+//   on any system, and the wait goes on: Linux's poll reports POLLERR
 //   whatever was asked, and an entry that found only that is left out of
 //   the rest of the wait (a negative descriptor, which poll passes over),
 //   so the other items are waited on as before. That item is told nothing
@@ -265,13 +266,13 @@ HANG_UP_SLEEP_MS :: 10;
 // peer's end came, for a read, or it can't be waited on, which the call
 // after says), TIMED_OUT when the time ran out.
 //
-// The peer's end stays found once it came (Windows' POLLHUP can't be left
-// out, and Linux's POLLRDHUP stays set), so a wait to write that finds only
-// that, and no room to write, would come back at once every time: it is
-// not a reason to write, and the wait goes on in sleeps of
+// The peer's end stays found once it came (Windows' and macOS's POLLHUP
+// can't be left out, and Linux's POLLRDHUP stays set), so a wait to write that
+// finds only that, and no room to write, would come back at once every time:
+// it is not a reason to write, and the wait goes on in sleeps of
 // HANG_UP_SLEEP_MS, looking again after each, until there is room or an
 // error, or the deadline. A failed connect, or a reset, is WRITE as well,
-// on both systems, so it ends the wait.
+// on every system, so it ends the wait.
 wait_for :: (handle: SYSTEM_SOCKET, wants: Poll_Events, deadline: Deadline) -> Net_Error {
     while true {
         ready, error := poll_handle(handle, wants, deadline);

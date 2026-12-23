@@ -10,11 +10,18 @@
 Library_Host library_host_rules(Arena *a) {
     Library_Host host = {};
     host.windows = HOST_IS_WINDOWS;
+    host.macos = HOST_IS_MACOS;
     if (HOST_IS_WINDOWS) {
         host.system_directory = os_system_directory(a);
-    } else {
+    } else if (!HOST_IS_MACOS) {
         host.linux_directories = linux_libc_candidates();
     }
+#ifdef __APPLE__
+    // Without the SDK no system library is found: sdk_error says why, at
+    // each #system_library, and linking says it too.
+    String version = {};
+    if (!macos_sdk(a, &host.sdk, &version, &host.sdk_error)) host.sdk = {};
+#endif
     return host;
 }
 
@@ -81,8 +88,10 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         // ...\modules\foo\lib\foo with no '/' at all.
         String base = path_last_name(written_base, HOST_IS_WINDOWS);
         String directory = string_slice(written_base, 0, written_base.count - base.count);
+        // macOS's are lib/libraylib.a and lib/libraylib.dylib.
         static_name = string_printf(a, STR_FMT "lib" STR_FMT ".a", STR_ARG(directory), STR_ARG(base));
-        dynamic_name = string_printf(a, STR_FMT "lib" STR_FMT ".so", STR_ARG(directory), STR_ARG(base));
+        dynamic_name = string_printf(a, STR_FMT "lib" STR_FMT "%s", STR_ARG(directory), STR_ARG(base),
+                                     host->macos ? ".dylib" : ".so");
     }
     array_add(&files->looked, static_name);
     array_add(&files->looked, dynamic_name);
@@ -106,7 +115,7 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
         // is, its copy saying why with the system's reason (link.cpp), as
         // a #run's loader does.
         bool read = true;
-        files->not_elf = !host->windows && !is_elf_file(dynamic_path, &read) && read;
+        files->not_elf = !host->windows && !host->macos && !is_elf_file(dynamic_path, &read) && read;
         if (!files->not_elf) files->dynamic_file = dynamic_path;
         files->run_file = dynamic_path;
     }
@@ -154,6 +163,18 @@ static String highest_numbered(Arena *a, String directory, String prefix) {
     return best;
 }
 
+// The SDK's stub at `path`, when it's there, as the dynamic file of
+// *files. A #run loads the file the stub's install name names, which dlopen
+// finds in the system's shared cache, though no such file is on disk. A
+// stub that can't be read, or names none, leaves run_file empty, and a #run
+// says so (interp_no_run_file).
+static void take_stub(Arena *a, String path, Library_Files *files) {
+    if (!os_is_file(path)) return;
+    files->dynamic_file = path;
+    String text = {};
+    if (os_read_file(a, path, &text)) files->run_file = tbd_install_name(text);
+}
+
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files) {
     *files = {};
     if (host->windows) {
@@ -167,6 +188,13 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
             files->dynamic_file = path;
             files->run_file = path;
         }
+        return;
+    }
+    if (host->macos) {
+        String file = string_printf(a, "lib" STR_FMT ".tbd", STR_ARG(name));
+        array_add(&files->looked, file);
+        String path = path_join(a, path_join(a, path_join(a, host->sdk, str("usr")), str("lib")), file);
+        if (host->sdk.count) take_stub(a, path, files);
         return;
     }
     String plain = string_printf(a, "lib" STR_FMT ".so", STR_ARG(name));
@@ -195,8 +223,52 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
     }
 }
 
+void system_framework_find(Arena *a, const Library_Host *host, String name, Library_Files *files) {
+    *files = {};
+    array_add(&files->looked, string_printf(a, STR_FMT "/System/Library/Frameworks/" STR_FMT ".framework/" STR_FMT
+                                            ".tbd", STR_ARG(host->sdk), STR_ARG(name), STR_ARG(name)));
+    if (!host->macos || !host->sdk.count) return;
+    String path = host->sdk;
+    const char *directories[] = {"System", "Library", "Frameworks"};
+    for (const char *directory : directories) path = path_join(a, path, str(directory));
+    path = path_join(a, path, string_printf(a, STR_FMT ".framework", STR_ARG(name)));
+    take_stub(a, path_join(a, path, string_printf(a, STR_FMT ".tbd", STR_ARG(name))), files);
+}
+
+String tbd_install_name(String text) {
+    // A stub is YAML, one key to a line; a document's own keys start at
+    // the line's start. Its later documents are the libraries it
+    // re-exports, so the first install-name is its own.
+    static const char key[] = "install-name:";
+    const s64 key_count = (s64)sizeof key - 1;
+    for (s64 at = 0; at < text.count;) {
+        s64 end = at;
+        while (end < text.count && text.data[end] != '\n') end++;
+        String line = string_slice(text, at, end - at);
+        if (line.count >= key_count && memcmp(line.data, key, (size_t)key_count) == 0) {
+            s64 first = key_count, last = line.count;
+            while (first < last && (line.data[first] == ' ' || line.data[first] == '\t')) first++;
+            while (last > first && (line.data[last - 1] == ' ' || line.data[last - 1] == '\t' ||
+                                    line.data[last - 1] == '\r')) {
+                last--;
+            }
+            char quote = (char)line.data[first];
+            if (last - first >= 2 && (quote == '\'' || quote == '"') && line.data[last - 1] == quote) {
+                first++;
+                last--;
+            }
+            return string_slice(line, first, last - first);
+        }
+        at = end + 1;
+    }
+    return {};
+}
+
 String library_looked_text(Arena *a, const Library_Host *host, const Library_Files *files, bool system) {
     String text = string_list(a, files->looked, " and ");
+    if (system && host->macos) {
+        return string_printf(a, STR_FMT " in " STR_FMT "/usr/lib", STR_ARG(text), STR_ARG(host->sdk));
+    }
     if (system && !host->windows) {
         String directories = string_list(a, host->linux_directories, " and ");
         text = string_printf(a, STR_FMT " in " STR_FMT, STR_ARG(text), STR_ARG(directories));
@@ -485,4 +557,74 @@ bool elf_soname(Arena *a, String bytes, String *soname, bool *named) {
         return true;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// A Mach-O dylib's install name. A 64-bit Mach-O starts with MH_MAGIC_64,
+// 0xFEEDFACF, little-endian; its 32-byte header has the number of load
+// commands at 16 and their size at 20, and they follow it, each starting
+// with its cmd and cmdsize. LC_ID_DYLIB (0xD) gives, at 8, the offset of
+// its name in the command. A universal file starts with FAT_MAGIC,
+// 0xCAFEBABE, big-endian, then the number of slices, then a 20-byte
+// fat_arch for each: cputype, cpusubtype, offset, size, align.
+
+static const u64 MACHO_MAGIC_64 = 0xFEEDFACF;
+static const u64 MACHO_FAT_MAGIC = 0xCAFEBABE;
+static const u64 MACHO_CPU_ARM64 = 0x0100000C;
+static const u64 MACHO_LC_ID_DYLIB = 0xD;
+
+// The big-endian u32 at `at` in `bytes`, in *value. False past the end.
+static bool file_number_be32(String bytes, u64 at, u64 *value) {
+    if (at > (u64)bytes.count || (u64)bytes.count - at < 4) return false;
+    *value = (u64)bytes.data[at] << 24 | (u64)bytes.data[at + 1] << 16 | (u64)bytes.data[at + 2] << 8 |
+             (u64)bytes.data[at + 3];
+    return true;
+}
+
+// A thin 64-bit Mach-O's install name (macho_install_name).
+static bool thin_install_name(Arena *a, String bytes, String *name, bool *named) {
+    u64 magic = 0, count = 0, size = 0;
+    if (!file_number(bytes, 0, 4, &magic) || magic != MACHO_MAGIC_64) return false;
+    if (!file_number(bytes, 16, 4, &count) || !file_number(bytes, 20, 4, &size)) return false;
+    if ((u64)bytes.count < 32 || (u64)bytes.count - 32 < size) return false;
+    *name = {};
+    *named = false;
+    u64 at = 32, end = 32 + size;
+    for (u64 i = 0; i < count; i++) {
+        u64 cmd = 0, cmd_size = 0;
+        if (end - at < 8 || !file_number(bytes, at, 4, &cmd) || !file_number(bytes, at + 4, 4, &cmd_size)) {
+            return false;
+        }
+        if (cmd_size < 8 || cmd_size > end - at) return false;
+        if (cmd == MACHO_LC_ID_DYLIB) {
+            u64 offset = 0;
+            String text = {};
+            String command = string_slice(bytes, (s64)at, (s64)cmd_size);
+            if (file_number(command, 8, 4, &offset) && offset >= 12 && file_text(command, offset, &text)) {
+                *name = string_copy(a, text);
+                *named = true;
+            }
+        }
+        at += cmd_size;
+    }
+    return true;
+}
+
+bool macho_install_name(Arena *a, String bytes, String *name, bool *named) {
+    u64 magic = 0;
+    if (!file_number_be32(bytes, 0, &magic)) return false;
+    if (magic != MACHO_FAT_MAGIC) return thin_install_name(a, bytes, name, named);
+    u64 count = 0;
+    if (!file_number_be32(bytes, 4, &count)) return false;
+    for (u64 i = 0; i < count; i++) {
+        u64 entry = 8 + 20 * i, cputype = 0, offset = 0, size = 0;
+        if (!file_number_be32(bytes, entry, &cputype) || !file_number_be32(bytes, entry + 8, &offset) ||
+            !file_number_be32(bytes, entry + 12, &size)) {
+            return false;
+        }
+        if (cputype != MACHO_CPU_ARM64) continue;
+        if (offset > (u64)bytes.count || (u64)bytes.count - offset < size) return false;
+        return thin_install_name(a, string_slice(bytes, (s64)offset, (s64)size), name, named);
+    }
+    return false;
 }

@@ -1,0 +1,6 @@
+# tests/macos-pending: the tests Rig can't pass on macOS yet, read by bin/unit-tests
+# and bin/run-tests on macOS alone (CONTRIBUTING.md, Tests). A line per test:
+# unit NAME for one of bin/unit-tests', test NAME for one of bin/run-tests'.
+# A listed test that fails is PENDING; one that passes fails the run, as
+# does a line naming no test: take such a line off, so the list only
+# shrinks. There is none now.

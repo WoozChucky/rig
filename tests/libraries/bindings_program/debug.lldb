@@ -1,0 +1,6 @@
+breakpoint set --shlib main --name show
+run
+bt 1
+frame variable *value
+frame variable key
+expression value->i

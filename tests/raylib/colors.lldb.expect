@@ -1,0 +1,6 @@
+-> 29
+printf("blue: %g %g %g\n", blue.x, blue.y, blue.z);
+(raylib::Vector3) blue = (x = 240, y = 1, z = 1)
+(raylib::Color) green = (r = '\0', g = '\xff', b = '\0', a = '\xff')
+frame #0:
+colors`main at colors.rig:29

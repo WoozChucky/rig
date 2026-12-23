@@ -256,7 +256,7 @@ struct Lsp_Call_At {
 bool lsp_call_at(const Lsp_Before *b, Lsp_Call_At *out);
 
 // Rig's directives (spec 2.7), with their '#', in the spec's order.
-extern const char *const LSP_DIRECTIVES[21];
+extern const char *const LSP_DIRECTIVES[22];
 
 // Whether `directive` (as LSP_DIRECTIVES writes it) starts a statement or a
 // top-level declaration: #if, #run, #load, #import, #scope_module,

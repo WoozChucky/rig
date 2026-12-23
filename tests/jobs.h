@@ -59,9 +59,10 @@ struct Job {
     Array<s64> needs;   // earlier jobs, by index, that end before it starts
     // What it prints and what it adds to the counts: a SKIP line, then its
     // PASS or FAIL line and the reason, say, with skipped 1 and passed or
-    // failed 1.
+    // failed 1. Pending counts the tests tests/macos-pending lists that
+    // still fail (pending.h), on macOS.
     Array<u8> text;
-    s64 passed, failed, skipped;
+    s64 passed, failed, skipped, pending;
     // The changes it made to its programs' environment (job_variable_set),
     // in the order made, their strings in its arena: what
     // os_child_environment gives the programs it starts while it runs.
@@ -95,7 +96,7 @@ void job_need(Job_List *list, s64 job, s64 needed);
 void job_print(Job *job, const char *format, ...) __attribute__((format(printf, 2, 3)));
 
 struct Job_Counts {
-    s64 passed, failed, skipped;
+    s64 passed, failed, skipped, pending;
 };
 
 // Runs every job of the list with `workers` threads (at most one a job;

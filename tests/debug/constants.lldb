@@ -1,0 +1,36 @@
+breakpoint set --file constants.rig --line 21
+breakpoint set --file constants.rig --line 30
+breakpoint set --file constants.rig --line 33
+breakpoint set --file constants.rig --line 36
+breakpoint set --file constants.rig --line 38
+run
+expression -- LIMIT
+expression -- RATIO
+expression -- SMALL
+expression -- READY
+expression -- NAME
+expression -- ORIGIN
+expression -- PRIMES
+expression -- GREETING
+expression -- STEP
+expression -- HALF
+expression -- RATE
+expression -- DONE
+expression -- LABEL
+expression -- CORNER
+expression -- TIME_TEXT_MAX
+expression -- HEAP_ALLOCATOR
+continue
+expression -- LIMIT
+expression -- NAME
+continue
+expression -- LIMIT
+expression -- NAME
+frame variable --no-args
+continue
+expression -- LIMIT
+expression -- NAME
+continue
+expression -- LIMIT
+expression -- TAIL
+expression -- DROP

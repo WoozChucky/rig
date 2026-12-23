@@ -10,7 +10,7 @@
 // difference of two times is an int of nanoseconds too.
 //
 // The clock is C17's timespec_get with TIME_UTC (libc.rig), the one clock
-// C17 gives in nanoseconds on both systems. It is the wall clock, and C17
+// C17 gives in nanoseconds on every system. It is the wall clock, and C17
 // has no monotonic one, so a timer measures by it too: when the system's
 // clock is set back while a timer runs, the timer gives less than the time
 // that passed, even a negative time, and nothing here hides that.
@@ -20,11 +20,11 @@
 // seconds, as POSIX and timespec_get count them).
 //
 // sleep_milliseconds sleeps by each system's own call, kernel32's Sleep on
-// Windows and nanosleep on Linux (libc.rig's per-system part), and not by
-// C17's thrd_sleep (<threads.h>, optional): it is on both systems, but
-// MSVC's <threads.h> defines it only inline, over the Visual C++ runtime's
-// _thrd_sleep64, which the compiler doesn't link it to and the interpreter
-// doesn't find.
+// Windows and nanosleep on Linux and macOS (libc.rig's per-system part), and
+// not by C17's thrd_sleep (<threads.h>, optional): it is on Windows and
+// Linux, but macOS has none, and MSVC's <threads.h> defines it only inline,
+// over the Visual C++ runtime's _thrd_sleep64, which the compiler doesn't
+// link it to and the interpreter doesn't find.
 #load "libc.rig";
 #load "numbers.rig";
 
@@ -208,18 +208,19 @@ format_time :: (calendar: Calendar, buffer: []u8) -> string {
     return written;
 }
 
-// Sleeps for ms milliseconds. On Linux it is at least that long, and the
-// system may wake the program later. On Windows it is about that long:
-// Sleep works in the system's clock ticks, about 15.6 ms apart, so it may
-// wake the program up to a tick early, or later, as its documentation
+// Sleeps for ms milliseconds. On Linux and macOS it is at least that long,
+// and the system may wake the program later. On Windows it is about that
+// long: Sleep works in the system's clock ticks, about 15.6 ms apart, so it
+// may wake the program up to a tick early, or later, as its documentation
 // says. An ms of 0 or less returns at once and calls nothing.
 //
 // Windows' Sleep takes a DWORD, whose largest, 0xFFFFFFFF, is INFINITE, a
 // sleep that never ends, so the time is slept in pieces of at most
-// 2^31 - 1 ms each, and INFINITE is never passed. Linux's nanosleep takes
-// whole seconds and the nanoseconds after them, below 10^9, with padding 0
-// (C_Timespec's comment says why); when a signal wakes it before the time
-// is up, it gives -1 and writes the time left, which is slept in turn.
+// 2^31 - 1 ms each, and INFINITE is never passed. Linux's and macOS's
+// nanosleep takes whole seconds and the nanoseconds after them, below 10^9,
+// with padding 0 (C_Timespec's comment says why); when a signal wakes it
+// before the time is up, it gives -1 and writes the time left, which is
+// slept in turn.
 sleep_milliseconds :: (ms: int) {
     if ms <= 0 { return; }
     #if OS == .WINDOWS {

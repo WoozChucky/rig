@@ -250,7 +250,7 @@ struct Harness_Read {
 // `chosen` the tests of the file the run chose, 4 unless said.
 static Harness_Read harness_read(Arena *a, s32 exit_code, const char *out, bool timed_out, s64 chosen = 4) {
     Job job = {};
-    Process_Result result = {exit_code, str(out), {}, timed_out};
+    Process_Result result = {exit_code, str(out), {}, timed_out, false};
     file_job_result(&job, a, "x.cpp", chosen, result);
     Harness_Read read = {string_copy(a, {job.text.data, job.text.count}), job.passed, job.failed, job.skipped};
     array_free(&job.text);

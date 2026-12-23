@@ -1,22 +1,25 @@
 // Structs whose bit-field runs no one field lays out as C does, bound with
 // each run split into one field per C storage unit (spec 10.10): rig
-// bindings writes split.h's on each system, split_windows.rig on Windows
-// and split_linux.rig on Linux, and the runner makes the host's again and
-// compares it with the one committed here. The program loads the one of
-// the system it's built for (spec 4.9), checks each struct's size and
-// alignment against C's, and passes ShortThenInt both ways, by pointer and
-// while compiling too, ThreeUnits both ways, and FloatThenLong by pointer,
-// through the library's dynamic file (spec 7.6, 10.8). It reads the
-// bit-fields C wrote by masking each piece's _bitfields_N, as a program
-// does (spec 10.10), and writes ShortThenInt's and ThreeUnits' so for C to
-// read: each piece starts at its bit-fields' unit in C, so both give C's
-// values. ftl_take isn't called: Linux's bindings skip it, as System V's C
-// passes FloatThenLong's first eightbyte as a float alone, and Rig would
-// pass it as an integer.
+// bindings writes split.h's on each system, split_windows.rig on Windows,
+// split_linux.rig on Linux and split_macos.rig on macOS, and the runner
+// makes the host's again and compares it with the one committed here. The
+// program loads the one of the system it's built for (spec 4.9), checks each
+// struct's size and alignment against C's, and passes ShortThenInt both
+// ways, by pointer and while compiling too, ThreeUnits both ways, and
+// FloatThenLong by pointer, through the library's dynamic file (spec 7.6,
+// 10.8). It reads the bit-fields C wrote by masking each piece's
+// _bitfields_N, as a program does (spec 10.10), and writes ShortThenInt's
+// and ThreeUnits' so for C to read: each piece starts at its bit-fields'
+// unit in C, so both give C's values. ftl_take isn't called on Linux, whose
+// bindings skip it: System V's C passes FloatThenLong's first eightbyte as a
+// float alone, and Rig would pass it as an integer, as Windows' C and
+// arm64's do.
 split :: #library "lib/split";
 
 #if OS == .WINDOWS {
     #load "split_windows.rig";
+} else #if OS == .MACOS {
+    #load "split_macos.rig";
 } else {
     #load "split_linux.rig";
 }
@@ -51,6 +54,11 @@ main :: () {
     f: FloatThenLong;
     ftl_set(*f, 2.0, 123456789);
     printf("ftl %lld\n", ftl_read(*f));
+    taken := ftl_read(*f);
+    #if OS != .LINUX {
+        taken = ftl_take(f);
+    }
+    printf("ftl %lld, by value\n", taken);
 
     // Each bit-field from the low bits of the piece that holds it.
     printf("sti's a %d and b %d, read in Rig\n", cast(s32) (v._bitfields_0[0] & 3),

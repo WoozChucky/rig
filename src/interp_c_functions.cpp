@@ -232,10 +232,13 @@ static const Interp_C_Function INTERP_C_FUNCTIONS[] = {
 #include <pthread.h>
 
 // What libc_nonshared.a links in statically, which libc.so.6 doesn't
-// export (see the top): two C17 functions and one of POSIX's.
+// export (see the top): two C17 functions and one of POSIX's. macOS's
+// libSystem exports all it has, and has no at_quick_exit.
 static const Interp_C_Function INTERP_C_FUNCTIONS[] = {
     INTERP_C(atexit),
+#ifndef __APPLE__
     INTERP_C(at_quick_exit),
+#endif
     INTERP_C(pthread_atfork),
 };
 

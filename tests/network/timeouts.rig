@@ -1,5 +1,5 @@
 // Network's timeouts over the loopback interface: a read and a write that
-// run out of time give TIMED_OUT, on both systems, and the stream goes on
+// run out of time give TIMED_OUT, on every system, and the stream goes on
 // working; an accept and a UDP receive take the read timeout too; how a
 // timeout and non-blocking mode meet; the values that are refused or cut;
 // and a connect's own timeout, against a listener whose queue is full
@@ -10,7 +10,8 @@
 
 // setsockopt, for the system's own SO_RCVTIMEO, which Network never sets
 // but a test does, to see whether a socket is blocking (waits_to_read); and
-// on Linux getrlimit and setrlimit, to let a test have more descriptors.
+// on Linux and macOS getrlimit and setrlimit, to let a test have more
+// descriptors.
 #if OS == .WINDOWS {
     winsock :: #system_library "ws2_32";
     test_setsockopt :: (socket: u64, level: s32, name: s32, value: *void, length: s32) -> s32 #foreign winsock "setsockopt";
@@ -23,7 +24,15 @@
     }
     test_getrlimit :: (resource: s32, limit: *Test_Limit) -> s32 #foreign libc "getrlimit";
     test_setrlimit :: (resource: s32, limit: *Test_Limit) -> s32 #foreign libc "setrlimit";
-    TEST_RLIMIT_NOFILE :: 7;
+    #if OS == .MACOS {
+        TEST_SOL_SOCKET :: 0xffff;
+        TEST_SO_RCVTIMEO :: 0x1006;
+        TEST_RLIMIT_NOFILE :: 8;
+    } else {
+        TEST_SOL_SOCKET :: 1;
+        TEST_SO_RCVTIMEO :: 20;
+        TEST_RLIMIT_NOFILE :: 7;
+    }
 }
 
 // Whether a read on stream with nothing to read waits, as a blocking
@@ -40,7 +49,7 @@ waits_to_read :: (t: *Test_State, stream: Tcp_Stream) -> bool {
         // struct timeval: seconds and microseconds.
         time: [2]s64;
         time[1] = 300000;
-        expect_equal(t, test_setsockopt(handle, 1, 20, *time[0], 16), 0);
+        expect_equal(t, test_setsockopt(handle, TEST_SOL_SOCKET, TEST_SO_RCVTIMEO, *time[0], 16), 0);
     }
     buffer: [8]u8;
     timer := timer_start();
@@ -164,8 +173,15 @@ test_write_timeout :: (t: *Test_State) #test {
     expect(t, elapsed_ms(timer) >= 100, "the last write waited the 100 ms");
     expect(t, total > 0, "some was written first");
 
-    // stream_write_all stops at the timeout too.
-    expect_equal(t, stream_write_all(client, view_of(*data[0], 65536)), Net_Error.TIMED_OUT);
+    // stream_write_all stops at the timeout too. macOS finds more room once
+    // the stream has waited, so it may take a few calls to get there.
+    error = .NONE;
+    tries = 0;
+    while error == .NONE && tries < 100 {
+        error = stream_write_all(client, view_of(*data[0], 65536));
+        tries += 1;
+    }
+    expect_equal(t, error, Net_Error.TIMED_OUT);
 
     // The peer reads all there is, and writing goes on.
     expect_equal(t, set_read_timeout(server.socket, 200), Net_Error.NONE);
@@ -188,7 +204,7 @@ test_write_timeout :: (t: *Test_State) #test {
 
 // A peer that shut down its writing side and doesn't read: its end is
 // always there to be found, so the wait for room to write can't block on
-// it, and still a write runs out of time, on both systems, and not after
+// it, and still a write runs out of time, on every system, and not after
 // long, and so does stream_write_all.
 test_write_timeout_after_peer_shutdown :: (t: *Test_State) #test {
     listener: Tcp_Listener;
@@ -215,8 +231,15 @@ test_write_timeout_after_peer_shutdown :: (t: *Test_State) #test {
     expect_equal(t, error, Net_Error.TIMED_OUT);
     expect_in_range(t, elapsed_ms(timer), 100, 2000);
 
-    timer = timer_start();
-    expect_equal(t, stream_write_all(server, view_of(*data[0], 65536)), Net_Error.TIMED_OUT);
+    // As in test_write_timeout, macOS may find more room first.
+    error = .NONE;
+    tries = 0;
+    while error == .NONE && tries < 100 {
+        timer = timer_start();
+        error = stream_write_all(server, view_of(*data[0], 65536));
+        tries += 1;
+    }
+    expect_equal(t, error, Net_Error.TIMED_OUT);
     expect_in_range(t, elapsed_ms(timer), 100, 2000);
 }
 

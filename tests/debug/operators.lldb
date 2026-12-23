@@ -1,0 +1,27 @@
+image lookup --regex --name "^operator-\(Vec\(2\), Vec\(2\)\)$" operators
+image lookup --regex --name "^operator\+=\(\*Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator\+\(Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator\*\(Vec2, int\)$" operators
+image lookup --regex --name "^operator<\(Vec2, Vec2\)$" operators
+image lookup --regex --name "^operator-\(Vec2, \[2\]int\)$" operators
+breakpoint set --shlib operators --func-regex "^operator\*\(Vec2, int\)$"
+run
+image lookup --address `$pc`
+bt 2
+frame variable --no-locals
+expression -- *v
+breakpoint delete --force
+breakpoint set --shlib operators --func-regex "^operator<\(Vec2, Vec2\)$"
+continue
+image lookup --address `$pc`
+breakpoint delete --force
+breakpoint set --shlib operators --func-regex "^operator-\(Vec\(2\), Vec\(2\)\)$"
+breakpoint set --shlib operators --func-regex "^operator\+=\(\*Vec2, Vec2\)$"
+breakpoint set --shlib operators --func-regex "^operator-\(Vec2, \[2\]int\)$"
+continue
+image lookup --address `$pc`
+continue
+image lookup --address `$pc`
+continue
+image lookup --address `$pc`
+continue

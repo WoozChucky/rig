@@ -19,14 +19,14 @@ main :: () {
 }
 ```
 
-raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`. OpenGL is loaded when the window opens. Sound is loaded when `InitAudioDevice` is called: on Linux it needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has. Without either, raylib plays to a silent device, and `IsAudioDeviceReady()` is still true.
+raylib's window is GLFW's, with OpenGL 3.3: on Windows, Win32's and Windows' own OpenGL; on Linux, X11's, through an X server (XWayland on a Wayland desktop), with the system's `libGL.so.1` and `libX11.so.6`; on macOS, Cocoa's and macOS's own OpenGL. OpenGL is loaded when the window opens. Sound is loaded when `InitAudioDevice` is called: on Linux it needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has. Without either, raylib plays to a silent device, and `IsAudioDeviceReady()` is still true. On macOS it is the system's CoreAudio.
 
 ## Static or dynamic
 
-The library is `raylib :: #library "lib/raylib";` (spec 7.6), the files in `lib/` beside `module.rig`: `raylib.lib` and `raylib.dll` on Windows, `libraylib.a` and `libraylib.so` on Linux.
+The library is `raylib :: #library "lib/raylib";` (spec 7.6), the files in `lib/` beside `module.rig`: `raylib.lib` and `raylib.dll` on Windows, `libraylib.a` and `libraylib.so` on Linux, `libraylib.a` and `libraylib.dylib` on macOS.
 
-- `rig build game.rig` links raylib statically, so the program needs nothing beside it. On Windows it imports only system DLLs (`user32`, `gdi32`, `winmm`, `shell32`, and the C runtime's `ucrtbase` and `kernel32`), nothing of Visual Studio or the Windows SDK.
-- `rig build game.rig --dynamic raylib` links the dynamic library instead, and copies it next to the program: `raylib.dll` on Windows, `libraylib.so.620` on Linux, the name the program asks the loader for (its SONAME, raylib's API version), where the program finds it by its `RUNPATH` of `$ORIGIN` (spec 10.6). Ship the program with that file beside it.
+- `rig build game.rig` links raylib statically, so the program needs nothing beside it. On Windows it imports only system DLLs (`user32`, `gdi32`, `winmm`, `shell32`, and the C runtime's `ucrtbase` and `kernel32`), nothing of Visual Studio or the Windows SDK, and on macOS only the system's frameworks and libraries.
+- `rig build game.rig --dynamic raylib` links the dynamic library instead, and copies it next to the program: `raylib.dll` on Windows, `libraylib.so.620` on Linux, the name the program asks the loader for (its SONAME, raylib's API version), where the program finds it by its `RUNPATH` of `$ORIGIN`, and `libraylib.dylib` on macOS, by its rpath of `@executable_path` (spec 10.6). Ship the program with that file beside it.
 - A build program's workspace does the same with its build options: `o.dynamic = string.["raylib"];` (spec 7.9).
 
 ## `#run`
@@ -43,9 +43,9 @@ A function that needs a window, or the OpenGL context one makes, would open it w
 
 ## Its names
 
-The module's public names are `raylib.h`'s, as `rig bindings` writes them (spec 10.10), in `raylib_windows.rig` and `raylib_linux.rig`: the structs (`Color`, `Vector2`, `Rectangle`, `Camera3D`, ...), the enums, with each member also a constant of its own (`KEY_SPACE`, `FLAG_WINDOW_RESIZABLE`), the colours and the other macros' constants (`RED`, `RAYWHITE`, `PI`), and the 618 functions, each with C's types, an `int` as `s32` (so `IsKeyDown(KEY_SPACE)`, as in C). Two declarations are left out: `TraceLogCallback`, the type of a callback that takes a `va_list`, which Rig can't pass, and `SetTraceLogCallback`, which takes one; the files' header comments list them, with the macros left out. And `raylib`, the library itself, is public, so a program may declare others of its exports, such as rlgl's, `rlDrawRenderBatchActive :: () #foreign raylib;`.
+The module's public names are `raylib.h`'s, as `rig bindings` writes them (spec 10.10), in `raylib_windows.rig`, `raylib_linux.rig` and `raylib_macos.rig`: the structs (`Color`, `Vector2`, `Rectangle`, `Camera3D`, ...), the enums, with each member also a constant of its own (`KEY_SPACE`, `FLAG_WINDOW_RESIZABLE`), the colours and the other macros' constants (`RED`, `RAYWHITE`, `PI`), and the 618 functions, each with C's types, an `int` as `s32` (so `IsKeyDown(KEY_SPACE)`, as in C). Two declarations are left out: `TraceLogCallback`, the type of a callback that takes a `va_list`, which Rig can't pass, and `SetTraceLogCallback`, which takes one; the files' header comments list them, with the macros left out. And `raylib`, the library itself, is public, so a program may declare others of its exports, such as rlgl's, `rlDrawRenderBatchActive :: () #foreign raylib;`.
 
-The system libraries raylib calls (`opengl32`, `gdi32`, `winmm`, `user32` and `shell32` on Windows; `GL`, `X11`, `m`, `pthread`, `dl` and `rt` on Linux) are the module's own, `#scope_module`: a program doesn't see them.
+The system libraries raylib calls (`opengl32`, `gdi32`, `winmm`, `user32` and `shell32` on Windows; `GL`, `X11`, `m`, `pthread`, `dl` and `rt` on Linux; the frameworks `Cocoa`, `IOKit`, `QuartzCore`, `CoreVideo` and `OpenGL` on macOS) are the module's own, `#scope_module`: a program doesn't see them.
 
 ### With Basic
 
@@ -68,14 +68,15 @@ The release archives carry `lib/`. In a checkout of Rig's repository, `scripts\g
 
 ## The bindings
 
-`raylib_windows.rig` and `raylib_linux.rig` are written by `rig bindings` from `raylib.h`, raylib 6.2's own, with `raylib.options`; never edit them. They're two files because raylib.h's `GetFileModTime` returns a `long`, which is 4 bytes on Windows and 8 on Linux: it's `s32` in one and `s64` in the other; besides that, only the `--target` their header comments name differs. `module.rig` loads the one for the system it's built for. Both are written on either system, since clang reads the header as the system `--target` names would (spec 10.10). From this directory:
+`raylib_windows.rig`, `raylib_linux.rig` and `raylib_macos.rig` are written by `rig bindings` from `raylib.h`, raylib 6.2's own, with `raylib.options`; never edit them. They're one file a system because raylib.h's `GetFileModTime` returns a `long`, which is 4 bytes on Windows and 8 on Linux and macOS: it's `s32` in the first and `s64` in the others; besides that, only the `--target` their header comments name differs. `module.rig` loads the one for the system it's built for. Each is written on any system, since clang reads the header as the system `--target` names would (spec 10.10). From this directory:
 
 ```text
 rig bindings raylib.h -o raylib_windows.rig --library raylib --options raylib.options -- -nostdlibinc --target=x86_64-pc-windows-msvc
 rig bindings raylib.h -o raylib_linux.rig   --library raylib --options raylib.options -- -nostdlibinc --target=x86_64-pc-linux-gnu
+rig bindings raylib.h -o raylib_macos.rig   --library raylib --options raylib.options -- -nostdlibinc --target=arm64-apple-macos14.0
 ```
 
-`-nostdlibinc` keeps the system's own headers out: raylib.h needs only clang's, beside `rig`. Run them again after a change to `rig bindings`, to `raylib.options` or to `raylib.h`, and commit what they write. The tests (`bin/run-tests`, on both systems and in CI) write both files the same way and compare them with these, byte for byte, but for the version on the first line, which a release changes: a difference fails, naming its first line.
+`-nostdlibinc` keeps the system's own headers out: raylib.h needs only clang's, beside `rig`. Run them again after a change to `rig bindings`, to `raylib.options` or to `raylib.h`, and commit what they write. The tests (`bin/run-tests`, on every system and in CI) write the files the same way and compare them with these, byte for byte, but for the version on the first line, which a release changes: a difference fails, naming its first line.
 
 ## Licence
 

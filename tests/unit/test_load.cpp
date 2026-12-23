@@ -423,8 +423,9 @@ TEST(load_missing_file_by_absolute_path) {
 TEST(load_missing_file_in_another_case) {
     // A missing file, known by its path, is one file under names that differ
     // in case alone on Windows, where a name's case doesn't matter, whatever
-    // the letters: NOPE.RIG is nope.rig, and Ä.rig is ä.rig. On Linux, where
-    // it does, they're four files, each reported.
+    // the letters: NOPE.RIG is nope.rig, and Ä.rig is ä.rig, as on a macOS
+    // volume that ignores case. On Linux, where it does, they're four files,
+    // each reported.
     Arena a = arena_make();
     Diagnostics d = {};
     String dir = load_test_directory(&a, "load_missing_file_in_another_case");
@@ -432,21 +433,21 @@ TEST(load_missing_file_in_another_case) {
                  "#load \"nope.rig\";\n#load \"NOPE.RIG\";\n#load \"\xC3\x84.rig\";\n#load \"\xC3\xA4.rig\";\n");
     load_main(&a, &d, dir);
     CHECK_EQ(d.files.count, 1);
-#ifdef _WIN32
-    CHECK_EQ(d.messages.count, 2);
-    if (d.messages.count == 2) {
-        check_cannot_read(&a, &d.messages[0], 0, 1, 7, str(in_directory(&a, dir, "nope.rig")));
-        check_cannot_read(&a, &d.messages[1], 0, 3, 7, str(in_directory(&a, dir, "\xC3\x84.rig")));
+    if (os_folds_case(dir)) {
+        CHECK_EQ(d.messages.count, 2);
+        if (d.messages.count == 2) {
+            check_cannot_read(&a, &d.messages[0], 0, 1, 7, str(in_directory(&a, dir, "nope.rig")));
+            check_cannot_read(&a, &d.messages[1], 0, 3, 7, str(in_directory(&a, dir, "\xC3\x84.rig")));
+        }
+    } else {
+        CHECK_EQ(d.messages.count, 4);
+        if (d.messages.count == 4) {
+            check_cannot_read(&a, &d.messages[0], 0, 1, 7, str(in_directory(&a, dir, "nope.rig")));
+            check_cannot_read(&a, &d.messages[1], 0, 2, 7, str(in_directory(&a, dir, "NOPE.RIG")));
+            check_cannot_read(&a, &d.messages[2], 0, 3, 7, str(in_directory(&a, dir, "\xC3\x84.rig")));
+            check_cannot_read(&a, &d.messages[3], 0, 4, 7, str(in_directory(&a, dir, "\xC3\xA4.rig")));
+        }
     }
-#else
-    CHECK_EQ(d.messages.count, 4);
-    if (d.messages.count == 4) {
-        check_cannot_read(&a, &d.messages[0], 0, 1, 7, str(in_directory(&a, dir, "nope.rig")));
-        check_cannot_read(&a, &d.messages[1], 0, 2, 7, str(in_directory(&a, dir, "NOPE.RIG")));
-        check_cannot_read(&a, &d.messages[2], 0, 3, 7, str(in_directory(&a, dir, "\xC3\x84.rig")));
-        check_cannot_read(&a, &d.messages[3], 0, 4, 7, str(in_directory(&a, dir, "\xC3\xA4.rig")));
-    }
-#endif
     diag_free(&d);
     arena_free(&a);
 }
@@ -813,7 +814,14 @@ TEST(load_same_file_by_identity) {
     // a.rig and has its id.
     CHECK(load_same_file(through_nosub, a_rig));
 #else
-    CHECK(!load_same_file(str(in_directory(&a, dir, "A.RIG")), a_rig));
+    // On a volume that ignores case, macOS's by default, A.RIG is a.rig,
+    // by its id, and GONE.RIG is gone.rig, by its folded path.
+    if (os_folds_case(dir)) {
+        CHECK(load_same_file(str(in_directory(&a, dir, "A.RIG")), a_rig));
+        CHECK(load_same_file(str(in_directory(&a, dir, "GONE.RIG")), gone));
+    } else {
+        CHECK(!load_same_file(str(in_directory(&a, dir, "A.RIG")), a_rig));
+    }
     // The system resolves nosub/.. through nosub, so that path has no id
     // while a.rig has one: they aren't one file.
     CHECK(!load_same_file(through_nosub, a_rig));
@@ -923,6 +931,13 @@ static void check_another_spelling(Arena *a, String dir, bool on_disk) {
     Ast_File *tree = load_main_with_stdin_for(a, &d, dir, upper, STDIN_H, &reached);
     check_h_from_stdin(a, &d, dir, tree, reached);
 #else
+    if (os_folds_case(dir)) {
+        // On a volume that ignores case, macOS's by default, H.RIG is h.rig.
+        Ast_File *tree = load_main_with_stdin_for(a, &d, dir, str(in_directory(a, dir, "H.RIG")), STDIN_H, &reached);
+        check_h_from_stdin(a, &d, dir, tree, reached);
+        diag_free(&d);
+        return;
+    }
     // A name's case matters: H.RIG isn't h.rig, which is read from the disk,
     // or isn't there to be read.
     load_main_with_stdin_for(a, &d, dir, str(in_directory(a, dir, "H.RIG")), STDIN_H, &reached);
@@ -2662,9 +2677,9 @@ TEST(stdin_for_in_a_chain_of_10000_arms) {
     String dir = load_test_directory(&a, "stdin_for_in_a_chain_of_10000_arms");
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
+    at += test_sprintf(at, "N :: %lld;\n", (long long)(ARMS - 1));
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "%s#if N == %lld { %s }\n", i ? "else " : "", (long long)i,
+        at += test_sprintf(at, "%s#if N == %lld { %s }\n", i ? "else " : "", (long long)i,
                       i == ARMS - 2 ? "#load \"l.rig\";" : "");
     }
     Diagnostics d = {};

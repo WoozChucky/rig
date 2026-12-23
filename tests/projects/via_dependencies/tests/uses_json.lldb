@@ -1,0 +1,8 @@
+breakpoint set --shlib uses_json --name utf8_length
+run
+source info
+bt
+up
+source info
+up
+source info

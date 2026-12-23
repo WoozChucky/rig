@@ -573,7 +573,7 @@ tprint :: (format: string, args: ..Any) -> string {
 // standard error isn't, so C's streams are flushed first, as the runtime
 // flushes them before a runtime error (spec 8.1). Then the bytes go to
 // descriptor 2 with c_write (libc.rig), the call the runtime writes a
-// runtime error with (spec 10.5), on both systems. Not through C's stderr:
+// runtime error with (spec 10.5), on every system. Not through C's stderr:
 // on Windows it is a call, __acrt_iob_func(2), but in glibc a data symbol,
 // which #foreign can't declare, and a second stream over descriptor 2
 // (fdopen's) would have a buffer of its own to keep and flush.
@@ -581,9 +581,9 @@ tprint :: (format: string, args: ..Any) -> string {
 // The bytes go in calls of at most 2^30 bytes, since Windows' count and
 // result are 32 bits, each going on from where the last stopped, as a call
 // may write fewer bytes than it was given. When one writes none or fails,
-// the rest is dropped: there's nowhere left to say so. On Linux a call a
-// signal stopped before it wrote anything (C_EINTR) is made again, and
-// isn't a failure. An empty string, or a zeroed one, writes nothing,
+// the rest is dropped: there's nowhere left to say so. On Linux and macOS a
+// call a signal stopped before it wrote anything (C_EINTR) is made again,
+// and isn't a failure. An empty string, or a zeroed one, writes nothing,
 // though C's streams are flushed all the same.
 print_error_string :: (s: string) {
     c_fflush(null);

@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/WoozChucky/rig/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WoozChucky/rig/actions/workflows/ci.yml) [![docs](https://github.com/WoozChucky/rig/actions/workflows/docs.yml/badge.svg?branch=main)](https://woozchucky.github.io/rig/) [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-A compiled systems programming language for 64-bit Windows and Linux.
+A compiled systems programming language for Windows and Linux on x86-64 and macOS on Apple Silicon.
 
 **Documentation: [woozchucky.github.io/rig](https://woozchucky.github.io/rig/)**, the language specification, searchable.
 
@@ -14,7 +14,7 @@ One command installs Rig for your user. It needs no administrator rights.
 
 1. Run the command for your system.
 
-   **Linux** (x86-64), in a terminal:
+   **Linux** (x86-64) and **macOS** (14 or later, on Apple Silicon, with Apple's Command Line Tools: `xcode-select --install`), in a terminal:
 
    ```sh
    curl -fsSL https://woozchucky.github.io/rig/install.sh | sh
@@ -83,14 +83,14 @@ total 20, dearest: cheese
 
 ## Features
 
-- **Native:** compiled ahead of time through LLVM to executables for Windows x64 and Linux x86-64, with no garbage collector or virtual machine.
+- **Native:** compiled ahead of time through LLVM to executables for Windows x64, Linux x86-64 and macOS on Apple Silicon, with no garbage collector or virtual machine.
 - **C's layout and calls:** structs, unions, tagged unions and enums laid out as C lays them out and passed to and from C by value, with C functions called directly with `#foreign`, from the C runtime or a module's own C libraries (`#library`).
 - **C bindings:** `rig bindings raylib.h -o raylib.rig --library raylib` writes a C header's declarations as Rig, through the libclang that ships with Rig.
 - **raylib:** `#import "raylib";` opens a window: raylib 6.2 ships with Rig, built from source, with bindings written by `rig bindings` ([examples/raylib_window.rig](examples/raylib_window.rig)).
-- **Network:** `#import "Network";` gives a program sockets, the same on Windows and Linux: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and `net_poll` to wait on many sockets at once, with errors returned as a `Net_Error` and never printed ([its README](modules/Network/README.md)). TLS and HTTP are left to modules of their own.
+- **Network:** `#import "Network";` gives a program sockets, the same on Windows, Linux and macOS: IPv4 and IPv6 addresses, name lookup, TCP, UDP, and `net_poll` to wait on many sockets at once, with errors returned as a `Net_Error` and never printed ([its README](modules/Network/README.md)). TLS and HTTP are left to modules of their own.
 - **Encoding:** `#import "Encoding";` turns bytes into base64, URL-safe base64 and hex, and back, refusing text that isn't well formed ([its README](modules/Encoding/README.md)).
-- **Dynamic:** `#import "Dynamic";` loads a C library while the program runs, a plugin say, and finds its functions by name, the same on Windows and Linux ([its README](modules/Dynamic/README.md)).
-- **Threads:** `#import "Threads";` starts and joins the system's threads, with mutexes, condition variables and thread-local storage, the same on Windows and Linux ([its README](modules/Threads/README.md)).
+- **Dynamic:** `#import "Dynamic";` loads a C library while the program runs, a plugin say, and finds its functions by name, the same on Windows, Linux and macOS ([its README](modules/Dynamic/README.md)).
+- **Threads:** `#import "Threads";` starts and joins the system's threads, with mutexes, condition variables and thread-local storage, the same on Windows, Linux and macOS ([its README](modules/Threads/README.md)).
 - **Generics:** procedures with `$T` and constant `$N` parameters, and structs with parameters, `Map(string, int)`, each compiled once per set of types and values, with `#modify` to check or change those first; type aliases; and types written where values go.
 - **A generic library:** Basic's hash tables are typed by key and value, `Table(string, int)`, its `sort` and `binary_search` take any view, and `min`, `max`, `sqrt` and the rest of its maths serve every type they fit.
 - **Operators for your own types:** `operator + :: (a: Vec2, b: Vec2) -> Vec2 { ... }` on structs, unions and enums, generic ones too, with `#symmetric` for either order.
@@ -100,7 +100,7 @@ total 20, dearest: cheese
 - **Programs and modules:** several files with `#load`, modules with `#import` and scopes of their own, a project's own `modules/`, conditional compilation with `#if`.
 - **Libraries:** `rig get https://github.com/OWNER/REPO@TAG` locks a library and its own dependencies in `rig.lock` by their files' checksums, `rig fetch` fills the cache over HTTPS, `rig vendor` copies them into the project, and builds stay offline. The first libraries in repositories of their own are [rig-json](https://github.com/WoozChucky/rig-json), for JSON, and [rig-utf8](https://github.com/WoozChucky/rig-utf8), which it uses.
 - **Memory under control:** allocators, an implicit context, temporary storage, resizable arrays, and a memory debugger in Basic.
-- **Debug information in every build:** a PDB or DWARF, for gdb, cdb, Visual Studio and VS Code.
+- **Debug information in every build:** a PDB or DWARF, for gdb, lldb, cdb, Visual Studio and VS Code.
 
 The full list, with examples, is on [the website's Features page](https://woozchucky.github.io/rig/features).
 

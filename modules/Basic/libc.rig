@@ -11,32 +11,33 @@
 // heap allocator (spec 2.14).
 //
 // The ones before the per-system part at the end of this file each link
-// and run on Windows (the UCRT) and Linux (glibc's libc and, for <math.h>,
-// its libm, which every program links too, spec 10.6), compiled and
-// interpreted, with one declaration that serves both: where C's types
-// differ (fseek's long offset, fpos_t, struct timespec), the declaration
-// and its comment say how Basic stays within what both agree on. On Windows
-// the interpreter takes them from the compiler's own copy of the C library,
-// so a FILE * that c_fopen gives is one the other calls accept. Basic's own
-// files use C's file functions, its environment C's getenv, and its
-// commands C's system and popen, only on Linux: on Windows they go through
-// kernel32's wide calls in the per-system part, which take a path, a name
-// or a command line as UTF-16, where C's read it in the system's ANSI code
-// page (file.rig, environment.rig). The C functions stay declared on both
-// systems all the same, C17's, for a program to call. Some C functions
-// that would seem to fit are left out on purpose:
+// and run on Windows (the UCRT), Linux (glibc's libc and, for <math.h>, its
+// libm, which every program links too, spec 10.6) and macOS (libSystem,
+// which holds both), compiled and interpreted, with one declaration that
+// serves them all: where C's types differ (fseek's long offset, fpos_t,
+// struct timespec), the declaration and its comment say how Basic stays
+// within what both agree on. On Windows the interpreter takes them from the
+// compiler's own copy of the C library, so a FILE * that c_fopen gives is
+// one the other calls accept. Basic's own files use C's file functions, its
+// environment C's getenv, and its commands C's system and popen, only on
+// Linux and macOS: on Windows they go through kernel32's wide calls in the
+// per-system part, which take a path, a name or a command line as UTF-16,
+// where C's read it in the system's ANSI code page (file.rig,
+// environment.rig). The C functions stay declared on every system all the
+// same, C17's, for a program to call. Some C functions that would seem to
+// fit are left out on purpose:
 //
 // - ftell and a nonzero fseek offset: they take or give C's long, 32 bits
-//   on Windows and 64 on Linux, so no one declaration fits both, and on
-//   Windows a file past 2 GiB is out of reach. Basic's file_size takes a
-//   file's size from fgetpos at its end on Linux instead, and from
-//   kernel32's GetFileSizeEx on Windows, 64 bits on both.
+//   on Windows and 64 on Linux and macOS, so no one declaration fits both,
+//   and on Windows a file past 2 GiB is out of reach. Basic's file_size
+//   takes a file's size from fgetpos at its end on Linux and macOS instead,
+//   and from kernel32's GetFileSizeEx on Windows, 64 bits on both.
 // - _ftelli64 and ftello: one for each system, which the per-system part
 //   could declare, but on Windows the interpreter takes _ftelli64 from a
 //   second C runtime, whose calls refuse the compiler's own FILE *.
 // - time: whole seconds, where timespec_get gives nanoseconds.
 // - clock: a different clock on each system, the wall time since the
-//   program started on Windows and the processor time on Linux.
+//   program started on Windows and the processor time on Linux and macOS.
 //
 // The per-system part, at the end, is a top-level #if (spec 4.9) whose two
 // branches declare each system's own functions under one c_ name: a
@@ -71,10 +72,10 @@ c_realloc :: (memory: *void, size: u64) -> *void #foreign libc "realloc";
 c_free :: (memory: *void) #foreign libc "free";
 
 // C's fpos_t, a position in a file, which fgetpos fills and fsetpos goes
-// back to. The UCRT's is a long long, 8 bytes, and glibc's a 16-byte
-// struct whose first 8 bytes are the offset, so this struct holds either,
-// with the offset in position on both. Basic reads position for a file's
-// size and never touches reserved, which neither C library's fgetpos
+// back to. The UCRT's is a long long, 8 bytes, macOS's too, and glibc's a
+// 16-byte struct whose first 8 bytes are the offset, so this struct holds
+// either, with the offset in position on both. Basic reads position for a
+// file's size and never touches reserved, which neither C library's fgetpos
 // writes for a byte stream: glibc's fills its state only for a wide stream
 // in a stateful encoding, and the UCRT's fpos_t is 8 bytes.
 C_Fpos :: struct {
@@ -87,9 +88,9 @@ C_Fpos :: struct {
 C_SEEK_SET :: 0;
 C_SEEK_END :: 2;
 
-// Basic's files on Linux: opening one with a mode such as "rb" or "wb",
-// which gives a C FILE *, or null when it can't be opened, and closing it,
-// which gives 0, or EOF (-1) when what was still buffered couldn't be
+// Basic's files on Linux and macOS: opening one with a mode such as "rb" or
+// "wb", which gives a C FILE *, or null when it can't be opened, and closing
+// it, which gives 0, or EOF (-1) when what was still buffered couldn't be
 // written.
 c_fopen :: (path: *u8, mode: *u8) -> *void #foreign libc "fopen";
 c_fclose :: (file: *void) -> s32 #foreign libc "fclose";
@@ -101,22 +102,22 @@ c_fread :: (buffer: *void, size: u64, count: u64, file: *void) -> u64 #foreign l
 c_fwrite :: (data: *void, size: u64, count: u64, file: *void) -> u64 #foreign libc "fwrite";
 
 // Moves to offset bytes from origin, C_SEEK_SET or C_SEEK_END; 0 when it
-// could. The offset is C's long, 32 bits on Windows and 64 on Linux, so
-// only an offset of 0 means the same on both, and 0 is all Basic passes:
-// it goes to the end of a file to learn its size, and positions within a
-// file are moved to with c_fsetpos.
+// could. The offset is C's long, 32 bits on Windows and 64 on Linux and
+// macOS, so only an offset of 0 means the same on both, and 0 is all Basic
+// passes: it goes to the end of a file to learn its size, and positions
+// within a file are moved to with c_fsetpos.
 c_fseek :: (file: *void, offset: s64, origin: s32) -> s32 #foreign libc "fseek";
 
 // The position in a file, written to position, and a move back to one
 // that c_fgetpos wrote; each gives 0 when it could. Unlike ftell's long,
-// fpos_t holds 64 bits on both systems, so a file's size past 2 GiB is
-// read right.
+// fpos_t holds 64 bits on every system, so a file's size past 2 GiB is read
+// right.
 c_fgetpos :: (file: *void, position: *C_Fpos) -> s32 #foreign libc "fgetpos";
 c_fsetpos :: (file: *void, position: *C_Fpos) -> s32 #foreign libc "fsetpos";
 
 // Whether a read or write on the file has failed: not 0 when one has. A
-// read of a directory opened as a file on Linux fails, and Basic tells a
-// directory from a file by it.
+// read of a directory opened as a file on Linux and macOS fails, and Basic
+// tells a directory from a file by it.
 c_ferror :: (file: *void) -> s32 #foreign libc "ferror";
 
 // Writes out what C holds in a stream's buffer: 0 when it could. Given
@@ -126,8 +127,8 @@ c_ferror :: (file: *void) -> s32 #foreign libc "ferror";
 c_fflush :: (file: *void) -> s32 #foreign libc "fflush";
 
 // Deletes the file at path: 0 when it did, and not 0 when it didn't. On
-// Linux it deletes an empty directory too, so Basic checks first that the
-// path is a file.
+// Linux and macOS it deletes an empty directory too, so Basic checks first
+// that the path is a file.
 c_remove :: (path: *u8) -> s32 #foreign libc "remove";
 
 // The environment: the value of the variable name, or null when there's
@@ -135,21 +136,21 @@ c_remove :: (path: *u8) -> s32 #foreign libc "remove";
 c_getenv :: (name: *u8) -> *u8 #foreign libc "getenv";
 
 // Runs command through the system's shell (cmd.exe on Windows, sh on
-// Linux) and gives its status: the command's exit code on Windows, and a
-// wait status on Linux. Given null it runs nothing and gives whether there
-// is a shell, not 0 when there is.
+// Linux and macOS) and gives its status: the command's exit code on Windows,
+// and a wait status on Linux and macOS. Given null it runs nothing and gives
+// whether there is a shell, not 0 when there is.
 c_system :: (command: *u8) -> s32 #foreign libc "system";
 
 // C's struct timespec, a time as whole seconds and the nanoseconds after
-// them, which timespec_get fills. Its tv_sec is a 64-bit time_t on both
-// systems, but its tv_nsec is C's long: 4 bytes and then 4 of padding in
-// the UCRT, 8 bytes in glibc. The nanoseconds are below 10^9, so on
-// glibc's little-endian long they are the low 4 bytes, and the high 4 are
-// 0. So this struct, 16 bytes, holds either, and its nanoseconds field
-// reads them on both. Basic leaves padding as C wrote it when reading one.
-// It also passes one to C, to Linux's nanosleep (c_nanosleep, below), with
-// padding 0: then glibc's 8-byte tv_nsec, low 4 bytes and high 4 together,
-// is the nanoseconds field's value.
+// them, which timespec_get fills. Its tv_sec is a 64-bit time_t on every
+// system, but its tv_nsec is C's long: 4 bytes and then 4 of padding in the
+// UCRT, 8 bytes in glibc and on macOS. The nanoseconds are below 10^9, so on
+// that little-endian long they are the low 4 bytes, and the high 4 are 0. So
+// this struct, 16 bytes, holds either, and its nanoseconds field reads them
+// on both. Basic leaves padding as C wrote it when reading one. It also
+// passes one to C, to Linux's and macOS's nanosleep (c_nanosleep, below),
+// with padding 0: then their 8-byte tv_nsec, low 4 bytes and high 4
+// together, is the nanoseconds field's value.
 C_Timespec :: struct {
     seconds: s64;
     nanoseconds: s32;
@@ -172,11 +173,11 @@ c_timespec_get :: (time: *C_Timespec, base: s32) -> s32 #foreign libc "timespec_
 // math.rig's procedure of the same name (c_sqrt by sqrt(T = float64)).
 // fmod's f only says it is for floating point, which every one of them is,
 // so c_fmod's is mod. The results are the C library's: glibc's libm on
-// Linux and the UCRT's on Windows, which may differ in the last bit, and on
-// Windows a compiled program's (ucrtbase.dll's) may differ in it from an
-// interpreted one's (the compiler's own copy, spec 10.8). A domain error,
-// such as the square root of -1, gives NaN; C's errno, which would tell it
-// apart, isn't reachable.
+// Linux, libSystem's on macOS and the UCRT's on Windows, which may differ in
+// the last bit, and on Windows a compiled program's (ucrtbase.dll's) may
+// differ in it from an interpreted one's (the compiler's own copy, spec
+// 10.8). A domain error, such as the square root of -1, gives NaN; C's
+// errno, which would tell it apart, isn't reachable.
 c_sqrt :: (x: float64) -> float64 #foreign libc "sqrt";
 c_cbrt :: (x: float64) -> float64 #foreign libc "cbrt";
 c_sin :: (x: float64) -> float64 #foreign libc "sin";
@@ -590,25 +591,40 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // Basic's directories (directory.rig) go through POSIX's calls, which
     // take a path as bytes, so a UTF-8 path names what it says.
 
-    // glibc's struct stat on x86-64, 144 bytes, which stat fills: Basic
-    // reads only mode, st_mode, at offset 24; rest holds the fields after
-    // it.
-    C_Stat :: struct {
-        device: u64;
-        inode: u64;
-        links: u64;
-        mode: u32;
-        rest: [116]u8;
+    // The system's struct stat, 144 bytes on both, which stat fills: Basic
+    // reads only mode, st_mode, which is at offset 4 and 16 bits on macOS,
+    // and at offset 24 and 32 bits in glibc's on x86-64; rest holds the
+    // fields after those named.
+    #if OS == .MACOS {
+        C_Stat :: struct {
+            device: s32;
+            mode: u16;
+            links: u16;
+            rest: [136]u8;
+        }
+    } else {
+        C_Stat :: struct {
+            device: u64;
+            inode: u64;
+            links: u64;
+            mode: u32;
+            rest: [116]u8;
+        }
     }
 
     // st_mode's bits for the kind of file, and their value for a directory.
     C_S_IFMT :: 61440;
     C_S_IFDIR :: 16384;
 
-    // Where d_name, the entry's name ended by a zero, is in glibc's struct
-    // dirent on x86-64: after d_ino (8 bytes), d_off (8), d_reclen (2) and
-    // d_type (1).
-    C_DIRENT_NAME_OFFSET :: 19;
+    // Where d_name, the entry's name ended by a zero, is in the system's
+    // struct dirent: on macOS after d_ino (8 bytes), d_seekoff (8),
+    // d_reclen (2), d_namlen (2) and d_type (1), and in glibc's on x86-64
+    // after d_ino (8), d_off (8), d_reclen (2) and d_type (1).
+    #if OS == .MACOS {
+        C_DIRENT_NAME_OFFSET :: 21;
+    } else {
+        C_DIRENT_NAME_OFFSET :: 19;
+    }
 
     // Fills buffer with what is known of what is at path, following a
     // symbolic link: 0 when it could, -1 when nothing is there or it can't
@@ -637,9 +653,13 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     c_closedir :: (directory: *void) -> s32 #foreign libc "closedir";
 
     // The address of this thread's errno, which a #foreign declaration
-    // can't reach by its name, since in glibc it is a macro over this
-    // call.
-    c_errno_location :: () -> *s32 #foreign libc "__errno_location";
+    // can't reach by its name, since glibc and macOS both make it a macro
+    // over a call: glibc's __errno_location, macOS's __error.
+    #if OS == .MACOS {
+        c_errno_location :: () -> *s32 #foreign libc "__error";
+    } else {
+        c_errno_location :: () -> *s32 #foreign libc "__errno_location";
+    }
 
     // errno's EINTR: a call a signal stopped before it did anything, as
     // when the program installed a handler without SA_RESTART. Basic's
@@ -658,8 +678,9 @@ c_fmodf :: (x: float32, y: float32) -> float32 #foreign libc "fmodf";
     // Runs command through sh, as c_system does, with its standard output
     // going into a pipe this end reads, and gives that end as a FILE *, or
     // null when it can't. glibc's mode takes only r, w and e, and refuses
-    // any other letter, b included, so Basic's mode is "r": Linux's pipes
-    // have no text mode, and the bytes come as the command wrote them.
+    // any other letter, b included, so Basic's mode is "r": Linux's and
+    // macOS's pipes have no text mode, and the bytes come as the command
+    // wrote them.
     c_popen :: (command: *u8, mode: *u8) -> *void #foreign libc "popen";
 
     // Waits for the command c_popen ran to end, closes its pipe, and gives

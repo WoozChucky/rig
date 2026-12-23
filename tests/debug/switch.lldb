@@ -1,0 +1,15 @@
+breakpoint set --file switch.rig --line 12
+breakpoint set --file switch.rig --line 26
+run
+next
+next
+expression -- twice
+next
+next
+next
+frame variable --no-args
+next
+continue
+frame variable --no-args
+next
+expression -- twice

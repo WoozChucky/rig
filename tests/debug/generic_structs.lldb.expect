@@ -1,0 +1,35 @@
+generic_structs`main at generic_structs.rig:35
+-> 35
+printf("%lld %lld %lld\n", p.first, r.items[2], head.next.value);
+(Pair(int, bool)) p = {
+(long) first = 7
+(bool) second = true
+(Ring(int, 3)) r = {
+(long[3]) items = {
+(long) [0] = 0
+(long) [1] = 10
+(long) [2] = 20
+(long[3]) $0 = ([0] = 0, [1] = 10, [2] = 20)
+(long) $1 = 2
+(List(int)) head = {
+(long) value = 1
+(List(int) *) next = 0x
+(Box(*u8)) b = {
+(unsigned char *) v = 0x0000000000000000
+(Pair(int, bool)) p = (first = 7, second = true)
+(Ring(int, 3)) r = {
+items = ([0] = 0, [1] = 10, [2] = 20)
+(List(int)) tail = {
+value = 2
+next = NULL
+(List(int)) head = {
+value = 1
+next = 0x
+(Box(*u8)) b = (v = 0x0000000000000000)
+name = "Pair(int, bool)", byte-size = 16, decl = generic_structs.rig:21
+struct Pair(int, bool) {
+no type was found matching 'Int_Pair'
+no type was found matching 'Local_Ring'
+!struct Local_Ring
+!struct Int_Pair
+!error:

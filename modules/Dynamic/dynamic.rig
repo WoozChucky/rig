@@ -4,10 +4,10 @@
 // library_symbol, library_unload and library_error. The systems' loading
 // calls are the module's own, under a #scope_module: kernel32's LoadLibraryW,
 // GetProcAddress, FreeLibrary, SetLastError and FormatMessageW on Windows
-// (GetLastError is Basic's c_get_last_error), glibc's dlopen, dlsym, dlclose
-// and dlerror on Linux.
+// (GetLastError is Basic's c_get_last_error), the C library's dlopen, dlsym,
+// dlclose and dlerror on Linux and macOS.
 //
-// A library loaded here is a C library — a .dll or a .so, built by any tool
+// A library loaded here is a C library — a .dll, a .so or a .dylib, built by any tool
 // that produces one. `rig build` makes executables only, so a plugin cannot
 // be written in Rig itself; this module is the host's half of the plugin
 // picture, the half that loads a library and calls what it exports. A symbol
@@ -20,7 +20,9 @@
 // ANSI code page still names the file it says; the symbol name is an ANSI
 // string, since export names are identifiers, ASCII. On Linux they are glibc's
 // dlopen and dlsym, in libc since 2.34, with libdl declared for the earlier
-// ones, as raylib declares it. The API is the same on both: the same
+// ones, as raylib declares it; on macOS they are libSystem's, whose dlopen
+// also finds a library of the system's by its name though no file has it,
+// as libm.dylib. The API is the same on each: the same
 // types and signatures, so the same program builds and runs on each.
 
 #scope_module
@@ -56,24 +58,25 @@
     // zero, or 0 when the code has no message or the room is too small.
     c_format_message_w :: (flags: u32, source: *void, msg_id: u32, lang_id: u32, buffer: *u16, size: u32, args: *void) -> u32 #foreign libc "FormatMessageW";
 } else {
-    // glibc's dlopen, dlsym and dlclose, in libc since 2.34; libdl is declared
-    // so the link line has it for the earlier glibc's, a stub on the later
-    // ones, as raylib declares it.
+    // The C library's dlopen, dlsym and dlclose, in glibc's libc since 2.34;
+    // libdl is declared so the link line has it for the earlier glibc's, a
+    // stub on the later ones, as raylib declares it. On macOS they are
+    // libSystem's, which libdl is a name of.
     dl :: #system_library "dl";
 
     // dlopen's flag to bind a library's functions as they are first called
-    // rather than all at once; glibc has it as 1.
+    // rather than all at once; glibc and macOS have it as 1.
     RTLD_LAZY :: 1;
 
-    // glibc's dlopen: loads the library the path names and gives its handle,
-    // or null when it can't. glibc's dlsym: the address of the library's
-    // exported symbol name, or null. glibc's dlclose: gives one reference to
+    // dlopen: loads the library the path names and gives its handle,
+    // or null when it can't. dlsym: the address of the library's
+    // exported symbol name, or null. dlclose: gives one reference to
     // the library back, and gives 0 on success, not a bool.
     c_dlopen :: (path: *u8, flags: s32) -> *void #foreign libc "dlopen";
     c_dlsym :: (handle: *void, name: *u8) -> *void #foreign libc "dlsym";
     c_dlclose :: (handle: *void) -> s32 #foreign libc "dlclose";
 
-    // glibc's dlerror: the text of the last error dlopen, dlsym or dlclose ran
+    // dlerror: the text of the last error dlopen, dlsym or dlclose ran
     // into, a C string the module does not own, or null when there was no
     // error. It is read after the call that failed and before the next one of
     // them, which clears it, so library_error copies it.
@@ -86,7 +89,7 @@
 #scope_export
 
 // A loaded library: the system's handle inside, null when the library isn't
-// loaded. kernel32's HMODULE on Windows, dlopen's void* on Linux, a pointer
+// loaded. kernel32's HMODULE on Windows, dlopen's void* on Linux and macOS, a pointer
 // here, and the system's to keep. A program loads, looks up and unloads with
 // the procedures below, and never reads the handle itself.
 Library :: struct { handle: *void; }
@@ -151,7 +154,7 @@ Library :: struct { handle: *void; }
     // line break the system ends it with; the empty string when the last call
     // succeeded, when the module refused it itself, with nothing asked of the
     // system, or when the code has no message. Reading the error clears it,
-    // as dlerror does on Linux. It is read after a library_load,
+    // as dlerror does elsewhere. It is read after a library_load,
     // library_symbol or library_unload that gave a failure, before anything
     // else of the thread's runs, since the code is the thread's last-error
     // and another call may set another.
@@ -236,7 +239,7 @@ Library :: struct { handle: *void; }
     // the caller to give back; the empty string when the last call succeeded
     // or the module refused it itself, with nothing asked of the system.
     // Reading the error clears it. It is read after the call that failed and
-    // before the next dlopen, dlsym or dlclose, which clears glibc's error:
+    // before the next dlopen, dlsym or dlclose, which clears the error:
     // dlerror's string is the module's to copy, not to keep.
     library_error :: (allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string {
         empty : string;

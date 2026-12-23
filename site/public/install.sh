@@ -1,17 +1,19 @@
 #!/bin/sh
-# install.sh: installs Rig on Linux x86-64, for the user running it.
+# install.sh: installs Rig on Linux x86-64 and on macOS on Apple Silicon,
+# for the user running it.
 #
 #   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh
 #   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- --version 0.2.0
 #
 # It does what the website's Install page does by hand
 # (https://woozchucky.github.io/rig/install): downloads a release's
-# rig-linux-x64.tar.gz and SHA256SUMS, checks the archive's SHA-256, unpacks it
-# into ~/.local/share/rig and links ~/.local/bin/rig to it. Then it puts
+# rig-linux-x64.tar.gz, or on macOS rig-macos-arm64.tar.gz, and SHA256SUMS,
+# checks the archive's SHA-256, unpacks it into ~/.local/share/rig and links ~/.local/bin/rig to it. Then it puts
 # ~/.local/bin on the PATH if it isn't there yet, installs the VS Code
 # extension when `code` is on the PATH, and builds hello world with the
 # installed rig to check that it builds and runs a program (a release up to
-# 0.3.0 needs glibc's development files to link one). Running it again
+# 0.3.0 needs glibc's development files to link one). On macOS it first
+# looks for Apple's Command Line Tools, which rig links with. Running it again
 # upgrades: the files are replaced, and the modules and clang folders
 # replaced whole, so a file a module or clang's headers no longer have
 # doesn't stay behind (step 3).
@@ -33,7 +35,7 @@
 # where --uninstall was asked for), but sh runs a { ... } group only once
 # it has read its closing brace.
 #
-# Written for POSIX sh (dash, Ubuntu's sh, runs it), with curl or wget,
+# Written for POSIX sh (dash, Ubuntu's sh, runs it, and macOS's), with curl or wget,
 # sha256sum or shasum, tar and gzip.
 
 # The settings, set by main before anything else.
@@ -41,7 +43,6 @@ settings() {
     # Where the releases are, and their files: the release workflow's names,
     # which the Install page's links also use (CONTRIBUTING.md, "Releases").
     release_base=${RIG_INSTALL_BASE_URL:-https://github.com/WoozChucky/rig/releases}
-    archive=rig-linux-x64.tar.gz
     vsix=rig-vscode.vsix
     extension_id=woozchucky.rig-language
     requirements_url=https://woozchucky.github.io/rig/install#requirements
@@ -58,9 +59,11 @@ settings() {
 
 usage() {
     cat <<'EOF'
-Installs Rig for your user, on Linux x86-64: the compiler, its linker, Rig's
-runtime, the modules that ship with it, and libclang with clang's headers,
-which rig bindings reads C headers with.
+Installs Rig for your user, on Linux x86-64 or macOS 14 or later on Apple
+Silicon: the compiler, its linker, Rig's runtime on Linux, the modules that
+ship with it, and libclang with clang's headers, which rig bindings reads C
+headers with. On macOS it needs Apple's Command Line Tools
+(xcode-select --install).
 
   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh
   curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- OPTIONS
@@ -68,6 +71,7 @@ which rig bindings reads C headers with.
 It downloads the latest release of Rig, checks its SHA-256, unpacks it into
 ~/.local/share/rig and links ~/.local/bin/rig to it, puts ~/.local/bin on
 your PATH (a line added to ~/.profile and ~/.bashrc, and ~/.zshrc if you
+have one; on macOS to ~/.zshrc and ~/.profile, and ~/.bash_profile if you
 have one) unless it is there already, installs the VS Code extension when
 `code` is on your PATH, and builds hello world to check that Rig works. Run
 it again to upgrade.
@@ -100,15 +104,47 @@ has() {
     command -v "$1" > /dev/null 2>&1
 }
 
-# Refuses any system but Linux on x86-64, the one the release has a Linux
-# build for (Windows has install.ps1).
+# Refuses any system but those the release has a build for here, Linux on
+# x86-64 and macOS on Apple Silicon (Windows has install.ps1), and sets
+# system, linux or macos, and archive, the release's file for it.
 check_platform() {
     os=$(uname -s)
     arch=$(uname -m)
     case "$os/$arch" in
-        Linux/x86_64 | Linux/amd64) ;;
-        *) die "Rig is built for 64-bit Linux and Windows only for now (x86-64); this system is $os $arch" ;;
+        Linux/x86_64 | Linux/amd64)
+            system=linux
+            archive=rig-linux-x64.tar.gz
+            ;;
+        Darwin/*)
+            # In a terminal running under Rosetta uname says x86_64 on Apple
+            # Silicon too; hw.optional.arm64 says 1 there, and isn't there
+            # on an Intel Mac.
+            if [ "$arch" != arm64 ] && [ "$(sysctl -n hw.optional.arm64 2> /dev/null)" != 1 ]; then
+                die "Rig for macOS needs a Mac with Apple Silicon (M1 or later); this one has an Intel processor"
+            fi
+            system=macos
+            archive=rig-macos-arm64.tar.gz
+            ;;
+        *) die "Rig is built for x86-64 Linux, x64 Windows and Apple Silicon Macs; this system is $os $arch" ;;
     esac
+}
+
+# What installing needs on macOS: macOS 14, the oldest rig runs on, and
+# Apple's Command Line Tools, whose SDK rig links every program with. xcrun
+# isn't asked while xcode-select says there are no tools: it would open a
+# window that offers to install them.
+check_macos() {
+    macos=$(sw_vers -productVersion)
+    if [ "${macos%%.*}" -lt 14 ]; then
+        die "Rig needs macOS 14 or later; this is macOS $macos"
+    fi
+    if ! xcode-select -p > /dev/null 2>&1; then
+        die "Rig builds programs with Apple's Command Line Tools, which aren't installed: install them with xcode-select --install, then run this again"
+    fi
+    if ! said=$(xcrun --show-sdk-path 2>&1); then
+        die "Rig builds programs with Apple's Command Line Tools, which don't work here: see what xcrun says below, or install them again with xcode-select --install, then run this again
+$said"
+    fi
 }
 
 # download URL FILE: fetches URL into FILE, with curl or wget. A file that
@@ -208,15 +244,27 @@ bin_on_path() {
     esac
 }
 
-# Appends the PATH line to each shell startup file that doesn't have it:
-# ~/.profile (read by login shells, and by the desktop's session on most
-# distributions) and ~/.bashrc (bash's interactive shells), made if they
-# don't exist; ~/.zshrc only if it exists, since making one would change
-# how zsh starts for someone who doesn't use it. Sets path_changed when it
-# added a line, for the closing message.
+# Appends the PATH line to each shell startup file that doesn't have it.
+# On Linux: ~/.profile (read by login shells, and by the desktop's session
+# on most distributions) and ~/.bashrc (bash's interactive shells), made if
+# they don't exist; ~/.zshrc only if it exists, since making one would
+# change how zsh starts for someone who doesn't use it. On macOS, whose
+# shell is zsh: ~/.zshrc and ~/.profile, made if they don't exist, and
+# ~/.bash_profile only if it exists, since bash reads ~/.profile only
+# without one (every terminal's shell is a login shell there, so ~/.bashrc
+# isn't needed). Sets path_changed when it added a line, for the closing
+# message.
 add_path_line() {
-    for file in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
-        if [ "$file" = "$HOME/.zshrc" ] && [ ! -f "$file" ]; then
+    if [ "$system" = macos ]; then
+        names=".zshrc .profile .bash_profile"
+        optional=.bash_profile
+    else
+        names=".profile .bashrc .zshrc"
+        optional=.zshrc
+    fi
+    for name in $names; do
+        file="$HOME/$name"
+        if [ "$name" = "$optional" ] && [ ! -f "$file" ]; then
             continue
         fi
         if [ -f "$file" ] && grep -qxF "$path_line" "$file"; then
@@ -245,7 +293,7 @@ add_path_line() {
 # that is a link stays one and keeps its permissions. Sets removed when it
 # took a line out, for uninstall_rig's closing message.
 remove_path_lines() {
-    for file in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+    for file in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.bash_profile"; do
         if [ -f "$file" ] && grep -qxF "$path_line" "$file"; then
             kept=$(mktemp) || die "couldn't make a temporary file"
             # grep -v exits 1 when it keeps no line (a file that held only
@@ -271,7 +319,8 @@ remove_path_lines() {
 # install. What it says depends on the release just installed: one that
 # carries Rig's runtime (has_runtime, set while unpacking) links a program
 # with its own files and glibc's shared libraries, which every glibc
-# system has, so a failed build is a bug to report. An older one, 0.3.0
+# system has, so a failed build is a bug to report, as it is on macOS,
+# whose tools check_macos looked for. An older one, 0.3.0
 # or before, links with glibc's development files, and works once they
 # are installed: it says to install them.
 check_hello_world() {
@@ -290,7 +339,10 @@ EOF
         say ""
         say "Rig is installed, but it couldn't build hello world:"
         printf '%s\n' "$output" | sed 's/^/    /'
-        if [ -n "$has_runtime" ]; then
+        if [ "$system" = macos ]; then
+            say "Apple's Command Line Tools, all that Rig needs, are installed, so this is a bug:"
+            say "please report it, with the output above, at $issues_url"
+        elif [ -n "$has_runtime" ]; then
             say "Rig needs nothing else installed to build a program, so this is a bug:"
             say "please report it, with the output above, at $issues_url"
         else
@@ -328,6 +380,9 @@ EOF
 }
 
 install_rig() {
+    if [ "$system" = macos ]; then
+        check_macos
+    fi
     if [ -n "$version" ]; then
         release_url="$release_base/download/v$version"
     else
@@ -353,6 +408,12 @@ install_rig() {
         say "Downloading the latest Rig from $release_url"
     fi
     download "$release_url/SHA256SUMS" "$work/SHA256SUMS"
+    if [ "$system" = macos ] && ! grep -q " $archive\$" "$work/SHA256SUMS"; then
+        if [ -n "$version" ]; then
+            die "Rig $version has no macOS download: Rig 0.6.0 and earlier have no macOS download, the releases after it do"
+        fi
+        die "the latest release has no macOS download yet: Rig 0.6.0 and earlier have no macOS download, the releases after it do; try again when there is a newer one"
+    fi
     download "$release_url/$archive" "$work/$archive"
     if [ -n "$vscode" ]; then
         download "$release_url/$vsix" "$work/$vsix"
@@ -368,8 +429,9 @@ install_rig() {
     # read stops here, with nothing installed. Then each file is moved
     # over the old one, which replaces it even while it runs (a new file,
     # where writing into a running program's file fails with "Text file
-    # busy"), keeping them together: rig finds ld.lld and its runtime,
-    # rig_runtime.o, beside its own file, and the modules that ship with
+    # busy"; macOS would kill the program), keeping them together: rig finds
+    # its linker and, on Linux, its runtime, rig_runtime.o, beside its own
+    # file, and the modules that ship with
     # it in modules/ beside it, as rig bindings finds libclang beside it and
     # clang's headers in clang/. The old modules/ and clang/ are removed
     # first, so the new ones replace them whole: a file a module or clang's
@@ -404,11 +466,23 @@ install_rig() {
     path_changed=
     if ! bin_on_path; then
         if [ -n "$no_modify_path" ]; then
-            say "Your PATH hasn't got ~/.local/bin: add it to run rig by name, with this line in ~/.profile or ~/.bashrc:"
+            if [ "$system" = macos ]; then
+                say "Your PATH hasn't got ~/.local/bin: add it to run rig by name, with this line in ~/.zshrc:"
+            else
+                say "Your PATH hasn't got ~/.local/bin: add it to run rig by name, with this line in ~/.profile or ~/.bashrc:"
+            fi
             say "    $path_line"
         else
             add_path_line
         fi
+    fi
+
+    # A zsh told to read its files from another folder doesn't read the
+    # ~/.zshrc written above. That folder is its user's own arrangement, so
+    # it is left alone, and --uninstall needn't look there.
+    if [ "$system" = macos ] && [ -n "$path_changed" ] && [ -n "${ZDOTDIR:-}" ] && [ "$ZDOTDIR" != "$HOME" ]; then
+        say "zsh reads its files from $ZDOTDIR here, not ~/.zshrc: add this line to the .zshrc there"
+        say "    $path_line"
     fi
 
     # 6. The VS Code extension. --force replaces an installed copy, so a

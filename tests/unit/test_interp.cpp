@@ -1038,8 +1038,7 @@ TEST(interp_procedure_values) {
     CHECK(VirtualQuery(range, &info, sizeof info) == sizeof info);
     CHECK_EQ(info.State, MEM_FREE);
 #else
-    unsigned char resident;
-    CHECK(mincore(range, 1, &resident) == -1 && errno == ENOMEM);
+    CHECK(test_range_is_free(range));
 #endif
     arena_free(&a);
 }
@@ -1939,7 +1938,24 @@ TEST(interp_bounds_checks_are_on_at_compile_time) {
     arena_free(&a);
 }
 
+// The call thunks are x86-64's and macOS arm64's (thunk.cpp): on another
+// host a test that calls one skips, and the symbol is a stand-in no test
+// reaches.
+#if THUNK_HAS_ONE
+#define THUNK_TEST_NEEDS_THE_THUNK() ((void)0)
+#else
+#define THUNK_TEST_NEEDS_THE_THUNK()                         \
+    do {                                                     \
+        test_skip("there's no call thunk for this host");    \
+        return;                                              \
+    } while (0)
+extern "C" void rig_thunk_call(Thunk_Call *) {
+    RIG_ASSERT(false);
+}
+#endif
+
 TEST(interp_a_run_meeting_no_case) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A run whose #complete switch meets a value no case has stops with the
     // no-case message alone, its "PATH:L:C: runtime error: " left out (the
     // panic's c), and frames in the source's procedures only, pick at the
@@ -1982,13 +1998,43 @@ TEST(interp_a_run_meeting_no_case) {
 static const s64 THUNK_TEST_MAX_ARGS = 24;
 static const s64 THUNK_TEST_TEXT_SIZE = 128;
 
+// The host's own of three expectations: `windows` on Windows, `linux` on
+// Linux, `macos` on macOS.
+template <typename T>
+static T thunk_test_host([[maybe_unused]] T windows, [[maybe_unused]] T linux, [[maybe_unused]] T macos) {
+#ifdef _WIN32
+    return windows;
+#elif defined(__APPLE__)
+    return macos;
+#else
+    return linux;
+#endif
+}
+
+// Sets the registers a call's results come back in, as the call would
+// leave them: the first two integer ones and the first two float ones
+// (rax, rdx, xmm0, xmm1; x0, x1, v0, v1).
+static void thunk_test_set_results(Thunk_Call *call, u64 int0, u64 int1, u64 float0, u64 float1) {
+#if THUNK_ARM64
+    call->x0 = int0;
+    call->x1 = int1;
+    call->v[0] = float0;
+    call->v[1] = float1;
+#else
+    call->rax = int0;
+    call->rdx = int1;
+    call->xmm0 = float0;
+    call->xmm1 = float1;
+#endif
+}
+
 // A C call's arguments, added one at a time.
+// fixed, when 0 or more, is a variadic callee's fixed parameters: the
+// arguments added from it on are variadic.
 struct Thunk_Test_Args {
-    Ir_Type types[THUNK_TEST_MAX_ARGS];
-    Ir_Ext exts[THUNK_TEST_MAX_ARGS];
-    s64 byvals[THUNK_TEST_MAX_ARGS];
-    u64 values[THUNK_TEST_MAX_ARGS];
+    Thunk_Argument args[THUNK_TEST_MAX_ARGS];
     s64 count;
+    s64 fixed = -1;
 };
 
 // Adds an argument; one with a byval, a ptr to that many bytes, which the
@@ -1996,11 +2042,13 @@ struct Thunk_Test_Args {
 static void thunk_test_add(Thunk_Test_Args *args, Ir_Type type, u64 value, Ir_Ext ext = IR_EXT_NONE,
                            s64 byval = 0) {
     RIG_ASSERT(args->count < THUNK_TEST_MAX_ARGS);
-    args->types[args->count] = type;
-    args->exts[args->count] = ext;
-    args->byvals[args->count] = byval;
-    args->values[args->count] = value;
-    args->count++;
+    Thunk_Argument *arg = &args->args[args->count++];
+    *arg = {};
+    arg->value = value;
+    arg->type = type;
+    arg->ext = ext;
+    arg->byval = byval;
+    arg->variadic = args->fixed >= 0 && args->count > args->fixed;
 }
 
 // `function` called with args through rig_thunk_call: the canonical bits of
@@ -2011,7 +2059,7 @@ static void thunk_test_call_results(void *function, Thunk_Test_Args *args, const
     Thunk_Call call = {};
     call.target = function;
     Array<u64> stack = {};
-    thunk_place(&call, args->types, args->exts, args->byvals, args->values, args->count, &stack);
+    thunk_place(&call, args->args, args->count, &stack);
     if (stack_count) *stack_count = (s64)call.stack_count;
     rig_thunk_call(&call);
     array_free(&stack);
@@ -2042,6 +2090,7 @@ static void thunk_test_snprintf_start(Thunk_Test_Args *args, char *text, const c
     thunk_test_add(args, IR_PTR, (u64)(uintptr_t)text);
     thunk_test_add(args, IR_I64, (u64)THUNK_TEST_TEXT_SIZE);
     thunk_test_add(args, IR_PTR, (u64)(uintptr_t)format);
+    args->fixed = 3;
 }
 
 // Those three, then the 12 values THUNK_TEST_TWELVE_FORMAT takes: 8
@@ -2070,25 +2119,20 @@ static void thunk_test_snprintf_args(Thunk_Test_Args *args, char *text, const ch
 
 // Calls snprintf with args (into `text`, THUNK_TEST_TEXT_SIZE bytes, as
 // thunk_test_snprintf_start started them), and checks what it wrote, what
-// it returned and how many arguments the host's convention put on the
-// stack.
+// it returned and how many 8-byte words of arguments the host's convention
+// put on the stack. On macOS that's every variadic argument, one word each.
 static void thunk_test_snprintf(Thunk_Test_Args *args, char *text, const char *expected, s64 windows_stack,
-                                s64 sysv_stack) {
+                                s64 sysv_stack, s64 macos_stack) {
     memset(text, 0, (size_t)THUNK_TEST_TEXT_SIZE);
     s64 stack_count = 0;
     u64 written = thunk_test_call((void *)&snprintf, args, IR_I32, &stack_count);
     CHECK_STR(text, expected);
     CHECK_EQ(written, strlen(expected));
-#ifdef _WIN32
-    (void)sysv_stack;
-    CHECK_EQ(stack_count, windows_stack);
-#else
-    (void)windows_stack;
-    CHECK_EQ(stack_count, sysv_stack);
-#endif
+    CHECK_EQ(stack_count, thunk_test_host(windows_stack, sysv_stack, macos_stack));
 }
 
 TEST(thunk_calls_snprintf_past_the_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A variadic call with integers and doubles mixed past every register.
     // The thunk keeps the stack 16-aligned at the call by padding it when
     // the stack arguments are an even number, so each host runs with an
@@ -2096,54 +2140,60 @@ TEST(thunk_calls_snprintf_past_the_registers) {
     // 8 xmm registers too.
     char text[THUNK_TEST_TEXT_SIZE];
 
-    // The 12 values: Windows 11 on the stack, SysV 2 (integers).
+    // The 12 values: Windows 11 on the stack, SysV 2 (integers), macOS all
+    // 12.
     Thunk_Test_Args args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT, 11, 2);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT, 11, 2, 12);
 
-    // And one integer more: Windows 12, SysV 3.
+    // And one integer more: Windows 12, SysV 3, macOS 13.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %d");
     thunk_test_add(&args, IR_I32, 13);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13", 12, 3);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13", 12, 3, 13);
 
     // Two doubles more, 9 in all: Windows 13, SysV 3 (two integers, a
-    // double).
+    // double), macOS 14.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %f %f");
     thunk_test_add(&args, IR_F64, f64_bits(13.5));
     thunk_test_add(&args, IR_F64, f64_bits(14.25));
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000", 13, 3);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000", 13, 3, 14);
 
-    // Two doubles and an integer more: Windows 14, SysV 4.
+    // Two doubles and an integer more: Windows 14, SysV 4, macOS 15.
     args = {};
     thunk_test_snprintf_args(&args, text, THUNK_TEST_TWELVE_FORMAT " %f %f %d");
     thunk_test_add(&args, IR_F64, f64_bits(13.5));
     thunk_test_add(&args, IR_F64, f64_bits(14.25));
     thunk_test_add(&args, IR_I32, 15);
-    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000 15", 14, 4);
+    thunk_test_snprintf(&args, text, THUNK_TEST_TWELVE_TEXT " 13.500000 14.250000 15", 14, 4, 15);
 }
 
 TEST(thunk_passes_a_variadic_double_in_a_register) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // snprintf(text, size, "%f %d", 2.5, 7): the double is the fourth
     // argument, in r9 and xmm3 on Windows. A variadic callee reads it from
     // the integer register, so the thunk must put it in both. On SysV it is
-    // the first xmm register's, with al 1, and nothing goes on the stack.
+    // the first xmm register's, with al 1, and nothing goes on the stack. On
+    // macOS a variadic argument always goes on the stack, the registers
+    // free or not: the double and the int, a word each.
     char text[THUNK_TEST_TEXT_SIZE];
     Thunk_Test_Args args = {};
     thunk_test_snprintf_start(&args, text, "%f %d");
     thunk_test_add(&args, IR_F64, f64_bits(2.5));
     thunk_test_add(&args, IR_I32, 7);
-    thunk_test_snprintf(&args, text, "2.500000 7", 1, 0);
+    thunk_test_snprintf(&args, text, "2.500000 7", 1, 0, 2);
 }
 
 TEST(thunk_reuses_a_call_and_its_stack) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // One Thunk_Call and one stack array for three calls, as a caller may
     // keep them: each thunk_place empties the stack and rewrites every
     // argument field, so nothing the call before left remains. Windows: 14
     // stack arguments, then a double in floats[3] and 1 on the stack, then
     // neither. SysV: 4 on the stack and 8 xmm registers, then 1 xmm
-    // register, then none.
+    // register, then none. macOS: the variadic arguments, 15 words, then 2,
+    // then none, and no float register either time.
     Thunk_Call call = {};
     Array<u64> stack = {};
     char text[THUNK_TEST_TEXT_SIZE];
@@ -2155,11 +2205,11 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_I32, 15);
     memset(text, 0, sizeof text);
     call.target = (void *)&snprintf;
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
-#ifdef _WIN32
-    CHECK_EQ(call.stack_count, 14);
-#else
-    CHECK_EQ(call.stack_count, 4);
+    thunk_place(&call, args.args, args.count, &stack);
+    CHECK_EQ(call.stack_count, thunk_test_host(14, 4, 15));
+#if THUNK_ARM64
+    for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
+#elif !defined(_WIN32)
     CHECK_EQ(call.vector_count, 8);
 #endif
     rig_thunk_call(&call);
@@ -2170,11 +2220,11 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     thunk_test_add(&args, IR_F64, f64_bits(2.5));
     thunk_test_add(&args, IR_I32, 7);
     memset(text, 0, sizeof text);
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
-#ifdef _WIN32
-    CHECK_EQ(call.stack_count, 1);
-#else
-    CHECK_EQ(call.stack_count, 0);
+    thunk_place(&call, args.args, args.count, &stack);
+    CHECK_EQ(call.stack_count, thunk_test_host(1, 0, 2));
+#if THUNK_ARM64
+    for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
+#elif !defined(_WIN32)
     CHECK_EQ(call.vector_count, 1);
     for (s64 i = 1; i < 8; i++) CHECK_EQ(call.floats[i], 0);
 #endif
@@ -2185,11 +2235,13 @@ TEST(thunk_reuses_a_call_and_its_stack) {
     args = {};
     thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello");
     call.target = (void *)&strlen;
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     CHECK_EQ(call.stack_count, 0);
     CHECK_EQ(stack.count, 0);
+#if !THUNK_ARM64
     CHECK_EQ(call.vector_count, 0);
-    for (s64 i = 1; i < 6; i++) CHECK_EQ(call.ints[i], 0);
+#endif
+    for (s64 i = 1; i < (s64)(sizeof call.ints / sizeof call.ints[0]); i++) CHECK_EQ(call.ints[i], 0);
     for (s64 i = 0; i < 8; i++) CHECK_EQ(call.floats[i], 0);
     rig_thunk_call(&call);
     CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
@@ -2197,6 +2249,7 @@ TEST(thunk_reuses_a_call_and_its_stack) {
 }
 
 TEST(thunk_calls_strlen) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     Thunk_Test_Args args = {};
     thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello, thunk");
     CHECK_EQ(thunk_test_call((void *)&strlen, &args, IR_I64), 12);
@@ -2206,6 +2259,7 @@ TEST(thunk_calls_strlen) {
 }
 
 TEST(thunk_float_results) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // An f32 result is xmm0's low 32 bits, an f64 all 64, and an f32
     // argument goes in an xmm register's low 32. C++'s <math.h> overloads
     // some of these, so each is taken as the one C function it is.
@@ -2241,6 +2295,7 @@ static double thunk_test_mixed(u64 a, float b, u64 c, double d) {
 }
 
 TEST(thunk_passes_fixed_float_parameters) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // Four doubles: xmm0 to xmm3 on both hosts. On Windows snprintf, being
     // variadic, reads its doubles from the integer registers, so only a
     // fixed-parameter callee shows that xmm2 and xmm3 are loaded.
@@ -2306,6 +2361,7 @@ static const u64 THUNK_TEST_S8_WIDENED = 0xFFFFFFFFFFFFFFFB, THUNK_TEST_S16_WIDE
 #endif
 
 TEST(thunk_narrow_results_and_arguments) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // -5 as an s8 is 0xFB, canonical; negated it's 5.
     Thunk_Test_Args args = {};
     thunk_test_add(&args, IR_I8, 0xFB, IR_EXT_SIGN);
@@ -2389,8 +2445,7 @@ TEST(thunk_results_mask_what_the_callee_left) {
     // each narrow type are not zero: only the type's own bits come back.
     // No result is nothing: out is left alone.
     Thunk_Call call = {};
-    call.rax = 0xDEADBEEF12345601;
-    call.xmm0 = 0xFFFFFFFF40400000;
+    thunk_test_set_results(&call, 0xDEADBEEF12345601, 0, 0xFFFFFFFF40400000, 0);
     u64 untouched = 7;
     thunk_results(&call, nullptr, 0, &untouched);
     CHECK_EQ(untouched, 7);
@@ -2404,25 +2459,22 @@ TEST(thunk_results_mask_what_the_callee_left) {
     CHECK_EQ(thunk_test_result(&call, IR_F64), 0xFFFFFFFF40400000);
     // A bool is bit 0 alone: 0 however many bits above it are set, in al
     // too, and 1 whatever is above it.
-    call.rax = 0xDEADBEEF12345600;
+    thunk_test_set_results(&call, 0xDEADBEEF12345600, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
-    call.rax = 0xDEADBEEF123456FE;
+    thunk_test_set_results(&call, 0xDEADBEEF123456FE, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 0);
     CHECK_EQ(thunk_test_result(&call, IR_I8), 0xFE);
-    call.rax = 0xDEADBEEF12345603;
+    thunk_test_set_results(&call, 0xDEADBEEF12345603, 0, 0, 0);
     CHECK_EQ(thunk_test_result(&call, IR_I1), 1);
 }
 
 TEST(thunk_results_reads_each_register) {
     // Two results, as a struct's two pieces come back on SysV: each from
-    // the next register of its kind, integers from rax then rdx, floats
-    // from xmm0 then xmm1, whatever kind came before; a narrow one masked
-    // as a lone result is.
+    // the next register of its kind, integers from rax then rdx (x0 then
+    // x1), floats from xmm0 then xmm1 (v0 then v1), whatever kind came
+    // before; a narrow one masked as a lone result is.
     Thunk_Call call = {};
-    call.rax = 0x1111111111111111;
-    call.rdx = 0x2222222222222222;
-    call.xmm0 = 0x3333333333333333;
-    call.xmm1 = 0x4444444444444444;
+    thunk_test_set_results(&call, 0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444);
     struct Row {
         Ir_Type types[2];
         s64 count;
@@ -2485,6 +2537,18 @@ struct Thunk_Test_Matrix {
     float m[16];
 };
 
+struct Thunk_Test_Rectangle {
+    float x, y, width, height;
+};
+
+struct Thunk_Test_D4 {
+    double a, b, c, d;
+};
+
+struct Thunk_Test_S32 {
+    s64 a, b, c, d;
+};
+
 static double thunk_test_vector2(Thunk_Test_Vector2 v) {
     return (double)v.x + 2.0 * (double)v.y;
 }
@@ -2542,6 +2606,28 @@ static Thunk_Test_S8 thunk_test_make_s8(s64 n) {
     return {n};
 }
 
+static Thunk_Test_Rectangle thunk_test_make_rectangle(s64 n) {
+    return {(float)n, (float)n + 1.0f, (float)n + 2.0f, (float)n + 3.0f};
+}
+
+static Thunk_Test_D4 thunk_test_make_d4(s64 n) {
+    return {(double)n + 0.5, (double)n + 1.5, (double)n + 2.5, (double)n + 3.5};
+}
+
+static Thunk_Test_S32 thunk_test_make_s32(s64 n) {
+    return {n, n + 1, n + 2, n + 3};
+}
+
+static double thunk_test_rectangle_late(double d0, double d1, double d2, double d3, double d4, double d5,
+                                        Thunk_Test_Rectangle r, double g) {
+    return d0 + d1 + d2 + d3 + d4 + d5 + 10.0 * ((double)r.x + (double)r.y + (double)r.width + (double)r.height) +
+           100.0 * g;
+}
+
+static s64 thunk_test_s16_late(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, Thunk_Test_S16 s, s64 h) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * s.a + 9 * s.b + 10 * h;
+}
+
 // What the host's C passes C_ABI_TYPES' types named `names` as, and the
 // one named `result` (null for none): c_signature on target_host().
 static C_Signature thunk_test_signature(Ast_File *f, const char *const *names, s64 param_count,
@@ -2552,17 +2638,35 @@ static C_Signature thunk_test_signature(Ast_File *f, const char *const *names, s
     return c_signature(target_host(), params, param_count, result ? c_abi_type(f, result) : nullptr);
 }
 
+// The bytes a piece of IR type `type` holds.
+static s64 thunk_test_piece_bytes(Ir_Type type) {
+    switch (type) {
+    case IR_I8: return 1;
+    case IR_I16: return 2;
+    case IR_I32:
+    case IR_F32: return 4;
+    default: return 8;
+    }
+}
+
 // Adds an aggregate argument, `size` bytes at `bytes`, as `part` says, as
-// lowering's code does: its pieces, loaded from offsets 0 and 8 of a copy
-// whose bytes past the value are 0 (so each piece is canonical: on Windows
-// the one piece is the value's size); a ptr byval of its size; or a ptr to
+// lowering's code does: its pieces, each loaded from its offset, a
+// piece_stride apart, with the bytes past the value 0 (so each piece is
+// canonical: on Windows the one piece is the value's size), and marked as
+// one block when C takes them as one; a ptr byval of its size; or a ptr to
 // it, by reference.
 static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const void *bytes, s64 size) {
     switch (part.pass) {
     case C_PASS_PIECES: {
-        u64 pieces[2] = {};
-        memcpy(pieces, bytes, (size_t)(size < 16 ? size : 16));
-        for (s32 i = 0; i < part.piece_count; i++) thunk_test_add(args, part.pieces[i], pieces[i]);
+        s64 first = args->count;
+        for (s32 i = 0; i < part.piece_count; i++) {
+            s64 at = (s64)i * part.piece_stride, n = thunk_test_piece_bytes(part.pieces[i]);
+            if (n > size - at) n = size - at;
+            u64 piece = 0;
+            memcpy(&piece, (const u8 *)bytes + at, (size_t)n);
+            thunk_test_add(args, part.pieces[i], piece);
+        }
+        if (part.block && part.piece_count > 1) args->args[first].block = part.piece_count;
         break;
     }
     case C_PASS_MEMORY: thunk_test_add(args, IR_PTR, (u64)(uintptr_t)bytes, IR_EXT_NONE, size); break;
@@ -2571,17 +2675,8 @@ static void thunk_test_add_aggregate(Thunk_Test_Args *args, C_Part part, const v
     }
 }
 
-// The host's own of two expectations: `windows` on Windows, `linux` on
-// Linux.
-template <typename T> static T thunk_test_host([[maybe_unused]] T windows, [[maybe_unused]] T linux) {
-#ifdef _WIN32
-    return windows;
-#else
-    return linux;
-#endif
-}
-
 TEST(thunk_passes_structs_by_value) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // Structs as the classifier says the host's C passes them, laid out by
     // thunk_place and read by clang-built C: pieces in registers, a copy on
     // the stack (byval, SysV), or a ptr to the caller's copy (Windows). On
@@ -2592,7 +2687,7 @@ TEST(thunk_passes_structs_by_value) {
     check_c_abi_types(&a, &f);
     const char *const vector2[] = {"Vector2"};
     C_Signature s = thunk_test_signature(f, vector2, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("pieces i64", "pieces f64"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("pieces i64", "pieces f64", "pieces f32 f32 stride 4 block"));
     Thunk_Test_Vector2 v = {1.5f, -4.0f};
     Thunk_Test_Args args = {};
     thunk_test_add_aggregate(&args, s.params[0], &v, sizeof v);
@@ -2600,10 +2695,11 @@ TEST(thunk_passes_structs_by_value) {
     c_signature_free(&s);
 
     // An integer and a float in one 16-byte struct: rdi and xmm0 on SysV,
-    // by reference on Windows. -3 + 2*0.25 = -2.5.
+    // by reference on Windows, two integer registers on macOS, x0 and x1.
+    // -3 + 2*0.25 = -2.5.
     const char *const id[] = {"ID"};
     s = thunk_test_signature(f, id, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "pieces i64 f64"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "pieces i64 f64", "pieces i64 i64 block"));
     Thunk_Test_ID i = {-3, 0.25};
     args = {};
     thunk_test_add_aggregate(&args, s.params[0], &i, sizeof i);
@@ -2611,28 +2707,31 @@ TEST(thunk_passes_structs_by_value) {
     c_signature_free(&s);
 
     // A Matrix, 64 bytes from a local array: on SysV a copy in 8 stack
-    // slots; on Windows a ptr to it, in rcx. 1*1 + 2*2 + ... + 16*16 = 1496.
+    // slots; on Windows and macOS a ptr to it, in rcx or x0. 1*1 + 2*2 +
+    // ... + 16*16 = 1496.
     const char *const matrix[] = {"Matrix"};
     s = thunk_test_signature(f, matrix, 1, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[0]), thunk_test_host("reference", "memory", "reference"));
     Thunk_Test_Matrix m = {};
     for (int k = 0; k < 16; k++) m.m[k] = (float)(k + 1);
     args = {};
     thunk_test_add_aggregate(&args, s.params[0], &m, sizeof m);
     s64 stack_count = 0;
     CHECK_EQ(thunk_test_call((void *)thunk_test_matrix, &args, IR_F64, &stack_count), f64_bits(1496.0));
-    CHECK_EQ(stack_count, thunk_test_host(0, 8));
+    CHECK_EQ(stack_count, thunk_test_host(0, 8, 0));
     c_signature_free(&s);
 
     // Out of registers (the plan's Review Focus 1). late: after five
     // integers, the S16 needs two integer registers and only r9 is left, so
     // it goes on the stack whole, 2 slots, and the S8 still takes r9. On
     // Windows the S16 is by reference, and the 5th argument on is on the
-    // stack, 3 slots. 1 + 2*2 + 3*3 + 4*4 + 5*5 + 6*6 + 7*7 + 8*8 = 204.
+    // stack, 3 slots. On macOS, with eight integer registers, the S16 takes
+    // x5 and x6 and the S8 x7. 1 + 2*2 + 3*3 + 4*4 + 5*5 + 6*6 + 7*7 + 8*8 =
+    // 204.
     const char *const late[] = {"s64", "s64", "s64", "s64", "s64", "S16", "S8"};
     s = thunk_test_signature(f, late, 7, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[5]), thunk_test_host("reference", "memory"));
-    CHECK_STR(c_part_text(&a, s.params[6]), "pieces i64");
+    CHECK_STR(c_part_text(&a, s.params[5]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
+    CHECK_STR(c_part_text(&a, s.params[6]), thunk_test_host("pieces i64", "pieces i64", "pieces i64 block"));
     Thunk_Test_S16 s16 = {6, 7};
     Thunk_Test_S8 s8 = {8};
     args = {};
@@ -2640,19 +2739,21 @@ TEST(thunk_passes_structs_by_value) {
     thunk_test_add_aggregate(&args, s.params[5], &s16, sizeof s16);
     thunk_test_add_aggregate(&args, s.params[6], &s8, sizeof s8);
     CHECK_EQ(thunk_test_call((void *)thunk_test_late, &args, IR_I64, &stack_count), 204);
-    CHECK_EQ(stack_count, thunk_test_host(3, 2));
+    CHECK_EQ(stack_count, thunk_test_host(3, 2, 0));
     c_signature_free(&s);
 
     // mixed: seven doubles in xmm0 to xmm6 and an integer in rdi; the first
     // DI takes xmm7 and rsi, and the second, with no SSE register left, goes
     // on the stack, 2 slots. On Windows both are by reference, and the 5th
-    // argument on is on the stack, 6 slots. 1 + 2*2 + ... + 7*7 = 140, 8*8
+    // argument on is on the stack, 6 slots. On macOS a DI isn't all floats,
+    // so each takes two integer registers, x1 and x2, then x3 and x4, and
+    // nothing goes on the stack. 1 + 2*2 + ... + 7*7 = 140, 8*8
     // = 64, 9*0.5 + 10*10 = 104.5, 11*0.25 + 12*20 = 242.75: 551.25.
     const char *const mixed[] = {"float64", "float64", "float64", "float64", "float64",
                                  "float64", "float64", "s64",     "DI",      "DI"};
     s = thunk_test_signature(f, mixed, 10, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[8]), thunk_test_host("reference", "pieces f64 i64"));
-    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[8]), thunk_test_host("reference", "pieces f64 i64", "pieces i64 i64 block"));
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
     Thunk_Test_DI x = {0.5, 10}, y = {0.25, 20};
     args = {};
     for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
@@ -2660,25 +2761,26 @@ TEST(thunk_passes_structs_by_value) {
     thunk_test_add_aggregate(&args, s.params[8], &x, sizeof x);
     thunk_test_add_aggregate(&args, s.params[9], &y, sizeof y);
     CHECK_EQ(thunk_test_call((void *)thunk_test_mixed_structs, &args, IR_F64, &stack_count), f64_bits(551.25));
-    CHECK_EQ(stack_count, thunk_test_host(6, 2));
+    CHECK_EQ(stack_count, thunk_test_host(6, 2, 0));
     c_signature_free(&s);
 
     // Among other stack arguments: a byval struct's slots go where it comes
     // in order, after the scalars before it and before those after it.
     // around_matrix: six integers in registers, then g, the Matrix's 8
     // slots and h on the stack, 10 slots on SysV. On Windows the Matrix is
-    // by reference, and the 5th argument on is on the stack, 5 slots.
-    // 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448, 24*24 =
-    // 576: 3164.
+    // by reference, and the 5th argument on is on the stack, 5 slots. On
+    // macOS the Matrix is by reference, its ptr in x7, and h alone on the
+    // stack. 1 + 2*2 + ... + 7*7 = 140, 8*1 + 9*2 + ... + 23*16 = 2448,
+    // 24*24 = 576: 3164.
     const char *const around_matrix[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "Matrix", "s64"};
     s = thunk_test_signature(f, around_matrix, 9, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory", "reference"));
     args = {};
     for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
     thunk_test_add_aggregate(&args, s.params[7], &m, sizeof m);
     thunk_test_add(&args, IR_I64, 24);
     CHECK_EQ(thunk_test_call((void *)thunk_test_around_matrix, &args, IR_F64, &stack_count), f64_bits(3164.0));
-    CHECK_EQ(stack_count, thunk_test_host(5, 10));
+    CHECK_EQ(stack_count, thunk_test_host(5, 10, 1));
     c_signature_free(&s);
 
     // A byval struct whose size isn't a multiple of 8, between stack
@@ -2686,13 +2788,15 @@ TEST(thunk_passes_structs_by_value) {
     // Vector3's two SSE pieces don't fit and it goes on the stack whole,
     // between e and g: 12 bytes in 2 slots, the second holding only z, its
     // upper 4 bytes 0 though the 4 bytes after the struct aren't (thunk.h).
-    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots.
+    // 4 slots on SysV; on Windows the Vector3 is by reference, 7 slots. On
+    // macOS the Vector3 is a block of three floats, with no float register
+    // left: 12 bytes at 8, after e, and g at 24, 8-aligned, 4 words.
     // 1 + 2*2 + ... + 8*8 = 204, 9*9 = 81, 10*10 + 11*11 + 12*12 = 365,
     // 13*13 = 169: 819.
     const char *const around_vector3[] = {"float64", "float64", "float64", "float64", "float64", "float64",
                                           "float64", "float64", "float64", "Vector3", "float64"};
     s = thunk_test_signature(f, around_vector3, 11, nullptr);
-    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory"));
+    CHECK_STR(c_part_text(&a, s.params[9]), thunk_test_host("reference", "memory", "pieces f32 f32 f32 stride 4 block"));
     struct {
         Thunk_Test_Vector3 v;
         u32 after;
@@ -2704,10 +2808,17 @@ TEST(thunk_passes_structs_by_value) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_around_vector3;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
-    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4));
+    thunk_place(&call, args.args, args.count, &stack);
+    CHECK_EQ((s64)call.stack_count, thunk_test_host(7, 4, 4));
 #ifndef _WIN32
     if (call.stack_count == 4) CHECK_EQ(call.stack[2], (u64)interp_f32_bits(12.0f));
+#endif
+#ifdef __APPLE__
+    if (call.stack_count == 4) {
+        CHECK_EQ(call.stack[0], f64_bits(9.0));
+        CHECK_EQ(call.stack[1], (u64)interp_f32_bits(10.0f) | (u64)interp_f32_bits(11.0f) << 32);
+        CHECK_EQ(call.stack[3], f64_bits(13.0));
+    }
 #endif
     rig_thunk_call(&call);
     array_free(&stack);
@@ -2728,49 +2839,160 @@ static void thunk_test_make(Arena *a, Ast_File *f, void *function, const char *t
     C_Signature s = thunk_test_signature(f, nullptr, 0, type);
     CHECK_STR(s.sret ? "sret" : string_cstr(a, c_part_text(a, s.result)), part);
     Thunk_Test_Args args = {};
-    if (s.sret) thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)out);
+    if (s.sret) {
+        thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)out);
+        args.args[0].sret = true;
+    }
     thunk_test_add(&args, IR_I64, (u64)n);
-    Ir_Param results[2] = {};
+    Ir_Param results[THUNK_MAX_RESULTS] = {};
     s32 count = s.sret ? 0 : s.result.piece_count;
     for (s32 i = 0; i < count; i++) results[i] = {s.result.pieces[i], IR_EXT_NONE, 0};
-    u64 pieces[2] = {};
+    u64 pieces[THUNK_MAX_RESULTS] = {};
     thunk_test_call_results(function, &args, results, count, pieces);
-    if (count > 0) memcpy(out, pieces, (size_t)size);
+    // The pieces a piece_stride apart, as lowering stores them.
+    for (s32 i = 0; i < count; i++) {
+        s64 at = (s64)i * s.result.piece_stride, n_bytes = thunk_test_piece_bytes(s.result.pieces[i]);
+        if (n_bytes > size - at) n_bytes = size - at;
+        memcpy((u8 *)out + at, &pieces[i], (size_t)n_bytes);
+    }
     c_signature_free(&s);
 }
 
 TEST(thunk_returns_two_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A struct's pieces come back in registers, and both are read: on SysV
     // an integer and a float in rax and xmm0, whichever comes first, two
     // integers in rax and rdx, two doubles in xmm0 and xmm1. On Windows an
     // 8-byte struct comes back in rax, and a 16-byte one through the
-    // hidden pointer, which goes in rcx, before n.
+    // hidden pointer, which goes in rcx, before n. On macOS one of 16 bytes
+    // or fewer comes back in x0 and x1, but an HFA's doubles in v0 and v1.
     Arena a = arena_make();
     Ast_File *f = nullptr;
     check_c_abi_types(&a, &f);
     Thunk_Test_ID id = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_id, "ID", -7, &id, sizeof id,
-                    thunk_test_host("sret", "pieces i64 f64"));
+                    thunk_test_host("sret", "pieces i64 f64", "pieces i64 i64 block"));
     CHECK_EQ(id.i, -7);
     CHECK(id.d == -6.5);
     Thunk_Test_DI di = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_di, "DI", 9, &di, sizeof di,
-                    thunk_test_host("sret", "pieces f64 i64"));
+                    thunk_test_host("sret", "pieces f64 i64", "pieces i64 i64 block"));
     CHECK(di.d == 9.5);
     CHECK_EQ(di.i, 9);
     Thunk_Test_S16 s16 = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_s16, "S16", 0x123456789, &s16, sizeof s16,
-                    thunk_test_host("sret", "pieces i64 i64"));
+                    thunk_test_host("sret", "pieces i64 i64", "pieces i64 i64 block"));
     CHECK_EQ(s16.a, 0x123456789);
     CHECK_EQ(s16.b, -0x123456789);
     Thunk_Test_D2 d2 = {};
     thunk_test_make(&a, f, (void *)thunk_test_make_d2, "D2", 3, &d2, sizeof d2,
-                    thunk_test_host("sret", "pieces f64 f64"));
+                    thunk_test_host("sret", "pieces f64 f64", "pieces f64 f64 block"));
     CHECK(d2.a == 3.25);
     CHECK(d2.b == 3.5);
     Thunk_Test_S8 s8 = {};
-    thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8, "pieces i64");
+    thunk_test_make(&a, f, (void *)thunk_test_make_s8, "S8", -42, &s8, sizeof s8,
+                    thunk_test_host("pieces i64", "pieces i64", "pieces i64 block"));
     CHECK_EQ(s8.a, -42);
+    arena_free(&a);
+}
+
+TEST(thunk_passes_a_block_that_does_not_fit) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Six doubles, then a Rectangle: on macOS an HFA of four floats, a
+    // block wanting four v registers with two left. It goes on the stack
+    // whole (16 bytes at 0), and the last double after it too (8 bytes at
+    // 16), not in v6: once a block doesn't fit, no later float takes a
+    // register. Windows: the fifth argument on goes on the stack, the
+    // Rectangle as a ptr (4 words); SysV: the Rectangle's two eightbytes in
+    // xmm6 and xmm7, the last double on the stack (1 word).
+    // 1+2+3+4+5+6 + 10*(1+2+3+4) + 100*0.5 = 171.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    const char *const names[] = {"float64", "float64", "float64", "float64",
+                                 "float64", "float64", "Rectangle", "float64"};
+    C_Signature s = thunk_test_signature(f, names, 8, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[6]),
+              thunk_test_host("reference", "pieces f64 f64", "pieces f32 f32 f32 f32 stride 4 block"));
+    Thunk_Test_Rectangle r = {1.0f, 2.0f, 3.0f, 4.0f};
+    Thunk_Test_Args args = {};
+    for (s64 k = 1; k <= 6; k++) thunk_test_add(&args, IR_F64, f64_bits((f64)k));
+    thunk_test_add_aggregate(&args, s.params[6], &r, sizeof r);
+    thunk_test_add(&args, IR_F64, f64_bits(0.5));
+    s64 stack_count = 0;
+    CHECK_EQ(thunk_test_call((void *)thunk_test_rectangle_late, &args, IR_F64, &stack_count), f64_bits(171.0));
+    CHECK_EQ(stack_count, thunk_test_host(4, 1, 3));
+    c_signature_free(&s);
+    arena_free(&a);
+}
+
+TEST(thunk_passes_an_integer_block_that_does_not_fit) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Seven s64s 1..7, then an S16 {8, 9} (on macOS two i64s as one block,
+    // with one x register left), then the s64 10. On macOS the S16 goes on
+    // the stack whole (16 bytes at 0), and 10 after it too (at 16): 3
+    // words, x7 unused. SysV: g is the seventh integer, on the stack
+    // already, then the S16 (2 words) and h (4 words in all); Windows: the
+    // fifth argument on goes on the stack, the S16 as a ptr (5 words).
+    // 1 + 2*2 + ... + 7*7 = 140, 8*8 + 9*9 = 145, 10*10 = 100: 385.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    const char *const names[] = {"s64", "s64", "s64", "s64", "s64", "s64", "s64", "S16", "s64"};
+    C_Signature s = thunk_test_signature(f, names, 9, nullptr);
+    CHECK_STR(c_part_text(&a, s.params[7]), thunk_test_host("reference", "memory", "pieces i64 i64 block"));
+    Thunk_Test_S16 s16 = {8, 9};
+    Thunk_Test_Args args = {};
+    for (s64 k = 1; k <= 7; k++) thunk_test_add(&args, IR_I64, (u64)k);
+    thunk_test_add_aggregate(&args, s.params[7], &s16, sizeof s16);
+    thunk_test_add(&args, IR_I64, 10);
+    s64 stack_count = 0;
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_s16_late, &args, IR_I64, &stack_count), 385);
+    CHECK_EQ(stack_count, thunk_test_host(5, 4, 3));
+    c_signature_free(&s);
+    arena_free(&a);
+}
+
+TEST(thunk_returns_an_hfa_of_four) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // An HFA of four comes back in v0 to v3 on macOS: a Rectangle's four
+    // floats, a D4's four doubles. On SysV the Rectangle is two eightbytes
+    // of floats, xmm0 and xmm1, and the D4, 32 bytes, comes back through the
+    // hidden pointer, as both do on Windows.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    Thunk_Test_Rectangle r = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_rectangle, "Rectangle", 1, &r, sizeof r,
+                    thunk_test_host("sret", "pieces f64 f64", "pieces f32 f32 f32 f32 stride 4 block"));
+    CHECK(r.x == 1.0f);
+    CHECK(r.y == 2.0f);
+    CHECK(r.width == 3.0f);
+    CHECK(r.height == 4.0f);
+    Thunk_Test_D4 d4 = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_d4, "D4", 1, &d4, sizeof d4,
+                    thunk_test_host("sret", "sret", "pieces f64 f64 f64 f64 block"));
+    CHECK(d4.a == 1.5);
+    CHECK(d4.b == 2.5);
+    CHECK(d4.c == 3.5);
+    CHECK(d4.d == 4.5);
+    arena_free(&a);
+}
+
+TEST(thunk_returns_through_the_sret_pointer) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // An S32 (32 bytes) comes back through the pointer the call passes on
+    // every host: in x8 on macOS, rdi on SysV, rcx on Windows. On macOS
+    // the pointer takes no argument register, so n still takes x0.
+    Arena a = arena_make();
+    Ast_File *f = nullptr;
+    check_c_abi_types(&a, &f);
+    Thunk_Test_S32 big = {};
+    thunk_test_make(&a, f, (void *)thunk_test_make_s32, "S32", 1, &big, sizeof big, "sret");
+    CHECK_EQ(big.a, 1);
+    CHECK_EQ(big.b, 2);
+    CHECK_EQ(big.c, 3);
+    CHECK_EQ(big.d, 4);
     arena_free(&a);
 }
 
@@ -2806,18 +3028,27 @@ static float thunk_test_past_the_registers(u64 i0, u64 i1, u64 i2, u64 i3, u64 i
     return f * 2.0f;
 }
 
+#ifndef __APPLE__
 static void thunk_test_past_the_registers_whole(u64, u64, u64, u64, u64, u64, u64, double, double, double, double,
                                                 double, double, double, double, double, u64 c, u64 s, u64 f) {
     thunk_test_seen.slots[0] = c;
     thunk_test_seen.slots[1] = s;
     thunk_test_seen.slots[2] = f;
 }
+#endif
+
+static s64 thunk_test_nine(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, s64 h, s64 i) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i;
+}
 
 TEST(thunk_passes_fixed_parameters_past_the_registers) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A fixed-parameter (not variadic) callee reads each stack argument as
     // its own type: SysV's 7th integer and 9th double, and the s8, s16 and
     // f32 after them. Windows: 15 on the stack, every one past the 4th;
-    // SysV: those 5.
+    // SysV: those 5. macOS has eight integer registers, so the s8 takes x7;
+    // the 9th double, the s16 and the f32 go on the stack, each at its own
+    // size's alignment: 8 bytes at 0, 2 at 8, 4 at 12, 2 words.
     Thunk_Test_Args args = {};
     for (s64 i = 0; i < 7; i++) thunk_test_add(&args, IR_I64, 0x1000000000000000 + (u64)i);
     for (s64 i = 0; i < 9; i++) thunk_test_add(&args, IR_F64, f64_bits(0.5 + (f64)i));
@@ -2828,17 +3059,26 @@ TEST(thunk_passes_fixed_parameters_past_the_registers) {
     s64 stack_count = 0;
     CHECK_EQ(thunk_test_call((void *)thunk_test_past_the_registers, &args, IR_F32, &stack_count),
              interp_f32_bits(-5.0f));
-#ifdef _WIN32
-    CHECK_EQ(stack_count, 15);
-#else
-    CHECK_EQ(stack_count, 5);
-#endif
+    CHECK_EQ(stack_count, thunk_test_host(15, 5, 2));
     for (s64 i = 0; i < 7; i++) CHECK_EQ(thunk_test_seen.ints[i], 0x1000000000000000 + (u64)i);
     for (s64 i = 0; i < 9; i++) CHECK(thunk_test_seen.doubles[i] == 0.5 + (f64)i);
     CHECK_EQ(thunk_test_seen.narrow[0], -5);
     CHECK_EQ(thunk_test_seen.narrow[1], -32767);
     CHECK(thunk_test_seen.single == -2.5f);
 
+#ifdef __APPLE__
+    // The stack's two words as the thunk laid them out: the double, then
+    // the s16's 2 bytes, 2 of padding, 0, and the f32's 4.
+    Thunk_Call call = {};
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    CHECK_EQ(call.stack_count, 2);
+    if (call.stack_count == 2) {
+        CHECK_EQ(call.stack[0], f64_bits(8.5));
+        CHECK_EQ(call.stack[1], 0x8001 | (u64)interp_f32_bits(-2.5f) << 32);
+    }
+    array_free(&stack);
+#else
     // The same slots read whole: on SysV the s8 and the s16 sign-extended
     // to all 64 bits, like a register argument; on Windows as they are,
     // canonical. The f32 is its canonical bits, nothing above them.
@@ -2846,6 +3086,38 @@ TEST(thunk_passes_fixed_parameters_past_the_registers) {
     CHECK_EQ(thunk_test_seen.slots[0], THUNK_TEST_S8_WIDENED);
     CHECK_EQ(thunk_test_seen.slots[1], THUNK_TEST_S16_WIDENED);
     CHECK_EQ(thunk_test_seen.slots[2], interp_f32_bits(-2.5f));
+#endif
+
+    // Nine s64s: on macOS the ninth alone is on the stack, one word, which
+    // the thunk pads to two so the stack stays 16-aligned at the call.
+    // 1*1 + 2*2 + ... + 9*9 = 285.
+    args = {};
+    for (s64 n = 1; n <= 9; n++) thunk_test_add(&args, IR_I64, (u64)n);
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_nine, &args, IR_I64, &stack_count), 285);
+    CHECK_EQ(stack_count, thunk_test_host(5, 3, 1));
+}
+
+// s64 a..h, then s8, s16, s32 and s8: the four past x7 on macOS.
+static s64 thunk_test_narrow_stack(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f, s64 g, s64 h, s8 i, s16 j, s32 k,
+                                   s8 l) {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 11 * k + 12 * l;
+}
+
+TEST(thunk_packs_narrow_stack_arguments) {
+    THUNK_TEST_NEEDS_THE_THUNK();
+    // Past the integer registers, macOS packs an s8, an s16 and an s32 at
+    // their natural alignment (1 at 0, 2 at 2, 4 at 4, 1 at 8: 2 words);
+    // SysV and Windows give each a slot (6 and 8).
+    Thunk_Test_Args args = {};
+    for (s64 n = 1; n <= 8; n++) thunk_test_add(&args, IR_I64, (u64)n);
+    thunk_test_add(&args, IR_I8, (u64)(u8)-3, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I16, (u64)(u16)-300, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I32, (u64)(u32)-70000, IR_EXT_SIGN);
+    thunk_test_add(&args, IR_I8, 5);
+    s64 stack_count = 0;
+    CHECK_EQ((s64)thunk_test_call((void *)thunk_test_narrow_stack, &args, IR_I64, &stack_count),
+             204 - 27 - 3000 - 770000 + 60);
+    CHECK_EQ(stack_count, thunk_test_host(8, 6, 2));
 }
 
 // count u64s, each weighed by its place, so one out of order changes the
@@ -2865,10 +3137,7 @@ static u64 thunk_test_sum(int count, ...) {
 static const s64 THUNK_TEST_MANY_ARGS = 4097;
 
 struct Thunk_Test_Many {
-    Ir_Type types[THUNK_TEST_MANY_ARGS];
-    Ir_Ext exts[THUNK_TEST_MANY_ARGS];
-    s64 byvals[THUNK_TEST_MANY_ARGS];  // all 0: none is byval
-    u64 values[THUNK_TEST_MANY_ARGS];
+    Thunk_Argument args[THUNK_TEST_MANY_ARGS];
     u64 sum;
 };
 
@@ -2880,13 +3149,14 @@ static void thunk_test_call_many(void *data) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_sum;
     Array<u64> stack = {};
-    thunk_place(&call, many->types, many->exts, many->byvals, many->values, THUNK_TEST_MANY_ARGS, &stack);
+    thunk_place(&call, many->args, THUNK_TEST_MANY_ARGS, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
     many->sum = thunk_test_result(&call, IR_I64);
 }
 
 TEST(thunk_pushes_its_stack_arguments_in_order) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // A new thread's stack on Windows has only its top pages committed, with
     // a guard page below them: touching the guard page commits it and puts
     // the guard on the page below, but a write further down, past it, is an
@@ -2894,15 +3164,18 @@ TEST(thunk_pushes_its_stack_arguments_in_order) {
     // time, from the stack's top down, and 32 KB of them, eight pages, run
     // on a fresh RIG_STACK_SIZE thread. (On Linux the whole stack is mapped
     // from the start, and the test simply passes.)
-    thunk_test_many.types[0] = IR_I32;
-    thunk_test_many.exts[0] = IR_EXT_SIGN;
-    thunk_test_many.values[0] = THUNK_TEST_MANY_ARGS - 1;
+    thunk_test_many.args[0] = {};
+    thunk_test_many.args[0].type = IR_I32;
+    thunk_test_many.args[0].ext = IR_EXT_SIGN;
+    thunk_test_many.args[0].value = THUNK_TEST_MANY_ARGS - 1;
     u64 expected = 0;
     for (s64 i = 1; i < THUNK_TEST_MANY_ARGS; i++) {
-        thunk_test_many.types[i] = IR_I64;
-        thunk_test_many.exts[i] = IR_EXT_NONE;
-        thunk_test_many.values[i] = 0x100000000 + (u64)i;
-        expected += (u64)i * thunk_test_many.values[i];
+        Thunk_Argument *arg = &thunk_test_many.args[i];
+        *arg = {};
+        arg->type = IR_I64;
+        arg->value = 0x100000000 + (u64)i;
+        arg->variadic = true;
+        expected += (u64)i * arg->value;
     }
     thunk_test_many.sum = 0;
     CHECK(os_run_on_stack(RIG_STACK_SIZE, thunk_test_call_many, &thunk_test_many));
@@ -2934,6 +3207,7 @@ static void thunk_test_trace(Thunk_Test_Trace *trace) {
 }
 
 TEST(thunk_unwinds_through_the_thunk) {
+    THUNK_TEST_NEEDS_THE_THUNK();
     // The thunk's unwind information lets an unwinder step from the C
     // function, through the thunk, to its caller. The same function traced
     // from here directly and through the thunk sees the same frames, with
@@ -2950,7 +3224,7 @@ TEST(thunk_unwinds_through_the_thunk) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_trace;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     rig_thunk_call(&call);
     array_free(&stack);
 
@@ -2962,6 +3236,10 @@ TEST(thunk_unwinds_through_the_thunk) {
         for (s64 i = 2; i < direct.count; i++) CHECK(through.frames[i + 1] == direct.frames[i]);
     }
 }
+
+// The two tests of the thunks' registers below are written for each
+// processor's own: x86-64's, then macOS arm64's; on another host they skip.
+#if defined(__x86_64__)
 
 // The thunk's caller's registers, as the caller had them at the call or as
 // an unwinder recovers them from inside the callee: the thunk's caller's
@@ -3062,7 +3340,7 @@ TEST(thunk_unwinds_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)thunk_test_unwind;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     asm volatile("movabsq %6, %%rbx\n\t"
                  "movq %%rbp, %0\n\t"
                  "movq %%rsp, %1\n\t"
@@ -3118,7 +3396,7 @@ TEST(thunk_keeps_the_callers_registers) {
     Thunk_Call call = {};
     call.target = (void *)&strlen;
     Array<u64> stack = {};
-    thunk_place(&call, args.types, args.exts, args.byvals, args.values, args.count, &stack);
+    thunk_place(&call, args.args, args.count, &stack);
     Thunk_Call *call_pointer = &call;
     asm volatile("movq 0(%%rbx), %%r12\n\t"
                  "movq 8(%%rbx), %%r13\n\t"
@@ -3151,9 +3429,170 @@ TEST(thunk_keeps_the_callers_registers) {
                    "xmm14", "xmm15", "memory", "cc");
     array_free(&stack);
 
-    CHECK_EQ(call.rax, 5);
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
     for (s64 i = 0; i < THUNK_TEST_KEPT; i++) CHECK_EQ(kept[i], expected[i]);
 }
+
+#elif THUNK_ARM64
+
+// The thunk's caller's registers, as the caller had them at the call or as
+// an unwinder recovers them from inside the callee: x19, which the thunk
+// saved, x29, the frame record's, and its stack pointer and return address,
+// which the thunk's frame gives.
+struct Thunk_Test_Registers {
+    u64 x19, x29, sp, pc;
+};
+
+// The value thunk_unwinds_the_callers_registers gives x19 for the call.
+static const u64 THUNK_TEST_X19 = 0x0123456789ABCDEF;
+
+// thunk_test_unwind's walk through the frames.
+struct Thunk_Test_Unwind {
+    Thunk_Test_Registers *out;
+    bool past_the_thunk;  // the thunk's frame is behind: this one is its caller's
+};
+
+// _Unwind_Backtrace's callback, once for each frame from the innermost out:
+// past the thunk's frame, its caller's registers, in DWARF's numbering (19
+// is x19, 29 x29). _Unwind_GetCFA gives the caller's stack pointer.
+static _Unwind_Reason_Code thunk_test_unwind_frame(_Unwind_Context *context, void *data) {
+    Thunk_Test_Unwind *unwind = (Thunk_Test_Unwind *)data;
+    if (unwind->past_the_thunk) {
+        unwind->out->x19 = _Unwind_GetGR(context, 19);
+        unwind->out->x29 = _Unwind_GetGR(context, 29);
+        unwind->out->sp = _Unwind_GetCFA(context);
+        unwind->out->pc = _Unwind_GetIP(context);
+        return _URC_END_OF_STACK;  // done: stop the walk
+    }
+    if (_Unwind_FindEnclosingFunction((void *)_Unwind_GetIP(context)) == (void *)rig_thunk_call) {
+        unwind->past_the_thunk = true;
+    }
+    return _URC_NO_REASON;
+}
+
+// Called through the thunk: the thunk's caller's registers, unwound from
+// here with macOS's unwind information. They stay 0 if the walk doesn't
+// reach the thunk's caller.
+static void thunk_test_unwind(Thunk_Test_Registers *out) {
+    Thunk_Test_Unwind unwind = {out, false};
+    _Unwind_Backtrace(thunk_test_unwind_frame, &unwind);
+}
+
+TEST(thunk_unwinds_the_callers_registers) {
+    // The thunk's unwind information says where it saved x19 and the frame
+    // record, so an unwinder stepping out of it recovers the caller's, with
+    // the caller's stack pointer and return address: a debugger shows
+    // them, and an exception unwinding through the thunk restores them.
+    //
+    // The call is made from assembly, so the registers noted are the ones
+    // at the call itself. x19 gets THUNK_TEST_X19 for it, x0 the
+    // Thunk_Call, and x21, which the thunk doesn't touch, `noted`: the asm
+    // writes x29, sp and the return address there before the call, and
+    // x19, x29 and sp after it, which the thunk's epilogue must have
+    // restored. The asm names every other register a call may change as
+    // clobbered, so the compiler keeps nothing in them across it.
+    Thunk_Test_Registers unwound = {};
+    u64 noted[6] = {};  // at the call: x29, sp, the return address; after it: x19, x29, sp
+    Thunk_Test_Args args = {};
+    thunk_test_add(&args, IR_PTR, (u64)(uintptr_t)&unwound);
+    Thunk_Call call = {};
+    call.target = (void *)thunk_test_unwind;
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    register u64 *noted_register asm("x21") = noted;
+    register Thunk_Call *call_register asm("x0") = &call;
+    register u64 x19 asm("x19") = THUNK_TEST_X19;
+    asm volatile("str x29, [x21, #0]\n\t"
+                 "mov x9, sp\n\t"
+                 "str x9, [x21, #8]\n\t"
+                 "adr x9, 1f\n\t"  // the return address: the label after the call
+                 "str x9, [x21, #16]\n\t"
+                 "bl _rig_thunk_call\n"
+                 "1:\n\t"
+                 "str x19, [x21, #24]\n\t"
+                 "str x29, [x21, #32]\n\t"
+                 "mov x9, sp\n\t"
+                 "str x9, [x21, #40]"
+                 : "+r"(noted_register), "+r"(call_register), "+r"(x19)
+                 :
+                 : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+                   "x16", "x17", "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19",
+                   "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory",
+                   "cc");
+    array_free(&stack);
+
+    CHECK_EQ(unwound.x19, THUNK_TEST_X19);
+    CHECK_EQ(unwound.x29, noted[0]);
+    CHECK_EQ(unwound.sp, noted[1]);
+    CHECK_EQ(unwound.pc, noted[2]);
+    CHECK_EQ(noted[3], THUNK_TEST_X19);
+    CHECK_EQ(noted[4], noted[0]);
+    CHECK_EQ(noted[5], noted[1]);
+}
+
+TEST(thunk_keeps_the_callers_registers) {
+    // The thunk saves x19 and x20 and must leave the other callee-saved
+    // registers alone, x21 to x28 and d8 to d15: the interpreter's
+    // optimised code may keep its state in them across the call. The asm
+    // loads a value of its own into each from kept[] (x9 its address, kept
+    // on the stack across the call), calls the thunk with the Thunk_Call in
+    // x0, and stores each back into kept[]: nothing of the compiler's runs
+    // in between.
+    u64 kept[18], expected[18];
+    for (s64 i = 0; i < 18; i++) expected[i] = kept[i] = 0x1111111111111111 * (u64)(i % 15 + 1);
+    Thunk_Test_Args args = {};
+    thunk_test_add(&args, IR_PTR, (u64)(uintptr_t) "hello");
+    Thunk_Call call = {};
+    call.target = (void *)&strlen;
+    Array<u64> stack = {};
+    thunk_place(&call, args.args, args.count, &stack);
+    register u64 *kept_register asm("x9") = kept;
+    register Thunk_Call *call_register asm("x0") = &call;
+    asm volatile("str x9, [sp, #-16]!\n\t"
+                 "ldp x19, x20, [x9, #0]\n\t"
+                 "ldp x21, x22, [x9, #16]\n\t"
+                 "ldp x23, x24, [x9, #32]\n\t"
+                 "ldp x25, x26, [x9, #48]\n\t"
+                 "ldp x27, x28, [x9, #64]\n\t"
+                 "ldp d8, d9, [x9, #80]\n\t"
+                 "ldp d10, d11, [x9, #96]\n\t"
+                 "ldp d12, d13, [x9, #112]\n\t"
+                 "ldp d14, d15, [x9, #128]\n\t"
+                 "bl _rig_thunk_call\n\t"
+                 "ldr x9, [sp], #16\n\t"
+                 "stp x19, x20, [x9, #0]\n\t"
+                 "stp x21, x22, [x9, #16]\n\t"
+                 "stp x23, x24, [x9, #32]\n\t"
+                 "stp x25, x26, [x9, #48]\n\t"
+                 "stp x27, x28, [x9, #64]\n\t"
+                 "stp d8, d9, [x9, #80]\n\t"
+                 "stp d10, d11, [x9, #96]\n\t"
+                 "stp d12, d13, [x9, #112]\n\t"
+                 "stp d14, d15, [x9, #128]"
+                 : "+r"(kept_register), "+r"(call_register)
+                 :
+                 : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+                   "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "v0", "v1",
+                   "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+                   "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30",
+                   "v31", "memory", "cc");
+    array_free(&stack);
+
+    CHECK_EQ(thunk_test_result(&call, IR_I64), 5);
+    for (s64 i = 0; i < 18; i++) CHECK_EQ(kept[i], expected[i]);
+}
+
+#else
+
+TEST(thunk_unwinds_the_callers_registers) {
+    test_skip("there's no call thunk for this host");
+}
+
+TEST(thunk_keeps_the_callers_registers) {
+    test_skip("there's no call thunk for this host");
+}
+
+#endif
 
 // ---------------------------------------------------------------------------
 // Interpreted code calling C: foreign procedures and their values, found by
@@ -3672,7 +4111,9 @@ TEST(interp_finds_c_functions_by_name) {
     // libm.so.6 (spec 10.6), so a name both export (copysign) is libc's, as
     // a program's call binds to it. libstdc++'s, which the compiler loads
     // too, aren't found, as no program could link them. Neither finds a name
-    // nothing has.
+    // nothing has. macOS: libSystem.B.dylib's, the C library and its maths
+    // alike, but atexit and pthread_atfork, the compiler's own as on Linux;
+    // libc++'s aren't found either.
 #ifdef _WIN32
     CHECK(interp_c_library_function(str("strlen")) == (void *)&strlen);
     CHECK(interp_c_library_function(str("sqrt")) == (void *)static_cast<double (*)(double)>(&sqrt));
@@ -3701,27 +4142,52 @@ TEST(interp_finds_c_functions_by_name) {
 #else
     CHECK(interp_c_library_function(str("printf")) == nullptr);
     CHECK(os_find_c_function(str("printf")) != nullptr);
+#ifndef __APPLE__
     CHECK(os_find_c_function(str("__tls_get_addr")) != nullptr);
+#endif
     CHECK(interp_test_c_function("atexit") == (void *)&atexit);
+#ifndef __APPLE__
     CHECK(interp_test_c_function("at_quick_exit") == (void *)&at_quick_exit);
+#endif
     CHECK(interp_test_c_function("pthread_atfork") == (void *)&pthread_atfork);
     double (*root)(double) = (double (*)(double))os_find_c_function(str("sqrt"));
     CHECK(root != nullptr);
     if (root) CHECK(root(2.0) == 1.4142135623730951);
     CHECK(os_find_c_function(str("sinf")) != nullptr);
     CHECK(os_find_c_function(str("hypotf")) != nullptr);
+#ifdef __APPLE__
+    void *system = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    CHECK(system != nullptr);
+    CHECK(os_find_c_function(str("sqrt")) == dlsym(system, "sqrt"));
+    CHECK(os_find_c_function(str("copysign")) == dlsym(system, "copysign"));
+#else
     void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
     void *libm = dlopen("libm.so.6", RTLD_LAZY | RTLD_NOLOAD);
     CHECK(libc != nullptr && libm != nullptr);
     CHECK(os_find_c_function(str("sqrt")) == dlsym(libm, "sqrt"));
     CHECK(os_find_c_function(str("copysign")) == dlsym(libc, "copysign"));
     CHECK(dlsym(libc, "copysign") != dlsym(libm, "copysign"));
-    // std::terminate is in the process, through libstdc++, so a null
-    // result shows the lookup left libstdc++'s functions out.
+#endif
+    // std::terminate is in the process, through libstdc++ (libc++ on
+    // macOS), so a null result shows the lookup left its functions out.
     CHECK(dlsym(RTLD_DEFAULT, "_ZSt9terminatev") != nullptr);
     CHECK(os_find_c_function(str("_ZSt9terminatev")) == nullptr);
 #endif
     CHECK(interp_test_c_function("nope_not_a_function") == nullptr);
+}
+
+TEST(os_finds_the_c_librarys_functions) {
+#ifdef _WIN32
+    test_skip("Windows' are the compiler's own copies");
+#else
+    // The C library the compiler is linked with: its functions and its
+    // maths', and nothing of the C++ library's, which no program links.
+    CHECK(os_find_c_function(str("strlen")) != nullptr);
+    CHECK(os_find_c_function(str("sqrt")) != nullptr);
+    CHECK(os_find_c_function(str("malloc")) != nullptr);
+    CHECK(os_find_c_function(str("rig_no_such_function")) == nullptr);
+    CHECK(os_find_c_function(str("_Znwm")) == nullptr);  // operator new
+#endif
 }
 
 #ifdef _WIN32
@@ -3816,6 +4282,9 @@ TEST(interp_keeps_a_runs_c_locale_apart_from_the_compilers) {
     // de_DE.UTF-8, which they're skipped without.
 #ifdef _WIN32
     const char *names = "LC_ALL :: 0;\nLC_CTYPE :: 2;\nLC_NUMERIC :: 4;\nCOMMA :: \"de-DE\";\nUTF8 :: \".UTF-8\";\n";
+#elif defined(__APPLE__)
+    const char *names = "LC_ALL :: 0;\nLC_CTYPE :: 2;\nLC_NUMERIC :: 4;\nCOMMA :: \"de_DE.UTF-8\";\n"
+                        "UTF8 :: \"C.UTF-8\";\n";
 #else
     const char *names = "LC_ALL :: 6;\nLC_CTYPE :: 0;\nLC_NUMERIC :: 1;\nCOMMA :: \"de_DE.UTF-8\";\n"
                         "UTF8 :: \"C.UTF-8\";\n";
@@ -3973,11 +4442,12 @@ static String interp_test_library_directory(Arena *a, const char *name) {
 }
 
 // The host's file of the library "D/lib/greet": its static one,
-// D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll
-// or D/lib/libgreet.so (spec 7.6).
+// D/lib/greet.lib or D/lib/libgreet.a, or its dynamic one, D/lib/greet.dll,
+// D/lib/libgreet.so or D/lib/libgreet.dylib (spec 7.6).
 static String interp_test_library_file(Arena *a, String dir, bool dynamic) {
     if (HOST_IS_WINDOWS) return string_printf(a, STR_FMT "/lib/greet.%s", STR_ARG(dir), dynamic ? "dll" : "lib");
-    return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? "so" : "a");
+    const char *dynamic_extension = HOST_IS_MACOS ? "dylib" : "so";
+    return string_printf(a, STR_FMT "/lib/libgreet.%s", STR_ARG(dir), dynamic ? dynamic_extension : "a");
 }
 
 #ifdef _WIN32
@@ -3986,7 +4456,7 @@ static const char *INTERP_TEST_CLANG = "clang++.exe";
 static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-windows";
 #else
 static const char *INTERP_TEST_CLANG = "clang";
-static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-linux";
+static const char *INTERP_TEST_LLVM_DEPS = HOST_IS_MACOS ? "deps/llvm-macos" : "deps/llvm-linux";
 #endif
 
 // One step of building a test's library, argv, run: false, with a line
@@ -4003,11 +4473,12 @@ static bool interp_test_build_step(Arena *a, Array<String> argv) {
     return ran && r.exit_code == 0;
 }
 
-// The C `text` built into the dynamic library D/lib/greet.dll, or
-// D/lib/libgreet.so, as the runner builds a test's C (runner.cpp's
-// c_library): with the pinned clang, found as the runner's find_clang finds
-// it, in $RIG_LLVM_DIR/bin or else the repository's deps, and linked by the
-// linker beside bin/unit-tests, the one rig links with, with no C runtime.
+// The C `text` built into the dynamic library D/lib/greet.dll,
+// D/lib/libgreet.so or D/lib/libgreet.dylib, as the runner builds a test's
+// C (runner.cpp's c_library): with the pinned clang, found as the runner's
+// find_clang finds it, in $RIG_LLVM_DIR/bin or else the repository's deps,
+// and linked by the linker beside bin/unit-tests, the one rig links with,
+// with no C runtime (but on macOS libSystem, which every dylib links).
 // The C defines RIG_TEST_EXPORT, __declspec(dllexport) on Windows. False
 // when a step fails, or there's no clang: the unit tests have no skip, so
 // the test fails then, as the runner's C tests do.
@@ -4033,6 +4504,9 @@ static bool interp_test_build_library(Arena *a, String dir, const char *text) {
     array_add(&compile, str("--target=x86_64-pc-windows-msvc"));
     array_add(&compile, str("-DRIG_TEST_EXPORT=__declspec(dllexport)"));
 #else
+#ifdef __APPLE__
+    array_add(&compile, str("--target=arm64-apple-macos14.0"));
+#endif
     array_add(&compile, str("-fPIC"));
     array_add(&compile, str("-DRIG_TEST_EXPORT="));
 #endif
@@ -4048,6 +4522,23 @@ static bool interp_test_build_library(Arena *a, String dir, const char *text) {
     const char *link_flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib"};
     for (const char *flag : link_flags) array_add(&link, str(flag));
     array_add(&link, string_printf(a, "/out:" STR_FMT, STR_ARG(interp_test_library_file(a, dir, true))));
+#elif defined(__APPLE__)
+    String sdk = {}, version = {}, error = {};
+    if (!macos_sdk(a, &sdk, &version, &error)) {
+        fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+        return false;
+    }
+    array_add(&link, string_printf(a, STR_FMT "/ld64.lld", STR_ARG(bin)));
+    const char *link_flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
+    for (const char *flag : link_flags) array_add(&link, str(flag));
+    array_add(&link, version);
+    array_add(&link, str("-syslibroot"));
+    array_add(&link, sdk);
+    array_add(&link, str("-lSystem"));
+    array_add(&link, str("-install_name"));
+    array_add(&link, str("@rpath/libgreet.dylib"));
+    array_add(&link, str("-o"));
+    array_add(&link, interp_test_library_file(a, dir, true));
 #else
     array_add(&link, string_printf(a, STR_FMT "/ld.lld", STR_ARG(bin)));
     array_add(&link, str("-shared"));
@@ -4159,8 +4650,8 @@ TEST(interp_library_missing_function) {
     // A function the library's dynamic file doesn't export fails the call,
     // naming the file as messages name it; the library's other functions
     // are still called. A function the C library has, strlen, is looked
-    // for in the library's file alone, which links no C runtime, and isn't
-    // found (spec 10.8).
+    // for in the library's file alone, which exports no such function, and
+    // isn't found (spec 10.8).
     Arena a = arena_make();
     String dir = interp_test_library_directory(&a, "library_missing_function");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
@@ -4256,11 +4747,11 @@ TEST(interp_library_unloadable) {
 
 TEST(interp_system_library_failures) {
     // A system library with no file names what was looked for as rig
-    // build's message does: the file in Windows' system directory, or on
-    // Linux both names, in each directory glibc is looked for in. A
+    // build's message does: the file in Windows' system directory, on macOS
+    // the stub in the SDK, or on Linux both names, in each directory glibc is looked for in. A
     // function a system library's file doesn't export names the file the
     // #run loaded, absolute: on Linux libm.so.6, beside libm.so, the linker
-    // script a #run can't load.
+    // script a #run can't load, and on macOS the one libm's stub names.
     Arena a = arena_make();
     Library_Host host = library_host_rules(&a);
     const char *system_name = HOST_IS_WINDOWS ? "ntdll" : "m";
@@ -4276,6 +4767,8 @@ TEST(interp_system_library_failures) {
     String looked = {};
     if (HOST_IS_WINDOWS) {
         looked = string_printf(&a, STR_FMT "\\rig_no_such_library.dll", STR_ARG(host.system_directory));
+    } else if (HOST_IS_MACOS) {
+        looked = string_printf(&a, "librig_no_such_library.tbd in " STR_FMT "/usr/lib", STR_ARG(host.sdk));
     } else {
         looked = str("librig_no_such_library.so and librig_no_such_library.so.N in ");
         for (s64 i = 0; i < host.linux_directories.count; i++) {
@@ -4301,6 +4794,34 @@ TEST(interp_system_library_failures) {
     arena_free(&a);
 }
 
+#ifdef __APPLE__
+TEST(interp_framework_failures) {
+    // A framework that isn't there names the stub looked for, whole; a
+    // function a framework doesn't export names the file the #run loaded.
+    Arena a = arena_make();
+    Library_Host host = library_host_rules(&a);
+    String expected = string_printf(
+        &a,
+        "3:6: #run failed: runtime error: #run can't call 'f': coco has no dynamic library here (looked for " STR_FMT
+        "/System/Library/Frameworks/Coco.framework/Coco.tbd)\n"
+        "    in #run (test.rig:3:6)\n"
+        "6:9: #run failed: runtime error: 'rig_nope' isn't in cg's dynamic library "
+        "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics\n"
+        "    in #run (test.rig:6:9)\n",
+        STR_ARG(host.sdk));
+    CHECK_STR(check_source(&a, "coco :: #system_framework \"Coco\";\n"
+                               "f :: () -> s32 #foreign coco;\n"
+                               "F :: #run f();\n"
+                               "cg :: #system_framework \"CoreGraphics\";\n"
+                               "nope :: () -> s32 #foreign cg \"rig_nope\";\n"
+                               "NOPE :: #run nope();\n"
+                               "main :: () { }\n"),
+              string_cstr(&a, expected));
+    array_free(&host.linux_directories);
+    arena_free(&a);
+}
+#endif
+
 TEST(interp_system_library_script_only) {
     // A Linux system library whose libNAME.so is a linker script, with no
     // libNAME.so.N beside it, links, but a #run has no file to load: the
@@ -4313,7 +4834,7 @@ TEST(interp_system_library_script_only) {
     array_add(&host.linux_directories, dir);
     String script = path_join(&a, dir, str("libscript.so"));
     CHECK(os_write_file(script, str("/* GNU ld script */\nGROUP ( libscript.so.1 )\n")));
-    Ir_Library library = {str("s"), str("script"), true};
+    Ir_Library library = {str("s"), str("script"), true, false};
     Library_Files files = {};
     system_library_find(&a, &host, str("script"), &files);
     String expected = string_printf(&a,
@@ -4333,6 +4854,51 @@ TEST(interp_system_library_script_only) {
     arena_free(&a);
 }
 
+TEST(interp_no_run_file_on_macos) {
+    // A macOS system library whose SDK stub names no file to load: the
+    // message names the stub and says what it lacks. macOS's rules, in a
+    // directory of the test's own, on any host.
+    Arena a = arena_make();
+    String dir = interp_test_library_directory(&a, "no_run_file_on_macos");
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk = dir;
+    String stub = path_join(&a, path_join(&a, path_join(&a, dir, str("usr")), str("lib")), str("libz.tbd"));
+    CHECK(os_make_directories(path_join(&a, path_join(&a, dir, str("usr")), str("lib"))));
+    CHECK(os_write_file(stub, str("--- !tapi-tbd\ntbd-version:     4\n")));
+    Ir_Library library = {str("z"), str("z"), true, false};
+    Library_Files files = {};
+    system_library_find(&a, &host, str("z"), &files);
+    String expected = string_printf(
+        &a, "#run can't call 'f': z's dynamic library " STR_FMT " names no file to load (it has no install-name)",
+        STR_ARG(stub));
+    CHECK_STR(interp_no_run_file(&a, &host, &library, str("f"), &files), string_cstr(&a, expected));
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
+TEST(interp_no_run_file_without_the_sdk) {
+    // On macOS with no SDK no stub was looked for, so a #run says how to
+    // get one, as rig build does (choose_linking), for a framework and a
+    // system library alike.
+    Arena a = arena_make();
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    const char *expected = "#run can't call 'f': rig needs Apple's Command Line Tools to link on macOS; install them "
+                           "with xcode-select --install (xcrun said: xcrun: error: invalid active developer path)";
+    Ir_Library cocoa = {str("cocoa"), str("Cocoa"), true, true};
+    Library_Files files = {};
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(interp_no_run_file(&a, &host, &cocoa, str("f"), &files), expected);
+    array_free(&files.looked);
+    Ir_Library z = {str("z"), str("z"), true, false};
+    system_library_find(&a, &host, str("z"), &files);
+    CHECK_STR(interp_no_run_file(&a, &host, &z, str("f"), &files), expected);
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
 #ifndef _WIN32
 TEST(interp_system_library_glibc) {
     // On Linux a system library's function that its file doesn't export is
@@ -4340,7 +4906,8 @@ TEST(interp_system_library_glibc) {
     // program's linker finds it there (spec 10.8): since glibc 2.34
     // libpthread.so.0 holds none of its functions, pthread_self among them,
     // which are libc.so.6's; m's strlen is libc's too. A name glibc doesn't
-    // have either still names the library's file.
+    // have either still names the library's file. On macOS m's and
+    // pthread's SDK stubs both name libSystem.B.dylib, which has them all.
     Arena a = arena_make();
     Library_Host host = library_host_rules(&a);
     Library_Files files = {};
@@ -4552,7 +5119,7 @@ TEST(interpret_mode_loads_c_libraries) {
 #ifdef _WIN32
     String system = str("kernel32.dll");
 #else
-    String system = str("libm.so.6");
+    String system = str(HOST_IS_MACOS ? "libm.dylib" : "libm.so.6");
 #endif
     String twice[] = {path, option, system, option, system};
     Process_Result r = interpret_test_run(&a, twice, 5, false);
@@ -4869,7 +5436,7 @@ TEST(interpret_mode_leaves_c_output_buffered) {
     // flushes nothing, not even with a library loaded (--c-library), which
     // interp_call_c once did so that output survived a crash, now the crash
     // hook's work: printf's "a" stays in stdout's buffer, a pipe's, so
-    // fully buffered. On Linux write is glibc's, the same C library as
+    // fully buffered. On Linux and macOS write is the same C library as
     // printf's, and nothing is flushed before it either, so "b", written to
     // the descriptor itself, past that buffer, comes out at once: "ba", the
     // "a" flushed only at exit. On Windows a call of any other C function,
@@ -4898,7 +5465,7 @@ TEST(interpret_mode_leaves_c_output_buffered) {
                        "    printf(\"a\");\n"
                        "    r := write(1, \"b\", 1);\n"
                        "}\n";
-    String system = str("libm.so.6");
+    String system = str(HOST_IS_MACOS ? "libm.dylib" : "libm.so.6");
     const char *expected = "ba";
 #endif
     String path = interpret_test_file(&a, "buffered", text);

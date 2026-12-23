@@ -45,6 +45,9 @@ static const u64 INTERP_PROC_LIMIT = INTERP_PROC_RANGE / INTERP_PROC_STRIDE;  //
 // A C call given a Rig procedure fails (interp.h): C would need a way back
 // into the interpreter to call it.
 static const char *INTERP_RIG_TO_C = "a Rig procedure can't be passed to C at compile time, for now";
+// Why a C call can't be made on a host the thunks (thunk.cpp) aren't
+// written for: Linux on arm64.
+static const char *INTERP_NO_THUNK = "C can't be called at compile time on this processor, for now";
 
 // An IR_LOCAL of a procedure: its value, and its slot's offset from the
 // start of the frame's locals.
@@ -93,10 +96,7 @@ struct Interp {
     u8 *top;                     // its first free byte
     // A C call's arguments, gathered afresh for each call (interp_c_argument)
     // in arrays kept from one to the next, and the thunk's stack arguments.
-    Array<Ir_Type> c_types;
-    Array<Ir_Ext> c_exts;
-    Array<s64> c_byvals;  // each one's Ir_Param.byval: 0 but for a ptr byval, its struct's bytes
-    Array<u64> c_values;
+    Array<Thunk_Argument> c_arguments;
     Array<u64> c_stack;
     bool c_given_rig;     // an argument's struct holds a Rig procedure's value (interp_c_argument)
     // What does the #compiler procedures' calls (interp_set_compiler), and
@@ -371,9 +371,25 @@ static Arena interp_loaded_paths;
 // linker script, with no libNAME.so.N beside it to load instead:
 //   #run can't call 'f': foo's dynamic library /usr/lib/x86_64-linux-gnu/libfoo.so can't be loaded:
 //   it isn't an ELF file, and there's no libfoo.so.N beside it
-// (on one line).
+// (on one line). A macOS system library's or framework's SDK stub may name
+// no file to load (system_library_find):
+//   #run can't call 'f': foo's dynamic library SDK/usr/lib/libfoo.tbd names no file to load (it has
+//   no install-name)
+// and with no SDK there no stub was looked for, so the message is how to get
+// one (macos_sdk_message):
+//   #run can't call 'f': rig needs Apple's Command Line Tools to link on macOS; install them with
+//   xcode-select --install (xcrun said: ...)
 static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Library *library, String c_name,
                                  const Library_Files *files) {
+    if (library->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
+        return string_printf(a, "#run can't call '" STR_FMT "': " STR_FMT, STR_ARG(c_name), STR_ARG(host->sdk_error));
+    }
+    if (files->dynamic_file.count && library->is_system && host->macos) {
+        return string_printf(a,
+                             "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
+                             " names no file to load (it has no install-name)",
+                             STR_ARG(c_name), STR_ARG(library->name), STR_ARG(files->dynamic_file));
+    }
     if (files->dynamic_file.count) {
         return string_printf(a,
                              "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
@@ -381,7 +397,9 @@ static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Li
                              STR_ARG(c_name), STR_ARG(library->name), STR_ARG(files->dynamic_file),
                              STR_ARG(files->looked.data[1]));
     }
-    String looked = library->is_system ? library_looked_text(a, host, files, true) : files->looked.data[1];
+    String looked = library->is_framework ? files->looked.data[0]
+                    : library->is_system  ? library_looked_text(a, host, files, true)
+                                          : files->looked.data[1];
     return string_printf(a,
                          "#run can't call '" STR_FMT "': " STR_FMT " has no dynamic library here (looked for " STR_FMT
                          ")",
@@ -391,7 +409,8 @@ static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Li
 // Library `library`'s dynamic file, loaded into *loaded, for a call of the
 // C function c_name. The file is found as rig build finds it, by the
 // host's rules (library_find, library_host_rules) from the directory rig
-// runs in, or system_library_find for a system library: the one a #run
+// runs in, or system_library_find for a system library, or
+// system_framework_find for a framework: the one a #run
 // loads (Library_Files.run_file), which is a Linux system library's
 // libNAME.so.N where its libNAME.so is a linker script. It's loaded by its
 // absolute path (os_load_library: LoadLibraryExW with the altered search
@@ -411,7 +430,11 @@ static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, 
     Library_Host host = library_host_rules(&scratch);
     Library_Files files = {};
     if (library->is_system) {
-        system_library_find(&scratch, &host, library->written_base, &files);
+        if (library->is_framework) {
+            system_framework_find(&scratch, &host, library->written_base, &files);
+        } else {
+            system_library_find(&scratch, &host, library->written_base, &files);
+        }
     } else {
         library_find(&scratch, &host, library->written_base, os_current_directory(&scratch), &files);
     }
@@ -527,10 +550,7 @@ static void *interp_c_function(Interp *in, s32 k, Arena *a, String *why) {
 // Starts gathering a C call's arguments.
 static void interp_c_start(Interp *in) {
     in->c_given_rig = false;
-    in->c_types.count = 0;
-    in->c_exts.count = 0;
-    in->c_byvals.count = 0;
-    in->c_values.count = 0;
+    in->c_arguments.count = 0;
 }
 
 // Looks at the pointers and procedure values in argument `value` of
@@ -578,32 +598,33 @@ static s64 interp_look_at_runs(Interp *in, const Ir_Param *param, u64 value, s64
 // elements one by one, so an array of a thousand structs is read whole,
 // however few entries describe it.
 static void interp_c_argument(Interp *in, Ir_Proc *callee, s64 k, u64 value, Ir_Type value_type) {
-    Ir_Type type = value_type;
-    Ir_Ext ext = IR_EXT_NONE;
-    s64 byval = 0;
-    if (k < callee->params.count) {
+    Thunk_Argument arg = {};
+    arg.type = value_type;
+    arg.variadic = k >= callee->params.count;
+    arg.sret = k == 0 && callee->c_abi && callee->sret;
+    if (!arg.variadic) {
         const Ir_Param *param = &callee->params[k];
-        type = param->type;
-        ext = param->ext;
-        byval = param->byval;
+        arg.type = param->type;
+        arg.ext = param->ext;
+        arg.byval = param->byval;
+        arg.block = param->block;
         for (s64 r = 0; r < param->address_count && !in->c_given_rig;) r = interp_look_at_runs(in, param, value, 0, r);
     }
-    array_add(&in->c_types, type);
-    array_add(&in->c_exts, ext);
-    array_add(&in->c_byvals, byval);
-    array_add(&in->c_values, interp_truncate(value, type));
+    arg.value = interp_truncate(value, arg.type);
+    array_add(&in->c_arguments, arg);
 }
 
 // How many of a C call's results, as signature p gives them, come back
 // from C. A C signature's (Ir_Proc.c_abi: a foreign procedure's, a #c_call
-// one's or a #c_call type's, as lowering makes them) all do, two at most: a
-// scalar, or a struct's pieces, in rax and rdx, xmm0 and xmm1. Any other
+// one's or a #c_call type's, as lowering makes them) all do,
+// THUNK_MAX_RESULTS at most: a scalar, or a struct's pieces, in rax and rdx,
+// xmm0 and xmm1, or on macOS x0 and x1, v0 to v3. Any other
 // signature, a Rig procedure type's that a C function's address was cast
 // to, or a foreign procedure's in IR made some other way, gets one at most,
 // the scalar C returns: what it expects past that is 0.
 static s64 interp_c_results(Ir_Proc *p) {
     if (p->c_abi) {
-        RIG_ASSERT(p->results.count <= 2);
+        RIG_ASSERT(p->results.count <= THUNK_MAX_RESULTS);
         return p->results.count;
     }
     return p->results.count > 0 ? 1 : 0;
@@ -640,20 +661,31 @@ static s64 interp_c_results(Ir_Proc *p) {
 // What the program printed survives a fault or an abort in C all the same:
 // the crash hook interp_new installs (os_flush_streams_on_crash) flushes
 // C's streams before the process dies.
-static bool interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
-    if (in->c_given_rig) return false;
-    for (s64 k = 0; k < in->c_values.count; k++) {
-        if (in->c_types[k] == IR_PTR && interp_in_proc_range(in, in->c_values[k])) return false;
+//
+// The reason it wasn't called, or null when it was: INTERP_RIG_TO_C, or
+// INTERP_NO_THUNK on a processor without a thunk.
+static const char *interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
+    if (in->c_given_rig) return INTERP_RIG_TO_C;
+    for (s64 k = 0; k < in->c_arguments.count; k++) {
+        const Thunk_Argument &arg = in->c_arguments[k];
+        if (arg.type == IR_PTR && interp_in_proc_range(in, arg.value)) return INTERP_RIG_TO_C;
     }
+#if !THUNK_HAS_ONE
+    (void)target;
+    (void)results;
+    (void)count;
+    (void)out;
+    return INTERP_NO_THUNK;
+#else
     Thunk_Call call = {};
     call.target = target;
-    thunk_place(&call, in->c_types.data, in->c_exts.data, in->c_byvals.data, in->c_values.data,
-                in->c_values.count, &in->c_stack);
+    thunk_place(&call, in->c_arguments.data, in->c_arguments.count, &in->c_stack);
     bool apart = os_before_c_call(target);
     rig_thunk_call(&call);
     if (apart) os_after_c_call();
     thunk_results(&call, results, count, out);
-    return true;
+    return nullptr;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -898,9 +930,9 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                     interp_c_argument(in, q, k, v[arg], types[arg]);
                 }
                 s64 count = interp_c_results(q);
-                u64 r[2] = {};
-                if (!interp_call_c(in, c_function, q->results.data, count, r)) {
-                    interp_fail(in, frame, block, index, a, result, str(INTERP_RIG_TO_C));
+                u64 r[THUNK_MAX_RESULTS] = {};
+                if (const char *why = interp_call_c(in, c_function, q->results.data, count, r)) {
+                    interp_fail(in, frame, block, index, a, result, str(why));
                     return;
                 }
                 for (s64 k = 0; k < q->results.count; k++) v[instr->result + k] = k < count ? r[k] : 0;
@@ -1206,10 +1238,7 @@ void interp_free(Interp *in) {
     array_free(&in->procs);
     array_free(&in->c_functions);
     array_free(&in->libraries);
-    array_free(&in->c_types);
-    array_free(&in->c_exts);
-    array_free(&in->c_byvals);
-    array_free(&in->c_values);
+    array_free(&in->c_arguments);
     array_free(&in->c_stack);
     os_release_inaccessible(in->proc_base, INTERP_PROC_RANGE);
     free(in->stack);
@@ -1243,9 +1272,9 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
         interp_c_start(in);
         for (s64 k = 0; k < args.count; k++) interp_c_argument(in, p, k, args[k], p->params[k].type);
         s64 count = interp_c_results(p);
-        u64 r[2] = {};
-        if (!interp_call_c(in, f, p->results.data, count, r)) {
-            result->message = string_copy(a, str(INTERP_RIG_TO_C));
+        u64 r[THUNK_MAX_RESULTS] = {};
+        if (const char *why = interp_call_c(in, f, p->results.data, count, r)) {
+            result->message = string_copy(a, str(why));
             return;
         }
         for (s64 k = 0; k < p->results.count; k++) array_add(&result->results, k < count ? r[k] : 0);

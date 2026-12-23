@@ -1,0 +1,67 @@
+variables`main at variables.rig:54
+-> 54
+putchar(10);
+(long) x = 3
+(char) c = '\xfd'
+(unsigned short) u = 65000
+(bool) flag = true
+(float) ratio = 1.5
+(double) precise = 2.25
+(string) s = (count = 2, data = "hi")
+(Point) point = {
+x = 1
+y = 2
+(long[5]) numbers = ([0] = 5, [1] = 3, [2] = 9, [3] = 1, [4] = 7)
+([]int) view = {
+count = 5
+data = 0x
+(Node) node = {
+value = 42
+next = 0x
+(Tree) tree = {
+label = 9
+children = {
+count = 0
+data = NULL
+(Empty) empty = {}
+(unsigned char[65536]) big = ""...
+(void *) nothing = 0x0000000000000000
+(long) $0 = 3
+(char) $1 = '\xfd'
+(unsigned short) $2 = 65000
+(bool) $3 = true
+(float) $4 = 1.5
+(double) $5 = 2.25
+(string) $6 = (count = 2, data = "hi")
+(Point) $7 = {
+x = 1
+y = 2
+(long[5]) $8 = ([0] = 5, [1] = 3, [2] = 9, [3] = 1, [4] = 7)
+([]int) $9 = {
+count = 5
+data = 0x
+(Node) $10 = {
+value = 42
+next = 0x
+(Tree) $11 = {
+label = 9
+children = {
+count = 0
+data = NULL
+(Empty) $12 = {}
+(unsigned char) $13 = '\0'
+(void *) $14 = 0x0000000000000000
+(long) $15 = 8
+(long) $16 = 3
+variables`greet(context=0x
+s=0x
+loud=true) at variables.rig:29
+-> 29
+n := s.count;
+(Context *) context = 0x
+(string *) s = 0x
+(bool) loud = true
+(string) $17 = (count = 2, data = "hi")
+(long) $18 = 2
+(bool) $19 = true
+!error:

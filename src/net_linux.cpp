@@ -16,6 +16,7 @@
 #include "net.h"
 
 #include <errno.h>
+#include <fcntl.h>  // fcntl, for the socket's flags on macOS
 #include <netdb.h>  // getaddrinfo
 #include <poll.h>
 #include <stdio.h>  // snprintf, for the port
@@ -104,7 +105,19 @@ static bool net_connect(Arena *a, const Url *url, int *fd, Net_Failure *failure)
     }
     Net_Fault fault = NET_NAME_NOT_FOUND;  // no address at all, which getaddrinfo doesn't give
     for (addrinfo *address = addresses; address; address = address->ai_next) {
+#ifdef __APPLE__
+        // No SOCK_NONBLOCK or SOCK_CLOEXEC on macOS: the flags are set as
+        // soon as the socket is made.
+        int s = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+        if (s >= 0 && (fcntl(s, F_SETFD, FD_CLOEXEC) != 0 || fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK) != 0)) {
+            int error = errno;
+            close(s);
+            s = -1;
+            errno = error;
+        }
+#else
         int s = socket(address->ai_family, address->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, address->ai_protocol);
+#endif
         if (s < 0) {
             fault = connect_fault(fault, errno_fault(errno, true));
             continue;
@@ -240,8 +253,8 @@ static bool net_load_ca(Arena *a, String host, mbedtls_x509_crt *ca, Net_Failure
         mbedtls_x509_crt_free(ca);
         mbedtls_x509_crt_init(ca);
         const char *path = string_cstr(a, candidates[i]);
-        bool directory = !ssl_cert_file.count && i == candidates.count - 1;
-        if (directory) {
+        // The one default that is a directory; macOS's is a file.
+        if (!ssl_cert_file.count && string_eq(candidates[i], str("/etc/ssl/certs"))) {
             mbedtls_x509_crt_parse_path(ca, path);
         } else {
             mbedtls_x509_crt_parse_file(ca, path);

@@ -2254,8 +2254,9 @@ TEST(command_vendor_rules) {
 
     // A tree whose top holds a .rig-vendor of its own, which the marker
     // would take the place of: refused, nothing written. On Windows its
-    // name in another case is the same file; on Linux it's another, which
-    // is copied as the library's.
+    // name in another case is the same file, as on a volume of macOS's that
+    // ignores case; on Linux it's another, which is copied as the
+    // library's.
     String odd_line = string_printf(&a, "odd file://m/odd v1.0.0 " STR_FMT "\n", STR_ARG(marked));
     CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n%s" STR_FMT "%s", json_line_1, STR_ARG(odd_line),
                                             utf8_line)));
@@ -2266,15 +2267,16 @@ TEST(command_vendor_rules) {
     odd_line = string_printf(&a, "odd file://m/odd v1.0.0 " STR_FMT "\n", STR_ARG(upper));
     CHECK(os_write_file(lock, string_printf(&a, "rig.lock 1\n%s" STR_FMT "%s", json_line_1, STR_ARG(odd_line),
                                             utf8_line)));
-#ifdef _WIN32
-    CHECK_STR(vendor_said(&a, project), clash);
-    CHECK_STR(names_in(&a, modules), "json utf8");
-#else
-    CHECK_STR(vendor_said(&a, project),
-              "json v0.1.0 is vendored already\nvendored odd v1.0.0\nutf8 v1.2.0 is vendored already");
-    CHECK_STR(names_in(&a, path_join(&a, modules, str("odd"))), ".RIG-VENDOR .rig-vendor module.rig");
-    CHECK(os_remove_tree(path_join(&a, modules, str("odd"))));
-#endif
+    if (os_folds_case(modules)) {
+        // Also on a volume that ignores case, as macOS's does by default.
+        CHECK_STR(vendor_said(&a, project), clash);
+        CHECK_STR(names_in(&a, modules), "json utf8");
+    } else {
+        CHECK_STR(vendor_said(&a, project),
+                  "json v0.1.0 is vendored already\nvendored odd v1.0.0\nutf8 v1.2.0 is vendored already");
+        CHECK_STR(names_in(&a, path_join(&a, modules, str("odd"))), ".RIG-VENDOR .rig-vendor module.rig");
+        CHECK(os_remove_tree(path_join(&a, modules, str("odd"))));
+    }
 
     // A tree with directories below its top is copied at every level, byte
     // for byte, a .rig-vendor below the top among its files, and hashed back

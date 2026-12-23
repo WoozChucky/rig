@@ -10,7 +10,8 @@ qsort :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void) -> s
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
 // C's sort with user data, in each system's own shape: the UCRT's
-// qsort_s passes the data first, glibc's qsort_r last.
+// qsort_s passes the data first, glibc's qsort_r last, and macOS's qsort_r
+// takes it before the comparison and passes it first.
 // Each pushes the context its caller gave C as user data.
 #if OS == .WINDOWS {
     qsort_s :: (base: *void, count: u64, size: u64, compare: (data: *void, a: *void, b: *void) -> s32 #c_call, data: *void) #foreign libc;
@@ -21,6 +22,15 @@ printf :: (format: *u8, ..) -> s32 #foreign libc;
         }
     }
     sort_with :: (numbers: []int, data: *void) { qsort_s(numbers.data, cast(u64) numbers.count, size_of(int), with_data, data); }
+} else #if OS == .MACOS {
+    qsort_r :: (base: *void, count: u64, size: u64, data: *void, compare: (data: *void, a: *void, b: *void) -> s32 #c_call) #foreign libc;
+    with_data :: (data: *void, a: *void, b: *void) -> s32 #c_call {
+        push_context (cast(*Context) data).* {
+            use_memory();
+            return order(a, b);
+        }
+    }
+    sort_with :: (numbers: []int, data: *void) { qsort_r(numbers.data, cast(u64) numbers.count, size_of(int), data, with_data); }
 } else {
     qsort_r :: (base: *void, count: u64, size: u64, compare: (a: *void, b: *void, data: *void) -> s32 #c_call, data: *void) #foreign libc;
     with_data :: (a: *void, b: *void, data: *void) -> s32 #c_call {
