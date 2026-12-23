@@ -110,15 +110,18 @@ struct Parser {
     // is missing before (statement_end). -1, -1 before any.
     s64 brace_missing_of;
     s64 brace_missing_at;
-    // The level of the innermost then block of an if or an #if open around
-    // the next token (parse_then_block), p->blocks inside it, 0 with none,
-    // and how many switches' cases have their statements open there
-    // (parse_switch): an else where a statement starts in the first, or a
-    // 'case' in a block inside one of the second, is that block's '}'
+    // How many '}'s close the innermost then block of an if or an #if open
+    // around the next token and the blocks around it (parse_then_block), 0
+    // with none, and how many switches' cases have their statements open
+    // there (parse_switch): an else where a statement starts in the first,
+    // or a 'case' in a block inside one of the second, is that block's '}'
     // forgotten (parse_statements). A body is never read inside another's
     // block, so they're all the body's being read.
     s32 then_level;
     s32 open_cases;
+    // The defers open around the next token (parse_defer), each a level of
+    // p->blocks with no '}' of its own, so then_level doesn't count them.
+    s32 defers;
     // Whether the body being read has a '}' missing: its '{' is closed
     // nowhere in the file (parse_body). The level of its own block then,
     // p->blocks inside it, which is what a block inside it is deeper than.
@@ -1633,7 +1636,7 @@ static bool reach_header_brace(Parser *p, s64 from, bool *skipped) {
 // it's the innermost one an else may end (p->then_level, parse_statements).
 static Ast_Block *parse_then_block(Parser *p) {
     s32 outer = p->then_level;
-    p->then_level = p->blocks + 1;
+    p->then_level = p->blocks - p->defers + 1;
     Ast_Block *block = parse_block(p);
     p->then_level = outer;
     return block;
@@ -2566,8 +2569,10 @@ static Ast *parse_defer(Parser *p) {
         return nullptr;
     }
     p->blocks++;
+    p->defers++;
     reach_in_body(p, body_blocks(p));
     Ast *statement = ended(p, parse_statement(p));  // with its ';', as parse_statements ends one
+    p->defers--;
     p->blocks--;
     if (!statement) return nullptr;
     if (statement->kind == AST_VAR || statement->kind == AST_CONST || statement->kind == AST_MULTI_VAR) {
@@ -3531,12 +3536,9 @@ static void end_never_closed(Parser *p) {
 // follows it, or its line ends with a '{', an arm whose 'if' was forgotten
 // (`else n % 3 == 0 {`). So is one an #if follows with a '}' missing
 // (`#if A { a := 1; else #if B { a := 2; }`): the '}'s after it are too few
-// to close the innermost then block and those around it (p->then_level). A
-// defer's statement is a block with no '}' of its own (parse_defer), so in
-// one the count is one short with every '}' there, and the else is taken as
-// the #if's too, as one a '{' follows is. Any other else (`else` then
-// `print("x");`, in a while's block) is no if's, and its statement fails as
-// any (parse_statements).
+// to close the innermost then block and those around it (p->then_level).
+// Any other else (`else` then `print("x");`, in a while's block) is no if's,
+// and its statement fails as any (parse_statements).
 static bool else_of_an_if(Parser *p) {
     Token_Kind after = peek(p, 1)->kind;
     if (after == TOKEN_LBRACE || after == TOKEN_IF) return true;
@@ -6013,7 +6015,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0, nullptr};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);

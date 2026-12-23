@@ -31,7 +31,7 @@
 
 1. **The rule.** An `else` followed by `#if`, where a statement starts in an if's or an `#if`'s block, is that block's `}` forgotten when the `}`s after it in the file are too few to close that block and those around it.
 2. **Why the count.** Without it (`|| is_directive(peek(p, 1), "if")` alone) the issue is fixed too, but `#if A { a := 1; else #if B { a := 2; } }`, every `}` there, goes from one message to two and ends the body early. The count costs one line, since #373 has the table.
-3. **The count is of the innermost then block, not of the block the `else` is in** (`p->then_level`, not `p->blocks`). In `#if A { while x { g(); else #if B { h(); } }` only one `}` is missing, too few for the `else` to be the `#if`'s. Counting from the `while`'s block ended that block, then refused the `else` in the next one: two messages at one place. `then_level` takes the place of `open_ifs`, so there is no new field.
+3. **The count is of the innermost then block, not of the block the `else` is in** (`p->then_level`, not `p->blocks`). In `#if A { while x { g(); else #if B { h(); } }` only one `}` is missing, too few for the `else` to be the `#if`'s. Counting from the `while`'s block ended that block, then refused the `else` in the next one: two messages at one place. `then_level` takes the place of `open_ifs`; the review added `defers` (Review Focus, 5).
 4. **Whose `else`.** The innermost then block's, as for any other `else` today. In a plain `if`'s block that leaves the stray `#` as a second, true mistake: `expected '}', found 'else'`, then `expected '{', found directive`, as already said when the line ends with `{`.
 5. **Limits, all as on main:**
    - an `else #if` right after the `}` of an `if` or of an `#if` with no `else` yet belongs to that one (#378; Found, 1);
@@ -81,7 +81,7 @@
 2. **A procedure in a top-level `#if`'s branch.** The branch's braces count too, and its `else` still belongs to it. Unit check.
 3. **A `while`'s or a `for`'s block between the `else` and its `#if`.** One message when both `}`s are missing; never two at one place. Two unit rows.
 4. **A block comment never closed after it.** No `}` is said to be missing. Unit check.
-5. **Under a `defer`, every `}` there.** `defer { #if A { g(); else #if B { h(); } } }` gives one message more than main (`expected identifier, found '}'`), as `else {` there does today: `p->blocks` counts the deferred statement as a block of its own. Accepted, not pinned.
+5. **Under a `defer`, every `}` there.** `defer { #if A { g(); else #if B { h(); } } }`: one message, as on main. `p->blocks` counts the deferred statement as a block of its own, which has no `}`, so `then_level` leaves the defers out (`p->defers`). Unit rows.
 
 ---
 
@@ -214,7 +214,7 @@ Expected: `FAIL body_recovery_ends_a_branch_at_an_else_if_directive`, its first 
 
 - [ ] **Step 4: Implement in `src/parser.cpp`**
 
-1. Rename `open_ifs` to `then_level`: the level of the innermost then block of an if or an `#if` open around the next token (`p->blocks` inside it), 0 with none. `parse_then_block` sets it to `p->blocks + 1` around `parse_block` and puts the outer one back after. `:3581` asks `p->then_level > 0`. Reword the comments at `:153` and `:2185`, which compare with `open_ifs`.
+1. Rename `open_ifs` to `then_level`: the level of the innermost then block of an if or an `#if` open around the next token (`p->blocks` inside it), 0 with none. `parse_then_block` sets it to `p->blocks + 1` around `parse_block` and puts the outer one back after (since the review, less `p->defers`, which `parse_defer` counts). `:3581` asks `p->then_level > 0`. Reword the comments at `:153` and `:2185`, which compare with `open_ifs`.
 2. Split `too_few_closes(p, open)` out of `else_after_missing_close`: the table, and `return p->closes[p->next] < open && !ends_in_comment(p, last);`. `else_after_missing_close` keeps its two conditions and asks it with `p->branches`; its behaviour doesn't change. The comments that name it for the table or for a comment never closed name `too_few_closes` now: `p->closes`'s (`:163`) and `ends_in_comment`'s (`:3486`, which the prototype missed).
 3. In `else_of_an_if`, after the `TOKEN_LBRACE` / `TOKEN_IF` line, and the shape in its comment:
 

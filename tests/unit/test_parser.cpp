@@ -7320,6 +7320,18 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
         {"#if A { #if B { } g(); else #if C { h(); } }\n    b := 3;",
          "(block (#if (name A) (block (#if (name B) (block)) (call g) (error))) (var b _ (int 3)))",
          "2:28: expected an expression, found 'else'\n"},
+        // Under a defer, a block with no '}' of its own: it isn't counted, so
+        // with every '}' there the else is the mistake, and with one missing
+        // it's the #if's. Nor is a defer before it.
+        {"defer { #if A { g(); else #if B { h(); } } }\n    b := 3;",
+         "(block (defer (block (#if (name A) (block (call g) (error))))) (var b _ (int 3)))",
+         "2:26: expected an expression, found 'else'\n"},
+        {"defer { #if A { g(); else #if B { h(); } }\n    b := 3;",
+         "(block (defer (block (#if (name A) (block (call g)) (#if (name B) (block (call h)))))) (var b _ (int 3)))",
+         "2:26: expected '}', found 'else'\n"},
+        {"defer g(); #if A { g(); else #if B { h(); }\n    b := 3;",
+         "(block (defer (call g)) (#if (name A) (block (call g)) (#if (name B) (block (call h)))) (var b _ (int 3)))",
+         "2:29: expected '}', found 'else'\n"},
         // Another directive after the else, with a '}' missing: no #if's.
         {"#if A { g(); else #run h();\n    b := 3;", "(block (#if (name A) (block (call g) (error) (var b _ (int 3)))))",
          "2:18: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
