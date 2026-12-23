@@ -847,14 +847,16 @@ static void begin_debug_info(Backend *b, Ir_Module *m, Arena *a) {
 
     // The flags: which version of LLVM's debug metadata this is (a module
     // whose version LLVM doesn't know has its debug information dropped),
-    // and which format to write: CodeView on Windows, DWARF 5 elsewhere (as
-    // clang; gdb reads it).
+    // and which format to write: CodeView on Windows, DWARF 5 on Linux (as
+    // clang; gdb reads it), and DWARF 4 on macOS, since the lldb of Xcode
+    // 15.3 refuses version 5, and a later one reads both.
     LLVMTypeRef i32 = LLVMInt32TypeInContext(b->context);
     struct Flag {
         const char *key;
         unsigned value;
     };
-    Flag flags[2] = {{"Debug Info Version", LLVMDebugMetadataVersion()}, {"Dwarf Version", 5}};
+    Flag flags[2] = {{"Debug Info Version", LLVMDebugMetadataVersion()},
+                     {"Dwarf Version", b->target == TARGET_MACOS_ARM64 ? 4u : 5u}};
     if (b->target == TARGET_WINDOWS_X64) flags[1] = {"CodeView", 1};
     for (Flag &f : flags) {
         LLVMAddModuleFlag(b->module, LLVMModuleFlagBehaviorWarning, f.key, strlen(f.key),
@@ -876,6 +878,17 @@ static const unsigned DW_ATE_unsigned_char = 0x08;
 // replaceable composite and a declaration are made with (composite_tag).
 static const unsigned DW_TAG_structure_type = 0x13;
 static const unsigned DW_TAG_union_type = 0x17;
+
+// Attaches `variable`, a constant's, to the global that holds its data. On
+// macOS the global becomes internal, so that it has a symbol: the linker
+// leaves the DWARF in the object files, and a debugger (dsymutil too) finds
+// where a variable is in the program by its symbol, which private data
+// hasn't. A pointer to a literal that a constant names is the one literal
+// it changes: the others stay private.
+static void attach_constant(Backend *b, LLVMValueRef global, LLVMMetadataRef variable) {
+    if (b->target == TARGET_MACOS_ARM64) LLVMSetLinkage(global, LLVMInternalLinkage);
+    LLVMGlobalAddDebugInfo(global, variable);
+}
 
 // How many levels a debug type may have, as debug_type counts them: the
 // types in its longest chain of parts (a field's type, a pointee, an
@@ -2037,7 +2050,7 @@ static void declare_variables(Backend *b, Arena *a, Ir_Proc *p, Body *body) {
             // its const.N, in its block (see above).
             LLVMMetadataRef variable = LLVMDIBuilderCreateGlobalVariableExpression(
                 b->debug, scope, name, (size_t)v->name.count, "", 0, file, line, type, 1, plain, nullptr, 0);
-            LLVMGlobalAddDebugInfo(llvm_global(body, v->value), variable);
+            attach_constant(b, llvm_global(body, v->value), variable);
             continue;
         }
         // An aggregate parameter: a pointer in its slot (see above). A
@@ -2386,7 +2399,7 @@ static void describe_constants(Backend *b, Ir_Module *m, LLVMValueRef *globals) 
             expression, nullptr, 0);
         if (v->kind == IR_VAR_GLOBAL) {
             RIG_ASSERT(v->value >= 0 && v->value < m->globals.count);
-            LLVMGlobalAddDebugInfo(globals[v->value], variable);
+            attach_constant(b, globals[v->value], variable);
         } else {
             RIG_ASSERT(v->kind == IR_VAR_CONSTANT);
         }
@@ -2473,7 +2486,8 @@ static bool backend_build(Backend *b, Ir_Module *m, Target t, bool optimize, Are
             // A data constant's bytes, laid out as a variable of bytes is,
             // but a constant: the object file puts it with the read-only
             // data, and LLVM may read its bytes where the program does.
-            // Private, as a literal's bytes are, but not unnamed_addr, so
+            // Private, as a literal's bytes are (on macOS until a debugger's
+            // variable is attached: attach_constant), but not unnamed_addr, so
             // LLVM never merges it with an equal constant: each constant
             // has an address of its own.
             RIG_ASSERT(g->align > 0 && (g->align & (g->align - 1)) == 0);

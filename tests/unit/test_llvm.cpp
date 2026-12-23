@@ -1338,7 +1338,7 @@ TEST(llvm_debug_info_has_a_compile_unit) {
     // "clang", which nothing needs). The file is the source's absolute
     // path, in the directory rig ran in, with its MD5. Module flags say
     // which debug information LLVM writes: CodeView on Windows, DWARF 5 on
-    // Linux.
+    // Linux, and DWARF 4 on macOS, which an older Xcode's lldb needs.
     Arena a = arena_make();
     unsigned major = 0, minor = 0, patch = 0;
     LLVMGetVersion(&major, &minor, &patch);
@@ -1365,7 +1365,8 @@ TEST(llvm_debug_info_has_a_compile_unit) {
             CHECK(contains(text, "!\"CodeView\", i32 1}"));
             CHECK(!contains(text, "Dwarf Version"));
         } else {
-            CHECK(contains(text, "!\"Dwarf Version\", i32 5}"));
+            CHECK(contains(text, target == TARGET_MACOS_ARM64 ? "!\"Dwarf Version\", i32 4}"
+                                                              : "!\"Dwarf Version\", i32 5}"));
             CHECK(!contains(text, "CodeView"));
         }
     }
@@ -2388,7 +2389,9 @@ TEST(llvm_data_constant_is_private_constant) {
     // Issue #113: a data constant lowered from source is the same LLVM
     // constant, its string literal's and procedure's addresses inside it.
     // Issue #172: a debugger shows it, by a global variable named as the
-    // constant and attached to it.
+    // constant and attached to it. On macOS that needs a symbol, by which
+    // the linker's debug map places the data, so there it's internal; its
+    // string literal, which no debugger shows by a name, is private.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "puts :: (s: *u8) -> s32 #foreign libc;\n"
@@ -2400,7 +2403,8 @@ TEST(llvm_data_constant_is_private_constant) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         String table = line_with(text, "@const.0 = ");
-        CHECK(contains(table, "private constant"));
+        CHECK(contains(table, t == TARGET_MACOS_ARM64 ? "internal constant" : "private constant"));
+        CHECK(contains(line_with(text, "@str.0 = "), "private unnamed_addr constant"));
         CHECK(contains(table, "ptr @str."));
         CHECK(contains(table, "ptr @add"));
         CHECK(contains(table, "align 8"));
@@ -2597,6 +2601,9 @@ TEST(llvm_constants_in_deferred_code) {
         if (!target_is_built((Target)t)) continue;
         String text = llvm_text(&a, m, (Target)t);
         CHECK_EQ(count_of(line_with(text, "@const.0 = "), "!dbg"), 2);
+        // Internal on macOS, for a debugger, as a top-level constant's is.
+        CHECK(contains(line_with(text, "@const.0 = "),
+                       t == TARGET_MACOS_ARM64 ? "internal constant" : "private constant"));
         CHECK_EQ(count_of(text, "!DIGlobalVariable(name: \"D\""), 2);
         // Each copy's D in that copy's block.
         const char *d = "!DIGlobalVariable(name: \"D\"";
