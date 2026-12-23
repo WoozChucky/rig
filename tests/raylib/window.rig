@@ -8,10 +8,11 @@
 // __GLX_VENDOR_LIBRARY_NAME=mesa, set by the runner, make draw with
 // llvmpipe, whatever the X server's own OpenGL, in a window on it (Xvfb in
 // CI, WSLg locally). macOS has no software OpenGL to choose, so there it's
-// the Mac's own, and the pixels alone are the test. Once the window is open the program reads OpenGL's
-// renderer, through the glGetString raylib loaded, and ends with status 1,
-// saying which it is, unless it's llvmpipe (or macOS's): any OpenGL draws the colours
-// below, so they alone wouldn't show that a GPU's didn't.
+// the Mac's own, and the pixels alone are the test. Elsewhere, once the
+// window is open, the program reads OpenGL's renderer, through the
+// glGetString raylib loaded, and ends with status 1, saying which it is,
+// unless it's llvmpipe: any OpenGL draws the colours below, so they alone
+// wouldn't show that a GPU's didn't.
 //
 // The window is hidden and 64 by 64. Each of three frames draws into a
 // render texture, blue with a red left half, which EndTextureMode flushes
