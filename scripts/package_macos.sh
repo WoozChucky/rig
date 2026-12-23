@@ -45,8 +45,8 @@
 # signs what it changes again in the same way.
 #
 # Then it checks the archive as someone downloading it would use it,
-# unpacked into a temporary directory: the notices, that nothing is left to
-# strip, the signatures, that each file runs on macOS 14.0 (the oldest Rig
+# unpacked into a temporary directory: the notices, that rig, the linker and
+# libclang were stripped, the signatures, that each file runs on macOS 14.0 (the oldest Rig
 # supports, build.sh's MACOS_MIN) and loads the system's libraries alone,
 # not one of this Mac's own (Homebrew's, say), and that rig and rig.dSYM
 # are a pair. With the rig it holds it then builds, runs and tests the
@@ -123,6 +123,11 @@ for file in rig ld64.lld libclang.dylib modules/raylib/lib/libraylib.dylib; do
     if grep -q ' OSO ' symbols.txt; then
         die "the packed $file still has its debug information"
     fi
+    # LLVM's own files never had a debug map, only symbols, so what says
+    # they were stripped is that they are smaller than bin/'s.
+    if [ -f "$root/bin/$file" ] && [ "$(wc -c < "$file")" -ge "$(wc -c < "$root/bin/$file")" ]; then
+        die "the packed $file is no smaller than bin/$file: it wasn't stripped"
+    fi
     codesign -v "$file" || die "the packed $file has no valid signature"
     # The oldest macOS it says it runs on.
     commands=$(otool -l "$file")
@@ -134,8 +139,12 @@ for file in rig ld64.lld libclang.dylib modules/raylib/lib/libraylib.dylib; do
         die "the packed $file needs macOS $needs, newer than $oldest"
     fi
     # The libraries it loads, without its own name (a dynamic library's).
-    libraries=$(otool -L "$file" | awk 'NR > 1 { print $1 }')
-    own=$(otool -D "$file" | awk 'NR > 1 { print $1 }')
+    # Every file loads libSystem, so none at all means they weren't read.
+    otool -L "$file" > libraries.txt
+    otool -D "$file" > own.txt
+    libraries=$(awk 'NR > 1 { print $1 }' libraries.txt)
+    own=$(awk 'NR > 1 { print $1 }' own.txt)
+    [ -n "$libraries" ] || die "otool lists no library that the packed $file loads"
     for library in $libraries; do
         case $library in
             /usr/lib/* | /System/Library/*) ;;

@@ -605,6 +605,20 @@ leftovers=$(find "$HOME" -iname '*rig*')
 [ -z "$leftovers" ] || fail "--uninstall left $leftovers"
 pass "on macOS the PATH line goes into zsh's and bash's files, once, and --uninstall takes it out"
 
+# A zsh told to read its files from another folder doesn't read ~/.zshrc:
+# install.sh leaves that folder alone, and says what to add there.
+stand_in xcode-select 'echo /Library/Developer/CommandLineTools'
+stand_in sw_vers 'echo 15.7.1'
+fresh_home
+mkdir -p "$HOME/zsh files"
+ZDOTDIR="$HOME/zsh files" macos_installer || fail "installing with a ZDOTDIR failed"
+says "zsh reads its files from $HOME/zsh files here, not ~/.zshrc: add this line to the .zshrc there" || fail "nothing said of ZDOTDIR"
+[ -z "$(ls -A "$HOME/zsh files")" ] || fail "install.sh wrote into ZDOTDIR"
+fresh_home
+ZDOTDIR="$HOME" macos_installer || fail "installing with ZDOTDIR the home folder failed"
+! says "zsh reads its files from" || fail "speaks of a ZDOTDIR that is the home folder"
+pass "on macOS a ZDOTDIR elsewhere is said to need the PATH line"
+
 on_this_system
 
 # --- Installing -------------------------------------------------------------

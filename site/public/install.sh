@@ -477,6 +477,14 @@ install_rig() {
         fi
     fi
 
+    # A zsh told to read its files from another folder doesn't read the
+    # ~/.zshrc written above. That folder is its user's own arrangement, so
+    # it is left alone, and --uninstall needn't look there.
+    if [ "$system" = macos ] && [ -n "$path_changed" ] && [ -n "${ZDOTDIR:-}" ] && [ "$ZDOTDIR" != "$HOME" ]; then
+        say "zsh reads its files from $ZDOTDIR here, not ~/.zshrc: add this line to the .zshrc there"
+        say "    $path_line"
+    fi
+
     # 6. The VS Code extension. --force replaces an installed copy, so a
     # second run upgrades it too. A failure here leaves Rig installed.
     if [ -n "$vscode" ]; then

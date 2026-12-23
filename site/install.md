@@ -43,11 +43,11 @@ Either command installs the latest release for your user alone, with no administ
 
 **To upgrade**, run the command again: it overwrites the files, and adds nothing to the `PATH` the second time.
 
-**To uninstall**, run it with `--uninstall` on Linux, or `-Uninstall` on Windows, as the next section shows. It removes the folder (and on Linux the link), its entry in your user `PATH` (Windows) or the line it added to each shell file (Linux), and the VS Code extension when `code` is on your `PATH`.
+**To uninstall**, run it with `--uninstall` on Linux and macOS, or `-Uninstall` on Windows, as the next section shows. It removes the folder (and on Linux and macOS the link), its entry in your user `PATH` (Windows) or the line it added to each shell file (Linux and macOS), and the VS Code extension when `code` is on your `PATH`.
 
 ### Options
 
-On Linux, the options go after `sh -s --`; on Windows, the script is run as a script block to take them:
+On Linux and macOS, the options go after `sh -s --`; on Windows, the script is run as a script block to take them:
 
 ```sh
 curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- --version 0.2.0
@@ -57,10 +57,10 @@ curl -fsSL https://woozchucky.github.io/rig/install.sh | sh -s -- --version 0.2.
 & ([scriptblock]::Create((irm https://woozchucky.github.io/rig/install.ps1))) -Version 0.2.0
 ```
 
-| Linux | Windows | |
+| Linux and macOS | Windows | |
 |---|---|---|
-| `--version 0.2.0` | `-Version 0.2.0` | Install that release instead of the latest. |
-| `--no-modify-path` | `-NoModifyPath` | Leave your `PATH` alone: the user `PATH` on Windows, the shell files on Linux. |
+| `--version 0.2.0` | `-Version 0.2.0` | Install that release instead of the latest. On macOS it must be one after 0.6.0: the earlier ones have no macOS download. |
+| `--no-modify-path` | `-NoModifyPath` | Leave your `PATH` alone: the user `PATH` on Windows, the shell files on Linux and macOS. |
 | `--no-vscode` | `-NoVSCode` | Don't install the VS Code extension (with the uninstall option: don't remove it). |
 | `--uninstall` | `-Uninstall` | Remove Rig. |
 | `--help` | `-Help` | Say what the script does, and list the options. |
@@ -285,7 +285,7 @@ From the release after 0.3.0 on, Rig needs nothing installed besides itself. `ri
 
 A raylib program (`#import "raylib";`) needs nothing more to build on Windows: raylib's libraries are in the `modules` folder, built against the system's own DLLs, as section 10.11 of [the specification](/spec/implementation#1011-the-raylib-module) says. On Linux building or running one needs `libGL.so.1` and `libX11.so.6`, which a desktop has (`sudo apt install libgl1 libx11-6` on Debian and Ubuntu, `sudo dnf install libglvnd-glx libX11` on Fedora). On macOS it needs nothing more: the frameworks raylib uses are the system's. Opening its window needs an OpenGL 3.3 driver, which a graphics card's or Mesa's has, and on Linux an X server, which XWayland is on a Wayland desktop. Playing sound on Linux needs ALSA's `libasound.so.2` or PulseAudio's `libpulse.so.0`, which a desktop has; without either, raylib plays to a silent device, and `IsAudioDeviceReady()` is still true.
 
-Fetching libraries over HTTPS, `rig get` and `rig fetch` of an `https://` URL, checks the host's certificate against the authorities the system trusts, as section 10.9 of [the specification](/spec/implementation#109-libraries-riglock-the-cache-and-the-checksum) says. Windows and macOS have them. On Linux they're the CA certificates most systems have, which the `ca-certificates` package installs (`sudo apt install ca-certificates` on Debian and Ubuntu, `sudo dnf install ca-certificates` on Fedora), or those of the file `SSL_CERT_FILE` names; a minimal container image may have none. Building needs neither.
+Fetching libraries over HTTPS, `rig get` and `rig fetch` of an `https://` URL, checks the host's certificate against the authorities the system trusts, as section 10.9 of [the specification](/spec/implementation#109-libraries-riglock-the-cache-and-the-checksum) says. Windows has them. On macOS they're those of the system's file `/etc/ssl/cert.pem`, which hasn't got a certificate you added to the Keychain, a company's say. On Linux they're the CA certificates most systems have, which the `ca-certificates` package installs (`sudo apt install ca-certificates` on Debian and Ubuntu, `sudo dnf install ca-certificates` on Fedora); a minimal container image may have none. On either, `SSL_CERT_FILE` names a file of others to use instead. Building needs neither.
 
 0.3.0 and earlier releases link with the platform's development files, so each system needs them:
 

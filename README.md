@@ -83,7 +83,7 @@ total 20, dearest: cheese
 
 ## Features
 
-- **Native:** compiled ahead of time through LLVM to executables for Windows x64 and Linux x86-64, with no garbage collector or virtual machine.
+- **Native:** compiled ahead of time through LLVM to executables for Windows x64, Linux x86-64 and macOS on Apple Silicon, with no garbage collector or virtual machine.
 - **C's layout and calls:** structs, unions, tagged unions and enums laid out as C lays them out and passed to and from C by value, with C functions called directly with `#foreign`, from the C runtime or a module's own C libraries (`#library`).
 - **C bindings:** `rig bindings raylib.h -o raylib.rig --library raylib` writes a C header's declarations as Rig, through the libclang that ships with Rig.
 - **raylib:** `#import "raylib";` opens a window: raylib 6.2 ships with Rig, built from source, with bindings written by `rig bindings` ([examples/raylib_window.rig](examples/raylib_window.rig)).
