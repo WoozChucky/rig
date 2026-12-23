@@ -66,12 +66,12 @@ runs:
     # and Mesa's GLX and drivers, whose llvmpipe draws it. Pack (release)
     # needs some of them too: package_linux.sh refuses to pack without
     # gdb, which checks rig.debug, and its check of the archive links and
-    # runs a raylib program, with libGL and libX11. The homelab's runner
-    # image has them all, so apt runs only on a runner that lacks one
-    # (apt took from 40 seconds to 10 minutes there). apt tries three times:
-    # a server of security.ubuntu.com has answered 404 for a package the
-    # index names while the others served it, and a new try usually
-    # reaches another.
+    # runs a raylib program, with libGL and libX11. A self-hosted runner's
+    # image can have them all already, so apt runs only on a runner that
+    # lacks one (it has taken from 40 seconds to 10 minutes). apt tries
+    # three times: a server of security.ubuntu.com has answered 404 for a
+    # package the index names while the others served it, and a new try
+    # usually reaches another.
     - name: System packages
       if: inputs.tests == 'true'
       shell: bash
