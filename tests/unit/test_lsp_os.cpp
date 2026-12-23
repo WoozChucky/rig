@@ -737,7 +737,7 @@ TEST(lsp_server_gives_checks_its_pid) {
     const char *program = string_cstr(&a, unit_tests_path(&a));
     char *argv[] = {(char *)program, (char *)"--lsp-server", nullptr};
     int in[2] = {-1, -1}, err[2] = {-1, -1};
-    CHECK(pipe2(in, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0);
+    CHECK(os_pipe2(in, O_CLOEXEC) == 0 && os_pipe2(err, O_CLOEXEC) == 0);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, in[0], 0);
@@ -906,15 +906,16 @@ TEST(lsp_child_not_started) {
     arena_free(&a);
 }
 
-// How many handles (Windows) or descriptors (Linux, the entries of
-// /proc/self/fd, less the one reading it) this process has open.
+// How many handles (Windows) or descriptors (the entries of /proc/self/fd
+// on Linux, of /dev/fd on macOS, less the one reading it) this process has
+// open.
 static s64 open_handle_count() {
 #ifdef _WIN32
     DWORD count = 0;
     GetProcessHandleCount(GetCurrentProcess(), &count);
     return (s64)count;
 #else
-    DIR *dir = opendir("/proc/self/fd");
+    DIR *dir = opendir(HOST_IS_MACOS ? "/dev/fd" : "/proc/self/fd");
     if (!dir) return -1;
     s64 count = 0;
     while (struct dirent *entry = readdir(dir)) {

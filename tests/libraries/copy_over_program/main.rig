@@ -2,8 +2,8 @@
 // (--dynamic shared), whose copy beside it would be out/0/shared.dll too,
 // replacing the program: refused before its top-level #runs run, exit 1,
 // writing nothing (spec 10.1). On Linux the library's SONAME is shared.dll
-// (its libraries line), so it's copied by that name there too, and one
-// builds line and one expected.err serve both hosts.
+// (its libraries line), so it's copied by that name there too; on
+// macOS it's copied as libshared.dylib, so the program is built as that.
 shared :: #library "lib/shared";
 
 shared_value :: () -> s32 #foreign shared;

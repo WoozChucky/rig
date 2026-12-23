@@ -93,7 +93,67 @@ TEST(linux_link_command) {
     arena_free(&a);
 }
 
+TEST(macos_link_command) {
+    // ld64.lld for arm64, the program built for macOS 14 against the SDK
+    // it names, its objects in order, then libSystem, which is C's library
+    // and the system's in one. An output path with a space is one argument.
+    Arena a = arena_make();
+    Array<String> objects = strings({".build/hello.o", ".build/more.o"});
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    String sdk = str("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+    Array<String> argv = link_command_macos(&a, files, sdk, str("14.5"), objects, {}, str("out dir/hello"));
+    Array<String> expected = strings({
+        "/opt/rig/bin/ld64.lld",
+        "-arch",
+        "arm64",
+        "-platform_version",
+        "macos",
+        "14.0",
+        "14.5",
+        "-syslibroot",
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "-o",
+        "out dir/hello",
+        ".build/hello.o",
+        ".build/more.o",
+        "-lSystem",
+    });
+    CHECK_STR(joined(&a, argv), string_cstr(&a, joined(&a, expected)));
+    array_free(&objects);
+    array_free(&files);
+    array_free(&expected);
+    array_free(&argv);
+    arena_free(&a);
+}
+
 // A Link_Library, for the command lines' tests.
+static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as);
+
+TEST(macos_link_command_libraries) {
+    // A static library, a system library's stub, a framework's and a dylib
+    // copied beside the program, each by its path in order, then libSystem, then the
+    // rpath that finds the copy.
+    Arena a = arena_make();
+    Array<String> objects = strings({".build/hello.o"});
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    Array<Link_Library> libraries = {};
+    array_add(&libraries, link_library("lib/libgreet.a", false, false, ""));
+    array_add(&libraries, link_library("/SDK/usr/lib/libz.tbd", true, true, ""));
+    array_add(&libraries, link_library("/SDK/System/Library/Frameworks/A.framework/A.tbd", true, true, ""));
+    array_add(&libraries, link_library("lib/libfast.dylib", true, false, "libfast.dylib"));
+    Array<String> argv = link_command_macos(&a, files, str("/SDK"), str("14.5"), objects, libraries, str("hello"));
+    CHECK_STR(joined(&a, argv),
+              "[/opt/rig/bin/ld64.lld][-arch][arm64][-platform_version][macos][14.0][14.5][-syslibroot][/SDK][-o]"
+              "[hello][.build/hello.o][lib/libgreet.a][/SDK/usr/lib/libz.tbd]"
+              "[/SDK/System/Library/Frameworks/A.framework/A.tbd][lib/libfast.dylib][-lSystem][-rpath]"
+              "[@executable_path]");
+    array_free(&argv);
+    array_free(&libraries);
+    array_free(&objects);
+    array_free(&files);
+    arena_free(&a);
+}
+
 static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as) {
     Link_Library l = {};
     l.file = str(file);
@@ -362,6 +422,36 @@ TEST(linux_looks_for_its_files_where_they_are) {
     arena_free(&a);
 }
 
+TEST(macos_looks_for_its_files_where_they_are) {
+    // On macOS rig needs only its linker beside it: the start-up is the
+    // system's, in libSystem, so there is no runtime of Rig's to link.
+    Arena a = arena_make();
+    Array<String> files = macos_rig_files(&a, str("/opt/rig/bin"));
+    CHECK_STR(joined(&a, files), "[/opt/rig/bin/ld64.lld]");
+    array_free(&files);
+    arena_free(&a);
+}
+
+TEST(macos_dsym_is_named_after_the_whole_program) {
+    // Where lldb looks for a program's debug information: its name, any
+    // extension kept, with .dSYM added.
+    Arena a = arena_make();
+    CHECK_STR(link_dsym_path(&a, str("hello")), "hello.dSYM");
+    CHECK_STR(link_dsym_path(&a, str("out dir/a.b")), "out dir/a.b.dSYM");
+    CHECK_STR(link_dsym_path(&a, str("-x")), "-x.dSYM");
+    arena_free(&a);
+}
+
+TEST(macos_sdk_says_how_to_get_the_tools) {
+    // Without Apple's Command Line Tools there is no SDK to link against:
+    // rig says how to install them, and what xcrun said, trimmed.
+    Arena a = arena_make();
+    CHECK_STR(macos_sdk_message(&a, str("xcrun: error: invalid active developer path\n")),
+              "rig needs Apple's Command Line Tools to link on macOS; install them with xcode-select --install "
+              "(xcrun said: xcrun: error: invalid active developer path)");
+    arena_free(&a);
+}
+
 TEST(windows_looks_for_its_files_beside_rig) {
     // rig's own files on Windows, beside rig.exe, checked before linking, so
     // a missing one gets check_rig_files' sentence rather than lld-link's:
@@ -411,6 +501,17 @@ TEST(finds_this_machines_runtime) {
     CHECK(ok);
     if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
     array_free(&paths);
+#elif defined(__APPLE__)
+    // And the SDK is there to link against.
+    Array<String> paths = macos_rig_files(&a, dir);
+    bool ok = check_rig_files(&a, paths, "build.sh", &error);
+    CHECK(ok);
+    if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+    array_free(&paths);
+    String sdk = {}, version = {};
+    bool found = macos_sdk(&a, &sdk, &version, &error);
+    CHECK(found && sdk.count > 0 && version.count > 0);
+    if (!found) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
 #else
     // And glibc's libraries are in one of the directories rig looks in.
     Array<String> candidates = linux_libc_candidates();
@@ -564,6 +665,17 @@ TEST(atexit_and_at_quick_exit_handlers_run) {
     CHECK_STR(without_cr(&a, result.out), "main\nsecond\nfirst\n");
     CHECK_STR(without_cr(&a, result.err), "");
     CHECK_EQ(result.exit_code, 0);
+#ifdef __APPLE__
+    // macOS: quick_exit and at_quick_exit are libSystem's from the macOS 15
+    // SDK on; an older SDK's stub of it doesn't have them, so nothing links
+    // them there, C compiled by clang included.
+    String sdk = {}, version = {}, error = {};
+    if (macos_sdk(&a, &sdk, &version, &error) && atoi(string_cstr(&a, version)) < 15) {
+        test_skip("quick_exit and at_quick_exit need the macOS 15 SDK or later");
+        arena_free(&a);
+        return;
+    }
+#endif
     m = lower_source(&a, "at_quick_exit :: (f: () #c_call) -> s32 #foreign libc;\n"
                          "quick_exit :: (status: s32) #foreign libc;\n"
                          "fflush :: (stream: *void) -> s32 #foreign libc;\n"
@@ -605,7 +717,7 @@ static u64 le_u32(String bytes, u64 at) {
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
 // one past its end: a DLL's name in a PE file, a library's in an ELF one,
 // a long symbol's name in a COFF object's string table.
-static String zero_ended_string(String bytes, u64 at) {
+[[maybe_unused]] static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
     while ((s64)at + count < bytes.count && bytes.data[at + count]) count++;
@@ -1972,6 +2084,30 @@ TEST(windows_links_with_rigs_files_alone) {
 }
 #endif
 
+#ifdef __APPLE__
+TEST(macos_programs_need_only_libsystem) {
+    // A program needs libSystem, which every Mac has, and nothing else:
+    // otool -L lists the program, then the one library.
+    Arena a = arena_make();
+    String program = link_module(&a, lower_tokens(&a, HELLO), "needed-test");
+    Process_Result r = {};
+    Array<String> argv = strings({"/usr/bin/otool", "-L"});
+    array_add(&argv, program);
+    CHECK(os_run(&a, argv, &r) && r.exit_code == 0);
+    array_free(&argv);
+    s64 lines = 0;
+    String libraries = {};
+    for (s64 i = 0; i < r.out.count; i++) {
+        if (r.out.data[i] != '\n') continue;
+        lines++;
+        if (lines == 1) libraries = string_slice(r.out, i + 1, r.out.count - i - 1);
+    }
+    CHECK_EQ(lines, 2);
+    CHECK(starts_with(libraries, "\t/usr/lib/libSystem.B.dylib (compatibility version "));
+    arena_free(&a);
+}
+#endif
+
 #ifndef _WIN32
 TEST(linux_arguments_are_the_bytes_given) {
     // Issue #152 (spec 10.6): on Linux a program's arguments are argv's
@@ -1997,6 +2133,7 @@ TEST(linux_arguments_are_the_bytes_given) {
     arena_free(&a);
 }
 
+#ifndef __APPLE__
 // True when `bytes` is a 64-bit little-endian ELF file: "\x7F" "ELF", then
 // ELFCLASS64 (2) and ELFDATA2LSB (1).
 static bool is_elf64(String bytes) {
@@ -2085,6 +2222,8 @@ TEST(linux_names_only_the_dynamic_loader_exports_link) {
     array_free(&needed);
     arena_free(&a);
 }
+
+#endif
 
 TEST(linux_pthread_atfork_handlers_run) {
     // POSIX's fork handlers, which a program links from Rig's runtime (spec

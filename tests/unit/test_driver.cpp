@@ -95,11 +95,14 @@ static void driver_test_write(Arena *a, String dir, const char *relative, String
 // dir/main.rig holding `text`, loaded with its project's modules and
 // checked, which must find no error; its diagnostics in *d, where
 // choose_linking adds its own.
-static Ast_File *driver_test_program(Arena *a, String dir, const char *text, Diagnostics *d) {
+static Ast_File *driver_test_program(Arena *a, String dir, const char *text, Diagnostics *d,
+                                     System system = SYSTEM_NONE) {
     String path = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(text)));
     *d = {};
-    Ast_File *tree = load_program(a, d, path, str(text));
+    Load_Options options = {};
+    options.system = system;
+    Ast_File *tree = load_program(a, d, path, str(text), &options);
     CHECK_STR(tree->load_failure, "");
     check(tree, a, d);
     CHECK_STR(messages(a, d), "");
@@ -688,6 +691,84 @@ TEST(choose_linking_not_elf) {
     arena_free(&a);
 }
 
+TEST(choose_linking_macos_install_name) {
+    // Under macOS's rules a #library's dylib is copied beside the program
+    // and found there by the program's rpath, @executable_path: so its
+    // install name must be @rpath/FILE, FILE its own name. Any other is said
+    // at its string, with how to set it.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_install_name");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    driver_test_write(&a, dir, "lib/libgreet.dylib", make_test_macho(&a, "@rpath/libgreet.dylib"));
+    Ast_File *tree = driver_test_program(&a, dir, "greet :: #library \"lib/greet\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}), "D/lib/libgreet.dylib dynamic as libgreet.dylib\n");
+    const char *names[] = {"/usr/local/lib/libgreet.dylib", "@rpath/libother.dylib", "libgreet.dylib",
+                           "@executable_path/libgreet.dylib"};
+    for (const char *name : names) {
+        driver_test_write(&a, dir, "lib/libgreet.dylib", make_test_macho(&a, name));
+        CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+                  string_cstr(&a, string_printf(&a,
+                                                "1:19: D/lib/libgreet.dylib has the install name '%s', not "
+                                                "@rpath/libgreet.dylib; set it with install_name_tool -id\n",
+                                                name)));
+    }
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(choose_linking_macos_system_library_without_the_sdk) {
+    // Under macOS's rules a system library is the SDK's stub: with no SDK,
+    // as without Apple's Command Line Tools, the #system_library is said at
+    // its string with why there's none, not as one looked for and missing.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_system_library_without_the_sdk");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    macos.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    Ast_File *tree = driver_test_program(&a, dir, "z :: #system_library \"z\";\nmain :: () {}\n", &d);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:22: there's no system library 'z': rig needs Apple's Command Line Tools to link on macOS; "
+              "install them with xcode-select --install (xcrun said: xcrun: error: invalid active developer "
+              "path)\n");
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(choose_linking_macos_framework) {
+    // A #system_framework is linked by the SDK's stub, dynamic and never
+    // copied, as a system library is; one that isn't there, or with no SDK,
+    // is said at its string.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_framework");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    macos.sdk = path_join(&a, dir, str("sdk"));
+    driver_test_write(&a, dir, "sdk/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd", str("--- !tapi-tbd\n"));
+    Ast_File *tree = driver_test_program(
+        &a, dir, "cocoa :: #system_framework \"Cocoa\";\nmain :: () {}\n", &d, SYSTEM_MACOS);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "D/sdk/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd dynamic system\n");
+    tree = driver_test_program(&a, dir, "coco :: #system_framework \"Coco\";\nmain :: () {}\n", &d, SYSTEM_MACOS);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:27: there's no system framework 'Coco' (looked for "
+              "D/sdk/System/Library/Frameworks/Coco.framework/Coco.tbd)\n");
+    macos.sdk = {};
+    macos.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:27: there's no system framework 'Coco': rig needs Apple's Command Line Tools to link on macOS; "
+              "install them with xcode-select --install (xcrun said: xcrun: error: invalid active developer "
+              "path)\n");
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(choose_linking_soname_not_a_file_name) {
     // Under Linux's rules a .so whose SONAME isn't a file's name is said at
     // its string: a copy by that name would be written elsewhere, outside
@@ -971,6 +1052,19 @@ TEST(program_writes_lists_program_pdb_and_copies) {
         CHECK_STR(written_text(&a, dir, list[2]), "object D/.build/game.obj");
     }
     array_free(&list);
+    // macOS writes a .dSYM beside the program, listed where Windows' PDB is.
+    list = program_writes(&a, string_printf(&a, STR_FMT "/out/game", STR_ARG(dir)), object, libraries,
+                          TARGET_MACOS_ARM64);
+    CHECK_EQ(list.count, 4);
+    if (list.count == 4) {
+        CHECK(list[0].kind == WRITTEN_PROGRAM);
+        CHECK_STR(written_text(&a, dir, list[0]), "program D/out/game");
+        CHECK(list[1].kind == WRITTEN_DSYM);
+        CHECK_STR(written_text(&a, dir, list[1]), "dSYM D/out/game.dSYM");
+        CHECK(list[2].kind == WRITTEN_COPY);
+        CHECK(list[3].kind == WRITTEN_OBJECT);
+    }
+    array_free(&list);
     // The PDB is named as the linker names it (link_pdb_path): .exe in any
     // case gives way to .pdb.
     list = program_writes(&a, string_printf(&a, STR_FMT "/out/GAME.EXE", STR_ARG(dir)), object, libraries,
@@ -1030,6 +1124,40 @@ static String clash(Arena *a, String dir, Array<Written_File> earlier, Array<Wri
         return str("none");
     }
     return driver_test_shown(a, dir, error);
+}
+
+#ifdef __APPLE__
+TEST(written_clash_folds_names_by_their_own_volume) {
+    // /dev is case-sensitive on every Mac, whatever volume rig runs from
+    // (by default one that ignores case): QQ and qq there are two files, so
+    // a program and a library's copy written at them don't clash.
+    Arena a = arena_make();
+    String dir = str("/dev");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {}, {{WRITTEN_PROGRAM, "QQ", nullptr}, {WRITTEN_COPY, "qq", "lib/a.dll"}}), {}),
+              "none");
+    arena_free(&a);
+}
+#endif
+
+TEST(written_clash_says_a_dsym) {
+    // A .dSYM is said as a PDB is: a later workspace's program over an
+    // earlier one's, and a library's copy over the program's own.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "written_clash_says_a_dsym");
+    Array<Written_File> earlier =
+        written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "p", nullptr}, {WRITTEN_DSYM, "p.dSYM", nullptr}});
+    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "p.dSYM", nullptr}}), {}),
+              "its program 'D/p.dSYM' would replace the dSYM of workspace 'one'");
+    CHECK_STR(clash(&a, dir, {},
+                    written(&a, dir, {},
+                            {{WRITTEN_PROGRAM, "q", nullptr},
+                             {WRITTEN_DSYM, "q.dSYM", nullptr},
+                             {WRITTEN_COPY, "q.dSYM", "lib/q.dSYM"}}),
+                    {}),
+              "the library copy 'D/q.dSYM' would replace the program's dSYM");
+    array_free(&earlier);
+    arena_free(&a);
 }
 
 TEST(written_clash_says_each_pair) {
@@ -1092,25 +1220,26 @@ TEST(written_clash_says_each_pair) {
                     {}),
               "the library copy 'D/c.dll' would replace the program");
     array_free(&earlier);
-    // Paths whose directories aren't there yet differ in case: on Windows
-    // one file all the same (os_fold_case), on Linux two.
+    // Paths whose directories aren't there yet differ in case: on Windows,
+    // and on a macOS volume that ignores case, one file all the same
+    // (os_fold_case), on Linux two.
     earlier = written(&a, dir, str("one"), {{WRITTEN_PROGRAM, "p.exe", nullptr}});
-#ifdef _WIN32
-    CHECK_STR(clash(&a, dir, {},
-                    written(&a, dir, {},
-                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
-                    {}),
-              "the library copy 'D/new/q.exe' would replace the program");
-    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}),
-              "its program 'D/P.EXE' would replace the program of workspace 'one'");
-#else
-    CHECK_STR(clash(&a, dir, {},
-                    written(&a, dir, {},
-                            {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
-                    {}),
-              "none");
-    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}), "none");
-#endif
+    if (os_folds_case(dir)) {
+        CHECK_STR(clash(&a, dir, {},
+                        written(&a, dir, {},
+                                {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                        {}),
+                  "the library copy 'D/new/q.exe' would replace the program");
+        CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}),
+                  "its program 'D/P.EXE' would replace the program of workspace 'one'");
+    } else {
+        CHECK_STR(clash(&a, dir, {},
+                        written(&a, dir, {},
+                                {{WRITTEN_PROGRAM, "new/Q.EXE", nullptr}, {WRITTEN_COPY, "new/q.exe", "lib/a.dll"}}),
+                        {}),
+                  "none");
+        CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "P.EXE", nullptr}}), {}), "none");
+    }
     array_free(&earlier);
     // A workspace's name with a zero byte is said whole (load_shown_name).
     // On written_clash's own *error: driver_test_shown would turn the \
@@ -1147,8 +1276,14 @@ TEST(written_clash_compares_files) {
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT\\X", nullptr}}), {}),
               "its program 'D/OUT/X' would replace the program of workspace 'one'");
 #else
-    // On Linux it does: another file.
-    CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT/X", nullptr}}), {}), "none");
+    if (os_folds_case(dir)) {
+        // Nor on a volume that ignores case, as macOS's does by default.
+        CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT/X", nullptr}}), {}),
+                  "its program 'D/OUT/X' would replace the program of workspace 'one'");
+    } else {
+        // On Linux it does: another file.
+        CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "OUT/X", nullptr}}), {}), "none");
+    }
 #endif
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "out/x2", nullptr}}), {}), "none");
     CHECK_STR(clash(&a, dir, earlier, written(&a, dir, {}, {{WRITTEN_PROGRAM, "x", nullptr}}), {}), "none");

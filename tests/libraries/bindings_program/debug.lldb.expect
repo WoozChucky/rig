@@ -1,0 +1,10 @@
+main`show(context=0x
+value=0x
+key=KEY_A) at main.rig:34
+-> 34
+if value.kind == 1 {
+(thing::Thing_Value) *value = {
+kind = 1
+i = 42
+(thing::KeyboardKey) key = KEY_A
+(int) $0 = 42

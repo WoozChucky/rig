@@ -1,0 +1,12 @@
+defer`main at defer.rig:12
+-> 12
+x := 1;
+defer`main at defer.rig:11
+-> 11
+defer putchar(98);
+defer`main at defer.rig:10
+-> 10
+defer putchar(97);
+defer`main at defer.rig:14
+-> 14
+putchar(10);

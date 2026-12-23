@@ -1,0 +1,22 @@
+using`main at using.rig:33
+-> 33
+putchar(10);
+(Player) $0 = {
+name = (count = 3, data = "ann")
+entity = {
+id = 1
+position = (x = 1, y = 2)
+health = 3
+(float) $1 = 1
+no member named 'position' in 'Player'
+(float) $2 = 4
+using`move(context=0x
+e=0x
+dx=1) at using.rig:26
+-> 26
+putchar(10);
+(Vec2) $3 = (x = 2, y = 2)
+(Entity) $4 = {
+id = 1
+position = (x = 2, y = 2)
+use of undeclared identifier 'position'

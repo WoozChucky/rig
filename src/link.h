@@ -63,6 +63,11 @@ Array<String> windows_rig_files(Arena *a, String runtime_dir);
 // first.
 Array<String> linux_rig_files(Arena *a, String runtime_dir);
 
+// What rig links with on macOS, beside it in runtime_dir: DIR/ld64.lld,
+// LLVM's lld under the name that makes it Apple's linker. There is no
+// runtime of Rig's: the start-up is the system's, in libSystem.
+Array<String> macos_rig_files(Arena *a, String runtime_dir);
+
 // True when every one of `paths`, files rig links with, exists. False at
 // the first that doesn't, with a sentence naming it and how to get it back:
 // `build_script` (build.bat, build.sh) puts it beside rig, as does
@@ -76,7 +81,7 @@ struct Link_Library {
                      // import library and links that) or .so; a system one's file. A copied library is
                      // copied from it
     bool dynamic;    // linked dynamically
-    bool system;     // a #system_library: never copied
+    bool system;     // a #system_library or a #system_framework: never copied
     String copy_as;  // the name it's copied next to the program as: STEM.dll on Windows, a .so's SONAME or
                      // else its file name on Linux; empty when it isn't copied (a static or system one)
 };
@@ -88,6 +93,12 @@ struct Link_Library {
 // the program's library copies nor a later workspace's files are written
 // over it (written_clash).
 String link_pdb_path(Arena *a, String output);
+
+// The .dSYM beside a program on macOS, a directory holding its debug
+// information: its whole name with .dSYM added, hello's hello.dSYM and
+// a.b's a.b.dSYM, where lldb looks for it. link_executable has it written
+// (link_macos.cpp), and the driver lists it as it does the PDB.
+String link_dsym_path(Arena *a, String output);
 
 // lld-link's arguments, argv[0] included:
 //   LLD_LINK /NOLOGO /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /MACHINE:X64
@@ -138,14 +149,47 @@ bool linux_linked_libraries(Arena *a, Array<Link_Library> libraries, String obje
 Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_dir, Array<String> objects,
                                  Array<Link_Library> libraries, String output);
 
+// The oldest macOS Rig's programs run on: what they're compiled and linked
+// for, and what rig bindings reads a header for there.
+#define MACOS_OLDEST "14.0"
+
+// The ld64.lld command line that links `objects` and `libraries` into the
+// executable `output` on macOS, for Apple Silicon and MACOS_OLDEST or later:
+//
+//     LD64_LLD -arch arm64 -platform_version macos 14.0 SDK_VERSION
+//              -syslibroot SDK -o OUTPUT OBJECTS... LIBRARIES... -lSystem
+//              [-rpath @executable_path]
+//
+// LD64_LLD being rig_files' first (macos_rig_files), SDK the SDK's path and
+// SDK_VERSION its version (macos_sdk). libSystem is C's library and the
+// system's in one, which every program links. -rpath @executable_path
+// comes only when a library is copied next to the program (copy_as).
+// ld64.lld signs the program ad hoc, as an arm64 program must be to run.
+Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, String sdk_version,
+                                 Array<String> objects, Array<Link_Library> libraries, String output);
+
+// What rig says when xcrun finds no SDK, which comes with Apple's Command
+// Line Tools: how to install them, and what xcrun said, trimmed.
+String macos_sdk_message(Arena *a, String said);
+
+// `said`, what xcrun said, without the white space around it.
+String macos_sdk_said(String said);
+
+// macOS (link_macos.cpp): the SDK's path and version, from xcrun
+// --show-sdk-path and --show-sdk-version, asked once per run of rig and
+// kept. False with `error` set to macos_sdk_message of what xcrun said
+// when either fails, and, when given, `said` to what xcrun said alone.
+bool macos_sdk(Arena *a, String *path, String *version, String *error, String *said = nullptr);
+
 // Links the objects and the libraries, in that order, into the executable
 // `output` for target t, which must be the host's: checks rig's files,
 // makes each dynamic library's import library on Windows, in
 // objects_dir/imports (objects_dir being the build's .build directory),
 // or on Linux the copies of those linked by name, in objects_dir/libs
-// (linux_linked_libraries), and runs the linker. False with `error` set:
+// (linux_linked_libraries), and runs the linker; then, on macOS, writes the
+// program's .dSYM beside it (link_dsym_path). False with `error` set:
 // what's missing, a linker's own output, or, as rig's own error ("rig:
 // error: 'PATH' isn't a 64-bit Windows DLL"), a DLL that can't be read or
-// isn't one, or an import library's file that can't be written.
+// isn't one, or an import library's file or a .dSYM that can't be written.
 bool link_executable(Arena *a, Target t, Array<String> objects, Array<Link_Library> libraries, String objects_dir,
                      String output, String *error);

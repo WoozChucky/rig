@@ -23,8 +23,8 @@
 // an ordinary program has checked with no errors, rig build stops if its
 // executable's path is a directory already (exit 1), only a directory
 // itself: a link to one is left to the linker. Then it finds the files of
-// every C library the program declares (#library, #system_library: spec 7.6)
-// and chooses each static or dynamic, --dynamic asking for dynamic ones
+// every C library the program declares (#library, #system_library,
+// #system_framework: spec 7.6) and chooses each static or dynamic, --dynamic asking for dynamic ones
 // (choose_linking), and stops when one isn't found or its dynamic file can't
 // be linked as it is (a diagnostic), a --dynamic word is a mistake, or two
 // libraries would be copied as one name (exit 1). It stops there too when a
@@ -514,14 +514,23 @@ static bool same_copied_name(const Library_Host *host, String x, String y) {
 // to refuse. A .so that can't be read is named by its file: the linker
 // says what's wrong with it. The .so is read whole into an arena of its
 // own, freed once its SONAME is copied out, so a large one's bytes aren't
-// kept in `a` through the rest of the build.
-static String copied_name(Arena *a, const Library_Host *host, String file) {
+// kept in `a` through the rest of the build. Under macOS's rules it is the
+// dylib's file name, which the program finds it by through its rpath when
+// the dylib's install name is @rpath/FILE; *install_name is then that
+// name, or empty when the dylib has none or can't be read (the linker
+// says what's wrong), for choose_linking to refuse any other.
+static String copied_name(Arena *a, const Library_Host *host, String file, String *install_name) {
+    *install_name = {};
     String name = path_last_name(file, HOST_IS_WINDOWS);
     if (host->windows) return name;
     Arena scratch = arena_make();
     String bytes = {}, soname = {};
     bool named = false;
-    if (os_read_file(&scratch, file, &bytes) && elf_soname(&scratch, bytes, &soname, &named) && named) {
+    if (host->macos) {
+        if (os_read_file(&scratch, file, &bytes) && macho_install_name(&scratch, bytes, &soname, &named) && named) {
+            *install_name = string_copy(a, soname);
+        }
+    } else if (os_read_file(&scratch, file, &bytes) && elf_soname(&scratch, bytes, &soname, &named) && named) {
         name = string_copy(a, soname);
     }
     arena_free(&scratch);
@@ -592,13 +601,14 @@ static String dynamic_choice_shown(Arena *a, Dynamic_Words dynamic, String scope
 //
 // Every library the checked program declares in the files it read, in
 // its taken branches, used or not, is looked for (library_find,
-// system_library_find), from the directory rig runs in: its static file
+// system_library_find, system_framework_find), from the directory rig runs in: its static file
 // may serve #foreign libc procedures, and its module declares what its C
 // needs of the system. One not found is a diagnostic in d at its string:
 //   there's no library 'lib/raylib' (looked for lib/raylib.lib and lib/raylib.dll)
 //   there's no dynamic library 'lib/fast' (looked for lib/fast.dll); #library,dynamic links only a dynamic one
 //   there's no library 'lib/raylib': lib/raylib.lib is an import library, and lib/raylib.dll isn't there
 //   there's no system library 'opengl33' (looked for C:\WINDOWS\system32\opengl33.dll)
+//   there's no system framework 'Coco' (looked for SDK/System/Library/Frameworks/Coco.framework/Coco.tbd)
 // and then nothing more is chosen. Under Linux's rules a libBASE.so that
 // isn't ELF is no dynamic file (library_find), and the messages say so:
 //   there's no library 'lib/greet': lib/libgreet.so isn't an ELF shared library, and lib/libgreet.a isn't there
@@ -667,11 +677,20 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         l.decl = (Ast_Library *)declarations[i];
         l.scope = scope_name(tree, l.decl->pos.file);
         Library_Files *f = &l.files;
-        if (l.decl->is_system) {
-            system_library_find(a, host, l.decl->path, f);
+        const char *kind = l.decl->is_framework ? "framework" : "library";
+        if (l.decl->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
+            diag_error(d, l.decl->path_pos, "there's no system %s '" STR_FMT "': " STR_FMT, kind,
+                       STR_ARG(l.decl->path), STR_ARG(host->sdk_error));
+        } else if (l.decl->is_system) {
+            if (l.decl->is_framework) {
+                system_framework_find(a, host, l.decl->path, f);
+            } else {
+                system_library_find(a, host, l.decl->path, f);
+            }
             if (!f->dynamic_file.count) {
-                diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "' (looked for " STR_FMT ")",
-                           STR_ARG(l.decl->path), STR_ARG(library_looked_text(a, host, f, true)));
+                diag_error(d, l.decl->path_pos, "there's no system %s '" STR_FMT "' (looked for " STR_FMT ")", kind,
+                           STR_ARG(l.decl->path),
+                           STR_ARG(library_looked_text(a, host, f, !l.decl->is_framework)));
             }
         } else {
             library_find(a, host, l.decl->written_base, current, f);
@@ -780,8 +799,22 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         }
         if (linked) continue;
         String shown_file = link.system ? l->files.looked[0] : l->files.looked[l->dynamic ? 1 : 0];
-        if (link.dynamic && !link.system) link.copy_as = copied_name(a, host, link.file);
-        if (link.dynamic && !link.system && !host->windows && !is_file_name(link.copy_as)) {
+        String install_name = {};
+        if (link.dynamic && !link.system) link.copy_as = copied_name(a, host, link.file, &install_name);
+        // macOS: the program records the dylib's install name and asks the
+        // loader for it; only @rpath/FILE is found beside the program, by
+        // its rpath, @executable_path.
+        String rpath_name = string_printf(a, "@rpath/" STR_FMT, STR_ARG(link.copy_as));
+        if (link.dynamic && !link.system && host->macos && install_name.count &&
+            !string_eq(install_name, rpath_name)) {
+            diag_error(d, l->decl->path_pos,
+                       STR_FMT " has the install name '" STR_FMT "', not " STR_FMT
+                       "; set it with install_name_tool -id",
+                       STR_ARG(shown_file), STR_ARG(install_name), STR_ARG(rpath_name));
+            files_ok = false;
+            continue;
+        }
+        if (link.dynamic && !link.system && !host->windows && !host->macos && !is_file_name(link.copy_as)) {
             diag_error(d, l->decl->path_pos, STR_FMT " has the SONAME '" STR_FMT "', which isn't a file's name",
                        STR_ARG(shown_file), STR_ARG(link.copy_as));
             files_ok = false;
@@ -1043,7 +1076,7 @@ static int build_executable(Compilation *c, String name, String executable, bool
 // What a file a program writes is (spec 7.9, 10.1): its executable, its
 // PDB beside it on Windows, a copy of one of its libraries beside it, or
 // its object in .build.
-enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_COPY, WRITTEN_OBJECT };
+enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_DSYM, WRITTEN_COPY, WRITTEN_OBJECT };
 
 // A file a program writes (program_writes). A workspace's are kept once it
 // has built, in the build program's arena while the workspaces are built,
@@ -1053,16 +1086,18 @@ enum Written_Kind { WRITTEN_PROGRAM, WRITTEN_PDB, WRITTEN_COPY, WRITTEN_OBJECT }
 // after the other.
 struct Written_File {
     Written_Kind kind;
-    String path;       // as the program writes it: the executable, link_pdb_path's, library_copy_target's, the object
+    String path;       // as the program writes it: the executable, link_pdb_path's or link_dsym_path's,
+                       // library_copy_target's, the object
     String file;       // a copy's library file, absolute; {} for the others
     String workspace;  // the workspace's name, as given; {} until it is kept
 };
 
-// Kind k as a message says it: "program", "PDB", "library copy" or
+// Kind k as a message says it: "program", "PDB", "dSYM", "library copy" or
 // "object".
 static const char *written_kind_name(Written_Kind k) {
     if (k == WRITTEN_PROGRAM) return "program";
     if (k == WRITTEN_PDB) return "PDB";
+    if (k == WRITTEN_DSYM) return "dSYM";
     if (k == WRITTEN_OBJECT) return "object";
     return "library copy";
 }
@@ -1071,18 +1106,20 @@ static const char *written_kind_name(Written_Kind k) {
 // through a link there, and into a file that has other names too (a hard
 // link), rather than as a new file put at that name: LLVM opens the object
 // and writes it in place (LLVMTargetMachineEmitToFile), and so does
-// write_library_copy on Windows (os_write_file). The linkers write the
+// write_library_copy on Windows (os_write_file), and dsymutil writes into
+// the directory a link at the .dSYM's name leads to. The linkers write the
 // program, and lld-link the PDB, beside the path and rename that over it,
 // as write_library_copy does on Linux, so a link at the path is replaced,
 // and the file it led to, or the file another name has, is left as it was.
 static bool written_through(Written_Kind k) {
-    return k == WRITTEN_OBJECT || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
+    return k == WRITTEN_OBJECT || k == WRITTEN_DSYM || (k == WRITTEN_COPY && HOST_IS_WINDOWS);
 }
 
 // The files a program written as `executable` for target t, linking
 // `libraries` as choose_linking chose them, with its object at `object`,
 // writes, in this order: the executable; on Windows its PDB, named as the
-// linker names it (link_pdb_path); each library's copy beside it
+// linker names it (link_pdb_path), and on macOS its .dSYM (link_dsym_path),
+// a directory; each library's copy beside it
 // (library_copy_target), in the libraries' order, leaving out those that
 // copy_libraries skips, by the same test, a copy whose target is its
 // library's own file (load_same_file, the file being there): the program
@@ -1096,6 +1133,7 @@ static Array<Written_File> program_writes(Arena *a, String executable, String ob
     Array<Written_File> list = {};
     array_add(&list, {WRITTEN_PROGRAM, executable, {}, {}});
     if (t == TARGET_WINDOWS_X64) array_add(&list, {WRITTEN_PDB, link_pdb_path(a, executable), {}, {}});
+    if (t == TARGET_MACOS_ARM64) array_add(&list, {WRITTEN_DSYM, link_dsym_path(a, executable), {}, {}});
     for (s64 i = 0; i < libraries.count; i++) {
         const Link_Library *l = &libraries[i];
         if (!l->copy_as.count) continue;
@@ -1169,7 +1207,9 @@ static Written_Place written_place_of(Arena *a, String path, bool follow) {
     String directory = path_directory(place, HOST_IS_WINDOWS);
     p.has_id = os_file_id(directory, p.id);
     p.directory = os_fold_case(a, directory);
-    p.name = os_fold_case(a, path_last_name(place, HOST_IS_WINDOWS));
+    // The name alone, folded as its own volume folds names, not as the
+    // volume rig runs from does.
+    p.name = os_fold_case_as(a, path_last_name(place, HOST_IS_WINDOWS), os_folds_case(place));
     return p;
 }
 
@@ -1228,7 +1268,7 @@ static bool same_written_path(Arena *a, String x, bool through, String y, bool f
 //     way:
 //       the program would be written to 'lib/shared.dll', which is a file it links
 //       the program's object would be written to '.build/helper.o', which is a file it links
-//   - one of its copies over its own program or PDB, which copy_libraries
+//   - one of its copies over its own program, PDB or dSYM, which copy_libraries
 //     would replace once the linker had written them:
 //       the library copy 'out/shared.dll' would replace the program
 //       the library copy 'out/shared.dll' would replace the program's PDB
@@ -1275,10 +1315,13 @@ static bool written_clash(Arena *a, Array<Written_File> earlier, Array<Written_F
     for (s64 i = 0; i < own.count; i++) {
         if (own[i].kind != WRITTEN_COPY) continue;
         for (s64 j = 0; j < own.count; j++) {
-            if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB) continue;
+            if (own[j].kind != WRITTEN_PROGRAM && own[j].kind != WRITTEN_PDB && own[j].kind != WRITTEN_DSYM) continue;
             if (!same_written_path(a, own[i].path, written_through(WRITTEN_COPY), own[j].path, false)) continue;
             *error = string_printf(a, "the library copy '" STR_FMT "' would replace the program%s",
-                                   STR_ARG(own[i].path), own[j].kind == WRITTEN_PDB ? "'s PDB" : "");
+                                   STR_ARG(own[i].path),
+                                   own[j].kind == WRITTEN_PDB    ? "'s PDB"
+                                   : own[j].kind == WRITTEN_DSYM ? "'s dSYM"
+                                                                 : "");
             return true;
         }
     }

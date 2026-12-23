@@ -6,7 +6,7 @@
 // work doesn't follow it: an instance's name made after a #run expression
 // set a comma locale still writes 2.5 with a point (spec 7.11). And main,
 // compiled or interpreted, starts in "C", as a program does, whatever the
-// #runs set. The lines are the same on both hosts: on Linux without
+// #runs set. The lines are the same on every host: on Linux without
 // de_DE.UTF-8 installed, the decimal point is '.', and the checks still
 // hold.
 #import "Basic";
@@ -30,6 +30,12 @@ printf :: (format: *u8, ..) -> s32 #foreign libc;
     COMMA :: "de-DE";
     UTF8 :: ".UTF-8";
     mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max_func";
+} else #if OS == .MACOS {
+    LC_CTYPE :: 2;
+    LC_NUMERIC :: 4;
+    COMMA :: "de_DE.UTF-8";
+    UTF8 :: "C.UTF-8";
+    mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max";
 } else {
     LC_CTYPE :: 0;
     LC_NUMERIC :: 1;
@@ -54,10 +60,10 @@ agree :: (when: *u8) {
     printf("%s: snprintf writes it: %s\n", when, yes(strcmp(written.data, number.data) == 0));
     printf("%s: mblen reads é as %d bytes\n", when, mblen("é", 2));
     // At least as large as either system's wchar_t (2 bytes on Windows, 4
-    // on Linux) and mbstate_t (8 bytes on both), zeroed: the initial shift
+    // elsewhere) and mbstate_t (8 bytes, 128 on macOS), zeroed: the initial shift
     // state.
     wide : [2]u32;
-    state : [2]u64;
+    state : [16]u64;
     printf("%s: mbrtowc reads é as %d bytes\n", when, cast(s32) mbrtowc(wide.data, "é", 2, state.data));
 }
 

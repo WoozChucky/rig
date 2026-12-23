@@ -1,12 +1,12 @@
 // The predeclared OS (issues #147, #221, spec 2.5, 4.9): a constant of the
-// predeclared enum Operating_System, WINDOWS (1) or LINUX (2), so a
+// predeclared enum Operating_System, WINDOWS (1), LINUX (2) or MACOS (3), so a
 // comparison is a constant bool, and a cast gives its number. #run's code
 // sees the program's OS, a constant a top-level #if decided with is of
 // OS's own type, and a local may hide OS or Operating_System. What's
-// printed is the same on both systems.
+// printed is the same on every system.
 puts :: (s: *u8) -> s32 #foreign libc;
 
-KNOWN :: OS == .WINDOWS || OS == .LINUX;
+KNOWN :: OS == .WINDOWS || OS == .LINUX || OS == .MACOS;
 SEEN :: #run which();
 MINE :: OS;
 which :: () -> Operating_System { return OS; }
@@ -14,9 +14,11 @@ which :: () -> Operating_System { return OS; }
 #if MINE == .WINDOWS { WIDE :: true; } else { WIDE :: false; }
 
 main :: () {
-    if KNOWN { puts("OS is Windows or Linux"); }
-    if cast(int) Operating_System.WINDOWS == 1 && cast(int) Operating_System.LINUX == 2 { puts("WINDOWS is 1, LINUX is 2"); }
-    if cast(int) OS == 1 || cast(int) OS == 2 { puts("OS casts to its number"); }
+    if KNOWN { puts("OS is Windows, Linux or macOS"); }
+    if cast(int) Operating_System.WINDOWS == 1 && cast(int) Operating_System.LINUX == 2 && cast(int) Operating_System.MACOS == 3 {
+        puts("WINDOWS is 1, LINUX is 2, MACOS is 3");
+    }
+    if cast(int) OS == 1 || cast(int) OS == 2 || cast(int) OS == 3 { puts("OS casts to its number"); }
     if SEEN == OS { puts("#run sees the same OS"); }
     if MINE == OS && WIDE == (OS == .WINDOWS) { puts("a constant the #if decided with is OS's type"); }
     OS := 7;

@@ -1,0 +1,10 @@
+breakpoint set --shlib lines --name main
+run
+source info
+breakpoint set --shlib lines --name write
+continue
+breakpoint set --shlib lines --name add
+continue
+frame variable --no-locals
+bt
+next

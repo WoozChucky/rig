@@ -1,0 +1,14 @@
+greet_twice(x=21) at greet.c:11
+-> 11
+return 2 * x;
+lib/greet.c:11
+frame #0:
+greet_twice(x=21) at greet.c:11
+frame #1:
+main`twice_it(context=0x
+x=21) at main.rig:23
+frame #2:
+main`main at main.rig:27
+(int) x = 21
+use of undeclared identifier 'greet'
+@ROOT@/.build/tests/libraries/debug_frames/main.rig:23

@@ -7,11 +7,11 @@
 // allocation with a zero after each name, a trailing separator, a listing
 // that closes what it opened, on Windows a drive letter and a colon alone,
 // an empty directory, the paths every procedure refuses (empty, with a
-// zero byte, and on Windows not valid UTF-8, which Linux makes and lists
-// as its byte), an allocator with no memory, and deleting, which refuses a
+// zero byte, and on Windows and macOS not valid UTF-8, which Linux makes
+// and lists as its byte), an allocator with no memory, and deleting, which refuses a
 // directory with entries and a file. What a stopped run left is deleted
-// first. Everything printed is the same on both systems. The directory
-// isn't .build/tests/basic_directory, which on Linux is this test's own
+// first. Everything printed is the same on every system. The directory
+// isn't .build/tests/basic_directory, which on Linux and macOS is this test's own
 // program, built there by the runner.
 #import "Basic";
 
@@ -126,7 +126,7 @@ main :: () {
 
     // A name of one byte, 255, which is never valid UTF-8: Linux takes a
     // name as plain bytes and makes it, Windows refuses it before asking
-    // the file system. A string literal can't hold the byte, so the path is
+    // the file system, and macOS's file system refuses it. A string literal can't hold the byte, so the path is
     // joined from a view of it.
     byte : [1]u8;
     byte[0] = 255;
@@ -344,12 +344,12 @@ main :: () {
     names, ok = list_directory(ROOT, failing);
     show_refused("list no memory", names, ok, *counter);
 
-    // The same line on both systems. Windows refuses the name everywhere,
-    // listing it with nothing allocated. Linux makes it, finds it, lists
+    // The same line on every system. Windows and macOS refuse the name
+    // everywhere, listing it with nothing allocated. Linux makes it, finds it, lists
     // the empty directory with nothing allocated, lists it in ROOT as its
     // one byte, and deletes it.
     invalid := false;
-    #if OS == .WINDOWS {
+    #if OS != .LINUX {
         invalid = !make_directory(bad) && !is_directory(bad) && !delete_directory(bad);
         names, ok = list_directory(bad, counting);
         invalid = invalid && !ok && names.count == 0 && names.data == null;

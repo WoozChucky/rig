@@ -1,9 +1,9 @@
 // Network's system layer on Windows: Winsock 2 (ws2_32), declared here and
 // reached nowhere else, and the small procedures that give the rest of the
-// module one way to call it that is the same on Linux (system_linux.rig has
-// the same names, with Linux's own calls under them). Everything here is the
-// module's own (#scope_module, spec 2.14): a program that imports Network
-// sees none of it, and can have a send or a connect of its own.
+// module one way to call it that is the same on the others (system_posix.rig
+// has the same names, with Linux's and macOS's calls under them). Everything
+// here is the module's own (#scope_module, spec 2.14): a program that imports
+// Network sees none of it, and can have a send or a connect of its own.
 //
 // Winsock must be started before its first call. ensure_started does it, on
 // the first call that needs it, with WSAStartup asking for version 2.2, once,
@@ -14,9 +14,9 @@
 // gives NO_RESOURCES.
 //
 // What a call gives back is the system's own status turned into a Net_Error
-// at once, by map_system_error, in this file: WSAGetLastError's code onto the
-// design's names. A code that has no name of its own is OTHER, and is kept for
-// net_last_system_error. Writing to a connection the peer has closed gives
+// at once, by map_system_error, in this file: WSAGetLastError's code onto
+// Net_Error's names. A code that has no name of its own is OTHER, and is
+// kept for net_last_system_error. Writing to a connection the peer has closed gives
 // WSAECONNABORTED or WSAECONNRESET according to a timing a program can't
 // see; both are RESET here, as on Linux, and so are they for a read.
 // WSAESHUTDOWN, a call in a direction the program shut down itself, is
@@ -149,7 +149,7 @@
         padding: s32;
     }
 
-    // WSAPoll's events, under the names the module uses for both systems:
+    // WSAPoll's events, under the names the module uses for every system:
     // POLLRDNORM, POLLWRNORM, POLLERR, POLLHUP and POLLNVAL. Windows has no
     // POLLRDHUP, so POLL_PEER_CLOSED asks for nothing (see the header).
     POLL_READ :: 0x100;
@@ -171,8 +171,8 @@
     // Whether Winsock is started (see the header).
     winsock_started := false;
 
-    // The last system error code of a call mapped to OTHER (the design's
-    // net_last_system_error).
+    // The last system error code of a call mapped to OTHER, which
+    // net_last_system_error gives.
     last_other_error: s32 = 0;
 
     // The lock over the table of timeouts (socket.rig).
@@ -236,7 +236,7 @@
     // SOCK_DGRAM), with Winsock started first. An IPv6 socket is made IPv6
     // only, as Linux's can be, and a datagram socket is made to not fail a
     // receive for an earlier send's unreachable port (SIO_UDP_CONNRESET off),
-    // so the two systems agree.
+    // so the systems agree.
     sys_socket :: (family: s32, kind: s32) -> SYSTEM_SOCKET, Net_Error {
         if !ensure_started() { return INVALID_SYSTEM_SOCKET, .NO_RESOURCES; }
         handle := os_socket(family, kind, 0);

@@ -27,6 +27,18 @@
 //   is an i64, in rcx or rax, never in xmm0). Any other size is passed as
 //   a pointer to a copy the caller makes, and returned through a hidden
 //   pointer. Registers go by position, so none runs out.
+// - AAPCS64 as Apple has it (macOS on Apple Silicon; clang's
+//   AArch64ABIInfo, DarwinPCS). A homogeneous floating-point aggregate
+//   (HFA: 1 to 4 float32s, or 1 to 4 float64s, at any depth, nothing else,
+//   no padding; a union counts when each member is one of the same type)
+//   is one piece per float, 4 or 8 bytes apart, in v0 to v7, and returned
+//   in v0 to v3. Any other aggregate of 16 bytes or fewer is one or two
+//   i64 pieces, in x0 to x7, returned in x0 and x1. A larger one is passed
+//   as a pointer to a copy the caller makes, and returned through a hidden
+//   pointer, in x8. A parameter's pieces are one block, in registers whole
+//   or, when not enough are left, on the stack whole, and then no later
+//   argument takes a register of that kind: LLVM does that for an array
+//   type, so the pieces cross as one [N x T] (Ir_Param.block).
 //
 // No aggregate of size 0 is ever here, nor one holding a struct or union
 // of size 0 at any depth (Type.empty_inside): the checker refuses both as
@@ -38,7 +50,9 @@
 // A piece's IR type is i64 or f64 on SysV, one per eightbyte, where clang
 // writes i24, i40 or <2 x float>: the IR has no such types, and the
 // registers and stack slots are the same (an eightbyte's bytes past the
-// value are undefined in both). On Windows it is exactly clang's iN.
+// value are undefined in both). On Windows it is exactly clang's iN. On
+// AAPCS64 an HFA's are clang's own; another aggregate's are its i64s,
+// where clang writes one i64, or [2 x i64].
 //
 // Rig has no long double, __int128, __m128, nor over-aligned or packed
 // structs, so the classes they need (X87, SSEUP, and MEMORY for an
@@ -51,15 +65,17 @@
 // How one parameter or the result crosses.
 enum C_Pass : u8 {
     C_PASS_SCALAR,     // not an aggregate: as Rig passes it, ir_type_of / ir_ext_of
-    C_PASS_PIECES,     // in registers: piece_count IR scalars at offsets 0 and 8
+    C_PASS_PIECES,     // in registers: piece_count IR scalars, piece_stride bytes apart from 0
     C_PASS_MEMORY,     // SysV: a parameter as ptr byval(size); a result through sret
-    C_PASS_REFERENCE,  // Windows: a parameter as a ptr to the caller's copy; a result through sret
+    C_PASS_REFERENCE,  // Windows, AAPCS64: a parameter as a ptr to the caller's copy; a result through sret
 };
 
 struct C_Part {
     C_Pass pass;
-    s32 piece_count;   // C_PASS_PIECES: 1 or 2
-    Ir_Type pieces[2];
+    s32 piece_count;   // C_PASS_PIECES: 1 or 2; on AAPCS64 up to 4, an HFA's floats
+    Ir_Type pieces[4];
+    s32 piece_stride = 0;  // C_PASS_PIECES: bytes from one piece to the next: 8, or 4 for float32s
+    bool block = false;    // C_PASS_PIECES on AAPCS64: the pieces are one argument (Ir_Param.block)
 };
 
 struct C_Signature {
@@ -83,6 +99,6 @@ void c_signature_free(C_Signature *s);
 s32 c_sysv_pieces(Type *t, Ir_Type pieces[2]);
 
 // The bytes a PIECES aggregate's temporary has: its size rounded up to 8 on
-// SysV, so each piece loads and stores a whole eightbyte inside it; its
-// size on Windows, whose one piece is the whole value.
+// SysV and AAPCS64, so each piece loads and stores a whole eightbyte (or
+// float) inside it; its size on Windows, whose one piece is the whole value.
 s64 c_piece_bytes(Target t, Type *aggregate);

@@ -48,6 +48,19 @@ BITS_API int gap_take(struct GapInt g) {
     return g.x;
 }
 
+// A FloatBits whose f is `halves` / 2, its unnamed bit-field's bytes 0xAB.
+BITS_API struct FloatBits float_bits_make(int halves) {
+    struct FloatBits s;
+    unsigned char *bytes = (unsigned char *)&s;
+    for (unsigned long i = 0; i < sizeof s; i++) bytes[i] = 0xAB;
+    s.f = (float)halves / 2;
+    return s;
+}
+
+BITS_API int float_bits_read(struct FloatBits s, int after) {
+    return (int)(s.f * 200) + after;
+}
+
 BITS_API int bits_size(int which) {
     if (which == 0) return (int)sizeof(struct Big);
     if (which == 1) return (int)sizeof(struct Small);

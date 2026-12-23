@@ -82,6 +82,15 @@ TEST(version_line_names_the_commit_its_date_and_llvm) {
     arena_free(&a);
 }
 
+TEST(version_target_is_the_hosts) {
+    // rig builds for the system it runs on, and says so in rig version
+    // --verbose's target line.
+    const char *expected = HOST_IS_WINDOWS ? "x86_64-pc-windows-msvc"
+                           : HOST_IS_MACOS ? "arm64-apple-macosx14.0"
+                                           : "x86_64-pc-linux-gnu";
+    CHECK_STR(str(target_triple(target_host())), expected);
+}
+
 TEST(version_verbose_adds_a_line_for_each_part) {
     Arena a = arena_make();
     String llvm = str("23.1.5");

@@ -1,0 +1,5 @@
+breakpoint set --file colors.rig --line 29
+run
+frame variable blue
+frame variable green
+bt 1

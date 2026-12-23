@@ -7,7 +7,7 @@
 // cases skip where the machine has no ::1. No test binds the any address
 // itself, which may make Windows' firewall ask the user about the test
 // program; a socket from udp_open is still bound to it, by the system, at
-// its first send (as any socket that isn't bound is, on both systems).
+// its first send (as any socket that isn't bound is, on every system).
 #import "Basic";
 #import "Network";
 #import "Testing";
@@ -144,7 +144,7 @@ test_connected_ipv6 :: (t: *Test_State) #test {
 }
 
 // A datagram longer than the buffer is cut: the bytes that fit, and
-// MESSAGE_TOO_LONG, from either receive, on both systems. The next datagram
+// MESSAGE_TOO_LONG, from either receive, on every system. The next datagram
 // is not harmed.
 truncated :: (t: *Test_State, address: Address) {
     a, ok := bind_on(t, address);
@@ -197,8 +197,74 @@ test_truncated_ipv6 :: (t: *Test_State) #test {
     truncated(t, IPV6_LOOPBACK);
 }
 
+// A datagram as long as the buffer is whole: every byte and NONE, not
+// MESSAGE_TOO_LONG, from either receive.
+fills_buffer :: (t: *Test_State, address: Address) {
+    a, ok := bind_on(t, address);
+    defer udp_close(*a);
+    if !ok { return; }
+    b, error := udp_bind(endpoint(address, 0));
+    defer udp_close(*b);
+    expect_equal(t, error, Net_Error.NONE);
+
+    data: [64]u8;
+    for i: 0..63 { data[i] = cast(u8) (i + 1); }
+    sent, error2 := udp_send_to(b, view_of(*data[0], 64), where_is(t, a));
+    expect_equal(t, error2, Net_Error.NONE);
+    expect_equal(t, sent, 64);
+    buffer: [64]u8;
+    got, from, error3 := udp_receive_from(a, view_of(*buffer[0], 64));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 64);
+    expect_equal(t, from, where_is(t, b));
+    same := true;
+    for i: 0..63 { if buffer[i] != data[i] { same = false; } }
+    expect(t, same, "every byte came");
+
+    expect_equal(t, udp_connect(b, where_is(t, a)), Net_Error.NONE);
+    expect_equal(t, udp_connect(a, where_is(t, b)), Net_Error.NONE);
+    sent, error2 = udp_send(b, view_of(*data[0], 64));
+    expect_equal(t, error2, Net_Error.NONE);
+    got, error3 = udp_receive(a, view_of(*buffer[0], 64));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, got, 64);
+}
+
+test_datagram_fills_buffer_ipv4 :: (t: *Test_State) #test {
+    fills_buffer(t, IPV4_LOOPBACK);
+}
+
+test_datagram_fills_buffer_ipv6 :: (t: *Test_State) #test {
+    fills_buffer(t, IPV6_LOOPBACK);
+}
+
+// The largest datagram IPv4 carries (65535 bytes, less the headers' 28) goes
+// and comes whole, with no buffer size set: macOS's own limit is 9216 bytes.
+test_largest_datagram :: (t: *Test_State) #test {
+    a, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
+    defer udp_close(*a);
+    expect_equal(t, error, Net_Error.NONE);
+    b, error2 := udp_open(Address_Family.IPV4);
+    defer udp_close(*b);
+    expect_equal(t, error2, Net_Error.NONE);
+    data: [65507]u8;
+    data[0] = 1;
+    data[65506] = 2;
+    sent, error3 := udp_send_to(b, view_of(*data[0], 65507), where_is(t, a));
+    expect_equal(t, error3, Net_Error.NONE);
+    expect_equal(t, sent, 65507);
+    if error3 != .NONE { return; }
+    expect_equal(t, set_read_timeout(a.socket, 5000), Net_Error.NONE);
+    buffer: [65535]u8;
+    got, from, error4 := udp_receive_from(a, view_of(*buffer[0], 65535));
+    expect_equal(t, error4, Net_Error.NONE);
+    expect_equal(t, got, 65507);
+    expect_equal(t, buffer[0], 1);
+    expect_equal(t, buffer[65506], 2);
+}
+
 // Windows reports an earlier send's ICMP port-unreachable as a reset on the
-// next receive unless it is turned off; here it must not, on either system.
+// next receive unless it is turned off; here it must not, on any system.
 test_no_reset_after_unreachable :: (t: *Test_State) #test {
     closed, error := udp_bind(endpoint(IPV4_LOOPBACK, 0));
     expect_equal(t, error, Net_Error.NONE);
@@ -225,7 +291,7 @@ test_no_reset_after_unreachable :: (t: *Test_State) #test {
 }
 
 // Sending to the broadcast address without the option is ACCESS_DENIED, on
-// both systems, and nothing is sent. (With it, a datagram would leave the
+// every system, and nothing is sent. (With it, a datagram would leave the
 // machine, so the test doesn't send one.) A machine with no route for a
 // broadcast says UNREACHABLE first, and the test skips there.
 test_broadcast_option :: (t: *Test_State) #test {
@@ -314,7 +380,7 @@ test_oversize_send :: (t: *Test_State) #test {
 }
 
 // An endpoint of the other address family is ADDRESS_NOT_AVAILABLE from a
-// send_to and a connect, both ways round, on both systems; a udp_send with
+// send_to and a connect, both ways round, on every system; a udp_send with
 // no peer is NOT_CONNECTED.
 test_family_mismatch :: (t: *Test_State) #test {
     four, error := udp_open(Address_Family.IPV4);
@@ -343,7 +409,7 @@ test_family_mismatch :: (t: *Test_State) #test {
 }
 
 // The any address is no host to send to: ADDRESS_NOT_AVAILABLE from a
-// send_to and a connect, on both systems, where Linux would take it for this
+// send_to and a connect, on every system, where Linux would take it for this
 // machine and send to the loopback's receiver at that port.
 send_to_any :: (t: *Test_State, any: Address, loopback: Address) {
     receiver, ok := bind_on(t, loopback);
@@ -370,7 +436,7 @@ test_send_to_any_ipv6 :: (t: *Test_State) #test {
 }
 
 // What is no destination is ADDRESS_NOT_AVAILABLE from udp_send_to and
-// udp_connect, on both systems, with no call to the system: port 0 (Linux
+// udp_connect, on every system, with no call to the system: port 0 (Linux
 // would fail the send as INVALID, Windows would send it, and both would
 // connect), and an IPv4-mapped address, which an IPv6 socket (IPv6 only)
 // can't reach, though an IPv4 receiver is at that address and port (Linux
@@ -413,8 +479,8 @@ test_no_destination :: (t: *Test_State) #test {
 }
 
 // A connected socket whose peer's port is closed gets REFUSED from a later
-// receive, on both systems (on Linux a send may give it first). The loop is
-// bounded: the report comes with the ICMP message, a moment after the first
+// receive, on every system (on Linux and macOS a send may give it first). The
+// loop is bounded: the report comes with the ICMP message, a moment after the first
 // send; and the receive has a read timeout, so if the report never came the
 // test would fail, not hang.
 test_connected_refused :: (t: *Test_State) #test {

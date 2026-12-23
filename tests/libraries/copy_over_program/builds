@@ -1,1 +1,3 @@
--o out/0/shared.dll --dynamic shared :
+windows: -o out/0/shared.dll --dynamic shared :
+linux: -o out/0/shared.dll --dynamic shared :
+macos: -o out/0/libshared.dylib --dynamic shared :

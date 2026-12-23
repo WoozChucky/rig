@@ -1044,7 +1044,10 @@ static String module_loaded(Loading *l, String loaded, File_Key key, s32 holder,
     s64 name_start = end;
     while (name_start > 0 && absolute.data[name_start - 1] != MODULE_SEPARATOR) name_start--;
     String file_name = string_slice(absolute, name_start, end - name_start);
-    if (!string_eq(os_fold_case(arena, file_name), os_fold_case(arena, str("module.rig")))) return {};
+    bool folds = os_folds_case(absolute);  // as the file's own volume compares names
+    if (!string_eq(os_fold_case_as(arena, file_name, folds), os_fold_case_as(arena, str("module.rig"), folds))) {
+        return {};
+    }
     // Each locked library the holder's side may not import: its two
     // module.rig files are compared with this one, as the directory's name
     // can be another spelling of the copy's (on Windows in another case, or

@@ -267,6 +267,7 @@ Job_Counts run_jobs(Job_List *list, s32 workers, FILE *out, void (*before_alone)
         counts.passed += (*jobs)[i].passed;
         counts.failed += (*jobs)[i].failed;
         counts.skipped += (*jobs)[i].skipped;
+        counts.pending += (*jobs)[i].pending;
     }
     return counts;
 }

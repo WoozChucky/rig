@@ -1,0 +1,23 @@
+1 match found
+modify`widen(T = int) at modify.rig:16
+modify`widen(context=0x
+v=3) at modify.rig:17
+-> 17
+r := v;
+modify`widen(T = int) + 
+at modify.rig:17
+(Context *) context = 0x
+(long) v = 3
+modify`widen(context=0x
+v=4) at modify.rig:17
+-> 17
+r := v;
+modify`main at modify.rig:32
+-> 32
+printf("%lld %lld %lld\n", a, c, b.v);
+(Box(int)) b = {
+(long) v = 5
+(Box(int)) $1 = (v = 5)
+!widen(T = u8)
+!(Box(u8))
+!error:

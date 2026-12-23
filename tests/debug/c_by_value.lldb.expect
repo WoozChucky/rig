@@ -1,0 +1,34 @@
+c_by_value`scale(v=(x = 1, y = 2), k=3) at c_by_value.rig:31
+-> 31
+s := Vector2.{v.x * k, v.y * k};
+(Vector2) v = (x = 1, y = 2)
+(float) k = 3
+Return value: (Vector2) $0 = (x = 3, y = 6)
+c_by_value`main at c_by_value.rig:51
+-> 51
+s := scale(v, 3);
+c_by_value`twice(m=(m0 = 1, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 1, m6 = 0, m7 = 0, m8 = 0, m9 = 0, m10 = 1, m11 = 0, m12 = 0, m13 = 0, m14 = 0, m15 = 16)) at c_by_value.rig:41
+-> 41
+t := m;
+(Matrix) $1 = (m0 = 1, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 1, m6 = 0, m7 = 0, m8 = 0, m9 = 0, m10 = 1, m11 = 0, m12 = 0, m13 = 0, m14 = 0, m15 = 16)
+(float) $2 = 16
+c_by_value`main at c_by_value.rig:53
+-> 53
+t := twice(m);
+c_by_value`pick(u=(i = 41, f = 5.7453237E-44), s=Tagged16 @ 0x
+) at c_by_value.rig:64
+-> 64
+n : s64 = u.i;
+(UIF) u = (i = 41, f = 5.7453237E-44)
+(Tagged16) s = {
+tag = i
+= (d = NaN, i = -7)
+Return value: (long) $3 = 34
+c_by_value`main at c_by_value.rig:56
+-> 56
+n := pick(u, sh);
+(Vector2) $4 = (x = 3, y = 6)
+(Rectangle) $5 = (x = 2, y = 3, width = 4, height = 5)
+(Matrix) $6 = (m0 = 2, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 1, m6 = 0, m7 = 0, m8 = 0, m9 = 0, m10 = 1, m11 = 0, m12 = 0, m13 = 0, m14 = 0, m15 = 32)
+!result$
+!error:

@@ -4,7 +4,7 @@
 // storage of their own, over a block of their own stack.
 //
 // The bodies are #c_call procedures giving a *void, the one Thread_Body
-// signature on both systems, most giving null and the exit-code workers
+// signature on every system, most giving null and the exit-code workers
 // giving what the join gives back. They are the pattern a
 // program's bodies follow: the work travels through the job the body was
 // given, and a body that calls the module's procedures — which have bodies,
@@ -67,6 +67,34 @@ test_two_threads_run_together :: (t: *Test_State) #test {
     thread_join(*b);
     expect_equal(t, job_a.result, 28);
     expect_equal(t, job_b.result, 45);
+}
+
+// A thread's stack has room for large locals: 700 KB of them here. Windows
+// gives a thread 1 MB and Linux 8, and macOS 512 KB unless the spawn asks
+// for more. The worker writes a byte in each page, so all of it is used.
+LARGE_LOCALS :: 716800;
+
+large_locals_worker :: (arg: *void) -> *void #c_call {
+    sum := cast(*int) arg;
+    data : [LARGE_LOCALS]u8 = ---;
+    i := 0;
+    while i < LARGE_LOCALS {
+        data[i] = 1;
+        i += 4096;
+    }
+    i = 0;
+    while i < LARGE_LOCALS {
+        sum.* += cast(int) data[i];
+        i += 4096;
+    }
+    return null;
+}
+
+test_a_thread_has_room_for_large_locals :: (t: *Test_State) #test {
+    sum := 0;
+    thread := thread_spawn(large_locals_worker, *sum);
+    thread_join(*thread);
+    expect_equal(t, sum, 175);
 }
 
 test_joining_a_thread_that_never_started_does_nothing :: (t: *Test_State) #test {
@@ -396,7 +424,7 @@ test_condition_wait_for_times_out_when_nothing_signals :: (t: *Test_State) #test
 }
 
 // A wait of less than no time is a wait of none: it ends at once, timed out,
-// on both systems.
+// on every system.
 test_condition_wait_for_a_negative_time_times_out_at_once :: (t: *Test_State) #test {
     m : Mutex;
     c : Condition;
@@ -442,8 +470,9 @@ long_wait_worker :: (arg: *void) -> *void #c_call {
 }
 
 test_condition_wait_for_a_time_past_32_bits_waits :: (t: *Test_State) #test {
-    times : [2]int = .[4294967296 + 10, 9223372036854775807];
-    for i: 0..1 {
+    // The third is 0 nanoseconds in a sum that wraps at 64 bits.
+    times : [3]int = .[4294967296 + 10, 9223372036854775807, 1 << 62];
+    for i: 0..2 {
         shared : Long_Wait_Shared;
         shared.milliseconds = times[i];
         mutex_init(*shared.mutex);
@@ -462,7 +491,7 @@ test_condition_wait_for_a_time_past_32_bits_waits :: (t: *Test_State) #test {
     }
 }
 
-// A mutex is not recursive, on either system: a thread that takes one it
+// A mutex is not recursive, on any system: a thread that takes one it
 // holds waits for itself, for ever. So the thread here is detached and never
 // ends, the process's end ends it, and what it uses is global, there as long
 // as it is.
@@ -586,10 +615,10 @@ test_join_gives_what_the_body_gave :: (t: *Test_State) #test {
     expect_equal(t, thread_join(*thread), 0);
 }
 
-test_the_join_gives_the_low_32_bits_on_both_systems :: (t: *Test_State) #test {
+test_the_join_gives_the_low_32_bits_on_every_system :: (t: *Test_State) #test {
     // A body giving more than 32 bits: Windows keeps the low 32 as the
-    // thread's exit code and Linux the whole pointer, so the join gives the
-    // low 32 on both.
+    // thread's exit code and pthreads the whole pointer, so the join gives the
+    // low 32 everywhere.
     thread := thread_spawn(big_code_worker, null);
     expect_equal(t, thread_join(*thread), 0x9ABCDEF0);
 }

@@ -1,0 +1,19 @@
+breakpoint set --file procedure_values.rig --line 31
+run
+expression -- f
+expression -- ops
+expression -- ops.op
+expression -- table
+expression -- none
+expression -- s
+expression -- c
+expression -- f(context, 10, 20)
+expression -- ops.op(context, 6, 7)
+expression -- table[1](context, 3, 4)
+frame variable -T f s c
+breakpoint set --shlib procedure_values --name "apply"
+continue
+frame variable --no-locals
+expression -- f(context, 1, 2)
+continue
+frame variable --no-locals

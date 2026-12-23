@@ -1,0 +1,32 @@
+module_scopes`helper(context=0x
+n=2) at module.rig:36
+-> 36
+doubled := n * 2;
+module_scopes`helper(context=0x
+n=2) at module.rig:36
+module_scopes`shapes_run(context=0x
+) at module.rig:31
+module_scopes`main at module_scopes.rig:36
+(shapes::Color) $0 = (r = 1, r2 = 2)
+(shapes::Color *) shapes_color = 0x
+(shapes::Node) $1 = (a = 5, b = 6)
+(shapes::Node$2) $2 = (b = '\a', a = '\b')
+(shapes::Color) $3 = (r = 11, r2 = 12)
+(paint::Color) $4 = (g = 13, r = 14)
+(long) $5 = 2
+module_scopes`measure(T = paint::Node) at module.rig:6
+module_scopes`measure(T = shapes::Node) at module.rig:6
+module_scopes`operator+(shapes::Node$2, int) at nodes.rig:17
+module_scopes`operator+(shapes::Node, int) at module.rig:45
+module_scopes`helper at module.rig:35
+module_scopes`helper at module.rig:27
+module_scopes`helper(context=0x
+n=4) at module.rig:28
+-> 28
+more := n + 1;
+module_scopes`helper(context=0x
+n=4) at module.rig:28
+(paint::Color) $6 = (g = 3, r = 4)
+(paint::Node) $7 = (a = 9, b = 10)
+(long) $8 = 4
+!error:

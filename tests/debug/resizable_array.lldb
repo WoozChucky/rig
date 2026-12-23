@@ -1,0 +1,17 @@
+breakpoint set --shlib resizable_array --name "__array_add"
+run
+bt 2
+breakpoint delete --force
+breakpoint set --file resizable_array.rig --line 14
+continue
+expression -- numbers.count
+expression -- numbers.allocated
+frame variable *numbers.data
+parray 3 numbers.data
+expression -- numbers.allocator.proc
+frame variable -T numbers
+expression -- points.data[0]
+breakpoint set --file resizable_array.rig --line 25
+continue
+expression -- *a
+expression -- a->count

@@ -3,6 +3,7 @@
 *.obj
 *.o
 *.pdb
+*.dSYM/
 *.ilk
 *.exe
 # Programs built in the repository's root, as the README shows hello world
@@ -13,6 +14,7 @@
 /raylib_window
 /raylib.dll
 /libraylib.so.620
+/libraylib.dylib
 /deps/
 /.build/
 # raylib's libraries, which scripts/get_raylib.sh and get_raylib.bat build

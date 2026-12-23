@@ -1,0 +1,21 @@
+lines`main at lines.rig:19
+-> 19
+write(1);
+@ROOT@/tests/debug/lines.rig:19
+lines`write(context=0x
+n=1) at lines.rig:10
+-> 10
+twice := n * 2;
+lines`add(context=0x
+a=2, b=3) at lines.rig:14
+-> 14
+s := a + b;
+a = 2
+b = 3
+frame #0:
+lines`add(context=0x
+a=2, b=3) at lines.rig:14
+frame #1:
+lines`main at lines.rig:20
+-> 15
+return s;

@@ -58,6 +58,12 @@ Array<String> linux_rig_files(Arena *a, String runtime_dir) {
     return files;
 }
 
+Array<String> macos_rig_files(Arena *a, String runtime_dir) {
+    Array<String> files = {};
+    array_add(&files, string_printf(a, STR_FMT "/ld64.lld", STR_ARG(runtime_dir)));
+    return files;
+}
+
 bool check_rig_files(Arena *a, Array<String> paths, const char *build_script, String *error) {
     for (s64 i = 0; i < paths.count; i++) {
         if (os_file_exists(paths[i])) continue;
@@ -77,6 +83,10 @@ String link_pdb_path(Arena *a, String output) {
         if (exe) stem = string_slice(output, 0, output.count - 4);
     }
     return string_printf(a, STR_FMT ".pdb", STR_ARG(stem));
+}
+
+String link_dsym_path(Arena *a, String output) {
+    return string_printf(a, STR_FMT ".dSYM", STR_ARG(output));
 }
 
 Array<String> link_command_windows(Arena *a, Array<String> rig_files, Array<String> objects,
@@ -267,6 +277,60 @@ Array<String> link_command_linux(Arena *a, Array<String> rig_files, String libc_
         array_add(&argv, str("$ORIGIN"));
     }
     return argv;
+}
+
+Array<String> link_command_macos(Arena *a, Array<String> rig_files, String sdk, String sdk_version,
+                                 Array<String> objects, Array<Link_Library> libraries, String output) {
+    (void)a;  // as the other platforms' commands take it; nothing here is made in it
+    Array<String> argv = {};
+    array_add(&argv, rig_files[0]);
+    array_add(&argv, str("-arch"));
+    array_add(&argv, str("arm64"));
+    // The oldest macOS the program runs on, and the SDK it's built against,
+    // which the program records (LC_BUILD_VERSION).
+    array_add(&argv, str("-platform_version"));
+    array_add(&argv, str("macos"));
+    array_add(&argv, str(MACOS_OLDEST));
+    array_add(&argv, sdk_version);
+    // The SDK's directory, where -lSystem and every system library is
+    // found, as its usr/lib/*.tbd stubs: a Mac's own libraries are in the
+    // dyld shared cache, not on disk.
+    array_add(&argv, str("-syslibroot"));
+    array_add(&argv, sdk);
+    array_add(&argv, str("-o"));
+    array_add(&argv, output);
+    for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
+    bool copied = false;
+    for (s64 i = 0; i < libraries.count; i++) {
+        if (libraries[i].copy_as.count) copied = true;
+        array_add(&argv, libraries[i].file);
+    }
+    array_add(&argv, str("-lSystem"));
+    if (copied) {
+        array_add(&argv, str("-rpath"));
+        array_add(&argv, str("@executable_path"));
+    }
+    return argv;
+}
+
+String macos_sdk_said(String said) {
+    s64 start = 0, end = said.count;
+    while (start < end && (said.data[start] == ' ' || said.data[start] == '\t' || said.data[start] == '\n' ||
+                           said.data[start] == '\r')) {
+        start++;
+    }
+    while (end > start && (said.data[end - 1] == ' ' || said.data[end - 1] == '\t' || said.data[end - 1] == '\n' ||
+                           said.data[end - 1] == '\r')) {
+        end--;
+    }
+    return string_slice(said, start, end - start);
+}
+
+String macos_sdk_message(Arena *a, String said) {
+    return string_printf(a,
+                         "rig needs Apple's Command Line Tools to link on macOS; install them with xcode-select "
+                         "--install (xcrun said: " STR_FMT ")",
+                         STR_ARG(macos_sdk_said(said)));
 }
 
 // Runs a linker's command line. False with `error` set to why it couldn't

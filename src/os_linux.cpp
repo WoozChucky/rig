@@ -1,4 +1,6 @@
-// os_linux.cpp: os.h on Linux, through POSIX calls.
+// os_linux.cpp: os.h on Linux, and on macOS, through POSIX calls. Where
+// macOS lacks a Linux call, or names it otherwise, __APPLE__ chooses its
+// own.
 
 #include "os.h"
 
@@ -16,8 +18,78 @@
 #include <signal.h>  // kill; sigaction, also for os_flush_streams_on_crash, as raise is
 #include <time.h>    // clock_gettime
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/event.h>    // kqueue, for os_signal_when_parent_ends
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
+#include <xlocale.h>      // locale_t, newlocale, uselocale, strerror_l: <locale.h> has them on Linux
+#include <limits.h>       // MB_LEN_MAX, for os_fold_case
+#include <wchar.h>        // mbrtowc_l, wcrtomb_l, for os_fold_case
+#include <wctype.h>       // towupper_l, for os_fold_case
+#else
+#include <sys/prctl.h>  // prctl, for os_signal_when_parent_ends
+#endif
 
 extern char **environ;
+
+// pipe2: a pipe whose two ends get `flags`, O_CLOEXEC and O_NONBLOCK, as
+// they're made. macOS has no pipe2: there the flags are set just after, a
+// moment in which another thread's spawn could inherit the ends (and keep
+// a pipe from ending when its own program does). So on macOS the spawns
+// whose threads run beside others' (the runner's jobs, rig lsp's checks)
+// ask for POSIX_SPAWN_CLOEXEC_DEFAULT, OS_SPAWN_CLOEXEC_DEFAULT below: the
+// child inherits only the descriptors its file actions give it.
+#ifdef __APPLE__
+#define OS_SPAWN_CLOEXEC_DEFAULT POSIX_SPAWN_CLOEXEC_DEFAULT
+#else
+#define OS_SPAWN_CLOEXEC_DEFAULT 0
+#endif
+static int os_pipe2(int fds[2], int flags) {
+#ifdef __APPLE__
+    if (pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        if (((flags & O_CLOEXEC) && fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0) ||
+            ((flags & O_NONBLOCK) && fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) != 0)) {
+            int error = errno;
+            close(fds[0]);
+            close(fds[1]);
+            errno = error;
+            return -1;
+        }
+    }
+    return 0;
+#else
+    return pipe2(fds, flags);
+#endif
+}
+
+// A write to `fd`, this process's end of a pipe to a program, that finds
+// the program gone fails with EPIPE and raises no SIGPIPE. On Linux
+// SIGPIPE goes to the writing thread, which blocks it around such writes
+// and takes it after (os_take_pending_sigpipe); macOS may send it to the
+// process, whose other threads don't block it, so there the pipe's end is
+// told not to raise it (F_SETNOSIGPIPE). Only this process's end: the
+// program's ends, which it writes its output to, raise SIGPIPE as ever.
+static void os_writes_without_sigpipe(int fd) {
+#ifdef __APPLE__
+    fcntl(fd, F_SETNOSIGPIPE, 1);
+#else
+    (void)fd;
+#endif
+}
+
+// Takes the SIGPIPE pending on this thread, if one is, without waiting:
+// what a write to a gone reader raised while SIGPIPE was blocked. macOS
+// has no sigtimedwait: there sigwait takes it once sigpending shows it.
+static void os_take_pending_sigpipe(const sigset_t *pipe_signal) {
+#ifdef __APPLE__
+    sigset_t pending;
+    int taken;
+    if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) sigwait(pipe_signal, &taken);
+#else
+    struct timespec now = {0, 0};
+    sigtimedwait(pipe_signal, nullptr, &now);
+#endif
+}
 
 // errno of the last failing os_ function on this thread: one thread's
 // failure can't become another's reason.
@@ -26,6 +98,181 @@ static thread_local int os_last_error;
 static bool os_fail() {
     os_last_error = errno;
     return false;
+}
+
+// Paths longer than the system takes in one call. Linux takes 4096 bytes,
+// more than a path rig makes can be (a library's files in the cache are at
+// most 3072 bytes below it). macOS takes 1024 (PATH_MAX), so there a longer
+// path is reached a piece at a time: os_at opens its leading directories,
+// in pieces shorter than PATH_MAX, each with openat from the last, and
+// gives that directory and the rest of the path, which is shorter, for the
+// *at calls below to take from there. A path short enough is AT_FDCWD and
+// itself, and so is every path on Linux. -1 with errno when a piece can't
+// be opened (ENAMETOOLONG for one name longer than PATH_MAX).
+static int os_at(const char *path, const char **rest) {
+    *rest = path;
+#ifdef __APPLE__
+    int dir = AT_FDCWD;
+    while (strlen(*rest) >= PATH_MAX) {
+        const char *at = *rest;
+        size_t cut = 0;  // the last '/' in reach, which ends the piece
+        for (size_t i = 1; i < PATH_MAX - 1; i++) {
+            if (at[i] == '/') cut = i;
+        }
+        if (cut == 0 && at[0] != '/') {
+            if (dir != AT_FDCWD) close(dir);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char piece[PATH_MAX];
+        size_t length = cut == 0 ? 1 : cut;  // "/" alone, for an absolute path's root
+        memcpy(piece, at, length);
+        piece[length] = 0;
+        // O_SEARCH: a directory on the way need only be searched, as when
+        // the path is looked up in one call, not read.
+        int next = openat(dir, piece, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+        int error = errno;
+        if (dir != AT_FDCWD) close(dir);
+        if (next < 0) {
+            errno = error;
+            return -1;
+        }
+        dir = next;
+        at += length;
+        while (*at == '/') at++;
+        *rest = *at ? at : ".";
+    }
+    return dir;
+#else
+    return AT_FDCWD;
+#endif
+}
+
+// Closes os_at's directory, keeping errno: the call made from it failed or
+// didn't, and that's what the caller reports.
+static void os_close_at(int dir) {
+    if (dir < 0) return;  // AT_FDCWD, or none opened
+    int error = errno;
+    close(dir);
+    errno = error;
+}
+
+static int path_open(const char *path, int flags, mode_t mode = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int fd = openat(dir, rest, flags, mode);
+    os_close_at(dir);
+    return fd;
+}
+
+// stat, or with AT_SYMLINK_NOFOLLOW lstat.
+static int path_stat(const char *path, struct stat *st, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fstatat(dir, rest, st, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_mkdir(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = mkdirat(dir, rest, mode);
+    os_close_at(dir);
+    return result;
+}
+
+// unlink, or with AT_REMOVEDIR rmdir.
+static int path_unlink(const char *path, int flags = 0) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = unlinkat(dir, rest, flags);
+    os_close_at(dir);
+    return result;
+}
+
+static int path_chmod(const char *path, mode_t mode) {
+    const char *rest;
+    int dir = os_at(path, &rest);
+    if (dir == -1) return -1;
+    int result = fchmodat(dir, rest, mode, 0);
+    os_close_at(dir);
+    return result;
+}
+
+// renameat, or on macOS with flags renameatx_np (RENAME_EXCL).
+static int path_rename(const char *from, const char *to, [[maybe_unused]] unsigned flags = 0) {
+    const char *from_rest, *to_rest;
+    int from_dir = os_at(from, &from_rest);
+    if (from_dir == -1) return -1;
+    int to_dir = os_at(to, &to_rest);
+    if (to_dir == -1) {
+        os_close_at(from_dir);
+        return -1;
+    }
+#ifdef __APPLE__
+    int result = flags ? renameatx_np(from_dir, from_rest, to_dir, to_rest, flags)
+                       : renameat(from_dir, from_rest, to_dir, to_rest);
+#else
+    int result = renameat(from_dir, from_rest, to_dir, to_rest);
+#endif
+    os_close_at(from_dir);
+    os_close_at(to_dir);
+    return result;
+}
+
+// Has `signal` sent to this process when its parent ends, however that ends:
+// for a child that has no use once nobody reads it. Linux sends it itself
+// (PR_SET_PDEATHSIG). macOS has no such signal: there a thread of the
+// process waits on a kqueue for the parent's exit (EVFILT_PROC, NOTE_EXIT)
+// and sends it. A parent gone already isn't an error: as with prctl, the
+// caller compares getppid() with the parent it expects afterwards.
+#ifdef __APPLE__
+static int os_parent_end_signal;
+
+static void *os_wait_for_parent_end(void *queue) {
+    struct kevent ended;
+    while (kevent((int)(intptr_t)queue, nullptr, 0, &ended, 1, nullptr) < 0 && errno == EINTR) {
+    }
+    kill(getpid(), os_parent_end_signal);
+    return nullptr;
+}
+#endif
+
+static bool os_signal_when_parent_ends(int signal) {
+#ifdef __APPLE__
+    os_parent_end_signal = signal;
+    int queue = kqueue();
+    if (queue < 0) return os_fail();
+    fcntl(queue, F_SETFD, FD_CLOEXEC);
+    struct kevent watch;
+    EV_SET(&watch, getppid(), EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+    if (kevent(queue, &watch, 1, nullptr, 0, nullptr) != 0) {
+        int error = errno;
+        close(queue);
+        if (error == ESRCH) return true;
+        errno = error;
+        return os_fail();
+    }
+    pthread_t waiter;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    int error = pthread_create(&waiter, &attributes, os_wait_for_parent_end, (void *)(intptr_t)queue);
+    pthread_attr_destroy(&attributes);
+    if (error) {
+        close(queue);
+        errno = error;
+        return os_fail();
+    }
+    return true;
+#else
+    return prctl(PR_SET_PDEATHSIG, signal) == 0 || os_fail();
+#endif
 }
 
 // open() takes a directory, and fstat gives its size, which on some file
@@ -38,7 +285,7 @@ static bool os_fail() {
 // *st, or -1 with the reason remembered: for os_read_file and
 // os_file_readable.
 static int open_to_read(Arena *a, String path, struct stat *st) {
-    int fd = open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int fd = path_open(string_cstr(a, path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         os_fail();
         return -1;
@@ -136,7 +383,7 @@ bool os_read_stdin(Arena *a, String *out) {
 
 bool os_write_file(String path, String data) {
     Arena scratch = arena_make(1024);
-    int fd = open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = path_open(string_cstr(&scratch, path), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     arena_free(&scratch);
     if (fd < 0) return os_fail();
     s64 done = 0;
@@ -157,7 +404,7 @@ bool os_write_file(String path, String data) {
 bool os_file_exists(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool exists = stat(string_cstr(&scratch, path), &st) == 0;
+    bool exists = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!exists) os_fail();
     arena_free(&scratch);
     return exists;
@@ -167,7 +414,7 @@ bool os_file_exists(String path) {
 bool os_is_file(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = stat(string_cstr(&scratch, path), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     return there && S_ISREG(st.st_mode);
@@ -182,7 +429,7 @@ bool os_is_file(String path) {
 bool os_file_id(String path, u64 id[3]) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = stat(string_cstr(&scratch, path), &st) == 0;
+    bool ok = path_stat(string_cstr(&scratch, path), &st) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     if (!ok) return false;
@@ -196,35 +443,136 @@ bool os_file_id(String path, u64 id[3]) {
     return true;
 }
 
+#ifdef __APPLE__
+// The volume's answer for `path`, or for its nearest ancestor that's there:
+// pathconf fails with ENOENT or ENOTDIR for one that isn't, and is asked
+// again of its directory, "." for a relative path's first name, until "/"
+// or "." answers. Any other failure (a volume that has no answer, EINVAL)
+// is taken as case mattering, so nothing is folded.
+// An absolute path's answer is kept, once found, for the process's life:
+// the volume a path is on stays (a volume mounted over it later aside), and
+// the editor's server asks of the same paths again and again. A relative
+// path's depends on the directory rig runs in, so it's asked each time.
+static pthread_mutex_t os_folds_lock = PTHREAD_MUTEX_INITIALIZER;
+static Table<bool> os_folds_known;
+static Arena os_folds_keys;
+
+bool os_folds_case(String path) {
+    bool absolute = path.count && path.data[0] == '/';
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        bool *known = table_get(&os_folds_known, path);
+        bool answer = known && *known;
+        pthread_mutex_unlock(&os_folds_lock);
+        if (known) return answer;
+    }
+    Arena scratch = arena_make(1024);
+    String at = path.count ? path : str(".");
+    bool folds = false;
+    for (;;) {
+        errno = 0;
+        const char *rest;
+        int dir = os_at(string_cstr(&scratch, at), &rest);  // pathconf has no *at call
+        long sensitive = -1;
+        if (dir == AT_FDCWD) {
+            sensitive = pathconf(rest, _PC_CASE_SENSITIVE);
+        } else if (dir >= 0) {
+            // A directory, searched; a file is ENOTDIR, and its directory,
+            // on its volume, is asked.
+            int fd = openat(dir, rest, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+            if (fd >= 0) {
+                sensitive = fpathconf(fd, _PC_CASE_SENSITIVE);
+                os_close_at(fd);
+            }
+            os_close_at(dir);
+        }
+        if (sensitive >= 0) {
+            folds = sensitive == 0;
+            break;
+        }
+        // Not there, or not to be looked in (EACCES): its directory's volume.
+        if ((errno != ENOENT && errno != ENOTDIR && errno != EACCES) || string_eq(at, str("/")) ||
+            string_eq(at, str("."))) {
+            break;
+        }
+        s64 slash = at.count - 1;
+        while (slash >= 0 && at.data[slash] != '/') slash--;
+        at = slash < 0 ? str(".") : slash == 0 ? str("/") : string_slice(at, 0, slash);
+    }
+    arena_free(&scratch);
+    if (absolute) {
+        pthread_mutex_lock(&os_folds_lock);
+        if (!table_get(&os_folds_known, path)) table_put(&os_folds_known, string_copy(&os_folds_keys, path), folds);
+        pthread_mutex_unlock(&os_folds_lock);
+    }
+    return folds;
+}
+
+// A UTF-8 locale's LC_CTYPE, for towupper_l: C.UTF-8, which macOS has
+// from 13 on, else en_US.UTF-8. Made once and kept. Null with neither:
+// then only ASCII's letters are folded.
+static locale_t os_utf8_ctype() {
+    static locale_t made = [] {
+        locale_t l = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+        return l ? l : newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nullptr);
+    }();
+    return made;
+}
+
+String os_fold_case_as(Arena *a, String path, bool folds) {
+    if (path.count == 0 || !folds) return path;
+    locale_t utf8 = os_utf8_ctype();
+    Array<u8> out = {};
+    mbstate_t in_state = {};
+    for (s64 i = 0; i < path.count;) {
+        wchar_t c = 0;
+        size_t n = utf8 ? mbrtowc_l(&c, (const char *)path.data + i, (size_t)(path.count - i), &in_state, utf8)
+                        : (size_t)-1;
+        if (n == 0 || n == (size_t)-1 || n == (size_t)-2) {
+            // Not UTF-8 here (or no locale to read it with): the byte as it
+            // is, ASCII's letters folded.
+            u8 b = path.data[i];
+            array_add(&out, (u8)(b >= 'a' && b <= 'z' ? b - 32 : b));
+            in_state = {};
+            i++;
+            continue;
+        }
+        // The dotless ı is kept: its upper case is I, but APFS, folding
+        // names by Unicode's case folding, keeps ı.rig and i.rig apart.
+        wchar_t upper = c == 0x131 ? c : (wchar_t)towupper_l((wint_t)c, utf8);
+        char bytes[MB_LEN_MAX];
+        mbstate_t out_state = {};
+        size_t m = wcrtomb_l(bytes, upper, &out_state, utf8);
+        if (m == (size_t)-1) {
+            for (size_t k = 0; k < n; k++) array_add(&out, path.data[i + (s64)k]);
+        } else {
+            for (size_t k = 0; k < m; k++) array_add(&out, (u8)bytes[k]);
+        }
+        i += (s64)n;
+    }
+    String folded = string_copy(a, {out.data, out.count});
+    array_free(&out);
+    return folded;
+}
+
+String os_fold_case(Arena *a, String path) {
+    return path.count ? os_fold_case_as(a, path, os_folds_case(path)) : path;
+}
+#else
+bool os_folds_case([[maybe_unused]] String path) {
+    return false;
+}
+
 // Linux's names are bytes, compared as they are: nothing to fold, so the
 // path itself, with nothing put in the arena.
 String os_fold_case([[maybe_unused]] Arena *a, String path) {
     return path;
 }
 
-bool os_make_directory(String path) {
-    Arena scratch = arena_make(1024);
-    const char *cpath = string_cstr(&scratch, path);
-    bool ok = mkdir(cpath, 0755) == 0;
-    if (!ok && errno == EEXIST) {
-        struct stat st;
-        ok = stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
-        if (!ok) errno = ENOTDIR;
-    }
-    if (!ok) os_fail();
-    arena_free(&scratch);
-    return ok;
+String os_fold_case_as([[maybe_unused]] Arena *a, String text, [[maybe_unused]] bool folds) {
+    return text;
 }
-
-// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
-bool os_make_new_directory(String path, bool *taken) {
-    Arena scratch = arena_make(1024);
-    bool ok = mkdir(string_cstr(&scratch, path), 0755) == 0;
-    *taken = !ok && errno == EEXIST;
-    if (!ok) os_fail();
-    arena_free(&scratch);
-    return ok;
-}
+#endif
 
 // `path` without the '/'s at its end, though "/" stays itself. The kernel
 // takes a name followed by a '/' for a directory, following a link to
@@ -237,11 +585,38 @@ static String without_trailing_slashes(String path) {
     return string_slice(path, 0, end);
 }
 
+// Made as the entry itself, its trailing '/'s left off: given one, macOS's
+// mkdir follows a link to nothing and makes what it points at, where
+// Linux's says EEXIST.
+bool os_make_directory(String path) {
+    Arena scratch = arena_make(1024);
+    const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
+    bool ok = path_mkdir(cpath, 0755) == 0;
+    if (!ok && errno == EEXIST) {
+        struct stat st;
+        ok = path_stat(cpath, &st) == 0 && S_ISDIR(st.st_mode);
+        if (!ok) errno = ENOTDIR;
+    }
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
+// mkdir itself refuses a name that's taken (EEXIST), whatever is there.
+bool os_make_new_directory(String path, bool *taken) {
+    Arena scratch = arena_make(1024);
+    bool ok = path_mkdir(string_cstr(&scratch, without_trailing_slashes(path)), 0755) == 0;
+    *taken = !ok && errno == EEXIST;
+    if (!ok) os_fail();
+    arena_free(&scratch);
+    return ok;
+}
+
 // lstat describes the entry itself, never what a link reaches.
 File_Kind os_file_kind(String path) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool there = lstat(string_cstr(&scratch, without_trailing_slashes(path)), &st) == 0;
+    bool there = path_stat(string_cstr(&scratch, without_trailing_slashes(path)), &st, AT_SYMLINK_NOFOLLOW) == 0;
     if (!there) os_fail();
     arena_free(&scratch);
     if (!there) return FILE_KIND_NONE;
@@ -273,22 +648,28 @@ bool os_make_directories(String path) {
 // without RENAME_NOREPLACE.
 static int rename_unless_there(const char *from, const char *to) {
     struct stat st;
-    if (lstat(to, &st) == 0) {
+    if (path_stat(to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         errno = EEXIST;
         return -1;
     }
-    return rename(from, to);
+    return path_rename(from, to);
 }
 
 // renameat2's RENAME_NOREPLACE refuses a `to` that's there, as one step
 // with the rename. A file system that doesn't have it (some network and
 // FUSE ones) gives EINVAL, as a kernel older than 3.15 gives ENOSYS; then
-// it's rename_unless_there.
+// it's rename_unless_there. On macOS it's renameatx_np's RENAME_EXCL, which
+// a file system without it refuses with ENOTSUP.
 bool os_rename_directory(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *cfrom = string_cstr(&scratch, from), *cto = string_cstr(&scratch, to);
+#ifdef __APPLE__
+    int result = path_rename(cfrom, cto, RENAME_EXCL);
+    if (result != 0 && (errno == ENOTSUP || errno == EINVAL)) result = rename_unless_there(cfrom, cto);
+#else
     int result = renameat2(AT_FDCWD, cfrom, AT_FDCWD, cto, RENAME_NOREPLACE);
     if (result != 0 && (errno == EINVAL || errno == ENOSYS)) result = rename_unless_there(cfrom, cto);
+#endif
     if (result != 0) os_fail();
     arena_free(&scratch);
     return result == 0;
@@ -300,8 +681,8 @@ bool os_replace_file(String from, String to) {
     Arena scratch = arena_make(1024);
     const char *c_from = string_cstr(&scratch, from), *c_to = string_cstr(&scratch, to);
     struct stat st;
-    if (stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) chmod(c_from, st.st_mode & 07777);
-    bool ok = rename(c_from, c_to) == 0;
+    if (path_stat(c_to, &st) == 0 && S_ISREG(st.st_mode)) path_chmod(c_from, st.st_mode & 07777);
+    bool ok = path_rename(c_from, c_to) == 0;
     if (!ok) os_fail();
     arena_free(&scratch);
     return ok;
@@ -386,15 +767,15 @@ bool os_remove_tree(String path) {
     const char *cpath = string_cstr(&scratch, without_trailing_slashes(path));
     struct stat st;
     bool ok = true;
-    if (lstat(cpath, &st) != 0) {
+    if (path_stat(cpath, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         ok = errno == ENOENT ? true : os_fail();
     } else if (!S_ISDIR(st.st_mode)) {
-        ok = (unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        ok = (path_unlink(cpath) == 0 || errno == ENOENT) ? true : os_fail();
     } else {
-        int fd = open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = path_open(cpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ok = fd >= 0 ? empty_directory(&fd) : os_fail();
         if (fd >= 0) close(fd);
-        if (ok) ok = (rmdir(cpath) == 0 || errno == ENOENT) ? true : os_fail();
+        if (ok) ok = (path_unlink(cpath, AT_REMOVEDIR) == 0 || errno == ENOENT) ? true : os_fail();
     }
     arena_free(&scratch);
     return ok;
@@ -422,12 +803,16 @@ String os_host_name(Arena *a) {
 bool os_file_age(String path, s64 *seconds) {
     Arena scratch = arena_make(1024);
     struct stat st;
-    bool ok = lstat(string_cstr(&scratch, path), &st) == 0 || os_fail();
+    bool ok = path_stat(string_cstr(&scratch, path), &st, AT_SYMLINK_NOFOLLOW) == 0 || os_fail();
     arena_free(&scratch);
     if (!ok) return false;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
+#ifdef __APPLE__
+    *seconds = (s64)now.tv_sec - (s64)st.st_mtimespec.tv_sec;
+#else
     *seconds = (s64)now.tv_sec - (s64)st.st_mtim.tv_sec;
+#endif
     return true;
 }
 
@@ -440,8 +825,13 @@ static int compare_strings(const void *x, const void *y) {
 }
 
 bool os_list_directory(Arena *a, String dir, Array<String> *names) {
-    DIR *d = opendir(string_cstr(a, dir));
-    if (!d) return os_fail();
+    int fd = path_open(string_cstr(a, dir), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = fd >= 0 ? fdopendir(fd) : nullptr;
+    if (!d) {
+        os_fail();
+        if (fd >= 0) close(fd);
+        return false;
+    }
     s64 first = names->count;
     while (struct dirent *e = readdir(d)) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
@@ -452,9 +842,18 @@ bool os_list_directory(Arena *a, String dir, Array<String> *names) {
     return true;
 }
 
+// The running program's own file, its links followed: /proc/self/exe's
+// target on Linux; on macOS the path it was started by, made real.
 String os_executable_directory(Arena *a) {
     char path[4096];
+#ifdef __APPLE__
+    char started[4096];
+    uint32_t size = sizeof started;
+    RIG_ASSERT(_NSGetExecutablePath(started, &size) == 0 && realpath(started, path));
+    ssize_t n = (ssize_t)strlen(path);
+#else
     ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+#endif
     RIG_ASSERT(n > 0 && n < (ssize_t)sizeof path);
     while (n > 0 && path[n - 1] != '/') n--;
     if (n > 1) n--;  // drop the slash, unless it's the root
@@ -568,14 +967,14 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     }
 
     int out_pipe[2], err_pipe[2], in_pipe[2] = {-1, -1};
-    if (pipe2(out_pipe, O_CLOEXEC) < 0) return os_fail();
-    if (pipe2(err_pipe, O_CLOEXEC) < 0) {
+    if (os_pipe2(out_pipe, O_CLOEXEC) < 0) return os_fail();
+    if (os_pipe2(err_pipe, O_CLOEXEC) < 0) {
         os_fail();
         close(out_pipe[0]);
         close(out_pipe[1]);
         return false;
     }
-    if ((input.count || hold_stdin) && pipe2(in_pipe, O_CLOEXEC) < 0) {
+    if ((input.count || hold_stdin) && os_pipe2(in_pipe, O_CLOEXEC) < 0) {
         os_fail();
         close(out_pipe[0]);
         close(out_pipe[1]);
@@ -583,6 +982,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         close(err_pipe[1]);
         return false;
     }
+    if (in_pipe[1] >= 0) os_writes_without_sigpipe(in_pipe[1]);
 
     // The child's stdout and stderr are the pipes' write ends (both the
     // first one's when merged: the second pipe then sees no writer and ends
@@ -608,7 +1008,8 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     posix_spawnattr_setflags(&attributes,
-                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (seconds ? POSIX_SPAWN_SETPGROUP : 0));
+                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (seconds ? POSIX_SPAWN_SETPGROUP : 0) |
+                                 OS_SPAWN_CLOEXEC_DEFAULT);
     if (seconds) posix_spawnattr_setpgroup(&attributes, 0);
     sigset_t none, pipe_signal;
     sigemptyset(&none);
@@ -678,6 +1079,10 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
         if (deadline && !result->timed_out) {
             s64 left = deadline - milliseconds_now();
             if (left <= 0) {
+                // Whether it had ended, looked at without reaping it.
+                siginfo_t ended = {};
+                result->ended_first =
+                    waitid(P_PID, (id_t)pid, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == pid;
                 kill(-pid, SIGKILL);
                 result->timed_out = true;
             } else {
@@ -713,8 +1118,7 @@ static bool run_process(Arena *a, Array<String> argv, String directory, s32 seco
     if (fds[2].fd >= 0) close(fds[2].fd);
     if (input.count) {
         if (broken_pipe) {
-            struct timespec now = {0, 0};
-            sigtimedwait(&pipe_signal, nullptr, &now);
+            os_take_pending_sigpipe(&pipe_signal);
         }
         pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
     }
@@ -930,13 +1334,26 @@ static locale_t os_compiler_c_locale() {
     return c_locale;
 }
 
+// strerror's sentence for `code` in the "C" locale's words, safe on any
+// thread. macOS has no strerror_l, nor translates the sentences: there
+// it's strerror_r's.
+static String os_c_error_message(Arena *a, int code) {
+#ifdef __APPLE__
+    char message[256];
+    if (strerror_r(code, message, sizeof message) != 0) snprintf(message, sizeof message, "error %d", code);
+    return string_copy(a, str(message));
+#else
+    locale_t c_locale = os_compiler_c_locale();
+    const char *message = c_locale ? strerror_l(code, c_locale) : strerror(code);
+    return string_copy(a, str(message));
+#endif
+}
+
 // In the "C" locale's words, whatever locale the thread is in: during a
 // run it is the program's (os_c_locale_for_run), whose LC_MESSAGES would
 // translate strerror's (spec 10.8).
 String os_error_message(Arena *a) {
-    locale_t c_locale = os_compiler_c_locale();
-    const char *message = c_locale ? strerror_l(os_last_error, c_locale) : strerror(os_last_error);
-    return string_copy(a, str(message));
+    return os_c_error_message(a, os_last_error);
 }
 
 struct Thread_Start {
@@ -983,16 +1400,24 @@ bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
 }
 
 u64 os_stack_size() {
+#ifdef __APPLE__
+    return (u64)pthread_get_stacksize_np(pthread_self());
+#else
     pthread_attr_t attributes;
     if (pthread_getattr_np(pthread_self(), &attributes) != 0) return 0;
     size_t size = 0;
     pthread_attr_getstacksize(&attributes, &size);
     pthread_attr_destroy(&attributes);
     return (u64)size;
+#endif
 }
 
 bool os_on_main_thread() {
+#ifdef __APPLE__
+    return pthread_main_np() != 0;
+#else
     return gettid() == getpid();  // the main thread's id is the process's
+#endif
 }
 
 // Compile-time execution.
@@ -1025,8 +1450,11 @@ void os_release_inaccessible(void *p, u64 size) {
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks these
 // signals. A fault inside the flush ends the process with the default
-// action.
+// action. The default action is put back here too: POSIX leaves it to the
+// system whether SA_RESETHAND does so for SIGILL, and macOS doesn't, so
+// the SIGILL raised here would come back to this handler, again and again.
 static void os_flush_on_signal(int crash) {
+    signal(crash, SIG_DFL);
     fflush(nullptr);
     raise(crash);
 }
@@ -1064,9 +1492,21 @@ void os_flush_streams_on_crash() {
 // interp_c_functions.cpp gives instead. dlsym finds data too (stdout,
 // environ): the interpreter calls what a #foreign declaration names, as the
 // linker would link it.
+//
+// On macOS the C library and its maths are both libSystem.B.dylib, which
+// the compiler is linked with as every program is (10.6): one handle, and
+// dlsym on it searches what libSystem re-exports, libsystem_c's functions
+// and libsystem_m's alike. libc++, which the compiler loads too, isn't
+// among them. atexit and pthread_atfork are interp_c_functions.cpp's, as
+// on Linux.
 void *os_find_c_function(String name) {
+#ifdef __APPLE__
+    static void *libc = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    static void *libm = nullptr;
+#else
     static void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
     static void *libm = dlopen("libm.so.6", RTLD_LAZY | RTLD_NOLOAD);
+#endif
     Arena scratch = arena_make(1024);
     const char *c_name = string_cstr(&scratch, name);
     void *f = libc ? dlsym(libc, c_name) : nullptr;
@@ -1117,9 +1557,15 @@ void os_c_locale_reset() {
 // says already, is left out. The sentence is made in the "C" locale's
 // words: dlerror translates it by the thread's LC_MESSAGES, the program's
 // during a run (spec 10.8). dlopen itself runs in the thread's locale, as
-// it runs the library's constructors, the program's code.
+// it runs the library's constructors, the program's code. macOS's
+// RTLD_FIRST is for os_library_function.
 bool os_load_library(Arena *a, String path, void **library, String *error) {
-    *library = dlopen(string_cstr(a, path), RTLD_NOW | RTLD_LOCAL);
+#ifdef __APPLE__
+    int mode = RTLD_NOW | RTLD_LOCAL | RTLD_FIRST;
+#else
+    int mode = RTLD_NOW | RTLD_LOCAL;
+#endif
+    *library = dlopen(string_cstr(a, path), mode);
     if (!*library) {
         locale_t c_locale = os_compiler_c_locale();
         locale_t was = c_locale ? uselocale(c_locale) : (locale_t)0;
@@ -1142,15 +1588,23 @@ bool os_load_library(Arena *a, String path, void **library, String *error) {
 // holds it (its link_map) is the handle's, which dlinfo gives. Both write
 // a struct link_map *, kept here as a void *: <link.h>, which declares it,
 // is a name src/ has a file of its own by.
+//
+// macOS needs none of that: dlsym on a handle opened with RTLD_FIRST
+// (os_load_library) searches the file and the libraries it re-exports, and
+// no other it needs, which is what the linker takes for the library's own.
+// A framework's functions are often re-exported: Cocoa has none itself, and
+// gives AppKit's and Foundation's.
 void *os_library_function(void *library, String name) {
     Arena scratch = arena_make(1024);
     void *f = dlsym(library, string_cstr(&scratch, name));
     arena_free(&scratch);
+#ifndef __APPLE__
     void *own = nullptr, *holder = nullptr;
     Dl_info info = {};
     if (f && (dlinfo(library, RTLD_DI_LINKMAP, &own) != 0 || !dladdr1(f, &info, &holder, RTLD_DL_LINKMAP) ||
               holder != own)) {
         f = nullptr;
     }
+#endif
     return f;
 }

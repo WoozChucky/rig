@@ -6,6 +6,8 @@ localeconv :: () -> *Lconv #foreign libc;
 
 #if OS == .WINDOWS {
     mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max_func";
+} else #if OS == .MACOS {
+    mb_cur_max :: () -> s32 #foreign libc "___mb_cur_max";
 } else {
     mb_cur_max :: () -> u64 #foreign libc "__ctype_get_mb_cur_max";
 }

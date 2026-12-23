@@ -4,7 +4,7 @@
 // giving WOULD_BLOCK, a connect started and finished separately, items with
 // no socket, a socket the system doesn't know, an echo server serving five
 // clients in one loop, and 4 MiB through a poll loop in order. Every result
-// is checked exactly: it is the same on both systems.
+// is checked exactly: it is the same on every system.
 #import "Basic";
 #import "Network";
 #import "Testing";
@@ -217,8 +217,8 @@ test_would_block :: (t: *Test_State) #test {
     expect_equal(t, error2, Net_Error.WOULD_BLOCK);
     expect_equal(t, nobody.socket.stored, cast(u64) 0);
 
-    // A stream accepted from a non-blocking listener is blocking, on both
-    // systems: a read waits for the data written after it was accepted.
+    // A stream accepted from a non-blocking listener is blocking, on every
+    // system: a read waits for the data written after it was accepted.
     where, error3 := local_endpoint(listener.socket);
     other, error4 := tcp_connect(where);
     defer stream_close(*other);
@@ -415,6 +415,82 @@ test_many_items :: (t: *Test_State) #test {
     expect_equal(t, items[199].ready, cast(Poll_Events) 0);
 }
 
+// One socket in several items: each is told what it wants, whatever the
+// others want and whichever comes last, and the peer's end is told to all.
+test_socket_in_several_items :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    expect_equal(t, stream_write_all(client, bytes_of("abc")), Net_Error.NONE);
+    expect_equal(t, poll_one(t, server.socket, .READ, 1000, 1), Poll_Events.READ);
+
+    items: [4]Poll_Item;
+    items[0] = item(server.socket, .READ);
+    items[1] = item(server.socket, .WRITE);
+    items[2] = item(listener.socket, .READ);
+    items[3] = item(server.socket, 0);
+    count, error := net_poll(items_of(*items[0], 4), 1000);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, count, 2);
+    expect_equal(t, items[0].ready, Poll_Events.READ);
+    expect_equal(t, items[1].ready, Poll_Events.WRITE);
+    expect_equal(t, items[2].ready, cast(Poll_Events) 0);
+    expect_equal(t, items[3].ready, cast(Poll_Events) 0);
+
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    expect_equal(t, poll_one(t, server.socket, 0, 1000, 1), Poll_Events.READ | .HANG_UP);
+    count, error = net_poll(items_of(*items[0], 4), 1000);
+    expect_equal(t, error, Net_Error.NONE);
+    expect_equal(t, count, 3);
+    expect_equal(t, items[0].ready, Poll_Events.READ | .HANG_UP);
+    expect_equal(t, items[1].ready, Poll_Events.READ | .WRITE | .HANG_UP);
+    expect_equal(t, items[2].ready, cast(Poll_Events) 0);
+    expect_equal(t, items[3].ready, Poll_Events.READ | .HANG_UP);
+}
+
+// The peer's end ends the wait of an item that wants nothing, or only to
+// write, though data it hasn't read came before it (macOS's poll sleeps on
+// through that). The end is on its way as the wait starts, most times, so it
+// is tried a few times.
+test_hang_up_behind_unread_data :: (t: *Test_State) #test {
+    for 1..20 {
+        listener: Tcp_Listener;
+        client: Tcp_Stream;
+        server: Tcp_Stream;
+        defer tcp_listener_close(*listener);
+        defer stream_close(*client);
+        defer stream_close(*server);
+        if !connect_pair(t, *listener, *client, *server) { return; }
+        expect_equal(t, stream_write_all(client, bytes_of("abc")), Net_Error.NONE);
+        expect_equal(t, poll_one(t, server.socket, .READ, 1000, 1), Poll_Events.READ);
+        expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+        ready := poll_one(t, server.socket, 0, 1000, 1);
+        if !expect_equal(t, ready, Poll_Events.READ | .HANG_UP) { return; }
+    }
+}
+
+// This side's own writing shut down is no HANG_UP: what the peer sends is
+// still READ, and a write, which would be RESET at once, is WRITE.
+test_own_shutdown_is_no_hang_up :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    defer stream_close(*server);
+    if !connect_pair(t, *listener, *client, *server) { return; }
+    expect_equal(t, stream_shutdown(client, Shutdown.WRITE), Net_Error.NONE);
+    expect_equal(t, poll_one(t, client.socket, .READ, 50, 0), cast(Poll_Events) 0);
+    expect_equal(t, poll_one(t, client.socket, .READ | .WRITE, 1000, 1), Poll_Events.WRITE);
+    expect_equal(t, stream_write_all(server, bytes_of("abc")), Net_Error.NONE);
+    expect_equal(t, poll_one(t, client.socket, .READ, 1000, 1), Poll_Events.READ);
+    expect_equal(t, poll_one(t, client.socket, .READ | .WRITE, 1000, 1), Poll_Events.READ | .WRITE);
+}
+
 // One listener, five clients, all non-blocking, served in one poll loop:
 // each client sends its index and gets it back, then closes; the server
 // closes its end when the client's ends.
@@ -604,7 +680,7 @@ test_udp_readable :: (t: *Test_State) #test {
     expect_equal(t, poll_one(t, receiver.socket, .READ | .WRITE, 1000, 1), Poll_Events.READ | .WRITE);
 
     // A connected socket whose peer's port is closed: the report of it is
-    // READ, on both systems, and the receive gives it.
+    // READ, on every system, and the receive gives it.
     closed, error6 := udp_bind(endpoint(IPV4_LOOPBACK, 0));
     expect_equal(t, error6, Net_Error.NONE);
     dead, error7 := local_endpoint(closed.socket);
@@ -628,6 +704,30 @@ test_udp_readable :: (t: *Test_State) #test {
     expect_equal(t, error5, Net_Error.WOULD_BLOCK);
 }
 
+// Writes to stream, which is non-blocking and whose peer reads nothing,
+// until it takes nothing more, and still doesn't 400 ms after: macOS finds
+// more room for a while, each time it asks the peer, 100 ms apart, whether
+// its buffer has any. False, with a failure, when it never gets there.
+write_until_full :: (t: *Test_State, stream: Tcp_Stream) -> bool {
+    data: [65536]u8;
+    for 1..500 {
+        error := Net_Error.NONE;
+        tries := 0;
+        while error == .NONE && tries < 1000 {
+            sent := 0;
+            sent, error = stream_write(stream, view_of(*data[0], 65536));
+            tries += 1;
+        }
+        if !expect_equal(t, error, Net_Error.WOULD_BLOCK) { return false; }
+        items: [1]Poll_Item;
+        items[0] = item(stream.socket, .WRITE);
+        ready, error2 := net_poll(items_of(*items[0], 1), 400);
+        if !expect_equal(t, error2, Net_Error.NONE) { return false; }
+        if ready == 0 { return true; }
+    }
+    return expect(t, false, "the stream takes nothing more");
+}
+
 // Out-of-band data the peer sends is nothing net_poll reports: not a
 // failed connect (Windows' check for one, select's exceptfds, says it too),
 // not READ. The stream waits to write, its buffers full.
@@ -642,20 +742,14 @@ test_out_of_band_data :: (t: *Test_State) #test {
     expect_equal(t, set_send_buffer(client.socket, 8192), Net_Error.NONE);
     expect_equal(t, set_receive_buffer(server.socket, 8192), Net_Error.NONE);
     expect_equal(t, set_non_blocking(client.socket, true), Net_Error.NONE);
-    data: [65536]u8;
-    error := Net_Error.NONE;
-    tries := 0;
-    while error == .NONE && tries < 1000 {
-        sent := 0;
-        sent, error = stream_write(client, view_of(*data[0], 65536));
-        tries += 1;
-    }
-    expect_equal(t, error, Net_Error.WOULD_BLOCK);
+    if !write_until_full(t, client) { return; }
     expect_equal(t, poll_one(t, client.socket, .WRITE, 0, 0), cast(Poll_Events) 0);
 
     urgent: u8 = 33;
     expect_equal(t, cast(int) test_send(socket_system_handle(server.socket), *urgent, 1, TEST_MSG_OOB), 1);
     sleep_milliseconds(50);
+    // What came with the byte may have made room on macOS.
+    if !write_until_full(t, client) { return; }
     expect_equal(t, poll_one(t, client.socket, .WRITE, 200, 0), cast(Poll_Events) 0);
     expect_equal(t, poll_one(t, client.socket, .READ | .WRITE, 200, 0), cast(Poll_Events) 0);
     expect_equal(t, tcp_connect_finish(client), Net_Error.NONE);
@@ -663,7 +757,7 @@ test_out_of_band_data :: (t: *Test_State) #test {
 
 // An item that wants neither READ nor WRITE isn't told of its socket's
 // error (a connected UDP socket's closed port), and the wait goes on to its
-// end, on both systems (Linux's poll reports the error to it anyway, and
+// end, on every system (Linux's poll reports the error to it anyway, and
 // the item is left out of the rest of the wait, so the wait is one, not
 // one of 10 ms pieces, nor a spin); another item in the same call is told what is
 // ready for it; and one that wants READ is told of the error at once, and

@@ -21,7 +21,7 @@
 //               | '#load' STRING ';'                                another file of the program
 //               | [IDENT '::'] '#import' STRING ';'                 a module: the project's or one that ships with rig;
 //                                                                   IDENT names it, a named import
-//               | IDENT '::' ('#library' [',' IDENT] | '#system_library') STRING ';'
+//               | IDENT '::' ('#library' [',' IDENT] | '#system_library' | '#system_framework') STRING ';'
 //                                                                   a C library (spec 7.6)
 //               | run                                               code run while compiling
 //               | if_directive                                      conditional: its blocks hold top_level*
@@ -494,22 +494,24 @@
 // in column 1 is: only a file's top level can hold it.
 //
 // A C library is declared by its name (spec 7.6): `raylib :: #library
-// "lib/raylib";`, `fast :: #library,dynamic "lib/fast";` or `opengl ::
-// #system_library "opengl32";`, an Ast_Library in Ast_File.globals, which
+// "lib/raylib";`, `fast :: #library,dynamic "lib/fast";`, `opengl ::
+// #system_library "opengl32";` or, on macOS, `cocoa :: #system_framework
+// "Cocoa";`, an Ast_Library in Ast_File.globals, which
 // only a file's top level declares, a top-level #if's branch included.
 // Where a value goes, a local constant's in a body or a global's included,
-// either directive is "#library can only be at the top level, as in raylib
-// :: #library "lib/raylib";" (#system_library's own example), and starting
+// each directive is "#library can only be at the top level, as in raylib
+// :: #library "lib/raylib";" (with its own example), and starting
 // a declaration with no name before it, "#library needs a name, as in
 // ...", each at its '#'. A string must follow: "expected a string after
 // #library, as in ...". The one modifier, after a comma, is #library's
 // dynamic: any other word is "unknown #library modifier 'static'; the one
 // there is is 'dynamic'", and #system_library takes none, "#system_library
-// takes no modifier: a system library is always linked dynamically", each
+// takes no modifier: a system library is always linked dynamically", nor
+// does #system_framework ("a framework is always linked dynamically"), each
 // at what follows the comma. After any of these the declaration is given
 // up, its broken entry keeping the name; one missing only its ';' is kept,
 // as a #load is, but marked, so a #run never calls into it. After a
-// signature, either directive is where the body should be ("expected
+// signature, each directive is where the body should be ("expected
 // '{'"); and a library's declaration in column 1 ends a body never closed,
 // as a struct's does, since only the top level holds one.
 //

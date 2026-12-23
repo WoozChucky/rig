@@ -1,0 +1,13 @@
+breakpoint set --file generic_structs.rig --line 35
+run
+frame variable -T p
+frame variable -T r
+expression -- r.items
+expression -- head.next->value
+frame variable -T head
+frame variable -T b
+frame variable --no-args
+image lookup --type "Pair(int, bool)" generic_structs
+type lookup Int_Pair
+type lookup Local_Ring
+continue

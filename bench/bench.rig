@@ -80,13 +80,13 @@ exit :: (status: s32) #foreign libc;
 
 // The system's monotonic clock, which only goes forward, and which setting
 // the time of day doesn't move: QueryPerformanceCounter on Windows, and
-// clock_gettime's CLOCK_MONOTONIC on Linux. Basic's Timer has only the
-// wall clock (Basic's README, time).
+// clock_gettime's CLOCK_MONOTONIC on Linux and macOS, which number it
+// differently. Basic's Timer has only the wall clock (Basic's README, time).
 #if OS == .WINDOWS {
     query_performance_counter :: (count: *s64) -> s32 #foreign libc "QueryPerformanceCounter";
     query_performance_frequency :: (frequency: *s64) -> s32 #foreign libc "QueryPerformanceFrequency";
 } else {
-    CLOCK_MONOTONIC :: 1;
+    #if OS == .MACOS { CLOCK_MONOTONIC :: 6; } else { CLOCK_MONOTONIC :: 1; }
     clock_gettime :: (clock: s32, time: *C_Timespec) -> s32 #foreign libc;
 }
 

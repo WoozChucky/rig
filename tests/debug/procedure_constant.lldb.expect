@@ -1,0 +1,16 @@
+procedure_constant`main at procedure_constant.rig:13
+-> 13
+y := x + 1;
+(long) $0 = 5
+procedure_constant`main at procedure_constant.rig:15
+-> 15
+z := OP(y, 2);
+(long (*)(Context *, long, long)) $1 = 0x
+(procedure_constant`add at procedure_constant.rig:8)
+(long) x = 5
+(long) y = 6
+(long) $2 = 3
+procedure_constant`main at procedure_constant.rig:18
+-> 18
+x += OP;
+(long) $3 = 5

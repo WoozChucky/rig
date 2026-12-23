@@ -4,12 +4,12 @@
 // whether a file or directory is there.
 //
 // Both / and \ separate a path's parts when it is read, on every system,
-// so a path written for Windows reads the same on Linux and the other way
-// round: Windows takes either, and a \ in a Linux file's name is rare. A
-// join writes /, which both systems accept. Nothing else is special: a
-// drive letter is part of the first name ("C:\x"'s directory is "C:"),
-// and Windows' \\server\share is read as a path from the root whose first
-// separator is doubled, as //server/share would be.
+// so a path written for Windows reads the same on Linux and macOS and the
+// other way round: Windows takes either, and a \ in a Linux or macOS file's
+// name is rare. A join writes /, which every system accepts. Nothing else is
+// special: a drive letter is part of the first name ("C:\x"'s directory is
+// "C:"), and Windows' \\server\share is read as a path from the root whose
+// first separator is doubled, as //server/share would be.
 //
 // Every part is a view into the path given, cut out of it by slice and
 // advance, so it copies nothing, lives as long as the path's bytes, and can't
@@ -63,9 +63,10 @@ path_file_name :: (path: string) -> string {
 // The extension of the file's name, with its dot: from the name's last
 // dot to the path's end, so "c.tar.gz" gives ".gz" and "b." gives ".". The
 // dots a name starts with are the name's, not an extension's: ".bashrc"
-// is a hidden file's name on Linux, and "." and ".." are the directory and
-// its parent, so none of them has one, though ".config.json" has ".json".
-// A dot in a directory's name is not the file's, so "dir.d/file" has none.
+// is a hidden file's name on Linux and macOS, and "." and ".." are the
+// directory and its parent, so none of them has one, though ".config.json"
+// has ".json". A dot in a directory's name is not the file's, so
+// "dir.d/file" has none.
 //
 // A name with no extension gives an empty view at the path's end.
 path_extension :: (path: string) -> string {

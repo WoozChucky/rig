@@ -1,0 +1,68 @@
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_allocator_proc(context=0x
+mode=ALLOCATE, size=6, old_size=0, old_memory=0x0000000000000000, data=0x
+) at memory_debugger.rig:
+break_at_allocation`alloc(context=0x
+size=6, allocator=0x
+loc=0x
+) at allocators.rig:
+break_at_allocation`builder_to_string(result$=0x
+context=0x
+builder=0x
+allocator=0x
+loc=0x
+) at builder.rig:
+break_at_allocation`sprint(result$=0x
+context=0x
+format=0x
+args=0x
+loc=0x
+) at print.rig:
+break_at_allocation`make_name(result$=0x
+context=0x
+) at break_at_allocation.rig:14
+break_at_allocation`main at break_at_allocation.rig:25
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_bad_call(context=0x
+debugger=0x
+at=0x
+what=0x
+found=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_allocator_proc(context=0x
+mode=FREE, size=0, old_size=0, old_memory=0x
+data=0x
+) at memory_debugger.rig:
+break_at_allocation`free(context=0x
+memory=0x
+allocator=0x
+loc=0x
+) at allocators.rig:
+break_at_allocation`main at break_at_allocation.rig:27
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_break(context=0x
+debugger=0x
+) at memory_debugger.rig:
+break_at_allocation`memory_debugger_allocator_proc(context=0x
+mode=RESIZE, size=8, old_size=2, old_memory=0x
+data=0x
+) at memory_debugger.rig:
+break_at_allocation`resize(context=0x
+memory=0x
+old_size=2, new_size=8, allocator=0x
+loc=0x
+) at allocators.rig:
+break_at_allocation`main at break_at_allocation.rig:30
+!error:

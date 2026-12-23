@@ -1,0 +1,10 @@
+breakpoint set --shlib parameters --name "choose"
+breakpoint set --shlib parameters --name "say"
+run
+next
+next
+continue
+expression -- flag
+expression -- flag = false
+expression -- flag
+continue

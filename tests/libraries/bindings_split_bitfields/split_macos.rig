@@ -1,0 +1,44 @@
+// Bindings of split.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: split
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   SPLIT_API: an empty macro
+
+ShortThenInt :: struct {
+    s: s16;
+    // bit-field a (2 bits), which Rig doesn't have
+    _bitfields_0: [2]u8;
+    // bit-field b (20 bits), which Rig doesn't have
+    _bitfields_1: [1]u32;
+}
+
+ThreeUnits :: struct {
+    c: s8;
+    // bit-field a (3 bits), which Rig doesn't have
+    _bitfields_0: [1]u8;
+    // bit-field b (12 bits), which Rig doesn't have
+    _bitfields_1: [1]u16;
+    // bit-field d (20 bits), which Rig doesn't have
+    _bitfields_2: [1]u32;
+}
+
+FloatThenLong :: struct {
+    f: float32;
+    // an unnamed bit-field (2 bits), which Rig doesn't have
+    _bitfields_0: [4]u8;
+    // bit-field b (60 bits), which Rig doesn't have
+    _bitfields_1: [1]u64;
+}
+
+sti_make :: (s: s32, a: s32, b: s32) -> ShortThenInt #foreign split;
+sti_read :: (v: ShortThenInt) -> s32 #foreign split;
+sti_read_ptr :: (v: *ShortThenInt) -> s32 #foreign split;
+tu_make :: (c: s32, a: s32, b: s32, d: s32) -> ThreeUnits #foreign split;
+tu_read :: (v: ThreeUnits) -> s32 #foreign split;
+ftl_set :: (v: *FloatThenLong, f: float32, b: s64) #foreign split;
+ftl_read :: (v: *FloatThenLong) -> s64 #foreign split;
+ftl_take :: (v: FloatThenLong) -> s64 #foreign split;
+split_size :: (which: s32) -> s32 #foreign split;
+split_align :: (which: s32) -> s32 #foreign split;

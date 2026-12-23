@@ -65,12 +65,7 @@ void by_typedef(IncT t);
 void by_callback(void (*cb)(struct Inc));
 void by_pointer(struct Inc *p);
 
-// A function's symbol: one an asm label names, which symbol versioning and
-// compatibility shims use, or #pragma redefine_extname, is its #foreign
-// string, so the function C calls is the one Rig calls; an overloadable
-// function, whose symbol clang mangles as C++'s, is skipped.
-int versioned(int x) __asm__("versioned_v2");
-#pragma redefine_extname redefined redefined_real
-int redefined(int x);
+// An overloadable function, whose symbol clang mangles as C++'s, is skipped
+// (function_symbols has the other functions with a symbol of their own).
 int __attribute__((overloadable)) over(int x);
 int __attribute__((overloadable)) over(float x);

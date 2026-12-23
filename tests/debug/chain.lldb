@@ -1,0 +1,4 @@
+breakpoint set --file chain.rig --line 12
+run
+next
+next

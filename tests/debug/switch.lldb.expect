@@ -1,0 +1,41 @@
+switch`main at switch.rig:12
+-> 12
+if n == {
+switch`main at switch.rig:16
+-> 16
+twice := n * 2;
+switch`main at switch.rig:17
+-> 17
+putchar(50);
+(long) $0 = 4
+switch`main at switch.rig:18
+-> 18
+#through;
+switch`main at switch.rig:20
+-> 20
+putchar(51);
+switch`main at switch.rig:23
+-> 23
+(long) n = 2
+switch`main at switch.rig:24
+-> 24
+putchar(10);
+switch`main at switch.rig:26
+-> 26
+if #complete m == {
+(long) n = 2
+(Mode) m = B
+switch`main at switch.rig:30
+-> 30
+putchar(66);
+use of undeclared identifier 'twice'
+!(long) twice =
+!-> 13
+!-> 14
+!-> 15
+!-> 19
+!-> 21
+!-> 22
+!-> 27
+!-> 28
+!-> 29
