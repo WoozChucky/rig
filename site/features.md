@@ -96,6 +96,23 @@ What works today, as [the specification](/spec/) describes it. The specification
       stream_write_all(stream, data);
   }
   ```
+- **Encoding:** `#import "Encoding";` turns bytes into base64, URL-safe base64 and hex, and back, written in Rig over Basic, in a `#run` too. The decoders are strict, as RFC 4648 is: text with a character outside the alphabet, the wrong padding or leftover bits that aren't zero gives `false`, not a guess ([its README](https://github.com/WoozChucky/rig/blob/main/modules/Encoding/README.md), [section 2.14](/spec/source-and-lexical-structure#214-modules-and-import)):
+  ```rig
+  #import "Basic";
+  #import "Encoding";
+
+  main :: () {
+      text := "foobar";
+      encoded := base64_encode(cast([]u8) text);
+      print("{}\n", encoded);                      // Zm9vYmFy
+
+      decoded, ok := base64_decode(encoded);
+      if ok { print("{}\n", cast(string) decoded); } // foobar
+
+      free(encoded.data);
+      free(decoded.data);
+  }
+  ```
 - **Diagnostics** that name the file, line and column and show the line.
 - **Debug information** in every build: a PDB on Windows, DWARF on Linux. gdb, cdb, WinDbg, Visual Studio and VS Code stop at a line of any of the program's `.rig` files or at a procedure by its Rig name, show the call stack, step a line at a time, and show the variables and the named constants with their values, in an unoptimised build (`rig build` without `--optimize`). To cdb, WinDbg, Visual Studio and VS Code on Windows a module's declarations are in a namespace named after the module (`json::skip_spaces`, `Basic::Table(string, int)`); gdb keeps plain names for them, `skip_spaces`, but both write a module's types qualified where an instance, an operator or a view names them (`Table(string, json::Value)`, `[]json::Color`, `show(T = n1::Hidden)`), so two that read alike are told apart.
 - **VS Code:** [the extension](https://github.com/WoozChucky/rig/tree/main/editors/vscode) colours `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, with its hover, go to definition, references, outline, completion, signature help, inlay hints and rename, and builds, runs and debugs the current file; a task of `tasks.json` runs `rig test` on a file or a module's folder, its failed checks and runtime errors listed in the Problems panel, and a snippet writes a test. Its Libraries view, in the Explorer, lists the project's libraries from its `rig.lock`, those brought in `via` another under each that needs them and those missing from the cache marked, and adds, removes and fetches them with `rig get`, `rig remove` and `rig fetch`.

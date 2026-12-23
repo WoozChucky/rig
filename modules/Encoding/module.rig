@@ -1,0 +1,26 @@
+// Encoding: base64 and hex, in pure Rig over Basic's bytes and strings.
+//
+// Encoding ships with rig, so a program imports it by the module's name
+// (spec 2.14), beside Basic:
+//
+//     #import "Encoding";
+//
+// It sees the names below the #scope_export of encoding.rig: base64_encode,
+// base64_decode, base64url_encode, base64url_decode, hex_encode and
+// hex_decode. README.md lists them and says what each does. Everything else
+// is #scope_module, the module's own: the alphabets and the value helpers
+// the encoders and decoders share.
+//
+// Encoding turns bytes into text; decoding turns text back into bytes. The
+// text a procedure gives is a copy in memory from the allocator it is given,
+// the context's unless another is, as Basic's copying strings are: the caller
+// gives it back with free(text.data, allocator). The bytes a decoder gives
+// are a copy the same way. A decoder gives false for text that isn't well
+// formed (a base64 string with a byte outside its alphabet, or an odd count
+// of hex digits) and gives no bytes then.
+//
+// Nothing here calls the system, so it is the same on every one, and works
+// in a #run too. Its tests are tests/encoding's.
+#import "Basic";
+
+#load "encoding.rig";
