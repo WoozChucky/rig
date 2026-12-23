@@ -2844,7 +2844,7 @@ IfStmt = "if" Expression Block [ "else" ( Block | IfStmt ) ]
        | "if" [ "#complete" ] Expression "==" "{" { Case } "}" .
 ```
 
-`if c { ... }` runs its block when the condition `c` is true; `else` gives a block to run otherwise, or another `if`. The condition must be a `bool`: an integer is not one (`the condition of 'if' must be a bool, not 'int'`). It needs no parentheses, though it may have them: the `{` of the body ends it, or an `==` right before a `{`, which makes the `if` a switch on the whole expression before it, `if x == { case 1; ... }` (section 6.14). The bodies are always blocks in braces, so an `else` always belongs to the nearest `if`, and a chain of `else if` may be as long as needed, its last `if` a switch too.
+`if c { ... }` runs its block when the condition `c` is true; `else` gives a block to run otherwise, or another `if`. The condition must be a `bool`: an integer is not one (`the condition of 'if' must be a bool, not 'int'`). A declaration can't come before it, as C++ and Go let one: `if x := f(); x > 0 {` is `'if' takes only a condition; declare 'x' before it`. It needs no parentheses, though it may have them: the `{` of the body ends it, or an `==` right before a `{`, which makes the `if` a switch on the whole expression before it, `if x == { case 1; ... }` (section 6.14). The bodies are always blocks in braces, so an `else` always belongs to the nearest `if`, and a chain of `else if` may be as long as needed, its last `if` a switch too.
 
 ```rig
 puts :: (s: *u8) -> s32 #foreign libc;
@@ -2868,7 +2868,7 @@ signs
 WhileStmt = "while" Expression Block .
 ```
 
-`while c { ... }` tests the condition, a `bool` (`the condition of 'while' must be a bool, not 'int'`), before each iteration, and runs the block as long as it is true.
+`while c { ... }` tests the condition, a `bool` (`the condition of 'while' must be a bool, not 'int'`), before each iteration, and runs the block as long as it is true. As for an `if`, a declaration can't come before it: `while x := f(); x > 0 {` is `'while' takes only a condition; declare 'x' before it`.
 
 ### 6.7 for over a range
 
@@ -2880,7 +2880,7 @@ ForStmt = "for" [ "*" ] [ identifier ":" ] Expression [ ".." Expression ] Block 
 
 The ends are integers that meet at a type as arithmetic operands do (section 5.3): otherwise `'..' needs integers, not 'bool'`, or `mismatched types 'u8' and 's8' for '..'; cast one of them`. The iterator has that type, an `int` when both ends are untyped.
 
-In the body the iterator is called `it`, and `it_index` is an `int` counting the iterations from 0. A name followed by `:` right after `for` names the iterator instead of `it`: in `for i: 1..10`, `i` is declared and `it` is not, so inside such a loop `it` is an enclosing loop's, if there is one. The iterator cannot be called `it_index` (`a loop's iterator can't be called 'it_index'`). The iterator and `it_index` are declared in the body's block, and are read-only.
+In the body the iterator is called `it`, and `it_index` is an `int` counting the iterations from 0. A name followed by `:` right after `for` names the iterator instead of `it`: in `for i: 1..10`, `i` is declared and `it` is not, so inside such a loop `it` is an enclosing loop's, if there is one. The iterator cannot be called `it_index` (`a loop's iterator can't be called 'it_index'`). The iterator and `it_index` are declared in the body's block, and are read-only. C's `for (int i = 0; i < 10; i++) {` is `'for' goes over a range or a sequence, as in for i: 0..9`.
 
 ```rig
 putchar :: (c: s32) -> s32 #foreign libc;
@@ -5489,6 +5489,8 @@ The sections defining each construct give its messages. Some of those met most o
 | `300 doesn't fit in 'u8'` | 3.12 |
 | `mismatched types 'u32' and 's32' for '+'; cast one of them` | 5.3 |
 | `the condition of 'if' must be a bool, not 'int'` | 6.5 |
+| `'if' takes only a condition; declare 'x' before it` | 6.5 |
+| `'for' goes over a range or a sequence, as in for i: 0..9` | 6.7 |
 | `'puts' takes 1 argument, but 2 were given` | 5.10 |
 | `'repeat' takes 1 to 3 arguments, but 4 were given` | 5.10 |
 | `'J.parse' takes 1 argument, but 2 were given` | 5.10, 2.14 |

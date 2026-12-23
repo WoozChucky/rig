@@ -965,11 +965,11 @@ TEST(a_broken_headers_names_are_visible_from_its_end) {
             "    if 1 2 { g := 1; }\n"
             "}\n",
             &x,
-            "2:10: expected '{', found ':='\n"
-            "4:16: expected '{', found ','\n"
-            "9:13: expected '{', found ':='\n"
+            "2:10: 'if' takes only a condition; declare 'x' before it\n"
+            "4:16: 'if' takes only a condition; declare 'y' before it\n"
+            "9:13: 'while' takes only a condition; declare 'w' before it\n"
             "10:20: expected '{', found ':='\n"
-            "11:10: expected '{', found ':='\n"
+            "11:10: 'if' takes only a condition; declare 'k' before it\n"
             "14:10: expected '{', found integer literal\n"
             "10:5: push_context needs Preload's 'Context', which the program doesn't have\n");
     CHECK_STR(names_scopes_dump(&a, &x.n, 0),

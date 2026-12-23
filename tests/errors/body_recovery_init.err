@@ -1,10 +1,10 @@
-tests/errors/body_recovery_init.rig:12:10: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:12:10: error: 'if' takes only a condition; declare 'x' before it
         if x := next(); x > 0 {
              ^
 tests/errors/body_recovery_init.rig:14:18: error: a value of type 'string' doesn't convert to 'int' implicitly
             b: int = "checked";
                      ^
-tests/errors/body_recovery_init.rig:15:16: error: expected '{', found ','
+tests/errors/body_recovery_init.rig:15:16: error: 'if' takes only a condition; declare 'y' before it
         } else if y, z := pair(); y > z {
                    ^
 tests/errors/body_recovery_init.rig:19:18: error: a value of type 'string' doesn't convert to 'int' implicitly
@@ -22,16 +22,16 @@ tests/errors/body_recovery_init.rig:24:18: error: a value of type 'string' doesn
 tests/errors/body_recovery_init.rig:26:16: error: expected '..' or the loop's '{', found '='
         for i: int = 0; i < 10; i++ { print("{}\n", i); }
                    ^
-tests/errors/body_recovery_init.rig:27:13: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:27:13: error: 'if' takes only a condition; declare 'kind' before it
         if kind := next(); kind == {
                 ^
 tests/errors/body_recovery_init.rig:29:24: error: a value of type 'string' doesn't convert to 'int' implicitly
             case; f: int = "checked";
                            ^
-tests/errors/body_recovery_init.rig:32:10: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:32:10: error: 'if' takes only a condition; declare 'g' before it
         if g := next(); g > 0
              ^
-tests/errors/body_recovery_init.rig:37:10: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:37:10: error: 'if' takes only a condition; declare 'h' before it
         if h := next() { print("{}\n", h); }
              ^
 tests/errors/body_recovery_init.rig:38:20: error: expected '{', found ':='
@@ -52,19 +52,19 @@ tests/errors/body_recovery_init.rig:42:17: error: unknown identifier 'z'
 tests/errors/body_recovery_init.rig:43:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_init.rig:52:10: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:52:10: error: 'if' takes only a condition; declare 'x' before it
         if x := next(); x > 0 {
              ^
-tests/errors/body_recovery_init.rig:54:16: error: expected '{', found ','
+tests/errors/body_recovery_init.rig:54:16: error: 'if' takes only a condition; declare 'y' before it
         } else if y, z := pair(); y > z {
                    ^
-tests/errors/body_recovery_init.rig:59:16: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:59:16: error: 'while' takes only a condition; declare 'line' before it
         while line := next(); line > 0 { print("{}\n", line); }
                    ^
 tests/errors/body_recovery_init.rig:60:11: error: expected ':' after the iterator's name, as in for i: 0..9
         for i := 0; i < 10; i += 1 { print("{}\n", i); }
               ^
-tests/errors/body_recovery_init.rig:61:13: error: expected '{', found ':='
+tests/errors/body_recovery_init.rig:61:13: error: 'if' takes only a condition; declare 'kind' before it
         if kind := next(); kind == { case kind; print("{}\n", kind); }
                 ^
 tests/errors/body_recovery_init.rig:62:20: error: expected '{', found ':='
@@ -82,3 +82,24 @@ tests/errors/body_recovery_init.rig:66:19: error: unknown identifier 'kind'
 tests/errors/body_recovery_init.rig:67:10: error: unknown identifier 'c'
         d := c;
              ^
+tests/errors/body_recovery_init.rig:72:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for (int i = 0; i < n; i++) {
+            ^
+tests/errors/body_recovery_init.rig:74:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            a: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:76:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for (int i = 0; i < n; i++)
+            ^
+tests/errors/body_recovery_init.rig:80:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for ; n > 0; { b: int = "checked"; }
+            ^
+tests/errors/body_recovery_init.rig:80:29: error: a value of type 'string' doesn't convert to 'int' implicitly
+        for ; n > 0; { b: int = "checked"; }
+                                ^
+tests/errors/body_recovery_init.rig:81:11: error: expected ')', found '..'
+        for (0..n) { }
+              ^
+tests/errors/body_recovery_init.rig:82:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

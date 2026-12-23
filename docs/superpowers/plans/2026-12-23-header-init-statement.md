@@ -392,7 +392,7 @@ git commit -m "A statement before a header's condition is one mistake (#353)"
 - Modify: `src/parser.cpp`: `reach_header_brace` (`:1628`), `parse_if` (`:1848-1850`), `parse_while` (`:2417`), `parse_push_context` (`:2607`), `parse_for` (`:2501-2503`, and its comment)
 - Modify: `src/parser.h:383` (the `for`'s messages)
 - Modify: `docs/rig-spec.md`: 6.5 (`:2847`), 6.6, 6.7 (`:2883`), 9.3 (`:5491`)
-- Modify: `tests/errors/body_recovery_init.rig`, `.err`; `tests/unit/test_parser.cpp`
+- Modify: `tests/errors/body_recovery_init.rig`, `.err`; `tests/unit/test_parser.cpp`; `tests/unit/test_names.cpp`
 
 **Interfaces:**
 - Consumes: `names_declared_from`, `recover_for_header`, and Task 1's `declare_header_names`
@@ -406,9 +406,9 @@ In Task 1's unit test:
 |---|---|
 | each `if` with `x := f()` outside parentheses | `2:10: 'if' takes only a condition; declare 'x' before it` |
 | the `else if a, b := f()` | `2:27: 'if' takes only a condition; declare 'a' before it` |
-| `for ;; {`, and the four `for (` rows | `2:9: 'for' goes over a range or a sequence, as in for i: 0..9` |
+| `for ;; {`, and the five `for (` rows | `2:9: 'for' goes over a range or a sequence, as in for i: 0..9` |
 
-The others stay: `if x: int = 1`, `while x = f()`, `push_context c := d`, `if (x := f(); ...`, `for i := 0`, `for i: int = 0`.
+The others stay: `if x: int = 1`, `while x = f()`, `push_context c := d`, `if (x := f(); ...`, `for i := 0`, `for i: int = 0`. After the rows, a token the lexer refused before the first `;`: `for (@ i = 0; ...` gives the lexer's message alone. In `tests/unit/test_names.cpp`, `a_broken_headers_names_are_visible_from_its_end` gets the new messages too, at 2:10, 4:16, 9:13 and 11:10.
 
 Append to `tests/errors/body_recovery_init.rig`, after a blank line:
 
@@ -449,7 +449,7 @@ Expected: both FAIL, the unit test's first row getting `2:10: expected '{', foun
 - [ ] **Step 3: Implement**
 
 1. `error_header`: the error of a header whose expression, from token `from`, was read whole with no `{` after it. When `keyword` isn't null and `names_declared_from(p, from) >= 0`, it is `'KEYWORD' takes only a condition; declare 'NAME' before it` at the next token, NAME being the first name. Otherwise it is `error_expected_or_load(p, token_kind_name(TOKEN_LBRACE))`, as today. `parse_if` (its second arm only, not the `lost` one) and `reach_header_brace` call it. `parse_while` passes `"while"`, `parse_push_context` null.
-2. `is_c_for`: whether the for's header, at the next token, is C's. From that token to the end of its line, none when it begins a line: true at a `;`, false at a `{`, the end of the file, or a token that leaves no `(` open.
+2. `is_c_for`: whether the for's header, at the next token, is C's. From that token to the end of its line, none when it begins a line: true at a `;`, false at a `{`, a token the lexer refused (its message is the header's), the end of the file, or a token that leaves no `(` open.
 3. `parse_for`: when `is_c_for(p)`, right before the first `parse_expression`, say the message at the next token and return `recover_for_header(p, loop, from)`.
 
 - [ ] **Step 4: Run the tests to verify they pass**
@@ -468,7 +468,7 @@ Expected: all PASS.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/parser.cpp src/parser.h docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/body_recovery_init.rig tests/errors/body_recovery_init.err
+git add src/parser.cpp src/parser.h docs/rig-spec.md tests/unit/test_parser.cpp tests/unit/test_names.cpp tests/errors/body_recovery_init.rig tests/errors/body_recovery_init.err docs/superpowers/plans/2026-12-23-header-init-statement.md
 git commit -m "Say what to write for a C-style if or for header (#353)"
 ```
 

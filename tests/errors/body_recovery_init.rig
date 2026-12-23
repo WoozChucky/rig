@@ -66,3 +66,18 @@ generic :: (v: $T) {
     print("{}\n", kind);
     d := c;
 }
+
+// C's own for says what a for takes instead, once, wherever its '{' is.
+c_fors :: (n: int) {
+    for (int i = 0; i < n; i++) {
+        print("{}\n", i);
+        a: int = "checked";
+    }
+    for (int i = 0; i < n; i++)
+    {
+        print("{}\n", i);
+    }
+    for ; n > 0; { b: int = "checked"; }
+    for (0..n) { }
+    wrong: int = "a string";
+}

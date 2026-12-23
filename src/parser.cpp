@@ -1656,16 +1656,34 @@ static Ast_Error *header_error(Parser *p, s64 from) {
     return error;
 }
 
-// Before the block after a header (an if's, a while's, a for's or a
-// push_context's): when the '{' isn't next, that's "expected '{'" (or a
-// #load misplaced, error_expected_or_load), and the header is given up as
-// after its own error (skip_to_header_brace), *skipped then set: the
-// header's expression read whole before the tokens passed over (`if n 2
-// {` read n) is unfinished, and the caller gives it up too. Whether the
-// '{' is next now.
-static bool reach_header_brace(Parser *p, s64 from, bool *skipped) {
+static s64 names_declared_from(Parser *p, s64 i);
+
+// The error of a header whose expression, from token `from`, was read
+// whole with no '{' after it: "expected '{'", or a #load misplaced
+// (error_expected_or_load). But an if's or a while's, `keyword`, whose
+// expression is the first name of a declaration (`if x := f(); x > 0 {`,
+// `while a, b := f(); a > b {`), as C++ and Go take one, says what to write
+// instead: "'if' takes only a condition; declare 'x' before it", at the
+// ':=' or the ','. A push_context, whose expression is no condition, has a
+// null `keyword`.
+static void error_header(Parser *p, s64 from, const char *keyword) {
+    if (keyword && names_declared_from(p, from) >= 0) {
+        diag_error(p->diag, peek(p)->pos, "'%s' takes only a condition; declare '" STR_FMT "' before it", keyword,
+                   STR_ARG(p->tokens[from].text));
+    } else {
+        error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+    }
+}
+
+// Before the block after a while's or a push_context's header: when the
+// '{' isn't next, that's an error (error_header, which takes `keyword`),
+// and the header is given up as after its own error (skip_to_header_brace),
+// *skipped then set: the header's expression read whole before the tokens
+// passed over (`while n 2 {` read n) is unfinished, and the caller gives it
+// up too. Whether the '{' is next now.
+static bool reach_header_brace(Parser *p, s64 from, bool *skipped, const char *keyword) {
     if (peek(p)->kind == TOKEN_LBRACE) return true;
-    error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+    error_header(p, from, keyword);
     *skipped = skip_to_header_brace(p, from);
     return *skipped;
 }
@@ -1846,7 +1864,8 @@ static T *finish_arms(Parser *p, T *first) {
 // `else { ... }`.
 //
 // A condition that fails, or one read whole with neither a '{' nor '== {'
-// after it (`if n 2 {`, "expected '{'"), is given up alone when its
+// after it (`if n 2 {`, "expected '{'"; `if x := f(); x > 0 {`, "'if' takes
+// only a condition; declare 'x' before it"), is given up alone when its
 // block's '{' follows, the block read (skip_to_header_brace, header_error):
 // a switch's when a '==' is right before that '{'. An else followed by
 // neither an 'if' nor a '{' is "expected '{'" too, and an arm whose 'if'
@@ -1879,12 +1898,12 @@ static Ast *parse_if(Parser *p) {
             condition = parse_expression(p, 1);
         }
         // A condition read whole, but neither a '{' nor a switch's '== {'
-        // after it (`if n 2 {`): "expected '{'", and the condition is
-        // unfinished, given up too.
+        // after it (`if n 2 {`): an error (error_header), and the condition
+        // is unfinished, given up too.
         bool broken = !condition;
         if (condition && peek(p)->kind != TOKEN_LBRACE &&
             !(peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
-            error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+            error_header(p, from, "if");
             broken = true;
         }
         if (broken) {
@@ -2440,8 +2459,9 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
 // while = 'while' expression block
 //
 // A condition that fails, or one read whole with more after it before the
-// '{' (`while n 3 {`, "expected '{'"), is given up alone when the '{'
-// follows, the body read (skip_to_header_brace, header_error).
+// '{' (`while n 3 {`, "expected '{'"; `while x := f(); x > 0 {`, "'while'
+// takes only a condition; declare 'x' before it"), is given up alone when
+// the '{' follows, the body read (skip_to_header_brace, header_error).
 static Ast *parse_while(Parser *p) {
     Token *keyword = advance(p);
     Ast_While *loop = ast_new<Ast_While>(p->arena, AST_WHILE, keyword->pos);
@@ -2452,7 +2472,7 @@ static Ast *parse_while(Parser *p) {
         loop->condition = header_error(p, from);
     }
     bool skipped = false;
-    if (!reach_header_brace(p, from, &skipped)) return nullptr;
+    if (!reach_header_brace(p, from, &skipped, "while")) return nullptr;
     if (skipped) loop->condition = header_error(p, from);
     loop->body = parse_block(p);
     return loop->body ? loop : nullptr;
@@ -2506,7 +2526,33 @@ static Ast *recover_for_header(Parser *p, Ast_For *loop, s64 from, bool misnamed
     return loop->body ? loop : nullptr;
 }
 
+// Whether a for's header, at the next token, is C's, `for (int i = 0; i <
+// 10; i++) {` or `for ; n > 0; {`: a ';' is on the line there, first or in
+// the '(' the header begins with, before any '{'. No expression has one but
+// in braces (a procedure literal's), so a valid header is never C's. A
+// token the lexer refused before the ';' is the header's error, said.
+static bool is_c_for(Parser *p) {
+    s64 open = 0;  // the '('s
+    for (s64 i = p->next; !begins_line(p, i); i++) {
+        switch (p->tokens[i].kind) {
+        case TOKEN_SEMICOLON: return true;
+        case TOKEN_LBRACE:
+        case TOKEN_ERROR:
+        case TOKEN_EOF: return false;
+        case TOKEN_LPAREN: open++; break;
+        case TOKEN_RPAREN: open--; break;
+        default: break;
+        }
+        if (open <= 0) return false;
+    }
+    return false;
+}
+
 // for = 'for' ['*'] [IDENT ':'] expression ['..' expression] block
+//
+// C's header, with ';'s (is_c_for), is "'for' goes over a range or a
+// sequence, as in for i: 0..9", at its first token after the iterator's
+// name, if any.
 //
 // The first expression is a whole one, which stops at the '..' since that
 // isn't a binary operator: `for a + 1..n` starts at a + 1. After it:
@@ -2541,6 +2587,10 @@ static Ast *parse_for(Parser *p) {
     }
     loop->index = loop_variable(p, str("it_index"), keyword);
     s64 from = p->next;
+    if (is_c_for(p)) {
+        diag_error(p->diag, peek(p)->pos, "'for' goes over a range or a sequence, as in for i: 0..9");
+        return recover_for_header(p, loop, from);
+    }
     loop->first = parse_expression(p, 1);
     if (!loop->first) return recover_for_header(p, loop, from);
     Token *after = peek(p);
@@ -2646,7 +2696,7 @@ static Ast *parse_push_context(Parser *p) {
         push->context = header_error(p, from);
     }
     bool skipped = false;
-    if (!reach_header_brace(p, from, &skipped)) return nullptr;
+    if (!reach_header_brace(p, from, &skipped, nullptr)) return nullptr;
     if (skipped) push->context = header_error(p, from);
     push->block = parse_block(p);
     return push->block ? push : nullptr;
