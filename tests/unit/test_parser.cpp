@@ -7241,6 +7241,44 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"n += 1; for (int i = 0; i < 9; i++ {\n        g(i);\n    }\n    y := 2;",
          "(block (assign += (name n) (int 1)) (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
          "2:17: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++\n    {\n        g(i);\n    }\n    y := 2;",
+         "(block (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // After an iterator's name or a '*', the message is at what comes next.
+        {"for i: (int j = 0; j < 9; j++) { g(j); }",
+         "(block (for i (error (declares j)) (block (call g (name j)))))",
+         "2:12: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for *;; { g(); }",
+         "(block (for * it (error) (block (call g))))",
+         "2:10: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Its '{' missing: the lines right of it are its block's, up to the '}'
+        // at its column, with its ')' or not, on one line or more.
+        {"for (int i = 0; i < 9; i++)\n        g(i);\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++\n        g(i);\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ; n > 0;\n        g();\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0;\n         i < 9;\n         i++) {\n        g(i);\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // In a block on one line, it ends at the '}' that closes the block, or
+        // at a ';' that a declaration or a keyword's statement follows.
+        {"if n > 1 { for (n; }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (int i = 0; i < 9; i++ }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); } else { g(2); }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error)) (block (call g (int 2)))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n == { case 1; for (n g(1); case 2; g(2); }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (call g (int 2))))))",
+         "2:27: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         // Not C's for: the ';' is the body's, after the '{' or on the next
         // line, or a statement's after the header's ')'.
         {"for (n { g(); }",
@@ -7328,6 +7366,7 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
     // stops: that is the header's error. After that, C's for is one too.
     CHECK_STR(lex_and_parse_messages(&a, "for (@ i = 0; i < 9; i++) { g(); }"), "2:10: unexpected character '@'\n");
     CHECK_STR(lex_and_parse_messages(&a, "for (i @ = 0; i < 9; i++) { g(); }"), "2:12: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for ((@ i = 0; i < 9; i++)) { g(); }"), "2:11: unexpected character '@'\n");
     CHECK_STR(lex_and_parse_messages(&a, "for (char c = 'a'; c < 9; c++) { g(); }"),
               "2:19: unexpected character '''\n"
               "2:21: unexpected character '''\n"

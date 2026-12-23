@@ -2558,13 +2558,31 @@ static bool is_c_for(Parser *p) {
     return false;
 }
 
+// Passes over the rest of C's header for a for (is_c_for) with no '{' and
+// no '(' closed on its line, so its ';'s don't end the statement
+// (statement_end): up to the next line, the first of the for's block (`for
+// (int i = 0; i < 9; i++` then `g(i);`), or, before that, to a '}', the one
+// that closes the block the for is in (`if n > 1 { for (n g(1); }`), or a
+// ';' that a declaration, a keyword's statement or a switch's next case
+// follows.
+static void skip_c_for_header(Parser *p) {
+    while (!begins_line(p, p->next)) {
+        Token_Kind kind = peek(p)->kind;
+        if (kind == TOKEN_RBRACE || kind == TOKEN_EOF) return;
+        // The token after a ';' exists: the last is TOKEN_EOF.
+        if (kind == TOKEN_SEMICOLON && (starts_a_statement(p, p->next + 1) || peek(p, 1)->kind == TOKEN_CASE)) return;
+        advance(p);
+    }
+}
+
 // for = 'for' ['*'] [IDENT ':'] expression ['..' expression] block
 //
 // C's header, with ';'s (is_c_for), is "'for' goes over a range or a
 // sequence, as in for i: 0..9", at its first token after the iterator's
-// name, if any. With its ')' missing, its body's '{' is in the '(' still
-// open (`for (int i = 0; i < 10; i++ {`), found by asking past the '('s
-// (header_brace).
+// name, if any. With its ')' not on its line, its body's '{' is in the '('
+// still open (`for (int i = 0; i < 10; i++ {`), found by asking past the
+// '('s (header_brace); with no '{' either, the header ends where
+// skip_c_for_header says.
 //
 // The first expression is a whole one, which stops at the '..' since that
 // isn't a binary operator: `for a + 1..n` starts at a + 1. After it:
@@ -2601,9 +2619,9 @@ static Ast *parse_for(Parser *p) {
     s64 from = p->next;
     if (is_c_for(p)) {
         diag_error(p->diag, peek(p)->pos, "'for' goes over a range or a sequence, as in for i: 0..9");
-        if (header_brace(p, 2, true) < 0) {
+        if (!group_closes_later_on_line(p, from)) {
             while (peek(p)->kind == TOKEN_LPAREN) advance(p);
-            if (header_brace(p, 2, true) < 0) p->next = from;
+            if (header_brace(p, 2, true) < 0) skip_c_for_header(p);
         }
         return recover_for_header(p, loop, from);
     }
