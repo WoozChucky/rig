@@ -1,0 +1,30 @@
+// Dynamic: loading shared libraries at run time, over the systems' own calls.
+//
+// Dynamic ships with rig, so a program imports it by the module's name
+// (spec 2.14), beside Basic:
+//
+//     #import "Dynamic";
+//
+// It sees the names below the #scope_export of dynamic.rig: Library,
+// library_load, library_symbol, library_unload and library_error. README.md
+// lists them and says what each does. Everything else is #scope_module, the
+// module's own: the systems' loading calls, which it declares.
+//
+// A library a program declares with #library or #system_library (spec 7.6)
+// is linked when it is built. This is for one the program finds while it
+// runs: a plugin, or a library the system may not have. The library is a C
+// library, a .dll or a .so, built by any tool that makes one, since rig build
+// makes executables only. A symbol is a *void the caller casts to the #c_call
+// procedure type it expects (spec 3.15), and Rig checks a procedure value is
+// not null just before the call (spec 5.18).
+//
+// On Windows the libraries are kernel32's LoadLibraryW and GetProcAddress,
+// which every program links (spec 10.6) and the interpreter looks up in
+// kernel32.dll (spec 10.8). On Linux they are glibc's dlopen and dlsym, in
+// libc since 2.34, with libdl declared for the earlier ones. The API is the
+// same on both, so the same program builds and runs on each. Its tests are
+// tests/dynamic's, and tests/libraries/dynamic_plugin, which loads a C
+// plugin.
+#import "Basic";
+
+#load "dynamic.rig";
