@@ -4029,7 +4029,9 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     // two mistakes.
     CHECK_STR(body_dump(&a, "#if f(); g(); true { x := 1; }", &errors),
               "(block (error (might_declare)) (call g) (error (might_declare)))");
-    CHECK_STR(errors, "2:12: expected '{', found ';'\n2:24: expected ';', found '{'\n");
+    CHECK_STR(errors,
+              "2:12: expected '{', found ';'\n"
+              "2:24: an expression takes a block only after a keyword, as in if x > 0 { ... }\n");
     // The checker says nothing more: no name the #if might have declared is
     // unknown, at the top level or after it in a body.
     CHECK_STR(check_source(&a, "#if F :: 1; true { X :: 1; }\nmain :: () { a := X + F; }\n"),
@@ -7692,6 +7694,8 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     // keyword forgotten (issue #354): one error, and it's given up with its
     // block and that one's elses, as a broken #if is, any of whose names it
     // might have declared. A block on the line after a call is the body's.
+    // Only after a call can a ';' be what is missing, so only there does the
+    // message ask for one.
     Arena a = arena_make();
     struct {
         const char *body;
@@ -7699,17 +7703,20 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         const char *errors;
     } cases[] = {
         {"OS == .WINDOWS {\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))", "2:20: expected ';', found '{'\n"},
+         "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:20: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // On one line, the statement after it kept.
         {"n > 1 { g(); } else #if A { } else if m { h(); } else { } y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))", "2:11: expected ';', found '{'\n"},
+         "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:11: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"g(1) { h(); } y = 3;", "(block (error (might_declare)) (assign = (name y) (int 3)))",
          "2:10: expected ';', found '{'\n"},
         // Its '{'s on lines of their own.
         {"n > 1\n    {\n        g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
-         "3:5: expected ';', found '{'\n"},
+         "3:5: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"m\n    {\n        g();\n    } else #if A\n    {\n    }\n    else\n    {\n    }\n    y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))", "3:5: expected ';', found '{'\n"},
+         "(block (error (might_declare)) (var y _ (int 3)))",
+         "3:5: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // After a call, a block of the body's own, but with an else.
         {"g(1)\n    {\n        x := 1;\n    }\n    y := 3;",
          "(block (error) (block (var x _ (int 1))) (var y _ (int 3)))", "3:5: expected ';', found '{'\n"},
@@ -7721,21 +7728,24 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "3:5: expected ';', found '{'\n"},
         // A switch.
         {"n == { case 1; g(); } y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
-         "2:7: expected ';', found '=='\n"},
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"n ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
-         "2:7: expected ';', found '=='\n"},
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // On a call too, whose ';' never goes before an '=='.
         {"g(1) ==\n    {\n    case 1; g();\n    }\n    y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))", "2:10: expected ';', found '=='\n"},
+         "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:10: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // The space after the keyword left, or a statement before it on its
         // line: its '}' is left of it, but right of the body's.
         {" m {\n        g();\n    } else {\n        g();\n    }\n    y := 3;",
-         "(block (error (might_declare)) (var y _ (int 3)))", "2:8: expected ';', found '{'\n"},
+         "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:8: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"g(); m {\n        h();\n    }\n    y := 3;",
-         "(block (call g) (error (might_declare)) (var y _ (int 3)))", "2:12: expected ';', found '{'\n"},
+         "(block (call g) (error (might_declare)) (var y _ (int 3)))",
+         "2:12: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"if n == {\n    case 1; m {\n            g();\n        }\n    case 2; h();\n    }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
-         "3:15: expected ';', found '{'\n"},
+         "3:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // So with a for's, which fails before its '{', a broken #if and a
         // broken literal.
         {" 0..3 {\n        g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
@@ -7761,7 +7771,7 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         // But one in a lost header's block does, the header's '}' then left
         // for the body's.
         {" m {\n        x := V.{1, 2\n    }\n    y := 3;", "(block (error (might_declare)))",
-         "2:8: expected ';', found '{'\n"},
+         "2:8: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // Nor does a stray '{' in the block take it, the block's '}' being
         // left of its statements: those before the broken one, or that one.
         {"g(); if m {\n            h();\n            g(1) { ;\n        }\n    y := 3;",
@@ -7788,16 +7798,17 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         // A lost header after another statement of such a block keeps its own.
         {"g(); if m {\n            h();\n             m {\n            }\n        }\n    y := 3;",
          "(block (call g) (if (name m) (block (call h) (error (might_declare)))) (var y _ (int 3)))",
-         "4:16: expected ';', found '{'\n"},
+         "4:16: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // But after a '{' on its line, which may be a stray one, the '}' is
         // that one's.
         {"while { m {\n        g();\n    }\n    y := 3;",
          "(block (while (error) (block (error (might_declare)))) (var y _ (int 3)))",
-         "2:11: expected an expression, found '{'\n2:15: expected ';', found '{'\n"},
+         "2:11: expected an expression, found '{'\n"
+         "2:15: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // A case on its line begins the next, after a broken #if too.
         {"if n == { case 1; m { g(); } case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
-         "2:25: expected ';', found '{'\n"},
+         "2:25: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"if n == { case 1; #if A B { g(); } case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
          "2:29: expected '{', found identifier 'B'\n"},
@@ -7805,18 +7816,20 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
         {"if n == { case 1; m { g(); } #through; case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
          "h)))))",
-         "2:25: expected ';', found '{'\n"},
+         "2:25: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"if n == { case 1; #if A B { g(); } #through; case 2; h(); }",
          "(block (switch (name n) (case (int 1) (block (error (might_declare))) #through) (case (int 2) (block (call "
          "h)))))",
          "2:29: expected '{', found identifier 'B'\n"},
         // In an if's block, whose else is the if's.
         {"if n { m { g(); } } else { h(); }",
-         "(block (if (name n) (block (error (might_declare))) (block (call h))))", "2:14: expected ';', found '{'\n"},
+         "(block (if (name n) (block (error (might_declare))) (block (call h))))",
+         "2:14: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         {"defer m { g(); } else { h(); }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
-         "2:13: expected ';', found '{'\n"},
+         "2:13: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
         // A literal's '.' forgotten: it ends at its ';'.
-        {"V {1, 2}; y := 3;", "(block (error (might_declare)) (var y _ (int 3)))", "2:7: expected ';', found '{'\n"},
+        {"V {1, 2}; y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:7: an expression takes a block only after a keyword, as in if x > 0 { ... }\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

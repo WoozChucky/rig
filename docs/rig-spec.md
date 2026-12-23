@@ -2821,7 +2821,7 @@ MultiVarDecl = identifier "," identifier { "," identifier } ":=" Expression ";" 
 
 ### 6.3 Expression statements
 
-An expression followed by `;` is a statement only when it is a call: `only a call can be a statement, for now` otherwise. The call's results, if any, are discarded. A `#run` there is `#run in a body must be a value, as in x := #run f();`: code run while compiling for its effect is a top-level `#run` (section 7.8).
+An expression followed by `;` is a statement only when it is a call: `only a call can be a statement, for now` otherwise. The call's results, if any, are discarded. One followed by a `{` has lost its keyword, an `if`'s, a `while`'s or an `#if`'s, say: `n > 1 { f(); }` is `an expression takes a block only after a keyword, as in if x > 0 { ... }`, at the `{`, or at the `==` of a switch's `x == {`; but a `{` after a call, whose `;` may be what is missing, is `expected ';', found '{'`. A `#run` there is `#run in a body must be a value, as in x := #run f();`: code run while compiling for its effect is a top-level `#run` (section 7.8).
 
 ### 6.4 Assignments
 
@@ -3160,7 +3160,7 @@ a few
 many
 ```
 
-**Telling it from an `if`.** An `==` right before a `{` ends the expression it follows, however deep, and is never a comparison, since no expression starts with `{`. So `if a == b {` and `if x == .{1, 2} {` are `if`s, comparing, and `if (x) == {`, `if a && b == {` and `if it > limit == {` are switches on `x`, `a && b` and `it > limit`. Anywhere else an expression is followed by `== {`, it is the error for what was expected after the expression: `x := a == { };` is `expected ';', found '=='`, `if (x == {` is `expected ')', found '=='`, and `while x == {`, `#if x == {` and `push_context x == {` are `expected '{', found '=='`. There is no switch while compiling: an `#if` picks code, and a switch is always code that runs.
+**Telling it from an `if`.** An `==` right before a `{` ends the expression it follows, however deep, and is never a comparison, since no expression starts with `{`. So `if a == b {` and `if x == .{1, 2} {` are `if`s, comparing, and `if (x) == {`, `if a && b == {` and `if it > limit == {` are switches on `x`, `a && b` and `it > limit`. Where a statement starts, `x == {` is a switch whose `if` was forgotten (section 6.3). Anywhere else an expression is followed by `== {`, it is the error for what was expected after the expression: `x := a == { };` is `expected ';', found '=='`, `if (x == {` is `expected ')', found '=='`, and `while x == {`, `#if x == {` and `push_context x == {` are `expected '{', found '=='`. There is no switch while compiling: an `#if` picks code, and a switch is always code that runs.
 
 **What it switches on.** `x` is checked once, as an operand: an integer, an enum (section 3.18), flags included, a `bool`, a `string`, a pointer, `*void` included, or a tagged union (below; a pointer to one is a pointer). An untyped constant takes its default type (section 3.12): `if 3 == {` is on an `int`. Anything else, a float, a struct, a union, an array, a view, a resizable array, a procedure value or an `Any`, is `a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'float64'`, at `x`'s start, naming its type, a struct's even when the program declares an `==` for it (section 7.13): a switch compares by the built-in `==`, its cases known while compiling, and never calls a procedure; `.FREE` alone is `this member's enum isn't known; write it with its enum, as in Mode.FREE`, as anywhere nothing gives it one. A switch on a constant is a statement as any other: each case is checked and compiled, and the one with the constant's value runs.
 
@@ -5490,6 +5490,7 @@ The sections defining each construct give its messages. Some of those met most o
 | `mismatched types 'u32' and 's32' for '+'; cast one of them` | 5.3 |
 | `the condition of 'if' must be a bool, not 'int'` | 6.5 |
 | `'if' takes only a condition; declare 'x' before it` | 6.5 |
+| `an expression takes a block only after a keyword, as in if x > 0 { ... }` | 6.3 |
 | `'for' goes over a range or a sequence, as in for i: 0..9` | 6.7 |
 | `'puts' takes 1 argument, but 2 were given` | 5.10 |
 | `'repeat' takes 1 to 3 arguments, but 4 were given` | 5.10 |

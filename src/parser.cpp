@@ -1049,7 +1049,8 @@ static int binary_precedence(Token_Kind kind) {
 // every level, since each inner call stops at it and returns to the loop
 // of the one around, which then stops at it too. It's what starts a
 // switch, `if x == {` (spec 6.14), which parse_if reads; a '{' starts no
-// expression, so no comparison ever had one there. Anywhere else, what was
+// expression, so no comparison ever had one there. Where a statement
+// starts, the if was forgotten (parse_statement); anywhere else, what was
 // expected after the expression is found to be '==': `x := a == {` is
 // "expected ';', found '=='".
 static Ast *parse_expression(Parser *p, int min_precedence) {
@@ -2814,10 +2815,12 @@ static Ast *parse_push_context(Parser *p) {
 // := 1;`, a name that is a keyword (operator_keyword_misused).
 //
 // An expression with a '{', or a switch's '== {', where its ';' goes is a
-// header with its keyword forgotten (`OS == .WINDOWS {`, its #if):
-// "expected ';'" there, and it's given up with its block and that one's
-// elses (p->keyword_missing_at). But a '{' that begins the line after a
-// call, the one expression a ';' makes a statement (spec 6.3), is a block
+// header with its keyword forgotten (`OS == .WINDOWS {`, its #if): "an
+// expression takes a block only after a keyword, as in if x > 0 { ... }",
+// at the '{' or the '==', and it's given up with its block and that one's
+// elses (p->keyword_missing_at). After a call, the one expression a ';'
+// makes a statement (spec 6.3), a '{' is "expected ';'" instead, as that
+// may be what is missing; and one that begins the line after it is a block
 // of the body's own, the call's ';' forgotten (`f()` then `{`), unless an
 // else follows that block.
 static Ast *parse_statement(Parser *p) {
@@ -2900,11 +2903,16 @@ static Ast *parse_statement(Parser *p) {
         if (!assign->value || !expect(p, TOKEN_SEMICOLON)) return nullptr;
         return assign;
     }
-    if (!expect(p, TOKEN_SEMICOLON)) {
-        // An '==' ends an expression only before a '{' (parse_expression).
-        bool is_switch = peek(p)->kind == TOKEN_EQUAL_EQUAL;
+    // An '==' ends an expression only before a '{' (parse_expression).
+    Token *end = peek(p);
+    bool is_switch = end->kind == TOKEN_EQUAL_EQUAL;
+    bool is_header = is_switch || (end->kind == TOKEN_LBRACE && e->kind != AST_CALL);
+    if (is_header) {
+        diag_error(p->diag, end->pos, "an expression takes a block only after a keyword, as in if x > 0 { ... }");
+    }
+    if (is_header || !expect(p, TOKEN_SEMICOLON)) {
         if (is_switch) advance(p);
-        if (peek(p)->kind == TOKEN_LBRACE && (is_switch || e->kind != AST_CALL || !begins_line(p, p->next) ||
+        if (peek(p)->kind == TOKEN_LBRACE && (is_header || !begins_line(p, p->next) ||
                                               p->tokens[after_block(p, p->next)].kind == TOKEN_ELSE)) {
             p->keyword_missing_at = p->next;
         }

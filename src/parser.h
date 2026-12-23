@@ -420,6 +420,13 @@
 // a top-level #if's branch included, it's "push_context can only be in a
 // body", at the keyword, as for a defer.
 //
+// Only after a keyword does an expression take a block. One with a '{'
+// where its ';' goes, in a body, is "an expression takes a block only after
+// a keyword, as in if x > 0 { ... }", at the '{', or at the '==' of a
+// switch's `x == {`; but a '{' after a call, whose ';' may be what is
+// missing, is "expected ';', found '{'". What is given up then is said
+// below.
+//
 // A program can be several files (spec 2.13): `#load "world/map.rig";` at
 // the top level names another, whose declarations join those of the loading
 // file's scope (spec 2.13, 2.14). The parser only records the load
