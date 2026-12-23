@@ -12099,35 +12099,39 @@ static String macos_displays_unavailable(Arena *a) {
     return macos_displays_now(a);
 }
 
-// Why this Mac has no OpenGL of the kind `attributes` asks for
-// (CGLChoosePixelFormat's, ended by 0), or {} when it has. OpenGL.framework
-// is loaded here since the runner links only libSystem.
-static String macos_opengl_unavailable(Arena *a, const s32 *attributes) {
+// Why no raylib window can open on this Mac when it has no OpenGL of the
+// kind `attributes` asks for (CGLChoosePixelFormat's, ended by 0), or {}.
+// Only macOS's own answer that it has none counts, either no format or
+// kCGLBadPixelFormat, as GitHub's virtual Macs give; with any other failure
+// the window is tried, and fails for itself. OpenGL.framework is loaded
+// here since the runner links only libSystem.
+static String macos_opengl_unavailable(const s32 *attributes) {
+    const s32 BAD_PIXEL_FORMAT = 10002;  // kCGLBadPixelFormat
     void *opengl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY);
-    if (!opengl) return string_printf(a, "OpenGL can't be loaded: %s", dlerror());
+    if (!opengl) return {};
     auto choose = (s32 (*)(const s32 *, void **, s32 *))dlsym(opengl, "CGLChoosePixelFormat");
     auto destroy = (s32 (*)(void *))dlsym(opengl, "CGLDestroyPixelFormat");
-    if (!choose || !destroy) return str("OpenGL has no CGLChoosePixelFormat or CGLDestroyPixelFormat");
+    if (!choose || !destroy) return {};
     void *format = nullptr;
     s32 count = 0;
     s32 error = choose(attributes, &format, &count);
     if (format) destroy(format);
-    if (error) return string_printf(a, "CGLChoosePixelFormat failed with %d", error);
-    if (!format) return str("this Mac has no OpenGL 3.2 drawn by a GPU, which raylib's window needs");
-    return {};
+    if (format || (error && error != BAD_PIXEL_FORMAT)) return {};
+    return str("this Mac has no OpenGL 3.2 drawn by a GPU, which raylib's window needs");
 }
 
 // What GLFW asks of macOS for raylib's window: OpenGL's 3.2 core profile
 // (kCGLPFAOpenGLProfile, kCGLOGLPVersion_3_2_Core), drawn by the GPU
-// (kCGLPFAAccelerated). A virtual Mac, as GitHub's are, may have only
-// Apple's software renderer.
+// (kCGLPFAAccelerated).
 static const s32 MACOS_WINDOW_OPENGL[] = {73, 99, 0x3200, 0};
 
-// macos_opengl_unavailable's own check, with a renderer no Mac has
-// (kCGLPFARendererID, 1).
-static String macos_opengl_unavailable_test(Arena *a) {
-    const s32 no_renderer[] = {70, 1, 0};
-    if (!macos_opengl_unavailable(a, no_renderer).count) return str("a renderer no Mac has isn't said to be missing");
+// macos_opengl_unavailable's own check: a renderer no Mac has
+// (kCGLPFARendererID, 1) is said to be missing, and an attribute that isn't
+// one, another failure, isn't.
+static String macos_opengl_unavailable_test() {
+    const s32 no_renderer[] = {70, 1, 0}, no_attribute[] = {9999, 0};
+    if (!macos_opengl_unavailable(no_renderer).count) return str("a renderer no Mac has isn't said to be missing");
+    if (macos_opengl_unavailable(no_attribute).count) return str("an unknown attribute is said to be no OpenGL");
     return {};
 }
 #endif
@@ -12760,7 +12764,7 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
 #ifdef __APPLE__
     // Not raylib_gate's: nothing that could be installed or woken gives a
     // virtual Mac a GPU, so it's a SKIP though the programs are required.
-    if (program->window) why = macos_opengl_unavailable(a, MACOS_WINDOW_OPENGL);
+    if (program->window) why = macos_opengl_unavailable(MACOS_WINDOW_OPENGL);
     if (why.count) {
         job_skip(job, string_printf(a, "tests/raylib/%s: " STR_FMT, program->name, STR_ARG(why)));
         return;
@@ -12824,7 +12828,7 @@ static void add_raylib_tests(Job_List *list) {
     add_test(list, "a raylib window needs a display that's awake", "raylib",
              [](Job *job, Arena *) { job_report(job, displays_unavailable_test()); });
     add_test(list, "a raylib window needs a GPU's OpenGL", "raylib",
-             [](Job *job, Arena *a) { job_report(job, macos_opengl_unavailable_test(a)); });
+             [](Job *job, Arena *) { job_report(job, macos_opengl_unavailable_test()); });
 #endif
     for (const Raylib_Program &program : RAYLIB_PROGRAMS) {
         add_test(list, string_printf(&runner_arena, "tests/raylib/%s", program.name), "raylib",
