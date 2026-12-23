@@ -1,7 +1,7 @@
 // Network's errors: what can go wrong, as one enum that is the same on
-// Windows and Linux. Each system's codes (errno, WSAGetLastError) are mapped
+// every system. Each system's codes (errno, WSAGetLastError) are mapped
 // onto it in one place per system, in a later part, so a program never sees
-// a code that means different things on the two. Every failure is returned
+// a code that means different things on two of them. Every failure is returned
 // as one of these, beside the result, and never printed.
 
 // Why a call failed, or NONE when it didn't.
@@ -18,7 +18,7 @@ Net_Error :: enum {
     UNREACHABLE;            // host or network
     NOT_FOUND;              // name lookup: no such host
     MESSAGE_TOO_LONG;       // UDP
-    ACCESS_DENIED;          // e.g. broadcast not enabled, or a port below 1024 on Linux
+    ACCESS_DENIED;          // e.g. broadcast not enabled, or a port below 1024 on Linux or macOS
     NO_RESOURCES;           // out of sockets, buffers or memory
     INVALID;                // a bad argument or a closed handle
     OTHER;                  // anything else

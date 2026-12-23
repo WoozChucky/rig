@@ -15,12 +15,12 @@
 // for isn't possible, since Rig has no overloading: stream_close and
 // tcp_listener_close.
 //
-// Every failure is a returned Net_Error, the same on both systems. A peer
+// Every failure is a returned Net_Error, the same on every system. A peer
 // that ends its side in an orderly way is not one: stream_read gives 0 bytes
-// and NONE. Writing to a connection the peer has closed is RESET on both,
+// and NONE. Writing to a connection the peer has closed is RESET on each,
 // and never kills the program; so is writing after this side shut its
 // writing down. A listener on the IPv6 any address listens on IPv6 only, on
-// both systems; a server for both listens twice. What is left to each
+// every system; a server for both listens twice. What is left to each
 // system (README.md, What it doesn't hide) is said where it comes. Nothing
 // here allocates.
 
@@ -74,9 +74,9 @@ tcp_listen :: (endpoint: Endpoint, backlog: int = 128) -> Tcp_Listener, Net_Erro
 // blocking and with no timeouts, and the peer's endpoint. The listener's
 // read timeout is the longest it waits (TIMED_OUT); a non-blocking listener
 // with no connection waiting gives WOULD_BLOCK. A connection the peer reset
-// while it waited is taken all the same, on both systems, and its first
+// while it waited is taken all the same, on every system, and its first
 // read gives RESET. ABORTED is for a connection the system itself dropped
-// before it could be taken (Linux's ECONNABORTED, Windows' WSAECONNRESET
+// before it could be taken (ECONNABORTED, or Windows' WSAECONNRESET
 // from accept), which the systems give rarely; the listener goes on.
 tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
     stream: Tcp_Stream;
@@ -105,7 +105,8 @@ tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
         }
     }
     if error != .NONE { return stream, from, error; }
-    // Windows' accepted sockets are the listener's mode, Linux's blocking.
+    // Windows' and macOS's accepted sockets are the listener's mode, Linux's
+    // blocking.
     error = sys_set_blocking(accepted, true);
     if error == .NONE && !read_sockaddr(*storage, *from) { error = .OTHER; }
     if error != .NONE {
@@ -125,7 +126,7 @@ tcp_accept :: (listener: Tcp_Listener) -> Tcp_Stream, Endpoint, Net_Error {
 // the timeout or the system's own ran out. It is tcp_connect_start, a wait
 // for the connect to be over, and tcp_connect_finish. Windows tries a
 // refused connect again before it gives up, so it says REFUSED after about
-// 2 s, where Linux says it at once; a timeout shorter than that gives
+// 2 s, where the others say it at once; a timeout shorter than that gives
 // TIMED_OUT there.
 tcp_connect :: (endpoint: Endpoint, timeout_ms: int = -1) -> Tcp_Stream, Net_Error {
     none: Tcp_Stream;
@@ -166,7 +167,7 @@ tcp_connect :: (endpoint: Endpoint, timeout_ms: int = -1) -> Tcp_Stream, Net_Err
 // the stream blocking. On failure, a zeroed stream and why. The any
 // address (0.0.0.0 or ::), an IPv4-mapped address (an IPv6 socket is IPv6
 // only) and port 0 are nowhere to connect to: ADDRESS_NOT_AVAILABLE, with
-// no call to the system, on both systems (is_no_destination, address.rig).
+// no call to the system, on every system (is_no_destination, address.rig).
 tcp_connect_start :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error {
     stream: Tcp_Stream;
     if is_no_destination(endpoint) { return stream, .ADDRESS_NOT_AVAILABLE; }
@@ -191,9 +192,9 @@ tcp_connect_start :: (endpoint: Endpoint) -> Tcp_Stream, Net_Error {
 // How a connect tcp_connect_start began went, once net_poll says the stream
 // is WRITE (or HANG_UP): NONE when it is connected, or why it failed:
 // REFUSED, UNREACHABLE, TIMED_OUT and the like, from the socket's error
-// (SO_ERROR), the same on both systems. WOULD_BLOCK while it is still in
-// progress. Call it once: Linux gives the socket's error to the first call
-// only, so a second call after a failure gives NOT_CONNECTED there, where
+// (SO_ERROR), the same on every system. WOULD_BLOCK while it is still in
+// progress. Call it once: Linux and macOS give the socket's error to the first
+// call only, so a second call after a failure gives NOT_CONNECTED there, where
 // Windows gives the failure again. On a stream that was connected anyway,
 // NONE. A stream whose connect failed is for closing: what a read, a write
 // or another call gives on it differs by system.
@@ -274,14 +275,15 @@ stream_write_all :: (stream: Tcp_Stream, data: []u8) -> Net_Error {
 
 // Ends the stream's reading, writing or both. Ending the writing side tells
 // the peer, which reads 0 and NONE after what was written, while this side
-// can go on reading; a write after it is RESET, on both systems. After
-// ending the reading side, a read that waits gives 0 and NONE on both. The
+// can go on reading; a write after it is RESET, on every system. After
+// ending the reading side, a read that waits gives 0 and NONE on each. The
 // rest of Shutdown.READ is the system's and is not hidden: on Windows,
 // net_poll doesn't see it (no READ or HANG_UP) and a read with a timeout
-// waits it out (TIMED_OUT), where Linux gives READ and HANG_UP and 0 and
-// NONE; and data the peer sends afterwards resets the connection on
-// Windows, where Linux takes it. After the peer reset the connection,
-// stream_shutdown gives NONE on Windows and NOT_CONNECTED on Linux.
+// waits it out (TIMED_OUT), where the others give READ and HANG_UP and 0
+// and NONE; and data the peer sends afterwards resets the connection on
+// Windows and macOS, where Linux takes it. After the peer reset the
+// connection, stream_shutdown gives NONE on Windows and NOT_CONNECTED on
+// the others.
 stream_shutdown :: (stream: Tcp_Stream, how: Shutdown) -> Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(stream.socket, *handle) { return .INVALID; }
@@ -303,7 +305,7 @@ tcp_listener_close :: (listener: *Tcp_Listener) {
 }
 
 // What the stream is connected to: the peer's endpoint. After the peer
-// reset the connection, Windows still gives it (NONE) and Linux gives
+// reset the connection, Windows still gives it (NONE) and the others give
 // NOT_CONNECTED.
 peer_endpoint :: (stream: Tcp_Stream) -> Endpoint, Net_Error {
     result, error := endpoint_of(stream.socket, true);

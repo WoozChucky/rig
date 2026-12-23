@@ -19,8 +19,13 @@
     TEST_SO_LINGER :: 0x80;
 } else {
     test_setsockopt :: (socket: s32, level: s32, name: s32, value: *void, length: u32) -> s32 #foreign libc "setsockopt";
-    TEST_SOL_SOCKET :: 1;
-    TEST_SO_LINGER :: 13;
+    #if OS == .MACOS {
+        TEST_SOL_SOCKET :: 0xffff;
+        TEST_SO_LINGER :: 0x80;
+    } else {
+        TEST_SOL_SOCKET :: 1;
+        TEST_SO_LINGER :: 13;
+    }
 }
 
 // Closes stream with a reset (SO_LINGER on, with no time to linger), as a
@@ -227,8 +232,32 @@ test_write_after_peer_closed :: (t: *Test_State) #test {
     expect_equal(t, error, Net_Error.RESET);
 }
 
-// The any address is no host to connect to: ADDRESS_NOT_AVAILABLE on both
-// systems, where Linux would take it for this machine and connect to the
+// The same on the stream tcp_accept gave, whose peer, the one that
+// connected, has closed: RESET, and the program goes on.
+test_accepted_write_after_peer_closed :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*server);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    stream_close(*client);
+
+    data: [1024]u8;
+    error := Net_Error.NONE;
+    tries := 0;
+    while error == .NONE && tries < 200 {
+        sent := 0;
+        sent, error = stream_write(server, view_of(*data[0], 1024));
+        tries += 1;
+        sleep_milliseconds(5);
+    }
+    expect_equal(t, error, Net_Error.RESET);
+    expect_equal(t, client.socket.stored, cast(u64) 0);
+}
+
+// The any address is no host to connect to: ADDRESS_NOT_AVAILABLE on every
+// system, where Linux would take it for this machine and connect to the
 // loopback's listener at that port.
 connect_to_any :: (t: *Test_State, any: Address, loopback: Address) {
     listener, ok := listen_on(t, loopback);
@@ -254,20 +283,27 @@ test_connect_to_any_ipv6 :: (t: *Test_State) #test {
 }
 
 // A port a listener holds on the any address is in use on the loopback
-// address too: ADDRESS_IN_USE on both (Windows' own word is ACCESS_DENIED).
-// It is about the any address, so it listens there.
+// address too: ADDRESS_IN_USE on Windows (whose own word is ACCESS_DENIED)
+// and Linux. macOS gives the port to the second listener, as SO_REUSEADDR
+// means that there, and Network leaves it so: without the option a server
+// couldn't be started again at once. It is about the any address, so it
+// listens there.
 test_port_held_on_another_address :: (t: *Test_State) #test {
     first, error := tcp_listen(endpoint(IPV4_ANY, 0));
     defer tcp_listener_close(*first);
     if !expect_equal(t, error, Net_Error.NONE) { return; }
     where, _ := local_endpoint(first.socket);
     second, error2 := tcp_listen(endpoint(IPV4_LOOPBACK, where.port));
-    expect_equal(t, error2, Net_Error.ADDRESS_IN_USE);
-    expect_equal(t, second.socket.stored, cast(u64) 0);
+    #if OS == .MACOS {
+        expect_equal(t, error2, Net_Error.NONE);
+    } else {
+        expect_equal(t, error2, Net_Error.ADDRESS_IN_USE);
+        expect_equal(t, second.socket.stored, cast(u64) 0);
+    }
     tcp_listener_close(*second);
 }
 
-// A write after this side shut its writing down is RESET, on both systems.
+// A write after this side shut its writing down is RESET, on every system.
 test_write_after_shutdown :: (t: *Test_State) #test {
     listener: Tcp_Listener;
     client: Tcp_Stream;
@@ -284,7 +320,7 @@ test_write_after_shutdown :: (t: *Test_State) #test {
 }
 
 // A read that waits, after this side shut its reading down, is the end: 0
-// and NONE, on both systems, at once.
+// and NONE, on every system, at once.
 test_read_after_shutdown :: (t: *Test_State) #test {
     listener: Tcp_Listener;
     client: Tcp_Stream;
@@ -307,8 +343,8 @@ test_read_after_shutdown :: (t: *Test_State) #test {
 
 // The peer closes, this side writes (which the peer's system answers with a
 // reset) and then reads. Linux had the peer's end first, and gives it: 0 and
-// NONE. Windows drops it for the reset that came after: RESET, as a write's
-// would be (never ABORTED). This is a difference Network leaves to the
+// NONE. Windows and macOS drop it for the reset that came after: RESET, as a
+// write's would be (never ABORTED). This is a difference Network leaves to the
 // systems, as reading the socket's error on every end could turn a graceful
 // close into an error; the test says what each gives, so it is checked to
 // stay so, and is one of the few that branch on the system.
@@ -342,7 +378,7 @@ test_read_after_writing_to_closed_peer :: (t: *Test_State) #test {
     buffer: [16]u8;
     got, error3 := stream_read(client, view_of(*buffer[0], 16));
     expect_equal(t, got, 0);
-    #if OS == .WINDOWS {
+    #if OS != .LINUX {
         expect_equal(t, error3, Net_Error.RESET);
     } else {
         expect_equal(t, error3, Net_Error.NONE);
@@ -460,7 +496,7 @@ test_out_of_range_arguments :: (t: *Test_State) #test {
 }
 
 // A connection the peer reset while it waited to be accepted is accepted,
-// on both systems, and its first read is RESET; the listener goes on.
+// on every system, and its first read is RESET; the listener goes on.
 test_reset_before_accept :: (t: *Test_State) #test {
     listener, ok := listen_on(t, IPV4_LOOPBACK);
     defer tcp_listener_close(*listener);
@@ -492,7 +528,29 @@ test_reset_before_accept :: (t: *Test_State) #test {
     expect_equal(t, error6, Net_Error.NONE);
 }
 
-// What is no destination is ADDRESS_NOT_AVAILABLE, on both systems, with no
+// After the peer's reset the stream has no peer: NOT_CONNECTED on Linux and
+// macOS, while Windows still gives where it was.
+test_peer_endpoint_after_reset :: (t: *Test_State) #test {
+    listener: Tcp_Listener;
+    client: Tcp_Stream;
+    server: Tcp_Stream;
+    defer tcp_listener_close(*listener);
+    defer stream_close(*client);
+    if !connect_pair(t, IPV4_LOOPBACK, *listener, *client, *server) { return; }
+    reset_close(t, *server);
+    buffer: [8]u8;
+    n, error := stream_read(client, view_of(*buffer[0], 8));
+    expect_equal(t, n, 0);
+    expect_equal(t, error, Net_Error.RESET);
+    peer, error2 := peer_endpoint(client);
+    #if OS == .WINDOWS {
+        expect_equal(t, error2, Net_Error.NONE);
+    } else {
+        expect_equal(t, error2, Net_Error.NOT_CONNECTED);
+    }
+}
+
+// What is no destination is ADDRESS_NOT_AVAILABLE, on every system, with no
 // call to the system: an IPv4-mapped address, which an IPv6 socket (IPv6
 // only) can't reach, though an IPv4 listener is at that address and port
 // (Linux would say UNREACHABLE); and port 0 (Linux would say REFUSED).

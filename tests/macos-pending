@@ -75,12 +75,6 @@ test tests/libraries/foreign_output_order
 test tests/libraries/run_constant
 test tests/libraries/stack_protector_thread_locals
 test tests/libraries/static_needs_system
-test tests/network/poll
-test tests/network/readme_example
-test tests/network/resolve
-test tests/network/tcp
-test tests/network/timeouts
-test tests/network/udp
 test tests/run/context_callback
 test tests/run/if_body
 test tests/run/locale_while_compiling

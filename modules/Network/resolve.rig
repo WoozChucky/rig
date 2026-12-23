@@ -1,11 +1,11 @@
 // Network's name lookup: a host's name to the addresses the system knows it
 // by, as endpoints with the port the caller wants. It goes through the
-// system's own resolver (getaddrinfo on Linux, GetAddrInfoW on Windows, in
-// the system files), so it reads what the machine reads: its hosts file, its
+// system's own resolver (getaddrinfo, or GetAddrInfoW on Windows, in the
+// system files), so it reads what the machine reads: its hosts file, its
 // DNS. It blocks until the system answers, and can't be polled: the system
 // gives no portable way to.
 //
-// What it answers is the same on both systems where the design says so. A
+// What it answers is the same on every system where the design says so. A
 // numeric address ("127.0.0.1", "::1") is itself, with no lookup. An empty
 // name, one with a zero byte, one longer than 255 bytes (a name can't be),
 // one with a byte of 0x80 or more, and one with a ":" that is not an address

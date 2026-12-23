@@ -1,36 +1,41 @@
-// Network's system layer on Linux: the C library's socket calls (glibc,
-// which every program links), declared here and reached nowhere else, and
+// Network's system layer on Linux and macOS: the C library's socket calls
+// (every program links it), declared here and reached nowhere else, and
 // the small procedures that give the rest of the module one way to call it
 // that is the same on Windows (system_windows.rig has the same names, with
 // Winsock under them). Everything here is the module's own (#scope_module,
 // spec 2.14): a program that imports Network sees none of it, and can have
 // a send or a connect of its own.
 //
-// Linux needs no start-up: ensure_started is true. What a call gives back is
+// Neither needs a start-up: ensure_started is true. What a call gives back is
 // errno turned into a Net_Error at once, by map_system_error, in this file:
 // the codes onto the design's names. A code that has no name of its own is
 // OTHER, and is kept for net_last_system_error. A send never raises SIGPIPE
-// (MSG_NOSIGNAL), so a write to a connection the peer closed is RESET and
-// the program goes on, as on Windows; a write after the program shut its
-// own writing down is EPIPE too, so RESET. An accept that fails for a
-// pending connection the system dropped is ECONNABORTED, ABORTED, which
-// Windows' layer gives as well; Linux rarely gives it, as a connection the
+// (MSG_NOSIGNAL on Linux; on macOS, which has no such flag, SO_NOSIGPIPE,
+// set on each socket as it is made), so a write to a connection the peer
+// closed is RESET and the program goes on, as on Windows; a write after the
+// program shut its own writing down is EPIPE too, so RESET. An accept that
+// fails for a pending connection the system dropped is ECONNABORTED, ABORTED,
+// which Windows' layer gives as well; both rarely give it, as a connection the
 // peer reset while it waited is accepted, and its first read is RESET.
-// ENETRESET is TIMED_OUT, as Windows' WSAENETRESET (keep-alive) is; Linux
-// says ETIMEDOUT for a stream keep-alive found broken. An IPv6 socket is
-// made IPv6 only (Linux's default is both).
+// ENETRESET is TIMED_OUT, as Windows' WSAENETRESET (keep-alive) is; both
+// say ETIMEDOUT for a stream keep-alive found broken. An IPv6 socket is
+// made IPv6 only (their default is both).
 //
 // Reuse-address is SO_REUSEADDR here, so a server restarted at once can bind
 // the port again; Windows has its own form of it (system_windows.rig).
 //
-// Waiting on many sockets is poll, asked for POLLRDHUP too, so a peer's end
-// of writing is found as Windows' POLLHUP finds it (poll.rig maps both to
-// HANG_UP). A poll a signal interrupts (EINTR) has found nothing, and is
-// waited again for the time left (poll.rig). A connect a signal interrupts
-// goes on in progress, so it is WOULD_BLOCK, as a non-blocking connect's
-// EINPROGRESS is. A call that must not wait (a timeout is kept by polling
-// first, poll.rig) is made with MSG_DONTWAIT, or for accept, which has no
-// such flag, with the socket non-blocking for the call. The system's own
+// Waiting on many sockets is poll. Linux's is asked for POLLRDHUP too, so a
+// peer's end of writing is found as Windows' POLLHUP finds it (poll.rig maps
+// both to HANG_UP). macOS's says POLLHUP for it, but also for this side's
+// own end of writing, and in place of POLLOUT; it answers one entry of those
+// that name one descriptor; and it sleeps through a peer's end that comes
+// after unread data. sys_poll puts the three right. A poll a signal interrupts
+// (EINTR) has found nothing, and is waited again for the time left (poll.rig).
+// A connect a signal interrupts goes on in progress, so it is WOULD_BLOCK, as
+// a non-blocking connect's EINPROGRESS is. A call that must not wait (a
+// timeout is kept by polling first, poll.rig) is made with MSG_DONTWAIT, or
+// for accept, which has no such flag, and for macOS's sends, which don't heed
+// it, with the socket non-blocking for the call. The system's own
 // timeouts, SO_RCVTIMEO and SO_SNDTIMEO, are never set, so EAGAIN is always
 // a non-blocking call's WOULD_BLOCK, never a timeout's.
 #scope_module
@@ -49,15 +54,19 @@
     os_recv :: (descriptor: s32, buffer: *void, count: u64, flags: s32) -> s64 #foreign libc "recv";
     os_sendto :: (descriptor: s32, data: *void, count: u64, flags: s32, address: *void, length: u32) -> s64 #foreign libc "sendto";
     os_recvfrom :: (descriptor: s32, buffer: *void, count: u64, flags: s32, address: *void, length: *u32) -> s64 #foreign libc "recvfrom";
+    #if OS == .MACOS {
+        os_recvmsg :: (descriptor: s32, message: *System_Message, flags: s32) -> s64 #foreign libc "recvmsg";
+    }
     os_shutdown :: (descriptor: s32, how: s32) -> s32 #foreign libc "shutdown";
     os_getsockname :: (descriptor: s32, address: *void, length: *u32) -> s32 #foreign libc "getsockname";
     os_getpeername :: (descriptor: s32, address: *void, length: *u32) -> s32 #foreign libc "getpeername";
     os_setsockopt :: (descriptor: s32, level: s32, name: s32, value: *void, length: u32) -> s32 #foreign libc "setsockopt";
     os_getsockopt :: (descriptor: s32, level: s32, name: s32, value: *void, length: *u32) -> s32 #foreign libc "getsockopt";
 
-    // ioctl, which C declares with a variable argument list; its one pointer
-    // argument is passed as C passes it to a function that takes one.
-    os_ioctl :: (descriptor: s32, command: u64, argument: *s32) -> s32 #foreign libc "ioctl";
+    // ioctl, which C declares with a variable argument list, and which macOS
+    // on arm64 reads its argument from the stack for; Network's is a
+    // pointer to an s32.
+    os_ioctl :: (descriptor: s32, command: u64, ..) -> s32 #foreign libc "ioctl";
 
     os_getaddrinfo :: (node: *u8, service: *u8, hints: *void, result: **void) -> s32 #foreign libc "getaddrinfo";
     os_freeaddrinfo :: (list: *void) #foreign libc "freeaddrinfo";
@@ -65,47 +74,174 @@
     os_poll :: (entries: *System_Poll, count: u64, timeout: s32) -> s32 #foreign libc "poll";
     os_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
 
-    // The system's numbers, under the names the module uses for both
-    // systems. AF_INET6 is 10 here, 23 on Windows; the rest of a sockaddr's
-    // layout is the same.
+    // The system's numbers, under the names the module uses for every
+    // system: those Linux and macOS give the same, and then each one's own.
     AF_INET :: 2;
-    AF_INET6 :: 10;
     SOCK_STREAM :: 1;
     SOCK_DGRAM :: 2;
     SHUTDOWN_READ :: 0;
     SHUTDOWN_WRITE :: 1;
     SHUTDOWN_BOTH :: 2;
-    LEVEL_SOCKET :: 1;
     LEVEL_TCP :: 6;
     LEVEL_IPV6 :: 41;
-    OPTION_REUSE_ADDRESS :: 2;
-    OPTION_BROADCAST :: 6;
-
-    // SO_DOMAIN: the option that gives a socket's address family.
-    OPTION_DOMAIN :: 39;
-    OPTION_KEEP_ALIVE :: 9;
-    OPTION_SEND_BUFFER :: 7;
-    OPTION_RECEIVE_BUFFER :: 8;
-    OPTION_ERROR :: 4;
     OPTION_NO_DELAY :: 1;
-    OPTION_IPV6_ONLY :: 26;
+    #if OS == .MACOS {
+        AF_INET6 :: 30;
+        LEVEL_SOCKET :: 0xffff;
+        OPTION_REUSE_ADDRESS :: 4;
+        OPTION_KEEP_ALIVE :: 8;
+        OPTION_BROADCAST :: 32;
+        OPTION_SEND_BUFFER :: 0x1001;
+        OPTION_RECEIVE_BUFFER :: 0x1002;
+        OPTION_ERROR :: 0x1007;
+        OPTION_IPV6_ONLY :: 27;
+    } else {
+        AF_INET6 :: 10;
+        LEVEL_SOCKET :: 1;
+        OPTION_REUSE_ADDRESS :: 2;
+        OPTION_KEEP_ALIVE :: 9;
+        OPTION_BROADCAST :: 6;
+        OPTION_SEND_BUFFER :: 7;
+        OPTION_RECEIVE_BUFFER :: 8;
+        OPTION_ERROR :: 4;
+        OPTION_IPV6_ONLY :: 26;
+    }
 
     // FIONBIO: the command that turns a descriptor's non-blocking mode on or
     // off.
-    COMMAND_NON_BLOCKING :: 0x5421;
+    #if OS == .MACOS { COMMAND_NON_BLOCKING :: 0x8004667e; } else { COMMAND_NON_BLOCKING :: 0x5421; }
 
-    // MSG_NOSIGNAL: a send to a closed connection gives EPIPE, not SIGPIPE.
-    SEND_NO_SIGNAL :: 0x4000;
+    // A send to a closed connection gives EPIPE, not SIGPIPE: on Linux by
+    // MSG_NOSIGNAL, a flag of each send, and on macOS, which has no such
+    // flag, by SO_NOSIGPIPE, an option of the socket (sys_socket).
+    #if OS == .MACOS {
+        SEND_NO_SIGNAL :: 0;
+        OPTION_NO_SIGPIPE :: 0x1022;
+    } else {
+        SEND_NO_SIGNAL :: 0x4000;
+    }
 
-    // MSG_TRUNC: a receive gives a datagram's real length, even when it was
-    // longer than the buffer and cut.
-    RECEIVE_TRUNCATE :: 0x20;
+    // MSG_TRUNC: on Linux a receive given it gives a datagram's real length,
+    // even when it was longer than the buffer and cut. macOS takes it from no
+    // call: its recvmsg gives it back, among the message's flags, when the
+    // datagram was cut.
+    #if OS == .MACOS { RECEIVE_TRUNCATE :: 0x10; } else { RECEIVE_TRUNCATE :: 0x20; }
 
-    // MSG_DONTWAIT: this call doesn't wait, whatever the socket's mode.
-    DONT_WAIT :: 0x40;
+    #if OS == .MACOS {
+        // struct iovec: where a piece of a message goes, and its room.
+        System_Vector :: struct {
+            base: *void;
+            length: u64;
+        }
 
-    // errno's EINTR.
-    ERRNO_INTERRUPTED :: 4;
+        // struct msghdr, 48 bytes: the sender's sockaddr and its room, the
+        // pieces, no control data, and the flags recvmsg gives back.
+        System_Message :: struct {
+            name: *void;
+            name_length: u32;
+            vectors: *System_Vector;
+            vector_count: s32;
+            control: *void;
+            control_length: u32;
+            flags: s32;
+        }
+    }
+
+    // MSG_DONTWAIT: this call doesn't wait, whatever the socket's mode,
+    // except a send on macOS (sys_stop_waiting).
+    #if OS == .MACOS { DONT_WAIT :: 0x80; } else { DONT_WAIT :: 0x40; }
+
+    // errno's codes that map_system_error names: those the two systems give
+    // the same, and then each one's own.
+    ERRNO_NOT_PERMITTED :: 1;   // EPERM
+    ERRNO_INTERRUPTED :: 4;   // EINTR
+    ERRNO_BAD_DESCRIPTOR :: 9;   // EBADF
+    ERRNO_NO_MEMORY :: 12;   // ENOMEM
+    ERRNO_ACCESS :: 13;   // EACCES
+    ERRNO_FAULT :: 14;   // EFAULT
+    ERRNO_INVALID :: 22;   // EINVAL
+    ERRNO_SYSTEM_FILES :: 23;   // ENFILE
+    ERRNO_PROCESS_FILES :: 24;   // EMFILE
+    ERRNO_PIPE :: 32;   // EPIPE
+    #if OS == .MACOS {
+        ERRNO_WOULD_BLOCK :: 35;   // EAGAIN
+        ERRNO_IN_PROGRESS :: 36;   // EINPROGRESS
+        ERRNO_ALREADY :: 37;   // EALREADY
+        ERRNO_NOT_SOCKET :: 38;   // ENOTSOCK
+        ERRNO_NO_DESTINATION :: 39;   // EDESTADDRREQ
+        ERRNO_MESSAGE_TOO_LONG :: 40;   // EMSGSIZE
+        ERRNO_NO_PROTOCOL :: 43;   // EPROTONOSUPPORT
+        ERRNO_NO_FAMILY :: 47;   // EAFNOSUPPORT
+        ERRNO_ADDRESS_IN_USE :: 48;   // EADDRINUSE
+        ERRNO_NO_ADDRESS :: 49;   // EADDRNOTAVAIL
+        ERRNO_NETWORK_DOWN :: 50;   // ENETDOWN
+        ERRNO_NETWORK_UNREACHABLE :: 51;   // ENETUNREACH
+        ERRNO_NETWORK_RESET :: 52;   // ENETRESET
+        ERRNO_ABORTED :: 53;   // ECONNABORTED
+        ERRNO_RESET :: 54;   // ECONNRESET
+        ERRNO_NO_BUFFERS :: 55;   // ENOBUFS
+        ERRNO_CONNECTED :: 56;   // EISCONN
+        ERRNO_NOT_CONNECTED :: 57;   // ENOTCONN
+        ERRNO_TIMED_OUT :: 60;   // ETIMEDOUT
+        ERRNO_REFUSED :: 61;   // ECONNREFUSED
+        ERRNO_HOST_DOWN :: 64;   // EHOSTDOWN
+        ERRNO_HOST_UNREACHABLE :: 65;   // EHOSTUNREACH
+    } else {
+        ERRNO_WOULD_BLOCK :: 11;   // EAGAIN
+        ERRNO_IN_PROGRESS :: 115;   // EINPROGRESS
+        ERRNO_ALREADY :: 114;   // EALREADY
+        ERRNO_NOT_SOCKET :: 88;   // ENOTSOCK
+        ERRNO_NO_DESTINATION :: 89;   // EDESTADDRREQ
+        ERRNO_MESSAGE_TOO_LONG :: 90;   // EMSGSIZE
+        ERRNO_NO_PROTOCOL :: 93;   // EPROTONOSUPPORT
+        ERRNO_NO_FAMILY :: 97;   // EAFNOSUPPORT
+        ERRNO_ADDRESS_IN_USE :: 98;   // EADDRINUSE
+        ERRNO_NO_ADDRESS :: 99;   // EADDRNOTAVAIL
+        ERRNO_NETWORK_DOWN :: 100;   // ENETDOWN
+        ERRNO_NETWORK_UNREACHABLE :: 101;   // ENETUNREACH
+        ERRNO_NETWORK_RESET :: 102;   // ENETRESET
+        ERRNO_ABORTED :: 103;   // ECONNABORTED
+        ERRNO_RESET :: 104;   // ECONNRESET
+        ERRNO_NO_BUFFERS :: 105;   // ENOBUFS
+        ERRNO_CONNECTED :: 106;   // EISCONN
+        ERRNO_NOT_CONNECTED :: 107;   // ENOTCONN
+        ERRNO_TIMED_OUT :: 110;   // ETIMEDOUT
+        ERRNO_REFUSED :: 111;   // ECONNREFUSED
+        ERRNO_HOST_DOWN :: 112;   // EHOSTDOWN
+        ERRNO_HOST_UNREACHABLE :: 113;   // EHOSTUNREACH
+    }
+
+    // getaddrinfo's own codes (EAI_*, netdb.h) that sys_lookup names:
+    // glibc's are negative, macOS's positive.
+    #if OS == .MACOS {
+        LOOKUP_FLAGS :: 3;   // EAI_BADFLAGS
+        LOOKUP_NO_NAME :: 8;   // EAI_NONAME
+        LOOKUP_AGAIN :: 2;   // EAI_AGAIN
+        LOOKUP_NO_DATA :: 7;   // EAI_NODATA
+        LOOKUP_FAMILY :: 5;   // EAI_FAMILY
+        LOOKUP_KIND :: 10;   // EAI_SOCKTYPE
+        LOOKUP_SERVICE :: 9;   // EAI_SERVICE
+        LOOKUP_ADDRESS_FAMILY :: 1;   // EAI_ADDRFAMILY
+        LOOKUP_MEMORY :: 6;   // EAI_MEMORY
+        LOOKUP_SYSTEM :: 11;   // EAI_SYSTEM
+        LOOKUP_OVERFLOW :: 14;   // EAI_OVERFLOW
+    } else {
+        LOOKUP_FLAGS :: -1;   // EAI_BADFLAGS
+        LOOKUP_NO_NAME :: -2;   // EAI_NONAME
+        LOOKUP_AGAIN :: -3;   // EAI_AGAIN
+        LOOKUP_NO_DATA :: -5;   // EAI_NODATA
+        LOOKUP_FAMILY :: -6;   // EAI_FAMILY
+        LOOKUP_KIND :: -7;   // EAI_SOCKTYPE
+        LOOKUP_SERVICE :: -8;   // EAI_SERVICE
+        LOOKUP_ADDRESS_FAMILY :: -9;   // EAI_ADDRFAMILY
+        LOOKUP_MEMORY :: -10;   // EAI_MEMORY
+        LOOKUP_SYSTEM :: -11;   // EAI_SYSTEM
+        LOOKUP_OVERFLOW :: -12;   // EAI_OVERFLOW
+    }
+
+    // Where struct addrinfo holds ai_addr, in 8-byte words: macOS has
+    // ai_canonname before it, and glibc after it.
+    #if OS == .MACOS { ADDRINFO_ADDRESS_WORD :: 4; } else { ADDRINFO_ADDRESS_WORD :: 3; }
 
     // struct pollfd: a descriptor, the events wanted and the events poll
     // found, 8 bytes.
@@ -115,15 +251,17 @@
         returned: s16;
     }
 
-    // poll's events, under the names the module uses for both systems:
-    // POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL and POLLRDHUP, which is
-    // asked for always (see the header).
+    // poll's events, under the names the module uses for every system:
+    // POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL and the one that finds a
+    // peer's end of writing, which is asked for always (see the header):
+    // Linux's POLLRDHUP, and on macOS POLLHUP, which it gives for a peer's
+    // end only to an entry that asks for it or for POLLIN.
     POLL_READ :: 0x1;
     POLL_WRITE :: 0x4;
     POLL_ERROR :: 0x8;
     POLL_HANG_UP :: 0x10;
     POLL_INVALID :: 0x20;
-    POLL_PEER_CLOSED :: 0x2000;
+    #if OS == .MACOS { POLL_PEER_CLOSED :: 0x10; } else { POLL_PEER_CLOSED :: 0x2000; }
 
     // poll reports a failed connect itself: a wait is never cut into
     // pieces to look for one (system_windows.rig says why Windows does).
@@ -134,7 +272,7 @@
         seconds: s64;
         nanoseconds: s64;
     }
-    CLOCK_MONOTONIC :: 1;
+    #if OS == .MACOS { CLOCK_MONOTONIC :: 6; } else { CLOCK_MONOTONIC :: 1; }
 
     // Not a descriptor.
     INVALID_SYSTEM_SOCKET :: -1;
@@ -143,7 +281,7 @@
     // net_last_system_error).
     last_other_error: s32 = 0;
 
-    // Linux needs nothing started.
+    // Neither system needs anything started.
     ensure_started :: () -> bool {
         return true;
     }
@@ -156,19 +294,20 @@
     // errno's code as a Net_Error. A code with no name here is OTHER, and is
     // kept for net_last_system_error.
     map_system_error :: (code: s32) -> Net_Error {
-        if code == 11 || code == 115 || code == 114 { return .WOULD_BLOCK; }   // EAGAIN, EINPROGRESS, EALREADY
-        if code == 110 || code == 102 { return .TIMED_OUT; }   // ETIMEDOUT, ENETRESET (see the header)
-        if code == 111 { return .REFUSED; }                   // ECONNREFUSED
-        if code == 104 || code == 32 { return .RESET; }       // ECONNRESET, EPIPE
-        if code == 103 { return .ABORTED; }                   // ECONNABORTED
-        if code == 107 || code == 89 { return .NOT_CONNECTED; }   // ENOTCONN, EDESTADDRREQ
-        if code == 98 { return .ADDRESS_IN_USE; }             // EADDRINUSE
-        if code == 99 || code == 97 { return .ADDRESS_NOT_AVAILABLE; }   // EADDRNOTAVAIL, EAFNOSUPPORT
-        if code == 100 || code == 101 || code == 112 || code == 113 { return .UNREACHABLE; }   // ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
-        if code == 90 { return .MESSAGE_TOO_LONG; }           // EMSGSIZE
-        if code == 13 || code == 1 { return .ACCESS_DENIED; } // EACCES, EPERM
-        if code == 24 || code == 23 || code == 105 || code == 12 { return .NO_RESOURCES; }   // EMFILE, ENFILE, ENOBUFS, ENOMEM
-        if code == 9 || code == 22 || code == 88 || code == 14 || code == 93 || code == 106 { return .INVALID; }   // EBADF, EINVAL, ENOTSOCK, EFAULT, EPROTONOSUPPORT, EISCONN
+        if code == ERRNO_WOULD_BLOCK || code == ERRNO_IN_PROGRESS || code == ERRNO_ALREADY { return .WOULD_BLOCK; }
+        if code == ERRNO_TIMED_OUT || code == ERRNO_NETWORK_RESET { return .TIMED_OUT; }   // see the header
+        if code == ERRNO_REFUSED { return .REFUSED; }
+        if code == ERRNO_RESET || code == ERRNO_PIPE { return .RESET; }
+        if code == ERRNO_ABORTED { return .ABORTED; }
+        if code == ERRNO_NOT_CONNECTED || code == ERRNO_NO_DESTINATION { return .NOT_CONNECTED; }
+        if code == ERRNO_ADDRESS_IN_USE { return .ADDRESS_IN_USE; }
+        if code == ERRNO_NO_ADDRESS || code == ERRNO_NO_FAMILY { return .ADDRESS_NOT_AVAILABLE; }
+        if code == ERRNO_NETWORK_DOWN || code == ERRNO_NETWORK_UNREACHABLE || code == ERRNO_HOST_DOWN || code == ERRNO_HOST_UNREACHABLE { return .UNREACHABLE; }
+        if code == ERRNO_MESSAGE_TOO_LONG { return .MESSAGE_TOO_LONG; }
+        if code == ERRNO_ACCESS || code == ERRNO_NOT_PERMITTED { return .ACCESS_DENIED; }
+        if code == ERRNO_PROCESS_FILES || code == ERRNO_SYSTEM_FILES || code == ERRNO_NO_BUFFERS || code == ERRNO_NO_MEMORY { return .NO_RESOURCES; }
+        if code == ERRNO_BAD_DESCRIPTOR || code == ERRNO_INVALID || code == ERRNO_NOT_SOCKET ||
+           code == ERRNO_FAULT || code == ERRNO_NO_PROTOCOL || code == ERRNO_CONNECTED { return .INVALID; }
         last_other_error = code;
         return .OTHER;
     }
@@ -179,10 +318,28 @@
     }
 
     // A new socket of family (AF_INET or AF_INET6) and kind (SOCK_STREAM or
-    // SOCK_DGRAM). An IPv6 socket is made IPv6 only, as on Windows.
+    // SOCK_DGRAM). An IPv6 socket is made IPv6 only, as on Windows, and on
+    // macOS every socket is told to raise no SIGPIPE, which one it accepts
+    // takes from it, and a datagram one that it may send the largest
+    // datagram there is, as the other systems let it: macOS sends none
+    // longer than its send buffer, 9216 bytes unless it is told.
     sys_socket :: (family: s32, kind: s32) -> SYSTEM_SOCKET, Net_Error {
         handle := os_socket(family, kind, 0);
         if handle < 0 { return INVALID_SYSTEM_SOCKET, last_error(); }
+        #if OS == .MACOS {
+            quiet := sys_set_option(handle, LEVEL_SOCKET, OPTION_NO_SIGPIPE, 1);
+            if quiet != .NONE {
+                os_close(handle);
+                return INVALID_SYSTEM_SOCKET, quiet;
+            }
+            if kind == SOCK_DGRAM {
+                room := sys_set_option(handle, LEVEL_SOCKET, OPTION_SEND_BUFFER, cast(s32) MAX_DATAGRAM);
+                if room != .NONE {
+                    os_close(handle);
+                    return INVALID_SYSTEM_SOCKET, room;
+                }
+            }
+        }
         if family == AF_INET6 {
             error := sys_set_option(handle, LEVEL_IPV6, OPTION_IPV6_ONLY, 1);
             if error != .NONE {
@@ -243,12 +400,30 @@
         return .NONE;
     }
 
+    // Around a send that must not wait, on a blocking socket: macOS's send
+    // and sendto take MSG_DONTWAIT and wait all the same, so there the
+    // socket is non-blocking for the call. Linux's heed the flag, and
+    // nothing is done.
+    sys_stop_waiting :: (handle: SYSTEM_SOCKET) -> Net_Error {
+        #if OS == .MACOS { return sys_set_blocking(handle, false); }
+        return .NONE;
+    }
+
+    sys_wait_again :: (handle: SYSTEM_SOCKET) {
+        #if OS == .MACOS { sys_set_blocking(handle, true); }
+    }
+
     // Sends up to count bytes of data: how many went, which may be fewer.
     // A connection the peer has closed gives RESET, with no SIGPIPE. With
     // wait false it doesn't wait: WOULD_BLOCK when the system takes nothing.
     sys_send :: (handle: SYSTEM_SOCKET, data: *void, count: int, wait: bool = true) -> int, Net_Error {
         flags: s32 = SEND_NO_SIGNAL;
-        if !wait { flags |= DONT_WAIT; }
+        if !wait {
+            stopped := sys_stop_waiting(handle);
+            if stopped != .NONE { return 0, stopped; }
+            flags |= DONT_WAIT;
+        }
+        defer if !wait { sys_wait_again(handle); }
         while true {
             sent := os_send(handle, data, cast(u64) count, flags);
             if sent >= 0 { return cast(int) sent, .NONE; }
@@ -274,11 +449,13 @@
     }
 
     // The system's number of the address family socket was made with
-    // (AF_INET or AF_INET6), or why it can't be said.
+    // (AF_INET or AF_INET6), or why it can't be said. Its own name has it,
+    // bound or not.
     sys_family :: (handle: SYSTEM_SOCKET) -> s32, Net_Error {
-        family: s32 = 0;
-        error := sys_get_option(handle, LEVEL_SOCKET, OPTION_DOMAIN, *family);
-        return family, error;
+        storage: Sockaddr;
+        length: s32 = 128;
+        error := sys_name(handle, *storage, *length, false);
+        return cast(s32) sockaddr_family(*storage), error;
     }
 
     // A connected datagram socket reports its peer's unreachable port by
@@ -294,7 +471,12 @@
     // doesn't wait.
     sys_send_to :: (handle: SYSTEM_SOCKET, data: *void, count: int, address: *void, length: s32, wait: bool = true) -> int, Net_Error {
         flags: s32 = SEND_NO_SIGNAL;
-        if !wait { flags |= DONT_WAIT; }
+        if !wait {
+            stopped := sys_stop_waiting(handle);
+            if stopped != .NONE { return 0, stopped; }
+            flags |= DONT_WAIT;
+        }
+        defer if !wait { sys_wait_again(handle); }
         while true {
             sent := os_sendto(handle, data, cast(u64) count, flags, address, cast(u32) length);
             if sent >= 0 { return cast(int) sent, .NONE; }
@@ -307,18 +489,33 @@
     // Receives one datagram of up to count bytes into buffer, writing the
     // sender's sockaddr to address, whose room is at length: how many bytes
     // it kept. A datagram longer than count is cut, and the call says
-    // MESSAGE_TOO_LONG, with the count it kept (MSG_TRUNC tells the real
-    // length). With wait false it doesn't wait.
+    // MESSAGE_TOO_LONG, with the count it kept (MSG_TRUNC tells, each
+    // system its way). With wait false it doesn't wait.
     sys_receive_from :: (handle: SYSTEM_SOCKET, buffer: *void, count: int, address: *void, length: *s32, wait: bool = true) -> int, Net_Error {
         room := length.*;
-        flags: s32 = RECEIVE_TRUNCATE;
-        if !wait { flags |= DONT_WAIT; }
+        flags: s32 = 0;
+        if !wait { flags = DONT_WAIT; }
         while true {
-            wide: u32 = cast(u32) room;
-            got := os_recvfrom(handle, buffer, cast(u64) count, flags, address, *wide);
-            length.* = cast(s32) wide;
+            #if OS == .MACOS {
+                vector: System_Vector;
+                vector.base = buffer;
+                vector.length = cast(u64) count;
+                message: System_Message;
+                message.name = address;
+                message.name_length = cast(u32) room;
+                message.vectors = *vector;
+                message.vector_count = 1;
+                got := os_recvmsg(handle, *message, flags);
+                length.* = cast(s32) message.name_length;
+                cut := (message.flags & RECEIVE_TRUNCATE) != 0;
+            } else {
+                wide: u32 = cast(u32) room;
+                got := os_recvfrom(handle, buffer, cast(u64) count, flags | RECEIVE_TRUNCATE, address, *wide);
+                length.* = cast(s32) wide;
+                cut := got > count;
+            }
             if got >= 0 {
-                if got > count { return count, .MESSAGE_TOO_LONG; }
+                if cut { return count, .MESSAGE_TOO_LONG; }
                 return cast(int) got, .NONE;
             }
             if system_error() == ERRNO_INTERRUPTED { continue; }
@@ -344,7 +541,14 @@
             result = os_getsockname(handle, address, *wide);
         }
         length.* = cast(s32) wide;
-        if result != 0 { return last_error(); }
+        if result != 0 {
+            // macOS's getpeername gives EINVAL for a socket whose connection
+            // is over, both directions down, where Linux gives ENOTCONN.
+            #if OS == .MACOS {
+                if peer && system_error() == ERRNO_INVALID { return .NOT_CONNECTED; }
+            }
+            return last_error();
+        }
         return .NONE;
     }
 
@@ -373,17 +577,133 @@
     // Waits up to timeout_ms (-1: no limit) for an entry's events, writing
     // what each found to its returned: NONE, with every returned 0 when the
     // time ran out or a signal came (EINTR; poll.rig waits again for the
-    // time left), or why it couldn't wait. count is at most what an s32
+    // time left, as it does when macOS's piece of the wait ends), or why it
+    // couldn't wait. count is at most what an s32
     // holds (poll.rig makes sure).
     sys_poll :: (entries: *System_Poll, count: int, timeout_ms: s32) -> Net_Error {
         for i: 0..count - 1 { entries[i].returned = 0; }
-        if os_poll(entries, cast(u64) count, timeout_ms) < 0 {
-            code := system_error();
-            for i: 0..count - 1 { entries[i].returned = 0; }
-            if code == ERRNO_INTERRUPTED { return .NONE; }
-            return map_system_error(code);
+        limit := timeout_ms;
+        #if OS == .MACOS {
+            joined := join_repeated(entries, count);
+            if (limit < 0 || limit > HANG_UP_CHECK_MS) && any_not_reading(entries, count) { limit = HANG_UP_CHECK_MS; }
         }
+        found := os_poll(entries, cast(u64) count, limit);
+        code: s32 = 0;
+        if found < 0 {
+            code = system_error();
+            for i: 0..count - 1 { entries[i].returned = 0; }
+        }
+        #if OS == .MACOS {
+            if found > 0 {
+                for i: 0..count - 1 { tell_apart_hang_up(*entries[i]); }
+            }
+            if joined { part_repeated(entries, count); }
+        }
+        if found < 0 && code != ERRNO_INTERRUPTED { return map_system_error(code); }
         return .NONE;
+    }
+
+    #if OS == .MACOS {
+        // macOS's poll answers only the last of the entries that name one
+        // descriptor, and gives EINVAL for more entries than the program may
+        // have descriptors open. So the last entry of each descriptor asks
+        // for what all of its entries want, and the others are passed over,
+        // their handle made negative (-2 - handle, which part_repeated turns
+        // back). An entry's returned is read by what its own item wants, so
+        // one that asked for more says no more to it. True when a descriptor
+        // was in more than one entry.
+        //
+        // Most calls repeat none, and are told so by one bit for each
+        // descriptor below JOIN_BITS; every pair of entries is compared only
+        // when a bit was set already, or a descriptor is above them.
+        JOIN_BITS :: 8192;
+        join_repeated :: (entries: *System_Poll, count: int) -> bool {
+            if count < 2 { return false; }
+            seen: [128]u64;
+            repeated := false;
+            for i: 0..count - 1 {
+                handle := cast(int) entries[i].handle;
+                if handle < 0 { continue; }
+                if handle >= JOIN_BITS {
+                    repeated = true;
+                    break;
+                }
+                bit := cast(u64) 1 << cast(u64) (handle & 63);
+                if (seen[handle >> 6] & bit) != 0 {
+                    repeated = true;
+                    break;
+                }
+                seen[handle >> 6] |= bit;
+            }
+            if !repeated { return false; }
+
+            joined := false;
+            for i: 0..count - 2 {
+                handle := entries[i].handle;
+                if handle < 0 { continue; }
+                for j: i + 1..count - 1 {
+                    if entries[j].handle != handle { continue; }
+                    entries[j].events |= entries[i].events;
+                    entries[i].handle = -2 - handle;
+                    joined = true;
+                    break;
+                }
+            }
+            return joined;
+        }
+
+        // The longest piece a wait is cut into while an entry in it doesn't
+        // ask to read. macOS's poll sleeps on when the peer's end comes to
+        // such an entry after data that wasn't read, but finds the end when
+        // it is called again.
+        HANG_UP_CHECK_MS :: 100;
+
+        any_not_reading :: (entries: *System_Poll, count: int) -> bool {
+            for i: 0..count - 1 {
+                if entries[i].handle >= 0 && (cast(int) entries[i].events & POLL_READ) == 0 { return true; }
+            }
+            return false;
+        }
+
+        // Gives the entries join_repeated had passed over their handles
+        // back, and what the last entry of the same descriptor found. An
+        // entry left out of the wait (INVALID_SYSTEM_SOCKET, -1) is none of
+        // them, and stays as it is.
+        part_repeated :: (entries: *System_Poll, count: int) {
+            for i: 0..count - 1 {
+                k := count - 1 - i;
+                if entries[k].handle >= INVALID_SYSTEM_SOCKET { continue; }
+                handle := -2 - entries[k].handle;
+                for j: k + 1..count - 1 {
+                    if entries[j].handle != handle { continue; }
+                    entries[k].handle = handle;
+                    entries[k].returned = entries[j].returned;
+                    break;
+                }
+            }
+        }
+
+        // macOS's POLLHUP is for either direction, the peer's end or this
+        // side's own writing shut down, and with it poll says neither
+        // POLLOUT nor, for this side's, POLLIN. So an entry that asked to
+        // write and found it is asked again, each direction by itself and
+        // without waiting: POLLHUP is then the peer's end, and a write that
+        // has room, or that would fail at once, is POLLOUT.
+        tell_apart_hang_up :: (entry: *System_Poll) {
+            returned := cast(int) entry.returned;
+            if (returned & POLL_HANG_UP) == 0 || (cast(int) entry.events & POLL_WRITE) == 0 { return; }
+            reading: System_Poll;
+            reading.handle = entry.handle;
+            reading.events = cast(s16) (cast(int) entry.events & ~POLL_WRITE);
+            if os_poll(*reading, 1, 0) < 0 { return; }
+            writing: System_Poll;
+            writing.handle = entry.handle;
+            writing.events = POLL_WRITE;
+            if os_poll(*writing, 1, 0) < 0 { return; }
+            returned = cast(int) reading.returned;
+            if writing.returned != 0 { returned |= POLL_WRITE; }
+            entry.returned = cast(s16) returned;
+        }
     }
 
     // Whether the socket is connected: a connect in progress is not
@@ -423,11 +743,12 @@
         list: *void = null;
         code := os_getaddrinfo(*name[0], null, *hints[0], *list);
         if code != 0 {
-            if code == -2 || code == -5 || code == -9 { return .NOT_FOUND; }   // EAI_NONAME, EAI_NODATA, EAI_ADDRFAMILY
-            if code == -3 { return .UNREACHABLE; }                // EAI_AGAIN: the resolver can't be reached for now
-            if code == -10 { return .NO_RESOURCES; }              // EAI_MEMORY
-            if code == -11 { return last_error(); }               // EAI_SYSTEM: errno has it
-            if code == -1 || code == -6 || code == -7 || code == -8 || code == -12 { return .INVALID; }   // EAI_BADFLAGS, _FAMILY, _SOCKTYPE, _SERVICE, _OVERFLOW
+            if code == LOOKUP_NO_NAME || code == LOOKUP_NO_DATA || code == LOOKUP_ADDRESS_FAMILY { return .NOT_FOUND; }
+            if code == LOOKUP_AGAIN { return .UNREACHABLE; }      // the resolver can't be reached for now
+            if code == LOOKUP_MEMORY { return .NO_RESOURCES; }
+            if code == LOOKUP_SYSTEM { return last_error(); }     // errno has it
+            if code == LOOKUP_FLAGS || code == LOOKUP_FAMILY || code == LOOKUP_KIND ||
+               code == LOOKUP_SERVICE || code == LOOKUP_OVERFLOW { return .INVALID; }
             last_other_error = code;
             return .OTHER;                                        // EAI_FAIL and the rest
         }
@@ -443,13 +764,14 @@
     }
 
     // Copies the entry's sockaddr (ai_addrlen, a socklen_t at byte 16, bytes
-    // of the one ai_addr, the pointer at byte 24, points to) to storage,
-    // which holds 128 bytes: false for one that is not 1 to 128 bytes long.
+    // of the one ai_addr, the pointer at ADDRINFO_ADDRESS_WORD, points to)
+    // to storage, which holds 128 bytes: false for one that is not 1 to 128
+    // bytes long.
     sys_lookup_entry :: (node: *void, storage: *void) -> bool {
         words := cast(*u64) node;
         length := words[2] & 0xffffffff;
         if length < 1 || length > 128 { return false; }
-        copy_memory(storage, cast(*void) words[3], cast(int) length);
+        copy_memory(storage, cast(*void) words[ADDRINFO_ADDRESS_WORD], cast(int) length);
         return true;
     }
 
