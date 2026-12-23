@@ -705,7 +705,7 @@ static u64 le_u32(String bytes, u64 at) {
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
 // one past its end: a DLL's name in a PE file, a library's in an ELF one,
 // a long symbol's name in a COFF object's string table.
-static String zero_ended_string(String bytes, u64 at) {
+[[maybe_unused]] static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
     while ((s64)at + count < bytes.count && bytes.data[at + count]) count++;
@@ -2121,6 +2121,7 @@ TEST(linux_arguments_are_the_bytes_given) {
     arena_free(&a);
 }
 
+#ifndef __APPLE__
 // True when `bytes` is a 64-bit little-endian ELF file: "\x7F" "ELF", then
 // ELFCLASS64 (2) and ELFDATA2LSB (1).
 static bool is_elf64(String bytes) {
@@ -2209,6 +2210,8 @@ TEST(linux_names_only_the_dynamic_loader_exports_link) {
     array_free(&needed);
     arena_free(&a);
 }
+
+#endif
 
 TEST(linux_pthread_atfork_handlers_run) {
     // POSIX's fork handlers, which a program links from Rig's runtime (spec

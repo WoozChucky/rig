@@ -1,5 +1,6 @@
 // Dynamic's tests: a library every system the module is for already has,
-// kernel32.dll on Windows and libm.so.6 on Linux, loaded, and one of its
+// kernel32.dll on Windows, libm.so.6 on Linux and libm.dylib on macOS, which
+// has no file but is found by its name, loaded, and one of its
 // functions called through the symbol the module gives; the failures: a
 // library or a symbol that isn't there, a library that isn't loaded, an empty
 // path and one with a zero byte in it; and the error text, which is the last
@@ -14,6 +15,9 @@
 #if OS == .WINDOWS {
     PRESENT_LIBRARY :: "kernel32.dll";
     PRESENT_SYMBOL :: "GetCurrentProcessId";
+} else #if OS == .MACOS {
+    PRESENT_LIBRARY :: "libm.dylib";
+    PRESENT_SYMBOL :: "sqrt";
 } else {
     PRESENT_LIBRARY :: "libm.so.6";
     PRESENT_SYMBOL :: "sqrt";
@@ -21,8 +25,8 @@
 
 // Loads a library the systems already have and calls one exported function of
 // it through a symbol the module gives: kernel32's GetCurrentProcessId, a
-// number above 0, on Windows, and libm's sqrt, whose sqrt(144) is 12, on
-// Linux. This is the whole point of the module: a library loaded at run time,
+// number above 0, on Windows, and libm's sqrt, whose sqrt(144) is 12,
+// elsewhere. This is the whole point of the module: a library loaded at run time,
 // a symbol found in it, cast to a procedure type and called.
 test_loads_a_library_and_calls_a_symbol :: (t: *Test_State) #test {
     #if OS == .WINDOWS {
@@ -36,7 +40,7 @@ test_loads_a_library_and_calls_a_symbol :: (t: *Test_State) #test {
         expect(t, pid > 0);
         expect(t, library_unload(lib));
     } else {
-        lib, ok := library_load("libm.so.6");
+        lib, ok := library_load(PRESENT_LIBRARY);
         expect(t, ok);
         expect(t, lib.handle != null);
         raw := library_symbol(lib, "sqrt");
@@ -50,7 +54,7 @@ test_loads_a_library_and_calls_a_symbol :: (t: *Test_State) #test {
 
 // A library that isn't there: the load fails and gives a library that isn't
 // loaded, and the error text after it says why — the system's message for the
-// error code the failed load set, on Windows, and dlerror's text, on Linux.
+// error code the failed load set, on Windows, and dlerror's text elsewhere.
 test_load_of_a_library_that_is_not_there_fails :: (t: *Test_State) #test {
     lib, ok := library_load("rig_no_such_library");
     expect(t, !ok);
@@ -58,6 +62,22 @@ test_load_of_a_library_that_is_not_there_fails :: (t: *Test_State) #test {
     err := library_error();
     expect(t, err.count > 0);
     free(err.data);
+}
+
+// A file that is there but is no library: the load fails as for one that
+// isn't there, and the error text says why.
+test_load_of_a_file_that_is_no_library :: (t: *Test_State) #test {
+    path := ".build/not_a_library.tmp";   // rig test made .build
+    expect(t, write_entire_file(path, "not a library"));
+    lib, ok := library_load(path);
+    expect(t, !ok);
+    expect(t, lib.handle == null);
+    err := library_error();
+    expect(t, err.count > 0);
+    // Its text may have several lines, on macOS, but no line break at its end.
+    if err.count > 0 { expect(t, err[err.count - 1] != 10); }
+    free(err.data);
+    expect(t, delete_file(path));
 }
 
 // A symbol a loaded library hasn't: the module gives null, which is what Rig
@@ -70,7 +90,7 @@ test_missing_symbol_gives_null :: (t: *Test_State) #test {
         expect(t, library_symbol(lib, "no_such_function_in_kernel32") == null);
         expect(t, library_unload(lib));
     } else {
-        lib, ok := library_load("libm.so.6");
+        lib, ok := library_load(PRESENT_LIBRARY);
         expect(t, ok);
         expect(t, library_symbol(lib, "no_such_symbol_in_libm") == null);
         expect(t, library_unload(lib));
@@ -180,9 +200,9 @@ test_a_refused_call_leaves_no_older_error :: (t: *Test_State) #test {
     }
 }
 
-// An empty path names no library. Linux's dlopen would take it as the
+// An empty path names no library. dlopen would take it as the
 // program itself, and Windows' LoadLibraryW refuses it; the module refuses
-// it on both.
+// it on every system.
 test_load_refuses_an_empty_path :: (t: *Test_State) #test {
     lib, ok := library_load("");
     expect(t, !ok);

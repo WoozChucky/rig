@@ -220,8 +220,8 @@
 // stdout NAME/expected.build.out (what the top-level #runs print while
 // compiling, the build program's and then each workspace's, and no report:
 // --quiet, as for tests/run), and its stderr NAME/expected.err, or the
-// host's NAME/expected.windows.err or expected.linux.err (its placeholders
-// as above), each empty when there's none.
+// host's NAME/expected.windows.err, expected.linux.err or expected.macos.err
+// (its placeholders as above), each empty when there's none.
 // NAME/expected.programs names the executables rig must build, one a line,
 // without the host's suffix (.exe on Windows): each is run in the copy, and
 // must exit 0, write nothing to stderr, and print NAME/PROGRAM.out. Without
@@ -293,17 +293,18 @@
 // modules/, and the C its libraries are built from (library_case_test). It's
 // copied to .build/tests/libraries/NAME (emptied first). A case whose
 // program calls its C through bindings rig bindings writes (spec 10.10) has
-// NAME/bindings: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
-// WORDS...` run in the copy first, on that host alone when it has the
-// prefix, as a header whose bindings differ between the systems is bound
+// NAME/bindings: each line, `[windows:|linux:|macos:] WORDS...`, is
+// `RIG bindings WORDS...` run in the copy first, on that host alone when it
+// has the prefix, as a header whose bindings differ between the systems is bound
 // on each into a file of its own (bindings_per_platform); it must exit 0
 // and print nothing, and the file after its -o, written over the copy's,
 // must be the one NAME commits at that path, @VERSION@ in it standing for
 // the VERSION file's line, so the program is built with the bindings
 // written now, which are the ones committed (case_bindings_test). Then
 // `RIG check main.rig` runs there before any library is built, which must
-// print NAME/expected.check.err (or the host's, expected.windows.check.err
-// or expected.linux.check.err) and exit 1, or print nothing and exit 0: a
+// print NAME/expected.check.err (or the host's, expected.windows.check.err,
+// expected.linux.check.err or expected.macos.check.err, which macOS looks
+// for before Linux's) and exit 1, or print nothing and exit 0: a
 // check needs no library's files, but the dynamic one an expression #run
 // calls into (run_constant). Then each line of NAME/libraries,
 // `PATH KIND SOURCE.c [soname=NAME] [stack-protector]`, PATH and SOURCE
@@ -312,19 +313,21 @@
 // DIR/libBASE.a, dynamic into PATH.dll (with its PDB, and /noimplib, linked
 // with RIG's rig_runtime.lib too, last, for a DLL's stack protector and
 // thread-local storage, as a test's own C's library is) or DIR/libBASE.so
-// (-soname NAME with soname=, which Windows ignores), both into both, and
+// (-soname NAME with soname=, which Windows and macOS ignore; libBASE.dylib
+// on macOS), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
 // it, as Visual Studio's linker does. A line that says stack-protector
 // has its C compiled with the stack protector (-fstack-protector-strong,
 // what clang-cl's /GS turns on).
-// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0, is
+// Then each line I of NAME/builds, `[windows:|linux:|macos:] FLAGS... :
+// COPIED...`, those for this host alone (line_is_for_host), counted from 0, is
 // `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`. rig
 // makes the program's directory, out/I or PROGRAM's, when it isn't there. The
 // build must exit 0, print NAME/expected.build.out and nothing on stderr, and
 // leave next to the program the dynamic libraries COPIED names by their base
 // names (greet: greet.dll on Windows, the soname= of its line or else
-// libgreet.so on Linux) and no other .dll or .so; the program, run by its
+// libgreet.so on Linux, libgreet.dylib on macOS) and no other library; the program, run by its
 // absolute path from the repository's root, so only its own directory can hold
 // its libraries, must print NAME/expected.out and exit with NAME/expected.exit
 // (0 without one). A case with a debugger script, NAME/debug.gdb and
@@ -337,9 +340,9 @@
 // being the build's line in `builds`, from 0, for what tells the builds
 // apart (case_debug_test); a debugger that can't be started skips that step,
 // SKIP and counted, but the rest of the case is tested. A case with an error
-// file, NAME/expected.err or the host's expected.windows.err or
-// expected.linux.err, has one build, which must exit 1, print it on stderr
-// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
+// file, NAME/expected.err or the host's expected.windows.err,
+// expected.linux.err or expected.macos.err, has one build, which must exit
+// 1, print it on stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
 // file, write_directory_message) and nothing on stdout, and make no program,
 // unless the error is a copy beside it that failed ("rig: error: cannot copy
@@ -997,10 +1000,12 @@
 #ifdef _WIN32
 static const char *EXE = ".exe";
 static const char *OBJ = ".obj";
+static const char *DYNAMIC_EXTENSION = ".dll";  // a dynamic library's
 static const char *DEBUGGER = "cdb";
 #else
 static const char *EXE = "";
 static const char *OBJ = ".o";
+static const char *DYNAMIC_EXTENSION = HOST_IS_MACOS ? ".dylib" : ".so";  // a dynamic library's
 static const char *DEBUGGER = "gdb";
 #endif
 
@@ -1723,6 +1728,30 @@ static String macos_sdk_for_tests(Arena *a, String *sdk, String *version) {
     lsp_unlock(runner_lock);
     return result;
 }
+
+// The object `object` linked into the dylib `library` by ld64.lld, the
+// linker beside rig, against libSystem, with the install name `install_name`,
+// by which a program linked with it finds it. {} when it's made, otherwise
+// why not.
+static String link_dylib(Arena *a, String rig, String object, String install_name, String library) {
+    String sdk = {}, version = {};
+    String why = macos_sdk_for_tests(a, &sdk, &version);
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, load_path(a, rig, str("ld64.lld"), HOST_IS_WINDOWS));
+    const char *flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+    array_add(&argv, version);
+    array_add(&argv, str("-syslibroot"));
+    array_add(&argv, sdk);
+    array_add(&argv, str("-install_name"));
+    array_add(&argv, install_name);
+    array_add(&argv, str("-o"));
+    array_add(&argv, library);
+    array_add(&argv, object);
+    array_add(&argv, str("-lSystem"));
+    return c_build_step(a, "ld64.lld", argv);
+}
 #endif
 
 // The pinned clang (find_clang) in *clang, to build the C at `source` with.
@@ -1744,8 +1773,8 @@ static String clang_for(Arena *a, String source, String *clang) {
 // wrote).
 static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library,
                         bool stack_protector) {
-    Array<String> argv = {};
 #ifdef _WIN32
+    Array<String> argv = {};
     Array<String> compile = c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled);
     if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
     String why = c_build_step(a, "clang", compile);
@@ -1767,6 +1796,11 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
     String why = c_build_step(a, "clang", compile);
     if (why.count) return why;
+#ifdef __APPLE__
+    // It's loaded by its path, never linked with, so any install name does.
+    return link_dylib(a, rig, compiled, library, library);
+#else
+    Array<String> argv = {};
     array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
     array_add(&argv, str("-shared"));
     array_add(&argv, str("-o"));
@@ -1774,12 +1808,13 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     array_add(&argv, compiled);
     return c_build_step(a, "ld.lld", argv);
 #endif
+#endif
 }
 
 // Builds DIR/NAME.c (tests/run's, a project's tests/), when there is one,
 // with the pinned clang: into *object, OUT/NAME_c.obj or .o, for rig
 // build's --link, when object isn't null; into *library, OUT/NAME_c.dll or
-// libNAME_c.so, for bin/unit-tests --interpret's --c-library, when library
+// libNAME_c.so (.dylib on macOS), for bin/unit-tests --interpret's --c-library, when library
 // isn't null (by way of NAME_c_library.obj or .o). Each run of the test
 // builds what it needs, so a failed build fails both, each with the
 // reason. False when there's no NAME.c ({} in why) or a step failed (why
@@ -1803,7 +1838,8 @@ static bool build_test_c(Arena *a, String rig, const Program_Dir *place, String 
 #ifdef _WIN32
         *library = string_printf(a, STR_FMT "/" STR_FMT "_c.dll", STR_ARG(place->out), STR_ARG(name));
 #else
-        *library = string_printf(a, STR_FMT "/lib" STR_FMT "_c.so", STR_ARG(place->out), STR_ARG(name));
+        *library =
+            string_printf(a, STR_FMT "/lib" STR_FMT "_c%s", STR_ARG(place->out), STR_ARG(name), DYNAMIC_EXTENSION);
 #endif
         *why = c_library(a, rig, clang, source, compiled, *library, false);
         if (why->count) return false;
@@ -3718,7 +3754,7 @@ static String tls_callbacks_test(Arena *a, String rig) {
 // bin/unit-tests --interpret of a program whose top-level #run prints
 // "kept" and then calls C compiled with the stack protector that overruns
 // an array of 64 by 16 bytes, smashing its frame's cookie, in a
-// --c-library library, .build/tests/c-link/smash.dll or libsmash.so
+// --c-library library, .build/tests/c-link/smash.dll or libsmash.so (.dylib on macOS)
 // (c_library), "lost" never printed (spec 10.8). On Windows the DLL is
 // linked with rig_runtime.lib, so it has a cookie of its own that the
 // system set as the compiler loaded it, and the check ends the compiler
@@ -3729,7 +3765,10 @@ static String tls_callbacks_test(Arena *a, String rig) {
 // smashing detected ***" on stderr and calls abort, a crash, before which
 // the compiler's streams are flushed: "kept" comes out there too, and the
 // status is SIGABRT's, the core dump turned off as in
-// c_stack_overflow_test.
+// c_stack_overflow_test. On macOS the check is libSystem's
+// __stack_chk_fail, which ends the process with SIGABRT too, but says
+// nothing on stderr and runs no handler, so nothing is flushed: stdout is
+// empty.
 static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String why = {};
     String smash_c = c_link_file(a, "smash.c",
@@ -3763,11 +3802,8 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String clang = {};
     why = clang_for(a, smash_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/smash.dll");
-#else
-    String library = str(".build/tests/c-link/libsmash.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%ssmash%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, smash_c, string_printf(a, ".build/tests/c-link/smash%s", OBJ), library,
                     true);
     if (why.count) return why;
@@ -3791,9 +3827,12 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
 #endif
     array_free(&argv);
     if (!started) return why;
-    String expected = str("kept\n");
+    String expected = str(HOST_IS_MACOS ? "" : "kept\n");
 #ifdef _WIN32
     s32 status = (s32)0xC0000409;
+    bool err_ok = ran.err.count == 0;
+#elif defined(__APPLE__)
+    s32 status = 128 + SIGABRT;
     bool err_ok = ran.err.count == 0;
 #else
     s32 status = 128 + SIGABRT;
@@ -3806,8 +3845,9 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
         return with_stderr(a,
                            string_printf(a, "exit code " STR_FMT ", expected " STR_FMT "%s", STR_ARG(code),
                                          STR_ARG(exit_code_text(a, status)),
-                                         HOST_IS_WINDOWS ? ", and nothing on stderr"
-                                                         : ", and \"*** stack smashing detected ***\" on stderr"),
+                                         HOST_IS_WINDOWS || HOST_IS_MACOS
+                                             ? ", and nothing on stderr"
+                                             : ", and \"*** stack smashing detected ***\" on stderr"),
                            ran.err);
     }
     return {};
@@ -3815,7 +3855,7 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
-// on Linux), each with a rig_test_link_which of its own, giving 1 and 2, a
+// on Linux, .dylib on macOS), each with a rig_test_link_which of its own, giving 1 and 2, a
 // function no other has, rig_test_link_only_one or rig_test_link_only_two,
 // giving 11 or 22, and a function the C library has too, giving 999 for
 // any text: kernel32.dll's lstrlenA on Windows, libc's strlen on Linux.
@@ -3829,11 +3869,9 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 #ifdef _WIN32
     const char *shadow = "RIG_TEST_EXPORT int lstrlenA(const char *s) { (void)s; return 999; }\n";
     const char *length = "length :: (s: *u8) -> s32 #foreign libc \"lstrlenA\";\n";
-    const char *library = ".dll";
 #else
     const char *shadow = "RIG_TEST_EXPORT unsigned long strlen(const char *s) { (void)s; return 999; }\n";
     const char *length = "length :: (s: *u8) -> u64 #foreign libc \"strlen\";\n";
-    const char *library = ".so";
 #endif
     String why = {};
     String one_c = c_link_file(
@@ -3868,8 +3906,8 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     String clang = {};
     why = clang_for(a, one_c, &clang);
     if (why.count) return why;
-    String one = string_printf(a, ".build/tests/c-link/library_one%s", library);
-    String two = string_printf(a, ".build/tests/c-link/library_two%s", library);
+    String one = string_printf(a, ".build/tests/c-link/library_one%s", DYNAMIC_EXTENSION);
+    String two = string_printf(a, ".build/tests/c-link/library_two%s", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, one_c, string_printf(a, ".build/tests/c-link/library_one%s", OBJ), one,
                     false);
     if (!why.count) {
@@ -3903,7 +3941,7 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 // bin/unit-tests --interpret of a program whose top-level #run prints
 // "kept" and then calls C that recurses until its stack runs out, in a
 // --c-library library, .build/tests/c-link/recurse.dll (librecurse.so on
-// Linux): a volatile local read after each call keeps every frame, so no
+// Linux, librecurse.dylib on macOS): a volatile local read after each call keeps every frame, so no
 // optimisation makes it a loop. The process dies of the overflow, with the
 // status it has with no crash hook (os_flush_streams_on_crash), and never
 // prints "lost". On Windows "kept" comes out whatever the hook's filter
@@ -3914,7 +3952,9 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 // past its guard page, flushing C's streams, and a filter that faulted
 // again there would give another status. On Linux the hook's handler has
 // no stack to run on, so the process dies of SIGSEGV with nothing flushed:
-// stdout is empty (spec 10.8). No core file lands in the repository there:
+// stdout is empty (spec 10.8). On macOS it is the same, but for the status:
+// a process whose handler has no stack to run on is ended with SIGILL
+// there, whichever signal it was for. No core file lands in the repository there:
 // the child inherits a soft core limit of 0, put back once it ends.
 static String c_stack_overflow_test(Arena *a, String unit_tests) {
     String why = {};
@@ -3940,11 +3980,8 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
     String clang = {};
     why = clang_for(a, recurse_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/recurse.dll");
-#else
-    String library = str(".build/tests/c-link/librecurse.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%srecurse%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, recurse_c, string_printf(a, ".build/tests/c-link/recurse%s", OBJ), library,
                     false);
     if (why.count) return why;
@@ -3973,7 +4010,7 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
     s32 status = (s32)0xC00000FD;
 #else
     String expected = {};
-    s32 status = 128 + SIGSEGV;
+    s32 status = 128 + (HOST_IS_MACOS ? SIGILL : SIGSEGV);
 #endif
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
@@ -3997,7 +4034,7 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
 // qsort is the compiler's own copy, so the library's C runs, and ends the
 // compiler, with no call of C outside the compiler's own copies before it,
 // and "p" is still in the compiler's stdout buffer. The library is
-// .build/tests/c-link/leave.dll (libleave.so on Linux), which the program
+// .build/tests/c-link/leave.dll (libleave.so on Linux, libleave.dylib on macOS), which the program
 // names with #library "leave", relative to its own directory. Its stdout
 // and stderr are one pipe, which must hold "p", the library's line, then
 // the type error, the diagnostics found so far, and the status must be the
@@ -4055,11 +4092,8 @@ static String library_exit_test(Arena *a, String program, bool interpreted, bool
     String clang = {};
     why = clang_for(a, leave_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/leave.dll");
-#else
-    String library = str(".build/tests/c-link/libleave.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%sleave%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, leave_c, string_printf(a, ".build/tests/c-link/leave%s", OBJ), library,
                     false);
     if (why.count) return why;
@@ -4665,11 +4699,13 @@ static Array<String> names_in(String list) {
     return names;
 }
 
+static bool read_case_expectation(Arena *a, String source, const char *what, String *expected);
+
 // A case of tests/build: the directory tests/build/NAME, holding build.rig,
 // copied to .build/tests/build/NAME (emptied first), where `RIG build
 // --quiet` runs with no file. Its exit code, stdout and stderr must be NAME's
 // expected.exit, expected.build.out and expected.err, or the host's
-// expected.windows.err or expected.linux.err (0 and nothing without them;
+// (read_case_expectation; 0 and nothing without them;
 // the error file's @NO_SUCH_FILE@ replaced, no_such_file_message), and
 // no file expected.absent names, one a line, may be in the copy, as named,
 // with the host's executable suffix, or with its object file's: what a
@@ -4686,9 +4722,7 @@ static String build_directory_test(Arena *a, String rig, String name) {
     if (why.count) return why;
     String expected_out = {}, expected_err = {}, programs = {}, absent = {};
     os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
-    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
-    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err) ||
-        os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), &expected_err)) {
+    if (read_case_expectation(a, source, "err", &expected_err)) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
     }
     bool has_programs = os_read_file(a, string_printf(a, STR_FMT "/expected.programs", STR_ARG(source)), &programs);
@@ -10339,6 +10373,24 @@ static Array<String> line_words(String line) {
     return words;
 }
 
+// Whether *line, of a case's `builds` or `bindings`, is for this system: one
+// whose first word is windows:, linux: or macos: is for that one alone, and
+// loses that word here; any other is for all three.
+static bool line_is_for_host(String *line) {
+    Array<String> words = line_words(*line);
+    String first = words.count ? words[0] : String{};
+    array_free(&words);
+    const char *host = HOST_IS_WINDOWS ? "windows:" : HOST_IS_MACOS ? "macos:" : "linux:";
+    bool prefixed = false;
+    const char *systems[] = {"windows:", "linux:", "macos:"};
+    for (const char *system : systems) prefixed = prefixed || string_eq(first, str(system));
+    if (!prefixed) return true;
+    if (!string_eq(first, str(host))) return false;
+    s64 after = (s64)(first.data - line->data) + first.count;
+    *line = string_slice(*line, after, line->count - after);
+    return true;
+}
+
 // PATH's directory, with its '/', and its last name: lib/ and greet for
 // lib/greet, nothing and greet for greet.
 static void split_library_path(String path, String *directory, String *base) {
@@ -10408,12 +10460,12 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
     }
     if (is_dynamic) {
         String object = string_printf(a, STR_FMT ".dynamic%s", STR_ARG(path), OBJ);
-        Array<String> argv = {};
 #ifdef _WIN32
         String why = compile_case_c(a, clang, dir, l, "__declspec(dllexport)", false, object);
         if (why.count) return why;
         String fltused = fltused_object(a, clang, &why);
         if (why.count) return why;
+        Array<String> argv = {};
         array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
         const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/debug"};
         for (const char *flag : flags) array_add(&argv, str(flag));
@@ -10431,26 +10483,13 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
         // copies beside a program (spec 7.6); soname= isn't macOS's.
         String why = compile_case_c(a, clang, dir, l, "", true, object);
         if (why.count) return why;
-        String sdk = {}, version = {};
-        why = macos_sdk_for_tests(a, &sdk, &version);
-        if (why.count) return why;
         String file = string_printf(a, "lib" STR_FMT ".dylib", STR_ARG(base));
-        array_add(&argv, load_path(a, rig, str("ld64.lld"), HOST_IS_WINDOWS));
-        const char *flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
-        for (const char *flag : flags) array_add(&argv, str(flag));
-        array_add(&argv, version);
-        array_add(&argv, str("-syslibroot"));
-        array_add(&argv, sdk);
-        array_add(&argv, str("-install_name"));
-        array_add(&argv, string_printf(a, "@rpath/" STR_FMT, STR_ARG(file)));
-        array_add(&argv, str("-o"));
-        array_add(&argv, string_printf(a, STR_FMT "/" STR_FMT STR_FMT, STR_ARG(dir), STR_ARG(directory), STR_ARG(file)));
-        array_add(&argv, object);
-        array_add(&argv, str("-lSystem"));
-        return c_build_step(a, "ld64.lld", argv);
+        return link_dylib(a, rig, object, string_printf(a, "@rpath/" STR_FMT, STR_ARG(file)),
+                          string_printf(a, STR_FMT "/" STR_FMT STR_FMT, STR_ARG(dir), STR_ARG(directory), STR_ARG(file)));
 #else
         String why = compile_case_c(a, clang, dir, l, "", true, object);
         if (why.count) return why;
+        Array<String> argv = {};
         array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
         array_add(&argv, str("-shared"));
         if (l->soname.count) {
@@ -10479,7 +10518,7 @@ static String version_file_line(Arena *a) {
 }
 
 // The case's `bindings` file, run in `dir`, the case's copy, right after
-// it's made: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
+// it's made: each line, `[windows:|linux:|macos:] WORDS...`, is `RIG bindings
 // WORDS...` there, on that host alone when it has the prefix, since a
 // header whose bindings differ between the systems is bound on each, into
 // a file for each (spec 10.10). It must exit 0 and print nothing, and the
@@ -10495,17 +10534,14 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
     if (!os_read_file(a, string_printf(a, STR_FMT "/bindings", STR_ARG(source)), &text)) return {};
     Array<String> lines = names_in(text);
     String why = {};
+    s64 ran = 0;
     for (s64 i = 0; i < lines.count && !why.count; i++) {
+        // Another system's line is still to name what it writes.
+        bool here = line_is_for_host(&lines[i]);
+        ran += here;
         Array<String> words = line_words(lines[i]);
-        // A host's prefix: the line is for that host alone.
-        s64 first = 0;
-        bool here = true;
-        if (words.count && (string_eq(words[0], str("windows:")) || string_eq(words[0], str("linux:")))) {
-            first = 1;
-            here = string_eq(words[0], str(HOST_IS_WINDOWS ? "windows:" : "linux:"));
-        }
         String output = {};
-        for (s64 j = first; j + 1 < words.count && !string_eq(words[j], str("--")); j++) {
+        for (s64 j = 0; j + 1 < words.count && !string_eq(words[j], str("--")); j++) {
             if (string_eq(words[j], str("-o"))) output = words[j + 1];
         }
         String what = string_printf(a, "rig bindings (" STR_FMT ")", STR_ARG(lines[i]));
@@ -10525,7 +10561,7 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
             Array<String> argv = {};
             array_add(&argv, rig);
             array_add(&argv, str("bindings"));
-            for (s64 j = first; j < words.count; j++) array_add(&argv, words[j]);
+            for (s64 j = 0; j < words.count; j++) array_add(&argv, words[j]);
             Process_Result r = {};
             if (run(a, argv, dir, &r, &why)) why = expect_result(a, string_cstr(a, what), &r, 0, {}, {});
             array_free(&argv);
@@ -10548,6 +10584,7 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
         }
         array_free(&words);
     }
+    if (!why.count && lines.count && !ran) why = str("none of its bindings lines is for this system");
     array_free(&lines);
     return why;
 }
@@ -10634,8 +10671,9 @@ static bool is_dynamic_library_name(String name) {
 // the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
 // naming a library's file names a .dll or a .so, in *expected; on macOS
 // expected.macos.WHAT, for a .dylib, or else Linux's, which a message
-// naming no library's file shares. False when it has none. A tests/bindings case's too, `what` being rig (what rig
-// bindings writes) or err: a header's bindings may differ between the
+// naming no library's file shares. False when it has none. A tests/build
+// case's error file too, and a tests/bindings case's, `what` being rig (what
+// rig bindings writes) or err: a header's bindings may differ between the
 // systems, as long is 4 bytes on Windows and 8 on Linux.
 static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
@@ -10925,8 +10963,16 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
     if (!why.count) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
         expected_err = replace_all(a, expected_err, "@WRITE_DIRECTORY@", write_directory_message(a));
+        // The lines for this system. A case with none, or with no lines at
+        // all, would pass having built nothing.
         Array<String> lines = names_in(builds);
-        if (has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
+        s64 kept = 0;
+        for (s64 i = 0; i < lines.count; i++) {
+            if (line_is_for_host(&lines[i])) lines[kept++] = lines[i];
+        }
+        if (!kept) why = str(lines.count ? "none of its builds lines is for this system" : "its builds file is empty");
+        lines.count = kept;
+        if (!why.count && has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
         for (s64 i = 0; i < lines.count && !why.count; i++) {
             String program = {};
             why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, build_program,

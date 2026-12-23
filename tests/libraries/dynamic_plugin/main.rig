@@ -5,7 +5,7 @@
 #import "Basic";
 #import "Dynamic";
 
-#if OS == .WINDOWS { FILE :: "plugin.dll"; } else { FILE :: "libplugin.so"; }
+#if OS == .WINDOWS { FILE :: "plugin.dll"; } else #if OS == .MACOS { FILE :: "libplugin.dylib"; } else { FILE :: "libplugin.so"; }
 
 // The program runs in the repository's root, and interpreted in the case's
 // own directory.

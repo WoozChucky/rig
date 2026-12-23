@@ -3,37 +3,12 @@
 # unit NAME for one of bin/unit-tests', test NAME for one of bin/run-tests'.
 # A listed test that fails is PENDING; one that passes fails the run, as
 # does a line naming no test: take such a line off, so the list only
-# shrinks.
+# shrinks. What is left is rig bindings': its tests, and those of programs
+# built with what it writes.
 
 unit clang_api_missing
-unit every_instruction_of_every_run_test_has_a_line
-unit interp_library_calls_its_dynamic_file
-unit interp_library_looks_in_its_own_file
-unit interp_library_missing_function
-unit interp_system_library_failures
-unit interpret_mode_leaves_c_output_buffered
-unit interpret_mode_library_declared_elsewhere
-unit interpret_mode_loads_c_libraries
-unit library_files_linux_not_elf
-unit linux_names_only_the_dynamic_loader_exports_link
-unit linux_programs_need_only_libc_and_libm
 unit read_function_symbols
-unit system_library_linux
 
-test a #run whose library's stack cookie check fails ends the compiler
-test docs/rig-spec.md:2313
-test interpret mode dies of a C stack overflow, its output kept on Windows
-test interpret mode finds the C library's functions first, then each --c-library's in order
-test interpret mode prints them too when a library's #run ends it with exit
-test interpret mode prints them when a library's comparison, called by qsort, ends it with exit
-test interpret mode searches two --c-library libraries in the other order
-test interpreted tests/run/c_by_value
-test interpreted tests/run/c_callbacks
-test interpreted tests/run/if_body
-test interpreted tests/run/locale_while_compiling
-test interpreted tests/run/os_constants
-test rig check prints the diagnostics found so far when a library's #run ends it with exit
-test rig check prints them when a library's comparison, called by qsort, ends it with exit
 test tests/bindings/absolute_path
 test tests/bindings/anonymous_named
 test tests/bindings/anonymous_named_clash
@@ -61,25 +36,8 @@ test tests/bindings/unions_anonymous
 test tests/bindings/unnamed_bitfields
 test tests/bindings/unnamed_bitfields_align
 test tests/bindings/unnamed_bitfields_big
-test tests/build/locale_build_program
-test tests/build/stack_frames
-test tests/build/workspace_libraries
-test tests/build/workspace_same_output
-test tests/dynamic/dynamic
 test tests/libraries/bindings_per_platform
 test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields
 test tests/libraries/bindings_unnamed_bitfields
 test tests/libraries/bindings_wide_bitfields
-test tests/libraries/copy_over_program
-test tests/libraries/dynamic_plugin
-test tests/libraries/foreign_output_order
-test tests/libraries/run_constant
-test tests/libraries/stack_protector_thread_locals
-test tests/libraries/static_needs_system
-test tests/network/threads
-test tests/run/context_callback
-test tests/run/if_body
-test tests/run/locale_while_compiling
-test tests/run/os_constants
-test tests/threads/threads

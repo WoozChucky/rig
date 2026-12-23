@@ -440,13 +440,15 @@ void os_release_inaccessible(void *p, u64 size);
 // blocks these signals. Process-wide and idempotent: the first call
 // installs it, from any thread, and later ones do nothing.
 //
-// Three crashes it can't help: one inside stdio itself (printf faulting on
+// Some crashes it can't help: one inside stdio itself (printf faulting on
 // a bad string while it holds stdout's lock), where the flush re-enters the
 // stream on the same thread, whose lock is recursive, so it doesn't
 // deadlock but may write the partial line garbled, and a second fault there
 // ends the process with the default action, as with no hook; a C stack
-// overflow on Linux, where the handler has no stack to run on (no
-// sigaltstack), so the process dies as it would with no hook; and any
+// overflow on Linux and macOS, where the handler has no stack to run on (no
+// sigaltstack), so the process dies as it would with no hook (on macOS of
+// SIGILL, whatever the signal was); a failed stack protector check on macOS,
+// whose libSystem ends the process with SIGABRT, running no handler; and any
 // other fail-fast on Windows (a corrupt heap, a stack buffer overrun's
 // check), which ends the process at once, running no handler.
 void os_flush_streams_on_crash();

@@ -4456,7 +4456,7 @@ static const char *INTERP_TEST_CLANG = "clang++.exe";
 static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-windows";
 #else
 static const char *INTERP_TEST_CLANG = "clang";
-static const char *INTERP_TEST_LLVM_DEPS = "deps/llvm-linux";
+static const char *INTERP_TEST_LLVM_DEPS = HOST_IS_MACOS ? "deps/llvm-macos" : "deps/llvm-linux";
 #endif
 
 // One step of building a test's library, argv, run: false, with a line
@@ -4473,11 +4473,12 @@ static bool interp_test_build_step(Arena *a, Array<String> argv) {
     return ran && r.exit_code == 0;
 }
 
-// The C `text` built into the dynamic library D/lib/greet.dll, or
-// D/lib/libgreet.so, as the runner builds a test's C (runner.cpp's
-// c_library): with the pinned clang, found as the runner's find_clang finds
-// it, in $RIG_LLVM_DIR/bin or else the repository's deps, and linked by the
-// linker beside bin/unit-tests, the one rig links with, with no C runtime.
+// The C `text` built into the dynamic library D/lib/greet.dll,
+// D/lib/libgreet.so or D/lib/libgreet.dylib, as the runner builds a test's
+// C (runner.cpp's c_library): with the pinned clang, found as the runner's
+// find_clang finds it, in $RIG_LLVM_DIR/bin or else the repository's deps,
+// and linked by the linker beside bin/unit-tests, the one rig links with,
+// with no C runtime (but on macOS libSystem, which every dylib links).
 // The C defines RIG_TEST_EXPORT, __declspec(dllexport) on Windows. False
 // when a step fails, or there's no clang: the unit tests have no skip, so
 // the test fails then, as the runner's C tests do.
@@ -4503,6 +4504,9 @@ static bool interp_test_build_library(Arena *a, String dir, const char *text) {
     array_add(&compile, str("--target=x86_64-pc-windows-msvc"));
     array_add(&compile, str("-DRIG_TEST_EXPORT=__declspec(dllexport)"));
 #else
+#ifdef __APPLE__
+    array_add(&compile, str("--target=arm64-apple-macos14.0"));
+#endif
     array_add(&compile, str("-fPIC"));
     array_add(&compile, str("-DRIG_TEST_EXPORT="));
 #endif
@@ -4518,6 +4522,23 @@ static bool interp_test_build_library(Arena *a, String dir, const char *text) {
     const char *link_flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib"};
     for (const char *flag : link_flags) array_add(&link, str(flag));
     array_add(&link, string_printf(a, "/out:" STR_FMT, STR_ARG(interp_test_library_file(a, dir, true))));
+#elif defined(__APPLE__)
+    String sdk = {}, version = {}, error = {};
+    if (!macos_sdk(a, &sdk, &version, &error)) {
+        fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+        return false;
+    }
+    array_add(&link, string_printf(a, STR_FMT "/ld64.lld", STR_ARG(bin)));
+    const char *link_flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
+    for (const char *flag : link_flags) array_add(&link, str(flag));
+    array_add(&link, version);
+    array_add(&link, str("-syslibroot"));
+    array_add(&link, sdk);
+    array_add(&link, str("-lSystem"));
+    array_add(&link, str("-install_name"));
+    array_add(&link, str("@rpath/libgreet.dylib"));
+    array_add(&link, str("-o"));
+    array_add(&link, interp_test_library_file(a, dir, true));
 #else
     array_add(&link, string_printf(a, STR_FMT "/ld.lld", STR_ARG(bin)));
     array_add(&link, str("-shared"));
@@ -4629,8 +4650,8 @@ TEST(interp_library_missing_function) {
     // A function the library's dynamic file doesn't export fails the call,
     // naming the file as messages name it; the library's other functions
     // are still called. A function the C library has, strlen, is looked
-    // for in the library's file alone, which links no C runtime, and isn't
-    // found (spec 10.8).
+    // for in the library's file alone, which exports no such function, and
+    // isn't found (spec 10.8).
     Arena a = arena_make();
     String dir = interp_test_library_directory(&a, "library_missing_function");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
@@ -4726,11 +4747,11 @@ TEST(interp_library_unloadable) {
 
 TEST(interp_system_library_failures) {
     // A system library with no file names what was looked for as rig
-    // build's message does: the file in Windows' system directory, or on
-    // Linux both names, in each directory glibc is looked for in. A
+    // build's message does: the file in Windows' system directory, on macOS
+    // the stub in the SDK, or on Linux both names, in each directory glibc is looked for in. A
     // function a system library's file doesn't export names the file the
     // #run loaded, absolute: on Linux libm.so.6, beside libm.so, the linker
-    // script a #run can't load.
+    // script a #run can't load, and on macOS the one libm's stub names.
     Arena a = arena_make();
     Library_Host host = library_host_rules(&a);
     const char *system_name = HOST_IS_WINDOWS ? "ntdll" : "m";
@@ -4746,6 +4767,8 @@ TEST(interp_system_library_failures) {
     String looked = {};
     if (HOST_IS_WINDOWS) {
         looked = string_printf(&a, STR_FMT "\\rig_no_such_library.dll", STR_ARG(host.system_directory));
+    } else if (HOST_IS_MACOS) {
+        looked = string_printf(&a, "librig_no_such_library.tbd in " STR_FMT "/usr/lib", STR_ARG(host.sdk));
     } else {
         looked = str("librig_no_such_library.so and librig_no_such_library.so.N in ");
         for (s64 i = 0; i < host.linux_directories.count; i++) {
@@ -5046,7 +5069,7 @@ TEST(interpret_mode_loads_c_libraries) {
 #ifdef _WIN32
     String system = str("kernel32.dll");
 #else
-    String system = str("libm.so.6");
+    String system = str(HOST_IS_MACOS ? "libm.dylib" : "libm.so.6");
 #endif
     String twice[] = {path, option, system, option, system};
     Process_Result r = interpret_test_run(&a, twice, 5, false);
@@ -5363,7 +5386,7 @@ TEST(interpret_mode_leaves_c_output_buffered) {
     // flushes nothing, not even with a library loaded (--c-library), which
     // interp_call_c once did so that output survived a crash, now the crash
     // hook's work: printf's "a" stays in stdout's buffer, a pipe's, so
-    // fully buffered. On Linux write is glibc's, the same C library as
+    // fully buffered. On Linux and macOS write is the same C library as
     // printf's, and nothing is flushed before it either, so "b", written to
     // the descriptor itself, past that buffer, comes out at once: "ba", the
     // "a" flushed only at exit. On Windows a call of any other C function,
@@ -5392,7 +5415,7 @@ TEST(interpret_mode_leaves_c_output_buffered) {
                        "    printf(\"a\");\n"
                        "    r := write(1, \"b\", 1);\n"
                        "}\n";
-    String system = str("libm.so.6");
+    String system = str(HOST_IS_MACOS ? "libm.dylib" : "libm.so.6");
     const char *expected = "ba";
 #endif
     String path = interpret_test_file(&a, "buffered", text);
