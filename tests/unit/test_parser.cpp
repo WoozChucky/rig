@@ -4504,6 +4504,11 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
         {"#if A {\n    #if B {\n        X :: 1;\n    }\nelse {\n    X :: 2;\n}\n}\n",
          "",
          "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n", false},
+        // So they do with a '}' missing further on, after the branches' own.
+        {"#if A {\n    #if B {\n        X :: 1;\n    }\nelse {\n    X :: 2;\n}\n}\nf :: () {\n",
+         "10:1: expected '}', found end of file\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n"
+         "(proc f (params) (block))\n", false},
         // After a declaration that fails at the else, its message alone.
         {"#if A {\n    X :: 1\n else {\n    X :: 2;\n}\nN :: 3;\n",
          "3:2: expected ';', found 'else'\n",
@@ -4511,6 +4516,11 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
         // After one that failed before it, a mistake of its own, too.
         {"#if A {\n    X :: 1 2;\n else {\n    X :: 2;\n}\nN :: 3;\n",
          "2:12: expected ';', found integer literal\n3:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken X)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // Also unindented: the else is in that declaration's column, but only
+        // an #if has one of its own there.
+        {"#if A {\nX :: 1 2;\nelse {\nX :: 2;\n}\nN :: 3;\n",
+         "2:8: expected ';', found integer literal\n3:1: expected '}', found 'else'\n",
          "(#if (name A) (block (broken X)) (block (const X (int 2))))\n(const N (int 3))\n", true},
         // The #if given up after the else, a second mistake: the '}' said to
         // be missing isn't waited for, so the branch around the #if still
@@ -4564,12 +4574,13 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
         {"#if A {\n    X :: 1;\n else #if B\n#load \"x.rig\";\nN :: 3;\n",
          "3:2: expected '}', found 'else'\n4:1: expected '{', found directive\n",
          "(broken)\n(load \"x.rig\")\n(const N (int 3))\n", true},
-        // Not at one inside braces the failed declaration opened, which is
-        // that declaration's: the '}' missing may be its own too.
+        // The recovery doesn't stop at an else inside braces the failed
+        // declaration opened, which is that declaration's: the '}' missing
+        // may be its own too.
         {"#if A {\n    f :: () 3 {\n        if x {\n        }\n        else {\n        }\n else {\n    Y :: 1;\n}\nN :: 3;\n",
          "2:13: expected '{', found integer literal\n11:1: expected '}', found end of file\n",
          "(broken)\n", true},
-        // Nor at one in the middle of a line, typed in the declaration.
+        // Nor at an else in the middle of a line, typed in the declaration.
         {"#if A {\n    X :: else { 2;\n}\nN :: 3;\n",
          "2:10: expected an expression, found 'else'\n5:1: expected '}', found end of file\n",
          "(broken)\n", true},
@@ -8149,6 +8160,27 @@ TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
         CHECK_EQ(branch->statements.count, 1);
         if (branch->statements.count == 1) CHECK_EQ(count_arms(branch->statements[0]), ARMS);
     }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_top_level_if_branch_with_100000_elses_at_its_column) {
+    // Whether a '}' is missing before an else (else_after_missing_close) is
+    // asked at each else whose line begins left of its #if's, valid or not.
+    // The rest of the file isn't read again each time, which took time that
+    // grew with the square of the elses' count, as in the test above.
+    const s64 IFS = 100000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(IFS * 64 + 64), 1);
+    char *at = text;
+    at += sprintf(at, "#if A {\n");
+    for (s64 i = 0; i < IFS; i++) at += sprintf(at, "  #if B {\n    X :: 1;\n  }\nelse {\n    X :: 2;\n}\n");
+    sprintf(at, "}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) CHECK_EQ(file->ifs[0]->then_block->statements.count, IFS);
     token_list_free(list);
     arena_free(&a);
 }

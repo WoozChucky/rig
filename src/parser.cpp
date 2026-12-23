@@ -158,6 +158,10 @@ struct Parser {
     // top-level declaration being read began (p->declaration): their '{'s
     // have no '}' to come, so they don't count as open (count_open_so_far).
     s64 unclosed;
+    // For each token, how many of the braces open before it the '}'s from it
+    // to the end of the file close; null until an else asks
+    // (else_after_missing_close).
+    s32 *closes;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -2194,15 +2198,22 @@ static Ast_Block *parse_then_branch(Parser *p, s32 column) {
 // starts it's itself the mistake, "expected identifier, found 'else'". A
 // block comment never closed may hold the missing ones, so none is said to
 // be missing then (ends_in_comment), and the else is taken the same way.
+//
+// The count is made once for every token, from the end of the file back
+// (p->closes), so a file of many such elses isn't read to its end at each.
 static bool else_after_missing_close(Parser *p) {
     if (p->open_then_branches == 0 || peek(p)->kind != TOKEN_ELSE) return false;
-    s64 depth = 0;
-    s64 i = p->next;
-    for (; p->tokens[i].kind != TOKEN_EOF; i++) {
-        if (p->tokens[i].kind == TOKEN_LBRACE) depth++;
-        if (p->tokens[i].kind == TOKEN_RBRACE && --depth == -p->branches) return false;
+    s64 last = p->tokens.count - 1;  // its TOKEN_EOF
+    if (!p->closes) {
+        p->closes = arena_new_array<s32>(p->arena, p->tokens.count);
+        for (s64 i = last - 1; i >= 0; i--) {
+            s32 closes = p->closes[i + 1];
+            if (p->tokens[i].kind == TOKEN_RBRACE) closes++;
+            if (p->tokens[i].kind == TOKEN_LBRACE && closes > 0) closes--;
+            p->closes[i] = closes;
+        }
     }
-    return !ends_in_comment(p, i);
+    return p->closes[p->next] < p->branches && !ends_in_comment(p, last);
 }
 
 // if_directive ='#if' expression block ['else' (block | if_directive)]
@@ -5343,9 +5354,8 @@ static bool closes_branch(Parser *p, s64 depth) {
     if (p->branches == 0 || depth > 0) return false;
     Token *t = peek(p);
     if (t->kind == TOKEN_RBRACE) return true;
-    if (t->kind != TOKEN_ELSE || !begins_line(p, p->next)) return false;
-    if (is_directive(&p->tokens[p->declaration], "if") && t->pos.col >= line_column(p, p->declaration)) return false;
-    return else_after_missing_close(p);
+    if (!begins_line(p, p->next) || !else_after_missing_close(p)) return false;
+    return !is_directive(&p->tokens[p->declaration], "if") || t->pos.col < line_column(p, p->declaration);
 }
 
 // Whether the recovery, once the top-level declaration being read fails
@@ -5987,7 +5997,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
