@@ -7456,6 +7456,23 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if n = 1 { g(n); }",
          "(block (if (error) (block (call g (name n)))))",
          "2:10: expected '{', found '='\n"},
+        // Nor by one after a '*' in a longer condition, or that begins it; but
+        // a pointer's declaration, C's condition too, declares its name.
+        {"if a.b * n = 4 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:16: expected '{', found '='\n"},
+        {"if *n = 4 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:11: expected '{', found '='\n"},
+        {"while (1 + m * n = 4) { g(n); }",
+         "(block (while (error) (block (call g (name n)))))",
+         "2:22: expected ')', found '='\n"},
+        {"while (T *t = f(1)) { g(t); }",
+         "(block (while (error (declares t)) (block (call g (name t)))))",
+         "2:17: expected ')', found '='\n"},
+        {"if (a.T *t = f(1); t) { g(t); }",
+         "(block (if (error (declares t)) (block (call g (name t)))))",
+         "2:16: expected ')', found '='\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

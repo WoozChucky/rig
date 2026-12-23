@@ -1648,7 +1648,8 @@ static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end, s64 m
 // argument (`if f(1, n = 3) {`); and, when the ';' ends a declaration, its
 // type first, one before a ',' or that ';' too, but none in a value (`for
 // (int i, n = a * b; ...` i and n). A name alone before an '=' may be a typo
-// for '==' (`if n = 1 {`). Both keep what they mean.
+// for '==' (`if n = 1 {`), and so may one after a longer expression that no
+// ';' ends (`if a.b * n = 4 {`, `if *n = 4 {`). All keep what they mean.
 static void declare_header_names(Parser *p, Ast_Error *error, s64 from) {
     // The next token is the block's '{', so neither loop goes past it.
     while (p->tokens[from].kind == TOKEN_LPAREN) from++;
@@ -1656,10 +1657,12 @@ static void declare_header_names(Parser *p, Ast_Error *error, s64 from) {
     s64 end = from;  // the first ';' or '{'
     while (p->tokens[end].kind != TOKEN_SEMICOLON && p->tokens[end].kind != TOKEN_LBRACE) end++;
     Token_Kind second = p->tokens[from + 1].kind;
-    bool declaration = p->tokens[end].kind == TOKEN_SEMICOLON && p->tokens[from].kind == TOKEN_IDENT &&
-                       (second == TOKEN_IDENT || second == TOKEN_STAR);
-    bool value = false;  // in a name's value, up to the next ','
-    s64 groups = 0;      // those open
+    bool ended = p->tokens[end].kind == TOKEN_SEMICOLON;
+    bool declaration =
+        ended && p->tokens[from].kind == TOKEN_IDENT && (second == TOKEN_IDENT || second == TOKEN_STAR);
+    // In a name's value, or in an expression, which no type begins, up to the next ','.
+    bool value = p->tokens[from].kind != TOKEN_IDENT;
+    s64 groups = 0;  // those open
     for (s64 i = from; i < end; i++) {
         Token_Kind kind = p->tokens[i].kind;
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) groups++;
@@ -1668,8 +1671,9 @@ static void declare_header_names(Parser *p, Ast_Error *error, s64 from) {
         Token_Kind before = p->tokens[i - 1].kind;  // the header's keyword at least
         bool typed = before == TOKEN_IDENT || before == TOKEN_STAR || before == TOKEN_COMMA;
         Token_Kind after = p->tokens[i + 1].kind;
+        bool assigned = after == TOKEN_EQUAL && (ended || !value);
         bool bare = declaration && !value && (after == TOKEN_COMMA || after == TOKEN_SEMICOLON);
-        if (kind == TOKEN_IDENT && typed && (after == TOKEN_EQUAL || bare)) add_declared(p, error, &p->tokens[i]);
+        if (kind == TOKEN_IDENT && typed && (assigned || bare)) add_declared(p, error, &p->tokens[i]);
         if (kind == TOKEN_COMMA) {
             value = false;
         } else if (kind != TOKEN_IDENT && kind != TOKEN_STAR) {

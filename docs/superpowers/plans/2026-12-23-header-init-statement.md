@@ -43,7 +43,7 @@
    - a name before an `=` that follows a name, a `*` or a `,`, up to the first `;` or `{`: `int i = 0`, `T *p = q`, `i = 0, n = 9`;
    - when a `;` ends that statement and a type begins it, a name with no value too: `int i`, `int i, j = 0`.
 
-   A name alone before `=` is not taken: in `if n = 1 {`, a typo for `==`, `n` keeps its real type in the block. C's `for (i = 0; ...` is the exception, as `for i = 0; ...` already declares `i`.
+   A name alone before `=` is not taken: in `if n = 1 {`, a typo for `==`, `n` keeps its real type in the block. Nor is one after a longer expression that no `;` ends (`if a.b * n = 4 {`), or after a `*` that begins the header (`if *n = 4 {`). C's `for (i = 0; ...` is the exception, as `for i = 0; ...` already declares `i`.
 6. **Scope.** The names are declared as guesses in the block's scope and hide an outer name. For an `if` they reach the later `else if`s and the `else`, as in C++ and Go. That takes one more scope around the arms, opened only when there are names, so other programs' indexes don't change.
 7. **`push_context` and switches** share the parser's code, and need three lines and one line in the checker.
 8. **Messages (Task 2; settled below).** `'if' takes only a condition; declare 'x' before it` (`'while'` too), at the `:=` or the `,`. And `'for' goes over a range or a sequence, as in for i: 0..9`, at the header's first token, for C's form: `(` with a `;` inside it on the line, or a `;` first.
