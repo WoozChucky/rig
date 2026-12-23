@@ -19,10 +19,12 @@
 - `.err` files are LF-only (Rig on Windows writes CRLF to a redirected stderr: strip the `\r`), and must be the same on Windows and Linux.
 - Commit as Nuno Silva, with no AI attribution trailers. The PR gets the `bug` label and milestone 7: Tools, and closes #365.
 
-## Facts (main at 055b5dd2)
+## Facts (main at 37cd533f)
 
-1. **The cause.** `parse_top_level_block` (`src/parser.cpp:5800`) reads declarations until a `}` or the end of the file (`:5813-5823`). An `else` is read as a declaration, which fails (`expected identifier, found 'else'`). `skip_to_next_declaration` (`:5325`) then passes `else { ... }` by its braces, the branch goes on to the end of the file, `expected '}'` is said there, and the whole `#if` is given up.
-2. **The body's rule.** `parse_then_block` (`:1617`) counts open then blocks in `p->open_ifs`. `parse_statements` (`:3514-3519`) ends the block at an `else` when one is open and `else_of_an_if` (`:3458`) holds, with `expected '}'` unless a message was already said there (`reported_at`, `:2975`). `parse_block_rest` (`:2753`) sets `block->end` to the next token and takes only a `}`.
+Planned at 055b5dd2. #369 (the Encoding module) came after it and changed nothing in `src/` or `tests/unit/`.
+
+1. **The cause.** `parse_top_level_block` (`src/parser.cpp:5800`) reads declarations until a `}` or the end of the file (`:5813-5823`). An `else` is read as a declaration, which fails (`expected identifier, found 'else'`). `skip_to_next_declaration` (`:5323`) then passes `else { ... }` by its braces, the branch goes on to the end of the file, `expected '}'` is said there, and the whole `#if` is given up.
+2. **The body's rule.** `parse_then_block` (`:1617`) counts open then blocks in `p->open_ifs`. `parse_statements` (`:3514-3519`) ends the block at an `else` when one is open and `else_of_an_if` (`:3458`) holds, with `expected '}'` unless a message was already said there (`reported_at`, `:3405`). `parse_block_rest` (`:2746`) sets `block->end` to the next token and takes only a `}`.
 3. **The recovery in a branch.** `closes_branch` (`:5267`) stops the skipping at the branch's `}`, outside braces the failed declaration opened. `skip_to_next_declaration` asks it where the declaration failed (`:5340`) and at each token after (`:5358`).
 4. **The chain.** `parse_if_directive` (`:2248`) reads each arm's branch at `:2296` and looks for an `else` at `:2298`. `column` is the one the chain's first `#if`'s line begins at; `line_column` (`:1915`) gives any token's. `p->branches` counts the branches open, then and else alike.
 5. **`lost_a_file`.** Set in `p`, it keeps every unknown name silent (`Ast_File.lost_a_file`, `src/ast.h:1353`). On main the given-up `#if` sets it (`:5722`).
@@ -51,6 +53,7 @@
 | the issue's | `3:2: expected identifier, found 'else'`, `8:1: expected '}', found end of file` | `3:2: expected '}', found 'else'` |
 | ` else #if B {`, also with its condition over two lines | 2 | 1 |
 | the second `else` of a chain | 2 | 1 |
+| ` else if B {`, the `#` missing too: two mistakes | 2 | 2: `expected '}', found 'else'`, then `an #if's else is a block or another #if...` at the `if` |
 | one line: `#if A { X :: 1; else { X :: 2; }` | 2 | 1 |
 | unindented | 2 | 1 |
 | nested, the inner's `}` or the outer's | 2 | 1 |
@@ -63,8 +66,8 @@
 
 ### Checked on a scratch build of the prototype (debug, asserts on)
 
-- **Suites.** `bin/unit-tests`: 2166 passed. `bin/run-tests`: 3796 passed, 5 skipped. Main: 2165 and 3791, 5 skipped. An earlier prototype's run failed `tests/debug/constants` once (cdb's output was cut short); it passed alone 3 times, and in the final run.
-- **Valid programs.** `rig check` and the untrusted `rig lsp-check` index are identical for 994 of the 996 tracked `.rig` files (`tests/lsp/session/cancel` and `hang` skipped).
+- **Suites.** `bin/unit-tests`: 2166 passed. `bin/run-tests`: 3796 passed, 5 skipped. Main: 2165 and 3791, 5 skipped. Those are 055b5dd2's: #369 adds tests to `bin/run-tests`, so its count is higher now; the fix adds 1 unit test and 5 to `bin/run-tests`. An earlier prototype's run failed `tests/debug/constants` once (cdb's output was cut short); it passed alone 3 times, and in the final run.
+- **Valid programs.** `rig check` and the untrusted `rig lsp-check` index are identical for 994 of the 996 tracked `.rig` files (`tests/lsp/session/cancel` and `hang` skipped). With #369 there are 1000, so 998 to compare.
 - **Fuzz.** 18347 inputs per run, two runs with different random insertions, `rig check` and untrusted `rig lsp-check`, main against the prototype. No crash, assert or internal compiler error on either. Messages that a mutant adds to those of its original:
 
   | Inputs | count | fewer | more | exactly one, main | exactly one, fix |
@@ -96,8 +99,8 @@
 ### Task 1: An else ends a branch whose '}' is missing
 
 **Files:**
-- Modify: `src/parser.cpp`: `struct Parser` (`:149`) and its initializer (`:5876-5877`), before `parse_if_directive`'s comment (`:2167`), `:2296-2298`, `closes_branch` (`:5261-5269`), `parse_top_level_block` and its comment (`:5788-5828`)
-- Modify: `src/parser.h:555`
+- Modify: `src/parser.cpp`: `struct Parser` (`:149`) and its initializer (`:5876-5877`), before `parse_if_directive`'s comment (`:2167`), `:2296-2298`, `closes_branch` (`:5262-5269`), `parse_top_level_block` and its comment (`:5788-5828`)
+- Modify: `src/parser.h:555`, and the comments that say when `lost_a_file` is set: `src/ast.h:1359-1362`, `src/parser.cpp:60-61`
 - Modify: `docs/rig-spec.md:5471` (9.2)
 - Create: `tests/errors/if_missing_close_before_else.rig`, `.err`
 - Test: `tests/unit/test_parser.cpp`, after `if_missing_brace_is_one_mistake` (ends at `:4415`)
@@ -414,6 +417,7 @@ static bool else_after_missing_close(Parser *p) {
 
    After the loop, `block->end` is the next token's place, and the token is taken only when it is a `}` (as `parse_block_rest`). In its comment, "no column-1 rule ends it, only its '}'" gets the `else`, with a paragraph for Decisions 1 and 5.
 6. `src/parser.h:555`: "only its '}'" becomes "only its '}', or an else before which that '}' was forgotten ("expected '}'" there)".
+7. The comments that the change makes incomplete: `Ast_File.lost_a_file` (`src/ast.h:1359-1362`) and `Parser.lost_a_file` (`src/parser.cpp:60-61`) say the parser sets it when a top-level `#if` is given up; add the `#if` kept, a branch of it ended at an `else`. `skip_to_next_declaration`'s (`:5297-5302`, `:5333-5334`, `:5345-5346`) name only the branch's `}` as where `closes_branch` stops; add that `else`.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -434,7 +438,7 @@ Expected: 0 failed, every existing `.err` unchanged. Then the same on Linux, in 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/parser.cpp src/parser.h docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/if_missing_close_before_else.rig tests/errors/if_missing_close_before_else.err docs/superpowers/plans/2026-12-23-if-missing-close-before-else.md
+git add src/parser.cpp src/parser.h src/ast.h docs/rig-spec.md tests/unit/test_parser.cpp tests/errors/if_missing_close_before_else.rig tests/errors/if_missing_close_before_else.err docs/superpowers/plans/2026-12-23-if-missing-close-before-else.md
 git commit -m "An #if's branch missing its } before else is one mistake (#365)"
 ```
 
@@ -442,7 +446,7 @@ git commit -m "An #if's branch missing its } before else is one mistake (#365)"
 
 None of #353, #354, #355 and #356 is fixed or changed: their repros give the same messages on main and with the fix. So does #355's shape with the `}` before an `else` of its column-1 `#if` missing too.
 
-## Follow-up (same on main, not fixed here)
+## Follow-up: #372 (same on main, not fixed here)
 
 **A body's one-line `else #if` whose `}` is missing** ends the body early:
 
@@ -454,5 +458,5 @@ main :: () {
 B :: 1;
 ```
 
-It gives `2:34: expected an expression, found 'else'` and `5:1: expected '}', found identifier 'B'`. With `else {` or `else if` in its place it is one message. `else_of_an_if` (`:3458`) knows an `else` followed by `{` or `if`, or whose line ends with `{`, but not one followed by `#if`.
+It gives `2:34: expected an expression, found 'else'` and `5:1: expected '}', found identifier 'B'`. With `else {` in its place it is one message, `2:34: expected '}', found 'else'`. With `else if` it is two, the second a separate true mistake (`an #if's else is a block or another #if`). `else_of_an_if` (`:3458`) knows an `else` followed by `{` or `if`, or whose line ends with `{`, but not one followed by `#if`.
 
