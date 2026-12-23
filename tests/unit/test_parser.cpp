@@ -7001,6 +7001,9 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
          "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
         {"for v, i: a {\n    }", "(block (for it (error (declares i) (declares v)) (block)))",
          "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        // The list's last name, with no ':' after it, too.
+        {"for v, i in a {\n    }", "(block (for it (error (declares v) (declares i)) (block)))",
+         "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
         // A field's name declares nothing.
         {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
     };
@@ -7184,7 +7187,7 @@ TEST(body_recovery_reads_the_block_of_a_broken_header) {
 TEST(body_recovery_reads_the_block_after_an_init_statement) {
     // A statement before the condition in a header, as C, C++ and Go take one
     // (issue #353), is one mistake: the block's '{' is found past up to two
-    // ';'s, each followed by neither a declaration nor a keyword's statement,
+    // ';'s, none followed by a declaration, a keyword's statement or a case,
     // or at the start of the next line, and the names it would have declared
     // are the error's, for the checker to declare in the block.
     Arena a = arena_make();
@@ -7221,6 +7224,10 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"push_context c := d; c { g(); }",
          "(block (push_context (error (declares c)) (block (call g))))",
          "2:20: expected '{', found ':='\n"},
+        // Names with no ':=' after them are no declaration.
+        {"if a, b { g(); }",
+         "(block (if (error) (block (call g))))",
+         "2:9: expected '{', found ','\n"},
         // With parentheses, and C's types.
         {"if (x := f(); x > 0) { g(x); }",
          "(block (if (error (declares x)) (block (call g (name x)))))",
@@ -7232,6 +7239,9 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
          "(block (for it (error (declares t) (declares u)) (block (call g (name t)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         {"for (i = 0; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ((i = 0; i < 9; i++)) { g(i); }",
          "(block (for it (error (declares i)) (block (call g (name i)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         // Its ')' missing: the '{' is found past the '(' never closed.
@@ -7278,6 +7288,23 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
          "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         {"if n == { case 1; for (n g(1); case 2; g(2); }",
          "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (call g (int 2))))))",
+         "2:27: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); x := 2; g(x); }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error) (var x _ (int 2)) (call g (name x)))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); return; }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error) (return))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // A switch's next case on its line keeps its own block's '{', on the
+        // line or the next.
+        {"if n == { case 1; if m g(); case 2; { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
+         "2:28: expected '{', found identifier 'g'\n"},
+        {"if n == { case 1; if m x = 2; case 2;\n    { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
+         "2:28: expected '{', found identifier 'x'\n"},
+        {"if n == { case 1; for (n g(1); case 2; { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
          "2:27: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
         // Not C's for: the ';' is the body's, after the '{' or on the next
         // line, or a statement's after the header's ')'.
@@ -7345,10 +7372,13 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
          "(block (if (error (declares x)) (block (call g (name b)))))",
          "2:10: 'if' takes only a condition; declare 'x' before it\n"},
         // A call's argument written with its name is no declaration, whichever
-        // it is; a name after the call still is.
+        // it is, nor a name between brackets; a name after the call still is.
         {"if f(1, n = 3) { g(n); }",
          "(block (if (error) (block (call g (name n)))))",
          "2:15: expected ')', found '='\n"},
+        {"if a[1, n = 3] { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:11: expected ']', found ','\n"},
         {"for (int i = f(1, n = 3), j = 9; i < j; i++) { g(n); }",
          "(block (for it (error (declares i) (declares j)) (block (call g (name n)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},

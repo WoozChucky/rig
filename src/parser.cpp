@@ -1493,21 +1493,23 @@ static s32 brace_indent(Parser *p) {
 //
 // Up to `inits` ';'s may be passed over: no condition is followed by one,
 // so a ';' outside them, when what follows starts no statement
-// (starts_a_statement) nor an operator's declaration (operator_at), nor, at
-// the top level, a declaration of its own (is_top_level_directive) or one
-// after stray tokens (declaration_after_stray_tokens), ends a statement
-// written before the condition, as C, C++ and Go take one (`if x := f(); x
-// > 0 {`), or is stray (`#if OS == .WINDOWS; {`), and the '{' after it is
-// still the block's. An #if passes one (parse_if_directive), any other
-// header two (skip_to_header_brace), as C's for has: `for i := 0; i < 9; i
-// += 1 {`. A ';' after those, or one followed by a declaration or a
-// keyword's statement (`if n > 0 x := 1; if n > 1 {`, `#if A x; while y {`,
-// `#if F :: 1; operator + :: (a: V, b: V) -> V {`, `#if F :: 1; #run {`,
-// `#if F :: 1; .f :: () {`), ends the search. In a body only a '{'
-// found counts, though: without one, note_missing_brace asks again with no
-// `inits`, so a line that ends after a ';' is NO_BRACE, the statement ended
-// on its line. At the top level missing_brace_close takes the answer as it
-// is, BRACE_MISSING when the line ends after a ';' passed over.
+// (starts_a_statement), no next case of a switch and no operator's
+// declaration (operator_at), nor, at the top level, a declaration of its own
+// (is_top_level_directive) or one after stray tokens
+// (declaration_after_stray_tokens), ends a statement written before the
+// condition, as C, C++ and Go take one (`if x := f(); x > 0 {`), or is
+// stray (`#if OS == .WINDOWS; {`), and the '{' after it is still the
+// block's. An #if passes one (parse_if_directive), any other header two
+// (skip_to_header_brace), as C's for has: `for i := 0; i < 9; i += 1 {`. A
+// ';' after those, or one followed by a declaration, a keyword's statement
+// or a case (`if n > 0 x := 1; if n > 1 {`, `#if A x; while y {`, `if n
+// g(); case 2; {`, `#if F :: 1; operator + :: (a: V, b: V) -> V {`, `#if F
+// :: 1; #run {`, `#if F :: 1; .f :: () {`), ends the search. In a body only
+// a '{' found counts, though: without one, note_missing_brace asks again
+// with no `inits`, so a line that ends after a ';' is NO_BRACE, the
+// statement ended on its line. At the top level missing_brace_close takes
+// the answer as it is, BRACE_MISSING when the line ends after a ';' passed
+// over.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
@@ -1527,7 +1529,8 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool next_line = false) {
         case TOKEN_SEMICOLON:
             if (open != 0) break;
             // The token after a ';' exists: the last is TOKEN_EOF.
-            if (inits > 0 && !ended && !starts_a_statement(p, i + 1) && !operator_at(p, i + 1) &&
+            if (inits > 0 && !ended && !starts_a_statement(p, i + 1) && p->tokens[i + 1].kind != TOKEN_CASE &&
+                !operator_at(p, i + 1) &&
                 (p->statement >= 0 ||
                  (!is_top_level_directive(&p->tokens[i + 1]) && declaration_after_stray_tokens(p, i + 1) < 0))) {
                 inits--;

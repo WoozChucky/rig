@@ -238,7 +238,8 @@ struct Names_Walk {
     // What the first pass learns of the variables a statement declares
     // other than an Ast_Var of its own, by the variable's place (place_key):
     // the place it's visible from (visible_from), the end of its multiple
-    // declaration or broken statement, or {} for a for's broken header's,
+    // declaration, broken statement or broken header (an if's, a while's, a
+    // switch's or a push_context's), or {} for a for's broken header's,
     // visible from its scope's start. A clone's (a shadow's) variable is at
     // its generic's place, so it finds its generic's.
     Table<Position> statement_ends;
@@ -468,8 +469,8 @@ static void note_statement_end(Names_Walk *w, Ast_Var *var, Position from) {
 // The declarations node itself makes, in the first pass. An enum's members
 // are enum members, recorded with it; a case's it, which no child holds, is
 // recorded with its case. And the places the variables of a multiple
-// declaration, a broken statement and a for's broken header are visible
-// from, for the scopes (statement_ends).
+// declaration, a broken statement and a broken header are visible from, for
+// the scopes (statement_ends).
 static void declare_node(Names_Walk *w, Ast *node) {
     Names *n = w->n;
     switch (node->kind) {
