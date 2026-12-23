@@ -3781,9 +3781,10 @@ static void check_statement(Checker *c, Ast *statement) {
         // visible here already, in a block around or at the top level: the
         // statement wasn't written as a declaration, and `square 3;`, a
         // call's parentheses forgotten, means the procedure square, whose
-        // later calls are checked still. After a broken #if, any name may
-        // have been declared in its branches, as after one whose condition
-        // failed (check_if_directive).
+        // later calls are checked still. After a broken #if, a header whose
+        // keyword, an #if maybe, was forgotten or a declaration with no name
+        // (Ast_Error.might_declare), any name may have been declared, as
+        // after an #if whose condition failed (check_if_directive).
         Ast_Error *error = (Ast_Error *)statement;
         for (s64 i = 0; i < error->declares.count; i++) {
             Ast_Var *guess = error->declares[i];
