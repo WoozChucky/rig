@@ -7320,14 +7320,27 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
         {"#if A { #if B { } g(); else #if C { h(); } }\n    b := 3;",
          "(block (#if (name A) (block (#if (name B) (block)) (call g) (error))) (var b _ (int 3)))",
          "2:28: expected an expression, found 'else'\n"},
+        // Another directive after the else, with a '}' missing: no #if's.
+        {"#if A { g(); else #run h();\n    b := 3;", "(block (#if (name A) (block (call g) (error) (var b _ (int 3)))))",
+         "2:18: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
         CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
-    // In a procedure in a top-level #if's branch, whose braces count too.
     String errors;
+    // An else #if whose line ends with a '{' ends the branch whatever the
+    // count says: here a '}' too many in a later procedure makes up for the
+    // missing one.
+    CHECK_STR(parse_src(&a,
+                        "f :: () {\n    #if A {\n        a := 1;\n    else #if B {\n        a := 2;\n    }\n"
+                        "    b := 3;\n}\ng :: () {\n    }\n}\n",
+                        &errors),
+              "(proc f (params) (block (#if (name A) (block (var a _ (int 1))) (#if (name B) (block (var a _ (int 2))))) "
+              "(var b _ (int 3))))\n(proc g (params) (block))\n(broken)\n");
+    CHECK_STR(errors, "4:5: expected '}', found 'else'\n11:1: expected identifier, found '}'\n");
+    // In a procedure in a top-level #if's branch, whose braces count too.
     CHECK_STR(parse_src(&a, "#if A {\nf :: () {\n    #if B { g(); else #if C { h(); }\n}\n} else {\n}\nN :: 1;\n", &errors),
               "(#if (name A) (block (proc f (params) (block (#if (name B) (block (call g)) (#if (name C) (block (call "
               "h))))))) (block))\n(const N (int 1))\n");
