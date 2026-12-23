@@ -1541,7 +1541,8 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
         return false;
     }
     // The target clang read the header for, the host's unless --target
-    // named another, says how its C passes records: every Windows target's
+    // named another, says how its C passes records: arm64's (arm64 or
+    // aarch64) by its own rules on every system; every other Windows target's
     // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
     // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
     // UEFI's has -uefi, whose C passes them as Windows' does; every other
@@ -1550,7 +1551,9 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
     CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
     CXString triple = api->clang_TargetInfo_getTriple(target);
     const char *triple_text = api->clang_getCString(triple);
-    out->system_v = !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
+    out->aapcs64 = triple_text && (!strncmp(triple_text, "arm64", 5) || !strncmp(triple_text, "aarch64", 7));
+    out->system_v =
+        !out->aapcs64 && !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
     out->symbol_prefix = triple_text && strstr(triple_text, "-apple-");
     api->clang_disposeString(triple);
     api->clang_TargetInfo_dispose(target);

@@ -432,6 +432,7 @@ struct Bindings {
     bool system_v;              // the target clang reads the header for passes records as System V
                                 // does (Linux's), not as Windows' C does: its by-value rules
                                 // (bindings_by_value_reason) follow the target, not the host
+    bool aapcs64;               // or as arm64's C does (macOS's); neither is Windows' on x86-64
     bool symbol_prefix;         // that target's C symbols start with a '_' (macOS's), which rig adds to
                                 // a #foreign symbol there, so the bindings leave it out
 };

@@ -2052,6 +2052,12 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
         b, "take_fz", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fz)}}));
     bindings_model_function_decl(
         b, "take_fzl", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fzl)}}));
+    // Only unnamed bit-fields, over 16 bytes: in memory for System V's C,
+    // as Rig passes them, and as nothing for arm64's.
+    s32 b160 = bindings_model_record(b, DECL_STRUCT, "B160", 20, 1);
+    for (s64 i = 0; i < 5; i++) bindings_model_field(b, b160, "", int_type, i * 32, 32);
+    bindings_model_function_decl(
+        b, "take_b160", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, b160)}}));
 }
 
 // System V's C passes a struct or union of up to 16 bytes by its
@@ -2069,7 +2075,9 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
 // so: by FloatThenLong's first eightbyte, not ShortThenInt's. A run of : 0
 // bit-fields alone counts by the bytes it keeps: none for FZ, whose
 // function is bound, and from where f ends for FZL, whose isn't. With
-// another target, whose C passes by size alone, nothing is skipped.
+// Windows' target, whose C passes by size alone, nothing is skipped. With
+// arm64's, whose C passes a run's bytes as an integer's, as Rig does, only
+// what holds nothing but unnamed bit-fields is, of any size.
 TEST(skips_unnamed_bitfields_by_value) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2102,6 +2110,12 @@ TEST(skips_unnamed_bitfields_by_value) {
     bindings_model_unnamed_by_value(&a, &windows, false);
     bindings_model_name(&a, &windows);
     CHECK_STR(bindings_model_skipped(&a, &windows), "");
+    Bindings arm64 = {};
+    bindings_model_unnamed_by_value(&a, &arm64, false);
+    arm64.aapcs64 = true;
+    bindings_model_name(&a, &arm64);
+    CHECK_STR(bindings_model_skipped(&a, &arm64), "take_b3: it passes 'B3', an empty struct, by value\n"
+                                                  "take_b160: it passes 'B160', an empty struct, by value\n");
     arena_free(&a);
 }
 
@@ -3894,13 +3908,16 @@ TEST(split_runs_rig_alignment) {
 // in one too; the kind check refuses a Rig type with a float over the
 // bit-field's bytes, and one without them is too small. For a System V
 // target each is said, with its function's skip; for a Windows one, whose
-// C passes a struct by its size, as Rig does, they bind.
+// C passes a struct by its size, as Rig does, they bind; and for arm64's,
+// whose C passes FloatU in an integer register too, only B3's is said.
 TEST(check_type_option_system_v) {
-    const bool targets[] = {true, false};
-    for (bool system_v : targets) {
+    enum Target { SYSTEM_V, WINDOWS, ARM64 };
+    const Target targets[] = {SYSTEM_V, WINDOWS, ARM64};
+    for (Target target : targets) {
         Arena a = arena_make();
         Bindings b = {};
-        b.system_v = system_v;
+        b.system_v = target == SYSTEM_V;
+        b.aapcs64 = target == ARM64;
         C_Type *int_type = bindings_model_int(&a, 4, true), *float_type = bindings_model_float(&a, 4);
         s32 float_u = bindings_model_record(&b, DECL_STRUCT, "FloatU", 8, 4);
         bindings_model_field(&b, float_u, "f", float_type, 0);
@@ -3935,9 +3952,10 @@ TEST(check_type_option_system_v) {
         CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
         bindings_model_name(&a, &b);
         String diagnostics = {};
-        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == !system_v);
+        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == (target == WINDOWS));
         CHECK_STR(diagnostics, "");
-        CHECK_STR(error, system_v ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
+        CHECK_STR(error, target == SYSTEM_V
+                                  ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
                                     "without its unnamed bit-fields; skip it with the options file, as in skip "
                                     "take_float_u\n"
                                     "o.txt:2: 'make_float_u.return' is 'struct FloatU' in C, which System V's C "
@@ -3945,6 +3963,9 @@ TEST(check_type_option_system_v) {
                                     "skip make_float_u\n"
                                     "o.txt:3: 'take_b3.v' is 'struct B3' in C, which System V's C passes without "
                                     "its unnamed bit-fields; skip it with the options file, as in skip take_b3"
+                         : target == ARM64
+                                  ? "o.txt:3: 'take_b3.v' is 'struct B3' in C, which arm64's C passes without its "
+                                    "unnamed bit-fields; skip it with the options file, as in skip take_b3"
                                   : "");
         array_free(&options);
         arena_free(&a);

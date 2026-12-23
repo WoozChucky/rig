@@ -11,5 +11,4 @@ unit clang_api_missing
 test tests/libraries/bindings_per_platform
 test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields
-test tests/libraries/bindings_unnamed_bitfields
 test tests/libraries/bindings_wide_bitfields

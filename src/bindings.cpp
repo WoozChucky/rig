@@ -965,16 +965,16 @@ static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind
 // struct isn't said to take or return one), or elsewhere.
 enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS, USE_FIELD };
 
-static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v);
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool unnamed_bits);
 
 // Whether a field of type `t` holds nothing (bindings_record_empty): an
 // array of no elements or of what holds nothing, or such a struct or union.
-static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_v) {
+static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool unnamed_bits) {
     while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
     if (!t) return false;
-    if (t->kind == C_ARRAY) return t->count == 0 || bindings_type_empty(b, t->element, system_v);
+    if (t->kind == C_ARRAY) return t->count == 0 || bindings_type_empty(b, t->element, unnamed_bits);
     if (t->kind == C_NAMED && bindings_is_record(&b->decls.data[t->decl])) {
-        return bindings_record_empty(b, &b->decls.data[t->decl], system_v);
+        return bindings_record_empty(b, &b->decls.data[t->decl], unnamed_bits);
     }
     return false;
 }
@@ -982,21 +982,18 @@ static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_
 // Whether record `d` holds nothing a function can pass: no field (struct
 // E {};), or only fields that hold nothing, an array of none (int a[0];) or
 // an empty struct, and bit-fields of 0 bits, so Rig writes it as a struct
-// of size 0, whatever C's size; or, with `system_v`, for a target whose C
-// passes records as System V does (Bindings.system_v), only unnamed
-// bit-fields besides, which System V's C passes as nothing (clang's empty
-// record) when it's of up to 16 bytes, which the caller checks, where Rig
-// would pass their bytes (struct B { int : 3; }).
-// Windows' C passes those bytes, as Rig does. An anonymous member is a
-// field whose struct is checked so.
-static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v) {
+// of size 0, whatever C's size; or, with `unnamed_bits`, only unnamed
+// bit-fields besides (struct B { int : 3; }), whose bytes Rig would pass
+// (bindings_passed_as_nothing). An anonymous member is a field whose struct
+// is checked so.
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool unnamed_bits) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
         if (f->bit_width >= 0) {
-            if (f->bit_width > 0 && (f->name.count || !system_v)) return false;
+            if (f->bit_width > 0 && (f->name.count || !unnamed_bits)) return false;
             continue;
         }
-        if (!bindings_type_empty(b, f->type, system_v)) return false;
+        if (!bindings_type_empty(b, f->type, unnamed_bits)) return false;
     }
     return true;
 }
@@ -1004,7 +1001,7 @@ static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool sy
 static s32 bindings_empty_inside(Bindings_Namer *n, s32 i);
 
 // The struct or union that a field of type `t` holds and Rig writes as one
-// of size 0 (bindings_record_empty, without System V's rule), itself or at
+// of size 0 (bindings_record_empty, without its `unnamed_bits`), itself or at
 // any depth inside it, through typedefs, arrays of any count and anonymous
 // members, as Rig's Type.empty_inside finds it: -1 for none.
 static s32 bindings_empty_held(Bindings_Namer *n, const C_Type *t) {
@@ -1118,10 +1115,19 @@ static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
     return (runs & ~c) != 0;
 }
 
-// Whether `t`, through typedefs, is a struct or union that System V's C
-// passes, for a System V target (Bindings.system_v), without its unnamed
-// bit-fields: one of more than 0 bytes and up to 16 that it passes as
-// nothing (bindings_record_empty, struct B { int : 3; }) or otherwise than
+// Whether record `d`, a struct or union of unnamed bit-fields alone, is one
+// the target's C passes as nothing (clang's empty record): System V's of up
+// to 16 bytes, a bigger one going in memory, as Rig passes it, and arm64's
+// of any size. Windows' C passes their bytes, as Rig does. A record that
+// holds nothing at all is one for every target.
+static bool bindings_passed_as_nothing(const Bindings *b, const Bind_Decl *d) {
+    return bindings_record_empty(b, d, b->aapcs64 || (b->system_v && d->size <= 16));
+}
+
+// Whether `t`, through typedefs, is a struct or union of more than 0 bytes
+// that the target's C passes without its unnamed bit-fields: one it passes
+// as nothing (bindings_passed_as_nothing, struct B { int : 3; }), or, for a
+// System V target (Bindings.system_v), one of up to 16 bytes otherwise than
 // Rig would pass its bindings (bindings_system_v_differs, struct F { float
 // f; int : 32; }). A Rig type with those bytes as an integer is passed in
 // an integer register, where C passes F in a float one; one with them as
@@ -1129,20 +1135,18 @@ static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
 // float where C has a run of bit-fields; and one without them is too
 // small. So a parameter or a result of it can't be given a type either,
 // which the type line's check says (bindings_check.cpp).
-static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
+static bool bindings_passed_otherwise(const Bindings *b, const C_Type *t) {
     while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
-    if (!b->system_v || !t || t->kind != C_NAMED) return false;
+    if ((!b->system_v && !b->aapcs64) || !t || t->kind != C_NAMED) return false;
     const Bind_Decl *d = &b->decls.data[t->decl];
-    if (!bindings_is_record(d) || d->size <= 0 || d->size > 16) return false;
-    return bindings_record_empty(b, d, true) || bindings_system_v_differs(b, d);
+    if (!bindings_is_record(d) || d->size <= 0) return false;
+    return bindings_passed_as_nothing(b, d) || (b->system_v && d->size <= 16 && bindings_system_v_differs(b, d));
 }
 
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
-// size C could pass it with; an empty one (bindings_record_empty, System V's
-// rule for a System V target, Bindings.system_v, for one of up to 16 bytes,
-// which System V passes in registers, a bigger one in memory, as Rig does):
+// size C could pass it with; an empty one (bindings_passed_as_nothing):
 // struct E {};, which GNU C makes of size 0 and Windows' C of 4 bytes, and
 // Rig of size 0, which a foreign procedure refuses to pass; one that holds
 // an empty one at any depth (bindings_empty_inside), which a foreign
@@ -1151,7 +1155,8 @@ static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
 // its unnamed bit-fields, otherwise than Rig would
 // (bindings_system_v_differs): struct F { float f; int : 32; }, which C
 // passes in a float register and Rig in an integer one. Windows' C passes
-// a record by its size alone, as Rig does.
+// a record by its size alone, as Rig does, and arm64's counts an unnamed
+// bit-field's bytes as an integer's, as Rig counts a run's.
 static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
     while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
     if (!t || t->kind != C_NAMED) return {};
@@ -1162,7 +1167,7 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
                              STR_ARG(d->shown_name), what);
     }
-    if (d->size == 0 || bindings_record_empty(n->b, d, n->b->system_v && d->size <= 16)) {
+    if (d->size == 0 || bindings_passed_as_nothing(n->b, d)) {
         return string_printf(n->a, "it passes '" STR_FMT "', an empty %s, by value", STR_ARG(d->shown_name), what);
     }
     s32 held = bindings_empty_inside(n, t->decl);
@@ -1293,7 +1298,7 @@ static String bindings_shared_clash(Bindings_Namer *n, s32 i);
 // (bindings_shared_clash), but for using what is skipped. A parameter or
 // result the options file gives a type has none of its C type's: what no
 // type binds, a struct with no size, or one System V's C passes without
-// its unnamed bit-fields (bindings_system_v_otherwise), the type line's
+// its unnamed bit-fields (bindings_passed_otherwise), the type line's
 // check says (bindings_check.cpp).
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
