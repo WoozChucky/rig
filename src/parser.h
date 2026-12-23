@@ -552,13 +552,16 @@
 // is no expression (`x := #if A {};` is "expected an expression"). A
 // top-level branch is a block for the nesting limit above, as a body's
 // blocks are. Its declarations may be written unindented, as C's #ifdef
-// has them: no column-1 rule ends a branch, only its '}'. Inside a branch,
-// the recovery below skips as at the top level, but stops at the '}' that
-// closes the branch, so a mistake inside it doesn't swallow what follows
-// the #if; and the end of the file before that '}' is "expected '}'"
-// there (unless a body never closed in the branch said so already, or the
-// file ends in a block comment never closed, which the lexer said ran over
-// the '}'), the whole #if given up as a broken entry
+// has them: no column-1 rule ends a branch, only its '}', or an else before
+// which that '}' was forgotten ("expected '}'" there, the #if kept, though
+// the program counts as lacking a file, as the declarations before the else
+// may be another branch's). Inside a branch, the recovery below skips as at
+// the top level, but stops at the '}' that closes the branch, or at such an
+// else beginning a line, so a mistake inside it doesn't swallow what
+// follows the #if; and the end of the file before that '}' is "expected
+// '}'" there (unless a body never closed in the branch said so already, or
+// the file ends in a block comment never closed, which the lexer said ran
+// over the '}'), the whole #if given up as a broken entry
 // with no name. Otherwise the recovery treats an #if as it treats a #run: it
 // resumes at one that starts a line outside any braces, and after a
 // signature it's where the body's '{' should be; one in column 1 is among
