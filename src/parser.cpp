@@ -4947,11 +4947,11 @@ static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Ar
 // top level, as after a body never closed (parse_block_rest): "expected
 // '}'" is reported at the first of them, and the top level resumes there,
 // so the files they name are still loaded. So one in column 1 is only
-// reported as misplaced once known to stay among the fields: when a field
-// or a load not in column 1 follows it, or the '}' closes. Fields in column
-// 1 aren't read again as globals, as a body's would be: a field is written
-// as a global is, so nothing tells a forgotten '}' before a global from a
-// field that wasn't indented.
+// reported as misplaced once known to stay among the fields: when a field,
+// a load not in column 1 or an #if that's among them follows it, or the '}'
+// closes. Fields in column 1 aren't read again as globals, as a body's
+// would be: a field is written as a global is, so nothing tells a forgotten
+// '}' before a global from a field that wasn't indented.
 //
 // 'union' or 'struct' where a field's name goes starts an anonymous
 // member: an Ast_Field with no name, at the keyword, whose `anonymous` is

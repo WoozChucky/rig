@@ -3603,6 +3603,13 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
         {"#if B {\nS :: struct {\n    x: int;\n#if A { y: int; }\nN :: 1;\n}\n",
          "4:1: expected '}', found directive\n",
          "(#if (name B) (block (broken S) (#if (name A) (block (var y int))) (const N (int 1))))\n"},
+        // Nor with an anonymous member open: the member's '}' and the
+        // branch's are there, the type's isn't.
+        {"#if B {\nS :: struct {\n    union {\n        x: int;\n#if A { y: int; }\n    };\nN :: 1;\n}\n",
+         "5:1: expected '}', found directive\n6:6: expected identifier, found ';'\n"
+         "8:1: expected identifier, found '}'\n",
+         "(#if (name B) (block (broken S) (#if (name A) (block (var y int)))))\n(broken)\n(const N (int 1))\n"
+         "(broken)\n"},
         // The '}' missing, the #if's declarations are kept.
         {"S :: struct {\n    x: int;\n#if A { f :: () {} } else { f :: () {} }\n",
          "3:1: expected '}', found directive\n",
