@@ -4474,10 +4474,11 @@ static bool interp_test_build_step(Arena *a, Array<String> argv) {
 }
 
 // The C `text` built into the dynamic library D/lib/greet.dll,
-// D/lib/libgreet.so or D/lib/libgreet.dylib, as the runner builds a test's C (runner.cpp's
-// c_library): with the pinned clang, found as the runner's find_clang finds
-// it, in $RIG_LLVM_DIR/bin or else the repository's deps, and linked by the
-// linker beside bin/unit-tests, the one rig links with, with no C runtime.
+// D/lib/libgreet.so or D/lib/libgreet.dylib, as the runner builds a test's
+// C (runner.cpp's c_library): with the pinned clang, found as the runner's
+// find_clang finds it, in $RIG_LLVM_DIR/bin or else the repository's deps,
+// and linked by the linker beside bin/unit-tests, the one rig links with,
+// with no C runtime (but on macOS libSystem, which every dylib links).
 // The C defines RIG_TEST_EXPORT, __declspec(dllexport) on Windows. False
 // when a step fails, or there's no clang: the unit tests have no skip, so
 // the test fails then, as the runner's C tests do.
@@ -4649,8 +4650,8 @@ TEST(interp_library_missing_function) {
     // A function the library's dynamic file doesn't export fails the call,
     // naming the file as messages name it; the library's other functions
     // are still called. A function the C library has, strlen, is looked
-    // for in the library's file alone, which links no C runtime, and isn't
-    // found (spec 10.8).
+    // for in the library's file alone, which exports no such function, and
+    // isn't found (spec 10.8).
     Arena a = arena_make();
     String dir = interp_test_library_directory(&a, "library_missing_function");
     CHECK(interp_test_build_library(&a, dir, INTERP_TEST_GREET_C));
@@ -4747,8 +4748,7 @@ TEST(interp_library_unloadable) {
 TEST(interp_system_library_failures) {
     // A system library with no file names what was looked for as rig
     // build's message does: the file in Windows' system directory, on macOS
-    // the stub in the SDK, or on
-    // Linux both names, in each directory glibc is looked for in. A
+    // the stub in the SDK, or on Linux both names, in each directory glibc is looked for in. A
     // function a system library's file doesn't export names the file the
     // #run loaded, absolute: on Linux libm.so.6, beside libm.so, the linker
     // script a #run can't load, and on macOS the one libm's stub names.

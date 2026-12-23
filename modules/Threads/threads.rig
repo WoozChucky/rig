@@ -1,9 +1,9 @@
 // Threads over the systems' own threads: on Windows, kernel32's
 // CreateThread, which every program links (spec 10.6) and the interpreter
 // looks up in kernel32.dll (spec 10.8), as Basic's c_sleep is; on macOS,
-// libSystem's pthreads; on Linux,
-// glibc's pthreads, which glibc 2.34 and later keep in libc, with
-// libpthread declared here for the earlier ones, as raylib declares it.
+// libSystem's pthreads; on Linux, glibc's pthreads, which glibc 2.34 and
+// later keep in libc, with libpthread declared here for the earlier ones,
+// as raylib declares it.
 //
 // The module's API is the same on every system: the same types with the
 // same signatures below the #scope_export, so the same program builds and
@@ -17,8 +17,8 @@
 //
 // What the body gives back, thread_join gives to the one who joins: its low
 // 32 bits, all that Windows keeps of it as the thread's exit code, and so
-// all the module gives on Linux and macOS too — a result that must come out whole
-// travels through the job, not through the body's return.
+// all the module gives on Linux and macOS too — a result that must come out
+// whole travels through the job, not through the body's return.
 //
 // The context: a #c_call procedure has none until it pushes one (spec
 // 7.10), so a body that calls a Rig procedure, allocates, or prints, pushes
@@ -487,7 +487,8 @@ TLS_Key :: struct { value: u64; }
     }
 
     // Sets a condition variable up in place, its timed waits by the steady
-    // clock, which condition_wait_for reads. It must be taken down with
+    // clock, which on Linux is asked for here, and on macOS is what
+    // condition_wait_for's wait goes by. It must be taken down with
     // condition_free when no thread uses it any more.
     condition_init :: (c: *Condition) {
         #if OS == .MACOS {
@@ -513,19 +514,28 @@ TLS_Key :: struct { value: u64; }
     }
 
     // Waits on the condition with the mutex held, as condition_wait does,
-    // but at most milliseconds, none when they are below 0, the absolute time
-    // being now plus them. It gives whether the wait ended before the
-    // milliseconds ran out, false on a timeout, and the caller's loop
-    // rechecks what it waits for either way. The time is the steady clock's,
-    // as condition_init has it, so setting the wall clock changes no wait.
+    // but at most milliseconds, none when they are below 0. It gives whether
+    // the wait ended before the milliseconds ran out, false on a timeout, and
+    // the caller's loop rechecks what it waits for either way. The time is
+    // the steady clock's, so setting the wall clock changes no wait: glibc
+    // takes the time the wait ends, by the clock condition_init chose, and
+    // macOS how long it lasts.
+    //
+    // macOS counts the wait's nanoseconds in 64 bits, unchecked, so a wait of
+    // more than some 292 years could end at once. A longer one than a hundred
+    // years waits a hundred, and if nothing woke it by then ends before its
+    // time, which gives true, as on Windows.
     condition_wait_for :: (c: *Condition, m: *Mutex, milliseconds: int) -> bool {
         wait := milliseconds;
         if wait < 0 { wait = 0; }
         #if OS == .MACOS {
+            LONGEST :: 3155760000000;   // a hundred years
+            capped := wait > LONGEST;
+            if capped { wait = LONGEST; }
             time: System_Time;
             time.seconds = cast(s64)(wait / 1000);
             time.nanoseconds = cast(s64)((wait % 1000) * 1000000);
-            return c_pthread_cond_timedwait_relative_np(*c.value, *m.value, *time) == 0;
+            return c_pthread_cond_timedwait_relative_np(*c.value, *m.value, *time) == 0 || capped;
         } else {
             now: System_Time;
             c_clock_gettime(CLOCK_MONOTONIC, *now);

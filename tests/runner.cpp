@@ -10963,14 +10963,14 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
     if (!why.count) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
         expected_err = replace_all(a, expected_err, "@WRITE_DIRECTORY@", write_directory_message(a));
-        // The lines for this system. A case with none would pass having built
-        // nothing.
+        // The lines for this system. A case with none, or with no lines at
+        // all, would pass having built nothing.
         Array<String> lines = names_in(builds);
         s64 kept = 0;
         for (s64 i = 0; i < lines.count; i++) {
             if (line_is_for_host(&lines[i])) lines[kept++] = lines[i];
         }
-        if (lines.count && !kept) why = str("none of its builds lines is for this system");
+        if (!kept) why = str(lines.count ? "none of its builds lines is for this system" : "its builds file is empty");
         lines.count = kept;
         if (!why.count && has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
         for (s64 i = 0; i < lines.count && !why.count; i++) {

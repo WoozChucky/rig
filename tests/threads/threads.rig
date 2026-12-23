@@ -470,8 +470,9 @@ long_wait_worker :: (arg: *void) -> *void #c_call {
 }
 
 test_condition_wait_for_a_time_past_32_bits_waits :: (t: *Test_State) #test {
-    times : [2]int = .[4294967296 + 10, 9223372036854775807];
-    for i: 0..1 {
+    // The third is 0 nanoseconds in a sum that wraps at 64 bits.
+    times : [3]int = .[4294967296 + 10, 9223372036854775807, 1 << 62];
+    for i: 0..2 {
         shared : Long_Wait_Shared;
         shared.milliseconds = times[i];
         mutex_init(*shared.mutex);
@@ -614,7 +615,7 @@ test_join_gives_what_the_body_gave :: (t: *Test_State) #test {
     expect_equal(t, thread_join(*thread), 0);
 }
 
-test_the_join_gives_the_low_32_bits_on_both_systems :: (t: *Test_State) #test {
+test_the_join_gives_the_low_32_bits_on_every_system :: (t: *Test_State) #test {
     // A body giving more than 32 bits: Windows keeps the low 32 as the
     // thread's exit code and pthreads the whole pointer, so the join gives the
     // low 32 everywhere.

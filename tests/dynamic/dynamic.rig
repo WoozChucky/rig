@@ -74,6 +74,8 @@ test_load_of_a_file_that_is_no_library :: (t: *Test_State) #test {
     expect(t, lib.handle == null);
     err := library_error();
     expect(t, err.count > 0);
+    // Its text may have several lines, on macOS, but no line break at its end.
+    if err.count > 0 { expect(t, err[err.count - 1] != 10); }
     free(err.data);
     expect(t, delete_file(path));
 }

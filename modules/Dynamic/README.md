@@ -2,7 +2,7 @@
 
 Dynamic loads shared libraries at run time, with the same names and the same signatures on Windows, Linux and macOS. A library a program declares with `#library` or `#system_library` (spec 7.6) is linked when it is built; Dynamic is for one it finds while it runs: a plugin, or a library the system may not have. It is written in Rig over the system's own calls: kernel32's `LoadLibraryW`, `GetProcAddress` and `FreeLibrary` on Windows, and the C library's `dlopen`, `dlsym` and `dlclose` on Linux and macOS. It ships with rig, so a program imports it by its name (spec 2.14), beside Basic, with `#import "Dynamic";`.
 
-A library loaded here is a **C library**, a `.dll` or a `.so`, built by any tool that makes one. `rig build` makes executables only, so a plugin can't be written in Rig yet; this is the host's half, which loads a library and calls what it exports.
+A library loaded here is a **C library**, a `.dll`, a `.so` or a `.dylib`, built by any tool that makes one. `rig build` makes executables only, so a plugin can't be written in Rig yet; this is the host's half, which loads a library and calls what it exports.
 
 ## What it gives
 
@@ -42,10 +42,10 @@ The procedure type in the cast is the function's, exactly: its arguments and its
 
 ## A plugin, the whole way
 
-The module is the host's half. A plugin is a C library that exports a function a Rig program loads and calls — the library is built by any tool that produces a `.dll` or a `.so`, and the host finds its entry point by name:
+The module is the host's half. A plugin is a C library that exports a function a Rig program loads and calls — the library is built by any tool that produces a `.dll`, a `.so` or a `.dylib`, and the host finds its entry point by name:
 
 ```c
-// plugin.c — built as plugin.dll or plugin.so
+// plugin.c — built as plugin.dll, plugin.so or plugin.dylib
 #ifdef _WIN32
 __declspec(dllexport)   // a DLL exports only what it says it does
 #endif
