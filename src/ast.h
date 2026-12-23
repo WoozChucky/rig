@@ -258,7 +258,8 @@ struct Ast_Block : Ast {
     Position end;    // its '}': where a procedure that runs off its end is reported; for a block never
                      // closed, the token the top level resumes at, and for one whose '}' was
                      // forgotten before an else, a 'case' or a line left of it, that token, no
-                     // '}' read (parser.cpp's parse_block_rest, parse_statements, end_never_closed)
+                     // '}' read (parser.cpp's parse_block_rest, parse_statements, end_never_closed;
+                     // parse_top_level_block for a top-level #if's branch, which only an else ends so)
     Ast_Proc *proc; // a procedure's body (a top-level #run { }'s too): its procedure, set by the parser;
                      // null for any other block
 };
@@ -1358,8 +1359,9 @@ struct Checker;
 // or main as missing, because of it (checker.h). The loader sets it too
 // when a top-level #if's condition had an error (load.h, spec 4.9), and
 // the parser when it gave a top-level #if up for a syntax error
-// (parse_top_level_declaration): the program lacks what its branches might
-// have declared.
+// (parse_top_level_declaration), or kept one with a branch ended at an
+// else, its '}' forgotten (parse_top_level_block): the program lacks what
+// its branches might have declared.
 //
 // reaches_compiler and compiler_pos are the loader's (load.h): whether the
 // program reached the Compiler module, which with no main makes it a build
