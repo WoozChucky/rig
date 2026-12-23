@@ -3587,6 +3587,9 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
         // a procedure in a branch, after an indented #if too.
         {"S :: struct {\n    #if A {\nf :: () { if x { } }\n}\n#if B { y: int; }\n}\n",
          "2:5: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        // A procedure in the #if's own branch doesn't make it the top level's.
+        {"S :: struct {\n    x: int;\n#if A {\nf :: () { }\n}\n    z: int;\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
         // A #run of a call in column 1 doesn't say the '}' is missing.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n#run g();\n}\n",
          "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
@@ -3624,6 +3627,13 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
          "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n"
          "6:13: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n(proc f (params) (block))\n(broken)\n"},
+        // Nor is one after any other declaration only the top level has.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\nT :: struct { a: int; }\n}\n",
+         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(struct T (a int))\n(broken)\n"},
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n#run { }\n}\n",
+         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(run (block))\n(broken)\n"},
         // But one inside braces opened after the #if doesn't say the '}' is
         // missing, an anonymous member's too.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n    union {\n        z: int;\nf :: () { }\n    };\n}\n",
@@ -8284,6 +8294,14 @@ TEST(a_body_never_closed_keeps_its_procedure) {
                             &errors),
               "(proc main (params) (block))\n(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n");
     CHECK_STR(errors, "5:1: unterminated block comment\n4:1: expected '}', found directive\n");
+    // In a top-level #if's branch too, whose '}' isn't taken for the type's.
+    CHECK_STR(lex_and_parse(&a,
+                            "#if true {\nS :: struct {\n    x: int;\n#if true { y: int; }\nN :: 1;\n}\n"
+                            "main :: () { }\n/* never closed\n",
+                            &errors),
+              "(#if (bool true) (block (broken S) (#if (bool true) (block (var y int))) (const N (int 1))))\n"
+              "(proc main (params) (block))\n(broken)\n");
+    CHECK_STR(errors, "8:1: unterminated block comment\n4:1: expected '}', found directive\n");
     // Any other mistake the lexer finds on the last line swallows no '}':
     // a string ends at its line, and a refused character is one. The '}'
     // is missing all the same, a mistake of its own.
@@ -9078,6 +9096,30 @@ TEST(a_top_level_if_branch_with_100000_elses_at_its_column) {
     CHECK_EQ(list->diag.error_count, 0);
     CHECK_EQ(file->ifs.count, 1);
     if (file->ifs.count == 1) CHECK_EQ(file->ifs[0]->then_block->statements.count, IFS);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(column_1_ifs_in_30000_structs_never_closed) {
+    // Whether a type's '}' is missing (type_close) is asked at the #if in
+    // each struct here. As many '}'s too many come at the end of the file, so
+    // each time the answer depends on the declaration in column 1 before
+    // them (closes_before_declaration), past all the lines between. Those
+    // aren't read again each time, which took time that grew with the square
+    // of the structs' count. Nothing here measures the time, as in the tests
+    // above, but such a walk takes over a minute, not a fraction of a second.
+    const s64 STRUCTS = 30000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(STRUCTS * 128 + 64), 1);
+    char *at = text;
+    for (s64 i = 0; i < STRUCTS; i++) at += test_sprintf(at, "    S :: struct {\n        x: int;\n#if A { y: int; }\n");
+    for (s64 i = 0; i < STRUCTS; i++) at += test_sprintf(at, "    g :: () { }\n");
+    for (s64 i = 0; i < STRUCTS; i++) at += test_sprintf(at, "f :: () { } }\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    // Each struct's '}' missing, and each '}' too many.
+    CHECK_EQ(list->diag.error_count, 2 * STRUCTS);
+    CHECK_EQ(file->ifs.count, STRUCTS);
     token_list_free(list);
     arena_free(&a);
 }
