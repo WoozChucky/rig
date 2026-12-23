@@ -1358,8 +1358,9 @@ struct Checker;
 // or main as missing, because of it (checker.h). The loader sets it too
 // when a top-level #if's condition had an error (load.h, spec 4.9), and
 // the parser when it gave a top-level #if up for a syntax error
-// (parse_top_level_declaration): the program lacks what its branches might
-// have declared.
+// (parse_top_level_declaration), or kept one with a branch ended at an
+// else, its '}' forgotten (parse_top_level_block): the program lacks what
+// its branches might have declared.
 //
 // reaches_compiler and compiler_pos are the loader's (load.h): whether the
 // program reached the Compiler module, which with no main makes it a build

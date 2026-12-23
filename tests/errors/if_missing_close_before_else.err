@@ -1,0 +1,36 @@
+tests/errors/if_missing_close_before_else.rig:7:2: error: expected '}', found 'else'
+     else {
+     ^
+tests/errors/if_missing_close_before_else.rig:10:19: error: a value of type 'int' doesn't convert to 'string' implicitly
+    wrong_a: string = A;
+                      ^
+tests/errors/if_missing_close_before_else.rig:14:2: error: expected '}', found 'else'
+     else #if OS == .LINUX ||
+     ^
+tests/errors/if_missing_close_before_else.rig:20:19: error: a value of type 'int' doesn't convert to 'string' implicitly
+    wrong_b: string = B;
+                      ^
+tests/errors/if_missing_close_before_else.rig:25:6: error: expected '}', found 'else'
+         else {
+         ^
+tests/errors/if_missing_close_before_else.rig:33:19: error: a value of type 'int' doesn't convert to 'string' implicitly
+    wrong_c: string = C + D;
+                      ^
+tests/errors/if_missing_close_before_else.rig:40:2: error: expected '}', found 'else'
+     else {
+     ^
+tests/errors/if_missing_close_before_else.rig:43:19: error: a value of type 'int' doesn't convert to 'string' implicitly
+    wrong_e: string = E;
+                      ^
+tests/errors/if_missing_close_before_else.rig:49:2: error: expected ';', found 'else'
+     else {
+     ^
+tests/errors/if_missing_close_before_else.rig:52:19: error: a value of type 'int' doesn't convert to 'string' implicitly
+    wrong_f: string = 1;
+                      ^
+tests/errors/if_missing_close_before_else.rig:57:3: error: expected '}', found 'else'
+    } else {
+      ^
+tests/errors/if_missing_close_before_else.rig:64:23: error: a value of type 'int' doesn't convert to 'string' implicitly
+        wrong_g: string = g();
+                          ^

@@ -1,0 +1,65 @@
+// A top-level #if's branch whose '}' is missing before an else (issue #365)
+// is one mistake, said once, at the else: only that '}' can be missing, as
+// in an if's block. The branch ends there, the #if takes the else, and what
+// follows is read as written: each `wrong` below is reported.
+#if OS == .WINDOWS {
+    A :: 1;
+ else {
+    A :: 2;
+}
+wrong_a: string = A;
+
+#if OS == .WINDOWS {
+    B :: 1;
+ else #if OS == .LINUX ||
+    OS != .WINDOWS {
+    B :: 2;
+} else {
+    B :: 3;
+}
+wrong_b: string = B;
+
+#if OS == .WINDOWS {
+    #if true {
+        C :: 1;
+     else {
+        C :: 2;
+    }
+    D :: 1;
+} else {
+    C :: 3;
+    D :: 2;
+}
+wrong_c: string = C + D;
+
+// The '}' missing is the outer #if's, whose else is left of the inner one.
+#if OS == .WINDOWS {
+    #if true {
+        E :: 1;
+    }
+ else {
+    E :: 2;
+}
+wrong_e: string = E;
+
+// A declaration that fails at the else says the one message there, and a
+// procedure's or a struct's '}' missing leaves the branch without its own.
+#if OS == .WINDOWS {
+    F :: 1
+ else {
+    F :: 2;
+}
+wrong_f: string = 1;
+
+#if OS == .WINDOWS {
+    g :: () -> int {
+        return 1;
+} else {
+    g :: () -> int {
+        return 2;
+    }
+}
+
+main :: () {
+    wrong_g: string = g();
+}
