@@ -663,6 +663,51 @@ TEST(system_library_find_takes_the_sdks_tbd) {
     arena_free(&a);
 }
 
+TEST(system_framework_find_takes_the_sdks_tbd) {
+    // A #system_framework is the SDK's stub too, in the framework's own
+    // directory, SDK/System/Library/Frameworks/NAME.framework/NAME.tbd,
+    // which messages name whole. A #run loads the file its install name
+    // names, as a system library's.
+    Arena a = arena_make();
+    String dir = library_test_directory(&a, "system_framework_find_takes_the_sdks_tbd");
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk = library_test_path(&a, dir, "sdk");
+    const char *stub = "sdk/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd";
+    Library_Files files = {};
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(files.dynamic_file, "");
+    CHECK_STR(files.run_file, "");
+    CHECK_EQ(files.looked.count, 1);
+    CHECK_STR(files.looked[0],
+              string_cstr(&a, string_printf(&a, STR_FMT "/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd",
+                                            STR_ARG(host.sdk))));
+    array_free(&files.looked);
+    library_test_write(&a, dir, stub, str("--- !tapi-tbd\n"));
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(files.static_file, "");
+    CHECK_STR(files.dynamic_file, string_cstr(&a, library_test_path(&a, dir, stub)));
+    CHECK_STR(files.run_file, "");
+    array_free(&files.looked);
+    library_test_write(&a, dir, stub,
+                       str("--- !tapi-tbd\ntbd-version:     4\n"
+                           "install-name:    '/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa'\n"));
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(files.run_file, "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa");
+    array_free(&files.looked);
+    // No SDK, or another system's rules: none is found.
+    host.sdk = {};
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(files.dynamic_file, "");
+    array_free(&files.looked);
+    host.sdk = library_test_path(&a, dir, "sdk");
+    host.macos = false;
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(files.dynamic_file, "");
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
 TEST(tbd_install_name_takes_the_first) {
     // The first install-name: key's value, its quotes taken off, single or
     // double or none; a stub's later documents name the libraries it

@@ -6009,7 +6009,7 @@ static s32 lower_library_index(Lowering *l, Ast_Library *library) {
     for (s64 i = 0; i < libraries->count; i++) {
         Ir_Library *known = &libraries->data[i];
         if (string_eq(known->name, library->name) && string_eq(known->written_base, library->written_base) &&
-            known->is_system == library->is_system) {
+            known->is_system == library->is_system && known->is_framework == library->is_framework) {
             return (s32)i;
         }
     }
@@ -6017,6 +6017,7 @@ static s32 lower_library_index(Lowering *l, Ast_Library *library) {
     added.name = string_copy(l->arena, library->name);
     added.written_base = string_copy(l->arena, library->written_base);
     added.is_system = library->is_system;
+    added.is_framework = library->is_framework;
     array_add(libraries, added);
     return (s32)(libraries->count - 1);
 }

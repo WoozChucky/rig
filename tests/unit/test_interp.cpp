@@ -4794,6 +4794,34 @@ TEST(interp_system_library_failures) {
     arena_free(&a);
 }
 
+#ifdef __APPLE__
+TEST(interp_framework_failures) {
+    // A framework that isn't there names the stub looked for, whole; a
+    // function a framework doesn't export names the file the #run loaded.
+    Arena a = arena_make();
+    Library_Host host = library_host_rules(&a);
+    String expected = string_printf(
+        &a,
+        "3:6: #run failed: runtime error: #run can't call 'f': coco has no dynamic library here (looked for " STR_FMT
+        "/System/Library/Frameworks/Coco.framework/Coco.tbd)\n"
+        "    in #run (test.rig:3:6)\n"
+        "6:9: #run failed: runtime error: 'rig_nope' isn't in cg's dynamic library "
+        "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics\n"
+        "    in #run (test.rig:6:9)\n",
+        STR_ARG(host.sdk));
+    CHECK_STR(check_source(&a, "coco :: #system_framework \"Coco\";\n"
+                               "f :: () -> s32 #foreign coco;\n"
+                               "F :: #run f();\n"
+                               "cg :: #system_framework \"CoreGraphics\";\n"
+                               "nope :: () -> s32 #foreign cg \"rig_nope\";\n"
+                               "NOPE :: #run nope();\n"
+                               "main :: () { }\n"),
+              string_cstr(&a, expected));
+    array_free(&host.linux_directories);
+    arena_free(&a);
+}
+#endif
+
 TEST(interp_system_library_script_only) {
     // A Linux system library whose libNAME.so is a linker script, with no
     // libNAME.so.N beside it, links, but a #run has no file to load: the
@@ -4806,7 +4834,7 @@ TEST(interp_system_library_script_only) {
     array_add(&host.linux_directories, dir);
     String script = path_join(&a, dir, str("libscript.so"));
     CHECK(os_write_file(script, str("/* GNU ld script */\nGROUP ( libscript.so.1 )\n")));
-    Ir_Library library = {str("s"), str("script"), true};
+    Ir_Library library = {str("s"), str("script"), true, false};
     Library_Files files = {};
     system_library_find(&a, &host, str("script"), &files);
     String expected = string_printf(&a,
@@ -4838,7 +4866,7 @@ TEST(interp_no_run_file_on_macos) {
     String stub = path_join(&a, path_join(&a, path_join(&a, dir, str("usr")), str("lib")), str("libz.tbd"));
     CHECK(os_make_directories(path_join(&a, path_join(&a, dir, str("usr")), str("lib"))));
     CHECK(os_write_file(stub, str("--- !tapi-tbd\ntbd-version:     4\n")));
-    Ir_Library library = {str("z"), str("z"), true};
+    Ir_Library library = {str("z"), str("z"), true, false};
     Library_Files files = {};
     system_library_find(&a, &host, str("z"), &files);
     String expected = string_printf(

@@ -1,0 +1,35 @@
+// A framework's functions (spec 7.6, 10.8), declared for macOS alone, which
+// has them: Core Graphics' colour space and how many components it has. On
+// Windows and Linux a Rig procedure stands in for it, so the program prints
+// the same on each. Compiled, interpreted, in a top-level #run and in a
+// constant's, each call finds the same function.
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+#if OS == .MACOS {
+    graphics :: #system_framework "CoreGraphics";
+    CGColorSpaceCreateDeviceRGB :: () -> *void #foreign graphics;
+    CGColorSpaceGetNumberOfComponents :: (space: *void) -> u64 #foreign graphics;
+    CGColorSpaceRelease :: (space: *void) #foreign graphics;
+
+    rgb_components :: () -> u64 {
+        space := CGColorSpaceCreateDeviceRGB();
+        count := CGColorSpaceGetNumberOfComponents(space);
+        CGColorSpaceRelease(space);
+        return count;
+    }
+} else {
+    rgb_components :: () -> u64 {
+        return 3;
+    }
+}
+
+COMPONENTS :: #run rgb_components();
+
+#run {
+    printf("components of RGB: %llu\n", rgb_components());
+}
+
+main :: () {
+    printf("components of RGB: %llu\n", rgb_components());
+    printf("while compiling: %llu\n", COMPONENTS);
+}
