@@ -5402,8 +5402,9 @@ TEST(the_equals_before_a_brace_ends_any_expression) {
     CHECK_STR(body_dump(&a, "if x == .{1, 2} { }", &errors),
               "(block (if (binary == (name x) (literal _ (int 1) (int 2))) (block)))");
     CHECK_STR(errors, "");
-    // Anywhere else, the expression ends there, and what was expected
-    // after it is found to be '=='.
+    // Anywhere else but where a statement starts
+    // (body_recovery_gives_up_a_header_missing_its_keyword), the expression
+    // ends there, and what was expected after it is found to be '=='.
     body_dump(&a, "x := a == { };", &errors);
     CHECK_STR(errors, "2:12: expected ';', found '=='\n");
     body_dump(&a, "if (x == { }", &errors);
@@ -7694,8 +7695,9 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     // keyword forgotten (issue #354): one error, and it's given up with its
     // block and that one's elses, as a broken #if is, any of whose names it
     // might have declared. A block on the line after a call is the body's.
-    // Only after a call can a ';' be what is missing, so only there does the
-    // message ask for one.
+    // Of the expressions, only a call may lack just its ';', so only after
+    // one does the message ask for it, as it does after an assignment or a
+    // declaration, which are no header.
     Arena a = arena_make();
     struct {
         const char *body;
