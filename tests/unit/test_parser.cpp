@@ -8248,11 +8248,11 @@ TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
     char *at = text;
-    at += sprintf(at, "#if A {\n    ");
+    at += test_sprintf(at, "#if A {\n    ");
     for (s64 i = 0; i < ARMS; i++) {
-        at += sprintf(at, "%s#if B == %lld { X :: %lld; }", i ? " else " : "", (long long)i, (long long)i);
+        at += test_sprintf(at, "%s#if B == %lld { X :: %lld; }", i ? " else " : "", (long long)i, (long long)i);
     }
-    sprintf(at, "\n}\n");
+    test_sprintf(at, "\n}\n");
     Token_List *list = src(text);
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 0);
@@ -8275,9 +8275,9 @@ TEST(a_top_level_if_branch_with_100000_elses_at_its_column) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(IFS * 64 + 64), 1);
     char *at = text;
-    at += sprintf(at, "#if A {\n");
-    for (s64 i = 0; i < IFS; i++) at += sprintf(at, "  #if B {\n    X :: 1;\n  }\nelse {\n    X :: 2;\n}\n");
-    sprintf(at, "}\n");
+    at += test_sprintf(at, "#if A {\n");
+    for (s64 i = 0; i < IFS; i++) at += test_sprintf(at, "  #if B {\n    X :: 1;\n  }\nelse {\n    X :: 2;\n}\n");
+    test_sprintf(at, "}\n");
     Token_List *list = src(text);
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 0);
