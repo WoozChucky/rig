@@ -8679,6 +8679,8 @@ static String module_test(Arena *a, String rig, String path) {
     if (started && (ran.exit_code != 0 || ran.err.count)) {
         why = with_stderr(
             a, string_printf(a, "rig test exited with " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code))), ran.err);
+        // The test program reports on stdout, the checks that failed among it.
+        if (ran.out.count) why = string_printf(a, STR_FMT "; its stdout:\n" STR_FMT, STR_ARG(why), STR_ARG(ran.out));
     }
     return why;
 }
