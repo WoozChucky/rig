@@ -17050,6 +17050,14 @@ static String debugger_unavailable() {
 #endif
 }
 
+// Whether what the debugger printed says macOS wouldn't let it start the
+// program, though the developer mode is on (debugger_unavailable): seen once
+// in some hundreds of runs, on a busy Mac, and not again when asked again, so
+// it's asked once more.
+static bool debugger_was_refused(String output) {
+    return HOST_IS_MACOS && find_from(output, 0, str("cannot get permission to debug processes")) >= 0;
+}
+
 // Whether RIG_DEBUGGER_TESTS says a missing debugger fails the tests.
 static bool debugger_required() {
     const char *value = getenv("RIG_DEBUGGER_TESTS");
@@ -17096,6 +17104,7 @@ static String run_under_debugger(Arena *a, String script, String program, String
     Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
+    if (started && debugger_was_refused(ran.out)) started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
     String debugger = argv[0];
     array_free(&argv);
     if (!started) {
