@@ -144,7 +144,7 @@
     }
 
     // glibc's condition variables: pthread_cond_init sets one up in place,
-    // with a null attribute, pthread_cond_wait and pthread_cond_timedwait
+    // with the attribute given, pthread_cond_wait and pthread_cond_timedwait
     // wait on it with a mutex held, giving the mutex back while they wait
     // and taking it again before they return, until they are signaled or,
     // for the timed one, the absolute time passes, which pthread_cond_timedwait
@@ -158,9 +158,22 @@
     c_pthread_cond_broadcast :: (cond: *void) -> s32 #foreign libc "pthread_cond_broadcast";
     c_pthread_cond_destroy :: (cond: *void) -> s32 #foreign libc "pthread_cond_destroy";
 
-    // glibc's clock_gettime: the time of clock, CLOCK_REALTIME, 0, the wall
-    // clock, in seconds and nanoseconds since 1970-01-01T00:00:00Z, written
-    // to time. It is in libc since glibc 2.17. 0 or the error's number.
+    // A condition variable's attribute, a pthread_condattr_t, at most 8 bytes
+    // in glibc: pthread_condattr_init sets one up in place,
+    // pthread_condattr_setclock says which clock the timed waits of the
+    // conditions made with it go by, the wall clock unless it is called, and
+    // pthread_condattr_destroy takes it down, which leaves those conditions
+    // as they are. Each gives 0 or the error's number.
+    c_pthread_condattr_init :: (attr: *void) -> s32 #foreign libc "pthread_condattr_init";
+    c_pthread_condattr_setclock :: (attr: *void, clock: s32) -> s32 #foreign libc "pthread_condattr_setclock";
+    c_pthread_condattr_destroy :: (attr: *void) -> s32 #foreign libc "pthread_condattr_destroy";
+
+    // CLOCK_MONOTONIC, the steady clock, which only goes up, whatever the
+    // wall clock is set to.
+    CLOCK_MONOTONIC :: 1;
+
+    // glibc's clock_gettime: the time of clock, in seconds and nanoseconds,
+    // written to time. It is in libc since glibc 2.17. 0, or -1 on failure.
     c_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
 
     // glibc's thread-local storage: pthread_key_create makes a key, giving
@@ -428,10 +441,15 @@ TLS_Key :: struct { value: u64; }
         c_pthread_mutex_destroy(*m.value);
     }
 
-    // Sets a condition variable up in place. It must be taken down with
+    // Sets a condition variable up in place, its timed waits by the steady
+    // clock, which condition_wait_for reads. It must be taken down with
     // condition_free when no thread uses it any more.
     condition_init :: (c: *Condition) {
-        c_pthread_cond_init(*c.value, null);
+        attr: u64 = 0;
+        c_pthread_condattr_init(*attr);
+        c_pthread_condattr_setclock(*attr, CLOCK_MONOTONIC);
+        c_pthread_cond_init(*c.value, *attr);
+        c_pthread_condattr_destroy(*attr);
     }
 
     // Waits on the condition with the mutex held, giving the mutex back
@@ -449,14 +467,13 @@ TLS_Key :: struct { value: u64; }
     // but at most milliseconds, none when they are below 0, the absolute time
     // being now plus them. It gives whether the wait ended before the
     // milliseconds ran out, false on a timeout, and the caller's loop
-    // rechecks what it waits for either way. The time is the wall clock's, a
-    // condition variable's own unless it is made another way, so a clock set
-    // while the wait lasts makes it longer or shorter.
+    // rechecks what it waits for either way. The time is the steady clock's,
+    // as condition_init has it, so setting the wall clock changes no wait.
     condition_wait_for :: (c: *Condition, m: *Mutex, milliseconds: int) -> bool {
         wait := milliseconds;
         if wait < 0 { wait = 0; }
         now: System_Time;
-        c_clock_gettime(0, *now); // CLOCK_REALTIME
+        c_clock_gettime(CLOCK_MONOTONIC, *now);
         now.seconds += cast(s64)(wait / 1000);
         now.nanoseconds += cast(s64)((wait % 1000) * 1000000);
         if now.nanoseconds >= 1000000000 {
