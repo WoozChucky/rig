@@ -1,5 +1,5 @@
-OS is Windows or Linux
-WINDOWS is 1, LINUX is 2
+OS is Windows, Linux or macOS
+WINDOWS is 1, LINUX is 2, MACOS is 3
 OS casts to its number
 #run sees the same OS
 a constant the #if decided with is OS's type

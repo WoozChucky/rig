@@ -2315,14 +2315,14 @@ puts :: (s: *u8) -> s32 #foreign libc;
 
 // The last statement: it returns on every path, since its taken branch does.
 system_number :: () -> int {
-    #if OS == .WINDOWS { return 1; } else #if OS == .LINUX { return 2; } else { return 0; }
+    #if OS == .WINDOWS { return 1; } else #if OS == .LINUX { return 2; } else #if OS == .MACOS { return 3; } else { return 0; }
 }
 
 main :: () {
     #if OS == .WINDOWS {
         name := "windows";
     } else {
-        name := "linux";
+        name := "unix";
     }
     // name is the taken branch's local: #if makes no scope.
     if (name[0] == 119) == (OS == .WINDOWS) { puts("the name agrees with OS"); }
@@ -2339,7 +2339,7 @@ so does the number
 a local constant decides
 ```
 
-Each system takes its own branches, and the program prints the same on both: `119` is `w`, the first byte of `"windows"`. The last `#if`'s branch, never taken, would have two errors, but it is only parsed.
+Each system takes its own branches, and the program prints the same on each: `119` is `w`, the first byte of `"windows"`. The last `#if`'s branch, never taken, would have two errors, but it is only parsed.
 
 **Neither in a struct nor an expression,** for now. An `#if` among a struct's fields is `#if can't be among a struct's fields, for now` (among a union's members, `#if can't be among a union's members, for now`), at the `#if`, and the struct is given up, unless it is in column 1, where it ends the fields as the next top-level declaration (section 9.2). `#if` is no value: `x := #if A { };` is `expected an expression, found directive`. An `#if` that starts a line outside any braces is the next top-level declaration, as a `#load` and a `#run` are, so the declaration left unfinished before it is given up there (section 9.2).
 

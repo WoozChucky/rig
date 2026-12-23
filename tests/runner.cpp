@@ -220,8 +220,8 @@
 // stdout NAME/expected.build.out (what the top-level #runs print while
 // compiling, the build program's and then each workspace's, and no report:
 // --quiet, as for tests/run), and its stderr NAME/expected.err, or the
-// host's NAME/expected.windows.err or expected.linux.err (its placeholders
-// as above), each empty when there's none.
+// host's NAME/expected.windows.err, expected.linux.err or expected.macos.err
+// (its placeholders as above), each empty when there's none.
 // NAME/expected.programs names the executables rig must build, one a line,
 // without the host's suffix (.exe on Windows): each is run in the copy, and
 // must exit 0, write nothing to stderr, and print NAME/PROGRAM.out. Without
@@ -341,8 +341,8 @@
 // apart (case_debug_test); a debugger that can't be started skips that step,
 // SKIP and counted, but the rest of the case is tested. A case with an error
 // file, NAME/expected.err or the host's expected.windows.err,
-// expected.linux.err or expected.macos.err, has one build, which must exit 1, print it on stderr
-// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
+// expected.linux.err or expected.macos.err, has one build, which must exit
+// 1, print it on stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
 // file, write_directory_message) and nothing on stdout, and make no program,
 // unless the error is a copy beside it that failed ("rig: error: cannot copy
@@ -4699,11 +4699,13 @@ static Array<String> names_in(String list) {
     return names;
 }
 
+static bool read_case_expectation(Arena *a, String source, const char *what, String *expected);
+
 // A case of tests/build: the directory tests/build/NAME, holding build.rig,
 // copied to .build/tests/build/NAME (emptied first), where `RIG build
 // --quiet` runs with no file. Its exit code, stdout and stderr must be NAME's
 // expected.exit, expected.build.out and expected.err, or the host's
-// expected.windows.err or expected.linux.err (0 and nothing without them;
+// (read_case_expectation; 0 and nothing without them;
 // the error file's @NO_SUCH_FILE@ replaced, no_such_file_message), and
 // no file expected.absent names, one a line, may be in the copy, as named,
 // with the host's executable suffix, or with its object file's: what a
@@ -4720,9 +4722,7 @@ static String build_directory_test(Arena *a, String rig, String name) {
     if (why.count) return why;
     String expected_out = {}, expected_err = {}, programs = {}, absent = {};
     os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
-    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
-    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err) ||
-        os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), &expected_err)) {
+    if (read_case_expectation(a, source, "err", &expected_err)) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
     }
     bool has_programs = os_read_file(a, string_printf(a, STR_FMT "/expected.programs", STR_ARG(source)), &programs);
@@ -10671,8 +10671,9 @@ static bool is_dynamic_library_name(String name) {
 // the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
 // naming a library's file names a .dll or a .so, in *expected; on macOS
 // expected.macos.WHAT, for a .dylib, or else Linux's, which a message
-// naming no library's file shares. False when it has none. A tests/bindings case's too, `what` being rig (what rig
-// bindings writes) or err: a header's bindings may differ between the
+// naming no library's file shares. False when it has none. A tests/build
+// case's error file too, and a tests/bindings case's, `what` being rig (what
+// rig bindings writes) or err: a header's bindings may differ between the
 // systems, as long is 4 bytes on Windows and 8 on Linux.
 static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";

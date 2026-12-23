@@ -5,18 +5,19 @@
 // variables. On Windows the protector's cookie and check, and the
 // thread-local storage, are Rig's runtime's, rig_runtime.lib's: the
 // program's when it links this statically, the DLL's own when it is
-// built as one. On Linux they are glibc's.
+// built as one. On Linux they are glibc's, on macOS libSystem's.
 //
 // No headers: the runner compiles it -ffreestanding, with nothing but
 // clang, so what it calls is declared here. A thread is started with
-// kernel32.dll's CreateThread on Windows, and glibc's pthread_create on
-// Linux (pthread_t is an unsigned long there). RIG_TEST_EXPORT is
+// kernel32.dll's CreateThread on Windows, and pthread_create on
+// Linux and macOS (pthread_t is an unsigned long in glibc, and a pointer,
+// passed the same, on macOS). RIG_TEST_EXPORT is
 // __declspec(dllexport) for the Windows DLL and empty otherwise.
 
 // Nothing the case prints tells a protected guarded_sum from an
 // unprotected one, so the library's build stops here when the runner
 // compiled it without the protector: clang defines __SSP_STRONG__ with
-// -fstack-protector-strong, on both hosts, and not without it.
+// -fstack-protector-strong, on every host, and not without it.
 #ifndef __SSP_STRONG__
 #error "guarded.c is compiled with the stack protector (its libraries line's stack-protector)"
 #endif
@@ -28,6 +29,9 @@ void *CreateThread(void *attributes, unsigned long long stack_size, unsigned lon
 unsigned long WaitForSingleObject(void *handle, unsigned long milliseconds);
 int CloseHandle(void *handle);
 #else
+#ifdef __APPLE__
+extern unsigned long long __stack_chk_guard;
+#endif
 int pthread_create(unsigned long *thread, const void *attributes, void *(*start)(void *), void *argument);
 int pthread_join(unsigned long thread, void **result);
 #endif
@@ -66,11 +70,13 @@ RIG_TEST_EXPORT int guarded_sum(int n) {
 // 1 when the stack protector's cookie is set: on Windows neither Visual
 // Studio's default, 0x2B992DDFA232, nor 0 (the program's cookie, or the
 // DLL's own, which the system set as it loaded it); on Linux, glibc's
-// canary, at %fs:0x28, isn't 0.
+// canary, at %fs:0x28, and on macOS libSystem's __stack_chk_guard, isn't 0.
 RIG_TEST_EXPORT int guarded_cookie_set(void) {
 #ifdef _WIN32
     unsigned long long cookie = __security_cookie;
     return cookie != 0x2B992DDFA232ull && cookie != 0;
+#elif defined(__APPLE__)
+    return __stack_chk_guard != 0;
 #else
     unsigned long long canary;
     __asm__ volatile("movq %%fs:0x28, %0" : "=r"(canary));
