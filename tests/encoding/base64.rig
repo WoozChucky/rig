@@ -1,0 +1,208 @@
+// Encoding's base64, both alphabets: the RFC 4648 test vectors both ways, a
+// round trip of bytes of every length, and a decoder turning away text that
+// isn't well formed instead of guessing. Each test runs under Testing's memory
+// debugger and frees what it is given.
+#import "Basic";
+#import "Encoding";
+#import "Testing";
+
+// A known input and the text it must give, for the vectors below.
+Encode_Case :: struct {
+    input: string;
+    want: string;
+}
+
+// ---------------------------------------------------------------------------
+// Base64: the RFC 4648 test vectors, the ones every base64 implementation is
+// checked against.
+
+test_base64_encodes_the_rfc_vectors :: (t: *Test_State) #test {
+    // The RFC 4648 section 10 vectors: "" gives "", "f" gives "Zg==", "fo"
+    // gives "Zm8=", "foo" gives "Zm9v", "foob" gives "Zm9vYg==", "fooba"
+    // gives "Zm9vYmE=" and "foobar" gives "Zm9vYmFy".
+    cases: [7]Encode_Case = .[
+        .{"", ""},
+        .{"f", "Zg=="},
+        .{"fo", "Zm8="},
+        .{"foo", "Zm9v"},
+        .{"foob", "Zm9vYg=="},
+        .{"fooba", "Zm9vYmE="},
+        .{"foobar", "Zm9vYmFy"},
+    ];
+    for i: 0..6 {
+        got := base64_encode(cast([]u8) cases[i].input);
+        expect_equal(t, got, cases[i].want);
+        free(got.data);
+    }
+}
+
+test_base64_decodes_the_rfc_vectors :: (t: *Test_State) #test {
+    // The same vectors the other way: each text decodes to the bytes it
+    // stands for.
+    cases: [7]Encode_Case = .[
+        .{"", ""},
+        .{"Zg==", "f"},
+        .{"Zm8=", "fo"},
+        .{"Zm9v", "foo"},
+        .{"Zm9vYg==", "foob"},
+        .{"Zm9vYmE=", "fooba"},
+        .{"Zm9vYmFy", "foobar"},
+    ];
+    for i: 0..6 {
+        got, ok := base64_decode(cases[i].input);
+        expect(t, ok);
+        expect_equal(t, cast(string) got, cases[i].want);
+        free(got.data);
+    }
+}
+
+test_base64_round_trips_every_length :: (t: *Test_State) #test {
+    // Bytes of every length from 0 to 20 survive the trip out and back: the
+    // padding and the last group are right for each, which is where a base64
+    // encoder most often goes wrong. The bytes are one buffer's, viewed a
+    // length at a time.
+    buffer := cast(*u8) alloc(20);
+    for i: 0..19 {
+        buffer[i] = cast(u8) ((i * 37 + 11) % 256);
+    }
+    for length: 0..20 {
+        view: []u8;
+        view.data = buffer;
+        view.count = length;
+        encoded := base64_encode(view);
+        decoded, ok := base64_decode(encoded);
+        expect(t, ok);
+        expect_equal(t, decoded.count, length);
+        for i: 0..length - 1 {
+            expect_equal(t, decoded[i], view[i]);
+        }
+        free(encoded.data);
+        free(decoded.data);
+    }
+    free(buffer);
+}
+
+test_base64_decode_rejects_text_that_is_not_well_formed :: (t: *Test_State) #test {
+    // A count that isn't a multiple of 4, a byte outside the alphabet, more
+    // padding than base64 writes, a - or a _ of the URL-safe alphabet, a =
+    // in the middle, and leftover bits that aren't zero: each is not well
+    // formed, and the decoder gives false, not a guess.
+    _, ok := base64_decode("Zg*x");   // * is not of the alphabet
+    expect(t, !ok);
+    _, ok = base64_decode("Zm9v=");   // a count of 5 is not a multiple of 4
+    expect(t, !ok);
+    _, ok = base64_decode("Z===");    // three = is no padding base64 writes
+    expect(t, !ok);
+    _, ok = base64_decode("Zm9-");    // - is of the URL-safe alphabet, not this
+    expect(t, !ok);
+    _, ok = base64_decode("Zg==Zg=="); // a = in the middle, before the end
+    expect(t, !ok);
+    _, ok = base64_decode("Zh==");    // the bits the = stands for aren't zero
+    expect(t, !ok);
+    // The same texts with the trouble taken out are well formed, and give
+    // their bytes; the copies are freed, as everything here is.
+    got: []u8;
+    got, ok = base64_decode("Zm9v");
+    expect(t, ok);
+    expect_equal(t, cast(string) got, "foo");
+    free(got.data);
+    got, ok = base64_decode("Zg==");
+    expect(t, ok);
+    expect_equal(t, cast(string) got, "f");
+    free(got.data);
+}
+
+// ---------------------------------------------------------------------------
+// URL-safe base64
+
+test_base64url_uses_dash_and_underscore :: (t: *Test_State) #test {
+    // Bytes the standard alphabet encodes with + and / come out as - and _
+    // in URL-safe base64, with no = padding. The bytes 0xFB 0xFF 0xEF are
+    // the classic: standard "+//v", URL-safe "-__v".
+    data: [3]u8 = .[0xFB, 0xFF, 0xEF];
+    view: []u8 = data;
+    standard := base64_encode(view);
+    urlsafe := base64url_encode(view);
+    expect_equal(t, standard, "+//v");
+    expect_equal(t, urlsafe, "-__v");
+    // Each decodes back to the bytes it was made from, by its own decoder.
+    from_standard, ok1 := base64_decode(standard);
+    from_urlsafe, ok2 := base64url_decode(urlsafe);
+    expect(t, ok1);
+    expect(t, ok2);
+    expect_equal(t, from_standard.count, 3);
+    expect_equal(t, from_urlsafe.count, 3);
+    for i: 0..2 {
+        expect_equal(t, from_standard[i], data[i]);
+        expect_equal(t, from_urlsafe[i], data[i]);
+    }
+    free(standard.data);
+    free(urlsafe.data);
+    free(from_standard.data);
+    free(from_urlsafe.data);
+}
+
+test_base64url_round_trips_every_length :: (t: *Test_State) #test {
+    // As base64's round trip, over the URL-safe alphabet: bytes of every
+    // length from 0 to 20, no padding at any length.
+    buffer := cast(*u8) alloc(20);
+    for i: 0..19 {
+        buffer[i] = cast(u8) ((i * 53 + 7) % 256);
+    }
+    for length: 0..20 {
+        view: []u8;
+        view.data = buffer;
+        view.count = length;
+        encoded := base64url_encode(view);
+        decoded, ok := base64url_decode(encoded);
+        expect(t, ok);
+        expect_equal(t, decoded.count, length);
+        for i: 0..length - 1 {
+            expect_equal(t, decoded[i], view[i]);
+        }
+        free(encoded.data);
+        free(decoded.data);
+    }
+    free(buffer);
+}
+
+test_base64url_decode_rejects_text_that_is_not_well_formed :: (t: *Test_State) #test {
+    // A last group of one character, a = or a + or a / of the other
+    // alphabets, and leftover bits that aren't zero: each is not well
+    // formed. The short texts "Zg" and "Zm8" are well formed and give "f"
+    // and "fo".
+    got: []u8;
+    _, ok := base64url_decode("Z");     // a count of 1 mod 4 stands for no bytes
+    expect(t, !ok);
+    _, ok = base64url_decode("Zm8=");   // = is no part of the URL-safe alphabet
+    expect(t, !ok);
+    _, ok = base64url_decode("Z+/z");   // + and / are of the other alphabet
+    expect(t, !ok);
+    _, ok = base64url_decode("Zh");     // the bits the short group doesn't stand for aren't zero
+    expect(t, !ok);
+    got, ok = base64url_decode("Zg");
+    expect(t, ok);
+    expect_equal(t, cast(string) got, "f");
+    free(got.data);
+    got, ok = base64url_decode("Zm8");
+    expect(t, ok);
+    expect_equal(t, cast(string) got, "fo");
+    free(got.data);
+}
+
+// Encoding calls no system and passes C no procedure, so it works while
+// compiling too.
+COMPILE_TIME :: #run encoded_and_back();
+
+encoded_and_back :: () -> bool {
+    text := base64_encode(cast([]u8) "foob");
+    bytes, ok := base64_decode(text);
+    good := ok && text == "Zm9vYg==" && cast(string) bytes == "foob";
+    free(text.data);
+    free(bytes.data);
+    return good;
+}
+
+test_base64_works_in_a_run :: (t: *Test_State) #test {
+    expect(t, COMPILE_TIME);
+}
