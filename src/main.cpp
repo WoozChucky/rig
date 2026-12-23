@@ -8,9 +8,10 @@
 
 static void print_usage() {
     fprintf(stderr,
-            "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--quiet] [--link FILE]... "
+            "usage: rig build [FILE.rig] [-o OUTPUT] [--no-bounds-checks] [--optimize] [--quiet] [--link FILE]... "
             "[--dynamic NAME]...\n"
-            "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--link FILE]... [--dynamic NAME]...\n"
+            "       rig test FILE.rig|DIR [FILTER] [--no-bounds-checks] [--optimize] [--link FILE]... "
+            "[--dynamic NAME]...\n"
             "       rig check FILE.rig [--stdin | --stdin-for FILE.rig]\n"
             "       rig lsp [--stdio]\n"
             "       rig get [--gitea] URL@TAG [as NAME]\n"

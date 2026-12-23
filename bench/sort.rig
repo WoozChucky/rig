@@ -1,0 +1,41 @@
+// sort, Rig's side: sorts COUNT ints with Basic's sort and less_int,
+// which sort.c copies by hand (Basic's sort, sort_by_merging and
+// sort_by_insertion), so the two sort alike. The ints come from a 64-bit
+// linear congruential generator, x = x * 6364136223846793005 +
+// 1442695040888963407 from the seed 42, each value x >> 33, a non-negative
+// int below 2^31; Rig's integer arithmetic wraps, so the generator is
+// written as it is in C. The program prints the count, the first and the
+// last of the sorted items, and a checksum, the sum of items[i] * (i + 1)
+// by wrapping u64 arithmetic, which proves the whole order, not only its
+// ends.
+//
+// The items are one allocation of COUNT ints from the heap, as sort.c's
+// are. Each index is checked against the view's count unless the program is
+// built with --no-bounds-checks.
+#import "Basic";
+
+COUNT :: 12000000;
+SEED :: 42;
+
+main :: () {
+    items : []int;
+    items.data = cast(*int) alloc(COUNT * size_of(int), HEAP_ALLOCATOR);
+    items.count = COUNT;
+
+    x : u64 = SEED;
+    for i: 0..COUNT - 1 {
+        x = x * 6364136223846793005 + 1442695040888963407;
+        items[i] = cast(int) (x >> 33);
+    }
+
+    sort(items, less_int, HEAP_ALLOCATOR);
+
+    checksum : u64 = 0;
+    for i: 0..COUNT - 1 {
+        checksum += cast(u64) items[i] * cast(u64) (i + 1);
+    }
+    print("{}\n", items.count);
+    print("{}\n", items[0]);
+    print("{}\n", items[COUNT - 1]);
+    print("{}\n", checksum);
+}

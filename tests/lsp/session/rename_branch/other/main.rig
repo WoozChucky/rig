@@ -1,0 +1,3 @@
+#load "../lib/linux.rig";
+height :: 7;
+main :: () { n := linux_height(); }

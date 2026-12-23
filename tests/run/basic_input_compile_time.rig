@@ -1,0 +1,12 @@
+// A #run that reads standard input reads rig's own: under the runner the
+// null device, so read_all_input gives "" and true while compiling.
+#import "Basic";
+
+#run {
+    s, ok := read_all_input();
+    print("compile time: {} {}\n", s.count, ok);
+}
+
+main :: () {
+    print_line("run time");
+}

@@ -1,0 +1,11 @@
+// Rename in the folder rename_clashes: a.rig and b.rig, two programs, both
+// load shared.rig, which declares size. size to extent clashes in each: in
+// a.rig's program a local extent would take the use of size after it, and
+// b.rig declares extent at the top level, in size's scope. That clash in
+// the scope is said, though a.rig's program comes first.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename_clashes","name":"rename_clashes"}],"capabilities":{"textDocument":{"rename":{"prepareSupport":true}}}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename_clashes/shared.rig"},"position":{"line":0,"character":0},"newName":"extent"}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

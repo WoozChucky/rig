@@ -1,0 +1,24 @@
+#import "a";
+#import "b";
+#import "c";
+DEBUG :: false;
+#if DEBUG { trace :: depth; }
+
+Mode :: enum { FAST; SLOW; }
+
+Ship :: struct { id: int; speed: int; }
+
+getid :: (v: $T) -> int { return v.id; }
+
+never :: (v: $T) -> int { return v.speed; }
+
+puts :: (s: *u8) -> s32 #foreign libc;
+
+main :: () {
+    k := y;
+    ship := Ship.{id = 1, speed = 2};
+    n := getid(ship) + x + y;
+    mode := Mode.FAST;
+    for 0..2 { k := it; }
+    s := "é"; tally := n; total := tally;
+}

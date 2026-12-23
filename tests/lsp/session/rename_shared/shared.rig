@@ -1,0 +1,2 @@
+// Each program reads its own size here.
+f :: () -> int { return size; }

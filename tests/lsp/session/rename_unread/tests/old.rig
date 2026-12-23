@@ -1,0 +1,2 @@
+#load "../shared.rig";
+f :: () -> int { x := size; return x; }

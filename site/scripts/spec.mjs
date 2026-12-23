@@ -2,8 +2,9 @@
 // language's single source of truth. Nothing in site/spec/ is written by
 // hand: this script splits the specification into one page per top-level
 // section, rewrites its links for the site and turns its examples into
-// labelled blocks. `npm run docs:build` and `npm run docs:dev` run it first,
-// and the dev server runs it again whenever the specification changes.
+// labelled blocks. `npm run docs:build` and `npm run docs:dev` run it before
+// VitePress, and the dev server runs it again whenever the specification
+// changes.
 //
 // What it writes (all git-ignored):
 //   site/spec/index.md                  the preamble (title, status, contents)

@@ -3,9 +3,10 @@
 // the pause, the newest request deciding, an edit stopping the check that
 // runs, the limit, the rank, the program checked longest ago first, the
 // earlier due, the rank of requests that come while a check runs, the
-// waiting checks cancelled, a program forgotten (and asked for after), and
-// when nothing runs or waits. Then the server, with bin/unit-tests
-// --lsp-child (unit.cpp), the stand-in for rig lsp-check, as its child, in
+// waiting checks cancelled, a program forgotten (and asked for after),
+// when nothing runs or waits, and one program's state. Then the server,
+// with bin/unit-tests --lsp-child (unit.cpp), the stand-in for rig
+// lsp-check, as its child, in
 // a workspace of two files, main.rig loading world.rig, at a checkDelay of
 // 10 ms: the child's input and answer, the open texts, an untrusted
 // workspace, a crash and an exit status, an output that isn't a JSON
@@ -302,6 +303,24 @@ TEST(checks_idle) {
     CHECK(!checks_idle(&c));
     CHECK(checks_finished(&c, 1, 1, 20));
     CHECK(checks_idle(&c));
+    checks_free(&c);
+}
+
+TEST(checks_state_of_each) {
+    Checks c = checks_make(1);
+    // Never asked for, and unknown: idle.
+    CHECK_EQ(checks_state(&c, 1), CHECK_IDLE);
+    checks_request(&c, 1, 10, 1);
+    CHECK_EQ(checks_state(&c, 1), CHECK_WAITING);
+    checks_poll(&c, 10);
+    CHECK_EQ(checks_state(&c, 1), CHECK_RUNNING);
+    // Another program's state is its own.
+    checks_request(&c, 2, 10, 1);
+    checks_poll(&c, 10);
+    CHECK_EQ(checks_state(&c, 2), CHECK_WAITING);
+    CHECK(checks_finished(&c, 1, 1, 20));
+    CHECK_EQ(checks_state(&c, 1), CHECK_IDLE);
+    CHECK_EQ(checks_state(&c, 7), CHECK_IDLE);
     checks_free(&c);
 }
 

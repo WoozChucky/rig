@@ -1,0 +1,2 @@
+#if FAST { limit :: 1; } else { limit :: 2; }
+lim :: () -> int { return limit; }
