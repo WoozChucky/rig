@@ -2938,7 +2938,7 @@ check('activation events cover debugging', () => {
 
 // The part of debugging that needs no VS Code: where the program is, and the
 // launch configuration of Microsoft's C/C++ extension that debugs it. It
-// takes the platform as an argument, so both are checked on either.
+// takes the platform as an argument, so each is checked on any.
 function debugModule() {
     return require(path.join(extension, 'debug.js'));
 }
@@ -2977,6 +2977,25 @@ check('programPath and debugConfiguration for linux', () => {
         cwd: dir,
         MIMode: 'gdb',
         setupCommands: [{ text: '-enable-pretty-printing', ignoreFailures: true }],
+        externalConsole: false,
+    });
+});
+
+// lldb instead of gdb, and nothing said to it: -enable-pretty-printing is a
+// command of gdb's.
+check('programPath and debugConfiguration for darwin', () => {
+    const { programPath, debugConfiguration } = debugModule();
+    const dir = '/Users/me/rig';
+    const built = '/tmp/rig-debug-501/rig-0123456789ab';
+    assert.strictEqual(programPath('darwin', '/Users/me/rig/tests/x.rig', dir), path.posix.join(dir, 'x'));
+    assert.deepStrictEqual(debugConfiguration('darwin', '/Users/me/rig/tests/x.rig', built, dir, ['a']), {
+        type: 'cppdbg',
+        request: 'launch',
+        name: 'Rig: debug x',
+        program: path.posix.join(built, 'x'),
+        args: ['a'],
+        cwd: dir,
+        MIMode: 'lldb',
         externalConsole: false,
     });
 });
