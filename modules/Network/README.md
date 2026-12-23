@@ -262,4 +262,4 @@ Only `resolve`, `address_to_string` and `endpoint_to_string` hand back memory, f
 
 Network is for programs at run time, not for a `#run` or a build program. On Linux the compiler carries a statically linked C library, whose `getaddrinfo` often can't look names up, and rig's own builds are offline (spec 10.9). Windows may happen to work; it isn't promised or tested.
 
-Everything above is public. The system's functions and constants (`system_windows.rig`, `system_linux.rig`) and the helpers of each part (the sockaddr's layout, the timeouts' table, the waiting that timeouts and `tcp_connect` are built on) are `#scope_module`, the module's own. Its tests, `tests/network`, run with `rig test tests/network/NAME.rig`.
+Everything above is public. The system's functions and constants (`system_windows.rig`, `system_posix.rig`) and the helpers of each part (the sockaddr's layout, the timeouts' table, the waiting that timeouts and `tcp_connect` are built on) are `#scope_module`, the module's own. Its tests, `tests/network`, run with `rig test tests/network/NAME.rig`.

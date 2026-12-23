@@ -31,7 +31,7 @@
 // - poll.rig: Poll_Events, Poll_Item and net_poll, which waits on many
 //   sockets at once.
 // - resolve.rig: resolve, a name's addresses; it blocks.
-// - system_windows.rig and system_linux.rig: the system's calls, the
+// - system_windows.rig and system_posix.rig: the system's calls, the
 //   module's own.
 //
 // Nothing here prints, and nothing ends the program: a failure is always
@@ -62,7 +62,7 @@
 #load "error.rig";
 #load "address.rig";
 #load "system_windows.rig";
-#load "system_linux.rig";
+#load "system_posix.rig";
 #load "socket.rig";
 #load "tcp.rig";
 #load "udp.rig";

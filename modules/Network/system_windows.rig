@@ -1,6 +1,6 @@
 // Network's system layer on Windows: Winsock 2 (ws2_32), declared here and
 // reached nowhere else, and the small procedures that give the rest of the
-// module one way to call it that is the same on Linux (system_linux.rig has
+// module one way to call it that is the same on Linux (system_posix.rig has
 // the same names, with Linux's own calls under them). Everything here is the
 // module's own (#scope_module, spec 2.14): a program that imports Network
 // sees none of it, and can have a send or a connect of its own.

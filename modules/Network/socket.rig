@@ -14,7 +14,7 @@
 // field. A call on a zeroed or closed handle gives INVALID.
 //
 // The system's calls are the module's own (system_windows.rig and
-// system_linux.rig, #scope_module); this file calls them through the names
+// system_posix.rig, #scope_module); this file calls them through the names
 // both files give alike. A sockaddr is built here, as bytes, one layout for
 // both systems: sockaddr_in is 16 bytes, a 2-byte family (the system's own
 // number), the port in network order at 2, the address at 4 and 8 zero
