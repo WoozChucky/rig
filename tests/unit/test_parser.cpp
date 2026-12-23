@@ -4414,6 +4414,234 @@ TEST(if_missing_brace_is_one_mistake) {
     arena_free(&a);
 }
 
+TEST(if_missing_close_before_an_else_is_one_mistake) {
+    // An else where a declaration starts, in a top-level #if's then branch,
+    // with too few '}'s after it to close the branches around it, is that
+    // branch's '}' forgotten (issue #365): "expected '}'" there, once, and
+    // the branch ends there, as does each branch it's in up to that one,
+    // whose #if takes the else. The #if is kept, and no name is said to be
+    // unknown (Ast_File.lost_a_file).
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *errors;
+        const char *dump;
+        bool lost;
+    };
+    Case cases[] = {
+        {"#if A {\n    X :: 1;\n else {\n    X :: 2;\n}\nN :: 3;\n",
+         "3:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (const X (int 1))) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // On one line, and unindented.
+        {"#if A { X :: 1; else { X :: 2; }\nN :: 3;\n",
+         "1:17: expected '}', found 'else'\n",
+         "(#if (name A) (block (const X (int 1))) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\nX :: 1;\nelse {\nX :: 2;\n}\nN :: 3;\n",
+         "3:1: expected '}', found 'else'\n",
+         "(#if (name A) (block (const X (int 1))) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // An else #if, its '{' on its line or on a later one.
+        {"#if A {\n    X :: 1;\n else #if B {\n    X :: 2;\n} else {\n    X :: 3;\n}\n",
+         "3:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (const X (int 1))) (#if (name B) (block (const X (int 2))) (block (const X "
+         "(int 3)))))\n", true},
+        {"#if A {\n    X :: 1;\n else #if B ||\n    C {\n    X :: 2;\n}\n",
+         "3:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (const X (int 1))) (#if (binary || (name B) (name C)) (block (const X "
+         "(int 2)))))\n", true},
+        // In an else #if's branch.
+        {"#if A {\n} else #if B {\n    X :: 2;\n else {\n    X :: 3;\n}\n",
+         "4:2: expected '}', found 'else'\n",
+         "(#if (name A) (block) (#if (name B) (block (const X (int 2))) (block (const X (int 3)))))\n", true},
+        // Nested: the innermost #if's, or the outer's when the inner has its
+        // else, or when the else's line is left of the inner's.
+        {"#if A {\n    #if B {\n        X :: 1;\n     else {\n        X :: 2;\n    }\n    Y :: 1;\n}\n",
+         "4:6: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2)))) (const Y "
+         "(int 1))))\n", true},
+        {"#if A {\n    #if B {\n    } else {\n        X :: 2;\n    }\n else {\n    X :: 3;\n}\n",
+         "6:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block) (block (const X (int 2))))) (block (const X (int 3))))\n", true},
+        {"#if A {\n    #if B {\n        X :: 1;\n    }\n else {\n    X :: 3;\n}\n",
+         "5:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))))) (block (const X (int 3))))\n", true},
+        // The inner's own '}' missing, the '}' before the else the outer's.
+        {"#if A {\n    #if B {\n        X :: 1;\n} else {\n    X :: 3;\n}\n",
+         "4:3: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))))) (block (const X (int 3))))\n", true},
+        // The column is its line's, not the else's own, which is the inner
+        // #if's here.
+        {"#if A {\n  #if B {\n    X :: 1;\n} else {\n  X :: 3;\n}\nN :: 3;\n",
+         "4:3: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))))) (block (const X (int 3))))\n(const N (int 3))\n",
+         true},
+        // Three deep, the middle's.
+        {"#if A {\n    #if B {\n        #if C {\n        }\n     else {\n        X :: 1;\n    }\n    Y :: 1;\n}\n",
+         "5:6: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block (#if (name C) (block))) (block (const X (int 1)))) "
+         "(const Y (int 1))))\n", true},
+        // A then branch in an else branch.
+        {"#if A {\n} else {\n    #if B {\n        X :: 1;\n     else {\n        X :: 2;\n    }\n}\nN :: 3;\n",
+         "5:6: expected '}', found 'else'\n",
+         "(#if (name A) (block) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n"
+         "(const N (int 3))\n", true},
+        // An else branch in a then branch ends at it too, both '}'s missing.
+        {"#if A {\n    #if B {\n    } else {\n        X :: 2;\n else {\n    X :: 3;\n}\nN :: 3;\n",
+         "5:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block) (block (const X (int 2))))) (block (const X (int 3))))\n"
+         "(const N (int 3))\n", true},
+        // With one missing, the else branch alone ends there, and the else,
+        // no #if's, is passed over with its block, its message said.
+        {"#if A {\n    #if B {\n    } else {\n        X :: 2;\n     else {\n        X :: 3;\n    }\n    Y :: 1;\n}\nN :: 3;\n",
+         "5:6: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block) (block (const X (int 2)))) (broken) (const Y (int 1))))\n"
+         "(const N (int 3))\n", true},
+        // The '}' before the else closes the inner's else branch, and the
+        // then branch around it ends at the else.
+        {"#if A {\n    #if B {\n    } else {\n        X :: 2;\n} else {\n    X :: 3;\n}\n",
+         "5:3: expected '}', found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block) (block (const X (int 2))))) (block (const X (int 3))))\n", true},
+        // With every '}' there, columns mean nothing: the innermost #if's.
+        {"#if A {\n    #if B {\n        X :: 1;\n    }\nelse {\n    X :: 2;\n}\n}\n",
+         "",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n", false},
+        // So they do with a '}' missing further on, after the branches' own.
+        {"#if A {\n    #if B {\n        X :: 1;\n    }\nelse {\n    X :: 2;\n}\n}\nf :: () {\n",
+         "10:1: expected '}', found end of file\n",
+         "(#if (name A) (block (#if (name B) (block (const X (int 1))) (block (const X (int 2))))))\n"
+         "(proc f (params) (block))\n", false},
+        // After a declaration that fails at the else, its message alone.
+        {"#if A {\n    X :: 1\n else {\n    X :: 2;\n}\nN :: 3;\n",
+         "3:2: expected ';', found 'else'\n",
+         "(#if (name A) (block (broken X)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // After one that failed before it, a mistake of its own, too.
+        {"#if A {\n    X :: 1 2;\n else {\n    X :: 2;\n}\nN :: 3;\n",
+         "2:12: expected ';', found integer literal\n3:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken X)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // Also unindented: the else is in that declaration's column, but only
+        // an #if has one of its own there.
+        {"#if A {\nX :: 1 2;\nelse {\nX :: 2;\n}\nN :: 3;\n",
+         "2:8: expected ';', found integer literal\n3:1: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken X)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        // The #if given up after the else, a second mistake: the '}' said to
+        // be missing isn't waited for, so the branch around the #if still
+        // closes at its own, and the declarations after the #if are read.
+        {"#if A {\n    #if B {\n        X :: 1;\n     else if C {\n        X :: 2;\n    }\n    Y :: 1;\n}\nN :: 3;\n",
+         "4:6: expected '}', found 'else'\n"
+         "4:11: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n",
+         "(#if (name A) (block (broken) (const Y (int 1))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B {\n        X :: 1;\n     else #if C 3 {\n        X :: 2;\n    }\n    Y :: 1;\n}\nN :: 3;\n",
+         "4:6: expected '}', found 'else'\n4:17: expected '{', found integer literal\n",
+         "(#if (name A) (block (broken) (const Y (int 1))))\n(const N (int 3))\n", true},
+        {"#if A {\n    X :: 1;\n else if B {\n    X :: 2;\n}\nN :: 3;\n",
+         "3:2: expected '}', found 'else'\n"
+         "3:7: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n",
+         "(broken)\n(const N (int 3))\n", true},
+        // One given up inside takes its own else with it, on a line of its own
+        // or on its '}'s: the else left of it is the one with a '}' missing
+        // before it, and with none there, the end of the file is.
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n9:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    } else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n8:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B {\n        X :: 1;\n    } else if C {\n        X :: 2;\n    }\n    else {\n        X :: 3;\n    }\n else {\n    X :: 4;\n}\nN :: 3;\n",
+         "4:12: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n"
+         "10:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken)) (block (const X (int 4))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n else {\n    X :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n5:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken)) (block (const X (int 2))))\n(const N (int 3))\n", true},
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n",
+         "2:11: expected '{', found integer literal\n9:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        // The column is its line's, not the #if's own, which the inner else
+        // is left of here.
+        {"#if A { #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "1:15: expected '{', found integer literal\n8:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        // An else after a '}' on its line goes with the one given up, even
+        // when that line begins left of it.
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n} else {\n    X :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n8:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        // Nor is one missing in an #if inside the one given up, nor before a
+        // #load where the '{' should be, which is the top level's.
+        {"#if A {\n    #if B {\n        X :: 1;\n     else {\n        X :: 2;\n    }\n} else if C {\n    X :: 3;\n}\nN :: 3;\n",
+         "4:6: expected '}', found 'else'\n"
+         "7:8: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n",
+         "(broken)\n(const N (int 3))\n", true},
+        {"#if A {\n    X :: 1;\n else #if B\n#load \"x.rig\";\nN :: 3;\n",
+         "3:2: expected '}', found 'else'\n4:1: expected '{', found directive\n",
+         "(broken)\n(load \"x.rig\")\n(const N (int 3))\n", true},
+        // The recovery doesn't stop at an else inside braces the failed
+        // declaration opened, which is that declaration's: the '}' missing
+        // may be its own too.
+        {"#if A {\n    f :: () 3 {\n        if x {\n        }\n        else {\n        }\n else {\n    Y :: 1;\n}\nN :: 3;\n",
+         "2:13: expected '{', found integer literal\n11:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        // Nor at an else in the middle of a line, typed in the declaration.
+        {"#if A {\n    X :: else { 2;\n}\nN :: 3;\n",
+         "2:10: expected an expression, found 'else'\n5:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        // A struct's or a procedure's '}' missing: the branch's closed it.
+        {"#if A {\n    S :: struct {\n        x: int;\n} else {\n}\nN :: 3;\n",
+         "4:3: expected '}', found 'else'\n",
+         "(#if (name A) (block (struct S (x int))) (block))\n(const N (int 3))\n", true},
+        {"#if A {\n    f :: () {\n        g();\n} else {\n}\nN :: 3;\n",
+         "4:3: expected '}', found 'else'\n",
+         "(#if (name A) (block (proc f (params) (block (call g)))) (block))\n(const N (int 3))\n", true},
+        // The recovery passes over an if's else in a procedure whose '{' is
+        // missing: it isn't the branch's.
+        {"#if A {\n    f :: ()\n        if x {\n        } else {\n        }\n    }\n}\nN :: 3;\n",
+         "3:9: expected '{', found 'if'\n",
+         "(broken)\n(const N (int 3))\n", true},
+        // With as many '}'s as '{'s, the else is the mistake, passed over with
+        // its block as before: one after a declaration, one first in a
+        // branch, one in an else branch, or one in no #if.
+        {"#if A {\n    #if B {\n    }\n    X :: 1;\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n}\n",
+         "5:5: expected identifier, found 'else'\n",
+         "(#if (name A) (block (#if (name B) (block)) (const X (int 1)) (broken) (const Y (int 1))))\n", false},
+        {"#if A {\n    else\n    X :: 1;\n}\n",
+         "2:5: expected identifier, found 'else'\n",
+         "(#if (name A) (block (broken) (const X (int 1))))\n", false},
+        {"#if A {\n} else {\n    X :: 1;\n    else {\n    }\n}\n",
+         "4:5: expected identifier, found 'else'\n",
+         "(#if (name A) (block) (block (const X (int 1)) (broken)))\n", false},
+        {"X :: 1;\nelse {\n    Y :: 2;\n}\nN :: 3;\n",
+         "2:1: expected identifier, found 'else'\n",
+         "(const X (int 1))\n(broken)\n(const N (int 3))\n", false},
+        // An else branch with no then branch around it gives none up.
+        {"#if A {\n} else {\n    X :: 1;\n else {\n    X :: 2;\n}\n",
+         "4:2: expected identifier, found 'else'\n7:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+        {"#if A {\n} else {\n    #if B {\n        X :: 1;\n} else {\n    X :: 2;\n}\nN :: 3;\n",
+         "9:1: expected '}', found end of file\n",
+         "(broken)\n", true},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Token_List *list = src(cases[i].text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_STR(messages(&a, &list->diag), cases[i].errors);
+        CHECK_STR(ast_dump(&a, file), cases[i].dump);
+        CHECK_EQ(file->lost_a_file, cases[i].lost);
+        token_list_free(list);
+    }
+    // The branch ends at the else, and its range with its last declaration.
+    Token_List *list = src("#if A {\n    X :: 1;\n else {\n}\n");
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_Block *branch = file->ifs[0]->then_block;
+        CHECK_EQ(branch->end.line, 3);
+        CHECK_EQ(branch->end.col, 2);
+        CHECK_EQ(branch->span_end.line, 2);
+        CHECK_EQ(branch->span_end.col, 12);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
 TEST(parse_if_directives_nested_too_deeply) {
     // A top-level #if's branches are blocks too (MAX_DEPTH): 1000 nested
     // parse, 1001 is the message at the '{' one too many, and the branches
@@ -7150,6 +7378,15 @@ TEST(a_body_never_closed_keeps_its_procedure) {
     CHECK_STR(errors, "3:1: unterminated block comment\n");
     lex_and_parse(&a, "#if true {\nf :: () {\n    x := 1;\n/* never closed\n", &errors);
     CHECK_STR(errors, "4:1: unterminated block comment\n");
+    // Nor is a '}' said to be missing before an else (issue #365), as the
+    // comment may have run over it.
+    lex_and_parse(&a,
+                  "#if A {\n    #if B {\n        X :: 1;\n    }\n  else {\n        X :: 2;\n    }\n/* never closed\n}\n",
+                  &errors);
+    CHECK_STR(errors, "8:1: unterminated block comment\n");
+    // With no inner #if to take it, the else is said to be no declaration.
+    lex_and_parse(&a, "#if A {\n    X :: 1;\n else {\n    X :: 2;\n}\n/* never closed\n", &errors);
+    CHECK_STR(errors, "6:1: unterminated block comment\n3:2: expected identifier, found 'else'\n");
     // Any other mistake the lexer finds on the last line swallows no '}':
     // a string ends at its line, and a refused character is one. The '}'
     // is missing all the same, a mistake of its own.
@@ -7895,6 +8132,55 @@ TEST(a_walk_follows_10000_arms_along_a_loop) {
     s64 nodes = 0;
     count_nodes(file->procs[0], &nodes);
     CHECK(nodes > 2 * ARMS * 4);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
+    // A generated chain may be long, and all on one line: whether an else is
+    // the #if's around the chain (parse_if_directive) is told without
+    // walking that line back at every arm, which took time that grew with
+    // the square of their count. Nothing here measures the time, but with
+    // this many arms such a walk takes minutes, not a fraction of a second.
+    const s64 ARMS = 100000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
+    char *at = text;
+    at += sprintf(at, "#if A {\n    ");
+    for (s64 i = 0; i < ARMS; i++) {
+        at += sprintf(at, "%s#if B == %lld { X :: %lld; }", i ? " else " : "", (long long)i, (long long)i);
+    }
+    sprintf(at, "\n}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) {
+        Ast_Block *branch = file->ifs[0]->then_block;
+        CHECK_EQ(branch->statements.count, 1);
+        if (branch->statements.count == 1) CHECK_EQ(count_arms(branch->statements[0]), ARMS);
+    }
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_top_level_if_branch_with_100000_elses_at_its_column) {
+    // Whether a '}' is missing before an else (else_after_missing_close) is
+    // asked at each else whose line begins left of its #if's, valid or not.
+    // The rest of the file isn't read again each time, which took time that
+    // grew with the square of the elses' count, as in the test above.
+    const s64 IFS = 100000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(IFS * 64 + 64), 1);
+    char *at = text;
+    at += sprintf(at, "#if A {\n");
+    for (s64 i = 0; i < IFS; i++) at += sprintf(at, "  #if B {\n    X :: 1;\n  }\nelse {\n    X :: 2;\n}\n");
+    sprintf(at, "}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 0);
+    CHECK_EQ(file->ifs.count, 1);
+    if (file->ifs.count == 1) CHECK_EQ(file->ifs[0]->then_block->statements.count, IFS);
     token_list_free(list);
     arena_free(&a);
 }
