@@ -173,7 +173,9 @@ TEST(clang_api_missing) {
     CHECK_STR(error, string_cstr(&a, expected));
 
     // A library of the system's, which has none of clang's functions.
-    String other = HOST_IS_WINDOWS ? path_join(&a, os_system_directory(&a), str("kernel32.dll")) : str("libm.so.6");
+    String other = HOST_IS_WINDOWS ? path_join(&a, os_system_directory(&a), str("kernel32.dll"))
+                   : HOST_IS_MACOS ? str("/usr/lib/libSystem.B.dylib")
+                                   : str("libm.so.6");
     api = {};
     CHECK(!clang_api_load(&a, other, &api, &error));
     expected = string_printf(&a, STR_FMT " isn't the libclang %d rig bindings needs: it has no clang_getClangVersion",
@@ -2052,6 +2054,34 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
         b, "take_fz", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fz)}}));
     bindings_model_function_decl(
         b, "take_fzl", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, fzl)}}));
+    // Only unnamed bit-fields, over 16 bytes: in memory for System V's C,
+    // as Rig passes them, and as nothing for arm64's.
+    s32 b160 = bindings_model_record(b, DECL_STRUCT, "B160", 20, 1);
+    for (s64 i = 0; i < 5; i++) bindings_model_field(b, b160, "", int_type, i * 32, 32);
+    bindings_model_function_decl(
+        b, "take_b160", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, b160)}}));
+    // A union of a float and a struct of only unnamed bit-fields, itself and
+    // held beside a float: floats alone to arm64's C too, in float
+    // registers, unless the struct is the larger, OrMore.
+    s32 none32 = bindings_model_record(b, DECL_STRUCT, "None32", 4, 1);
+    bindings_model_field(b, none32, "", int_type, 0, 32);
+    s32 none64 = bindings_model_record(b, DECL_STRUCT, "None64", 8, 1);
+    bindings_model_field(b, none64, "", long_type, 0, 64);
+    s32 or_none = bindings_model_record(b, DECL_UNION, "OrNone", 4, 4);
+    bindings_model_field(b, or_none, "f", float_type, 0);
+    bindings_model_field(b, or_none, "b", bindings_model_named(a, none32), 0);
+    s32 held_or = bindings_model_record(b, DECL_STRUCT, "HeldOr", 8, 4);
+    bindings_model_field(b, held_or, "u", bindings_model_named(a, or_none), 0);
+    bindings_model_field(b, held_or, "g", float_type, 32);
+    s32 or_more = bindings_model_record(b, DECL_UNION, "OrMore", 8, 4);
+    bindings_model_field(b, or_more, "f", float_type, 0);
+    bindings_model_field(b, or_more, "b", bindings_model_named(a, none64), 0);
+    bindings_model_function_decl(
+        b, "take_or_none", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, or_none)}}));
+    bindings_model_function_decl(
+        b, "take_held_or", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, held_or)}}));
+    bindings_model_function_decl(
+        b, "take_or_more", bindings_model_function(a, nullptr, false, {{"v", bindings_model_named(a, or_more)}}));
 }
 
 // System V's C passes a struct or union of up to 16 bytes by its
@@ -2069,7 +2099,10 @@ static void bindings_model_unnamed_by_value(Arena *a, Bindings *b, bool system_v
 // so: by FloatThenLong's first eightbyte, not ShortThenInt's. A run of : 0
 // bit-fields alone counts by the bytes it keeps: none for FZ, whose
 // function is bound, and from where f ends for FZL, whose isn't. With
-// another target, whose C passes by size alone, nothing is skipped.
+// Windows' target, whose C passes by size alone, nothing is skipped. With
+// arm64's, whose C passes a run's bytes as an integer's, as Rig does, only
+// what holds nothing but unnamed bit-fields is, of any size, and what holds
+// floats alone beside such a struct, which that C ignores.
 TEST(skips_unnamed_bitfields_by_value) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2097,11 +2130,24 @@ TEST(skips_unnamed_bitfields_by_value) {
               "value\n"
               "take_ftl: it passes 'FloatThenLong', which System V's C passes without its unnamed bit-fields, by "
               "value\n"
-              "take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value\n");
+              "take_fzl: it passes 'FZL', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_or_none: it passes 'OrNone', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_held_or: it passes 'HeldOr', which System V's C passes without its unnamed bit-fields, by value\n"
+              "take_or_more: it passes 'OrMore', which System V's C passes without its unnamed bit-fields, by "
+              "value\n");
     Bindings windows = {};
     bindings_model_unnamed_by_value(&a, &windows, false);
     bindings_model_name(&a, &windows);
     CHECK_STR(bindings_model_skipped(&a, &windows), "");
+    Bindings arm64 = {};
+    bindings_model_unnamed_by_value(&a, &arm64, false);
+    arm64.aapcs64 = true;
+    bindings_model_name(&a, &arm64);
+    CHECK_STR(bindings_model_skipped(&a, &arm64),
+              "take_b3: it passes 'B3', an empty struct, by value\n"
+              "take_b160: it passes 'B160', an empty struct, by value\n"
+              "take_or_none: it passes 'OrNone', which arm64's C passes without its unnamed bit-fields, by value\n"
+              "take_held_or: it passes 'HeldOr', which arm64's C passes without its unnamed bit-fields, by value\n");
     arena_free(&a);
 }
 
@@ -2144,7 +2190,8 @@ TEST(skips_enum_unknown_integer) {
 // label gives, int f(int) __asm__("f_v2");, is its #foreign string, and so
 // is one Rig renames, its own name then; an overloadable function, whose
 // name is mangled, is skipped, and so is one whose asm label Rig's literals
-// can't write. A symbol that is its Rig name isn't written again.
+// can't write, or lacks the '_' of macOS's C symbols. A symbol that is its
+// Rig name isn't written again.
 TEST(function_symbols) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2159,10 +2206,13 @@ TEST(function_symbols) {
     b.decls[over].mangled = true;
     s32 control = bindings_model_function_decl(&b, "control", bindings_model_function(&a, nullptr, false));
     b.decls[control].symbol = str("a\x01" "b");
+    s32 unprefixed = bindings_model_function_decl(&b, "unprefixed", bindings_model_function(&a, nullptr, false));
+    b.decls[unprefixed].label_unprefixed = true;
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_skipped(&a, &b),
               "over: an overloadable function, which the library exports by a mangled name\n"
-              "control: its asm label is a string Rig's literals can't write\n");
+              "control: its asm label is a string Rig's literals can't write\n"
+              "unprefixed: its asm label doesn't start with '_', as every C symbol Rig calls on macOS does\n");
     CHECK_STR(bindings_model_body(&a, &b), "foo :: () -> s32 #foreign lib \"foo_v2\";\n"
                                            "context_ :: () #foreign lib \"ctx@\\\"v\\\\1\";\n"
                                            "same :: () #foreign lib;\n");
@@ -3890,13 +3940,18 @@ TEST(split_runs_rig_alignment) {
 // in one too; the kind check refuses a Rig type with a float over the
 // bit-field's bytes, and one without them is too small. For a System V
 // target each is said, with its function's skip; for a Windows one, whose
-// C passes a struct by its size, as Rig does, they bind.
+// C passes a struct by its size, as Rig does, they bind; and for arm64's,
+// whose C passes FloatU in an integer register too, only B3's is said, and
+// that of OrNone, union { float f; struct { int : 32; } b; }, which it
+// passes in a float register.
 TEST(check_type_option_system_v) {
-    const bool targets[] = {true, false};
-    for (bool system_v : targets) {
+    enum Target { SYSTEM_V, WINDOWS, ARM64 };
+    const Target targets[] = {SYSTEM_V, WINDOWS, ARM64};
+    for (Target target : targets) {
         Arena a = arena_make();
         Bindings b = {};
-        b.system_v = system_v;
+        b.system_v = target == SYSTEM_V;
+        b.aapcs64 = target == ARM64;
         C_Type *int_type = bindings_model_int(&a, 4, true), *float_type = bindings_model_float(&a, 4);
         s32 float_u = bindings_model_record(&b, DECL_STRUCT, "FloatU", 8, 4);
         bindings_model_field(&b, float_u, "f", float_type, 0);
@@ -3916,6 +3971,21 @@ TEST(check_type_option_system_v) {
         s32 take_b3 = bindings_model_function_decl(
             &b, "take_b3",
             bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, b3)}, {"x", int_type}}));
+        s32 none32 = bindings_model_record(&b, DECL_STRUCT, "None32", 4, 1);
+        bindings_model_field(&b, none32, "", int_type, 0, 32);
+        s32 or_none = bindings_model_record(&b, DECL_UNION, "OrNone", 4, 4);
+        bindings_model_field(&b, or_none, "f", float_type, 0);
+        bindings_model_field(&b, or_none, "b", bindings_model_named(&a, none32), 0);
+        s32 pad = bindings_model_record(&b, DECL_STRUCT, "Pad", 4, 1);
+        bindings_model_field(&b, pad, "b", bindings_model_array(&a, bindings_model_int(&a, 1, false), 4), 0);
+        s32 or_pad = bindings_model_record(&b, DECL_UNION, "OrPad", 4, 4);
+        bindings_model_field(&b, or_pad, "f", float_type, 0);
+        bindings_model_field(&b, or_pad, "b", bindings_model_named(&a, pad), 0);
+        s32 take_or = bindings_model_function_decl(
+            &b, "take_or_none",
+            bindings_model_function(&a, int_type, false, {{"v", bindings_model_named(&a, or_none)}}));
+        b.decls[take_or].type->params[0].spelling = str("union OrNone");
+        b.decls[take_or].type->params[0].size = 4;
         b.decls[take].type->params[0].spelling = str("struct FloatU");
         b.decls[take].type->params[0].size = 8;
         b.decls[make].result_spelling = str("struct FloatU");
@@ -3926,21 +3996,31 @@ TEST(check_type_option_system_v) {
         String error = {};
         CHECK(bindings_read_options(&a, str("o.txt"),
                                     str("type take_float_u.v FloatInt\ntype make_float_u.return FloatInt\n"
-                                        "type take_b3.v Byte\n"),
+                                        "type take_b3.v Byte\ntype take_or_none.v OrPad\n"),
                                     preload_public_names(&a), &options, &error));
         CHECK(bindings_apply_options(&a, &b, str("o.txt"), options, &error));
         bindings_model_name(&a, &b);
         String diagnostics = {};
-        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == !system_v);
+        CHECK(bindings_model_check(&a, &b, &diagnostics, &error) == (target == WINDOWS));
         CHECK_STR(diagnostics, "");
-        CHECK_STR(error, system_v ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
+        CHECK_STR(error, target == SYSTEM_V
+                                  ? "o.txt:1: 'take_float_u.v' is 'struct FloatU' in C, which System V's C passes "
                                     "without its unnamed bit-fields; skip it with the options file, as in skip "
                                     "take_float_u\n"
                                     "o.txt:2: 'make_float_u.return' is 'struct FloatU' in C, which System V's C "
                                     "passes without its unnamed bit-fields; skip it with the options file, as in "
                                     "skip make_float_u\n"
                                     "o.txt:3: 'take_b3.v' is 'struct B3' in C, which System V's C passes without "
-                                    "its unnamed bit-fields; skip it with the options file, as in skip take_b3"
+                                    "its unnamed bit-fields; skip it with the options file, as in skip take_b3\n"
+                                    "o.txt:4: 'take_or_none.v' is 'union OrNone' in C, which System V's C passes "
+                                    "without its unnamed bit-fields; skip it with the options file, as in skip "
+                                    "take_or_none"
+                         : target == ARM64
+                                  ? "o.txt:3: 'take_b3.v' is 'struct B3' in C, which arm64's C passes without its "
+                                    "unnamed bit-fields; skip it with the options file, as in skip take_b3\n"
+                                    "o.txt:4: 'take_or_none.v' is 'union OrNone' in C, which arm64's C passes "
+                                    "without its unnamed bit-fields; skip it with the options file, as in skip "
+                                    "take_or_none"
                                   : "");
         array_free(&options);
         arena_free(&a);

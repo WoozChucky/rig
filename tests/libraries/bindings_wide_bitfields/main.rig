@@ -1,7 +1,7 @@
 // Structs whose bit-field runs hold a later bit-field wider than the first,
 // bound as C lays them out on each system (spec 10.10): rig bindings writes
 // wide.h's on each, wide_windows.rig on Windows and wide_linux.rig on
-// Linux, each run's elements bounded by the widest of its bit-fields'
+// Linux and macOS, each run's elements bounded by the widest of its bit-fields'
 // types, and the runner makes the host's again and compares it with the
 // one committed here. The program loads the one of the system it's built
 // for (spec 4.9), checks each struct's size and alignment against C's, and

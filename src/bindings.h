@@ -157,6 +157,19 @@ String libclang_path(Arena *a);
 // isn't there beside rig.
 String clang_resource_dir(Arena *a);
 
+// Has clang find the C library's headers where the system keeps them, once
+// a libclang is loaded and before a header is read. On macOS they're in the
+// SDK (macos_sdk, link.h), which clang is told of by its own environment
+// variables, so that it reads them for Apple's targets alone, and the
+// user's words, -isysroot or --target, win: SDKROOT, the SDK's path, and
+// MACOSX_DEPLOYMENT_TARGET, MACOS_OLDEST, since a header may declare
+// otherwise for each macOS, and clang's default is the SDK's version. Both
+// are set over what rig was started with, so the bindings are the same on
+// every Mac. False when there is no SDK, `said` set to what xcrun said and
+// the environment as it was. On Windows and Linux clang finds the headers
+// itself: true, and nothing done.
+bool clang_use_host_sdk(Arena *a, String *said);
+
 // Loads the library at `path` (os_load_library, for the process's life),
 // looks up every function of the table (os_library_function) into *api,
 // and checks that it is the pinned release's libclang, of its major
@@ -375,6 +388,8 @@ struct Bind_Decl {
                                     // for its C name
     bool mangled;                   // DECL_FUNCTION: exported by a name clang mangles, as it does an
                                     // overloadable function's (__attribute__((overloadable)))
+    bool label_unprefixed;          // DECL_FUNCTION: its asm label lacks the '_' its target's C symbols
+                                    // start with (Bindings.symbol_prefix), so #foreign can't name it
     String result_spelling;         // DECL_FUNCTION: its result's type as C spells it, and its size in
     s64 result_size;                //   bytes, clang's, negative for a struct declared but not
                                     //   defined: for the type option's check (bindings_check)
@@ -417,6 +432,9 @@ struct Bindings {
     bool system_v;              // the target clang reads the header for passes records as System V
                                 // does (Linux's), not as Windows' C does: its by-value rules
                                 // (bindings_by_value_reason) follow the target, not the host
+    bool aapcs64;               // or as arm64's C does (macOS's); neither is Windows' on x86-64
+    bool symbol_prefix;         // that target's C symbols start with a '_' (macOS's), which rig adds to
+                                // a #foreign symbol there, so the bindings leave it out
 };
 
 // Parses `header` with libclang (spec 10.10: -x c, -resource-dir

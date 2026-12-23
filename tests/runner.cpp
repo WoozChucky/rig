@@ -11189,17 +11189,30 @@ static String bindings_case_test(Arena *a, String rig, String name) {
 
 // Whether the platform's C headers, which a header's #include <stdio.h>
 // needs (spec 10.10), are here. On Windows they're the Windows SDK's, which
-// building the tests needs, so always. On Linux they're the C library's,
-// libc6-dev's /usr/include/stdio.h, which a system with glibc's shared
-// libraries alone, as CI's debian:stable-slim container, hasn't. The unit
-// tests ask the same (bindings_test_c_headers, test_bindings_clang.cpp).
-static bool c_headers_present() {
-#ifdef _WIN32
+// building the tests needs, so always. On macOS they're the SDK's, which
+// linking any program needs. On Linux they're the C library's, libc6-dev's
+// /usr/include/stdio.h, which a system with glibc's shared libraries alone,
+// as CI's debian:stable-slim container, hasn't. The unit tests ask the same
+// (bindings_test_c_headers, test_bindings_clang.cpp).
+static bool c_headers_present(Arena *a) {
+#if defined(_WIN32)
+    (void)a;
     return true;
+#elif defined(__APPLE__)
+    String sdk = {}, version = {};
+    return !macos_sdk_for_tests(a, &sdk, &version).count &&
+           os_file_exists(path_join(a, sdk, str("usr/include/stdio.h")));
 #else
+    (void)a;
     return os_file_exists(str("/usr/include/stdio.h"));
 #endif
 }
+
+#ifdef __APPLE__
+#define C_HEADERS_MISSING "no usr/include/stdio.h in a macOS SDK: Apple's Command Line Tools"
+#else
+#define C_HEADERS_MISSING "no /usr/include/stdio.h: libc6-dev"
+#endif
 
 // Every case of tests/bindings, each reported as tests/bindings/NAME. A
 // case with a c_headers file reads the C library's headers, and is a SKIP,
@@ -11220,12 +11233,12 @@ static void add_bindings_case_tests(Job_List *list) {
         s64 job = add_test(list, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i])), "tests/bindings",
                            [](Job *job, Arena *a) {
                                String name = *(const String *)job->data;
-                               if (!c_headers_present() &&
+                               if (!c_headers_present(a) &&
                                    os_file_exists(
                                        string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(name)))) {
                                    job_skip(job, string_printf(a,
                                                                STR_FMT ": the C library's headers aren't installed "
-                                                                       "(no /usr/include/stdio.h: libc6-dev)",
+                                                                       "(" C_HEADERS_MISSING ")",
                                                                STR_ARG(job->name)));
                                    return;
                                }
@@ -11236,6 +11249,102 @@ static void add_bindings_case_tests(Job_List *list) {
     }
     array_free(&names);
 }
+
+#ifdef __APPLE__
+// rig bindings of a header that includes the C library's, which are in the
+// macOS SDK (spec 10.10): found as xcrun finds it, for the oldest macOS
+// Rig's programs run on, whatever the SDK's version and the environment
+// say, since the bindings of one header are the same on every Mac; the
+// user's words after -- win; another system's target reads none of the
+// SDK's. Without an SDK the headers aren't found, and what to install is
+// said after clang's error, unless the header was read for another system,
+// while a header that needs none is bound as ever. {} when all that holds, otherwise why not.
+static String bindings_macos_sdk_test(Arena *a, String rig) {
+    String dir = str(".build/tests/bindings-sdk");
+    os_remove_tree(dir);
+    String system = string_printf(a, STR_FMT "/system.h", STR_ARG(dir));
+    String own = string_printf(a, STR_FMT "/own.h", STR_ARG(dir));
+    String output = string_printf(a, STR_FMT "/out.rig", STR_ARG(dir));
+    if (!os_make_directories(dir) ||
+        !os_write_file(system, str("#include <stdio.h>\n"
+                                   "#define MINIMUM __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__\n"
+                                   "int print_to(FILE *file);\n")) ||
+        !os_write_file(own, str("#include <stddef.h>\nint count(size_t n);\n"))) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    struct Sdk_Case {
+        const char *variable, *value;  // set for this run and those after it, when given
+        const char *header;
+        const char *words[2];  // after --
+        const char *written;   // in what's written, exit 0 and nothing printed; null for exit 1
+        const char *said;      // in stderr
+        bool install;          // and what to install, after it
+    };
+    const char *not_found = "'stdio.h' file not found";
+    const Sdk_Case cases[] = {
+        {nullptr, nullptr, "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"SDKROOT", "/nonexistent", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"MACOSX_DEPLOYMENT_TARGET", "13.0", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"--target=arm64-apple-macos15.0"}, "MINIMUM :: 150000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"-isysroot", "/nonexistent"}, nullptr, not_found, false},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {"DEVELOPER_DIR", "/nonexistent", "system.h", {}, nullptr, not_found, true},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {nullptr, nullptr, "own.h", {}, "count :: (n: u64) -> s32 #foreign lib;\n", nullptr, false},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        const Sdk_Case &c = cases[i];
+        if (c.variable) variable_set(a, c.variable, c.value);
+        String header = string_printf(a, STR_FMT "/%s", STR_ARG(dir), c.header);
+        os_remove_tree(output);
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("bindings"));
+        array_add(&argv, header);
+        array_add(&argv, str("-o"));
+        array_add(&argv, output);
+        array_add(&argv, str("--library"));
+        array_add(&argv, str("lib"));
+        if (c.words[0]) array_add(&argv, str("--"));
+        for (const char *word : c.words) {
+            if (word) array_add(&argv, str(word));
+        }
+        Process_Result r = {};
+        String why = {};
+        bool started = run(a, argv, {}, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        String what = string_printf(a, "run %d, rig bindings %s", (int)i + 1, c.header);
+        if (r.exit_code != (c.written ? 0 : 1)) {
+            return with_stderr(a,
+                               string_printf(a, STR_FMT " exited with " STR_FMT ", expected %d", STR_ARG(what),
+                                             STR_ARG(exit_code_text(a, r.exit_code)), c.written ? 0 : 1),
+                               r.err);
+        }
+        if (r.out.count) return string_printf(a, STR_FMT " wrote to stdout: \"" STR_FMT "\"", STR_ARG(what), STR_ARG(r.out));
+        if (c.written) {
+            String text = {};
+            if (r.err.count) return with_stderr(a, string_printf(a, STR_FMT " printed", STR_ARG(what)), r.err);
+            if (!os_read_file(a, output, &text) || find_from(text, 0, str(c.written)) < 0) {
+                return string_printf(a, STR_FMT " didn't write \"%s\": \"" STR_FMT "\"", STR_ARG(what), c.written,
+                                     STR_ARG(text));
+            }
+            continue;
+        }
+        if (os_file_exists(output)) return string_printf(a, STR_FMT " wrote its output", STR_ARG(what));
+        String line = string_printf(a, "rig: error: clang couldn't read " STR_FMT " (above); no bindings were written\n",
+                                    STR_ARG(header));
+        String install = str("rig: error: the C library's headers are in the macOS SDK, which rig didn't find; "
+                             "install Apple's Command Line Tools with xcode-select --install (xcrun said: ");
+        String both = string_printf(a, STR_FMT STR_FMT, STR_ARG(line), STR_ARG(install));
+        if (find_from(r.err, 0, str(c.said)) < 0 || find_from(r.err, 0, c.install ? both : line) < 0 ||
+            (find_from(r.err, 0, install) >= 0) != c.install) {
+            return with_stderr(a, string_printf(a, STR_FMT " didn't say what it should", STR_ARG(what)), r.err);
+        }
+    }
+    return {};
+}
+#endif
 
 // rig bindings with an output it can't write (spec 10.10): in a directory
 // that isn't there, where it can't write its file, and where a directory
@@ -17479,6 +17588,10 @@ int main(int argc, char **argv) {
     add_bindings_case_tests(&list);
     add_test(&list, "rig bindings says an output it can't write, and leaves what was there", "one-off",
              [](Job *job, Arena *a) { job_report(job, bindings_write_failure_test(a, runner_rig)); });
+#ifdef __APPLE__
+    add_test(&list, "rig bindings reads the macOS SDK's headers", "one-off",
+             [](Job *job, Arena *a) { job_report(job, bindings_macos_sdk_test(a, runner_rig)); });
+#endif
     add_raylib_tests(&list);
     add_lock_tests(&list, archives);
     add_test(&list, "tests/build/optimised_c's programs are tests/run's, unchanged", "one-off",

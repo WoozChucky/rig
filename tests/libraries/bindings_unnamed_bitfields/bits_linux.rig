@@ -6,6 +6,8 @@
 // skipped:
 //   BITS_API: an empty macro
 //   gap_take: it passes 'GapInt', which System V's C passes without its unnamed bit-fields, by value
+//   float_bits_make: it passes 'FloatBits', which System V's C passes without its unnamed bit-fields, by value
+//   float_bits_read: it passes 'FloatBits', which System V's C passes without its unnamed bit-fields, by value
 
 Big :: struct {
     // bit-fields an unnamed one (64 bits) and an unnamed one (64 bits), which Rig doesn't have
@@ -24,6 +26,12 @@ GapInt :: struct {
     x: s32;
     // an unnamed bit-field (64 bits), which Rig doesn't have
     _bitfields_0: [3]u32;
+}
+
+FloatBits :: struct {
+    f: float32;
+    // an unnamed bit-field (32 bits), which Rig doesn't have
+    _bitfields_0: [1]u32;
 }
 
 big_make :: (x: s32) -> Big #foreign bits;

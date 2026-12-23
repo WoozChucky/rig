@@ -8,7 +8,7 @@
 // Microsoft's C starts a new unit where the type's size changes, so on
 // Windows they're 8, 8, 16 and 16 bytes, aligned to 4, 4, 8 and 8, their
 // runs [2]u32, [2]u32, [2]u64 and [2]u64, and rig bindings writes
-// wide_windows.rig on one and wide_linux.rig on the other.
+// wide_windows.rig on Windows and wide_linux.rig on Linux and macOS.
 //
 // IntCharInt's run was [4]u8 on Linux and [8]u8 on Windows before #283,
 // bounded by a's char, and is [1]u32 and [2]u32 now: the struct is 8 bytes

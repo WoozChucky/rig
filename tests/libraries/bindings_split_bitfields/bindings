@@ -1,2 +1,3 @@
 windows: lib/split.h -o split_windows.rig --library split
 linux: lib/split.h -o split_linux.rig --library split
+macos: lib/split.h -o split_macos.rig --library split

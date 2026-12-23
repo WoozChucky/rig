@@ -148,22 +148,22 @@ static String bindings_no_size_line(Arena *a, const Bindings *b, const Bind_Decl
 }
 
 // The line that says a type line's parameter or result is of a struct or
-// union that System V's C passes without its unnamed bit-fields
-// (bindings_system_v_otherwise, bindings.cpp's, which the unity build has
+// union that the target's C passes without its unnamed bit-fields
+// (bindings_passed_otherwise, bindings.cpp's, which the unity build has
 // before this file), in the arena: no Rig type that the kind check takes
-// is passed as C passes it (bindings_system_v_otherwise says why), so only
+// is passed as C passes it (bindings_passed_otherwise says why), so only
 // a skip of `d`, the function, by its C name, binds the header.
 // `raylib.options:5: 'f.v' is 'struct F' in C, which System V's C passes
 // without its unnamed bit-fields; skip it with the options file, as in
 // skip f`.
-static String bindings_system_v_line(Arena *a, const Bindings *b, const Bind_Decl *d, const Bindings_Option *o,
-                                     String spelling) {
+static String bindings_passed_otherwise_line(Arena *a, const Bindings *b, const Bind_Decl *d,
+                                             const Bindings_Option *o, String spelling) {
     return string_printf(a,
                          STR_FMT ":%d: '" STR_FMT "." STR_FMT "' is '" STR_FMT
-                         "' in C, which System V's C passes without its unnamed bit-fields; skip it with the "
+                         "' in C, which %s C passes without its unnamed bit-fields; skip it with the "
                          "options file, as in skip " STR_FMT,
                          STR_ARG(b->options_shown), (int)o->line, STR_ARG(o->name), STR_ARG(o->member),
-                         STR_ARG(spelling), STR_ARG(d->c_name));
+                         STR_ARG(spelling), bindings_target_c(b), STR_ARG(d->c_name));
 }
 
 // How C passes a value of a type, and holds it in a struct C passes: the
@@ -535,8 +535,9 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 if (!p->type_option) continue;
                 if (p->size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, p->type_option, p->spelling));
-                } else if (bindings_system_v_otherwise(b, p->type)) {
-                    bindings_add_line(lines, bindings_system_v_line(a, b, d, p->type_option, p->spelling));
+                } else if (bindings_passed_otherwise(b, p->type)) {
+                    bindings_add_line(lines,
+                                      bindings_passed_otherwise_line(a, b, d, p->type_option, p->spelling));
                 } else {
                     bindings_compare_type(a, b, p->type_option, p->type, p->spelling, p->size, t, lines);
                 }
@@ -546,9 +547,9 @@ static void bindings_type_sizes(Arena *a, const Bindings *b, Table<Ast_Struct *>
                 Type *t = proc->results[0]->type;
                 if (d->result_size < 0) {
                     bindings_add_line(lines, bindings_no_size_line(a, b, d, d->result_option, d->result_spelling));
-                } else if (bindings_system_v_otherwise(b, d->type->result)) {
-                    bindings_add_line(lines,
-                                      bindings_system_v_line(a, b, d, d->result_option, d->result_spelling));
+                } else if (bindings_passed_otherwise(b, d->type->result)) {
+                    bindings_add_line(
+                        lines, bindings_passed_otherwise_line(a, b, d, d->result_option, d->result_spelling));
                 } else {
                     bindings_compare_type(a, b, d->result_option, d->type->result, d->result_spelling,
                                           d->result_size, t, lines);
