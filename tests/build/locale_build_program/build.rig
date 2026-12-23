@@ -12,6 +12,11 @@ setlocale :: (category: s32, locale: *u8) -> *u8 #foreign libc;
     LC_CTYPE :: 2;
     COMMA :: "de-DE";
     UTF8 :: ".UTF-8";
+} else #if OS == .MACOS {
+    LC_ALL :: 0;
+    LC_CTYPE :: 2;
+    COMMA :: "de_DE.UTF-8";
+    UTF8 :: "C.UTF-8";
 } else {
     LC_ALL :: 6;
     LC_CTYPE :: 0;

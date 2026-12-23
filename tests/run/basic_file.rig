@@ -121,7 +121,8 @@ main :: () {
     // A full disk: Linux's /dev/full opens, and takes a write into C's
     // buffer, so only c_fclose, writing that out, reports the error, and
     // write_entire_file and append_to_file are false through it alone.
-    // Windows has no such file: the line is false false without asking.
+    // Windows and macOS have no such file: the line is false false without
+    // asking.
     print_string("full disk:");
     #if OS == .LINUX {
         show_bool(write_entire_file("/dev/full", "x"));
@@ -285,13 +286,13 @@ main :: () {
     show_bool(opened);
     print_line("");
 
-    // The directory Linux's C library opened is closed again when its read
-    // fails. C gives a new handle the lowest descriptor free, so A opened
+    // The directory Linux's and macOS's C libraries opened is closed again
+    // when its read fails. C gives a new handle the lowest descriptor free, so A opened
     // after it gets the descriptor A had before it, which a directory left
     // open would hold. Windows' CreateFileW doesn't open the directory, and
     // a File there holds no descriptor: the line is true without asking.
     print_string("directory closed:");
-    #if OS == .LINUX {
+    #if OS != .WINDOWS {
         f, opened = file_open(A, .READ);
         descriptor := c_fileno(f.handle);
         file_close(f);

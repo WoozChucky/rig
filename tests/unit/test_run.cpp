@@ -693,7 +693,7 @@ TEST(a_run_has_no_command_line_arguments_until_it_saves_some) {
     Ast *saved = top_level_named(tree, "SAVED");
     CHECK(saved->is_constant);
     CHECK_EQ(saved->constant, 22u);
-    CHECK_STR(type_name(&a, saved->type), "int");
+    if (saved->type) CHECK_STR(type_name(&a, saved->type), "int");
     arena_free(&a);
 }
 

@@ -1,0 +1,13 @@
+rig: error: workspace 'second': its program './same' would replace the program of workspace 'first'
+rig: error: workspace 'fourth': its program 'one' would replace the program of workspace 'third'
+rig: error: workspace 'upper': its program 'SAME' would replace the program of workspace 'first'
+rig: error: the program would be written to 'y.dSYM', which is a directory
+rig: error: workspace 'beside': its dSYM 'w.dSYM' would replace the program of workspace 'bundle'
+broken.rig:4:1: error: #run failed: runtime error: index 2 is out of bounds (count 1)
+    #run { a : [1]int; i := 2; a[i] = 0; }
+    ^
+    in #run (broken.rig:4:29)
+ld64.lld: error: undefined symbol: _rig_test_nowhere
+>>> referenced by unlinked.rig:8 (@PROJECT@/unlinked.rig:8)
+>>>               .build/unlinked.o:(symbol _main+0x30)
+rig: error: linking failed

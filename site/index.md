@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Rig
   text: Small, explicit, native
-  tagline: A compiled systems programming language for Windows and Linux, in the spirit of Jai.
+  tagline: A compiled systems programming language for Windows, Linux and macOS, in the spirit of Jai.
   image:
     light: /logo.svg
     dark: /logo-dark.svg
@@ -25,7 +25,7 @@ hero:
 
 features:
   - title: Native executables
-    details: Compiled ahead of time through LLVM to x86-64 executables for Windows and Linux, linked by the linker and runtime that ship with Rig against the system's C runtime, with nothing else to install. No garbage collector, no virtual machine.
+    details: Compiled ahead of time through LLVM to executables for Windows and Linux on x86-64 and macOS on Apple Silicon, linked by the linker that ships with Rig against the system's C runtime. Nothing else to install, but for Apple's Command Line Tools on macOS. No garbage collector, no virtual machine.
     link: /spec/implementation
     linkText: How it is compiled
   - title: C layout, C calls
@@ -45,7 +45,7 @@ features:
     link: /spec/compile-time-errors
     linkText: Compile-time errors
   - title: Debug information everywhere
-    details: Every build carries it, a PDB on Windows and DWARF 5 on Linux, and keeps frame pointers, so Visual Studio, WinDbg and gdb show procedures, lines and the call stack.
+    details: Every build carries it, a PDB on Windows, DWARF 5 on Linux and a .dSYM on macOS, and keeps frame pointers, so Visual Studio, WinDbg, gdb and lldb show procedures, lines and the call stack.
     link: /spec/implementation#107-debug-information
     linkText: Debug information
 ---

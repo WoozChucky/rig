@@ -11,9 +11,13 @@
 #   windows   builds that commit, packs rig-windows-x64.zip, with rig.exe's
 #             debug information as rig-windows-x64-debug.zip, and tests the
 #             build
-#   publish   writes SHA256SUMS, checks both builds name the release commit,
-#             then pushes the commit to main and the tag vX.Y.Z, and drafts
-#             the GitHub release with the six files and generated notes
+#   macos     builds that commit, packs rig-macos-arm64.tar.gz, with rig's
+#             debug information as rig-macos-arm64-debug.tar.gz, installs
+#             the archive with install.sh, and tests the packed files
+#   publish   writes SHA256SUMS, checks every build names the release
+#             commit, then pushes the commit to main and the tag vX.Y.Z, and
+#             drafts the GitHub release with the eight files and generated
+#             notes
 #
 # Every build is of the committed release, so `rig version` names its hash,
 # never "-dirty" (building with VERSION changed but not committed would
@@ -236,7 +240,7 @@ jobs:
   windows:
     needs: prepare
     # The release is the only workflow that runs on Windows; CI is Linux
-    # only. The image has Visual Studio with the C++ tools, which build.bat
+    # and macOS only. The image has Visual Studio with the C++ tools, which build.bat
     # finds through vswhere; the clang that builds Rig is LLVM's, from
     # get_llvm.bat, not the image's.
     runs-on: windows-latest
@@ -342,8 +346,70 @@ jobs:
             stamp/windows.txt
           if-no-files-found: error
 
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Check out the release commit
+        env:
+          BUNDLE: ${{ runner.temp }}/bundle/release.bundle
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          git fetch -q "$BUNDLE" release
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+
+      # The rest as ci.yml's macos-release job does it.
+      - uses: ./.github/actions/prepare-macos
+
+      - name: Pack rig-macos-arm64.tar.gz
+        run: scripts/package_macos.sh
+
+      - name: install.sh
+        env:
+          RIG_TEST_ARCHIVE: dist/rig-macos-arm64.tar.gz
+        run: scripts/test_install.sh
+
+      - name: The packed files in bin/
+        run: scripts/packed_into_bin.sh
+
+      - name: Unit tests
+        run: bin/unit-tests --self-test && bin/unit-tests
+
+      - name: End-to-end tests
+        env:
+          RIG_DEBUGGER_TESTS: required
+          RIG_NETWORK_TESTS: required
+          RIG_RAYLIB_TESTS: required
+        run: bin/run-tests
+
+      # What the release's rig, the packed one, says it is, for publish to
+      # check.
+      - name: rig version
+        run: mkdir -p stamp && bin/rig version | tee stamp/macos.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: |
+            dist/rig-macos-arm64.tar.gz
+            dist/rig-macos-arm64-debug.tar.gz
+            stamp/macos.txt
+          if-no-files-found: error
+
   publish:
-    needs: [prepare, linux, windows]
+    needs: [prepare, linux, windows, macos]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # The one job that writes: the commit, the tag and the release.
@@ -372,20 +438,21 @@ jobs:
           mkdir dist
           cp "$RUNNER_TEMP/artifacts/linux/dist/rig-linux-x64.tar.gz" "$RUNNER_TEMP/artifacts/linux/dist/rig-linux-x64-debug.tar.gz" \
              "$RUNNER_TEMP/artifacts/linux/dist/rig-vscode.vsix" \
-             "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64.zip" "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64-debug.zip" dist/
+             "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64.zip" "$RUNNER_TEMP/artifacts/windows/dist/rig-windows-x64-debug.zip" \
+             "$RUNNER_TEMP/artifacts/macos/dist/rig-macos-arm64.tar.gz" "$RUNNER_TEMP/artifacts/macos/dist/rig-macos-arm64-debug.tar.gz" dist/
           cd dist
-          sha256sum rig-linux-x64.tar.gz rig-windows-x64.zip rig-vscode.vsix \
-            rig-linux-x64-debug.tar.gz rig-windows-x64-debug.zip > SHA256SUMS
+          sha256sum rig-linux-x64.tar.gz rig-windows-x64.zip rig-macos-arm64.tar.gz rig-vscode.vsix \
+            rig-linux-x64-debug.tar.gz rig-windows-x64-debug.zip rig-macos-arm64-debug.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
-      # Both programs must say they are this version, built from the release
+      # Every system's rig must say it is this version, built from the release
       # commit, clean: "rig X.Y.Z (HASH DATE) LLVM ...", HASH its first 12
       # hex digits with no "-dirty".
-      - name: Both builds are the release commit's
+      - name: Every build is the release commit's
         run: |
           expected="rig $VERSION_NUMBER (${COMMIT:0:12} "
-          for os in linux windows; do
+          for os in linux windows macos; do
             line=$(tr -d '\r' < "$RUNNER_TEMP/artifacts/$os/stamp/$os.txt")
             echo "$os: $line"
             case "$line" in
@@ -433,5 +500,5 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           gh release create "v$VERSION_NUMBER" --draft --verify-tag --generate-notes --title "Rig $VERSION_NUMBER" \
-            dist/rig-linux-x64.tar.gz dist/rig-windows-x64.zip dist/rig-vscode.vsix \
-            dist/rig-linux-x64-debug.tar.gz dist/rig-windows-x64-debug.zip dist/SHA256SUMS
+            dist/rig-linux-x64.tar.gz dist/rig-windows-x64.zip dist/rig-macos-arm64.tar.gz dist/rig-vscode.vsix \
+            dist/rig-linux-x64-debug.tar.gz dist/rig-windows-x64-debug.zip dist/rig-macos-arm64-debug.tar.gz dist/SHA256SUMS

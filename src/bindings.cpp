@@ -201,12 +201,22 @@ int command_bindings(Arena *a, Array<String> words, void (*print_usage)()) {
         fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
         return 1;
     }
-    // clang's own errors, as it prints them, then what they mean.
+    // clang's own errors, as it prints them, then what they mean, and what
+    // to install when the system's headers, which they may be about when the
+    // header was read for macOS, aren't here.
+    String sdk_said = {};
+    bool sdk = clang_use_host_sdk(a, &sdk_said);
     Bindings bindings = {};
     String clang_errors = {};
     if (!bindings_read_header(a, &api, command.header, command.clang_args, clang_resource_dir(a), &bindings,
                               &clang_errors, &error)) {
         fprintf(stderr, STR_FMT "rig: error: " STR_FMT "\n", STR_ARG(clang_errors), STR_ARG(error));
+        if (!sdk && clang_errors.count && bindings.symbol_prefix) {
+            fprintf(stderr,
+                    "rig: error: the C library's headers are in the macOS SDK, which rig didn't find; install "
+                    "Apple's Command Line Tools with xcode-select --install (xcrun said: " STR_FMT ")\n",
+                    STR_ARG(sdk_said));
+        }
         return 1;
     }
     if (command.options.count && !bindings_apply_options(a, &bindings, command.options, options, &error)) {
@@ -955,16 +965,16 @@ static Bindings_Bitfield_Run bindings_bitfield_run(const Bindings *b, const Bind
 // struct isn't said to take or return one), or elsewhere.
 enum Bindings_Use { USE_ELSEWHERE, USE_TAKES, USE_RETURNS, USE_FIELD };
 
-static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v);
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool unnamed_bits);
 
 // Whether a field of type `t` holds nothing (bindings_record_empty): an
 // array of no elements or of what holds nothing, or such a struct or union.
-static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_v) {
+static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool unnamed_bits) {
     while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
     if (!t) return false;
-    if (t->kind == C_ARRAY) return t->count == 0 || bindings_type_empty(b, t->element, system_v);
+    if (t->kind == C_ARRAY) return t->count == 0 || bindings_type_empty(b, t->element, unnamed_bits);
     if (t->kind == C_NAMED && bindings_is_record(&b->decls.data[t->decl])) {
-        return bindings_record_empty(b, &b->decls.data[t->decl], system_v);
+        return bindings_record_empty(b, &b->decls.data[t->decl], unnamed_bits);
     }
     return false;
 }
@@ -972,21 +982,18 @@ static bool bindings_type_empty(const Bindings *b, const C_Type *t, bool system_
 // Whether record `d` holds nothing a function can pass: no field (struct
 // E {};), or only fields that hold nothing, an array of none (int a[0];) or
 // an empty struct, and bit-fields of 0 bits, so Rig writes it as a struct
-// of size 0, whatever C's size; or, with `system_v`, for a target whose C
-// passes records as System V does (Bindings.system_v), only unnamed
-// bit-fields besides, which System V's C passes as nothing (clang's empty
-// record) when it's of up to 16 bytes, which the caller checks, where Rig
-// would pass their bytes (struct B { int : 3; }).
-// Windows' C passes those bytes, as Rig does. An anonymous member is a
-// field whose struct is checked so.
-static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool system_v) {
+// of size 0, whatever C's size; or, with `unnamed_bits`, only unnamed
+// bit-fields besides (struct B { int : 3; }), whose bytes Rig would pass
+// (bindings_passed_as_nothing). An anonymous member is a field whose struct
+// is checked so.
+static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool unnamed_bits) {
     for (s64 k = 0; k < d->fields.count; k++) {
         const C_Field *f = &d->fields.data[k];
         if (f->bit_width >= 0) {
-            if (f->bit_width > 0 && (f->name.count || !system_v)) return false;
+            if (f->bit_width > 0 && (f->name.count || !unnamed_bits)) return false;
             continue;
         }
-        if (!bindings_type_empty(b, f->type, system_v)) return false;
+        if (!bindings_type_empty(b, f->type, unnamed_bits)) return false;
     }
     return true;
 }
@@ -994,7 +1001,7 @@ static bool bindings_record_empty(const Bindings *b, const Bind_Decl *d, bool sy
 static s32 bindings_empty_inside(Bindings_Namer *n, s32 i);
 
 // The struct or union that a field of type `t` holds and Rig writes as one
-// of size 0 (bindings_record_empty, without System V's rule), itself or at
+// of size 0 (bindings_record_empty, without its `unnamed_bits`), itself or at
 // any depth inside it, through typedefs, arrays of any count and anonymous
 // members, as Rig's Type.empty_inside finds it: -1 for none.
 static s32 bindings_empty_held(Bindings_Namer *n, const C_Type *t) {
@@ -1108,40 +1115,133 @@ static bool bindings_system_v_differs(const Bindings *b, const Bind_Decl *d) {
     return (runs & ~c) != 0;
 }
 
-// Whether `t`, through typedefs, is a struct or union that System V's C
-// passes, for a System V target (Bindings.system_v), without its unnamed
-// bit-fields: one of more than 0 bytes and up to 16 that it passes as
-// nothing (bindings_record_empty, struct B { int : 3; }) or otherwise than
-// Rig would pass its bindings (bindings_system_v_differs, struct F { float
-// f; int : 32; }). A Rig type with those bytes as an integer is passed in
+static bool bindings_aapcs64_floats(const Bindings *b, const Bind_Decl *d, s64 *base, s64 *count, bool *runs);
+
+// Counts the floats of a field of type `t` for bindings_aapcs64_floats:
+// false when it holds anything else.
+static bool bindings_aapcs64_field(const Bindings *b, const C_Type *t, s64 *base, s64 *count, bool *runs) {
+    while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
+    if (!t) return false;
+    if (t->kind == C_FLOAT) {
+        if (*base && *base != t->size) return false;
+        *base = t->size;
+        *count = 1;
+        return true;
+    }
+    if (t->kind == C_ARRAY) {
+        // Each element has a float at least, so past 4 it's too many.
+        if (t->count <= 0 || t->count > 4 || !bindings_aapcs64_field(b, t->element, base, count, runs)) return false;
+        *count *= t->count;
+        return true;
+    }
+    if (t->kind != C_NAMED || !bindings_is_record(&b->decls.data[t->decl])) return false;
+    return bindings_aapcs64_floats(b, &b->decls.data[t->decl], base, count, runs);
+}
+
+// Whether record `d` holds only floats of one type to arm64's C, which
+// passes up to 4 of them each in a float register (AAPCS64's homogeneous
+// aggregate, clang's isHomogeneousAggregate): their size in *base, 0 before
+// the first, and how many in *count, a union's being its largest member's.
+// C ignores a bit-field of 0 bits and a member that is a struct or union of
+// unnamed bit-fields alone, or an array of them, though not an array of
+// none; *runs is set when Rig keeps the bytes of one so ignored.
+static bool bindings_aapcs64_floats(const Bindings *b, const Bind_Decl *d, s64 *base, s64 *count, bool *runs) {
+    *count = 0;
+    for (s64 k = 0; k < d->fields.count;) {
+        const C_Field *f = &d->fields.data[k];
+        if (f->bit_width >= 0) {
+            Bindings_Bitfield_Run run = bindings_bitfield_run(b, d, k);
+            for (; k < run.end; k++) {
+                if (d->fields.data[k].bit_width > 0) return false;
+            }
+            if (run.count > 0) *runs = true;
+            continue;
+        }
+        k++;
+        const C_Type *t = f->type;
+        while (t && (t->kind == C_ARRAY || (t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF))) {
+            if (t->kind == C_ARRAY && t->count <= 0) return false;
+            t = t->kind == C_ARRAY ? t->element : b->decls.data[t->decl].type;
+        }
+        if (t && bindings_type_empty(b, t, true)) {
+            if (bindings_c_size(b, t) > 0) *runs = true;
+            continue;
+        }
+        s64 floats = 0;
+        if (!bindings_aapcs64_field(b, f->type, base, &floats, runs)) return false;
+        if (d->kind != DECL_UNION) *count += floats;
+        else if (floats > *count) *count = floats;
+    }
+    // As many as fill it: no padding, and no ignored member that's larger.
+    return *count > 0 && *count <= 4 && *base * *count == d->size;
+}
+
+// Whether arm64's C passes record `d` otherwise than Rig passes its
+// bindings: as floats (bindings_aapcs64_floats), where Rig keeps bytes of
+// unnamed bit-fields that C ignores, as integers, and so passes it in
+// integer registers: union { float f; struct { int : 32; } b; }. Any other
+// record C passes by its size, an unnamed bit-field's bytes counted, as Rig
+// does: struct { float f; int : 32; }.
+static bool bindings_aapcs64_differs(const Bindings *b, const Bind_Decl *d) {
+    s64 base = 0, count = 0;
+    bool runs = false;
+    return bindings_aapcs64_floats(b, d, &base, &count, &runs) && runs;
+}
+
+// Whether the target's C passes record `d`, which holds more than unnamed
+// bit-fields, without those it holds, otherwise than Rig would: System V's
+// (bindings_system_v_differs, of up to 16 bytes) or arm64's
+// (bindings_aapcs64_differs).
+static bool bindings_target_differs(const Bindings *b, const Bind_Decl *d) {
+    if (b->aapcs64) return bindings_aapcs64_differs(b, d);
+    return b->system_v && d->size <= 16 && bindings_system_v_differs(b, d);
+}
+
+// Whose C that is, in a message.
+static const char *bindings_target_c(const Bindings *b) {
+    return b->aapcs64 ? "arm64's" : "System V's";
+}
+
+// Whether record `d`, a struct or union of unnamed bit-fields alone, is one
+// the target's C passes as nothing (clang's empty record): System V's of up
+// to 16 bytes, a bigger one going in memory, as Rig passes it, and arm64's
+// of any size. Windows' C passes their bytes, as Rig does. A record that
+// holds nothing at all is one for every target.
+static bool bindings_passed_as_nothing(const Bindings *b, const Bind_Decl *d) {
+    return bindings_record_empty(b, d, b->aapcs64 || (b->system_v && d->size <= 16));
+}
+
+// Whether `t`, through typedefs, is a struct or union of more than 0 bytes
+// that the target's C passes without its unnamed bit-fields: one it passes
+// as nothing (bindings_passed_as_nothing, struct B { int : 3; }), or one it
+// passes otherwise than Rig would pass its bindings
+// (bindings_target_differs), as System V's does struct F { float f; int :
+// 32; }. A Rig type with those bytes as an integer is passed in
 // an integer register, where C passes F in a float one; one with them as
 // a float would be passed as C passes F, but the kind check refuses a
 // float where C has a run of bit-fields; and one without them is too
 // small. So a parameter or a result of it can't be given a type either,
 // which the type line's check says (bindings_check.cpp).
-static bool bindings_system_v_otherwise(const Bindings *b, const C_Type *t) {
+static bool bindings_passed_otherwise(const Bindings *b, const C_Type *t) {
     while (t && t->kind == C_NAMED && b->decls.data[t->decl].kind == DECL_TYPEDEF) t = b->decls.data[t->decl].type;
-    if (!b->system_v || !t || t->kind != C_NAMED) return false;
+    if ((!b->system_v && !b->aapcs64) || !t || t->kind != C_NAMED) return false;
     const Bind_Decl *d = &b->decls.data[t->decl];
-    if (!bindings_is_record(d) || d->size <= 0 || d->size > 16) return false;
-    return bindings_record_empty(b, d, true) || bindings_system_v_differs(b, d);
+    if (!bindings_is_record(d) || d->size <= 0) return false;
+    return bindings_passed_as_nothing(b, d) || bindings_target_differs(b, d);
 }
 
 // Why a function, or a function pointer, can't pass `t` by value, as a
 // parameter or its result, or {}: `t` is, through typedefs, a struct or
 // union the header declares but doesn't define (struct Inc;), which has no
-// size C could pass it with; an empty one (bindings_record_empty, System V's
-// rule for a System V target, Bindings.system_v, for one of up to 16 bytes,
-// which System V passes in registers, a bigger one in memory, as Rig does):
+// size C could pass it with; an empty one (bindings_passed_as_nothing):
 // struct E {};, which GNU C makes of size 0 and Windows' C of 4 bytes, and
 // Rig of size 0, which a foreign procedure refuses to pass; one that holds
 // an empty one at any depth (bindings_empty_inside), which a foreign
-// procedure refuses too: struct HX { struct E e; int x; }; or, for a
-// System V target, one of up to 16 bytes that System V's C passes without
-// its unnamed bit-fields, otherwise than Rig would
-// (bindings_system_v_differs): struct F { float f; int : 32; }, which C
-// passes in a float register and Rig in an integer one. Windows' C passes
-// a record by its size alone, as Rig does.
+// procedure refuses too: struct HX { struct E e; int x; }; or one that the
+// target's C passes without its unnamed bit-fields, otherwise than Rig
+// would (bindings_target_differs): struct F { float f; int : 32; }, which
+// System V's C passes in a float register and Rig in an integer one.
+// Windows' C passes a record by its size alone, as Rig does.
 static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
     while (t && t->kind == C_NAMED && n->b->decls[t->decl].kind == DECL_TYPEDEF) t = n->b->decls[t->decl].type;
     if (!t || t->kind != C_NAMED) return {};
@@ -1152,7 +1252,7 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', a %s the header doesn't define, by value",
                              STR_ARG(d->shown_name), what);
     }
-    if (d->size == 0 || bindings_record_empty(n->b, d, n->b->system_v && d->size <= 16)) {
+    if (d->size == 0 || bindings_passed_as_nothing(n->b, d)) {
         return string_printf(n->a, "it passes '" STR_FMT "', an empty %s, by value", STR_ARG(d->shown_name), what);
     }
     s32 held = bindings_empty_inside(n, t->decl);
@@ -1166,11 +1266,10 @@ static String bindings_by_value_reason(Bindings_Namer *n, const C_Type *t) {
         return string_printf(n->a, "it passes '" STR_FMT "', which holds '" STR_FMT "', an empty %s, by value",
                              STR_ARG(d->shown_name), STR_ARG(e->shown_name), kind);
     }
-    if (n->b->system_v && d->size <= 16 && bindings_system_v_differs(n->b, d)) {
+    if (bindings_target_differs(n->b, d)) {
         return string_printf(n->a,
-                             "it passes '" STR_FMT "', which System V's C passes without its unnamed bit-fields, "
-                             "by value",
-                             STR_ARG(d->shown_name));
+                             "it passes '" STR_FMT "', which %s C passes without its unnamed bit-fields, by value",
+                             STR_ARG(d->shown_name), bindings_target_c(n->b));
     }
     return {};
 }
@@ -1283,7 +1382,7 @@ static String bindings_shared_clash(Bindings_Namer *n, s32 i);
 // (bindings_shared_clash), but for using what is skipped. A parameter or
 // result the options file gives a type has none of its C type's: what no
 // type binds, a struct with no size, or one System V's C passes without
-// its unnamed bit-fields (bindings_system_v_otherwise), the type line's
+// its unnamed bit-fields (bindings_passed_otherwise), the type line's
 // check says (bindings_check.cpp).
 static String bindings_own_reason(Bindings_Namer *n, s32 i) {
     Bind_Decl *d = &n->b->decls[i];
@@ -1300,6 +1399,9 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
         if (d->is_static_or_inline) return str("an inline function, which the library doesn't export");
         if (!d->c_calling_convention) return str("its calling convention isn't C's");
         if (d->mangled) return str("an overloadable function, which the library exports by a mangled name");
+        if (d->label_unprefixed) {
+            return str("its asm label doesn't start with '_', as every C symbol Rig calls on macOS does");
+        }
         if (d->symbol.count && !bindings_string_text(n->a, d->symbol, &text)) {
             return str("its asm label is a string Rig's literals can't write");
         }

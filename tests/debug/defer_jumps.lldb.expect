@@ -1,0 +1,46 @@
+defer_jumps`f(context=0x
+n=1) at defer_jumps.rig:11
+-> 11
+k := n;
+defer_jumps`f(context=0x
+n=1) at defer_jumps.rig:12
+-> 12
+if k == 1 {
+defer_jumps`f(context=0x
+n=1) at defer_jumps.rig:13
+-> 13
+return k;
+defer_jumps`f(context=0x
+n=1) at defer_jumps.rig:10
+-> 10
+defer putchar(97);
+defer_jumps`f(context=0x
+n=1) at defer_jumps.rig:13
+-> 13
+return k;
+defer_jumps`main at defer_jumps.rig:27
+-> 27
+f(2);
+defer_jumps`f(context=0x
+n=2) at defer_jumps.rig:18
+-> 18
+putchar(99);
+defer_jumps`f(context=0x
+n=2) at defer_jumps.rig:16
+-> 16
+defer putchar(98);
+defer_jumps`f(context=0x
+n=2) at defer_jumps.rig:19
+-> 19
+break;
+defer_jumps`f(context=0x
+n=2) at defer_jumps.rig:10
+-> 10
+defer putchar(97);
+defer_jumps`f(context=0x
+n=2) at defer_jumps.rig:22
+-> 22
+return 0;
+defer_jumps`main at defer_jumps.rig:28
+-> 28
+putchar(10);

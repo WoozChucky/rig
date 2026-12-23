@@ -12,20 +12,35 @@
 // unnamed short : 16 through its run for C to read: Linux's run starts at
 // byte 1, where c ends, and Windows' at byte 2, both before C's byte 2.
 //
-// gap_take isn't called: System V's C passes GapInt by value without its
-// unnamed bit-field, in one integer register for x, where Rig would pass
-// both eightbytes, so bits_linux.rig skips it (it's bound on Windows).
+// gap_take, float_bits_make and float_bits_read aren't called on Linux:
+// System V's C passes GapInt by value without its unnamed bit-field, in one
+// integer register for x, where Rig would pass both eightbytes, and
+// FloatBits in a float register, where Rig would pass it in an integer one,
+// so bits_linux.rig skips them. Windows' C and arm64's pass both as Rig
+// does, so there they're bound, and called: macOS's layouts are Linux's,
+// but its bindings, bits_macos.rig, are its own for that.
 bits :: #library "lib/bits";
 
 #if OS == .WINDOWS {
     #load "bits_windows.rig";
+} else #if OS == .MACOS {
+    #load "bits_macos.rig";
 } else {
     #load "bits_linux.rig";
 }
 
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
-#run printf("while compiling: %d\n", big_take(big_make(3), 4));
+#run printf("while compiling: %d, float bits %d\n", big_take(big_make(3), 4), float_bits_by_value());
+
+// 304, by passing a FloatBits of 1.5 to and from C where it's bound.
+float_bits_by_value :: () -> s32 {
+    #if OS == .LINUX {
+        return 304;
+    } else {
+        return float_bits_read(float_bits_make(3), 4);
+    }
+}
 
 // Says whether the struct `name`, C's bits_size(which) and bits_align(which),
 // is `size` bytes aligned to `alignment` in Rig too.
@@ -56,6 +71,12 @@ main :: () {
     g: GapInt;
     g.x = 9;
     printf("gap %d\n", gap_read(*g));
+
+    gap := 9;
+    #if OS != .LINUX {
+        gap = gap_take(g);
+    }
+    printf("by value: gap %d, float bits %d\n", gap, float_bits_by_value());
 
     // Big's run ends where x starts, so its first and last elements hold
     // C's 0xAB bytes alone.

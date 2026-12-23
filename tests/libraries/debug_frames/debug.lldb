@@ -1,0 +1,9 @@
+breakpoint set --name greet_twice
+run
+source info
+bt
+frame variable --no-locals
+image list --basename
+expression -- greet
+up
+source info

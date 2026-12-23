@@ -134,7 +134,7 @@ static const Main_Path_Case MAIN_PATH_CASES[] = {
     {"/w/src/a.rig", "/w", "src/a.rig"},
     {"/w/a.rig", "/w/", "a.rig"},
     {"/a.rig", "/", "a.rig"},
-    {"/W/a.rig", "/w", "/W/a.rig"},  // Linux's names have a case
+    {"/W/a.rig", "/w", "/W/a.rig"},  // Linux's names have a case (macOS's root volume may not: below)
     {"/wx/a.rig", "/w", "/wx/a.rig"},
     {"/w/a\\b.rig", "/w", "a\\b.rig"},  // a backslash is a name's on Linux
 #endif
@@ -144,7 +144,12 @@ static const Main_Path_Case MAIN_PATH_CASES[] = {
 TEST(lsp_check_main_path_cases) {
     Arena a = arena_make();
     for (const Main_Path_Case &c : MAIN_PATH_CASES) {
-        CHECK_STR(lsp_check_main_path(&a, str(c.main), str(c.directory)), c.expected);
+        const char *expected = c.expected;
+#ifndef _WIN32
+        // On a volume that ignores case, as a Mac's root is by default, /W is /w.
+        if (strcmp(c.main, "/W/a.rig") == 0 && os_folds_case(str("/W"))) expected = "a.rig";
+#endif
+        CHECK_STR(lsp_check_main_path(&a, str(c.main), str(c.directory)), expected);
     }
     arena_free(&a);
 }

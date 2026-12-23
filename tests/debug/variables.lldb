@@ -1,0 +1,26 @@
+breakpoint set --file variables.rig --line 54
+run
+frame variable --no-args
+expression -- x
+expression -- c
+expression -- u
+expression -- flag
+expression -- ratio
+expression -- precise
+expression -- s
+expression -- point
+expression -- numbers
+expression -- view
+expression -- *node.next
+expression -- tree
+expression -- empty
+expression -- big[65535]
+expression -- nothing
+expression -- counter
+expression -- view.data[1]
+breakpoint set --file variables.rig --line 29
+continue
+frame variable --no-locals
+expression -- *s
+expression -- s->count
+expression -- loud

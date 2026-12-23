@@ -124,14 +124,14 @@ More, and how to install by hand: https://woozchucky.github.io/rig/install
     function Assert-Platform {
         if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
             $hint = ''
-            if ($IsLinux) { $hint = ': on Linux, install it with install.sh (curl -fsSL https://woozchucky.github.io/rig/install.sh | sh)' }
-            throw "Rig is built for 64-bit Linux and Windows only for now$hint"
+            if ($IsLinux -or $IsMacOS) { $hint = ': on Linux and macOS, install it with install.sh (curl -fsSL https://woozchucky.github.io/rig/install.sh | sh)' }
+            throw "This script installs Rig on Windows$hint"
         }
         $arch = $env:PROCESSOR_ARCHITECTURE
         if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
         try { $arch = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { }
         if ($arch -ne 'AMD64' -and $arch -ne 'X64') {
-            throw "Rig is built for 64-bit Linux and Windows only for now (x64), and this Windows is $arch"
+            throw "Rig is built for x86-64 Linux, x64 Windows and Apple Silicon Macs, and this Windows is $arch"
         }
         if ($PSVersionTable.PSVersion.Major -lt 5) {
             throw "installing Rig needs PowerShell 5.1 or later, and this is $($PSVersionTable.PSVersion)"

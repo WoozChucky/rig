@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh: builds Rig on Linux.
+# build.sh: builds Rig on Linux, and on macOS (Apple Silicon).
 #
 #   ./build.sh            a debug build (-O0)
 #   ./build.sh release    an optimised build (-O2)
@@ -27,11 +27,40 @@
 # Every build is stamped with Rig's version, from the VERSION file, and the
 # commit it is built from, from git (below; `rig version` shows them).
 # build.bat does the same.
+#
+# On macOS LLVM is in deps/llvm-macos, and Rig is compiled and linked
+# against the SDK of Apple's Command Line Tools, which xcrun names, for
+# macOS 14 or later. On macOS it puts libclang beside rig, but not the
+# linker and runtime that Linux's build puts there.
 
 set -e
 cd "$(dirname "$0")"
 
-LLVM="${RIG_LLVM_DIR:-deps/llvm-linux}"
+SYSTEM=$(uname -s)
+if [ "$SYSTEM" = Darwin ]; then
+    LLVM="${RIG_LLVM_DIR:-deps/llvm-macos}"
+    # The SDK clang compiles and links against: the Command Line Tools'
+    # (or Xcode's), as xcrun finds it. clang reads SDKROOT.
+    if ! SDKROOT=$(xcrun --show-sdk-path 2> /dev/null) || [ -z "$SDKROOT" ]; then
+        echo "build.sh: Apple's Command Line Tools are needed: xcode-select --install" >&2
+        exit 1
+    fi
+    export SDKROOT
+    MACOS_MIN=-mmacosx-version-min=14.0
+    # clang on arm64 macOS makes no unwind tables when exceptions are off,
+    # and with -g it then puts the call frame information of thunk.cpp's
+    # assembly in __debug_frame, which no unwinder reads: a debugger, a
+    # crash report or _Unwind_Backtrace couldn't step through the thunk.
+    # Unwind tables for every function, as clang makes by default on Linux,
+    # put it in __eh_frame.
+    UNWIND=-funwind-tables
+    JOBS=$(sysctl -n hw.ncpu)
+else
+    LLVM="${RIG_LLVM_DIR:-deps/llvm-linux}"
+    MACOS_MIN=
+    UNWIND=
+    JOBS=$(nproc)
+fi
 OPT=-O0
 BUILD=debug
 if [ "$1" = release ]; then OPT=-O2 BUILD=release; fi
@@ -68,6 +97,8 @@ LLVM_MAJOR=${LLVM_VERSION%%.*}
 LLVM_MINOR=${LLVM_VERSION#*.}
 LLVM_MINOR=${LLVM_MINOR%%.*}
 LIBCLANG="libclang.so.$LLVM_MAJOR.$LLVM_MINOR"
+# The macOS release has one libclang file, with no version in its name.
+if [ "$SYSTEM" = Darwin ]; then LIBCLANG=libclang.dylib; fi
 if [ ! -e "$LLVM/lib/$LIBCLANG" ] || [ ! -f "$LLVM/include/clang-c/Index.h" ]; then
     echo "build.sh: libclang not found in $LLVM; run scripts/get_llvm.sh again" >&2
     exit 1
@@ -90,12 +121,14 @@ echo "build.sh: $CXX: $CXX_VERSION"
 
 # Progress: a unity build's compiles each take a while and print nothing
 # when they succeed, so each step says what it's doing as it starts,
-# numbered against the steps there are (STEPS: five, and mbedTLS's when it's
-# compiled, below), and the end says how long it all took. step's line names
-# the step; its compile's warnings, if any, follow it.
+# numbered against the steps there are (STEPS: five, or four on macOS, which
+# has no runtime to compile, and mbedTLS's when it's compiled, below), and the
+# end says how long it all took. step's line names the step; its compile's
+# warnings, if any, follow it.
 START=$(date +%s)
 STEP=0
 STEPS=5
+if [ "$SYSTEM" = Darwin ]; then STEPS=4; fi
 step() {
     STEP=$((STEP + 1))
     echo "build.sh: [$STEP/$STEPS] $1"
@@ -142,16 +175,33 @@ STAMP="$STAMP -DRIG_COMMIT_DATE=\"$COMMIT_DATE\" -DRIG_BUILD=\"$BUILD\""
 # theirs.
 MBEDTLS=third_party/mbedtls
 MBEDTLS_PUBLIC="-isystem $MBEDTLS/include -isystem $MBEDTLS/tf-psa-crypto/include -isystem $MBEDTLS/tf-psa-crypto/drivers/builtin/include"
-FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
+FLAGS="-std=c++23 -fno-exceptions -fno-rtti -g $OPT -Wall -Wextra $MACOS_MIN $UNWIND -I$LLVM/include $MBEDTLS_PUBLIC $STAMP"
 # The LLVM components Rig uses: the IR (core), the optimiser's pipelines
-# (passes), run when a build asks to be optimised, and the x86 target that
-# turns it into object files.
-LLVM_LIBS="$("$LLVM/bin/llvm-config" --link-static --libfiles core passes target x86codegen x86asmparser x86desc x86info)"
+# (passes), run when a build asks to be optimised, and the targets that turn
+# it into object files: x86-64's everywhere, and on macOS AArch64's, the
+# Mac's own (llvm_backend.cpp's target_is_built).
+TARGETS="x86codegen x86asmparser x86desc x86info"
+if [ "$SYSTEM" = Darwin ]; then
+    TARGETS="$TARGETS aarch64codegen aarch64asmparser aarch64desc aarch64info"
+fi
+LLVM_LIBS="$("$LLVM/bin/llvm-config" --link-static --libfiles core passes target $TARGETS)"
 # The system libraries LLVM uses. llvm-config --system-libs also names
 # zlib, zstd and libxml2, which would make their development packages a
 # requirement: the parts of LLVM Rig links don't need libxml2, and
 # src/llvm_compression_stubs.cpp stands in for zlib and zstd.
+# On macOS libSystem, which every program links, has them all.
 SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
+LINK_ID=-Wl,--build-id
+LINK_LLVM=
+# LLVM's macOS release has its static libraries as LLVM bitcode (it's built
+# with ThinLTO), which only a linker of the same LLVM can read: Apple's ld
+# can't. So on macOS clang links with the pinned lld (bin/ld64.lld), which
+# compiles that bitcode as it links, keeping what it compiled in
+# .build/lto-cache for the next link.
+if [ "$SYSTEM" = Darwin ]; then
+    SYSTEM_LIBS= LINK_ID=
+    LINK_LLVM="-fuse-ld=lld -Wl,-cache_path_lto,.build/lto-cache"
+fi
 
 # mbedTLS, rig's TLS on Linux, for rig get and rig fetch (spec 10.9): the
 # release scripts/get_mbedtls.sh copies into third_party/mbedtls, with its
@@ -176,7 +226,7 @@ SYSTEM_LIBS="-lpthread -lrt -ldl -lm"
 # copies: a change to one list is a change to both.
 MBEDTLS_DIRECTORIES="library tf-psa-crypto/core tf-psa-crypto/drivers/builtin/src tf-psa-crypto/extras
 tf-psa-crypto/platform tf-psa-crypto/utilities"
-MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I$MBEDTLS/include -I$MBEDTLS/library
+MBEDTLS_FLAGS="-std=c99 -O2 -Wall -Wextra $MACOS_MIN -D_FILE_OFFSET_BITS=64 -I$MBEDTLS/include -I$MBEDTLS/library
 -I$MBEDTLS/tf-psa-crypto/include -I$MBEDTLS/tf-psa-crypto/drivers/builtin/include -I$MBEDTLS/tf-psa-crypto/core
 -I$MBEDTLS/tf-psa-crypto/drivers/builtin/src -I$MBEDTLS/tf-psa-crypto/dispatch -I$MBEDTLS/tf-psa-crypto/extras
 -I$MBEDTLS/tf-psa-crypto/platform -I$MBEDTLS/tf-psa-crypto/utilities"
@@ -194,7 +244,7 @@ if [ ! -f .build/mbedtls/stamp ] || [ -n "$(find "$MBEDTLS" build.sh -newer .bui
     export RUNTIME_CC MBEDTLS MBEDTLS_FLAGS
     # xargs runs the compiles in batches of 8 sources, as many batches at
     # once as there are processors; it fails when any batch did.
-    printf '%s\n' "$MBEDTLS_SOURCES" | xargs -n 8 -P "$(nproc)" sh -c '
+    printf '%s\n' "$MBEDTLS_SOURCES" | xargs -n 8 -P "$JOBS" sh -c '
         for source; do
             object=.build/mbedtls/$(printf %s "${source#"$MBEDTLS"/}" | tr / _)
             "$RUNTIME_CC" $MBEDTLS_FLAGS -c "$source" -o "${object%.c}.o" || exit 1
@@ -210,21 +260,20 @@ mkdir -p bin
 # (scripts/package_linux.sh) both hold it, and the tools that pair a
 # program with its debug information by it find the pair:
 # systemd-coredump, eu-unstrip, debuginfod and /usr/lib/debug/.build-id/.
+# (A Mach-O program carries its own UUID, which Apple's linker writes
+# unasked: LINK_ID is empty on macOS.)
 step "compiling rig, src/rig.cpp (the whole compiler)"
-$CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -Wl,--build-id -o bin/rig
+$CXX $FLAGS src/rig.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS $LINK_ID $LINK_LLVM -o bin/rig
 # The unit tests: the whole compiler again, with the tests and their own main.
 step "compiling the unit tests, tests/unit/unit.cpp (the whole compiler again)"
-$CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS -o bin/unit-tests
+$CXX $FLAGS tests/unit/unit.cpp $MBEDTLS_OBJECTS $LLVM_LIBS $SYSTEM_LIBS $LINK_LLVM -o bin/unit-tests
 # The end-to-end tests' runner: no LLVM library, it only runs rig and its
 # programs; it reads libclang's file name from bindings.h, whose headers
 # (clang-c, llvm-config.h) it needs, as -I gives them.
 step "compiling the test runner, tests/runner.cpp"
 $CXX $FLAGS tests/runner.cpp -o bin/run-tests
 
-# Rig links programs with LLVM's lld, shipped beside rig (spec section 3).
 step "copying LLVM's linker, libclang and clang's headers into bin/"
-cp "$LLVM/bin/lld" bin/ld.lld
-
 # rig bindings reads C headers with libclang, which it loads at run time
 # from beside rig, never linked (spec 10.10): the library itself, copied
 # through its links (-L) as the one name rig loads, $LIBCLANG; and clang's
@@ -232,11 +281,24 @@ cp "$LLVM/bin/lld" bin/ld.lld
 # clang/include. Both are made again each build so nothing of an older
 # LLVM's stays: an older libclang.so.MAJOR.MINOR is removed, so the one
 # there is always the one rig loads, which package_linux.sh packs.
-rm -f bin/libclang.so.*
+rm -f bin/libclang.so.* bin/libclang.dylib
 cp -L "$LLVM/lib/$LIBCLANG" "bin/$LIBCLANG"
 rm -rf bin/clang
 mkdir -p bin/clang
 cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
+
+# Rig links programs with LLVM's lld, shipped beside rig (spec section 3),
+# under the name that makes it the system's linker: ld.lld, the ELF one, on
+# Linux; ld64.lld, Apple's, on macOS. A Mac needs nothing more beside rig:
+# a program's start-up is the system's, in libSystem (spec 10.6).
+if [ "$SYSTEM" = Darwin ]; then
+    # Removed first, so it is a new file: macOS remembers a signed file it
+    # has run, and packed_into_bin.sh leaves the stripped one here.
+    rm -f bin/ld64.lld
+    cp "$LLVM/bin/lld" bin/ld64.lld
+else
+    cp "$LLVM/bin/lld" bin/ld.lld
+fi
 
 # Rig's runtime, beside rig too, which rig links into every program against
 # glibc's libc.so.6 and libm.so.6 (spec 10.6): runtime/linux.c, the
@@ -247,9 +309,11 @@ cp -R "$LLVM/lib/clang/$LLVM_MAJOR/include" bin/clang/
 # freestanding: no header, no C library of its own (it is the C library's
 # static part), no builtin turned into a call of the C library's, and no
 # stack protector, which would need one more.
-step "compiling Rig's runtime, runtime/linux.c"
-"$RUNTIME_CC" --target=x86_64-linux-gnu -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 \
-    -Wall -Wextra -c runtime/linux.c -o bin/rig_runtime.o
+if [ "$SYSTEM" != Darwin ]; then
+    step "compiling Rig's runtime, runtime/linux.c"
+    "$RUNTIME_CC" --target=x86_64-linux-gnu -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 \
+        -Wall -Wextra -c runtime/linux.c -o bin/rig_runtime.o
+fi
 
 ELAPSED=$(($(date +%s) - START))
 printf 'build.sh: built Rig (%s) in %dm%02ds\n' "$BUILD" $((ELAPSED / 60)) $((ELAPSED % 60))

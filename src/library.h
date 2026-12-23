@@ -8,7 +8,8 @@
 // on Windows, lib/libraylib.a or lib/libraylib.so on Linux;
 // `opengl :: #system_library "opengl32";` is opengl32.dll in Windows'
 // system directory, or a libNAME.so (or libNAME.so.N) in one of the
-// directories glibc is looked for in on Linux. rig build finds every
+// directories glibc is looked for in on Linux; `cocoa :: #system_framework
+// "Cocoa";` is the stub macOS's SDK has of it. rig build finds every
 // library a program declares once the program has checked; a #run, in rig
 // check too, finds the one it calls into; rig check finds no other.
 //
@@ -28,16 +29,21 @@ struct Library_Host {
     bool windows;                     // Windows' rules (PATH.lib, PATH.dll); Linux's otherwise
     String system_directory;          // Windows: os_system_directory(); unused by Linux's rules
     Array<String> linux_directories;  // Linux: linux_libc_candidates() (link.h); unused by Windows'
+    bool macos = false;               // macOS's rules (libBASE.a, libBASE.dylib, the SDK's .tbd);
+                                      // never with windows
+    String sdk = {};                  // macOS: the SDK macos_sdk names (link.h); empty when it has none
+    String sdk_error = {};            // macOS: why there's no SDK, macos_sdk's error; empty with one
 };
 
 // The rules the host rig runs on finds libraries by: its own, with
-// Windows' system directory (os_system_directory) or the directories glibc
-// is looked for in (linux_libc_candidates). What rig build links by
+// Windows' system directory (os_system_directory), the directories glibc
+// is looked for in (linux_libc_candidates), or macOS's SDK (macos_sdk). What rig build links by
 // (driver.cpp) and what a #run loads by (interp.cpp). The caller frees
 // linux_directories.
 Library_Host library_host_rules(Arena *a);
 
-// A library's files, as library_find and system_library_find find them.
+// A library's files, as library_find, system_library_find and
+// system_framework_find find them.
 // Each path is absolute, in the host's form, for opening; `looked` names
 // them as messages do.
 struct Library_Files {
@@ -79,8 +85,11 @@ struct Library_Files {
 void library_find(Arena *a, const Library_Host *host, String written_base, String current_directory,
                   Library_Files *files);
 
-// A #system_library NAME's file, which is always dynamic. Windows' rules:
-// NAME.dll in host->system_directory. Linux's: in each of
+// A #system_library NAME's file, which is always dynamic. macOS's rules:
+// the SDK's stub of it, host->sdk/usr/lib/libNAME.tbd, whose install name
+// (tbd_install_name) is what a #run loads, run_file; empty when it has
+// none, or can't be read. Windows' rules: NAME.dll in
+// host->system_directory. Linux's: in each of
 // host->linux_directories in order, libNAME.so, or else libNAME.so.N, N one
 // or more digits and no more (the name ldconfig gives a library, so
 // libGL.so.1 is one and libGL.so.1.7.0 isn't), the highest N by number;
@@ -92,10 +101,24 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
 // why. *files is set whole.
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
 
+// A #system_framework NAME's file, on macOS, the one system with
+// frameworks: the SDK's stub of it, whole in `looked`,
+// host->sdk/System/Library/Frameworks/NAME.framework/NAME.tbd. It's always
+// dynamic, and its install name is what a #run loads, as a system
+// library's stub's is. Under another system's rules, or with no SDK, there
+// is none. *files is set whole.
+void system_framework_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
+
+// The install name a text-based stub (.tbd) gives its library: the value
+// of the first `install-name:` key, quotes removed; empty without one.
+String tbd_install_name(String text);
+
 // What was looked for, for a message saying a library wasn't found:
 // files->looked joined by "and" ("lib/raylib.lib and lib/raylib.dll"), and
 // for a Linux system library (`system` and Linux's rules) the directories
-// too: "libGLX.so and libGLX.so.N in D1, D2, ... and D5".
+// too: "libGLX.so and libGLX.so.N in D1, D2, ... and D5"; for a macOS one
+// the SDK's: "libz.tbd in SDK/usr/lib". A framework's (`system` false) is
+// the stub's whole path.
 String library_looked_text(Arena *a, const Library_Host *host, const Library_Files *files, bool system);
 
 // One name a DLL exports, and whether it's data, which its import library
@@ -150,3 +173,12 @@ bool is_import_library(String bytes);
 // a 64-bit little-endian ELF file, as a linker script (glibc's libm.so)
 // isn't.
 bool elf_soname(Arena *a, String bytes, String *soname, bool *named);
+
+// A Mach-O dylib's install name, its LC_ID_DYLIB's (the name a program
+// linked with it records, and the loader looks for), in *name, and *named
+// true; of a universal file, its arm64 slice's. *named is false, and
+// *name empty, when it has none, also when the command's name runs past
+// the command. False when `bytes` isn't a 64-bit little-endian Mach-O file
+// or a universal file with an arm64 one, or when its header, load commands
+// or slice run past the end. Never reads past `bytes`.
+bool macho_install_name(Arena *a, String bytes, String *name, bool *named);

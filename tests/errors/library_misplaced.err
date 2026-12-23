@@ -7,3 +7,6 @@ tests/errors/library_misplaced.rig:8:15: error: #library can only be at the top 
 tests/errors/library_misplaced.rig:11:7: error: #system_library can only be at the top level, as in opengl :: #system_library "opengl32";
     gl := #system_library "GL";
           ^
+tests/errors/library_misplaced.rig:13:10: error: #system_framework can only be at the top level, as in cocoa :: #system_framework "Cocoa";
+    cocoa := #system_framework "Cocoa";
+             ^

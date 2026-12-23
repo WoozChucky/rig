@@ -3,7 +3,8 @@
 // runtime's puts, the one a library built for Rig imports: ucrtbase.dll's
 // on Windows, which isn't the compiler's own copy, so what it writes at
 // compile time goes through that runtime's stdout buffer; glibc's on
-// Linux, the compiler's own, whose one buffer both share.
+// Linux and libSystem's on macOS, the compiler's own, whose one buffer both
+// share.
 // - say leaves its line in that buffer;
 // - say_flushed flushes it after, as raylib's TraceLog does with each line
 //   it logs;
@@ -11,7 +12,8 @@
 //
 // No headers: the runner compiles it -ffreestanding, with nothing but
 // clang, so what it calls is declared here. stdout is a macro on Windows,
-// __acrt_iob_func(1), and a variable in glibc. RIG_TEST_EXPORT is
+// __acrt_iob_func(1), on macOS one for the variable __stdoutp, and a
+// variable in glibc. RIG_TEST_EXPORT is
 // __declspec(dllexport) for the Windows DLL and empty otherwise.
 
 int puts(const char *line);
@@ -20,6 +22,9 @@ void exit(int status);
 #ifdef _WIN32
 void *__acrt_iob_func(unsigned index);
 #define C_STDOUT __acrt_iob_func(1)
+#elif defined(__APPLE__)
+extern void *__stdoutp;
+#define C_STDOUT __stdoutp
 #else
 extern void *stdout;
 #define C_STDOUT stdout

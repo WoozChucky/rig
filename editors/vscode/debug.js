@@ -1,14 +1,14 @@
 // debug.js: the launch configuration that debugs a Rig program.
 //
 // Rig has no debugger of its own, and needs none: `rig build` writes debug
-// information a C debugger reads (a PDB on Windows, DWARF on Linux; spec
-// 10.7), naming each .rig file of the program by its absolute path. So the
+// information a C debugger reads (a PDB on Windows, DWARF on Linux, a
+// .dSYM of DWARF on macOS; spec 10.7), naming each .rig file of the program by its absolute path. So the
 // extension debugs a Rig program with Microsoft's C/C++ extension
 // (ms-vscode.cpptools), whose two debuggers VS Code knows by their types:
 //
 // - `cppvsdbg`, Visual Studio's debugger, on Windows, which reads the PDB;
 // - `cppdbg` on Linux, which drives gdb through its machine interface (MI),
-//   gdb reading the DWARF.
+//   gdb reading the DWARF, and on macOS, where it drives lldb the same way.
 //
 // A breakpoint set in a .rig file reaches the debugger as that file's path
 // and a line, which it finds in the program's line table: the same path,
@@ -19,8 +19,8 @@
 // This file needs no VS Code, as libraries.js doesn't: extension.js does
 // the rest (the debug type `rig`, building the file first), and
 // test/check.js tests this as it is. The platform is an argument rather
-// than process.platform, so both platforms' configurations can be checked
-// on either.
+// than process.platform, so each platform's configuration can be checked
+// on any.
 
 'use strict';
 
@@ -127,6 +127,8 @@ function makeDebugBuildDirectory(platform, built, uid) {
 // is what the C/C++ extension's own configurations do, and it fails
 // harmlessly where gdb has none. externalConsole false keeps the program's
 // output in VS Code.
+// On macOS: lldb, through the same driver, which finds the .dSYM beside the
+// program itself.
 function debugConfiguration(platform, file, built, cwd, args) {
     const common = {
         request: 'launch',
@@ -136,6 +138,7 @@ function debugConfiguration(platform, file, built, cwd, args) {
         cwd,
     };
     if (platform === 'win32') return { type: 'cppvsdbg', ...common, console: 'integratedTerminal' };
+    if (platform === 'darwin') return { type: 'cppdbg', ...common, MIMode: 'lldb', externalConsole: false };
     return {
         type: 'cppdbg',
         ...common,

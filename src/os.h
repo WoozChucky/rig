@@ -72,9 +72,26 @@ bool os_file_id(String path, u64 id[3]);
 // Windows, where a name's case doesn't matter, every letter in upper case
 // (ä as Ä, not only a as A), as the invariant locale has it, close to the
 // table NTFS compares names by; on Linux, where case does matter, `path`
-// itself. For knowing a file with no id (os_file_id) by its path: two
+// itself; on macOS, as on Windows where its volume ignores case
+// (os_folds_case), each character in upper case as a UTF-8 locale has it
+// (a byte that isn't UTF-8 kept as it is), and `path` itself where it
+// doesn't. For knowing a file with no id (os_file_id) by its path: two
 // names of one file that differ in case alone fold to one.
 String os_fold_case(Arena *a, String path);
+
+// `text` folded as os_fold_case folds a path on a volume that ignores case
+// when `folds` (os_folds_case), else itself: for a name whose volume is
+// its directory's, not the one rig runs from, or a part of a path. On
+// Linux always itself.
+String os_fold_case_as(Arena *a, String text, bool folds);
+
+// True when the volume `path` is on compares names without their case:
+// always on Windows, never on Linux, and on macOS as the volume says
+// (pathconf's _PC_CASE_SENSITIVE), which ignores case by default and may
+// not. A path that isn't there is on its nearest ancestor's volume that
+// is, a relative one with none the current directory's. A volume that
+// can't say is taken to compare names exactly.
+bool os_folds_case(String path);
 
 // Creates one directory (not its parents). True if it exists already.
 bool os_make_directory(String path);
@@ -196,6 +213,10 @@ struct Process_Result {
     String out;      // everything the program wrote to stdout
     String err;      // and to stderr
     bool timed_out;  // os_run_for gave up on it and killed it
+    // Timed out though the program itself had ended: what kept its output
+    // open was another process holding it, one it started, say. Linux and
+    // macOS; false on Windows.
+    bool ended_first;
 };
 
 // Runs argv[0] with the other arguments exactly as given. argv[0] is a path
@@ -419,13 +440,15 @@ void os_release_inaccessible(void *p, u64 size);
 // blocks these signals. Process-wide and idempotent: the first call
 // installs it, from any thread, and later ones do nothing.
 //
-// Three crashes it can't help: one inside stdio itself (printf faulting on
+// Some crashes it can't help: one inside stdio itself (printf faulting on
 // a bad string while it holds stdout's lock), where the flush re-enters the
 // stream on the same thread, whose lock is recursive, so it doesn't
 // deadlock but may write the partial line garbled, and a second fault there
 // ends the process with the default action, as with no hook; a C stack
-// overflow on Linux, where the handler has no stack to run on (no
-// sigaltstack), so the process dies as it would with no hook; and any
+// overflow on Linux and macOS, where the handler has no stack to run on (no
+// sigaltstack), so the process dies as it would with no hook (on macOS of
+// SIGILL, whatever the signal was); a failed stack protector check on macOS,
+// whose libSystem ends the process with SIGABRT, running no handler; and any
 // other fail-fast on Windows (a corrupt heap, a stack buffer overrun's
 // check), which ends the process at once, running no handler.
 void os_flush_streams_on_crash();
@@ -561,5 +584,6 @@ bool os_load_library(Arena *a, String path, void **library, String *error);
 // The function, or other symbol, `name` that `library` (os_load_library's)
 // exports itself, or null: GetProcAddress, which searches only the file's
 // own exports; dlsym, which searches the libraries the file needs too, so
-// what it finds in one of those is refused.
+// what it finds in one of those is refused, but for one the file re-exports
+// on macOS, whose symbols are the file's own to the linker.
 void *os_library_function(void *library, String name);

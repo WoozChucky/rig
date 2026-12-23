@@ -1,0 +1,13 @@
+returned_variable`make(result$=0x
+context=0x
+n=5) at returned_variable.rig:18
+-> 18
+return p;
+(Pair) p = (a = 5, b = 6, c = 0, d = 0)
+(long) $0 = 6
+(bool) $1 = true
+(long) $2 = 42
+returned_variable`main at returned_variable.rig:22
+-> 22
+q := make(5);
+(Pair) $3 = (a = 5, b = 6, c = 42, d = 0)

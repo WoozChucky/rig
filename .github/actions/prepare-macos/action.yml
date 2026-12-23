@@ -1,0 +1,58 @@
+# What each job that runs on a Mac needs before it builds, ci.yml's two and
+# release.yml's one: LLVM, mbedTLS's objects, raylib's libraries, and a
+# system whose debugger tests can run. prepare is its counterpart for the
+# Linux jobs. With the caches warm this takes seconds.
+name: prepare-macos
+description: LLVM, mbedTLS, raylib and developer mode, on a macOS runner
+runs:
+  using: composite
+  steps:
+    # LLVM's macOS release, as get_llvm.sh keeps it (prepare's Linux
+    # cache, for macOS).
+    - name: Cache LLVM
+      id: llvm
+      uses: actions/cache@v6
+      with:
+        path: deps/llvm-macos
+        key: llvm-23.1.5-macos-${{ hashFiles('scripts/get_llvm.sh') }}
+
+    - name: Get LLVM
+      if: steps.llvm.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/get_llvm.sh
+
+    # mbedTLS's objects, as prepare caches them on Linux: the stamp is
+    # touched on a hit, since the checkout made every source newer.
+    - name: Cache mbedTLS
+      id: mbedtls
+      uses: actions/cache@v6
+      with:
+        path: .build/mbedtls
+        key: mbedtls-macos-${{ hashFiles('third_party/mbedtls/**', 'build.sh', 'scripts/get_llvm.sh') }}
+
+    - name: mbedTLS up to date
+      if: steps.mbedtls.outputs.cache-hit == 'true'
+      shell: bash
+      run: touch .build/mbedtls/stamp
+
+    # raylib's libraries, as prepare caches them on Linux. The runner's
+    # SDK isn't in the key: they're built for macOS 14 whichever it is.
+    # git diff fails the job when the committed raylib.h or LICENSE isn't
+    # the release's.
+    - name: Cache raylib
+      id: raylib
+      uses: actions/cache@v6
+      with:
+        path: modules/raylib/lib
+        key: raylib-6.2-macos-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+
+    - name: Get raylib
+      if: steps.raylib.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
+
+    # lldb may start a program without someone at the screen to allow it
+    # only with the system's developer mode on.
+    - name: Developer mode
+      shell: bash
+      run: sudo DevToolsSecurity -enable

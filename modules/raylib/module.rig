@@ -18,8 +18,9 @@
 //     }
 //
 // The library is lib/raylib, beside this file: raylib.lib and raylib.dll on
-// Windows, libraylib.a and libraylib.so on Linux, built from raylib's source
-// by scripts/get_raylib.bat and get_raylib.sh with rig's own clang, and
+// Windows, libraylib.a and libraylib.so on Linux, libraylib.a and
+// libraylib.dylib on macOS, built from raylib's source by
+// scripts/get_raylib.bat and get_raylib.sh with rig's own clang, and
 // carried by the release archives. A program links it statically, and
 // `rig build --dynamic raylib` links the dynamic one, copied beside the
 // program (spec 7.6). A #run calls its functions through the dynamic one
@@ -30,11 +31,13 @@ raylib :: #library "lib/raylib";
 
 // The bindings, written by rig bindings from raylib.h with raylib.options,
 // one file for each system (spec 10.10): raylib.h's GetFileModTime returns
-// a long, which is 4 bytes on Windows and 8 on Linux; besides that, only
-// the --target their header comments name differs. README.md says how to
-// write them again; never edit them.
+// a long, which is 4 bytes on Windows and 8 on Linux and macOS; besides
+// that, only the --target their header comments name differs. README.md
+// says how to write them again; never edit them.
 #if OS == .WINDOWS {
     #load "raylib_windows.rig";
+} else #if OS == .MACOS {
+    #load "raylib_macos.rig";
 } else {
     #load "raylib_linux.rig";
 }
@@ -57,6 +60,16 @@ raylib :: #library "lib/raylib";
     winmm    :: #system_library "winmm";
     user32   :: #system_library "user32";
     shell32  :: #system_library "shell32";
+} else #if OS == .MACOS {
+    // raylib's window is GLFW's, on Cocoa, its input's names and gamepads
+    // IOKit's, its layer QuartzCore's and its displays' timing CoreVideo's.
+    // OpenGL is macOS's own, whose functions GLFW looks up when a window
+    // opens. raylib loads CoreAudio itself when the sound starts.
+    Cocoa      :: #system_framework "Cocoa";
+    IOKit      :: #system_framework "IOKit";
+    QuartzCore :: #system_framework "QuartzCore";
+    CoreVideo  :: #system_framework "CoreVideo";
+    OpenGL     :: #system_framework "OpenGL";
 } else {
     // raylib's window is GLFW's, on X11, with GLX's OpenGL: GLFW loads
     // libX11 and libGL itself when a window opens, and raylib calls X11

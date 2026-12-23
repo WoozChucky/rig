@@ -1,0 +1,49 @@
+procedure_values`main at procedure_values.rig:31
+-> 31
+printf("%lld\n", apply(f, 2, 3));
+(long (*)(Context *, long, long)) $0 = 0x
+(procedure_values`add at procedure_values.rig:15)
+(Ops) $1 = {
+op = 0x
+(procedure_values`mul at procedure_values.rig:16)
+(long (*)(Context *, long, long)) $2 = 0x
+(procedure_values`mul at procedure_values.rig:16)
+(long (*[2])(Context *, long, long)) $3 = {
+[0] = 0x
+(procedure_values`add at procedure_values.rig:15)
+[1] = 0x
+(procedure_values`mul at procedure_values.rig:16)
+(long (*)(Context *, long, long)) $4 = 0x0000000000000000
+(void (*)(Pair *, Context *, Pair *, long)) $5 = 0x
+(procedure_values`swap at procedure_values.rig:17)
+(int (*)(void *, void *)) $6 = 0x
+(procedure_values`compare at procedure_values.rig:18)
+(long) $7 = 30
+(long) $8 = 42
+(long) $9 = 12
+(long (*)(Context *, long, long)) f = 0x
+(procedure_values`add at procedure_values.rig:15)
+(void (*)(Pair *, Context *, Pair *, long)) s = 0x
+(procedure_values`swap at procedure_values.rig:17)
+(int (*)(void *, void *)) c = 0x
+(procedure_values`compare at procedure_values.rig:18)
+procedure_values`apply(context=0x
+f=(procedure_values`add at procedure_values.rig:15), a=2, b=3) at procedure_values.rig:21
+-> 21
+return f(a, b);
+(Context *) context = 0x
+(long (*)(Context *, long, long)) f = 0x
+(procedure_values`add at procedure_values.rig:15)
+(long) a = 2
+(long) b = 3
+(long) $10 = 3
+procedure_values`apply(context=0x
+f=(procedure_values`mul at procedure_values.rig:16), a=4, b=5) at procedure_values.rig:21
+-> 21
+return f(a, b);
+(Context *) context = 0x
+(long (*)(Context *, long, long)) f = 0x
+(procedure_values`mul at procedure_values.rig:16)
+(long) a = 4
+(long) b = 5
+!error:

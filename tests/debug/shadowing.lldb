@@ -1,0 +1,10 @@
+breakpoint set --file shadowing.rig --line 9
+breakpoint set --file shadowing.rig --line 11
+breakpoint set --file shadowing.rig --line 14
+run
+expression -- x
+continue
+expression -- x
+continue
+expression -- it
+frame variable --no-args

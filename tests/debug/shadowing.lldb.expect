@@ -1,0 +1,18 @@
+shadowing`main at shadowing.rig:9
+-> 9
+z := x + 1;
+(long) $0 = 2
+shadowing`main at shadowing.rig:11
+-> 11
+y := x;
+(long) $1 = 1
+shadowing`main at shadowing.rig:14
+-> 14
+w := it + 10;
+(long) $2 = 0
+(long) x = 1
+(long) y = 1
+(long) it = 5
+(long) it_index = 0
+(long) it = 0
+(long) it_index = 0

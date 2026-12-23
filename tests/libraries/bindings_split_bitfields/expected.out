@@ -4,6 +4,7 @@ FloatThenLong is as C lays it out
 sti 32012345 32012345
 tu 154000777
 ftl 2000123456789
+ftl 2000123456789, by value
 sti's a 2 and b 12345, read in Rig
 tu's a 5, b 4000 and d 777, read in Rig
 ftl's b 123456789, read in Rig

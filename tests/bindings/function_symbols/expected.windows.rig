@@ -1,0 +1,11 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: function_symbols
+// options: none
+// clang arguments: none
+//
+// skipped: nothing
+
+versioned :: (x: s32) -> s32 #foreign function_symbols "versioned_v2";
+redefined :: (x: s32) -> s32 #foreign function_symbols "redefined_real";
+under :: (x: s32) -> s32 #foreign function_symbols "_under_v2";
+_lead :: (x: s32) -> s32 #foreign function_symbols;

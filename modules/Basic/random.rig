@@ -194,11 +194,11 @@ random_shuffle :: (r: *Random, data: *void, count: int, element_size: int) {
 // and the stream the address of a local, as pcg32-demo seeds with the time
 // and an address when it's run with -r. The seed differs from run to run,
 // not from call to call: two generators made within one tick of the clock
-// (a nanosecond on Linux, 100 on Windows) get the same seed, and from the
-// same caller the same stream, so they give the same numbers, as two made
-// one after the other often do on Windows. For several generators, seed
-// one from the clock and the others from its numbers, or give each its own
-// stream.
+// (a nanosecond on Linux, a microsecond on macOS, 100 nanoseconds on
+// Windows) get the same seed, and from the same caller the same stream, so
+// they give the same numbers, as two made one after the other often do on
+// Windows. For several generators, seed one from the clock and the others
+// from its numbers, or give each its own stream.
 random_from_time :: () -> Random {
     r : Random;
     random_seed(*r, cast,trunc(u64) time_now().nanoseconds, cast(u64) *r);

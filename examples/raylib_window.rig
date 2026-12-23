@@ -6,8 +6,8 @@
 //
 // builds raylib_window (raylib_window.exe on Windows), with raylib linked
 // statically, so it needs nothing beside it: no DLL, and nothing of Visual
-// Studio or the Windows SDK. `--dynamic raylib` links raylib's DLL or .so
-// instead, and copies it next to the program. Escape, or the window's
+// Studio or the Windows SDK. `--dynamic raylib` links raylib's DLL, .so or
+// .dylib instead, and copies it next to the program. Escape, or the window's
 // close button, ends it.
 //
 // raylib's functions, structs and colours keep their C names, as

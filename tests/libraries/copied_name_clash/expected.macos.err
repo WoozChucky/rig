@@ -1,0 +1,1 @@
+rig: error: two libraries would be copied beside the program as 'libgreet.dylib': @PROJECT@/modules/a/lib/libgreet.dylib and @PROJECT@/modules/b/lib/libgreet.dylib

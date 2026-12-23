@@ -1,0 +1,30 @@
+breakpoint set --shlib basic_generic --func-regex "^table_set\(K = string, V = int\)$"
+run
+image lookup --address `$pc`
+bt 2
+frame variable -T *table
+expression -- *key
+breakpoint delete --force
+breakpoint set --shlib basic_generic --func-regex "^hash\(T = string\)$"
+continue
+image lookup --address `$pc`
+bt 2
+expression -- *key
+breakpoint delete --force
+breakpoint set --shlib basic_generic --func-regex "^sort\(T = int\)$"
+continue
+image lookup --address `$pc`
+expression -- items->count
+breakpoint set --shlib basic_generic --func-regex "^min\(T = u8\)$"
+continue
+image lookup --address `$pc`
+finish
+breakpoint set --shlib basic_generic --func-regex "^sqrt\(T = float64\)$"
+continue
+image lookup --address `$pc`
+expression -- x
+breakpoint set --shlib basic_generic --func-regex "^binary_search\(T = int, K = int\)$"
+continue
+image lookup --address `$pc`
+expression -- key
+continue

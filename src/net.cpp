@@ -851,6 +851,10 @@ Array<String> ca_bundle_candidates(String ssl_cert_file) {
         array_add(&candidates, ssl_cert_file);
         return candidates;
     }
+#ifdef __APPLE__
+    // The file macOS keeps from its keychain's root certificates.
+    const char *defaults[] = {"/etc/ssl/cert.pem"};
+#else
     const char *defaults[] = {
         "/etc/ssl/certs/ca-certificates.crt",                 // Debian, Ubuntu
         "/etc/pki/tls/certs/ca-bundle.crt",                   // Fedora
@@ -860,6 +864,7 @@ Array<String> ca_bundle_candidates(String ssl_cert_file) {
         "/etc/ssl/cert.pem",                                  // Alpine
         "/etc/ssl/certs",                                     // a directory of them, a file each
     };
+#endif
     for (const char *path : defaults) array_add(&candidates, str(path));
     return candidates;
 }
@@ -874,10 +879,15 @@ Net_Failure ca_bundle_failure(Arena *a, String host, String ssl_cert_file) {
     Array<String> candidates = ca_bundle_candidates({});
     String looked = string_list(a, candidates, " and ");
     array_free(&candidates);
+#ifdef __APPLE__
+    const char *remedy = "set SSL_CERT_FILE";  // the file is the system's: there's no package to install
+#else
+    const char *remedy = "install ca-certificates, or set SSL_CERT_FILE";
+#endif
     return {NET_TLS, string_printf(a,
                                    "a TLS failure: there are no CA certificates to check " STR_FMT "'s with; rig "
-                                   "looked in " STR_FMT " (install ca-certificates, or set SSL_CERT_FILE)",
-                                   STR_ARG(host), STR_ARG(looked))};
+                                   "looked in " STR_FMT " (%s)",
+                                   STR_ARG(host), STR_ARG(looked), remedy)};
 }
 
 void net_make_room(Array<u8> *bytes, u64 most) {

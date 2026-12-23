@@ -4,10 +4,10 @@
 // (issue #209): written, appended to, read, measured, listed, and on
 // Windows found on disk by its UTF-16 name built by hand; the directory
 // given as a file, in every mode; a path that isn't valid UTF-8, which
-// Windows refuses and Linux writes as its bytes; and deleted. Windows'
+// Windows and macOS refuse and Linux writes as its bytes; and deleted. Windows'
 // conversions to and from UTF-16 (wide.rig) are checked at their edges.
 // What a stopped run left is deleted first. Everything printed is the same
-// on both systems.
+// on every system.
 #import "Basic";
 
 ROOT :: ".build/tests/café_日本";
@@ -61,8 +61,9 @@ failing_allocator_proc :: (mode: Allocator_Mode, size: int, old_size: int, old_m
 main :: () {
     // A name of the byte 255, which is never valid UTF-8, and .txt: Linux
     // takes a name as plain bytes and makes the file, Windows refuses it
-    // before asking the file system. A string literal can't hold the byte,
-    // so the path is joined from a view of it.
+    // before asking the file system, and macOS's file system refuses it. A
+    // string literal can't hold the byte, so the path is joined from a view
+    // of it.
     byte : [1]u8;
     byte[0] = 255;
     byte_view : []u8 = byte;
@@ -157,10 +158,10 @@ main :: () {
     show_bool(is_directory(ROOT));
     print_string("\n");
 
-    // The same line on both systems. Windows refuses the path, making
-    // nothing; Linux makes the file and deletes it.
+    // The same line on every system. Windows and macOS refuse the path,
+    // making nothing; Linux makes the file and deletes it.
     invalid := false;
-    #if OS == .WINDOWS {
+    #if OS != .LINUX {
         invalid = !write_entire_file(bad, "x") && !file_exists(bad);
     } else {
         invalid = write_entire_file(bad, "x") && delete_file(bad);

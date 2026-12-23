@@ -1,5 +1,5 @@
-// Network: sockets for Rig programs on Windows x64 and Linux x86-64, with
-// the same names, the same results and the same errors on both. It is the
+// Network: sockets for Rig programs on Windows, Linux and macOS, with the
+// same names, the same results and the same errors on each. It is the
 // raw level: addresses, name lookup, TCP, UDP and waiting on many sockets,
 // with no protocol above them. TLS and HTTP will be modules of their own,
 // written on it.
@@ -31,7 +31,7 @@
 // - poll.rig: Poll_Events, Poll_Item and net_poll, which waits on many
 //   sockets at once.
 // - resolve.rig: resolve, a name's addresses; it blocks.
-// - system_windows.rig and system_linux.rig: the system's calls, the
+// - system_windows.rig and system_posix.rig: the system's calls, the
 //   module's own.
 //
 // Nothing here prints, and nothing ends the program: a failure is always
@@ -41,7 +41,8 @@
 // (SIO_UDP_CONNRESET) are hidden: each system's behaviour is made the
 // same. README.md lists every public name and says how, and lists what is
 // left to each system (a refused connect that takes Windows about 2 s, the
-// rest of Shutdown.READ, what a read gives after a reset).
+// rest of Shutdown.READ, what a read gives after a reset, a port macOS lets
+// two listeners have).
 //
 // What allocates: resolve, address_to_string and endpoint_to_string hand
 // back memory, from the allocator they are given, the context's unless another
@@ -62,7 +63,7 @@
 #load "error.rig";
 #load "address.rig";
 #load "system_windows.rig";
-#load "system_linux.rig";
+#load "system_posix.rig";
 #load "socket.rig";
 #load "tcp.rig";
 #load "udp.rig";

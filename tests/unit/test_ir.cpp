@@ -4842,8 +4842,9 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
             // push_context block's is in the block's own scope.
             // A #c_call procedure's aggregate parameter (issue #236) is a
             // slot too, filled as C passes it (lower.cpp's
-            // receive_c_parameter): its pieces stored, the second at offset
-            // 8, a constant and a ptradd before it; a byval's or a
+            // receive_c_parameter): its pieces stored, two at most on x86-64
+            // and four on arm64, each after the first at an offset, a
+            // constant and a ptradd before it; a byval's or a
             // reference's bytes copied; nothing for one of size 0 on Linux.
             Ir_Op ops[64];
             s64 prologue = 0;
@@ -4858,7 +4859,7 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
                                 p->source_results.count ? p->source_results[0] : nullptr);
             }
             s64 visible = 0;
-            for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
+            for (s64 v = 0; v < p->vars.count && prologue + 11 <= 64; v++) {
                 if (p->vars[v].arg == 0 || p->vars[v].kind != IR_VAR_SLOT) continue;
                 ops[prologue++] = IR_LOCAL;
                 bool by_value = p->c_abi && from_source && !p->vars[v].artificial &&
@@ -4869,7 +4870,7 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
                     C_Part part = c.params[visible];
                     if (part.pass == C_PASS_PIECES) {
                         ops[prologue++] = IR_STORE;
-                        if (part.piece_count == 2) {
+                        for (s32 piece = 1; piece < part.piece_count; piece++) {
                             ops[prologue++] = IR_CONST;
                             ops[prologue++] = IR_PTRADD;
                             ops[prologue++] = IR_STORE;
@@ -6412,11 +6413,11 @@ TEST(defer_before_an_else_if_chain_of_10000_returns) {
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 4096), 1);
     char *at = text;
-    at += sprintf(at, "count := 0;\n"
+    at += test_sprintf(at, "count := 0;\n"
                       "pick :: (x: int) -> int {\n"
                       "    defer count += 1;\n");
     at = else_if_arms(at, ARMS, "    ", "return %lld;");
-    sprintf(at, "    else { return -1; }\n"
+    test_sprintf(at, "    else { return -1; }\n"
                 "}\n"
                 "main :: () {}\n");
     CHECK(builds(&a, text));
@@ -9808,7 +9809,8 @@ TEST(ir_groups_the_addresses_of_repeated_elements) {
 TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     // The interpreter calls the host's C, so a #run's world is lowered for
     // target_host() whatever the program's target: scale takes and gives
-    // its Vector2 as an f64 piece on Linux, an i64 on Windows.
+    // its Vector2 as an f64 piece on Linux, an i64 on Windows, and two f32s,
+    // one block, on macOS.
     Arena a = arena_make();
     Lowered_Runs r = lower_runs_of(&a,
                                    "Vector2 :: struct { x: float32; y: float32; }\n"
@@ -9821,8 +9823,10 @@ TEST(lowering_on_demand_lowers_c_signatures_for_the_host) {
     String ir = ir_print(&a, r.module);
     if (target_host() == TARGET_LINUX_X64) {
         CHECK(contains(ir, "proc @scale(f64, f32) -> f64 {\n"));
-    } else {
+    } else if (target_host() == TARGET_WINDOWS_X64) {
         CHECK(contains(ir, "proc @scale(i64, f32) -> i64 {\n"));
+    } else {
+        CHECK(contains(ir, "proc @scale(f32 block(2), f32, f32) -> f32, f32 {\n"));
     }
     lowered_runs_free(&r);
     arena_free(&a);

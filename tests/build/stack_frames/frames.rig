@@ -30,14 +30,20 @@ inner_at: s64;
 
 // Each shape's bound: its frame on this system, as measured, and 32 bytes
 // of room, so a frame that grows past it is a regression. Linux's frames
-// are 32 bytes smaller than Windows'. The interpreter's frame is the same
-// on both.
+// are 32 bytes smaller than Windows', and macOS's, arm64's, as Linux's or
+// larger. The interpreter's frame is the same on each.
 #if OS == .WINDOWS {
     FORWARD_BOUND :: 128;      // 96
     SINGLE_BOUND :: 128;       // 96
     LITERALS_BOUND :: 272;     // 240
     CHATTY_BOUND :: 128;       // 96
     PARSE_VALUE_BOUND :: 496;  // 464
+} else #if OS == .MACOS {
+    FORWARD_BOUND :: 96;       // 64
+    SINGLE_BOUND :: 96;        // 64
+    LITERALS_BOUND :: 240;     // 208
+    CHATTY_BOUND :: 128;       // 96
+    PARSE_VALUE_BOUND :: 512;  // 480
 } else {
     FORWARD_BOUND :: 96;       // 64
     SINGLE_BOUND :: 96;        // 64

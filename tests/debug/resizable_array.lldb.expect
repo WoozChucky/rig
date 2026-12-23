@@ -1,0 +1,51 @@
+resizable_array`__array_add(context=0x
+array=0x
+size=8, item=0x
+loc=0x
+) at module.rig:
+return __array_insert(array, size, array.count, item, loc);
+resizable_array`__array_add(context=0x
+array=0x
+size=8, item=0x
+loc=0x
+) at module.rig:
+resizable_array`main at resizable_array.rig:9
+resizable_array`main at resizable_array.rig:14
+-> 14
+count := numbers.count;
+(long) $0 = 3
+(long) $1 = 8
+(long) *numbers.data = 3
+(long *) $2 = 0x
+{
+[0] = 3
+[1] = 5
+[2] = 8
+(void *(*)(Context *, Allocator_Mode, long, long, void *, void *)) $3 = 0x
+(resizable_array`heap_allocator_proc at module.rig:
+([..]int) numbers = {
+(long) count = 3
+(long *) data = 0x
+(long) allocated = 8
+(Allocator) allocator = {
+(void *(*)(Context *, Allocator_Mode, long, long, void *, void *)) proc = 0x
+(resizable_array`heap_allocator_proc at module.rig:
+(void *) data = 0x0000000000000000
+(Point) $4 = {
+x = 1
+y = 2
+resizable_array`count_of(context=0x
+a=0x
+) at resizable_array.rig:25
+-> 25
+return n;
+([..]int) $5 = {
+count = 3
+data = 0x
+allocated = 8
+allocator = {
+proc = 0x
+(resizable_array`heap_allocator_proc at module.rig:
+data = 0x0000000000000000
+(long) $6 = 3
+!error:

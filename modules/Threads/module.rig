@@ -16,7 +16,8 @@
 // links (spec 10.6), and the mutexes and conditions are kernel32's slim locks
 // and condition variables. On Linux they are glibc's pthreads, which glibc
 // 2.34 and later keep in libc, with libpthread declared for the earlier ones.
-// The API is the same on both: the same types and signatures, so the same
+// On macOS they are libSystem's pthreads.
+// The API is the same on each: the same types and signatures, so the same
 // program builds and runs on each, and a thread's body is written once. Its
 // tests are tests/threads'.
 #import "Basic";

@@ -1,0 +1,17 @@
+breakpoint set --shlib c_by_value --name "scale"
+run
+frame variable --no-locals
+finish
+breakpoint set --shlib c_by_value --name "twice"
+continue
+expression -- m
+expression -- m.m15
+finish
+breakpoint set --shlib c_by_value --name "pick"
+continue
+frame variable --no-locals
+finish
+breakpoint delete --force
+expression -- scale(v, 3)
+expression -- grow(r)
+expression -- twice(m)

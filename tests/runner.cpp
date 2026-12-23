@@ -220,8 +220,8 @@
 // stdout NAME/expected.build.out (what the top-level #runs print while
 // compiling, the build program's and then each workspace's, and no report:
 // --quiet, as for tests/run), and its stderr NAME/expected.err, or the
-// host's NAME/expected.windows.err or expected.linux.err (its placeholders
-// as above), each empty when there's none.
+// host's NAME/expected.windows.err, expected.linux.err or expected.macos.err
+// (its placeholders as above), each empty when there's none.
 // NAME/expected.programs names the executables rig must build, one a line,
 // without the host's suffix (.exe on Windows): each is run in the copy, and
 // must exit 0, write nothing to stderr, and print NAME/PROGRAM.out. Without
@@ -267,10 +267,10 @@
 // and checked as they are. @PROJECT@ in their expectations is NAME's
 // absolute path. Each is reported as tests/projects/NAME/tests/P (or
 // errors/P), with "interpreted " or "rig check " before it
-// (add_project_tests). A NAME/tests/P.rig with a debugger script, P.gdb and
-// P.cdb, each with its .expect, is also run under the host's debugger once
+// (add_project_tests). A NAME/tests/P.rig with a debugger script, P.gdb,
+// P.lldb and P.cdb, each with its .expect, is also run under the host's debugger once
 // it's built, as a tests/debug program is (below), reported as
-// tests/projects/NAME/tests/P under gdb (or cdb), and skipped as those are
+// tests/projects/NAME/tests/P under gdb (or lldb, or cdb), and skipped as those are
 // without the debugger; @CACHE@ in its expectations stands for the
 // runner's cache, as @ROOT@ does for the repository's root, so a locked
 // library's frame names its file there (add_project_debug_tests). A project
@@ -293,17 +293,18 @@
 // modules/, and the C its libraries are built from (library_case_test). It's
 // copied to .build/tests/libraries/NAME (emptied first). A case whose
 // program calls its C through bindings rig bindings writes (spec 10.10) has
-// NAME/bindings: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
-// WORDS...` run in the copy first, on that host alone when it has the
-// prefix, as a header whose bindings differ between the systems is bound
+// NAME/bindings: each line, `[windows:|linux:|macos:] WORDS...`, is
+// `RIG bindings WORDS...` run in the copy first, on that host alone when it
+// has the prefix, as a header whose bindings differ between the systems is bound
 // on each into a file of its own (bindings_per_platform); it must exit 0
 // and print nothing, and the file after its -o, written over the copy's,
 // must be the one NAME commits at that path, @VERSION@ in it standing for
 // the VERSION file's line, so the program is built with the bindings
 // written now, which are the ones committed (case_bindings_test). Then
 // `RIG check main.rig` runs there before any library is built, which must
-// print NAME/expected.check.err (or the host's, expected.windows.check.err
-// or expected.linux.check.err) and exit 1, or print nothing and exit 0: a
+// print NAME/expected.check.err (or the host's, expected.windows.check.err,
+// expected.linux.check.err or expected.macos.check.err, which macOS looks
+// for before Linux's) and exit 1, or print nothing and exit 0: a
 // check needs no library's files, but the dynamic one an expression #run
 // calls into (run_constant). Then each line of NAME/libraries,
 // `PATH KIND SOURCE.c [soname=NAME] [stack-protector]`, PATH and SOURCE
@@ -312,34 +313,36 @@
 // DIR/libBASE.a, dynamic into PATH.dll (with its PDB, and /noimplib, linked
 // with RIG's rig_runtime.lib too, last, for a DLL's stack protector and
 // thread-local storage, as a test's own C's library is) or DIR/libBASE.so
-// (-soname NAME with soname=, which Windows ignores), both into both, and
+// (-soname NAME with soname=, which Windows and macOS ignore; libBASE.dylib
+// on macOS), both into both, and
 // implib as dynamic but leaving the DLL's import library, PATH.lib, beside
 // it, as Visual Studio's linker does. A line that says stack-protector
 // has its C compiled with the stack protector (-fstack-protector-strong,
 // what clang-cl's /GS turns on).
-// Then each line I of NAME/builds, `FLAGS... : COPIED...`, counted from 0, is
+// Then each line I of NAME/builds, `[windows:|linux:|macos:] FLAGS... :
+// COPIED...`, those for this host alone (line_is_for_host), counted from 0, is
 // `RIG build main.rig -o out/I/main FLAGS... --quiet` in the copy
 // (case_build_test), or without that -o when FLAGS give one, `-o PROGRAM`. rig
 // makes the program's directory, out/I or PROGRAM's, when it isn't there. The
 // build must exit 0, print NAME/expected.build.out and nothing on stderr, and
 // leave next to the program the dynamic libraries COPIED names by their base
 // names (greet: greet.dll on Windows, the soname= of its line or else
-// libgreet.so on Linux) and no other .dll or .so; the program, run by its
+// libgreet.so on Linux, libgreet.dylib on macOS) and no other library; the program, run by its
 // absolute path from the repository's root, so only its own directory can hold
 // its libraries, must print NAME/expected.out and exit with NAME/expected.exit
-// (0 without one). A case with a debugger script, NAME/debug.gdb and
-// NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
+// (0 without one). A case with a debugger script, NAME/debug.gdb,
+// NAME/debug.lldb and NAME/debug.cdb (one for each host's debugger, as a tests/debug program's),
 // then has each build's program run under the host's debugger, as the
 // debugger tests below run theirs, with the absolute paths of the script and
-// the program, and what it prints must hold NAME/debug.gdb.expect or
-// NAME/debug.cdb.expect, and also, on its own, the build's
-// NAME/debug.I.gdb.expect or NAME/debug.I.cdb.expect when there's one, I
+// the program, and what it prints must hold NAME/debug.gdb.expect (or
+// debug.lldb.expect, or debug.cdb.expect), and also, on its own, the build's
+// NAME/debug.I.gdb.expect (or as those) when there's one, I
 // being the build's line in `builds`, from 0, for what tells the builds
 // apart (case_debug_test); a debugger that can't be started skips that step,
 // SKIP and counted, but the rest of the case is tested. A case with an error
-// file, NAME/expected.err or the host's expected.windows.err or
-// expected.linux.err, has one build, which must exit 1, print it on stderr
-// (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
+// file, NAME/expected.err or the host's expected.windows.err,
+// expected.linux.err or expected.macos.err, has one build, which must exit
+// 1, print it on stderr (@PROJECT@ being the copy, absolute, @NO_SUCH_FILE@ as in a .err, and
 // @WRITE_DIRECTORY@ the system's reason a directory can't be written as a
 // file, write_directory_message) and nothing on stdout, and make no program,
 // unless the error is a copy beside it that failed ("rig: error: cannot copy
@@ -388,9 +391,9 @@
 // bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then raylib (add_raylib_tests), the module that ships with rig (spec
-// 10.11). Its two committed bindings files,
-// modules/raylib/raylib_windows.rig and raylib_linux.rig, are written again
-// on either host, as the module's README says to, each for its own system
+// 10.11). Its three committed bindings files,
+// modules/raylib/raylib_windows.rig, raylib_linux.rig and raylib_macos.rig,
+// are written again on any host, as the module's README says to, each for its own system
 // with clang's --target (raylib_bindings_test): `RIG bindings RAYLIB_H -o
 // .build/tests/raylib/FILE --library raylib --options OPTIONS --
 // -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
@@ -414,8 +417,8 @@
 // to stderr. Then raylib_scope_test, reported as `raylib's system
 // libraries are the module's own`: `RIG check
 // .build/tests/raylib/scope.rig`, a program that imports raylib and names
-// the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
-// raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
+// the host's gdi32, X11 or Cocoa, must exit 1 and say the name is unknown.
+// Then raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
 // names raylib's`: the module's README's programs, checked, one using PI
 // with Basic and raylib imported, which must exit 1 and name both PIs, and
 // its fix, R.PI with raylib imported by name as well, which must check. On
@@ -437,21 +440,24 @@
 // .build/tests/raylib/NAME/KIND/NAME --quiet`, KIND static and then dynamic,
 // with --dynamic raylib, each directory emptied and made first: each must
 // print nothing and exit 0, leave beside the program no .dll or .so but,
-// with --dynamic raylib, raylib.dll or libraylib.so.620, and link to what it
-// should (on Windows the static program imports none but raylib.dll's six,
+// with --dynamic raylib, raylib.dll, libraylib.so.620 or libraylib.dylib,
+// and link to what it should (on Windows the static program imports none but raylib.dll's six,
 // the dynamic one raylib.dll, and besides it none but ucrtbase and kernel32;
 // on Linux the dynamic one needs libraylib.so.620 and the static one no
 // libraylib, and both need libGL.so.1 and libX11.so.6, which module.rig
-// declares). Each program, run by its absolute path, and `UNIT_TESTS
+// declares; on macOS both need its five frameworks, and only the dynamic
+// one @rpath/libraylib.dylib, and that one, moved elsewhere with its dylib,
+// runs as well). Each program, run by its absolute path, and `UNIT_TESTS
 // --interpret tests/raylib/NAME.rig` must print NAME.out, nothing on stderr,
 // and exit 0; each that doesn't is said, the others run all the same. With a
-// debugger script, NAME.gdb and NAME.cdb, both builds then run under the
-// host's debugger as a tests/debug program does, below, held to
-// NAME.gdb.expect or NAME.cdb.expect. A program that opens a window
+// debugger script, NAME.gdb, NAME.lldb and NAME.cdb, both builds then run
+// under the host's debugger as a tests/debug program does, below, held to
+// the script's .expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which each
-// tests/raylib program's job asks for, for its own programs alone
+// bin/unit-tests. Except on macOS, it draws on a software OpenGL, Mesa's
+// llvmpipe, which each tests/raylib program's job asks for, for its own
+// programs alone
 // (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
 // OpenGL whatever the X server's is; and on both
@@ -465,11 +471,14 @@
 // libX11 and libGL, found as rig finds a #system_library (spec 10.6); a
 // window also needs, on Linux, an X server, which DISPLAY names (Xvfb's
 // under xvfb-run, or WSLg's), and Mesa's libGLX_mesa.so.0 and
-// dri/swrast_dri.so, and on Windows Mesa's two files (display_unavailable).
+// dri/swrast_dri.so, on Windows Mesa's two files, and on macOS, where it
+// draws with the Mac's own OpenGL, a display that's awake
+// (display_unavailable).
 // Without them it's said as SKIP, with the reason (naming the get_raylib or
 // get_mesa script when it's their files that are missing), and counted,
 // unless RIG_RAYLIB_TESTS is "required", when it fails with that reason
-// (raylib_gate).
+// (raylib_gate). A window on a Mac with no OpenGL drawn by a GPU, a virtual
+// one, is a SKIP even then: raylib can't open one there.
 //
 // Then the lock cases (add_lock_tests), each in a fresh
 // .build/tests/lock/CASE with its own cache, CASE/cache, which RIG_CACHE
@@ -838,8 +847,12 @@
 // Last, the debugger tests: tests/debug/NAME.rig is built as a program of
 // tests/run is (to .build/tests/NAME), then run under the host's debugger
 // with a script of its commands, and what the debugger prints must hold
-// the expectations, NAME.gdb.expect or NAME.cdb.expect (debug_test):
+// the expectations, NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect
+// (debug_test):
 //   Linux:   gdb -batch -nx -x tests/debug/NAME.gdb .build/tests/NAME
+//   macOS:   xcrun lldb --batch --no-lldbinit
+//                -O "settings set interpreter.stop-command-source-on-error false"
+//                -s tests/debug/NAME.lldb .build/tests/NAME
 //   Windows: cdb -lines -y ROOT\.build\tests -c "$<ROOT\tests\debug\NAME.cdb"
 //                ROOT\.build\tests\NAME.exe
 // cdb is $RIG_CDB when that's set, and otherwise the Windows SDK's, at
@@ -872,7 +885,25 @@
 // in the output and in the summary's count, unless RIG_DEBUGGER_TESTS is
 // "required", as on CI: then it fails. Installing them: on Debian and
 // Ubuntu, `sudo apt install gdb`; on Windows, the Windows SDK's "Debugging
-// Tools for Windows" (an option of its installer, or of Visual Studio's).
+// Tools for Windows" (an option of its installer, or of Visual Studio's);
+// on macOS, lldb comes with the Command Line Tools rig needs anyway, but may
+// start programs only with the system's developer mode on, `sudo
+// DevToolsSecurity -enable`: with it off lldb would wait for a password at
+// the screen, so the tests are skipped, saying so (debugger_unavailable).
+//
+// An .lldb script names each command in full, and goes on after one that
+// fails, as gdb's does (the setting above). `breakpoint set --shlib NAME`
+// keeps a breakpoint by a procedure's name to the program: the system's
+// libraries have a `make` and a `pick` of their own. A generic instance or
+// an operator is found by --func-regex, its whole name escaped
+// ("^pick\\(T = int\\)$"): Xcode 15's lldb takes the parentheses in --name for
+// a C++ signature. A frame shows such a name without what's in them, so a
+// script asks for it, image lookup --address `$pc`. A script says `process
+// kill` before it runs a program that hasn't ended again: `run` alone kills
+// it too, but none of the script after it is read. `expression --` numbers
+// its results from $0. Its values print alike in every lldb, but not the
+// words of its errors ("use of undeclared identifier" is in all), so an
+// expectation keeps to few of those.
 //
 // cdb sets a breakpoint on a line only when the line's code is in one
 // piece ("Ambiguous symbol error" otherwise), so a .cdb script never breaks
@@ -976,9 +1007,13 @@
 #else
 #include "../src/os_linux.cpp"
 #include "../src/lsp_os_linux.cpp"
+#ifdef __APPLE__
+#include <dlfcn.h>  // dlopen, for macos_displays_unavailable
+#endif
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
 #include "jobs.cpp"
+#include "pending.h"  // tests/macos-pending, on macOS
 #include "archive_writer.cpp"  // the test archives (pack_test_archives)
 #include "../src/bindings.h"    // LIBCLANG_FILE, the libclang no_libclang_test leaves out
 // rig lsp-check's input and index (add_lsp_index_tests): JSON, and
@@ -991,16 +1026,18 @@
 #include "../src/lsp_index.cpp"
 
 // The host's suffixes of an executable and an object file, and its
-// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb):
+// debugger, whose name is a debugger script's suffix (NAME.cdb, NAME.gdb, NAME.lldb):
 // the debugger tests' and the tests/libraries cases' (both in the header).
 #ifdef _WIN32
 static const char *EXE = ".exe";
 static const char *OBJ = ".obj";
+static const char *DYNAMIC_EXTENSION = ".dll";  // a dynamic library's
 static const char *DEBUGGER = "cdb";
 #else
 static const char *EXE = "";
 static const char *OBJ = ".o";
-static const char *DEBUGGER = "gdb";
+static const char *DYNAMIC_EXTENSION = HOST_IS_MACOS ? ".dylib" : ".so";  // a dynamic library's
+static const char *DEBUGGER = HOST_IS_MACOS ? "lldb" : "gdb";
 #endif
 
 // Seconds any one program may take, but an interpreted one
@@ -1225,6 +1262,14 @@ static String with_stderr(Arena *a, String why, String err) {
     return string_printf(a, STR_FMT "; its stderr:\n" STR_FMT, STR_ARG(why), STR_ARG(err));
 }
 
+// Why a program took too long: `seconds` were up, and, when the program
+// itself had ended by then (ended_first), that another process held its
+// output open.
+static String took_too_long(Arena *a, String program, s32 seconds, const Process_Result *result) {
+    return string_printf(a, STR_FMT " took longer than %d seconds%s", STR_ARG(program), seconds,
+                         result->ended_first ? " (it had ended, but another process held its output open)" : "");
+}
+
 // Runs argv in `directory` ({} for this one), with its stderr's newlines
 // normalised and its stdout as written; false with `why` set when it
 // couldn't start or took longer than `seconds`.
@@ -1236,8 +1281,7 @@ static bool run_as_written(Arena *a, Array<String> argv, String directory, s32 s
     }
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
-        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
-                           result->err);
+        *why = with_stderr(a, took_too_long(a, argv[0], seconds, result), result->err);
         return false;
     }
     return true;
@@ -1267,8 +1311,7 @@ static bool run_with_input(Arena *a, Array<String> argv, String directory, Strin
     result->out = normalise_newlines(a, result->out);
     result->err = normalise_newlines(a, result->err);
     if (result->timed_out) {
-        *why = with_stderr(a, string_printf(a, STR_FMT " took longer than %d seconds", STR_ARG(argv[0]), seconds),
-                           result->err);
+        *why = with_stderr(a, took_too_long(a, argv[0], seconds, result), result->err);
         return false;
     }
     return true;
@@ -1494,6 +1537,9 @@ static String held_to_expected(Arena *a, const Program_Dir *place, String name, 
 // The pinned bin has no clang.exe: clang++.exe, given -x c, compiles C.
 static const char *CLANG = "clang++.exe";
 static const char *LLVM_DEPS = "deps/llvm-windows";
+#elif defined(__APPLE__)
+static const char *CLANG = "clang";
+static const char *LLVM_DEPS = "deps/llvm-macos";
 #else
 static const char *CLANG = "clang";
 static const char *LLVM_DEPS = "deps/llvm-linux";
@@ -1523,10 +1569,29 @@ static Lsp_Lock *runner_lock;
 // run calls the test, with runner_rig, runner_unit_tests and the job's data
 // and number, and reports what it gives (job_report).
 
+// tests/macos-pending's lines (pending.h), read on macOS before the tests
+// run, in runner_arena; empty elsewhere. Jobs mark them seen under
+// runner_lock.
+static Array<Pending_Entry> runner_pending;
+
 // One test's result, into its job: PASS NAME, or FAIL NAME and the reason
-// indented on the next line, counted.
+// indented on the next line, counted. On macOS a failing test that
+// tests/macos-pending lists is PENDING NAME instead, with the reason's
+// first line, and a passing one it lists fails: the list is to lose it.
 static void job_report(Job *job, String why) {
-    if (why.count) {
+    lsp_lock(runner_lock);
+    Pending_Outcome outcome = pending_outcome(&runner_pending, str("test"), job->name, why.count > 0);
+    lsp_unlock(runner_lock);
+    if (outcome == PENDING_STILL_FAILING) {
+        s64 first = 0;
+        while (first < why.count && why.data[first] != '\n') first++;
+        job_print(job, "PENDING " STR_FMT "\n  " STR_FMT "\n", STR_ARG(job->name), STR_ARG(string_slice(why, 0, first)));
+        job->pending++;
+    } else if (outcome == PENDING_NOW_PASSES) {
+        job_print(job, "FAIL " STR_FMT "\n  is in %s but passes: take it off the list\n", STR_ARG(job->name),
+                  PENDING_FILE);
+        job->failed++;
+    } else if (why.count) {
         job_print(job, "FAIL " STR_FMT "\n  " STR_FMT "\n", STR_ARG(job->name), STR_ARG(why));
         job->failed++;
     } else {
@@ -1613,6 +1678,10 @@ static Array<String> c_compile_command(Arena *a, String clang, String source, co
 #ifdef _WIN32
     array_add(&argv, str("--target=x86_64-pc-windows-msvc"));
     array_add(&argv, str("-fasynchronous-unwind-tables"));
+#elif defined(__APPLE__)
+    // The oldest macOS rig's programs run on, as they're linked for, so
+    // ld64.lld doesn't warn of an object built for a newer one.
+    array_add(&argv, str("--target=arm64-apple-macosx14.0"));
 #endif
     if (pic) array_add(&argv, str("-fPIC"));
     array_add(&argv, string_printf(a, "-DRIG_TEST_EXPORT=%s", exported));
@@ -1654,6 +1723,68 @@ static String fltused_object(Arena *a, String clang, String *why) {
 }
 #endif
 
+#ifdef __APPLE__
+// The SDK's path and version, as xcrun gives them, asked the first time a
+// test needs them and kept for the run, as rig asks once (link_macos.cpp):
+// {} with both set, otherwise why not (every later call says the same).
+static String macos_sdk_for_tests(Arena *a, String *sdk, String *version) {
+    static String kept_sdk, kept_version, failure;
+    static bool asked = false;
+    lsp_lock(runner_lock);
+    if (!asked) {
+        asked = true;
+        const char *questions[] = {"--show-sdk-path", "--show-sdk-version"};
+        String answers[2] = {};
+        for (int i = 0; i < 2 && !failure.count; i++) {
+            Array<String> argv = {};
+            array_add(&argv, str("/usr/bin/xcrun"));
+            array_add(&argv, str(questions[i]));
+            Process_Result r = {};
+            String why = {};
+            if (!run(a, argv, {}, &r, &why)) {
+                failure = string_copy(&runner_arena, why);
+            } else if (r.exit_code != 0 || r.out.count < 2) {
+                failure = string_copy(&runner_arena, with_stderr(a, str("xcrun found no SDK"), r.err));
+            } else {
+                answers[i] = string_copy(&runner_arena, string_slice(r.out, 0, r.out.count - 1));
+            }
+            array_free(&argv);
+        }
+        kept_sdk = answers[0];
+        kept_version = answers[1];
+    }
+    *sdk = kept_sdk;
+    *version = kept_version;
+    String result = failure;
+    lsp_unlock(runner_lock);
+    return result;
+}
+
+// The object `object` linked into the dylib `library` by ld64.lld, the
+// linker beside rig, against libSystem, with the install name `install_name`,
+// by which a program linked with it finds it. {} when it's made, otherwise
+// why not.
+static String link_dylib(Arena *a, String rig, String object, String install_name, String library) {
+    String sdk = {}, version = {};
+    String why = macos_sdk_for_tests(a, &sdk, &version);
+    if (why.count) return why;
+    Array<String> argv = {};
+    array_add(&argv, load_path(a, rig, str("ld64.lld"), HOST_IS_WINDOWS));
+    const char *flags[] = {"-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0"};
+    for (const char *flag : flags) array_add(&argv, str(flag));
+    array_add(&argv, version);
+    array_add(&argv, str("-syslibroot"));
+    array_add(&argv, sdk);
+    array_add(&argv, str("-install_name"));
+    array_add(&argv, install_name);
+    array_add(&argv, str("-o"));
+    array_add(&argv, library);
+    array_add(&argv, object);
+    array_add(&argv, str("-lSystem"));
+    return c_build_step(a, "ld64.lld", argv);
+}
+#endif
+
 // The pinned clang (find_clang) in *clang, to build the C at `source` with.
 // {} when there is one, otherwise why not.
 static String clang_for(Arena *a, String source, String *clang) {
@@ -1673,8 +1804,8 @@ static String clang_for(Arena *a, String source, String *clang) {
 // wrote).
 static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library,
                         bool stack_protector) {
-    Array<String> argv = {};
 #ifdef _WIN32
+    Array<String> argv = {};
     Array<String> compile = c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled);
     if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
     String why = c_build_step(a, "clang", compile);
@@ -1696,6 +1827,11 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     if (stack_protector) array_add(&compile, str("-fstack-protector-strong"));
     String why = c_build_step(a, "clang", compile);
     if (why.count) return why;
+#ifdef __APPLE__
+    // It's loaded by its path, never linked with, so any install name does.
+    return link_dylib(a, rig, compiled, library, library);
+#else
+    Array<String> argv = {};
     array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
     array_add(&argv, str("-shared"));
     array_add(&argv, str("-o"));
@@ -1703,12 +1839,13 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     array_add(&argv, compiled);
     return c_build_step(a, "ld.lld", argv);
 #endif
+#endif
 }
 
 // Builds DIR/NAME.c (tests/run's, a project's tests/), when there is one,
 // with the pinned clang: into *object, OUT/NAME_c.obj or .o, for rig
 // build's --link, when object isn't null; into *library, OUT/NAME_c.dll or
-// libNAME_c.so, for bin/unit-tests --interpret's --c-library, when library
+// libNAME_c.so (.dylib on macOS), for bin/unit-tests --interpret's --c-library, when library
 // isn't null (by way of NAME_c_library.obj or .o). Each run of the test
 // builds what it needs, so a failed build fails both, each with the
 // reason. False when there's no NAME.c ({} in why) or a step failed (why
@@ -1732,7 +1869,8 @@ static bool build_test_c(Arena *a, String rig, const Program_Dir *place, String 
 #ifdef _WIN32
         *library = string_printf(a, STR_FMT "/" STR_FMT "_c.dll", STR_ARG(place->out), STR_ARG(name));
 #else
-        *library = string_printf(a, STR_FMT "/lib" STR_FMT "_c.so", STR_ARG(place->out), STR_ARG(name));
+        *library =
+            string_printf(a, STR_FMT "/lib" STR_FMT "_c%s", STR_ARG(place->out), STR_ARG(name), DYNAMIC_EXTENSION);
 #endif
         *why = c_library(a, rig, clang, source, compiled, *library, false);
         if (why->count) return false;
@@ -1757,6 +1895,17 @@ static String c_archive(Arena *a, String rig, Array<String> objects, String arch
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(archive)));
     for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
     return c_build_step(a, "lld-link /lib", argv);
+#elif defined(__APPLE__)
+    // Apple's ar, with an index (s), which ld64.lld needs an archive to
+    // have; one written before is replaced, not added to.
+    (void)rig;
+    remove(string_cstr(a, archive));
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/ar"));
+    array_add(&argv, str("rcs"));
+    array_add(&argv, archive);
+    for (s64 i = 0; i < objects.count; i++) array_add(&argv, objects[i]);
+    return c_build_step(a, "ar", argv);
 #else
     (void)rig;
     // Each member's header and bytes, read first, for the archive's size.
@@ -3636,7 +3785,7 @@ static String tls_callbacks_test(Arena *a, String rig) {
 // bin/unit-tests --interpret of a program whose top-level #run prints
 // "kept" and then calls C compiled with the stack protector that overruns
 // an array of 64 by 16 bytes, smashing its frame's cookie, in a
-// --c-library library, .build/tests/c-link/smash.dll or libsmash.so
+// --c-library library, .build/tests/c-link/smash.dll or libsmash.so (.dylib on macOS)
 // (c_library), "lost" never printed (spec 10.8). On Windows the DLL is
 // linked with rig_runtime.lib, so it has a cookie of its own that the
 // system set as the compiler loaded it, and the check ends the compiler
@@ -3647,7 +3796,10 @@ static String tls_callbacks_test(Arena *a, String rig) {
 // smashing detected ***" on stderr and calls abort, a crash, before which
 // the compiler's streams are flushed: "kept" comes out there too, and the
 // status is SIGABRT's, the core dump turned off as in
-// c_stack_overflow_test.
+// c_stack_overflow_test. On macOS the check is libSystem's
+// __stack_chk_fail, which ends the process with SIGABRT too, but says
+// nothing on stderr and runs no handler, so nothing is flushed: stdout is
+// empty.
 static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String why = {};
     String smash_c = c_link_file(a, "smash.c",
@@ -3681,11 +3833,8 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
     String clang = {};
     why = clang_for(a, smash_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/smash.dll");
-#else
-    String library = str(".build/tests/c-link/libsmash.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%ssmash%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, smash_c, string_printf(a, ".build/tests/c-link/smash%s", OBJ), library,
                     true);
     if (why.count) return why;
@@ -3709,9 +3858,12 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
 #endif
     array_free(&argv);
     if (!started) return why;
-    String expected = str("kept\n");
+    String expected = str(HOST_IS_MACOS ? "" : "kept\n");
 #ifdef _WIN32
     s32 status = (s32)0xC0000409;
+    bool err_ok = ran.err.count == 0;
+#elif defined(__APPLE__)
+    s32 status = 128 + SIGABRT;
     bool err_ok = ran.err.count == 0;
 #else
     s32 status = 128 + SIGABRT;
@@ -3724,8 +3876,9 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
         return with_stderr(a,
                            string_printf(a, "exit code " STR_FMT ", expected " STR_FMT "%s", STR_ARG(code),
                                          STR_ARG(exit_code_text(a, status)),
-                                         HOST_IS_WINDOWS ? ", and nothing on stderr"
-                                                         : ", and \"*** stack smashing detected ***\" on stderr"),
+                                         HOST_IS_WINDOWS || HOST_IS_MACOS
+                                             ? ", and nothing on stderr"
+                                             : ", and \"*** stack smashing detected ***\" on stderr"),
                            ran.err);
     }
     return {};
@@ -3733,7 +3886,7 @@ static String c_stack_cookie_test(Arena *a, String unit_tests) {
 
 // bin/unit-tests --interpret of a program calling C in two --c-library
 // libraries, .build/tests/c-link/library_one.dll and library_two.dll (.so
-// on Linux), each with a rig_test_link_which of its own, giving 1 and 2, a
+// on Linux, .dylib on macOS), each with a rig_test_link_which of its own, giving 1 and 2, a
 // function no other has, rig_test_link_only_one or rig_test_link_only_two,
 // giving 11 or 22, and a function the C library has too, giving 999 for
 // any text: kernel32.dll's lstrlenA on Windows, libc's strlen on Linux.
@@ -3747,11 +3900,9 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 #ifdef _WIN32
     const char *shadow = "RIG_TEST_EXPORT int lstrlenA(const char *s) { (void)s; return 999; }\n";
     const char *length = "length :: (s: *u8) -> s32 #foreign libc \"lstrlenA\";\n";
-    const char *library = ".dll";
 #else
     const char *shadow = "RIG_TEST_EXPORT unsigned long strlen(const char *s) { (void)s; return 999; }\n";
     const char *length = "length :: (s: *u8) -> u64 #foreign libc \"strlen\";\n";
-    const char *library = ".so";
 #endif
     String why = {};
     String one_c = c_link_file(
@@ -3786,8 +3937,8 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
     String clang = {};
     why = clang_for(a, one_c, &clang);
     if (why.count) return why;
-    String one = string_printf(a, ".build/tests/c-link/library_one%s", library);
-    String two = string_printf(a, ".build/tests/c-link/library_two%s", library);
+    String one = string_printf(a, ".build/tests/c-link/library_one%s", DYNAMIC_EXTENSION);
+    String two = string_printf(a, ".build/tests/c-link/library_two%s", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, one_c, string_printf(a, ".build/tests/c-link/library_one%s", OBJ), one,
                     false);
     if (!why.count) {
@@ -3821,7 +3972,7 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 // bin/unit-tests --interpret of a program whose top-level #run prints
 // "kept" and then calls C that recurses until its stack runs out, in a
 // --c-library library, .build/tests/c-link/recurse.dll (librecurse.so on
-// Linux): a volatile local read after each call keeps every frame, so no
+// Linux, librecurse.dylib on macOS): a volatile local read after each call keeps every frame, so no
 // optimisation makes it a loop. The process dies of the overflow, with the
 // status it has with no crash hook (os_flush_streams_on_crash), and never
 // prints "lost". On Windows "kept" comes out whatever the hook's filter
@@ -3832,7 +3983,9 @@ static String c_libraries_test(Arena *a, String unit_tests, bool reversed) {
 // past its guard page, flushing C's streams, and a filter that faulted
 // again there would give another status. On Linux the hook's handler has
 // no stack to run on, so the process dies of SIGSEGV with nothing flushed:
-// stdout is empty (spec 10.8). No core file lands in the repository there:
+// stdout is empty (spec 10.8). On macOS it is the same, but for the status:
+// a process whose handler has no stack to run on is ended with SIGILL
+// there, whichever signal it was for. No core file lands in the repository there:
 // the child inherits a soft core limit of 0, put back once it ends.
 static String c_stack_overflow_test(Arena *a, String unit_tests) {
     String why = {};
@@ -3858,11 +4011,8 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
     String clang = {};
     why = clang_for(a, recurse_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/recurse.dll");
-#else
-    String library = str(".build/tests/c-link/librecurse.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%srecurse%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, recurse_c, string_printf(a, ".build/tests/c-link/recurse%s", OBJ), library,
                     false);
     if (why.count) return why;
@@ -3891,7 +4041,7 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
     s32 status = (s32)0xC00000FD;
 #else
     String expected = {};
-    s32 status = 128 + SIGSEGV;
+    s32 status = 128 + (HOST_IS_MACOS ? SIGILL : SIGSEGV);
 #endif
     String out = normalise_newlines(a, ran.out);
     if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
@@ -3915,7 +4065,7 @@ static String c_stack_overflow_test(Arena *a, String unit_tests) {
 // qsort is the compiler's own copy, so the library's C runs, and ends the
 // compiler, with no call of C outside the compiler's own copies before it,
 // and "p" is still in the compiler's stdout buffer. The library is
-// .build/tests/c-link/leave.dll (libleave.so on Linux), which the program
+// .build/tests/c-link/leave.dll (libleave.so on Linux, libleave.dylib on macOS), which the program
 // names with #library "leave", relative to its own directory. Its stdout
 // and stderr are one pipe, which must hold "p", the library's line, then
 // the type error, the diagnostics found so far, and the status must be the
@@ -3973,11 +4123,8 @@ static String library_exit_test(Arena *a, String program, bool interpreted, bool
     String clang = {};
     why = clang_for(a, leave_c, &clang);
     if (why.count) return why;
-#ifdef _WIN32
-    String library = str(".build/tests/c-link/leave.dll");
-#else
-    String library = str(".build/tests/c-link/libleave.so");
-#endif
+    String library =
+        string_printf(a, ".build/tests/c-link/%sleave%s", HOST_IS_WINDOWS ? "" : "lib", DYNAMIC_EXTENSION);
     why = c_library(a, runner_rig, clang, leave_c, string_printf(a, ".build/tests/c-link/leave%s", OBJ), library,
                     false);
     if (why.count) return why;
@@ -4583,11 +4730,13 @@ static Array<String> names_in(String list) {
     return names;
 }
 
+static bool read_case_expectation(Arena *a, String source, const char *what, String *expected);
+
 // A case of tests/build: the directory tests/build/NAME, holding build.rig,
 // copied to .build/tests/build/NAME (emptied first), where `RIG build
 // --quiet` runs with no file. Its exit code, stdout and stderr must be NAME's
 // expected.exit, expected.build.out and expected.err, or the host's
-// expected.windows.err or expected.linux.err (0 and nothing without them;
+// (read_case_expectation; 0 and nothing without them;
 // the error file's @NO_SUCH_FILE@ replaced, no_such_file_message), and
 // no file expected.absent names, one a line, may be in the copy, as named,
 // with the host's executable suffix, or with its object file's: what a
@@ -4604,9 +4753,7 @@ static String build_directory_test(Arena *a, String rig, String name) {
     if (why.count) return why;
     String expected_out = {}, expected_err = {}, programs = {}, absent = {};
     os_read_file(a, string_printf(a, STR_FMT "/expected.build.out", STR_ARG(source)), &expected_out);
-    const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
-    if (os_read_file(a, string_printf(a, STR_FMT "/expected.err", STR_ARG(source)), &expected_err) ||
-        os_read_file(a, string_printf(a, STR_FMT "/expected.%s.err", STR_ARG(source), host), &expected_err)) {
+    if (read_case_expectation(a, source, "err", &expected_err)) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
     }
     bool has_programs = os_read_file(a, string_printf(a, STR_FMT "/expected.programs", STR_ARG(source)), &programs);
@@ -5644,6 +5791,8 @@ static String no_runtime_test(Arena *a, String rig) {
     String copy_dir = string_slice(bin_modules, 0, bin_modules.count - (s64)strlen("/modules"));
 #ifdef _WIN32
     const char *linker = "\\lld-link.exe", *script = "build.bat";
+#elif defined(__APPLE__)
+    const char *linker = "/ld64.lld", *script = "build.sh";
 #else
     const char *linker = "/ld.lld", *script = "build.sh";
 #endif
@@ -5697,6 +5846,8 @@ static String no_libclang_case(Arena *a, String rig, bool broken) {
     String rig_dir = string_slice(rig, 0, rig.count - path_last_name(rig, HOST_IS_WINDOWS).count);
 #ifdef _WIN32
     const char *beside[] = {"lld-link.exe", "rig_runtime.lib", "ucrtbase.lib", "kernel32.lib"};
+#elif defined(__APPLE__)
+    const char *beside[] = {"ld64.lld"};
 #else
     const char *beside[] = {"ld.lld", "rig_runtime.o"};
 #endif
@@ -6244,17 +6395,18 @@ static const Command_Case COMMAND_CASES[] = {
 // CHECK_CASES' "-o --stdin-for" case would build in the repository's root if
 // rig took --stdin-for for -o's name: that case can't aim it into
 // .build/tests, as the others aim theirs, since the word is the name. On
-// Windows the linker writes a PDB beside it, there too. Each is removed
-// before the case runs, so a last run's doesn't count; writing one fails the
-// case, and the ones in the root are removed again, so none is left there.
+// Windows the linker writes a PDB beside it, there too, and on macOS there
+// is its .dSYM, a directory. Each is removed before the case runs, so a last
+// run's doesn't count; writing one fails the case, and the ones in the root
+// are removed again, so none is left there.
 static String command_test(Arena *a, String rig, const Command_Case *c) {
     remove(".build/tests/output.RIG");  // what the last case must not write
 #ifdef _WIN32
     const char *strays[] = {"--stdin-for.exe", "--stdin-for.pdb"};
 #else
-    const char *strays[] = {"--stdin-for"};
+    const char *strays[] = {"--stdin-for", "--stdin-for.dSYM"};
 #endif
-    for (const char *stray : strays) remove(stray);
+    for (const char *stray : strays) os_remove_tree(str(stray));
     Array<String> argv = {};
     array_add(&argv, rig);
     for (s64 i = 0; i < 9 && c->args[i]; i++) array_add(&argv, str(c->args[i]));
@@ -6266,7 +6418,7 @@ static String command_test(Arena *a, String rig, const Command_Case *c) {
     String wrote = {};
     for (const char *stray : strays) {
         if (!os_file_exists(str(stray))) continue;
-        remove(stray);
+        os_remove_tree(str(stray));
         wrote = wrote.count ? string_printf(a, STR_FMT " and %s", STR_ARG(wrote), stray) : str(stray);
     }
     if (wrote.count) return string_printf(a, "rig wrote " STR_FMT, STR_ARG(wrote));
@@ -6444,6 +6596,8 @@ static String version_test(Arena *a, String rig, bool verbose) {
         }
 #ifdef _WIN32
         const char *target = "x86_64-pc-windows-msvc";
+#elif defined(__APPLE__)
+        const char *target = "arm64-apple-macosx14.0";
 #else
         const char *target = "x86_64-pc-linux-gnu";
 #endif
@@ -6797,7 +6951,7 @@ static String lsp_editor_gone_test(Arena *a, String rig) {
     // Each pipe closed on exec, so no other program the runner starts holds
     // an end of it; the child's dup2s clear the flag on its own copies.
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
-    bool piped = pipe2(in, O_CLOEXEC) == 0 && pipe2(out, O_CLOEXEC) == 0 && pipe2(err, O_CLOEXEC) == 0;
+    bool piped = os_pipe2(in, O_CLOEXEC) == 0 && os_pipe2(out, O_CLOEXEC) == 0 && os_pipe2(err, O_CLOEXEC) == 0;
     if (out[0] >= 0) close(out[0]);  // before rig lsp starts, so no write of its can succeed
     pid_t pid = piped ? fork() : -1;
     if (pid == 0) {
@@ -8652,7 +8806,8 @@ static String rig_test_stopped_test(Arena *a, String rig) {
     // blocked.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
+                                                  OS_SPAWN_CLOEXEC_DEFAULT);
     posix_spawnattr_setpgroup(&attributes, 0);
     sigset_t no_signals, pipe_signal;
     sigemptyset(&no_signals);
@@ -9678,15 +9833,18 @@ static String check_stdin_for_a_file_not_loaded_test(Arena *a, String rig) {
 
 // --stdin-for a file the program loads only in an #if branch not taken on
 // this system (spec 4.9): tests/run/if_load.rig loads load/if_windows.rig
-// on Windows and load/if_linux.rig on Linux. The other system's file, with
+// on Windows, load/if_linux.rig on Linux and load/if_macos.rig on macOS.
+// Another system's file, with
 // its own text, isn't part of the program here: rig says so, and that
 // alone, exit 1, as for a file the program doesn't load, and the editor
 // shows nothing for it. This system's file is checked as any loaded file.
-// CHECK_CASES has the file loaded on neither system, the same on both.
+// CHECK_CASES has the file loaded on no system, the same on each.
 static String check_stdin_for_a_branch_not_taken_test(Arena *a, String rig) {
     String main = str("tests/run/if_load.rig");
 #ifdef _WIN32
     String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_windows.rig");
+#elif defined(__APPLE__)
+    String other = str("tests/run/load/if_linux.rig"), own = str("tests/run/load/if_macos.rig");
 #else
     String other = str("tests/run/load/if_windows.rig"), own = str("tests/run/load/if_linux.rig");
 #endif
@@ -9859,7 +10017,7 @@ static const Command_Case CHECK_CASES[] = {
      {"check", "tests/run/hello.rig", "--stdin-for", "tests/run/load/divide.rig"},
      1,
      "rig: error: 'tests/run/hello.rig' doesn't load 'tests/run/load/divide.rig'\n"},
-    {"--stdin-for of a file loaded only in a branch taken on neither system",
+    {"--stdin-for of a file loaded only in a branch taken on no system",
      {"check", "tests/run/if_load.rig", "--stdin-for", "tests/run/load/no_such_file.rig"},
      1,
      "rig: error: 'tests/run/if_load.rig' loads 'tests/run/load/no_such_file.rig' only in an #if branch not taken\n"},
@@ -10031,20 +10189,42 @@ static bool run_rig_online(Arena *a, String rig, String dir, Process_Result *res
 }
 
 // {} when `r` exited with `exit_code`, printed `out` and wrote `err` to
-// stderr, exactly; otherwise how it didn't, `what` naming the command.
+// stderr, exactly; otherwise how it didn't, `what` naming the command. A
+// wrong exit code is said with all the program wrote, stdout included,
+// where a test program says why it stopped.
 static String expect_result(Arena *a, const char *what, const Process_Result *r, s32 exit_code, String out,
                             String err) {
     if (r->exit_code != exit_code) {
-        return with_stderr(a,
-                           string_printf(a, "%s exited with " STR_FMT ", expected %d", what,
-                                         STR_ARG(exit_code_text(a, r->exit_code)), exit_code),
-                           r->err);
+        String why = with_stderr(a,
+                                 string_printf(a, "%s exited with " STR_FMT ", expected %d", what,
+                                               STR_ARG(exit_code_text(a, r->exit_code)), exit_code),
+                                 r->err);
+        if (!r->out.count) return why;
+        return string_printf(a, STR_FMT "; its stdout:\n" STR_FMT, STR_ARG(why), STR_ARG(r->out));
     }
     if (!string_eq(r->err, err)) {
         return first_difference(a, string_cstr(a, string_printf(a, "%s's stderr", what)), err, r->err);
     }
     if (!string_eq(r->out, out)) {
         return first_difference(a, string_cstr(a, string_printf(a, "%s's stdout", what)), out, r->out);
+    }
+    return {};
+}
+
+// expect_result's own check: a wrong exit code's message holds what the
+// program wrote to each stream, and names neither when it wrote nothing.
+static String expect_result_test(Arena *a) {
+    Process_Result ran = {};
+    ran.exit_code = 1;
+    String why = expect_result(a, "it", &ran, 0, {}, {});
+    if (!string_eq(why, str("it exited with 1, expected 0"))) {
+        return string_printf(a, "a silent program's message is \"" STR_FMT "\"", STR_ARG(why));
+    }
+    ran.out = str("said\n");
+    ran.err = str("warned\n");
+    why = expect_result(a, "it", &ran, 0, {}, {});
+    if (!string_eq(why, str("it exited with 1, expected 0; its stderr:\nwarned\n; its stdout:\nsaid\n"))) {
+        return string_printf(a, "a talking program's message is \"" STR_FMT "\"", STR_ARG(why));
     }
     return {};
 }
@@ -10069,15 +10249,16 @@ static String run_under_debugger(Arena *a, String script, String program, String
                                  bool *skipped);
 
 // Whether the program `name` of `place` (a project's tests/) has a
-// debugger script, for either host's debugger: NAME.gdb or NAME.cdb.
+// debugger script, for any host's debugger: NAME.gdb, NAME.lldb or NAME.cdb.
 static bool has_debugger_script(Arena *a, const Program_Dir *place, String name) {
     return os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".gdb", STR_ARG(place->dir), STR_ARG(name))) ||
+           os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".lldb", STR_ARG(place->dir), STR_ARG(name))) ||
            os_file_exists(string_printf(a, STR_FMT "/" STR_FMT ".cdb", STR_ARG(place->dir), STR_ARG(name)));
 }
 
 // The project program `name` of `place` (a project's tests/), which has a
 // debugger script (has_debugger_script), built by run_test, run under the
-// host's debugger with the host's script, NAME.gdb or NAME.cdb, what it
+// host's debugger with the host's script, NAME.gdb, NAME.lldb or NAME.cdb, what it
 // prints held to the script's .expect, as a tests/debug program's is
 // (run_under_debugger). {} when it holds, otherwise why not; with *skipped
 // set when the debugger can't be started and isn't required.
@@ -10247,6 +10428,24 @@ static Array<String> line_words(String line) {
     return words;
 }
 
+// Whether *line, of a case's `builds` or `bindings`, is for this system: one
+// whose first word is windows:, linux: or macos: is for that one alone, and
+// loses that word here; any other is for all three.
+static bool line_is_for_host(String *line) {
+    Array<String> words = line_words(*line);
+    String first = words.count ? words[0] : String{};
+    array_free(&words);
+    const char *host = HOST_IS_WINDOWS ? "windows:" : HOST_IS_MACOS ? "macos:" : "linux:";
+    bool prefixed = false;
+    const char *systems[] = {"windows:", "linux:", "macos:"};
+    for (const char *system : systems) prefixed = prefixed || string_eq(first, str(system));
+    if (!prefixed) return true;
+    if (!string_eq(first, str(host))) return false;
+    s64 after = (s64)(first.data - line->data) + first.count;
+    *line = string_slice(*line, after, line->count - after);
+    return true;
+}
+
 // PATH's directory, with its '/', and its last name: lib/ and greet for
 // lib/greet, nothing and greet for greet.
 static void split_library_path(String path, String *directory, String *base) {
@@ -10316,12 +10515,12 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
     }
     if (is_dynamic) {
         String object = string_printf(a, STR_FMT ".dynamic%s", STR_ARG(path), OBJ);
-        Array<String> argv = {};
 #ifdef _WIN32
         String why = compile_case_c(a, clang, dir, l, "__declspec(dllexport)", false, object);
         if (why.count) return why;
         String fltused = fltused_object(a, clang, &why);
         if (why.count) return why;
+        Array<String> argv = {};
         array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
         const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib", "/debug"};
         for (const char *flag : flags) array_add(&argv, str(flag));
@@ -10334,9 +10533,18 @@ static String build_case_library(Arena *a, String rig, String clang, String dir,
         array_add(&argv, load_path(a, rig, str("kernel32.lib"), HOST_IS_WINDOWS));
         array_add(&argv, load_path(a, rig, str("rig_runtime.lib"), HOST_IS_WINDOWS));
         return c_build_step(a, "lld-link", argv);
+#elif defined(__APPLE__)
+        // A dylib whose install name is @rpath/libBASE.dylib, the one rig
+        // copies beside a program (spec 7.6); soname= isn't macOS's.
+        String why = compile_case_c(a, clang, dir, l, "", true, object);
+        if (why.count) return why;
+        String file = string_printf(a, "lib" STR_FMT ".dylib", STR_ARG(base));
+        return link_dylib(a, rig, object, string_printf(a, "@rpath/" STR_FMT, STR_ARG(file)),
+                          string_printf(a, STR_FMT "/" STR_FMT STR_FMT, STR_ARG(dir), STR_ARG(directory), STR_ARG(file)));
 #else
         String why = compile_case_c(a, clang, dir, l, "", true, object);
         if (why.count) return why;
+        Array<String> argv = {};
         array_add(&argv, load_path(a, rig, str("ld.lld"), HOST_IS_WINDOWS));
         array_add(&argv, str("-shared"));
         if (l->soname.count) {
@@ -10365,7 +10573,7 @@ static String version_file_line(Arena *a) {
 }
 
 // The case's `bindings` file, run in `dir`, the case's copy, right after
-// it's made: each line, `[windows:|linux:] WORDS...`, is `RIG bindings
+// it's made: each line, `[windows:|linux:|macos:] WORDS...`, is `RIG bindings
 // WORDS...` there, on that host alone when it has the prefix, since a
 // header whose bindings differ between the systems is bound on each, into
 // a file for each (spec 10.10). It must exit 0 and print nothing, and the
@@ -10381,17 +10589,14 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
     if (!os_read_file(a, string_printf(a, STR_FMT "/bindings", STR_ARG(source)), &text)) return {};
     Array<String> lines = names_in(text);
     String why = {};
+    s64 ran = 0;
     for (s64 i = 0; i < lines.count && !why.count; i++) {
+        // Another system's line is still to name what it writes.
+        bool here = line_is_for_host(&lines[i]);
+        ran += here;
         Array<String> words = line_words(lines[i]);
-        // A host's prefix: the line is for that host alone.
-        s64 first = 0;
-        bool here = true;
-        if (words.count && (string_eq(words[0], str("windows:")) || string_eq(words[0], str("linux:")))) {
-            first = 1;
-            here = string_eq(words[0], str(HOST_IS_WINDOWS ? "windows:" : "linux:"));
-        }
         String output = {};
-        for (s64 j = first; j + 1 < words.count && !string_eq(words[j], str("--")); j++) {
+        for (s64 j = 0; j + 1 < words.count && !string_eq(words[j], str("--")); j++) {
             if (string_eq(words[j], str("-o"))) output = words[j + 1];
         }
         String what = string_printf(a, "rig bindings (" STR_FMT ")", STR_ARG(lines[i]));
@@ -10411,7 +10616,7 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
             Array<String> argv = {};
             array_add(&argv, rig);
             array_add(&argv, str("bindings"));
-            for (s64 j = first; j < words.count; j++) array_add(&argv, words[j]);
+            for (s64 j = 0; j < words.count; j++) array_add(&argv, words[j]);
             Process_Result r = {};
             if (run(a, argv, dir, &r, &why)) why = expect_result(a, string_cstr(a, what), &r, 0, {}, {});
             array_free(&argv);
@@ -10434,6 +10639,7 @@ static String case_bindings_test(Arena *a, String rig, String source, String dir
         }
         array_free(&words);
     }
+    if (!why.count && lines.count && !ran) why = str("none of its bindings lines is for this system");
     array_free(&lines);
     return why;
 }
@@ -10482,11 +10688,14 @@ static String read_case_libraries(Arena *a, String source, Array<Case_Library> *
 
 // The name library `base` (its PATH's last name) has when copied next to
 // the program: BASE.dll on Windows; on Linux its soname= when its line has
-// one, else libBASE.so.
+// one, else libBASE.so; on macOS libBASE.dylib.
 static String copied_library_name(Arena *a, Array<Case_Library> libraries, String base) {
 #ifdef _WIN32
     (void)libraries;
     return string_printf(a, STR_FMT ".dll", STR_ARG(base));
+#elif defined(__APPLE__)
+    (void)libraries;
+    return string_printf(a, "lib" STR_FMT ".dylib", STR_ARG(base));
 #else
     for (s64 i = 0; i < libraries.count; i++) {
         String directory = {}, its_base = {};
@@ -10498,10 +10707,12 @@ static String copied_library_name(Arena *a, Array<Case_Library> libraries, Strin
 }
 
 // Whether `name` is a dynamic library's: NAME.dll on Windows; NAME.so or
-// NAME.so.N on Linux.
+// NAME.so.N on Linux; NAME.dylib on macOS.
 static bool is_dynamic_library_name(String name) {
 #ifdef _WIN32
     return ends_with(name, ".dll");
+#elif defined(__APPLE__)
+    return ends_with(name, ".dylib");
 #else
     for (s64 i = 0; i + 3 <= name.count; i++) {
         if (memcmp(name.data + i, ".so", 3) == 0 && (i + 3 == name.count || name.data[i + 3] == '.')) return true;
@@ -10513,13 +10724,17 @@ static bool is_dynamic_library_name(String name) {
 // The case's expected.WHAT, `what` being err (its build's errors),
 // check.err (rig check's) or interp.err (its interpreted run's), or else
 // the host's, expected.windows.WHAT or expected.linux.WHAT, since a message
-// naming a library's file names a .dll or a .so, in *expected. False when
-// it has neither. A tests/bindings case's too, `what` being rig (what rig
-// bindings writes) or err: a header's bindings may differ between the
+// naming a library's file names a .dll or a .so, in *expected; on macOS
+// expected.macos.WHAT, for a .dylib, or else Linux's, which a message
+// naming no library's file shares. False when it has none. A tests/build
+// case's error file too, and a tests/bindings case's, `what` being rig (what
+// rig bindings writes) or err: a header's bindings may differ between the
 // systems, as long is 4 bytes on Windows and 8 on Linux.
 static bool read_case_expectation(Arena *a, String source, const char *what, String *expected) {
     const char *host = HOST_IS_WINDOWS ? "windows" : "linux";
     return os_read_file(a, string_printf(a, STR_FMT "/expected.%s", STR_ARG(source), what), expected) ||
+           (HOST_IS_MACOS &&
+            os_read_file(a, string_printf(a, STR_FMT "/expected.macos.%s", STR_ARG(source), what), expected)) ||
            os_read_file(a, string_printf(a, STR_FMT "/expected.%s.%s", STR_ARG(source), host, what), expected);
 }
 
@@ -10652,10 +10867,10 @@ static String case_build_test(Arena *a, String rig, String source, String dir, A
 }
 
 // Build `index`'s program, `program`, run under the host's debugger with
-// the case's script, `script` (debug.cdb or debug.gdb in `source`), what it
+// the case's script, `script` (debug.cdb, debug.gdb or debug.lldb in `source`), what it
 // prints held to `expected`, as a tests/debug program's is
 // (run_under_debugger), and to the build's own expectations too when the
-// case has them, debug.INDEX.cdb.expect or debug.INDEX.gdb.expect: both
+// case has them, debug.INDEX.cdb.expect or as the script is named: both
 // paths are given absolute, as cdb needs the program's. {} when it holds,
 // otherwise why not, naming the build; with *skipped set when the debugger
 // can't be started and isn't required.
@@ -10741,12 +10956,13 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
     String source = string_printf(a, "tests/libraries/" STR_FMT, STR_ARG(name));
     String dir = string_printf(a, ".build/tests/libraries/" STR_FMT, STR_ARG(name));
 
-    // The debugger script, the host's of debug.cdb and debug.gdb, when the
-    // case has either: one without the host's is an error, as a tests/debug
-    // program's is.
+    // The debugger script, the host's of debug.cdb, debug.gdb and
+    // debug.lldb, when the case has any: one without the host's is an error,
+    // as a tests/debug program's is.
     String script = {}, expected_debug = {};
     if (os_file_exists(string_printf(a, STR_FMT "/debug.cdb", STR_ARG(source))) ||
-        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source)))) {
+        os_file_exists(string_printf(a, STR_FMT "/debug.gdb", STR_ARG(source))) ||
+        os_file_exists(string_printf(a, STR_FMT "/debug.lldb", STR_ARG(source)))) {
         script = string_printf(a, STR_FMT "/debug.%s", STR_ARG(source), DEBUGGER);
         if (!os_file_exists(script)) {
             return string_printf(a, "no " STR_FMT ": a case with a debugger script needs one for each host's debugger",
@@ -10803,8 +11019,16 @@ static String library_case_test(Arena *a, Job *job, String rig, String unit_test
     if (!why.count) {
         expected_err = replace_all(a, expected_err, "@NO_SUCH_FILE@", no_such_file_message(a));
         expected_err = replace_all(a, expected_err, "@WRITE_DIRECTORY@", write_directory_message(a));
+        // The lines for this system. A case with none, or with no lines at
+        // all, would pass having built nothing.
         Array<String> lines = names_in(builds);
-        if (has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
+        s64 kept = 0;
+        for (s64 i = 0; i < lines.count; i++) {
+            if (line_is_for_host(&lines[i])) lines[kept++] = lines[i];
+        }
+        if (!kept) why = str(lines.count ? "none of its builds lines is for this system" : "its builds file is empty");
+        lines.count = kept;
+        if (!why.count && has_errors && lines.count != 1) why = str("a case with an error file has exactly one build");
         for (s64 i = 0; i < lines.count && !why.count; i++) {
             String program = {};
             why = case_build_test(a, rig, source, dir, libraries, lines[i], i, has_errors, expected_err, build_program,
@@ -10996,17 +11220,30 @@ static String bindings_case_test(Arena *a, String rig, String name) {
 
 // Whether the platform's C headers, which a header's #include <stdio.h>
 // needs (spec 10.10), are here. On Windows they're the Windows SDK's, which
-// building the tests needs, so always. On Linux they're the C library's,
-// libc6-dev's /usr/include/stdio.h, which a system with glibc's shared
-// libraries alone, as CI's debian:stable-slim container, hasn't. The unit
-// tests ask the same (bindings_test_c_headers, test_bindings_clang.cpp).
-static bool c_headers_present() {
-#ifdef _WIN32
+// building the tests needs, so always. On macOS they're the SDK's, which
+// linking any program needs. On Linux they're the C library's, libc6-dev's
+// /usr/include/stdio.h, which a system with glibc's shared libraries alone,
+// as CI's debian:stable-slim container, hasn't. The unit tests ask the same
+// (bindings_test_c_headers, test_bindings_clang.cpp).
+static bool c_headers_present(Arena *a) {
+#if defined(_WIN32)
+    (void)a;
     return true;
+#elif defined(__APPLE__)
+    String sdk = {}, version = {};
+    return !macos_sdk_for_tests(a, &sdk, &version).count &&
+           os_file_exists(path_join(a, sdk, str("usr/include/stdio.h")));
 #else
+    (void)a;
     return os_file_exists(str("/usr/include/stdio.h"));
 #endif
 }
+
+#ifdef __APPLE__
+#define C_HEADERS_MISSING "no usr/include/stdio.h in a macOS SDK: Apple's Command Line Tools"
+#else
+#define C_HEADERS_MISSING "no /usr/include/stdio.h: libc6-dev"
+#endif
 
 // Every case of tests/bindings, each reported as tests/bindings/NAME. A
 // case with a c_headers file reads the C library's headers, and is a SKIP,
@@ -11027,12 +11264,12 @@ static void add_bindings_case_tests(Job_List *list) {
         s64 job = add_test(list, string_printf(a, "tests/bindings/" STR_FMT, STR_ARG(names[i])), "tests/bindings",
                            [](Job *job, Arena *a) {
                                String name = *(const String *)job->data;
-                               if (!c_headers_present() &&
+                               if (!c_headers_present(a) &&
                                    os_file_exists(
                                        string_printf(a, "tests/bindings/" STR_FMT "/c_headers", STR_ARG(name)))) {
                                    job_skip(job, string_printf(a,
                                                                STR_FMT ": the C library's headers aren't installed "
-                                                                       "(no /usr/include/stdio.h: libc6-dev)",
+                                                                       "(" C_HEADERS_MISSING ")",
                                                                STR_ARG(job->name)));
                                    return;
                                }
@@ -11043,6 +11280,102 @@ static void add_bindings_case_tests(Job_List *list) {
     }
     array_free(&names);
 }
+
+#ifdef __APPLE__
+// rig bindings of a header that includes the C library's, which are in the
+// macOS SDK (spec 10.10): found as xcrun finds it, for the oldest macOS
+// Rig's programs run on, whatever the SDK's version and the environment
+// say, since the bindings of one header are the same on every Mac; the
+// user's words after -- win; another system's target reads none of the
+// SDK's. Without an SDK the headers aren't found, and what to install is
+// said after clang's error, unless the header was read for another system,
+// while a header that needs none is bound as ever. {} when all that holds, otherwise why not.
+static String bindings_macos_sdk_test(Arena *a, String rig) {
+    String dir = str(".build/tests/bindings-sdk");
+    os_remove_tree(dir);
+    String system = string_printf(a, STR_FMT "/system.h", STR_ARG(dir));
+    String own = string_printf(a, STR_FMT "/own.h", STR_ARG(dir));
+    String output = string_printf(a, STR_FMT "/out.rig", STR_ARG(dir));
+    if (!os_make_directories(dir) ||
+        !os_write_file(system, str("#include <stdio.h>\n"
+                                   "#define MINIMUM __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__\n"
+                                   "int print_to(FILE *file);\n")) ||
+        !os_write_file(own, str("#include <stddef.h>\nint count(size_t n);\n"))) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
+    }
+    struct Sdk_Case {
+        const char *variable, *value;  // set for this run and those after it, when given
+        const char *header;
+        const char *words[2];  // after --
+        const char *written;   // in what's written, exit 0 and nothing printed; null for exit 1
+        const char *said;      // in stderr
+        bool install;          // and what to install, after it
+    };
+    const char *not_found = "'stdio.h' file not found";
+    const Sdk_Case cases[] = {
+        {nullptr, nullptr, "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"SDKROOT", "/nonexistent", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {"MACOSX_DEPLOYMENT_TARGET", "13.0", "system.h", {}, "MINIMUM :: 140000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"--target=arm64-apple-macos15.0"}, "MINIMUM :: 150000;\n", nullptr, false},
+        {nullptr, nullptr, "system.h", {"-isysroot", "/nonexistent"}, nullptr, not_found, false},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {"DEVELOPER_DIR", "/nonexistent", "system.h", {}, nullptr, not_found, true},
+        {nullptr, nullptr, "system.h", {"--target=x86_64-pc-linux-gnu"}, nullptr, not_found, false},
+        {nullptr, nullptr, "own.h", {}, "count :: (n: u64) -> s32 #foreign lib;\n", nullptr, false},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        const Sdk_Case &c = cases[i];
+        if (c.variable) variable_set(a, c.variable, c.value);
+        String header = string_printf(a, STR_FMT "/%s", STR_ARG(dir), c.header);
+        os_remove_tree(output);
+        Array<String> argv = {};
+        array_add(&argv, rig);
+        array_add(&argv, str("bindings"));
+        array_add(&argv, header);
+        array_add(&argv, str("-o"));
+        array_add(&argv, output);
+        array_add(&argv, str("--library"));
+        array_add(&argv, str("lib"));
+        if (c.words[0]) array_add(&argv, str("--"));
+        for (const char *word : c.words) {
+            if (word) array_add(&argv, str(word));
+        }
+        Process_Result r = {};
+        String why = {};
+        bool started = run(a, argv, {}, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        String what = string_printf(a, "run %d, rig bindings %s", (int)i + 1, c.header);
+        if (r.exit_code != (c.written ? 0 : 1)) {
+            return with_stderr(a,
+                               string_printf(a, STR_FMT " exited with " STR_FMT ", expected %d", STR_ARG(what),
+                                             STR_ARG(exit_code_text(a, r.exit_code)), c.written ? 0 : 1),
+                               r.err);
+        }
+        if (r.out.count) return string_printf(a, STR_FMT " wrote to stdout: \"" STR_FMT "\"", STR_ARG(what), STR_ARG(r.out));
+        if (c.written) {
+            String text = {};
+            if (r.err.count) return with_stderr(a, string_printf(a, STR_FMT " printed", STR_ARG(what)), r.err);
+            if (!os_read_file(a, output, &text) || find_from(text, 0, str(c.written)) < 0) {
+                return string_printf(a, STR_FMT " didn't write \"%s\": \"" STR_FMT "\"", STR_ARG(what), c.written,
+                                     STR_ARG(text));
+            }
+            continue;
+        }
+        if (os_file_exists(output)) return string_printf(a, STR_FMT " wrote its output", STR_ARG(what));
+        String line = string_printf(a, "rig: error: clang couldn't read " STR_FMT " (above); no bindings were written\n",
+                                    STR_ARG(header));
+        String install = str("rig: error: the C library's headers are in the macOS SDK, which rig didn't find; "
+                             "install Apple's Command Line Tools with xcode-select --install (xcrun said: ");
+        String both = string_printf(a, STR_FMT STR_FMT, STR_ARG(line), STR_ARG(install));
+        if (find_from(r.err, 0, str(c.said)) < 0 || find_from(r.err, 0, c.install ? both : line) < 0 ||
+            (find_from(r.err, 0, install) >= 0) != c.install) {
+            return with_stderr(a, string_printf(a, STR_FMT " didn't say what it should", STR_ARG(what)), r.err);
+        }
+    }
+    return {};
+}
+#endif
 
 // rig bindings with an output it can't write (spec 10.10): in a directory
 // that isn't there, where it can't write its file, and where a directory
@@ -11307,6 +11640,17 @@ static const char *RAYLIB_COPIED = "raylib.dll";
 // the system's and the C runtime's.
 static const char *RAYLIB_DLL_IMPORTS[] = {"gdi32.dll",   "winmm.dll",    "user32.dll",
                                            "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
+#elif defined(__APPLE__)
+static const char *RAYLIB_FILES[] = {"libraylib.dylib", "libraylib.a"};
+static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
+static const char *RAYLIB_COPIED = "libraylib.dylib";
+// The frameworks module.rig declares, by the names libraylib.dylib and a
+// raylib program need them by.
+static const char *RAYLIB_FRAMEWORKS[] = {"/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+                                          "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit",
+                                          "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
+                                          "/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo",
+                                          "/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL"};
 #else
 static const char *RAYLIB_FILES[] = {"libraylib.so", "libraylib.a"};
 static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
@@ -11339,7 +11683,7 @@ static u64 le_u32(String bytes, u64 at) {
 
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
 // one past its end: a DLL's name in a PE file, a library's in an ELF one.
-static String zero_ended_string(String bytes, u64 at) {
+[[maybe_unused]] static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
     while ((s64)at + count < bytes.count && bytes.data[at + count]) count++;
@@ -11416,6 +11760,50 @@ static bool pe_directories(Arena *a, String path, u32 *tls, u32 *load_config) {
 }
 
 #else
+#ifdef __APPLE__
+// The install name of the dylib at `path` ({} for a program, which has
+// none) and the libraries it needs, its own name not among them, as Apple's
+// otool lists them: -D prints "PATH:" and the install name on a line of its
+// own, and -L "PATH:" and then a line for each library, "\tNAME
+// (compatibility version ...)", a dylib's own name first. {}, or why otool
+// can't say, `what` being the file in the message.
+static String macho_libraries(Arena *a, String path, const char *what, String *install_name, Array<String> *needed) {
+    *install_name = {};
+    const char *options[] = {"-D", "-L"};
+    for (const char *option : options) {
+        Array<String> argv = {};
+        array_add(&argv, str("/usr/bin/otool"));
+        array_add(&argv, str(option));
+        array_add(&argv, path);
+        Process_Result r = {};
+        String why = {};
+        bool started = run(a, argv, {}, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        if (r.exit_code != 0) {
+            return string_printf(a, "otool %s can't read %s: " STR_FMT, option, what, STR_ARG(r.err));
+        }
+        s64 at = 0, line = 0;
+        while (at < r.out.count) {
+            s64 end = at;
+            while (end < r.out.count && r.out.data[end] != '\n') end++;
+            String text = string_slice(r.out, at, end - at);
+            at = end + 1;
+            if (line++ == 0) continue;  // "PATH:"
+            if (option[1] == 'D') {
+                *install_name = text;
+                continue;
+            }
+            if (!starts_with(text, "\t")) continue;
+            s64 name_end = 1;
+            while (name_end < text.count && text.data[name_end] != ' ') name_end++;
+            String name = string_slice(text, 1, name_end - 1);
+            if (!string_eq(name, *install_name)) array_add(needed, name);
+        }
+    }
+    return {};
+}
+#else
 // The SONAME and the NEEDED names of the ELF file at `path`, a 64-bit
 // little-endian one (x86-64's), in *soname ({} without one) and *needed,
 // in the dynamic section's order: as src/library.cpp's elf_soname reads the
@@ -11487,11 +11875,12 @@ static String read_elf_names(Arena *a, String path, const char *what, String *so
     if (elf_dynamic_names(a, path, soname, needed)) return {};
     return string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
 }
+#endif
 
 // The directories glibc is looked for in, those of src/link.cpp's
 // linux_libc_candidates (spec 10.6), where #system_library looks.
-static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib",
-                                                   "/lib/x86_64-linux-gnu", "/lib64"};
+[[maybe_unused]] static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {
+    "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64"};
 
 // Whether the library NAME is in one of the `count` `directories` as rig's
 // #system_library finds it (src/library.h's system_library_find):
@@ -11605,7 +11994,8 @@ static String mesa_unavailable_test(Arena *a) {
 // checkout has only once scripts/get_raylib.bat or get_raylib.sh has built
 // them, and the message names that script; and on Linux, a system without
 // libX11 or libGL, as CI's debian:stable-slim run is, which a static
-// raylib links (module.rig's #system_library) and a window loads.
+// raylib links (module.rig's #system_library) and a window loads. macOS has
+// the frameworks always.
 static String raylib_unavailable(Arena *a) {
     String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
     for (const char *file : RAYLIB_FILES) {
@@ -11613,7 +12003,7 @@ static String raylib_unavailable(Arena *a) {
             return string_printf(a, "modules/raylib/lib has no %s; run %s", file, RAYLIB_SCRIPT);
         }
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     const char *systems[] = {"X11", "GL"};
     for (const char *name : systems) {
         if (!system_library_here(a, name, SYSTEM_LIBRARY_DIRECTORIES, count_of(SYSTEM_LIBRARY_DIRECTORIES))) {
@@ -11633,6 +12023,119 @@ static String raylib_unavailable(Arena *a) {
 // raylib_program_test copies them on either when it's given a directory.
 static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 
+#ifdef __APPLE__
+// Why no window can open on a Mac with `count` displays, asleep[i] whether
+// each is asleep, or {} when one can: GLFW's InitWindow looks for a monitor
+// and passes over a display that's asleep, so with none awake it fails. An
+// SSH session has the displays of the user logged in at the screen, locked
+// or not, and none with nobody logged in.
+static String displays_unavailable(const bool *asleep, s64 count) {
+    if (!count) return str("there's no display here: a window needs a user logged in at the Mac's screen");
+    for (s64 i = 0; i < count; i++) {
+        if (!asleep[i]) return {};
+    }
+    return str("every display is asleep; wake one and run the tests again, or set RIG_RAYLIB_TESTS=required, "
+               "which wakes it");
+}
+
+// displays_unavailable's own check: no display, and every one asleep, are
+// each said, and one awake is enough, whichever it is.
+static String displays_unavailable_test() {
+    bool asleep[] = {true, true}, second[] = {true, false}, first[] = {false, true};
+    if (!starts_with(displays_unavailable(asleep, 0), "there's no display here")) {
+        return str("no display isn't said");
+    }
+    for (s64 count = 1; count <= 2; count++) {
+        if (!starts_with(displays_unavailable(asleep, count), "every display is asleep")) {
+            return str("displays that are all asleep aren't said");
+        }
+    }
+    if (displays_unavailable(first, 1).count) return str("one display, awake, isn't enough");
+    if (displays_unavailable(first, 2).count) return str("the first of two displays awake isn't enough");
+    if (displays_unavailable(second, 2).count) return str("the second of two displays awake isn't enough");
+    return {};
+}
+
+// displays_unavailable of this Mac's displays as they are, asked of
+// CoreGraphics, which is loaded here since the runner links only libSystem.
+static String macos_displays_now(Arena *a) {
+    void *graphics = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+    if (!graphics) return string_printf(a, "CoreGraphics can't be loaded: %s", dlerror());
+    auto online = (s32 (*)(u32, u32 *, u32 *))dlsym(graphics, "CGGetOnlineDisplayList");
+    auto is_asleep = (u32 (*)(u32))dlsym(graphics, "CGDisplayIsAsleep");
+    if (!online || !is_asleep) return str("CoreGraphics has no CGGetOnlineDisplayList or CGDisplayIsAsleep");
+    u32 displays[16] = {}, count = 0;
+    s32 error = online(16, displays, &count);
+    if (error) {
+        return string_printf(a,
+                             "CGGetOnlineDisplayList failed with %d; a window needs a user logged in at the Mac's "
+                             "screen",
+                             error);
+    }
+    bool asleep[16] = {};
+    for (u32 i = 0; i < count; i++) asleep[i] = is_asleep(displays[i]) != 0;
+    return displays_unavailable(asleep, count);
+}
+
+// macos_displays_now's answer; but when the raylib programs are required
+// (raylib_required) and no display is awake, only once caffeinate has been
+// asked to wake them, as a key press would, and has had 2 seconds to. It's
+// done here, just before the window, as a locked Mac turns its display off
+// again 30 seconds later whatever caffeinate was asked for, so a display
+// woken before the tests start is asleep by the time the window opens.
+static String macos_displays_unavailable(Arena *a) {
+    String why = macos_displays_now(a);
+    if (!why.count || !raylib_required()) return why;
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/caffeinate"));
+    array_add(&argv, str("-u"));
+    array_add(&argv, str("-t"));
+    array_add(&argv, str("2"));
+    Process_Result woken = {};
+    String failed = {};
+    bool started = run(a, argv, {}, &woken, &failed);
+    array_free(&argv);
+    if (!started) return string_printf(a, STR_FMT " (" STR_FMT ")", STR_ARG(why), STR_ARG(failed));
+    return macos_displays_now(a);
+}
+
+// Why no raylib window can open on this Mac when it has no OpenGL of the
+// kind `attributes` asks for (CGLChoosePixelFormat's, ended by 0), or {}.
+// Only macOS's own answer that it has none counts, either no format or
+// kCGLBadPixelFormat, as GitHub's virtual Macs give; with any other failure
+// the window is tried, and fails for itself. OpenGL.framework is loaded
+// here since the runner links only libSystem.
+static String macos_opengl_unavailable(const s32 *attributes) {
+    const s32 BAD_PIXEL_FORMAT = 10002;  // kCGLBadPixelFormat
+    void *opengl = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY);
+    if (!opengl) return {};
+    auto choose = (s32 (*)(const s32 *, void **, s32 *))dlsym(opengl, "CGLChoosePixelFormat");
+    auto destroy = (s32 (*)(void *))dlsym(opengl, "CGLDestroyPixelFormat");
+    if (!choose || !destroy) return {};
+    void *format = nullptr;
+    s32 count = 0;
+    s32 error = choose(attributes, &format, &count);
+    if (format) destroy(format);
+    if (format || (error && error != BAD_PIXEL_FORMAT)) return {};
+    return str("this Mac has no OpenGL 3.2 drawn by a GPU, which raylib's window needs");
+}
+
+// What GLFW asks of macOS for raylib's window: OpenGL's 3.2 core profile
+// (kCGLPFAOpenGLProfile, kCGLOGLPVersion_3_2_Core), drawn by the GPU
+// (kCGLPFAAccelerated).
+static const s32 MACOS_WINDOW_OPENGL[] = {73, 99, 0x3200, 0};
+
+// macos_opengl_unavailable's own check: a renderer no Mac has
+// (kCGLPFARendererID, 1) is said to be missing, and an attribute that isn't
+// one, another failure, isn't.
+static String macos_opengl_unavailable_test() {
+    const s32 no_renderer[] = {70, 1, 0}, no_attribute[] = {9999, 0};
+    if (!macos_opengl_unavailable(no_renderer).count) return str("a renderer no Mac has isn't said to be missing");
+    if (macos_opengl_unavailable(no_attribute).count) return str("an unknown attribute is said to be no OpenGL");
+    return {};
+}
+#endif
+
 // Why a raylib program that opens a window can't open it here, or {} when
 // it can, once raylib_unavailable has found nothing missing. On Linux the
 // window needs an X server, which a non-empty DISPLAY names: Xvfb's under
@@ -11645,7 +12148,8 @@ static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 // directory, the checkout's root, as get_mesa.bat's default is: *mesa is
 // then that directory, absolute, from which raylib_program_test copies them
 // beside the program, so the window draws on the CPU however the machine's
-// own OpenGL is, or whether it has one.
+// own OpenGL is, or whether it has one. On macOS, which draws with its own
+// OpenGL, it needs a display that's awake (displays_unavailable).
 static String display_unavailable(Arena *a, String *mesa) {
     *mesa = {};
 #ifdef _WIN32
@@ -11658,6 +12162,8 @@ static String display_unavailable(Arena *a, String *mesa) {
         }
     }
     *mesa = dir;
+#elif defined(__APPLE__)
+    return macos_displays_unavailable(a);
 #else
     const char *display = getenv("DISPLAY");
     if (!display || !*display) return str("DISPLAY isn't set; run the tests under xvfb-run");
@@ -11718,13 +12224,30 @@ static String linked_names_test(Arena *a, Array<String> names, const char *what,
 // links to a library not among the `count` of `allowed`, or doesn't link
 // to each of the first `required` of them, or can't be read: the DLLs a PE
 // file imports (imported_dlls), an ELF file's NEEDED (elf_dynamic_names).
-// With `soname`, the ELF file's SONAME must be it. {} when none of that.
+// With `soname`, the ELF file's SONAME must be it. On macOS the names are
+// otool's (macho_libraries), `soname` is the dylib's install name, and any
+// other library of the system's is allowed, since Cocoa brings more, which
+// ones being the SDK's to say. {} when none of that.
 static String links_test(Arena *a, String path, const char *what, const char *const *allowed, s64 count,
                          s64 required, [[maybe_unused]] const char *soname) {
     Array<String> names = {};
     String why = {};
 #ifdef _WIN32
     if (!imported_dlls(a, path, &names)) why = string_printf(a, "%s can't be read as a 64-bit Windows program", what);
+#elif defined(__APPLE__)
+    String install_name = {};
+    Array<String> needed = {};
+    why = macho_libraries(a, path, what, &install_name, &needed);
+    if (!why.count && soname && !string_eq(install_name, str(soname))) {
+        why = string_printf(a, "%s's install name is \"" STR_FMT "\", expected \"%s\"", what, STR_ARG(install_name),
+                            soname);
+    }
+    for (s64 i = 0; i < needed.count; i++) {
+        bool named = !starts_with(needed[i], "/System/Library/Frameworks/") && !starts_with(needed[i], "/usr/lib/");
+        for (s64 k = 0; k < count; k++) named = named || string_eq(needed[i], str(allowed[k]));
+        if (named) array_add(&names, needed[i]);
+    }
+    array_free(&needed);
 #else
     String its_soname = {};
     why = read_elf_names(a, path, what, &its_soname, &names);
@@ -11744,12 +12267,18 @@ static String links_test(Arena *a, String path, const char *what, const char *co
 // Windows SDK (spec 10.6), opengl32.dll being loaded by GLFW when a window
 // opens; on Linux libraylib.so's SONAME is libraylib.so.620, and it needs
 // exactly libX11.so.6, libm.so.6 and libc.so.6, libGL being loaded the same
-// way. {} when that holds, otherwise why not.
+// way; on macOS libraylib.dylib's install name is @rpath/libraylib.dylib,
+// and it needs the five frameworks module.rig declares, and besides them
+// only the system's. {} when that holds, otherwise why not.
 static String raylib_library_test(Arena *a) {
     String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
 #ifdef _WIN32
     return links_test(a, path_join(a, lib, str("raylib.dll")), "modules/raylib/lib/raylib.dll", RAYLIB_DLL_IMPORTS,
                       count_of(RAYLIB_DLL_IMPORTS), count_of(RAYLIB_DLL_IMPORTS), nullptr);
+#elif defined(__APPLE__)
+    return links_test(a, path_join(a, lib, str("libraylib.dylib")), "modules/raylib/lib/libraylib.dylib",
+                      RAYLIB_FRAMEWORKS, count_of(RAYLIB_FRAMEWORKS), count_of(RAYLIB_FRAMEWORKS),
+                      "@rpath/libraylib.dylib");
 #else
     const char *system[] = {"libX11.so.6", "libm.so.6", "libc.so.6"};
     return links_test(a, path_join(a, lib, str("libraylib.so")), "modules/raylib/lib/libraylib.so", system,
@@ -11766,13 +12295,22 @@ static String raylib_library_test(Arena *a) {
 // --dynamic raylib libraylib.so.620; either way it needs libGL.so.1 and
 // libX11.so.6, as every system library module.rig declares is named (spec
 // 10.11), though the program calls neither itself. Other names are
-// allowed: only libraylib.so's own are pinned (raylib_library_test).
+// allowed: only libraylib.so's own are pinned (raylib_library_test). macOS:
+// either way it needs the five frameworks, as module.rig declares them, and
+// linked statically no library but the system's, with --dynamic raylib
+// @rpath/libraylib.dylib too.
 static String raylib_program_links_test(Arena *a, String program, const char *what, bool dynamic) {
 #ifdef _WIN32
     // raylib.dll first: the one of them the program must import.
     const char *shared[] = {"raylib.dll", "ucrtbase.dll", "kernel32.dll"};
     if (!dynamic) return links_test(a, program, what, RAYLIB_DLL_IMPORTS, count_of(RAYLIB_DLL_IMPORTS), 0, nullptr);
     return links_test(a, program, what, shared, count_of(shared), 1, nullptr);
+#elif defined(__APPLE__)
+    const char *names[count_of(RAYLIB_FRAMEWORKS) + 1] = {};
+    for (s64 i = 0; i < count_of(RAYLIB_FRAMEWORKS); i++) names[i] = RAYLIB_FRAMEWORKS[i];
+    names[count_of(RAYLIB_FRAMEWORKS)] = "@rpath/libraylib.dylib";
+    s64 count = count_of(RAYLIB_FRAMEWORKS) + (dynamic ? 1 : 0);
+    return links_test(a, program, what, names, count, count, nullptr);
 #else
     String soname = {};
     Array<String> names = {};
@@ -11801,6 +12339,43 @@ static String with_failure(Arena *a, String list, String why) {
     return string_printf(a, STR_FMT "\n  " STR_FMT, STR_ARG(list), STR_ARG(why));
 }
 
+#ifdef __APPLE__
+// The --dynamic raylib build in `dir`, the program `name` and
+// libraylib.dylib, copied into `moved`, emptied first, and run from /: it
+// must print `expected`, since it finds the dylib beside itself
+// (@executable_path), not where it was built, nor in the current directory.
+// `dir`'s own dylib is away while it runs, so that one can't be the one
+// found, and is put back after, for the debugger's run of that build.
+static String moved_program_test(Arena *a, String dir, String moved, const char *name, String expected) {
+    os_remove_tree(moved);
+    if (!os_make_directories(moved)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(moved), STR_ARG(os_error_message(a)));
+    }
+    String files[] = {str(name), str(RAYLIB_COPIED)};
+    for (String file : files) {
+        if (!copy_program(a, path_join(a, dir, file), path_join(a, moved, file))) {
+            return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(file), STR_ARG(moved),
+                                 STR_ARG(os_error_message(a)));
+        }
+    }
+    Array<String> argv = {};
+    array_add(&argv, path_absolute(a, os_current_directory(a), path_join(a, moved, files[0]), HOST_IS_WINDOWS));
+    Process_Result ran = {};
+    String why = {};
+    String built = path_join(a, dir, files[1]);
+    os_remove_tree(built);
+    if (os_file_exists(built)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(built));
+    bool started = run(a, argv, str("/"), &ran, &why);
+    array_free(&argv);
+    if (!copy_program(a, path_join(a, moved, files[1]), built)) {
+        return string_printf(a, "couldn't put " STR_FMT " back: " STR_FMT, STR_ARG(built),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!started) return why;
+    return expect_result(a, "the --dynamic raylib program, moved,", &ran, 0, expected, {});
+}
+#endif
+
 // A raylib program, tests/raylib/NAME.rig, once raylib_unavailable (and,
 // for a window, display_unavailable) has found nothing missing. raylib's
 // own library is read first (raylib_library_test). Then rig check of the
@@ -11820,7 +12395,8 @@ static String with_failure(Arena *a, String list, String why) {
 // Windows, they're copied next to the program; and the program, run by its
 // absolute path, so only its own directory can hold its libraries, must
 // print NAME.out, nothing on stderr, and exit 0, within TIMEOUT, so a
-// window that hangs fails.
+// window that hangs fails. On macOS the --dynamic raylib program must print
+// the same moved to another directory with its dylib (moved_program_test).
 //
 // Unless the program opens a window (`window`), `UNIT_TESTS --interpret
 // tests/raylib/NAME.rig` must print the same, its #run and main calling
@@ -11828,7 +12404,8 @@ static String with_failure(Arena *a, String list, String why) {
 // bin/unit-tests, beside which, on Windows, there's no Mesa. A run that
 // went wrong doesn't stop the others, as each run should print the same,
 // so each one's difference is said, and a build or check that fails after
-// it is said below it. With a debugger script, NAME.gdb and NAME.cdb, once
+// it is said below it. With debugger scripts, NAME.gdb, NAME.lldb and
+// NAME.cdb, once
 // every run has printed NAME.out, each build then runs under the host's
 // debugger, what it prints held to the script's .expect, as a tests/debug
 // program's is (run_under_debugger).
@@ -11844,11 +12421,12 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
     String out_path = string_printf(a, "tests/raylib/%s.out", name);
     if (!os_read_file(a, out_path, &expected)) return string_printf(a, "no " STR_FMT, STR_ARG(out_path));
 
-    // The debugger script, the host's of NAME.gdb and NAME.cdb, when the
-    // program has either: one without the host's is an error, as a
+    // The debugger script, the host's of NAME.gdb, NAME.lldb and NAME.cdb,
+    // when the program has any: one without the host's is an error, as a
     // tests/debug program's is.
     String script = {}, expected_debug = {};
     if (os_file_exists(string_printf(a, "tests/raylib/%s.gdb", name)) ||
+        os_file_exists(string_printf(a, "tests/raylib/%s.lldb", name)) ||
         os_file_exists(string_printf(a, "tests/raylib/%s.cdb", name))) {
         script = string_printf(a, "tests/raylib/%s.%s", name, DEBUGGER);
         if (!os_file_exists(script)) {
@@ -11958,6 +12536,12 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         } else {
             programs[k] = executable;
         }
+#ifdef __APPLE__
+        if (dynamic) {
+            why = moved_program_test(a, dir, string_printf(a, ".build/tests/raylib/%s/moved", name), name, expected);
+            if (why.count) wrong = with_failure(a, wrong, why);
+        }
+#endif
     }
 
     // Interpreted, in INTERPRETED_TIMEOUT, as case_interpreted_test runs a
@@ -12055,7 +12639,8 @@ static String bench_test(Arena *a, String rig) {
 
 // raylib's system libraries are module.rig's own, #scope_module (spec
 // 10.11), so a program that imports raylib doesn't see them: `RIG check
-// .build/tests/raylib/scope.rig`, a program naming the host's gdi32 or X11
+// .build/tests/raylib/scope.rig`, a program naming the host's gdi32, X11 or
+// Cocoa
 // after #import "raylib", must exit 1 and say that name is unknown. A
 // check needs no library's files, so this runs whatever raylib_unavailable
 // says. {} when it does, otherwise why not.
@@ -12064,7 +12649,7 @@ static String raylib_scope_test(Arena *a, String rig) {
     if (!os_make_directories(dir)) {
         return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
     }
-    const char *name = HOST_IS_WINDOWS ? "gdi32" : "X11";
+    const char *name = HOST_IS_WINDOWS ? "gdi32" : HOST_IS_MACOS ? "Cocoa" : "X11";
     String source = path_join(a, dir, str("scope.rig"));
     String text = string_printf(a, "#import \"raylib\";\n\nmain :: () {\n    x := %s;\n}\n", name);
     if (!os_write_file(source, text)) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
@@ -12100,7 +12685,9 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     const char *clash_text = "#import \"Basic\";\n#import \"raylib\";\n\nmain :: () {\n"
                              "    angle: float32 = PI / 4;\n    print(\"{}\\n\", angle);\n}\n";
     if (!os_write_file(clash, str(clash_text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(clash));
-    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig" : "raylib_linux.rig";
+    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig"
+                           : HOST_IS_MACOS ? "raylib_macos.rig"
+                                           : "raylib_linux.rig";
     String expected = string_printf(a,
                                     STR_FMT ":5:22: error: 'PI' is both Basic's (at @MODULES@/Basic/math.rig:110:1) "
                                             "and raylib's (at @MODULES@/raylib/%s:28:1); import one by name, as in "
@@ -12141,13 +12728,16 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
 // with its driver, which reads neither of Mesa's. On both,
 // MESA_SHADER_CACHE_DISABLE=true, as Mesa otherwise keeps the shaders it
 // compiled on disk, on Linux in the user's ~/.cache, which no test writes.
-// They end with the job, so no other test's programs get them.
-static void raylib_variables_set(Arena *a) {
+// They end with the job, so no other test's programs get them. macOS has no
+// Mesa, and none is set there.
+static void raylib_variables_set([[maybe_unused]] Arena *a) {
+#ifndef __APPLE__
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
     variable_set(a, "MESA_SHADER_CACHE_DISABLE", "true");
 #ifndef _WIN32
     variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
     variable_set(a, "__GLX_VENDOR_LIBRARY_NAME", "mesa");
+#endif
 #endif
 }
 
@@ -12160,7 +12750,8 @@ static const Raylib_Program RAYLIB_PROGRAMS[] = {{"colors", false}, {"window", t
 
 // The program of tests/raylib `program` (raylib_program_test), into `job`:
 // gated (raylib_gate) when it can't be tested here, with a SKIP line first
-// when its debugger can't be started.
+// when its debugger can't be started. A window on a Mac whose OpenGL no GPU
+// draws (macos_opengl_unavailable) is only ever a SKIP.
 static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program) {
     raylib_variables_set(a);
     String mesa = {};
@@ -12170,6 +12761,15 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
         raylib_gate(a, job, program->name, why);
         return;
     }
+#ifdef __APPLE__
+    // Not raylib_gate's: nothing that could be installed or woken gives a
+    // virtual Mac a GPU, so it's a SKIP though the programs are required.
+    if (program->window) why = macos_opengl_unavailable(MACOS_WINDOW_OPENGL);
+    if (why.count) {
+        job_skip(job, string_printf(a, "tests/raylib/%s: " STR_FMT, program->name, STR_ARG(why)));
+        return;
+    }
+#endif
     bool debugger_skipped = false;
     why = raylib_program_test(a, runner_rig, runner_unit_tests, program->name, program->window, mesa,
                               &debugger_skipped);
@@ -12197,6 +12797,8 @@ static void raylib_program_job(Arena *a, Job *job, const Raylib_Program *program
 // required) is said as SKIP and counted, the rest of it reported, as a
 // tests/libraries case is.
 static void add_raylib_tests(Job_List *list) {
+    add_test(list, "a wrong exit code is said with what the program wrote", "raylib",
+             [](Job *job, Arena *a) { job_report(job, expect_result_test(a)); });
     add_test(list, "the bindings check passes a version alone and fails any other byte", "raylib",
              [](Job *job, Arena *a) { job_report(job, raylib_bindings_check_test(a)); });
     add_test(list, "modules/raylib/raylib_windows.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
@@ -12204,6 +12806,9 @@ static void add_raylib_tests(Job_List *list) {
     });
     add_test(list, "modules/raylib/raylib_linux.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
         job_report(job, raylib_bindings_test(a, runner_rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"));
+    });
+    add_test(list, "modules/raylib/raylib_macos.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
+        job_report(job, raylib_bindings_test(a, runner_rig, "raylib_macos.rig", "arm64-apple-macos14.0"));
     });
     add_test(list, "examples/'s programs check", "raylib",
              [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
@@ -12218,6 +12823,12 @@ static void add_raylib_tests(Job_List *list) {
              [](Job *job, Arena *a) { job_report(job, system_library_here_test(a)); });
     add_test(list, "Mesa is libGLX_mesa.so.0 and dri/swrast_dri.so", "raylib",
              [](Job *job, Arena *a) { job_report(job, mesa_unavailable_test(a)); });
+#endif
+#ifdef __APPLE__
+    add_test(list, "a raylib window needs a display that's awake", "raylib",
+             [](Job *job, Arena *) { job_report(job, displays_unavailable_test()); });
+    add_test(list, "a raylib window needs a GPU's OpenGL", "raylib",
+             [](Job *job, Arena *) { job_report(job, macos_opengl_unavailable_test()); });
 #endif
     for (const Raylib_Program &program : RAYLIB_PROGRAMS) {
         add_test(list, string_printf(&runner_arena, "tests/raylib/%s", program.name), "raylib",
@@ -12317,12 +12928,12 @@ static String library_separators_test(Arena *a, String rig, bool dynamic) {
     }
     // M, the module's directory as rig names it, then the files library_find
     // looks for: foo.lib and foo.dll on Windows, libfoo.a and libfoo.so on
-    // Linux.
+    // Linux, libfoo.a and libfoo.dylib on macOS.
     String m = path_absolute(a, os_current_directory(a), dir, HOST_IS_WINDOWS);
     m = path_join(a, path_join(a, m, str("modules")), str("foo"));
     char s = HOST_IS_WINDOWS ? '\\' : '/';
     const char *static_file = HOST_IS_WINDOWS ? "foo.lib" : "libfoo.a";
-    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : "libfoo.so";
+    const char *dynamic_file = HOST_IS_WINDOWS ? "foo.dll" : HOST_IS_MACOS ? "libfoo.dylib" : "libfoo.so";
     String err = string_printf(a,
                                STR_FMT "%cmodule.rig:1:17: error: there's no library '" STR_FMT "%clib%cfoo' "
                                "(looked for " STR_FMT "%clib%c%s and " STR_FMT "%clib%c%s)\n"
@@ -12524,6 +13135,95 @@ static String output_directory_made_test(Arena *a, String rig, bool workspace) {
     array_free(&argv);
     if (!started) return why;
     return expect_result(a, "the program", &ran, 0, str("made\n"), {});
+}
+
+// The UUID the linker gave the program or the .dSYM at `path`, by which a
+// debugger pairs the two (dwarfdump --uuid's second word), or {} with *why.
+static String macos_uuid(Arena *a, String path, String *why) {
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dwarfdump"));
+    array_add(&argv, str("--uuid"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), path, false));
+    Process_Result r = {};
+    bool started = run(a, argv, {}, &r, why);
+    array_free(&argv);
+    if (!started) return {};
+    String said = str("UUID: ");
+    if (r.exit_code != 0 || r.out.count < said.count + 36 || !starts_with(r.out, "UUID: ")) {
+        *why = string_printf(a, "dwarfdump --uuid " STR_FMT " said " STR_FMT STR_FMT, STR_ARG(path), STR_ARG(r.out),
+                             STR_ARG(r.err));
+        return {};
+    }
+    return string_slice(r.out, said.count, 36);
+}
+
+// On macOS, rig build main.rig -o "out dir/-x" --quiet in .build/tests/dsym
+// (emptied first): beside the program, whose name is an option's to
+// dsymutil, there must be -x.dSYM, with the program's UUID. Another main.rig
+// built to the same name must replace it: a new UUID, the program's again,
+// and the variable of the new one described, once .build is gone.
+// And with a file where the .dSYM goes, the build must exit 1 saying so,
+// the file left as it was.
+static String dsym_test(Arena *a, String rig) {
+    String dir = str(".build/tests/dsym");
+    String why = fresh_test_directory(a, dir);
+    if (why.count) return why;
+    String source = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
+    String program = string_printf(a, STR_FMT "/out dir/-x", STR_ARG(dir));
+    String dsym = string_printf(a, STR_FMT ".dSYM", STR_ARG(program));
+    String inside = string_printf(a, STR_FMT "/Contents/Resources/DWARF/-x", STR_ARG(dsym));
+    const char *sources[] = {"main :: () { }\n", "f :: () -> int { return 1; }\nmain :: () { x := f(); }\n"};
+    String before = {};
+    for (const char *text : sources) {
+        if (!write_test_file(source, str(text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
+        Process_Result built = {};
+        if (!build_quietly_into(a, rig, dir, "out dir/-x", &built, &why)) return why;
+        why = expect_result(a, "rig build", &built, 0, {}, {});
+        if (why.count) return why;
+        if (!os_file_exists(inside)) return string_printf(a, "no " STR_FMT " was made", STR_ARG(inside));
+        String of_program = macos_uuid(a, program, &why);
+        if (why.count) return why;
+        String of_dsym = macos_uuid(a, dsym, &why);
+        if (why.count) return why;
+        if (!string_eq(of_program, of_dsym)) {
+            return string_printf(a, "the program's UUID is " STR_FMT ", its .dSYM's " STR_FMT, STR_ARG(of_program),
+                                 STR_ARG(of_dsym));
+        }
+        if (string_eq(of_program, before)) return str("two programs have one UUID, so the .dSYM may be the first's");
+        before = of_program;
+    }
+    // The .dSYM holds the debug information itself, so it does without the
+    // object file: the variable x, of the second main.rig.
+    if (!os_remove_tree(string_printf(a, STR_FMT "/.build", STR_ARG(dir)))) {
+        return string_printf(a, "couldn't remove " STR_FMT "/.build", STR_ARG(dir));
+    }
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("dwarfdump"));
+    array_add(&argv, str("--name"));
+    array_add(&argv, str("x"));
+    array_add(&argv, path_absolute(a, os_current_directory(a), dsym, false));
+    Process_Result dumped = {};
+    bool started = run(a, argv, {}, &dumped, &why);
+    array_free(&argv);
+    if (!started) return why;
+    if (dumped.exit_code != 0 || find_from(dumped.out, 0, str("DW_TAG_variable")) < 0) {
+        return string_printf(a, "the .dSYM describes no variable x without .build; dwarfdump said " STR_FMT STR_FMT,
+                             STR_ARG(dumped.out), STR_ARG(dumped.err));
+    }
+    if (!os_remove_tree(dsym) || !write_test_file(dsym, str("a file\n"))) {
+        return string_printf(a, "couldn't put a file at " STR_FMT, STR_ARG(dsym));
+    }
+    Process_Result refused = {};
+    if (!build_quietly_into(a, rig, dir, "out dir/-x", &refused, &why)) return why;
+    why = expect_result(a, "rig build with a file at the .dSYM's name", &refused, 1, {},
+                        str("rig: error: couldn't write 'out dir/-x.dSYM': cannot create bundle: Not a directory\n"
+                            "rig: error: linking failed\n"));
+    if (why.count) return why;
+    String left = {};
+    if (!os_read_file(a, dsym, &left) || !string_eq(left, str("a file\n"))) return str("the file at the .dSYM's name was changed");
+    return {};
 }
 
 // Removes output_directory_spaced_test's directories "d " and "d \e " in
@@ -16622,8 +17322,8 @@ static void add_spec_tests(Job_List *list, s64 fetched) {
 
 // --- Debugger tests ----------------------------------------------------------
 //
-// See the header: tests/debug/NAME.rig run under gdb or cdb, with what the
-// debugger prints held to NAME.gdb.expect or NAME.cdb.expect. A
+// See the header: tests/debug/NAME.rig run under the host's debugger, with what
+// it prints held to NAME.gdb.expect, NAME.lldb.expect or NAME.cdb.expect. A
 // tests/libraries case with a debugger script runs its programs under the
 // debugger the same way, with read_debugger_expectations and
 // run_under_debugger (case_debug_test).
@@ -16724,7 +17424,8 @@ static s64 empty_forbidden_line(String expected) {
 // program's absolute path), and cdb looks for the program's PDB in the
 // program's directory alone (-y), never on Microsoft's symbol server; a
 // DLL's PDB it finds by the path the DLL records. On Linux gdb takes them
-// as they're given.
+// as they're given, and so does macOS's lldb, which `xcrun` finds in the
+// selected Command Line Tools or Xcode.
 static Array<String> debugger_command(Arena *a, String script, String program) {
     Array<String> argv = {};
 #ifdef _WIN32
@@ -16738,6 +17439,17 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, str("-c"));
     array_add(&argv, string_printf(a, "$<" STR_FMT, STR_ARG(script)));
     array_add(&argv, program);
+#elif defined(__APPLE__)
+    (void)a;
+    array_add(&argv, str("/usr/bin/xcrun"));
+    array_add(&argv, str("lldb"));
+    array_add(&argv, str("--batch"));
+    array_add(&argv, str("--no-lldbinit"));
+    array_add(&argv, str("-O"));
+    array_add(&argv, str("settings set interpreter.stop-command-source-on-error false"));
+    array_add(&argv, str("-s"));
+    array_add(&argv, script);
+    array_add(&argv, program);
 #else
     (void)a;
     array_add(&argv, str("gdb"));
@@ -16748,6 +17460,44 @@ static Array<String> debugger_command(Arena *a, String script, String program) {
     array_add(&argv, program);
 #endif
     return argv;
+}
+
+// Why the host's debugger can't be used, before it's run; {} when nothing
+// says so. On macOS, asked once for the whole run: no lldb in the selected
+// tools, or the system's developer mode off, when lldb asks for a password at
+// the screen before it starts a program, and waits.
+static String debugger_unavailable() {
+#ifdef __APPLE__
+    static Arena kept = arena_make();
+    static String reason = []() -> String {
+        Array<String> argv = {};
+        array_add(&argv, str("/usr/bin/xcrun"));
+        array_add(&argv, str("--find"));
+        array_add(&argv, str("lldb"));
+        Process_Result r = {};
+        bool found = os_run(&kept, argv, &r) && r.exit_code == 0;
+        array_free(&argv);
+        if (!found) return str("no lldb");
+        argv = {};
+        array_add(&argv, str("/usr/sbin/DevToolsSecurity"));
+        array_add(&argv, str("-status"));
+        r = {};
+        bool off = os_run(&kept, argv, &r) && find_from(r.out, 0, str("disabled")) >= 0;
+        array_free(&argv);
+        return off ? str("macOS's developer mode is off (sudo DevToolsSecurity -enable)") : String{};
+    }();
+    return reason;
+#else
+    return {};
+#endif
+}
+
+// Whether what the debugger printed says macOS wouldn't let it start the
+// program, though the developer mode is on (debugger_unavailable): seen once
+// in some hundreds of runs, on a busy Mac, and not again when asked again, so
+// it's asked once more.
+static bool debugger_was_refused(String output) {
+    return HOST_IS_MACOS && find_from(output, 0, str("cannot get permission to debug processes")) >= 0;
 }
 
 // Whether RIG_DEBUGGER_TESTS says a missing debugger fails the tests.
@@ -16787,9 +17537,16 @@ static String read_debugger_expectations(Arena *a, String path, String *expected
 static String run_under_debugger(Arena *a, String script, String program, String expected, String also,
                                  bool *skipped) {
     *skipped = false;
+    String unavailable = debugger_unavailable();
+    if (unavailable.count) {
+        *skipped = !debugger_required();
+        if (*skipped) return unavailable;
+        return string_printf(a, STR_FMT " (RIG_DEBUGGER_TESTS is required)", STR_ARG(unavailable));
+    }
     Array<String> argv = debugger_command(a, script, program);
     Process_Result ran = {};
     bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
+    if (started && debugger_was_refused(ran.out)) started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
     String debugger = argv[0];
     array_free(&argv);
     if (!started) {
@@ -16942,6 +17699,11 @@ int main(int argc, char **argv) {
     runner_arena = arena_make();
     Arena *a = &runner_arena;
     runner_lock = lsp_lock_make();
+    if (!pending_load(a, "bin/run-tests", &runner_pending)) {
+        lsp_lock_free(runner_lock);
+        arena_free(&runner_arena);
+        return 2;
+    }
     // -j N or --jobs N, how many tests may run at once, as many as the
     // machine has processors by default; --only TEXT, as many as wanted,
     // the tests to run by their names (job_list_only, below); and the rig
@@ -17134,6 +17896,10 @@ int main(int argc, char **argv) {
     add_bindings_case_tests(&list);
     add_test(&list, "rig bindings says an output it can't write, and leaves what was there", "one-off",
              [](Job *job, Arena *a) { job_report(job, bindings_write_failure_test(a, runner_rig)); });
+#ifdef __APPLE__
+    add_test(&list, "rig bindings reads the macOS SDK's headers", "one-off",
+             [](Job *job, Arena *a) { job_report(job, bindings_macos_sdk_test(a, runner_rig)); });
+#endif
     add_raylib_tests(&list);
     add_lock_tests(&list, archives);
     add_test(&list, "tests/build/optimised_c's programs are tests/run's, unchanged", "one-off",
@@ -17265,6 +18031,10 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, false)); });
     add_test(&list, "a workspace's output_name in directories that aren't there makes them", "one-off",
              [](Job *job, Arena *a) { job_report(job, output_directory_made_test(a, runner_rig, true)); });
+    if (HOST_IS_MACOS) {
+        add_test(&list, "rig build writes the program's .dSYM beside it, again at each build", "one-off",
+                 [](Job *job, Arena *a) { job_report(job, dsym_test(a, runner_rig)); });
+    }
     if (HOST_IS_WINDOWS) {
         add_test(&list, "rig build -o \"d /e /prog\" makes the directories the linker writes into, spaces kept",
                  "one-off", [](Job *job, Arena *a) { job_report(job, output_directory_spaced_test(a, runner_rig)); });
@@ -17424,8 +18194,17 @@ int main(int argc, char **argv) {
     // The summary of a cut run says so: the texts as given, in their order,
     // and how many tests were dropped, every job being one test.
     Job_Counts counts = run_jobs(&list, workers, stdout, before_alone_job, nullptr, nullptr);
+    // A tests/macos-pending line no test met names no test, when every
+    // test ran: a FAIL each.
+    if (!only.count) {
+        Array<String> stale = pending_unseen(a, runner_pending, str("test"));
+        for (s64 k = 0; k < stale.count; k++) printf("FAIL " STR_FMT "\n", STR_ARG(stale[k]));
+        counts.failed += stale.count;
+        array_free(&stale);
+    }
     printf("%lld passed, %lld failed", (long long)counts.passed, (long long)counts.failed);
     if (counts.skipped) printf(", %lld skipped", (long long)counts.skipped);
+    if (counts.pending) printf(", %lld pending", (long long)counts.pending);
     if (only.count) {
         printf(" (");
         for (s64 k = 0; k < only.count; k++) printf("%s--only " STR_FMT, k ? " " : "", STR_ARG(only[k]));

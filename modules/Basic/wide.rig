@@ -6,8 +6,8 @@
 // UTF-16 and ended by a zero unit (to_wide_string, to_wide_path), and
 // what they give back is converted to UTF-8 again: from_wide_string
 // converts it into memory of its own, while list_directory converts each
-// name into a buffer on its stack itself. Linux's calls take bytes, so on
-// Linux this file declares nothing.
+// name into a buffer on its stack itself. Linux's and macOS's calls take
+// bytes, so on Linux and macOS this file declares nothing.
 //
 // Basic takes the wide calls because C's own on Windows, fopen, remove,
 // getenv, system and the rest, read a path, a name or a command in the
@@ -36,7 +36,7 @@
 // free it as soon as the call that takes it returns (file.rig says why);
 // get_environment, run_command and run_command_with_output give the
 // allocator their own caller gives, as they do for a name's or a
-// command's C copy on Linux.
+// command's C copy on Linux and macOS.
 //
 // One name here is the module's own (#scope_module, spec 2.14), on Windows
 // alone: to_wide_path, the heap's copy of a path that the file procedures
