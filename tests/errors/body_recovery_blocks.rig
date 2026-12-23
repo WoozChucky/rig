@@ -133,3 +133,13 @@ context_operator_lost :: (n: int) {
     }
     k: int = "real";
 }
+
+brace_lost_before_else_if_on_its_line :: () {
+    #if OS == .WINDOWS { print("windows\n"); else #if OS == .LINUX { print("linux\n"); }
+    l: int = "real";
+}
+
+else_if_with_every_brace :: () {
+    #if OS == .WINDOWS { print("windows\n"); else #if OS == .LINUX { print("linux\n"); } }
+    m: int = "real";
+}

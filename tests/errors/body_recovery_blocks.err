@@ -94,3 +94,15 @@ tests/errors/body_recovery_blocks.rig:132:19: error: a value of type 'string' do
 tests/errors/body_recovery_blocks.rig:134:14: error: a value of type 'string' doesn't convert to 'int' implicitly
         k: int = "real";
                  ^
+tests/errors/body_recovery_blocks.rig:138:46: error: expected '}', found 'else'
+        #if OS == .WINDOWS { print("windows\n"); else #if OS == .LINUX { print("linux\n"); }
+                                                 ^
+tests/errors/body_recovery_blocks.rig:139:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        l: int = "real";
+                 ^
+tests/errors/body_recovery_blocks.rig:143:46: error: expected an expression, found 'else'
+        #if OS == .WINDOWS { print("windows\n"); else #if OS == .LINUX { print("linux\n"); } }
+                                                 ^
+tests/errors/body_recovery_blocks.rig:144:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        m: int = "real";
+                 ^

@@ -7261,6 +7261,78 @@ TEST(body_recovery_ends_a_then_block_at_an_else) {
     arena_free(&a);
 }
 
+TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
+    // An `else #if` on the line of a body's #if whose '}' is missing before
+    // it (issue #372) ends that branch as an `else {` does: "expected '}'"
+    // there, once, and the statements after the chain are the body's. Only
+    // with too few '}'s after it to close the blocks around it: with them
+    // all there, the else is the mistake, its statement given up alone.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"#if A { a := 1; else #if B { a := 2; }\n    b := 3;",
+         "(block (#if (name A) (block (var a _ (int 1))) (#if (name B) (block (var a _ (int 2))))) (var b _ (int 3)))",
+         "2:21: expected '}', found 'else'\n"},
+        // In an else #if's branch, an else after it.
+        {"#if A { } else #if B { a := 1; else #if C { } else { a := 2; }\n    b := 3;",
+         "(block (#if (name A) (block) (#if (name B) (block (var a _ (int 1))) (#if (name C) (block) (block (var a _ "
+         "(int 2)))))) (var b _ (int 3)))",
+         "2:36: expected '}', found 'else'\n"},
+        // Its condition on two lines.
+        {"#if A { a := 1; else #if B ||\n        C { a := 2; }\n    b := 3;",
+         "(block (#if (name A) (block (var a _ (int 1))) (#if (binary || (name B) (name C)) (block (var a _ (int 2))))) "
+         "(var b _ (int 3)))",
+         "2:21: expected '}', found 'else'\n"},
+        // Nested: the innermost #if's, or the outer's once that has its else.
+        {"#if A { #if B { g(); else #if C { h(); } }\n    b := 3;",
+         "(block (#if (name A) (block (#if (name B) (block (call g)) (#if (name C) (block (call h)))))) (var b _ (int "
+         "3)))",
+         "2:26: expected '}', found 'else'\n"},
+        {"#if A { #if B { } else { } else #if C { h(); }\n    b := 3;",
+         "(block (#if (name A) (block (#if (name B) (block) (block))) (#if (name C) (block (call h)))) (var b _ (int "
+         "3)))",
+         "2:32: expected '}', found 'else'\n"},
+        // In an if's block, whose else takes no #if: its '#' is a mistake too.
+        {"if x { g(); else #if B { h(); }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "2:17: expected '}', found 'else'\n2:22: expected '{', found directive\n"},
+        // In a while's block in an #if's: both '}'s missing, or only one, too
+        // few for the else to be the #if's.
+        {"#if A { while x { g(); else #if B { h(); }\n    b := 3;",
+         "(block (#if (name A) (block (while (name x) (block (call g)))) (#if (name B) (block (call h)))) (var b _ (int "
+         "3)))",
+         "2:28: expected '}', found 'else'\n"},
+        {"#if A { while x { g(); else #if B { h(); } }\n    b := 3;",
+         "(block (#if (name A) (block (while (name x) (block (call g) (error))) (var b _ (int 3)))))",
+         "2:28: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
+        // Every '}' there, and in no if's block.
+        {"#if A { a := 1; else #if B { a := 2; } }\n    b := 3;",
+         "(block (#if (name A) (block (var a _ (int 1)) (error))) (var b _ (int 3)))",
+         "2:21: expected an expression, found 'else'\n"},
+        {"g(); else #if B { a := 2; }\n    b := 3;", "(block (call g) (error) (var b _ (int 3)))",
+         "2:10: expected an expression, found 'else'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // In a procedure in a top-level #if's branch, whose braces count too.
+    String errors;
+    CHECK_STR(parse_src(&a, "#if A {\nf :: () {\n    #if B { g(); else #if C { h(); }\n}\n} else {\n}\nN :: 1;\n", &errors),
+              "(#if (name A) (block (proc f (params) (block (#if (name B) (block (call g)) (#if (name C) (block (call "
+              "h))))))) (block))\n(const N (int 1))\n");
+    CHECK_STR(errors, "3:18: expected '}', found 'else'\n");
+    // A block comment never closed may hold the '}': none is said missing.
+    lex_and_parse(&a, "f :: () {\n    #if B { g(); else #if C { h(); } /* }\n}\n", &errors);
+    CHECK_STR(errors, "2:38: unterminated block comment\n2:18: expected an expression, found 'else'\n");
+    arena_free(&a);
+}
+
 TEST(body_recovery_marks_the_procedure) {
     // A body with a broken statement is marked, a procedure's, a top-level
     // #run { }'s and a #modify block's alike, so none of them runs while
