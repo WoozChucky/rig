@@ -76,7 +76,7 @@ Numbers are messages. "Ends" says the rest of the body was read at the top level
 
 ### Checked on a scratch build of the prototype, both tasks in (debug, asserts on, Windows)
 
-- **Suites.** `bin/unit-tests`: 2172 passed, 0 failed. `bin/run-tests`: 3812 passed, 0 failed, 5 skipped. Both with this plan's tests. Task 1 alone: all the unit tests and `run-tests --only recovery` (100) pass; its full `run-tests` wasn't run. Linux wasn't run.
+- **Suites.** `bin/unit-tests`: 2172 passed, 0 failed. `bin/run-tests`: 3812 passed, 0 failed, 5 skipped. Both with this plan's tests. Task 1 alone gives the same counts in both (run in the check before implementation, from this plan's text). Linux wasn't run.
 - **Valid programs.** `rig check` and the untrusted `rig lsp-check` give the same output, byte for byte, for all 1008 tracked `.rig` files (1010 less `tests/lsp/session/cancel` and `hang`).
 - **Fuzz.** Main against the prototype, each input through `rig check` and the untrusted `rig lsp-check`. No crash, assert or internal compiler error on either. "More than one" counts the messages beyond the file's own; for generated bodies, beyond one for each keyword deleted.
 
@@ -367,7 +367,7 @@ Expected: both FAIL. The unit test's first row dumps `(block (error) (var y _ (i
 
 - [ ] **Step 4: Implement**
 
-1. `struct Parser`: after `brace_missing_at`, `s64 keyword_missing_at;`, with a comment. In `parse_into`, one more `-1` after the four that follow the second `nullptr`.
+1. `struct Parser`: after `brace_missing_at`, `s64 keyword_missing_at;`, with a comment. In `parse_into`, one more `-1` after the four that follow its third `nullptr` (`broken_type_of`, `broken_type_end`, `brace_missing_of`, `brace_missing_at`).
 2. `parse_statement`, its last `expect`:
 
    ```cpp
@@ -523,4 +523,4 @@ Each issue's repro, inside a body:
 ## Settled
 
 1. **The mistake gets its own message,** `an expression takes a block only after a keyword, as in if x > 0 { ... }`, except after a call: Task 2 is built. Adding the `;` the old message asks for only leads to `only a call can be a statement, for now`.
-2. **"Found", 1** is filed as an issue of its own. **"Found", 2** stays: two mistakes, one message each is what is wanted, and the third is a rare knock-on.
+2. **"Found", 1** is filed as #391. **"Found", 2** stays: two mistakes, one message each is what is wanted, and the third is a rare knock-on.
