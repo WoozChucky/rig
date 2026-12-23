@@ -3220,16 +3220,9 @@ static bool ends_in_literal(Parser *p, s64 i, Token *first, Open_Count *open) {
     return begins_line(p, next) && p->tokens[next].pos.col <= first->pos.col;
 }
 
-// Whether token i, after a given-up #if's branch's '}' on its line
-// (statement_end), begins an assignment or a call, the next statement
-// (`#if A :: 1 { } y = 2;`): a name or `context` whose ';' follows on its
-// line, with no '{' before it but a literal's, right after a '.' (`v =
-// .{1};`). Another would be the #if's branch's, the name its condition's
-// (`#if A f :: () {} g {`); and before a line's end, or a '}' that closes
-// the block the #if is in, no statement was written whole.
-static bool assignment_or_call_at(Parser *p, s64 i) {
-    Token_Kind kind = p->tokens[i].kind;
-    if (kind != TOKEN_IDENT && kind != TOKEN_CONTEXT) return false;
+// Whether a ';' follows token i on its line, with no '{' before it but a
+// literal's, right after a '.' (`v = .{1};`), and no '}' but theirs.
+static bool ends_on_its_line(Parser *p, s64 i) {
     s64 literals = 0;  // the literals' braces open, each '{' right after a '.'
     for (s64 j = i; j == i || !begins_line(p, j); j++) {
         switch (p->tokens[j].kind) {
@@ -3247,6 +3240,25 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
         }
     }
     return false;
+}
+
+// Whether token i, after a given-up #if's branch's '}' on its line
+// (statement_end), begins an assignment or a call, the next statement
+// (`#if A :: 1 { } y = 2;`): a name or `context` whose ';' follows on its
+// line (ends_on_its_line). A '{' before the ';' would be the #if's
+// branch's, the name its condition's (`#if A f :: () {} g {`); and before a
+// line's end, or a '}' that closes the block the #if is in, no statement
+// was written whole.
+static bool assignment_or_call_at(Parser *p, s64 i) {
+    Token_Kind kind = p->tokens[i].kind;
+    return (kind == TOKEN_IDENT || kind == TOKEN_CONTEXT) && ends_on_its_line(p, i);
+}
+
+// Whether token i, after the '}' of a block whose keyword was forgotten on
+// its line (statement_end), is the `while` that ends C's `do { g(); } while
+// m;`, which Rig doesn't have: a ';' follows it, and no block of its own.
+static bool ends_c_do(Parser *p, s64 i) {
+    return p->tokens[i].kind == TOKEN_WHILE && ends_on_its_line(p, i);
 }
 
 // Where a body goes on after its statement that began at token `start`
@@ -3349,7 +3361,8 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
 // (assignment_or_call_at: `#if A :: 1 { } y = 2;` reads y's), the '{' was
 // none of its branches' (`#if () {} true { }`, `#if OS == { a } := 1;`,
 // `#if OS == .A f :: () {} {`): the statement goes on from that token as
-// any other does, by the rules above.
+// any other does, by the rules above. So it does, after a forgotten
+// keyword's, from the `while m;` of C's `do { ... } while m;` (ends_c_do).
 //
 // When the statement's header failed with no '{' after it on its line
 // (`missing`, note_missing_brace), that '{' is taken as open at `failed`:
@@ -3415,9 +3428,10 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
                     if (outer_close) break;
                 } else if (t->kind == TOKEN_ELSE) {
                     else_arm = true;
-                } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE && !starts_a_statement(p, i) &&
-                           !assignment_or_call_at(p, i)) {
-                    branches = false;  // the '{' was no branch's: on as any statement goes
+                } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE &&
+                           ((p->keyword_missing_at == failed && ends_c_do(p, i)) ||
+                            (!starts_a_statement(p, i) && !assignment_or_call_at(p, i)))) {
+                    branches = false;  // the '{' was no branch's, or a C do's: on as any statement goes
                 } else if (!else_arm || t->kind == TOKEN_RBRACE ||
                            (begins_line(p, i) && t->kind != TOKEN_LBRACE && !is_directive(t, "if"))) {
                     break;
@@ -3862,15 +3876,7 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
             break;
         }
         if (starts_line && column == 0) column = col;
-        // The last column the block's '}' may begin a line at, for this
-        // statement's error (statement_end): `indent`; or right of it, as a
-        // block may begin after a statement on its line (`g(); if x {`),
-        // any column left of the statement's line. That begins at the first
-        // statement on it, or a 'case', or one column left of this one, as
-        // the space after a deleted keyword may be left.
         if (starts_line) line_col = col;
-        s32 close_col = starts_line ? col - 2 : line_col - 1;
-        if (indent == 0 || close_col < indent) close_col = indent;
         if (!declares_in_column_1(p)) {
             report_misplaced_loads(p, &loads);
             run = -1;
@@ -3912,6 +3918,21 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
         // statement is null only after its own error.
         if (!statement) {
             RIG_ASSERT(p->resume < 0);
+            // The last column the block's '}' may begin a line at
+            // (statement_end): `indent`; or right of it, as a block may
+            // begin after a statement on its line (`g(); if x {`), any
+            // column left of where this statement's line begins, one column
+            // left of it when it begins the line, as the space after a
+            // deleted keyword may be left. Its line may begin with an
+            // earlier 'case', or with the end of a statement begun on a
+            // line before (`g(1 +` then `1); m {`): then left of that
+            // statement's line too.
+            s32 close_col = col - 2;
+            if (!starts_line) {
+                s32 begins = line_column(p, start);
+                close_col = (begins < line_col ? begins : line_col) - 1;
+            }
+            if (indent == 0 || close_col < indent) close_col = indent;
             statement = recover_statement(p, start, in_case, close_col);
         }
         // With its ';', or what was skipped of it; an expression statement
