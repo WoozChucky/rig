@@ -1239,8 +1239,8 @@ struct Ast_Defer : Ast {
 // whose 'if' was forgotten after an else), a while's, a switch's value, a
 // push_context's context, or the rest of a for's header after its
 // iterator's name, as its sequence (Ast_For.sequence), declaring the names
-// the header would have (`for i 0..9 {` i). Nothing else holds one: no
-// expression has one as an operand.
+// the header would have (`if x := f(); x > 0 {` x, `for i 0..9 {` i).
+// Nothing else holds one: no expression has one as an operand.
 //
 // The checker gives it no type and says nothing of it, and a value with no
 // type is accepted silently wherever it's used, as after any error: so
@@ -1258,7 +1258,8 @@ struct Ast_Error : Ast {
     Array<Ast_Var *> declares;   // a statement that isn't a declaration's shape: the names among its
                                  // tokens that it would have declared (`defer x := 1;` x, `count int
                                  // = 5;` count), each an Ast_Var with no type, a guess, declared
-                                 // where the statement is; a for's header's, in the loop's body
+                                 // where the statement is; a header's, in its block, and in an
+                                 // if's else parts after it
     bool might_declare;          // it starts with #if, whose branches might have declared any name,
                                  // or a declaration's name is missing (`:= 5;`, `a, , c := f();`,
                                  // `for : 0..9 {`): none after it, or in the loop's body, is said
@@ -1306,11 +1307,12 @@ struct Constant_Not_A_Type {
 
 // A scope the checker opened in editor mode (Ast_File.kept_scopes): the
 // node whose scope it is, its owner, and the owner of the scope open around
-// it. An owner is an enum (its members), a block, a while, a for (its
-// iterator), a defer, a case, or a procedure (its parameters: its body's
-// scope, and its default values'). outer is null for a scope with none open
-// around it: a body's outermost, or an enum's, whose members' values see
-// the top level alone (checker.cpp's push_scope, leave_scopes).
+// it. An owner is an enum (its members), a block, an if (the names its
+// broken header would have declared, its else parts' too), a while, a for
+// (its iterator), a defer, a case, or a procedure (its parameters: its
+// body's scope, and its default values'). outer is null for a scope with
+// none open around it: a body's outermost, or an enum's, whose members'
+// values see the top level alone (checker.cpp's push_scope, leave_scopes).
 struct Kept_Scope {
     Ast *owner;
     Ast *outer;

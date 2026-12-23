@@ -695,9 +695,12 @@
 // A header's expression that fails (an if's, an else's, a while's, a for's
 // after its iterator, a switch's, a push_context's), or is read whole with
 // more after it before the '{', is an Ast_Error alone when its block's '{'
-// follows on its line, and the block is read as any; a for's declares the
-// names its header would have (`for i 0..9 {` i), or might declare any
-// (`for : 0..9 {`). An else with neither an 'if' nor a '{' after it is an
+// follows on its line, past the ';' of a statement written before the
+// condition too, as C, C++ and Go take one (`if x := f(); x > 0 {`; a for's
+// two: `for i := 0; i < 9; i += 1 {`), or begins the next line, and the
+// block is read as any. The error declares the names the header would have
+// (x, and i; `for i 0..9 {` i), and a for's might declare any (`for : 0..9
+// {`). An else with neither an 'if' nor a '{' after it is an
 // arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
 // switch whose '==' was ("expected '=='"). A header whose '{' is missing is
 // given up with the lines right of it and a '}' at its column, a switch's

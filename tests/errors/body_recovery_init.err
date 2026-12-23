@@ -1,0 +1,69 @@
+tests/errors/body_recovery_init.rig:12:10: error: expected '{', found ':='
+        if x := next(); x > 0 {
+             ^
+tests/errors/body_recovery_init.rig:14:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            b: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:15:16: error: expected '{', found ','
+        } else if y, z := pair(); y > z {
+                   ^
+tests/errors/body_recovery_init.rig:19:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            c: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:21:15: error: expected '{', found ':'
+        while line: int = next(); line > 0 { d: int = line; }
+                  ^
+tests/errors/body_recovery_init.rig:22:11: error: expected ':' after the iterator's name, as in for i: 0..9
+        for i := 0; i < 10; i += 1 {
+              ^
+tests/errors/body_recovery_init.rig:24:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            e: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:26:16: error: expected '..' or the loop's '{', found '='
+        for i: int = 0; i < 10; i++ { print("{}\n", i); }
+                   ^
+tests/errors/body_recovery_init.rig:27:13: error: expected '{', found ':='
+        if kind := next(); kind == {
+                ^
+tests/errors/body_recovery_init.rig:29:24: error: a value of type 'string' doesn't convert to 'int' implicitly
+            case; f: int = "checked";
+                           ^
+tests/errors/body_recovery_init.rig:32:10: error: expected '{', found ':='
+        if g := next(); g > 0
+             ^
+tests/errors/body_recovery_init.rig:37:10: error: expected '{', found ':='
+        if h := next() { print("{}\n", h); }
+             ^
+tests/errors/body_recovery_init.rig:39:14: error: expected '{', found 'return'
+        if n > 0 return; if n > 1 { j: int = "checked"; }
+                 ^
+tests/errors/body_recovery_init.rig:39:42: error: a value of type 'string' doesn't convert to 'int' implicitly
+        if n > 0 return; if n > 1 { j: int = "checked"; }
+                                             ^
+tests/errors/body_recovery_init.rig:41:17: error: unknown identifier 'z'
+        gone: int = z;
+                    ^
+tests/errors/body_recovery_init.rig:42:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_init.rig:51:10: error: expected '{', found ':='
+        if x := next(); x > 0 {
+             ^
+tests/errors/body_recovery_init.rig:53:16: error: expected '{', found ','
+        } else if y, z := pair(); y > z {
+                   ^
+tests/errors/body_recovery_init.rig:58:16: error: expected '{', found ':='
+        while line := next(); line > 0 { print("{}\n", line); }
+                   ^
+tests/errors/body_recovery_init.rig:59:11: error: expected ':' after the iterator's name, as in for i: 0..9
+        for i := 0; i < 10; i += 1 { print("{}\n", i); }
+              ^
+tests/errors/body_recovery_init.rig:60:13: error: expected '{', found ':='
+        if kind := next(); kind == { case 1; print("{}\n", kind); }
+                ^
+tests/errors/body_recovery_init.rig:61:20: error: expected '{', found ':='
+        push_context c := context; c { d := c; }
+                       ^
+tests/errors/body_recovery_init.rig:62:19: error: unknown identifier 'z'
+        print("{}\n", z);
+                      ^

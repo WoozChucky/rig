@@ -6999,7 +6999,7 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"for *i: 0.. {\n    }", "(block (for * i (error) (block)))", "2:17: expected an expression, found '{'\n"},
         {"for i 0..9 {\n    }", "(block (for it (error (declares i)) (block)))",
          "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
-        {"for v, i: a {\n    }", "(block (for it (error (declares v) (declares i)) (block)))",
+        {"for v, i: a {\n    }", "(block (for it (error (declares i) (declares v)) (block)))",
          "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
         // A field's name declares nothing.
         {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
@@ -7178,6 +7178,100 @@ TEST(body_recovery_reads_the_block_of_a_broken_header) {
     CHECK_EQ(file->procs.count, 1);
     if (file->procs.count == 1) CHECK(file->procs[0]->syntax_error);
     token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_recovery_reads_the_block_after_an_init_statement) {
+    // A statement before the condition in a header, as C, C++ and Go take one
+    // (issue #353), is one mistake: the block's '{' is found past up to two
+    // ';'s, each followed by neither a declaration nor a keyword's statement,
+    // or at the start of the next line, and the names it would have declared
+    // are the error's, for the checker to declare in the block.
+    Arena a = arena_make();
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        // An if's, its else's, a while's, a for's, a switch's and a push_context's.
+        {"if x := f(); x > 0 {\n        g(x);\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call g (name x)))) (var y _ (int 2)))",
+         "2:10: expected '{', found ':='\n"},
+        {"if x: int = 1; x > 0 { g(x); } else { }",
+         "(block (if (error (declares x)) (block (call g (name x))) (block)))",
+         "2:9: expected '{', found ':'\n"},
+        {"if n > 0 { } else if a, b := f(); a > b { g(a); }",
+         "(block (if (binary > (name n) (int 0)) (block) (if (error (declares a) (declares b)) (block (call g (name a))))))",
+         "2:27: expected '{', found ','\n"},
+        {"while x = f(); x > 0 { g(); }",
+         "(block (while (error) (block (call g))))",
+         "2:13: expected '{', found '='\n"},
+        {"for i := 0; i < 9; i += 1 { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"for i: int = 0; i < 9; i++ { g(i); }",
+         "(block (for i (error) (block (call g (name i)))))",
+         "2:16: expected '..' or the loop's '{', found '='\n"},
+        {"for ;; { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:9: expected an expression, found ';'\n"},
+        {"if x := f(); x == { case 1; g(x); }",
+         "(block (switch (error (declares x)) (case (int 1) (block (call g (name x))))))",
+         "2:10: expected '{', found ':='\n"},
+        {"push_context c := d; c { g(); }",
+         "(block (push_context (error (declares c)) (block (call g))))",
+         "2:20: expected '{', found ':='\n"},
+        // With parentheses, and C's types.
+        {"if (x := f(); x > 0) { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:11: expected ')', found ':='\n"},
+        {"for (int i = 0; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:14: expected ')', found identifier 'i'\n"},
+        {"for (T *t = a, u = b; t; t = t.next) { g(t); }",
+         "(block (for it (error (declares t) (declares u)) (block (call g (name t)))))",
+         "2:15: expected ')', found '='\n"},
+        {"for (i = 0; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:12: expected ')', found '='\n"},
+        // Its '{' on the next line, with or without a statement before it;
+        // with no ';'; and a stray ';'.
+        {"if x := f(); x > 0\n    {\n        g(x);\n    } else {\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call g (name x))) (block)) (var y _ (int 2)))",
+         "2:10: expected '{', found ':='\n"},
+        {"for i 0..9\n    {\n        g(i);\n    }\n    y := 2;",
+         "(block (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"if x := f() { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:10: expected '{', found ':='\n"},
+        {"if n > 0; { g(); }",
+         "(block (if (error) (block (call g))))",
+         "2:13: expected '{', found ';'\n"},
+        // Not a '{' after a declaration, a keyword's statement or a third
+        // ';', nor on a line after a '}' of the block it's in.
+        {"if n > 0 x := 1; if n > 1 { g(); }",
+         "(block (error (declares x)) (if (binary > (name n) (int 1)) (block (call g))))",
+         "2:14: expected '{', found identifier 'x'\n"},
+        {"for i := 0; i < 9; i += 1; { g(i); }",
+         "(block (error) (binary < (name i) (int 9)) (assign += (name i) (int 1)) (block (call g (name i))))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"if n > 0 return;\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:14: expected '{', found 'return'\n"},
+        {"if m { if n return; }\n    { g(); }\n    y := 2;",
+         "(block (if (name m) (block (error))) (block (call g)) (var y _ (int 2)))",
+         "2:17: expected '{', found 'return'\n"},
+        // A name assigned is declared by no typo for '=='.
+        {"if n = 1 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:10: expected '{', found '='\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
     arena_free(&a);
 }
 
