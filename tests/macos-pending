@@ -6,19 +6,7 @@
 # shrinks.
 
 unit clang_api_missing
-unit every_instruction_of_every_run_test_has_a_line
-unit interp_library_calls_its_dynamic_file
-unit interp_library_looks_in_its_own_file
-unit interp_library_missing_function
-unit interp_system_library_failures
-unit interpret_mode_leaves_c_output_buffered
-unit interpret_mode_library_declared_elsewhere
-unit interpret_mode_loads_c_libraries
-unit library_files_linux_not_elf
-unit linux_names_only_the_dynamic_loader_exports_link
-unit linux_programs_need_only_libc_and_libm
 unit read_function_symbols
-unit system_library_linux
 
 test docs/rig-spec.md:2313
 test interpreted tests/run/if_body

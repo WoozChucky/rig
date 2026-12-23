@@ -4842,8 +4842,9 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
             // push_context block's is in the block's own scope.
             // A #c_call procedure's aggregate parameter (issue #236) is a
             // slot too, filled as C passes it (lower.cpp's
-            // receive_c_parameter): its pieces stored, the second at offset
-            // 8, a constant and a ptradd before it; a byval's or a
+            // receive_c_parameter): its pieces stored, two at most on x86-64
+            // and four on arm64, each after the first at an offset, a
+            // constant and a ptradd before it; a byval's or a
             // reference's bytes copied; nothing for one of size 0 on Linux.
             Ir_Op ops[64];
             s64 prologue = 0;
@@ -4858,7 +4859,7 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
                                 p->source_results.count ? p->source_results[0] : nullptr);
             }
             s64 visible = 0;
-            for (s64 v = 0; v < p->vars.count && prologue + 5 <= 64; v++) {
+            for (s64 v = 0; v < p->vars.count && prologue + 11 <= 64; v++) {
                 if (p->vars[v].arg == 0 || p->vars[v].kind != IR_VAR_SLOT) continue;
                 ops[prologue++] = IR_LOCAL;
                 bool by_value = p->c_abi && from_source && !p->vars[v].artificial &&
@@ -4869,7 +4870,7 @@ TEST(every_instruction_of_every_run_test_has_a_line) {
                     C_Part part = c.params[visible];
                     if (part.pass == C_PASS_PIECES) {
                         ops[prologue++] = IR_STORE;
-                        if (part.piece_count == 2) {
+                        for (s32 piece = 1; piece < part.piece_count; piece++) {
                             ops[prologue++] = IR_CONST;
                             ops[prologue++] = IR_PTRADD;
                             ops[prologue++] = IR_STORE;

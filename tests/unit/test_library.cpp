@@ -555,7 +555,7 @@ TEST(library_files_linux_not_elf) {
     CHECK(!files.not_elf);
     array_free(&files.looked);
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     // A libBASE.so that can't be read isn't said to be no ELF file: it's
     // the dynamic file, and its copy says why it can't be read, with the
     // system's reason. Here it's a link to /proc/self/mem, a file to stat
@@ -732,7 +732,7 @@ TEST(system_library_linux) {
     CHECK_STR(files.run_file, "");
     array_free(&files.looked);
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     // A libNAME.so that can't be read (a link to /proc/self/mem, as in
     // library_files_linux_not_elf) is no script: a #run tries it, for the
     // loader to say why, not a libNAME.so.N beside it.
