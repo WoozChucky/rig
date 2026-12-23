@@ -1,0 +1,11 @@
+// Bindings of header.h for Rig, made by rig bindings @VERSION@: make them again rather than edit them.
+// library: function_symbols
+// options: none
+// clang arguments: none
+//
+// skipped:
+//   versioned: its asm label doesn't start with '_', as every C symbol Rig calls on macOS does
+//   redefined: its asm label doesn't start with '_', as every C symbol Rig calls on macOS does
+
+under :: (x: s32) -> s32 #foreign function_symbols "under_v2";
+_lead :: (x: s32) -> s32 #foreign function_symbols;

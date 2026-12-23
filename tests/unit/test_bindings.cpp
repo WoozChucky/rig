@@ -2144,7 +2144,8 @@ TEST(skips_enum_unknown_integer) {
 // label gives, int f(int) __asm__("f_v2");, is its #foreign string, and so
 // is one Rig renames, its own name then; an overloadable function, whose
 // name is mangled, is skipped, and so is one whose asm label Rig's literals
-// can't write. A symbol that is its Rig name isn't written again.
+// can't write, or lacks the '_' of macOS's C symbols. A symbol that is its
+// Rig name isn't written again.
 TEST(function_symbols) {
     Arena a = arena_make();
     Bindings b = {};
@@ -2159,10 +2160,13 @@ TEST(function_symbols) {
     b.decls[over].mangled = true;
     s32 control = bindings_model_function_decl(&b, "control", bindings_model_function(&a, nullptr, false));
     b.decls[control].symbol = str("a\x01" "b");
+    s32 unprefixed = bindings_model_function_decl(&b, "unprefixed", bindings_model_function(&a, nullptr, false));
+    b.decls[unprefixed].label_unprefixed = true;
     bindings_model_name(&a, &b);
     CHECK_STR(bindings_model_skipped(&a, &b),
               "over: an overloadable function, which the library exports by a mangled name\n"
-              "control: its asm label is a string Rig's literals can't write\n");
+              "control: its asm label is a string Rig's literals can't write\n"
+              "unprefixed: its asm label doesn't start with '_', as every C symbol Rig calls on macOS does\n");
     CHECK_STR(bindings_model_body(&a, &b), "foo :: () -> s32 #foreign lib \"foo_v2\";\n"
                                            "context_ :: () #foreign lib \"ctx@\\\"v\\\\1\";\n"
                                            "same :: () #foreign lib;\n");

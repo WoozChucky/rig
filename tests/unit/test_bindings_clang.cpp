@@ -1120,37 +1120,63 @@ TEST(read_source_order) {
     arena_free(&a);
 }
 
-// A function's symbol, as clang names it for the linker: an asm label's
-// name, without the \1 clang marks it with; none for a function exported
-// by its C name; and an overloadable function's, which clang mangles, each
-// overload's, said mangled.
+// A function's symbol, as clang names it for the linker, for a Linux target
+// and macOS's, on any host: an asm label's name, without the \1 clang marks
+// it with; none for a function exported by its C name; and an overloadable
+// function's, which clang mangles, each overload's, said mangled. macOS's C
+// symbols start with a '_' that #foreign's string leaves out, and an asm
+// label is the whole symbol, so one without it names a function Rig can't
+// call, whatever its C name.
 TEST(read_function_symbols) {
-    Arena a = arena_make();
-    Bindings b = {};
-    bindings_test_read_ok(&a, "symbols",
-                          "int foo(int x) __asm__(\"foo_v2\");\n"
-                          "int plain(int x);\n"
-                          "int same(void) __asm__(\"same\");\n"
-                          "int __attribute__((overloadable)) over(int x);\n"
-                          "int __attribute__((overloadable)) over(float x);\n",
-                          &b);
-    const Bind_Decl *foo = bindings_test_decl(&b, DECL_FUNCTION, "foo");
-    CHECK_STR(foo->symbol, "foo_v2");
-    CHECK(!foo->mangled);
-    const Bind_Decl *plain = bindings_test_decl(&b, DECL_FUNCTION, "plain");
-    CHECK_STR(plain->symbol, "");
-    CHECK(!plain->mangled);
-    CHECK_STR(bindings_test_decl(&b, DECL_FUNCTION, "same")->symbol, "same");
-    s32 overloads = 0;
-    for (s64 i = 0; i < b.decls.count; i++) {
-        const Bind_Decl *d = &b.decls.data[i];
-        if (d->kind != DECL_FUNCTION || !string_eq(d->c_name, str("over"))) continue;
-        overloads++;
-        CHECK(d->mangled);
-        CHECK_STR(d->symbol, "");
+    struct Expected {
+        const char *name, *linux_symbol, *macos_symbol;
+        bool macos_unprefixed;
+    };
+    const Expected functions[] = {
+        {"foo", "foo_v2", "", true},
+        {"plain", "", "", false},
+        {"same", "same", "", true},
+        {"_lead", "", "", false},
+        {"under", "_under_v2", "under_v2", false},
+        {"bare", "_", "", true},
+        {"renamed", "renamed_real", "", true},
+    };
+    const bool targets[] = {false, true};
+    for (bool macos : targets) {
+        Arena a = arena_make();
+        Bindings b = {};
+        bindings_test_read_ok(&a, "symbols",
+                              "int foo(int x) __asm__(\"foo_v2\");\n"
+                              "int plain(int x);\n"
+                              "int same(void) __asm__(\"same\");\n"
+                              "int _lead(int x);\n"
+                              "int under(void) __asm__(\"_under_v2\");\n"
+                              "int bare(void) __asm__(\"_\");\n"
+                              "#pragma redefine_extname renamed renamed_real\n"
+                              "int renamed(int x);\n"
+                              "int __attribute__((overloadable)) over(int x);\n"
+                              "int __attribute__((overloadable)) over(float x);\n",
+                              &b, "-nostdlibinc",
+                              macos ? "--target=arm64-apple-macos14.0" : "--target=x86_64-pc-linux-gnu");
+        CHECK(b.symbol_prefix == macos);
+        for (const Expected &e : functions) {
+            const Bind_Decl *d = bindings_test_decl(&b, DECL_FUNCTION, e.name);
+            CHECK_STR(d->symbol, macos ? e.macos_symbol : e.linux_symbol);
+            CHECK(!d->mangled);
+            CHECK(d->label_unprefixed == (macos && e.macos_unprefixed));
+        }
+        s32 overloads = 0;
+        for (s64 i = 0; i < b.decls.count; i++) {
+            const Bind_Decl *d = &b.decls.data[i];
+            if (d->kind != DECL_FUNCTION || !string_eq(d->c_name, str("over"))) continue;
+            overloads++;
+            CHECK(d->mangled);
+            CHECK(!d->label_unprefixed);
+            CHECK_STR(d->symbol, "");
+        }
+        CHECK_EQ(overloads, 2);
+        arena_free(&a);
     }
-    CHECK_EQ(overloads, 2);
-    arena_free(&a);
 }
 
 // A header found by quotes or through -I is the header's own whole, though

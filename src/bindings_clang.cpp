@@ -1016,10 +1016,22 @@ static void clang_fill_function(Clang_Reader *r, s32 i) {
     // (an implicit one, which the parse visits), or an overloadable
     // function's mangled name, which C has no way to write. (A calling
     // convention's decorations, __vectorcall's on Windows, are another
-    // convention's, refused anyway.)
+    // convention's, refused anyway.) On macOS a C name's symbol, and a
+    // mangled one's, has a '_' before it, which rig adds to a #foreign
+    // symbol too, so it's left out here; a label is the whole symbol, so
+    // one without the '_', or that is only that, can't be a #foreign one.
     String mangling = clang_text(r, api->clang_Cursor_getMangling(c));
     if (mangling.count && mangling.data[0] == '\1') mangling = string_slice(mangling, 1, mangling.count - 1);
-    if (clang_has_child(r, c, CXCursor_AsmLabelAttr)) d->symbol = mangling;
+    bool labelled = clang_has_child(r, c, CXCursor_AsmLabelAttr);
+    if (r->out->symbol_prefix && mangling.count) {
+        if (mangling.count > 1 && mangling.data[0] == '_') {
+            mangling = string_slice(mangling, 1, mangling.count - 1);
+        } else if (labelled) {
+            d->label_unprefixed = true;
+            mangling = {};
+        }
+    }
+    if (labelled) d->symbol = mangling;
     else d->mangled = mangling.count && !string_eq(mangling, d->c_name);
     CXType result = api->clang_getResultType(type);
     d->result_spelling = clang_reason_spelling(r, clang_text(r, api->clang_getTypeSpelling(result)));
@@ -1519,11 +1531,13 @@ bool bindings_read_header(Arena *a, const Clang_Api *api, String header, Array<S
     // normalised triple has -windows (x86_64-pc-windows-msvc, MinGW's
     // x86_64-w64-windows-gnu and Cygwin's x86_64-pc-windows-cygnus), and
     // UEFI's has -uefi, whose C passes them as Windows' does; every other
-    // x86-64 target, Linux's among them, passes them as System V does.
+    // x86-64 target, Linux's among them, passes them as System V does. And
+    // whether its C symbols start with a '_', as Apple's do.
     CXTargetInfo target = api->clang_getTranslationUnitTargetInfo(tu);
     CXString triple = api->clang_TargetInfo_getTriple(target);
     const char *triple_text = api->clang_getCString(triple);
     out->system_v = !(triple_text && (strstr(triple_text, "-windows") || strstr(triple_text, "-uefi")));
+    out->symbol_prefix = triple_text && strstr(triple_text, "-apple-");
     api->clang_disposeString(triple);
     api->clang_TargetInfo_dispose(target);
 

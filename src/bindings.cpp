@@ -1300,6 +1300,9 @@ static String bindings_own_reason(Bindings_Namer *n, s32 i) {
         if (d->is_static_or_inline) return str("an inline function, which the library doesn't export");
         if (!d->c_calling_convention) return str("its calling convention isn't C's");
         if (d->mangled) return str("an overloadable function, which the library exports by a mangled name");
+        if (d->label_unprefixed) {
+            return str("its asm label doesn't start with '_', as every C symbol Rig calls on macOS does");
+        }
         if (d->symbol.count && !bindings_string_text(n->a, d->symbol, &text)) {
             return str("its asm label is a string Rig's literals can't write");
         }

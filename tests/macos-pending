@@ -7,35 +7,7 @@
 # built with what it writes.
 
 unit clang_api_missing
-unit read_function_symbols
 
-test tests/bindings/absolute_path
-test tests/bindings/anonymous_named
-test tests/bindings/anonymous_named_clash
-test tests/bindings/bitfield_split
-test tests/bindings/bitfield_split_aligned
-test tests/bindings/bitfield_widest
-test tests/bindings/bitfields
-test tests/bindings/empty_struct
-test tests/bindings/empty_struct_held
-test tests/bindings/enums
-test tests/bindings/enums_wide
-test tests/bindings/function_pointers
-test tests/bindings/functions
-test tests/bindings/macros
-test tests/bindings/names
-test tests/bindings/names_library
-test tests/bindings/names_tag_and_function
-test tests/bindings/numbers
-test tests/bindings/options
-test tests/bindings/options_type_kind
-test tests/bindings/options_type_size
-test tests/bindings/resource_headers
-test tests/bindings/structs
-test tests/bindings/unions_anonymous
-test tests/bindings/unnamed_bitfields
-test tests/bindings/unnamed_bitfields_align
-test tests/bindings/unnamed_bitfields_big
 test tests/libraries/bindings_per_platform
 test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields

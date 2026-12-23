@@ -375,6 +375,8 @@ struct Bind_Decl {
                                     // for its C name
     bool mangled;                   // DECL_FUNCTION: exported by a name clang mangles, as it does an
                                     // overloadable function's (__attribute__((overloadable)))
+    bool label_unprefixed;          // DECL_FUNCTION: its asm label lacks the '_' its target's C symbols
+                                    // start with (Bindings.symbol_prefix), so #foreign can't name it
     String result_spelling;         // DECL_FUNCTION: its result's type as C spells it, and its size in
     s64 result_size;                //   bytes, clang's, negative for a struct declared but not
                                     //   defined: for the type option's check (bindings_check)
@@ -417,6 +419,8 @@ struct Bindings {
     bool system_v;              // the target clang reads the header for passes records as System V
                                 // does (Linux's), not as Windows' C does: its by-value rules
                                 // (bindings_by_value_reason) follow the target, not the host
+    bool symbol_prefix;         // that target's C symbols start with a '_' (macOS's), which rig adds to
+                                // a #foreign symbol there, so the bindings leave it out
 };
 
 // Parses `header` with libclang (spec 10.10: -x c, -resource-dir
