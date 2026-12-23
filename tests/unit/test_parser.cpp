@@ -6573,15 +6573,17 @@ TEST(library_declarations) {
     Arena a = arena_make();
     Token_List *list = src("raylib :: #library \"lib/raylib\";\n"
                            "fast :: #library,dynamic \"lib/fast\";\n"
-                           "opengl :: #system_library \"opengl32\";\n");
+                           "opengl :: #system_library \"opengl32\";\n"
+                           "cocoa :: #system_framework \"Cocoa\";\n");
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_STR(messages(&a, &list->diag), "");
     CHECK_STR(ast_dump(&a, file),
               "(library raylib \"lib/raylib\")\n"
               "(library fast \"lib/fast\" dynamic)\n"
-              "(system_library opengl \"opengl32\")\n");
-    CHECK_EQ(file->globals.count, 3);
-    if (file->globals.count == 3) {
+              "(system_library opengl \"opengl32\")\n"
+              "(system_framework cocoa \"Cocoa\")\n");
+    CHECK_EQ(file->globals.count, 4);
+    if (file->globals.count == 4) {
         CHECK_EQ(file->globals[0]->kind, AST_LIBRARY);
         Ast_Library *raylib = (Ast_Library *)file->globals[0];
         CHECK_STR(raylib->name, "raylib");
@@ -6602,6 +6604,15 @@ TEST(library_declarations) {
         CHECK(opengl->is_system);
         CHECK(!opengl->is_dynamic);
         CHECK_STR(opengl->path, "opengl32");
+        CHECK(!opengl->is_framework);
+        // A framework is a system library too: always dynamic, never copied.
+        Ast_Library *cocoa = (Ast_Library *)file->globals[3];
+        CHECK_EQ(cocoa->kind, AST_LIBRARY);
+        CHECK(cocoa->is_framework);
+        CHECK(cocoa->is_system);
+        CHECK(!cocoa->is_dynamic);
+        CHECK_STR(cocoa->path, "Cocoa");
+        CHECK_EQ(cocoa->path_pos.col, 28);
     }
     token_list_free(list);
     arena_free(&a);
@@ -6678,6 +6689,18 @@ TEST(library_mistakes) {
     CHECK_STR(parse_src(&a, "y := #system_library \"m\";\n", &errors), "(broken y)\n");
     CHECK_STR(errors,
               "1:6: #system_library can only be at the top level, as in opengl :: #system_library \"opengl32\";\n");
+
+    // Each is said of #system_framework too, with its own example.
+    CHECK_STR(parse_src(&a, "x :: #system_framework;\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:23: expected a string after #system_framework, as in cocoa :: #system_framework \"Cocoa\";\n");
+    CHECK_STR(parse_src(&a, "x :: #system_framework,dynamic \"A\";\n", &errors), "(broken x)\n");
+    CHECK_STR(errors, "1:24: #system_framework takes no modifier: a framework is always linked dynamically\n");
+    CHECK_STR(parse_src(&a, "#system_framework \"A\";\n", &errors), "(broken)\n");
+    CHECK_STR(errors, "1:1: #system_framework needs a name, as in cocoa :: #system_framework \"Cocoa\";\n");
+    CHECK_STR(parse_src(&a, "main :: () { x :: #system_framework \"A\"; }\n", &errors),
+              "(proc main (params) (block (const x (error))))\n");
+    CHECK_STR(errors,
+              "1:19: #system_framework can only be at the top level, as in cocoa :: #system_framework \"Cocoa\";\n");
 
     // A missing ';' is said as after any declaration, and the library kept,
     // as a named import missing its ';' is.

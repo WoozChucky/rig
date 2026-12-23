@@ -371,12 +371,19 @@ static Arena interp_loaded_paths;
 // linker script, with no libNAME.so.N beside it to load instead:
 //   #run can't call 'f': foo's dynamic library /usr/lib/x86_64-linux-gnu/libfoo.so can't be loaded:
 //   it isn't an ELF file, and there's no libfoo.so.N beside it
-// (on one line). A macOS system library's SDK stub may name no file to
-// load (system_library_find):
+// (on one line). A macOS system library's or framework's SDK stub may name
+// no file to load (system_library_find):
 //   #run can't call 'f': foo's dynamic library SDK/usr/lib/libfoo.tbd names no file to load (it has
 //   no install-name)
+// and with no SDK there no stub was looked for, so the message is how to get
+// one (macos_sdk_message):
+//   #run can't call 'f': rig needs Apple's Command Line Tools to link on macOS; install them with
+//   xcode-select --install (xcrun said: ...)
 static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Library *library, String c_name,
                                  const Library_Files *files) {
+    if (library->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
+        return string_printf(a, "#run can't call '" STR_FMT "': " STR_FMT, STR_ARG(c_name), STR_ARG(host->sdk_error));
+    }
     if (files->dynamic_file.count && library->is_system && host->macos) {
         return string_printf(a,
                              "#run can't call '" STR_FMT "': " STR_FMT "'s dynamic library " STR_FMT
@@ -390,7 +397,9 @@ static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Li
                              STR_ARG(c_name), STR_ARG(library->name), STR_ARG(files->dynamic_file),
                              STR_ARG(files->looked.data[1]));
     }
-    String looked = library->is_system ? library_looked_text(a, host, files, true) : files->looked.data[1];
+    String looked = library->is_framework ? files->looked.data[0]
+                    : library->is_system  ? library_looked_text(a, host, files, true)
+                                          : files->looked.data[1];
     return string_printf(a,
                          "#run can't call '" STR_FMT "': " STR_FMT " has no dynamic library here (looked for " STR_FMT
                          ")",
@@ -400,7 +409,8 @@ static String interp_no_run_file(Arena *a, const Library_Host *host, const Ir_Li
 // Library `library`'s dynamic file, loaded into *loaded, for a call of the
 // C function c_name. The file is found as rig build finds it, by the
 // host's rules (library_find, library_host_rules) from the directory rig
-// runs in, or system_library_find for a system library: the one a #run
+// runs in, or system_library_find for a system library, or
+// system_framework_find for a framework: the one a #run
 // loads (Library_Files.run_file), which is a Linux system library's
 // libNAME.so.N where its libNAME.so is a linker script. It's loaded by its
 // absolute path (os_load_library: LoadLibraryExW with the altered search
@@ -420,7 +430,11 @@ static bool interp_load_library(Interp *in, Ir_Library *library, String c_name, 
     Library_Host host = library_host_rules(&scratch);
     Library_Files files = {};
     if (library->is_system) {
-        system_library_find(&scratch, &host, library->written_base, &files);
+        if (library->is_framework) {
+            system_framework_find(&scratch, &host, library->written_base, &files);
+        } else {
+            system_library_find(&scratch, &host, library->written_base, &files);
+        }
     } else {
         library_find(&scratch, &host, library->written_base, os_current_directory(&scratch), &files);
     }

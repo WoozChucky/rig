@@ -130,7 +130,7 @@ TEST(integer_constants_must_fit) {
 TEST(foreign_names_no_library) {
     Arena a = arena_make();
     CHECK_STR(check_errors(&a, "IDENT:f :: ( ) #foreign IDENT:foo ; | IDENT:main :: ( ) { }"),
-              "1:11: 'foo' isn't a library; declare one with #library or #system_library\n");
+              "1:11: 'foo' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     arena_free(&a);
 }
 
@@ -1889,7 +1889,7 @@ TEST(foreign_c_names) {
     CHECK_STR(check_source(&a,
                            "g :: () #foreign m \"\";\n"
                            "main :: () { }\n"),
-              "1:18: 'm' isn't a library; declare one with #library or #system_library\n"
+              "1:18: 'm' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
               "1:20: a foreign procedure's C name can't be empty\n");
     arena_free(&a);
 }
@@ -20610,11 +20610,11 @@ TEST(foreign_not_a_library) {
     // constant or a named import is said at the name.
     Arena a = arena_make();
     CHECK_STR(check_loaded(&a, "f :: () #foreign kernel;\nmain :: () {}\n", SYSTEM_NONE),
-              "1:18: 'kernel' isn't a library; declare one with #library or #system_library\n");
+              "1:18: 'kernel' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     CHECK_STR(check_loaded(&a, "N :: 3;\nf :: () #foreign N;\nmain :: () {}\n", SYSTEM_NONE),
-              "2:18: 'N' isn't a library; declare one with #library or #system_library\n");
+              "2:18: 'N' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     CHECK_STR(check_loaded(&a, "J :: #import \"Basic\";\nf :: () #foreign J;\nmain :: () {}\n", SYSTEM_NONE),
-              "2:18: 'J' isn't a library; declare one with #library or #system_library\n");
+              "2:18: 'J' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     arena_free(&a);
 }
 
@@ -20652,9 +20652,9 @@ TEST(library_scopes) {
                            "main :: () {}\n"
                            "#load \"sub/part.rig\";\n",
                            &tree),
-              "main.rig:4:25: 'own' isn't a library; declare one with #library or #system_library\n"
-              "main.rig:5:24: 'gl' isn't a library; declare one with #library or #system_library\n"
-              "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library or #system_library\n");
+              "main.rig:4:25: 'own' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
+              "main.rig:5:24: 'gl' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
+              "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     String absolute = replaced(&a, path_absolute(&a, os_current_directory(&a), dir, HOST_IS_WINDOWS), str("\\"), "/");
     const char *names[] = {"pub", "own", "mine"};
     for (s64 i = 0; i < 3; i++) {
@@ -20698,7 +20698,7 @@ TEST(library_through_a_named_import) {
               string_cstr(&a, string_printf(&a, "main.rig:2:21: 'A.greet' %smain.rig:2:33: 'A.greet' %s"
                                                 "main.rig:2:42: 'A.greet' %s"
                                                 "main.rig:3:18: 'greet' isn't a library; declare one with "
-                                                "#library or #system_library\n",
+                                                "#library, #system_library or, on macOS, #system_framework\n",
                                             said, said, said)));
     arena_free(&a);
 }
@@ -20769,6 +20769,53 @@ TEST(library_string_checks) {
               "6:22: a system library's name can't contain a zero byte\n"
               "7:22: a system library's name can't contain a zero byte\n"
               "8:22: 'GL/\\n' can't be a system library's name: it has a slash\n");
+    arena_free(&a);
+}
+
+TEST(framework_string_checks) {
+    // A framework's name is checked as a system library's is, when building
+    // for macOS.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "a :: #system_framework \"\";\n"
+                           "b :: #system_framework \"Core/Video\";\n"
+                           "c :: #system_framework \"Core\\0Video\";\n"
+                           "d :: #system_framework \"Core\\0/Video\";\n"
+                           "e :: #system_framework \"Cocoa\";\n"
+                           "main :: () {}\n",
+                           SYSTEM_MACOS),
+              "1:24: a framework's name can't be empty\n"
+              "2:24: 'Core/Video' can't be a framework's name: it has a slash\n"
+              "3:24: a framework's name can't contain a zero byte\n"
+              "4:24: a framework's name can't contain a zero byte\n");
+    arena_free(&a);
+}
+
+TEST(framework_is_macoss) {
+    // Only macOS has frameworks: building for another system, the one
+    // mistake is the declaration's, at its name, whatever its string. In a
+    // branch not taken, nothing is said.
+    Arena a = arena_make();
+    const char *alone = "cocoa :: #system_framework \"Cocoa\";\nbad :: #system_framework \"\";\nmain :: () {}\n";
+    const char *refused =
+        "1:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n"
+        "2:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n";
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_WINDOWS), refused);
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_LINUX), refused);
+    CHECK_STR(check_loaded(&a, alone, SYSTEM_MACOS), "2:26: a framework's name can't be empty\n");
+    const char *guarded = "#if OS == .MACOS { cocoa :: #system_framework \"Cocoa\"; }\nmain :: () {}\n";
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_WINDOWS), "");
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_LINUX), "");
+    CHECK_STR(check_loaded(&a, guarded, SYSTEM_MACOS), "");
+    // A #run that calls into a refused one doesn't run, so it says nothing
+    // more (had_errors).
+    CHECK_STR(check_loaded(&a,
+                           "cocoa :: #system_framework \"Cocoa\";\n"
+                           "f :: () -> s32 #foreign cocoa;\n"
+                           "X :: #run f();\n"
+                           "main :: () {}\n",
+                           SYSTEM_LINUX),
+              "1:1: #system_framework declares a framework of macOS; put it in an #if OS == .MACOS\n");
     arena_free(&a);
 }
 

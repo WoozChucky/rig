@@ -64,9 +64,10 @@ jobs:
   # all it does on Linux: the tests it can't pass there are listed in
   # tests/macos-pending, which both test programs read on macOS alone. A
   # listed test that fails is PENDING; one that passes, or a line naming
-  # no test, fails the run, so the list only shrinks. The debugger,
-  # network and raylib tests aren't required here. The runner has three
-  # cores to the Linux runner's many, so the suite takes longer.
+  # no test, fails the run, so the list only shrinks. The debugger and
+  # raylib tests are required here, the network ones aren't. The runner has
+  # a user logged in at its screen, so the raylib window opens on it, with
+  # macOS's own OpenGL. It has three cores to the Linux runner's many, so the suite takes longer.
   macos:
     runs-on: macos-15
     timeout-minutes: 90
@@ -99,6 +100,21 @@ jobs:
         if: steps.mbedtls.outputs.cache-hit == 'true'
         run: touch .build/mbedtls/stamp
 
+      # raylib's libraries, as prepare caches them on Linux. The runner's
+      # SDK isn't in the key: they're built for macOS 14 whichever it is.
+      # git diff fails the job when the committed raylib.h or LICENSE isn't
+      # the release's.
+      - name: Cache raylib
+        id: raylib
+        uses: actions/cache@v6
+        with:
+          path: modules/raylib/lib
+          key: raylib-6.2-macos-${{ hashFiles('scripts/get_raylib.sh', 'scripts/get_llvm.sh', 'modules/raylib/raylib.h', 'modules/raylib/LICENSE') }}
+
+      - name: Get raylib
+        if: steps.raylib.outputs.cache-hit != 'true'
+        run: scripts/get_raylib.sh && git diff --exit-code -- modules/raylib
+
       - name: Build
         run: ./build.sh
 
@@ -116,6 +132,7 @@ jobs:
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
+          RIG_RAYLIB_TESTS: required
         run: bin/run-tests
 
   # The same build's tests on a system with glibc's shared libraries

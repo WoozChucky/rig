@@ -1984,11 +1984,11 @@
 //
 // The program.
 // - #foreign's library is libc, the C runtime every program links, which
-//   is never looked up, or a library declared with #library or
-//   #system_library (spec 7.6), looked up from the procedure's file as a
+//   is never looked up, or a library declared with #library,
+//   #system_library or #system_framework (spec 7.6), looked up from the procedure's file as a
 //   value's name is, and set as Ast_Proc.library: anything else is
-//   "'kernel' isn't a library; declare one with #library or
-//   #system_library", at the name. A library's name is no value and no
+//   "'kernel' isn't a library; declare one with #library, #system_library
+//   or, on macOS, #system_framework", at the name. A library's name is no value and no
 //   type: "'raylib' is a library; it's named only after #foreign, as in
 //   InitWindow :: () #foreign raylib;", or, reached through a named
 //   import, "'R.raylib' is a library; #foreign names a module's library

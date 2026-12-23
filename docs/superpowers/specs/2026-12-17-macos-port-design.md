@@ -119,9 +119,9 @@ the branch is merged into `main` when the last part is in, and released as a who
 9. **raylib** (spec 10.11).
    - `scripts/get_raylib.sh` builds raylib 6.2 for macOS: GLFW on Cocoa, its Objective-C sources with the pinned clang,
      `libraylib.a` and `libraylib.dylib`.
-   - The module links Cocoa, IOKit, CoreVideo and OpenGL. macOS's system libraries of that kind are frameworks, which
+   - The module links Cocoa, IOKit, QuartzCore, CoreVideo and OpenGL. macOS's system libraries of that kind are frameworks, which
      the language can't name yet: a new directive, `#system_framework "NAME"`, valid only when building for macOS,
-     linked as `-framework NAME` (spec 7.6). raylib's window test passes on macOS CI, whose runners have a desktop
+     linked by the SDK's stub for it, as `-framework NAME` does (spec 7.6). raylib's window test passes on macOS CI, whose runners have a desktop
      session.
 10. **Release.**
     - `scripts/package_macos.sh`: `rig-macos-arm64.tar.gz`, with rig's debug information as

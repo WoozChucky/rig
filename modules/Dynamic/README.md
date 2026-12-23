@@ -1,6 +1,6 @@
 # Dynamic
 
-Dynamic loads shared libraries at run time, with the same names and the same signatures on Windows, Linux and macOS. A library a program declares with `#library` or `#system_library` (spec 7.6) is linked when it is built; Dynamic is for one it finds while it runs: a plugin, or a library the system may not have. It is written in Rig over the system's own calls: kernel32's `LoadLibraryW`, `GetProcAddress` and `FreeLibrary` on Windows, and the C library's `dlopen`, `dlsym` and `dlclose` on Linux and macOS. It ships with rig, so a program imports it by its name (spec 2.14), beside Basic, with `#import "Dynamic";`.
+Dynamic loads shared libraries at run time, with the same names and the same signatures on Windows, Linux and macOS. A library a program declares with `#library`, `#system_library` or `#system_framework` (spec 7.6) is linked when it is built; Dynamic is for one it finds while it runs: a plugin, or a library the system may not have. It is written in Rig over the system's own calls: kernel32's `LoadLibraryW`, `GetProcAddress` and `FreeLibrary` on Windows, and the C library's `dlopen`, `dlsym` and `dlclose` on Linux and macOS. It ships with rig, so a program imports it by its name (spec 2.14), beside Basic, with `#import "Dynamic";`.
 
 A library loaded here is a **C library**, a `.dll`, a `.so` or a `.dylib`, built by any tool that makes one. `rig build` makes executables only, so a plugin can't be written in Rig yet; this is the host's half, which loads a library and calls what it exports.
 

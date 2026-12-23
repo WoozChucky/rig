@@ -8,7 +8,8 @@
 // on Windows, lib/libraylib.a or lib/libraylib.so on Linux;
 // `opengl :: #system_library "opengl32";` is opengl32.dll in Windows'
 // system directory, or a libNAME.so (or libNAME.so.N) in one of the
-// directories glibc is looked for in on Linux. rig build finds every
+// directories glibc is looked for in on Linux; `cocoa :: #system_framework
+// "Cocoa";` is the stub macOS's SDK has of it. rig build finds every
 // library a program declares once the program has checked; a #run, in rig
 // check too, finds the one it calls into; rig check finds no other.
 //
@@ -41,7 +42,8 @@ struct Library_Host {
 // linux_directories.
 Library_Host library_host_rules(Arena *a);
 
-// A library's files, as library_find and system_library_find find them.
+// A library's files, as library_find, system_library_find and
+// system_framework_find find them.
 // Each path is absolute, in the host's form, for opening; `looked` names
 // them as messages do.
 struct Library_Files {
@@ -99,6 +101,14 @@ void library_find(Arena *a, const Library_Host *host, String written_base, Strin
 // why. *files is set whole.
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
 
+// A #system_framework NAME's file, on macOS, the one system with
+// frameworks: the SDK's stub of it, whole in `looked`,
+// host->sdk/System/Library/Frameworks/NAME.framework/NAME.tbd. It's always
+// dynamic, and its install name is what a #run loads, as a system
+// library's stub's is. Under another system's rules, or with no SDK, there
+// is none. *files is set whole.
+void system_framework_find(Arena *a, const Library_Host *host, String name, Library_Files *files);
+
 // The install name a text-based stub (.tbd) gives its library: the value
 // of the first `install-name:` key, quotes removed; empty without one.
 String tbd_install_name(String text);
@@ -107,7 +117,8 @@ String tbd_install_name(String text);
 // files->looked joined by "and" ("lib/raylib.lib and lib/raylib.dll"), and
 // for a Linux system library (`system` and Linux's rules) the directories
 // too: "libGLX.so and libGLX.so.N in D1, D2, ... and D5"; for a macOS one
-// the SDK's: "libz.tbd in SDK/usr/lib".
+// the SDK's: "libz.tbd in SDK/usr/lib". A framework's (`system` false) is
+// the stub's whole path.
 String library_looked_text(Arena *a, const Library_Host *host, const Library_Files *files, bool system);
 
 // One name a DLL exports, and whether it's data, which its import library

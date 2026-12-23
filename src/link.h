@@ -81,7 +81,7 @@ struct Link_Library {
                      // import library and links that) or .so; a system one's file. A copied library is
                      // copied from it
     bool dynamic;    // linked dynamically
-    bool system;     // a #system_library: never copied
+    bool system;     // a #system_library or a #system_framework: never copied
     String copy_as;  // the name it's copied next to the program as: STEM.dll on Windows, a .so's SONAME or
                      // else its file name on Linux; empty when it isn't copied (a static or system one)
 };

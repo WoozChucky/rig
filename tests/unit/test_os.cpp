@@ -2166,6 +2166,19 @@ TEST(os_loads_a_library) {
     const char *(*version)() = (const char *(*)())os_library_function(library, str("zlibVersion"));
     CHECK(version != nullptr);
     if (version) CHECK(version()[0] == '1');
+    // libz needs libSystem, which has strlen, and CoreGraphics needs
+    // CoreFoundation, which has CFRelease: neither is the library's own.
+    CHECK(os_library_function(library, str("strlen")) == nullptr);
+    const char *graphics = "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics";
+    CHECK(os_load_library(&a, str(graphics), &library, &error));
+    CHECK(os_library_function(library, str("CGColorSpaceCreateDeviceRGB")) != nullptr);
+    CHECK(os_library_function(library, str("CFRelease")) == nullptr);
+    // What a library re-exports is its own, as the linker has it: Cocoa,
+    // which has no function itself, re-exports AppKit, which has NSBeep,
+    // and AppKit in turn frameworks that bring CoreGraphics.
+    CHECK(os_load_library(&a, str("/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa"), &library, &error));
+    CHECK(os_library_function(library, str("NSBeep")) != nullptr);
+    CHECK(os_library_function(library, str("CGColorSpaceCreateDeviceRGB")) != nullptr);
 #else
     error = {};
     CHECK(os_load_library(&a, str("libm.so.6"), &library, &error));

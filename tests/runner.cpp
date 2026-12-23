@@ -391,9 +391,9 @@
 // bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then raylib (add_raylib_tests), the module that ships with rig (spec
-// 10.11). Its two committed bindings files,
-// modules/raylib/raylib_windows.rig and raylib_linux.rig, are written again
-// on either host, as the module's README says to, each for its own system
+// 10.11). Its three committed bindings files,
+// modules/raylib/raylib_windows.rig, raylib_linux.rig and raylib_macos.rig,
+// are written again on any host, as the module's README says to, each for its own system
 // with clang's --target (raylib_bindings_test): `RIG bindings RAYLIB_H -o
 // .build/tests/raylib/FILE --library raylib --options OPTIONS --
 // -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
@@ -417,8 +417,8 @@
 // to stderr. Then raylib_scope_test, reported as `raylib's system
 // libraries are the module's own`: `RIG check
 // .build/tests/raylib/scope.rig`, a program that imports raylib and names
-// the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
-// raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
+// the host's gdi32, X11 or Cocoa, must exit 1 and say the name is unknown.
+// Then raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
 // names raylib's`: the module's README's programs, checked, one using PI
 // with Basic and raylib imported, which must exit 1 and name both PIs, and
 // its fix, R.PI with raylib imported by name as well, which must check. On
@@ -440,12 +440,14 @@
 // .build/tests/raylib/NAME/KIND/NAME --quiet`, KIND static and then dynamic,
 // with --dynamic raylib, each directory emptied and made first: each must
 // print nothing and exit 0, leave beside the program no .dll or .so but,
-// with --dynamic raylib, raylib.dll or libraylib.so.620, and link to what it
-// should (on Windows the static program imports none but raylib.dll's six,
+// with --dynamic raylib, raylib.dll, libraylib.so.620 or libraylib.dylib,
+// and link to what it should (on Windows the static program imports none but raylib.dll's six,
 // the dynamic one raylib.dll, and besides it none but ucrtbase and kernel32;
 // on Linux the dynamic one needs libraylib.so.620 and the static one no
 // libraylib, and both need libGL.so.1 and libX11.so.6, which module.rig
-// declares). Each program, run by its absolute path, and `UNIT_TESTS
+// declares; on macOS both need its five frameworks, and only the dynamic
+// one @rpath/libraylib.dylib, and that one, moved elsewhere with its dylib,
+// runs as well). Each program, run by its absolute path, and `UNIT_TESTS
 // --interpret tests/raylib/NAME.rig` must print NAME.out, nothing on stderr,
 // and exit 0; each that doesn't is said, the others run all the same. With a
 // debugger script, NAME.gdb, NAME.lldb and NAME.cdb, both builds then run
@@ -453,7 +455,7 @@
 // the script's .expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. It draws on a software OpenGL, Mesa's llvmpipe, which each
+// bin/unit-tests. Except on macOS, it draws on a software OpenGL, Mesa's llvmpipe, which each
 // tests/raylib program's job asks for, for its own programs alone
 // (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
@@ -468,7 +470,9 @@
 // libX11 and libGL, found as rig finds a #system_library (spec 10.6); a
 // window also needs, on Linux, an X server, which DISPLAY names (Xvfb's
 // under xvfb-run, or WSLg's), and Mesa's libGLX_mesa.so.0 and
-// dri/swrast_dri.so, and on Windows Mesa's two files (display_unavailable).
+// dri/swrast_dri.so, on Windows Mesa's two files, and on macOS, where it
+// draws with the Mac's own OpenGL, a display that's awake
+// (display_unavailable).
 // Without them it's said as SKIP, with the reason (naming the get_raylib or
 // get_mesa script when it's their files that are missing), and counted,
 // unless RIG_RAYLIB_TESTS is "required", when it fails with that reason
@@ -1001,6 +1005,9 @@
 #else
 #include "../src/os_linux.cpp"
 #include "../src/lsp_os_linux.cpp"
+#ifdef __APPLE__
+#include <dlfcn.h>  // dlopen, for macos_displays_unavailable
+#endif
 #include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
 #endif
 #include "jobs.cpp"
@@ -11609,6 +11616,17 @@ static const char *RAYLIB_COPIED = "raylib.dll";
 // the system's and the C runtime's.
 static const char *RAYLIB_DLL_IMPORTS[] = {"gdi32.dll",   "winmm.dll",    "user32.dll",
                                            "shell32.dll", "ucrtbase.dll", "kernel32.dll"};
+#elif defined(__APPLE__)
+static const char *RAYLIB_FILES[] = {"libraylib.dylib", "libraylib.a"};
+static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
+static const char *RAYLIB_COPIED = "libraylib.dylib";
+// The frameworks module.rig declares, by the names libraylib.dylib and a
+// raylib program need them by.
+static const char *RAYLIB_FRAMEWORKS[] = {"/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+                                          "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit",
+                                          "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
+                                          "/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo",
+                                          "/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL"};
 #else
 static const char *RAYLIB_FILES[] = {"libraylib.so", "libraylib.a"};
 static const char *RAYLIB_SCRIPT = "scripts/get_raylib.sh";
@@ -11641,7 +11659,7 @@ static u64 le_u32(String bytes, u64 at) {
 
 // The zero-ended string at `at` in `bytes`, without its zero, or an empty
 // one past its end: a DLL's name in a PE file, a library's in an ELF one.
-static String zero_ended_string(String bytes, u64 at) {
+[[maybe_unused]] static String zero_ended_string(String bytes, u64 at) {
     if (at >= (u64)bytes.count) return {};
     s64 count = 0;
     while ((s64)at + count < bytes.count && bytes.data[at + count]) count++;
@@ -11718,6 +11736,50 @@ static bool pe_directories(Arena *a, String path, u32 *tls, u32 *load_config) {
 }
 
 #else
+#ifdef __APPLE__
+// The install name of the dylib at `path` ({} for a program, which has
+// none) and the libraries it needs, its own name not among them, as Apple's
+// otool lists them: -D prints "PATH:" and the install name on a line of its
+// own, and -L "PATH:" and then a line for each library, "\tNAME
+// (compatibility version ...)", a dylib's own name first. {}, or why otool
+// can't say, `what` being the file in the message.
+static String macho_libraries(Arena *a, String path, const char *what, String *install_name, Array<String> *needed) {
+    *install_name = {};
+    const char *options[] = {"-D", "-L"};
+    for (const char *option : options) {
+        Array<String> argv = {};
+        array_add(&argv, str("/usr/bin/otool"));
+        array_add(&argv, str(option));
+        array_add(&argv, path);
+        Process_Result r = {};
+        String why = {};
+        bool started = run(a, argv, {}, &r, &why);
+        array_free(&argv);
+        if (!started) return why;
+        if (r.exit_code != 0) {
+            return string_printf(a, "otool %s can't read %s: " STR_FMT, option, what, STR_ARG(r.err));
+        }
+        s64 at = 0, line = 0;
+        while (at < r.out.count) {
+            s64 end = at;
+            while (end < r.out.count && r.out.data[end] != '\n') end++;
+            String text = string_slice(r.out, at, end - at);
+            at = end + 1;
+            if (line++ == 0) continue;  // "PATH:"
+            if (option[1] == 'D') {
+                *install_name = text;
+                continue;
+            }
+            if (!starts_with(text, "\t")) continue;
+            s64 name_end = 1;
+            while (name_end < text.count && text.data[name_end] != ' ') name_end++;
+            String name = string_slice(text, 1, name_end - 1);
+            if (!string_eq(name, *install_name)) array_add(needed, name);
+        }
+    }
+    return {};
+}
+#else
 // The SONAME and the NEEDED names of the ELF file at `path`, a 64-bit
 // little-endian one (x86-64's), in *soname ({} without one) and *needed,
 // in the dynamic section's order: as src/library.cpp's elf_soname reads the
@@ -11789,11 +11851,12 @@ static String read_elf_names(Arena *a, String path, const char *what, String *so
     if (elf_dynamic_names(a, path, soname, needed)) return {};
     return string_printf(a, "%s can't be read as a 64-bit ELF file with a dynamic section", what);
 }
+#endif
 
 // The directories glibc is looked for in, those of src/link.cpp's
 // linux_libc_candidates (spec 10.6), where #system_library looks.
-static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib",
-                                                   "/lib/x86_64-linux-gnu", "/lib64"};
+[[maybe_unused]] static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {
+    "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64"};
 
 // Whether the library NAME is in one of the `count` `directories` as rig's
 // #system_library finds it (src/library.h's system_library_find):
@@ -11907,7 +11970,8 @@ static String mesa_unavailable_test(Arena *a) {
 // checkout has only once scripts/get_raylib.bat or get_raylib.sh has built
 // them, and the message names that script; and on Linux, a system without
 // libX11 or libGL, as CI's debian:stable-slim run is, which a static
-// raylib links (module.rig's #system_library) and a window loads.
+// raylib links (module.rig's #system_library) and a window loads. macOS has
+// the frameworks always.
 static String raylib_unavailable(Arena *a) {
     String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
     for (const char *file : RAYLIB_FILES) {
@@ -11915,7 +11979,7 @@ static String raylib_unavailable(Arena *a) {
             return string_printf(a, "modules/raylib/lib has no %s; run %s", file, RAYLIB_SCRIPT);
         }
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     const char *systems[] = {"X11", "GL"};
     for (const char *name : systems) {
         if (!system_library_here(a, name, SYSTEM_LIBRARY_DIRECTORIES, count_of(SYSTEM_LIBRARY_DIRECTORIES))) {
@@ -11935,6 +11999,83 @@ static String raylib_unavailable(Arena *a) {
 // raylib_program_test copies them on either when it's given a directory.
 static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 
+#ifdef __APPLE__
+// Why no window can open on a Mac with `count` displays, asleep[i] whether
+// each is asleep, or {} when one can: GLFW's InitWindow looks for a monitor
+// and passes over a display that's asleep, so with none awake it fails. An
+// SSH session has the displays of the user logged in at the screen, locked
+// or not, and none with nobody logged in.
+static String displays_unavailable(const bool *asleep, s64 count) {
+    if (!count) return str("there's no display here: a window needs a user logged in at the Mac's screen");
+    for (s64 i = 0; i < count; i++) {
+        if (!asleep[i]) return {};
+    }
+    return str("every display is asleep; wake one and run the tests again, or set RIG_RAYLIB_TESTS=required, "
+               "which wakes it");
+}
+
+// displays_unavailable's own check: no display, and every one asleep, are
+// each said, and one awake is enough, whichever it is.
+static String displays_unavailable_test() {
+    bool asleep[] = {true, true}, second[] = {true, false}, first[] = {false, true};
+    if (!starts_with(displays_unavailable(asleep, 0), "there's no display here")) {
+        return str("no display isn't said");
+    }
+    for (s64 count = 1; count <= 2; count++) {
+        if (!starts_with(displays_unavailable(asleep, count), "every display is asleep")) {
+            return str("displays that are all asleep aren't said");
+        }
+    }
+    if (displays_unavailable(first, 1).count) return str("one display, awake, isn't enough");
+    if (displays_unavailable(first, 2).count) return str("the first of two displays awake isn't enough");
+    if (displays_unavailable(second, 2).count) return str("the second of two displays awake isn't enough");
+    return {};
+}
+
+// displays_unavailable of this Mac's displays as they are, asked of
+// CoreGraphics, which is loaded here since the runner links only libSystem.
+static String macos_displays_now(Arena *a) {
+    void *graphics = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+    if (!graphics) return string_printf(a, "CoreGraphics can't be loaded: %s", dlerror());
+    auto online = (s32 (*)(u32, u32 *, u32 *))dlsym(graphics, "CGGetOnlineDisplayList");
+    auto is_asleep = (u32 (*)(u32))dlsym(graphics, "CGDisplayIsAsleep");
+    if (!online || !is_asleep) return str("CoreGraphics has no CGGetOnlineDisplayList or CGDisplayIsAsleep");
+    u32 displays[16] = {}, count = 0;
+    s32 error = online(16, displays, &count);
+    if (error) {
+        return string_printf(a,
+                             "CGGetOnlineDisplayList failed with %d; a window needs a user logged in at the Mac's "
+                             "screen",
+                             error);
+    }
+    bool asleep[16] = {};
+    for (u32 i = 0; i < count; i++) asleep[i] = is_asleep(displays[i]) != 0;
+    return displays_unavailable(asleep, count);
+}
+
+// macos_displays_now's answer; but when the raylib programs are required
+// (raylib_required) and no display is awake, only once caffeinate has been
+// asked to wake them, as a key press would, and has had 2 seconds to. It's
+// done here, just before the window, as a locked Mac turns its display off
+// again 30 seconds later whatever caffeinate was asked for, so a display
+// woken before the tests start is asleep by the time the window opens.
+static String macos_displays_unavailable(Arena *a) {
+    String why = macos_displays_now(a);
+    if (!why.count || !raylib_required()) return why;
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/caffeinate"));
+    array_add(&argv, str("-u"));
+    array_add(&argv, str("-t"));
+    array_add(&argv, str("2"));
+    Process_Result woken = {};
+    String failed = {};
+    bool started = run(a, argv, {}, &woken, &failed);
+    array_free(&argv);
+    if (!started) return string_printf(a, STR_FMT " (" STR_FMT ")", STR_ARG(why), STR_ARG(failed));
+    return macos_displays_now(a);
+}
+#endif
+
 // Why a raylib program that opens a window can't open it here, or {} when
 // it can, once raylib_unavailable has found nothing missing. On Linux the
 // window needs an X server, which a non-empty DISPLAY names: Xvfb's under
@@ -11947,7 +12088,8 @@ static const char *MESA_FILES[] = {"opengl32.dll", "libgallium_wgl.dll"};
 // directory, the checkout's root, as get_mesa.bat's default is: *mesa is
 // then that directory, absolute, from which raylib_program_test copies them
 // beside the program, so the window draws on the CPU however the machine's
-// own OpenGL is, or whether it has one.
+// own OpenGL is, or whether it has one. On macOS, which draws with its own
+// OpenGL, it needs a display that's awake (displays_unavailable).
 static String display_unavailable(Arena *a, String *mesa) {
     *mesa = {};
 #ifdef _WIN32
@@ -11960,6 +12102,8 @@ static String display_unavailable(Arena *a, String *mesa) {
         }
     }
     *mesa = dir;
+#elif defined(__APPLE__)
+    return macos_displays_unavailable(a);
 #else
     const char *display = getenv("DISPLAY");
     if (!display || !*display) return str("DISPLAY isn't set; run the tests under xvfb-run");
@@ -12020,13 +12164,30 @@ static String linked_names_test(Arena *a, Array<String> names, const char *what,
 // links to a library not among the `count` of `allowed`, or doesn't link
 // to each of the first `required` of them, or can't be read: the DLLs a PE
 // file imports (imported_dlls), an ELF file's NEEDED (elf_dynamic_names).
-// With `soname`, the ELF file's SONAME must be it. {} when none of that.
+// With `soname`, the ELF file's SONAME must be it. On macOS the names are
+// otool's (macho_libraries), `soname` is the dylib's install name, and any
+// other library of the system's is allowed, since Cocoa brings more, which
+// ones being the SDK's to say. {} when none of that.
 static String links_test(Arena *a, String path, const char *what, const char *const *allowed, s64 count,
                          s64 required, [[maybe_unused]] const char *soname) {
     Array<String> names = {};
     String why = {};
 #ifdef _WIN32
     if (!imported_dlls(a, path, &names)) why = string_printf(a, "%s can't be read as a 64-bit Windows program", what);
+#elif defined(__APPLE__)
+    String install_name = {};
+    Array<String> needed = {};
+    why = macho_libraries(a, path, what, &install_name, &needed);
+    if (!why.count && soname && !string_eq(install_name, str(soname))) {
+        why = string_printf(a, "%s's install name is \"" STR_FMT "\", expected \"%s\"", what, STR_ARG(install_name),
+                            soname);
+    }
+    for (s64 i = 0; i < needed.count; i++) {
+        bool named = !starts_with(needed[i], "/System/Library/Frameworks/") && !starts_with(needed[i], "/usr/lib/");
+        for (s64 k = 0; k < count; k++) named = named || string_eq(needed[i], str(allowed[k]));
+        if (named) array_add(&names, needed[i]);
+    }
+    array_free(&needed);
 #else
     String its_soname = {};
     why = read_elf_names(a, path, what, &its_soname, &names);
@@ -12046,12 +12207,18 @@ static String links_test(Arena *a, String path, const char *what, const char *co
 // Windows SDK (spec 10.6), opengl32.dll being loaded by GLFW when a window
 // opens; on Linux libraylib.so's SONAME is libraylib.so.620, and it needs
 // exactly libX11.so.6, libm.so.6 and libc.so.6, libGL being loaded the same
-// way. {} when that holds, otherwise why not.
+// way; on macOS libraylib.dylib's install name is @rpath/libraylib.dylib,
+// and it needs the five frameworks module.rig declares, and besides them
+// only the system's. {} when that holds, otherwise why not.
 static String raylib_library_test(Arena *a) {
     String lib = path_join(a, path_join(a, rig_modules, str("raylib")), str("lib"));
 #ifdef _WIN32
     return links_test(a, path_join(a, lib, str("raylib.dll")), "modules/raylib/lib/raylib.dll", RAYLIB_DLL_IMPORTS,
                       count_of(RAYLIB_DLL_IMPORTS), count_of(RAYLIB_DLL_IMPORTS), nullptr);
+#elif defined(__APPLE__)
+    return links_test(a, path_join(a, lib, str("libraylib.dylib")), "modules/raylib/lib/libraylib.dylib",
+                      RAYLIB_FRAMEWORKS, count_of(RAYLIB_FRAMEWORKS), count_of(RAYLIB_FRAMEWORKS),
+                      "@rpath/libraylib.dylib");
 #else
     const char *system[] = {"libX11.so.6", "libm.so.6", "libc.so.6"};
     return links_test(a, path_join(a, lib, str("libraylib.so")), "modules/raylib/lib/libraylib.so", system,
@@ -12068,13 +12235,22 @@ static String raylib_library_test(Arena *a) {
 // --dynamic raylib libraylib.so.620; either way it needs libGL.so.1 and
 // libX11.so.6, as every system library module.rig declares is named (spec
 // 10.11), though the program calls neither itself. Other names are
-// allowed: only libraylib.so's own are pinned (raylib_library_test).
+// allowed: only libraylib.so's own are pinned (raylib_library_test). macOS:
+// either way it needs the five frameworks, as module.rig declares them, and
+// linked statically no library but the system's, with --dynamic raylib
+// @rpath/libraylib.dylib too.
 static String raylib_program_links_test(Arena *a, String program, const char *what, bool dynamic) {
 #ifdef _WIN32
     // raylib.dll first: the one of them the program must import.
     const char *shared[] = {"raylib.dll", "ucrtbase.dll", "kernel32.dll"};
     if (!dynamic) return links_test(a, program, what, RAYLIB_DLL_IMPORTS, count_of(RAYLIB_DLL_IMPORTS), 0, nullptr);
     return links_test(a, program, what, shared, count_of(shared), 1, nullptr);
+#elif defined(__APPLE__)
+    const char *names[count_of(RAYLIB_FRAMEWORKS) + 1] = {};
+    for (s64 i = 0; i < count_of(RAYLIB_FRAMEWORKS); i++) names[i] = RAYLIB_FRAMEWORKS[i];
+    names[count_of(RAYLIB_FRAMEWORKS)] = "@rpath/libraylib.dylib";
+    s64 count = count_of(RAYLIB_FRAMEWORKS) + (dynamic ? 1 : 0);
+    return links_test(a, program, what, names, count, count, nullptr);
 #else
     String soname = {};
     Array<String> names = {};
@@ -12103,6 +12279,43 @@ static String with_failure(Arena *a, String list, String why) {
     return string_printf(a, STR_FMT "\n  " STR_FMT, STR_ARG(list), STR_ARG(why));
 }
 
+#ifdef __APPLE__
+// The --dynamic raylib build in `dir`, the program `name` and
+// libraylib.dylib, copied into `moved`, emptied first, and run from /: it
+// must print `expected`, since it finds the dylib beside itself
+// (@executable_path), not where it was built, nor in the current directory.
+// `dir`'s own dylib is away while it runs, so that one can't be the one
+// found, and is put back after, for the debugger's run of that build.
+static String moved_program_test(Arena *a, String dir, String moved, const char *name, String expected) {
+    os_remove_tree(moved);
+    if (!os_make_directories(moved)) {
+        return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(moved), STR_ARG(os_error_message(a)));
+    }
+    String files[] = {str(name), str(RAYLIB_COPIED)};
+    for (String file : files) {
+        if (!copy_program(a, path_join(a, dir, file), path_join(a, moved, file))) {
+            return string_printf(a, "couldn't copy " STR_FMT " to " STR_FMT ": " STR_FMT, STR_ARG(file), STR_ARG(moved),
+                                 STR_ARG(os_error_message(a)));
+        }
+    }
+    Array<String> argv = {};
+    array_add(&argv, path_absolute(a, os_current_directory(a), path_join(a, moved, files[0]), HOST_IS_WINDOWS));
+    Process_Result ran = {};
+    String why = {};
+    String built = path_join(a, dir, files[1]);
+    os_remove_tree(built);
+    if (os_file_exists(built)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(built));
+    bool started = run(a, argv, str("/"), &ran, &why);
+    array_free(&argv);
+    if (!copy_program(a, path_join(a, moved, files[1]), built)) {
+        return string_printf(a, "couldn't put " STR_FMT " back: " STR_FMT, STR_ARG(built),
+                             STR_ARG(os_error_message(a)));
+    }
+    if (!started) return why;
+    return expect_result(a, "the --dynamic raylib program, moved,", &ran, 0, expected, {});
+}
+#endif
+
 // A raylib program, tests/raylib/NAME.rig, once raylib_unavailable (and,
 // for a window, display_unavailable) has found nothing missing. raylib's
 // own library is read first (raylib_library_test). Then rig check of the
@@ -12122,7 +12335,8 @@ static String with_failure(Arena *a, String list, String why) {
 // Windows, they're copied next to the program; and the program, run by its
 // absolute path, so only its own directory can hold its libraries, must
 // print NAME.out, nothing on stderr, and exit 0, within TIMEOUT, so a
-// window that hangs fails.
+// window that hangs fails. On macOS the --dynamic raylib program must print
+// the same moved to another directory with its dylib (moved_program_test).
 //
 // Unless the program opens a window (`window`), `UNIT_TESTS --interpret
 // tests/raylib/NAME.rig` must print the same, its #run and main calling
@@ -12130,7 +12344,8 @@ static String with_failure(Arena *a, String list, String why) {
 // bin/unit-tests, beside which, on Windows, there's no Mesa. A run that
 // went wrong doesn't stop the others, as each run should print the same,
 // so each one's difference is said, and a build or check that fails after
-// it is said below it. With a debugger script, NAME.gdb and NAME.cdb, once
+// it is said below it. With debugger scripts, NAME.gdb, NAME.lldb and
+// NAME.cdb, once
 // every run has printed NAME.out, each build then runs under the host's
 // debugger, what it prints held to the script's .expect, as a tests/debug
 // program's is (run_under_debugger).
@@ -12261,6 +12476,12 @@ static String raylib_program_test(Arena *a, String rig, String unit_tests, const
         } else {
             programs[k] = executable;
         }
+#ifdef __APPLE__
+        if (dynamic) {
+            why = moved_program_test(a, dir, string_printf(a, ".build/tests/raylib/%s/moved", name), name, expected);
+            if (why.count) wrong = with_failure(a, wrong, why);
+        }
+#endif
     }
 
     // Interpreted, in INTERPRETED_TIMEOUT, as case_interpreted_test runs a
@@ -12358,7 +12579,8 @@ static String bench_test(Arena *a, String rig) {
 
 // raylib's system libraries are module.rig's own, #scope_module (spec
 // 10.11), so a program that imports raylib doesn't see them: `RIG check
-// .build/tests/raylib/scope.rig`, a program naming the host's gdi32 or X11
+// .build/tests/raylib/scope.rig`, a program naming the host's gdi32, X11 or
+// Cocoa
 // after #import "raylib", must exit 1 and say that name is unknown. A
 // check needs no library's files, so this runs whatever raylib_unavailable
 // says. {} when it does, otherwise why not.
@@ -12367,7 +12589,7 @@ static String raylib_scope_test(Arena *a, String rig) {
     if (!os_make_directories(dir)) {
         return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
     }
-    const char *name = HOST_IS_WINDOWS ? "gdi32" : "X11";
+    const char *name = HOST_IS_WINDOWS ? "gdi32" : HOST_IS_MACOS ? "Cocoa" : "X11";
     String source = path_join(a, dir, str("scope.rig"));
     String text = string_printf(a, "#import \"raylib\";\n\nmain :: () {\n    x := %s;\n}\n", name);
     if (!os_write_file(source, text)) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
@@ -12403,7 +12625,9 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     const char *clash_text = "#import \"Basic\";\n#import \"raylib\";\n\nmain :: () {\n"
                              "    angle: float32 = PI / 4;\n    print(\"{}\\n\", angle);\n}\n";
     if (!os_write_file(clash, str(clash_text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(clash));
-    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig" : "raylib_linux.rig";
+    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig"
+                           : HOST_IS_MACOS ? "raylib_macos.rig"
+                                           : "raylib_linux.rig";
     String expected = string_printf(a,
                                     STR_FMT ":5:22: error: 'PI' is both Basic's (at @MODULES@/Basic/math.rig:110:1) "
                                             "and raylib's (at @MODULES@/raylib/%s:28:1); import one by name, as in "
@@ -12444,13 +12668,16 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
 // with its driver, which reads neither of Mesa's. On both,
 // MESA_SHADER_CACHE_DISABLE=true, as Mesa otherwise keeps the shaders it
 // compiled on disk, on Linux in the user's ~/.cache, which no test writes.
-// They end with the job, so no other test's programs get them.
-static void raylib_variables_set(Arena *a) {
+// They end with the job, so no other test's programs get them. macOS has no
+// Mesa, and none is set there.
+static void raylib_variables_set([[maybe_unused]] Arena *a) {
+#ifndef __APPLE__
     variable_set(a, "GALLIUM_DRIVER", "llvmpipe");
     variable_set(a, "MESA_SHADER_CACHE_DISABLE", "true");
 #ifndef _WIN32
     variable_set(a, "LIBGL_ALWAYS_SOFTWARE", "1");
     variable_set(a, "__GLX_VENDOR_LIBRARY_NAME", "mesa");
+#endif
 #endif
 }
 
@@ -12508,6 +12735,9 @@ static void add_raylib_tests(Job_List *list) {
     add_test(list, "modules/raylib/raylib_linux.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
         job_report(job, raylib_bindings_test(a, runner_rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"));
     });
+    add_test(list, "modules/raylib/raylib_macos.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
+        job_report(job, raylib_bindings_test(a, runner_rig, "raylib_macos.rig", "arm64-apple-macos14.0"));
+    });
     add_test(list, "examples/'s programs check", "raylib",
              [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
     add_test(list, "bench/'s programs check", "raylib",
@@ -12521,6 +12751,10 @@ static void add_raylib_tests(Job_List *list) {
              [](Job *job, Arena *a) { job_report(job, system_library_here_test(a)); });
     add_test(list, "Mesa is libGLX_mesa.so.0 and dri/swrast_dri.so", "raylib",
              [](Job *job, Arena *a) { job_report(job, mesa_unavailable_test(a)); });
+#endif
+#ifdef __APPLE__
+    add_test(list, "a raylib window needs a display that's awake", "raylib",
+             [](Job *job, Arena *) { job_report(job, displays_unavailable_test()); });
 #endif
     for (const Raylib_Program &program : RAYLIB_PROGRAMS) {
         add_test(list, string_printf(&runner_arena, "tests/raylib/%s", program.name), "raylib",

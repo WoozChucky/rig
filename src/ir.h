@@ -674,7 +674,8 @@ struct Ir_Library {
     String written_base;  // Ast_Library.written_base: its path as messages show it, joined to the
                           // declaring file's, without an extension (lib/raylib); a system library's
                           // name (opengl32)
-    bool is_system;       // #system_library
+    bool is_system;       // #system_library, or #system_framework
+    bool is_framework;    // #system_framework
 };
 
 // A file of the program, for a debugger: how to find it, and whether the

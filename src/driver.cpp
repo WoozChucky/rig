@@ -23,8 +23,8 @@
 // an ordinary program has checked with no errors, rig build stops if its
 // executable's path is a directory already (exit 1), only a directory
 // itself: a link to one is left to the linker. Then it finds the files of
-// every C library the program declares (#library, #system_library: spec 7.6)
-// and chooses each static or dynamic, --dynamic asking for dynamic ones
+// every C library the program declares (#library, #system_library,
+// #system_framework: spec 7.6) and chooses each static or dynamic, --dynamic asking for dynamic ones
 // (choose_linking), and stops when one isn't found or its dynamic file can't
 // be linked as it is (a diagnostic), a --dynamic word is a mistake, or two
 // libraries would be copied as one name (exit 1). It stops there too when a
@@ -601,13 +601,14 @@ static String dynamic_choice_shown(Arena *a, Dynamic_Words dynamic, String scope
 //
 // Every library the checked program declares in the files it read, in
 // its taken branches, used or not, is looked for (library_find,
-// system_library_find), from the directory rig runs in: its static file
+// system_library_find, system_framework_find), from the directory rig runs in: its static file
 // may serve #foreign libc procedures, and its module declares what its C
 // needs of the system. One not found is a diagnostic in d at its string:
 //   there's no library 'lib/raylib' (looked for lib/raylib.lib and lib/raylib.dll)
 //   there's no dynamic library 'lib/fast' (looked for lib/fast.dll); #library,dynamic links only a dynamic one
 //   there's no library 'lib/raylib': lib/raylib.lib is an import library, and lib/raylib.dll isn't there
 //   there's no system library 'opengl33' (looked for C:\WINDOWS\system32\opengl33.dll)
+//   there's no system framework 'Coco' (looked for SDK/System/Library/Frameworks/Coco.framework/Coco.tbd)
 // and then nothing more is chosen. Under Linux's rules a libBASE.so that
 // isn't ELF is no dynamic file (library_find), and the messages say so:
 //   there's no library 'lib/greet': lib/libgreet.so isn't an ELF shared library, and lib/libgreet.a isn't there
@@ -676,14 +677,20 @@ bool choose_linking(Arena *a, Ast_File *tree, Diagnostics *d, const Library_Host
         l.decl = (Ast_Library *)declarations[i];
         l.scope = scope_name(tree, l.decl->pos.file);
         Library_Files *f = &l.files;
+        const char *kind = l.decl->is_framework ? "framework" : "library";
         if (l.decl->is_system && host->macos && !host->sdk.count && host->sdk_error.count) {
-            diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "': " STR_FMT,
+            diag_error(d, l.decl->path_pos, "there's no system %s '" STR_FMT "': " STR_FMT, kind,
                        STR_ARG(l.decl->path), STR_ARG(host->sdk_error));
         } else if (l.decl->is_system) {
-            system_library_find(a, host, l.decl->path, f);
+            if (l.decl->is_framework) {
+                system_framework_find(a, host, l.decl->path, f);
+            } else {
+                system_library_find(a, host, l.decl->path, f);
+            }
             if (!f->dynamic_file.count) {
-                diag_error(d, l.decl->path_pos, "there's no system library '" STR_FMT "' (looked for " STR_FMT ")",
-                           STR_ARG(l.decl->path), STR_ARG(library_looked_text(a, host, f, true)));
+                diag_error(d, l.decl->path_pos, "there's no system %s '" STR_FMT "' (looked for " STR_FMT ")", kind,
+                           STR_ARG(l.decl->path),
+                           STR_ARG(library_looked_text(a, host, f, !l.decl->is_framework)));
             }
         } else {
             library_find(a, host, l.decl->written_base, current, f);

@@ -130,8 +130,8 @@ TEST(macos_link_command) {
 static Link_Library link_library(const char *file, bool dynamic, bool system, const char *copy_as);
 
 TEST(macos_link_command_libraries) {
-    // A static library, a system library's stub and a dylib copied beside
-    // the program, each by its path in order, then libSystem, then the
+    // A static library, a system library's stub, a framework's and a dylib
+    // copied beside the program, each by its path in order, then libSystem, then the
     // rpath that finds the copy.
     Arena a = arena_make();
     Array<String> objects = strings({".build/hello.o"});
@@ -139,11 +139,13 @@ TEST(macos_link_command_libraries) {
     Array<Link_Library> libraries = {};
     array_add(&libraries, link_library("lib/libgreet.a", false, false, ""));
     array_add(&libraries, link_library("/SDK/usr/lib/libz.tbd", true, true, ""));
+    array_add(&libraries, link_library("/SDK/System/Library/Frameworks/A.framework/A.tbd", true, true, ""));
     array_add(&libraries, link_library("lib/libfast.dylib", true, false, "libfast.dylib"));
     Array<String> argv = link_command_macos(&a, files, str("/SDK"), str("14.5"), objects, libraries, str("hello"));
     CHECK_STR(joined(&a, argv),
               "[/opt/rig/bin/ld64.lld][-arch][arm64][-platform_version][macos][14.0][14.5][-syslibroot][/SDK][-o]"
-              "[hello][.build/hello.o][lib/libgreet.a][/SDK/usr/lib/libz.tbd][lib/libfast.dylib][-lSystem][-rpath]"
+              "[hello][.build/hello.o][lib/libgreet.a][/SDK/usr/lib/libz.tbd]"
+              "[/SDK/System/Library/Frameworks/A.framework/A.tbd][lib/libfast.dylib][-lSystem][-rpath]"
               "[@executable_path]");
     array_free(&argv);
     array_free(&libraries);

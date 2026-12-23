@@ -805,9 +805,12 @@ static void dump_bare(Array<u8> *buffer, Ast *node) {
         break;
     case AST_LIBRARY: {
         // (library raylib "lib/raylib"), (library fast "lib/fast" dynamic)
-        // for #library,dynamic, (system_library opengl "opengl32").
+        // for #library,dynamic, (system_library opengl "opengl32"),
+        // (system_framework cocoa "Cocoa").
         Ast_Library *library = (Ast_Library *)node;
-        out(buffer, library->is_system ? "(system_library " : "(library ");
+        out(buffer, library->is_framework ? "(system_framework "
+                    : library->is_system  ? "(system_library "
+                                          : "(library ");
         out(buffer, library->name);
         out(buffer, " ");
         out_quoted(buffer, library->path);

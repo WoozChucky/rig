@@ -20,7 +20,7 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/event.h>    // kqueue, for os_signal_when_parent_ends
-#include <mach-o/dyld.h>  // _NSGetExecutablePath, and the images os_library_function looks through
+#include <mach-o/dyld.h>  // _NSGetExecutablePath
 #include <xlocale.h>      // locale_t, newlocale, uselocale, strerror_l: <locale.h> has them on Linux
 #include <limits.h>       // MB_LEN_MAX, for os_fold_case
 #include <wchar.h>        // mbrtowc_l, wcrtomb_l, for os_fold_case
@@ -1557,9 +1557,15 @@ void os_c_locale_reset() {
 // says already, is left out. The sentence is made in the "C" locale's
 // words: dlerror translates it by the thread's LC_MESSAGES, the program's
 // during a run (spec 10.8). dlopen itself runs in the thread's locale, as
-// it runs the library's constructors, the program's code.
+// it runs the library's constructors, the program's code. macOS's
+// RTLD_FIRST is for os_library_function.
 bool os_load_library(Arena *a, String path, void **library, String *error) {
-    *library = dlopen(string_cstr(a, path), RTLD_NOW | RTLD_LOCAL);
+#ifdef __APPLE__
+    int mode = RTLD_NOW | RTLD_LOCAL | RTLD_FIRST;
+#else
+    int mode = RTLD_NOW | RTLD_LOCAL;
+#endif
+    *library = dlopen(string_cstr(a, path), mode);
     if (!*library) {
         locale_t c_locale = os_compiler_c_locale();
         locale_t was = c_locale ? uselocale(c_locale) : (locale_t)0;
@@ -1583,32 +1589,22 @@ bool os_load_library(Arena *a, String path, void **library, String *error) {
 // a struct link_map *, kept here as a void *: <link.h>, which declares it,
 // is a name src/ has a file of its own by.
 //
-// macOS has neither dlinfo nor dladdr1: there the file holding the symbol,
-// as dladdr gives it (its Mach-O header's address), is compared with the
-// handle's, found among the loaded images as the one whose name dlopen,
-// asked not to load anything (RTLD_NOLOAD), answers with the same handle.
+// macOS needs none of that: dlsym on a handle opened with RTLD_FIRST
+// (os_load_library) searches the file and the libraries it re-exports, and
+// no other it needs, which is what the linker takes for the library's own.
+// A framework's functions are often re-exported: Cocoa has none itself, and
+// gives AppKit's and Foundation's.
 void *os_library_function(void *library, String name) {
     Arena scratch = arena_make(1024);
     void *f = dlsym(library, string_cstr(&scratch, name));
     arena_free(&scratch);
-#ifdef __APPLE__
-    Dl_info info = {};
-    if (!f || !dladdr(f, &info)) return nullptr;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        const char *image = _dyld_get_image_name(i);
-        void *handle = image ? dlopen(image, RTLD_NOW | RTLD_NOLOAD) : nullptr;
-        if (!handle) continue;
-        dlclose(handle);  // RTLD_NOLOAD still counted it
-        if (handle == library) return (const void *)_dyld_get_image_header(i) == info.dli_fbase ? f : nullptr;
-    }
-    return nullptr;
-#else
+#ifndef __APPLE__
     void *own = nullptr, *holder = nullptr;
     Dl_info info = {};
     if (f && (dlinfo(library, RTLD_DI_LINKMAP, &own) != 0 || !dladdr1(f, &info, &holder, RTLD_DL_LINKMAP) ||
               holder != own)) {
         f = nullptr;
     }
-    return f;
 #endif
+    return f;
 }

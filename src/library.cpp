@@ -163,6 +163,18 @@ static String highest_numbered(Arena *a, String directory, String prefix) {
     return best;
 }
 
+// The SDK's stub at `path`, when it's there, as the dynamic file of
+// *files. A #run loads the file the stub's install name names, which dlopen
+// finds in the system's shared cache, though no such file is on disk. A
+// stub that can't be read, or names none, leaves run_file empty, and a #run
+// says so (interp_no_run_file).
+static void take_stub(Arena *a, String path, Library_Files *files) {
+    if (!os_is_file(path)) return;
+    files->dynamic_file = path;
+    String text = {};
+    if (os_read_file(a, path, &text)) files->run_file = tbd_install_name(text);
+}
+
 void system_library_find(Arena *a, const Library_Host *host, String name, Library_Files *files) {
     *files = {};
     if (host->windows) {
@@ -179,18 +191,10 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
         return;
     }
     if (host->macos) {
-        // A #run loads the file the stub's install name names, which dlopen
-        // finds in the system's shared cache, though no such file is on
-        // disk. A stub that can't be read, or names none, leaves run_file
-        // empty, and a #run says so (interp_no_run_file).
         String file = string_printf(a, "lib" STR_FMT ".tbd", STR_ARG(name));
         array_add(&files->looked, file);
         String path = path_join(a, path_join(a, path_join(a, host->sdk, str("usr")), str("lib")), file);
-        if (host->sdk.count && os_is_file(path)) {
-            files->dynamic_file = path;
-            String text = {};
-            if (os_read_file(a, path, &text)) files->run_file = tbd_install_name(text);
-        }
+        if (host->sdk.count) take_stub(a, path, files);
         return;
     }
     String plain = string_printf(a, "lib" STR_FMT ".so", STR_ARG(name));
@@ -217,6 +221,18 @@ void system_library_find(Arena *a, const Library_Host *host, String name, Librar
             return;
         }
     }
+}
+
+void system_framework_find(Arena *a, const Library_Host *host, String name, Library_Files *files) {
+    *files = {};
+    array_add(&files->looked, string_printf(a, STR_FMT "/System/Library/Frameworks/" STR_FMT ".framework/" STR_FMT
+                                            ".tbd", STR_ARG(host->sdk), STR_ARG(name), STR_ARG(name)));
+    if (!host->macos || !host->sdk.count) return;
+    String path = host->sdk;
+    const char *directories[] = {"System", "Library", "Frameworks"};
+    for (const char *directory : directories) path = path_join(a, path, str(directory));
+    path = path_join(a, path, string_printf(a, STR_FMT ".framework", STR_ARG(name)));
+    take_stub(a, path_join(a, path, string_printf(a, STR_FMT ".tbd", STR_ARG(name))), files);
 }
 
 String tbd_install_name(String text) {

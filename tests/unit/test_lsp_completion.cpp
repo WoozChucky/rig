@@ -567,9 +567,9 @@ TEST(lsp_directives_are_the_spec_s) {
     }
     Array<String> listed = {};
     completion_spec_directives(&a, spec, &listed);
-    CHECK_EQ(listed.count, 21);
+    CHECK_EQ(listed.count, 22);
     const s64 count = (s64)(sizeof LSP_DIRECTIVES / sizeof LSP_DIRECTIVES[0]);
-    CHECK_EQ(count, 21);
+    CHECK_EQ(count, 22);
     for (s64 i = 0; i < listed.count; i++) {
         bool found = false;
         for (s64 j = 0; j < count; j++) found = found || string_eq(listed[i], str(LSP_DIRECTIVES[j]));

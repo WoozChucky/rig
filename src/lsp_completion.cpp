@@ -435,9 +435,9 @@ Lsp_Expected lsp_expected_at(const Lsp_Before *b, s32 dot) {
 
 // The compiler has no table of them: the parser knows each where it goes.
 // test_lsp_completion.cpp reads spec 2.7's list and checks this one is it.
-const char *const LSP_DIRECTIVES[21] = {
+const char *const LSP_DIRECTIVES[22] = {
     "#foreign", "#no_abc", "#c_call", "#compiler",
-    "#load", "#import", "#library", "#system_library",
+    "#load", "#import", "#library", "#system_library", "#system_framework",
     "#scope_module", "#scope_file", "#scope_export",
     "#run", "#if", "#caller_location", "#type",
     "#complete", "#through", "#tagged", "#modify", "#symmetric", "#test",

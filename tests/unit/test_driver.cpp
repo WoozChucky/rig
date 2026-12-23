@@ -95,11 +95,14 @@ static void driver_test_write(Arena *a, String dir, const char *relative, String
 // dir/main.rig holding `text`, loaded with its project's modules and
 // checked, which must find no error; its diagnostics in *d, where
 // choose_linking adds its own.
-static Ast_File *driver_test_program(Arena *a, String dir, const char *text, Diagnostics *d) {
+static Ast_File *driver_test_program(Arena *a, String dir, const char *text, Diagnostics *d,
+                                     System system = SYSTEM_NONE) {
     String path = string_printf(a, STR_FMT "/main.rig", STR_ARG(dir));
     CHECK(os_write_file(path, str(text)));
     *d = {};
-    Ast_File *tree = load_program(a, d, path, str(text));
+    Load_Options options = {};
+    options.system = system;
+    Ast_File *tree = load_program(a, d, path, str(text), &options);
     CHECK_STR(tree->load_failure, "");
     check(tree, a, d);
     CHECK_STR(messages(a, d), "");
@@ -729,6 +732,36 @@ TEST(choose_linking_macos_system_library_without_the_sdk) {
     Ast_File *tree = driver_test_program(&a, dir, "z :: #system_library \"z\";\nmain :: () {}\n", &d);
     CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
               "1:22: there's no system library 'z': rig needs Apple's Command Line Tools to link on macOS; "
+              "install them with xcode-select --install (xcrun said: xcrun: error: invalid active developer "
+              "path)\n");
+    array_free(&macos.linux_directories);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(choose_linking_macos_framework) {
+    // A #system_framework is linked by the SDK's stub, dynamic and never
+    // copied, as a system library is; one that isn't there, or with no SDK,
+    // is said at its string.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "choose_linking_macos_framework");
+    Diagnostics d = {};
+    Library_Host macos = driver_test_host(&a, dir, false);
+    macos.macos = true;
+    macos.sdk = path_join(&a, dir, str("sdk"));
+    driver_test_write(&a, dir, "sdk/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd", str("--- !tapi-tbd\n"));
+    Ast_File *tree = driver_test_program(
+        &a, dir, "cocoa :: #system_framework \"Cocoa\";\nmain :: () {}\n", &d, SYSTEM_MACOS);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "D/sdk/System/Library/Frameworks/Cocoa.framework/Cocoa.tbd dynamic system\n");
+    tree = driver_test_program(&a, dir, "coco :: #system_framework \"Coco\";\nmain :: () {}\n", &d, SYSTEM_MACOS);
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:27: there's no system framework 'Coco' (looked for "
+              "D/sdk/System/Library/Frameworks/Coco.framework/Coco.tbd)\n");
+    macos.sdk = {};
+    macos.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    CHECK_STR(choose(&a, dir, tree, &d, &macos, {}),
+              "1:27: there's no system framework 'Coco': rig needs Apple's Command Line Tools to link on macOS; "
               "install them with xcode-select --install (xcrun said: xcrun: error: invalid active developer "
               "path)\n");
     array_free(&macos.linux_directories);

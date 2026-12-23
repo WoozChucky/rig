@@ -1,6 +1,9 @@
-tests/errors/library_modifier.rig:4:20: error: unknown #library modifier 'static'; the one there is is 'dynamic'
+tests/errors/library_modifier.rig:5:20: error: unknown #library modifier 'static'; the one there is is 'dynamic'
     raylib :: #library,static "lib/raylib";
                        ^
-tests/errors/library_modifier.rig:5:23: error: #system_library takes no modifier: a system library is always linked dynamically
+tests/errors/library_modifier.rig:6:23: error: #system_library takes no modifier: a system library is always linked dynamically
     gl :: #system_library,dynamic "GL";
                           ^
+tests/errors/library_modifier.rig:7:28: error: #system_framework takes no modifier: a framework is always linked dynamically
+    cocoa :: #system_framework,dynamic "Cocoa";
+                               ^
