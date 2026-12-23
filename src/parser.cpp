@@ -171,8 +171,7 @@ struct Parser {
     // have no '}' to come, so they don't count as open (count_open_so_far).
     s64 unclosed;
     // For each token, how many of the braces open before it the '}'s from it
-    // to the end of the file close; null until an else asks
-    // (too_few_closes).
+    // to the end of the file close; null until asked for (closes_to_come).
     s32 *closes;
 };
 
@@ -2279,8 +2278,8 @@ static s64 missing_brace_end(Parser *p, s64 brace, s32 col) {
 // beginning a line at that column (branch_close's extra). (An #if that ended
 // a body, a struct or an enum whose '}' is missing, or that the skipping
 // after a declaration's error resumed at while it may still be in that
-// declaration, isn't checked: that '}' may be theirs, as after #355's `#if A
-// { b: int; }` among a struct's fields, parse_if_directive.) A '}' on the
+// declaration, isn't checked, as the '}' its lines lead to may be theirs:
+// parse_if_directive says which ones, and why.) A '}' on the
 // line after a one-line #if isn't (`#if A { b: int; }` then a '}'), even
 // with more after the #if on its line (`#if A { b: int; } c: int;`): lines
 // must come between, or the chain's last '}' must begin a line right of the
@@ -2329,15 +2328,11 @@ static Ast_Block *parse_then_branch(Parser *p, s32 column) {
     return block;
 }
 
-// Whether a '}' was forgotten before the next token, an else: the '}'s from
-// there to the end of the file close fewer than `open` of the braces open
-// before it. A block comment never closed may hold the missing ones, so none
-// is said to be missing then (ends_in_comment).
-//
-// The count is made once for every token, from the end of the file back
-// (p->closes), so a file of many elses that ask isn't read to its end at
-// each.
-static bool too_few_closes(Parser *p, s32 open) {
+// How many of the braces open before the next token the '}'s from it to the
+// end of the file close. The count is made once for every token, from the
+// end of the file back (p->closes), so a file of many tokens that ask isn't
+// read to its end at each.
+static s32 closes_to_come(Parser *p) {
     s64 last = p->tokens.count - 1;  // its TOKEN_EOF
     if (!p->closes) {
         p->closes = arena_new_array<s32>(p->arena, p->tokens.count);
@@ -2348,7 +2343,15 @@ static bool too_few_closes(Parser *p, s32 open) {
             p->closes[i] = closes;
         }
     }
-    return p->closes[p->next] < open && !ends_in_comment(p, last);
+    return p->closes[p->next];
+}
+
+// Whether a '}' was forgotten before the next token, an else: the '}'s from
+// there to the end of the file close fewer than `open` of the braces open
+// before it (closes_to_come). A block comment never closed may hold the
+// missing ones, so none is said to be missing then (ends_in_comment).
+static bool too_few_closes(Parser *p, s32 open) {
+    return closes_to_come(p) < open && !ends_in_comment(p, p->tokens.count - 1);
 }
 
 // Whether an else at the next token, in a top-level #if's then branch or in
@@ -2454,8 +2457,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // is one in column 1 that ended a body, a struct's fields or an enum's
     // members whose '}' is missing, or one the skipping after a
     // declaration's error resumed at while it may still be in that
-    // declaration (p->resumed_at): the '}' its lines lead to may be theirs
-    // (#355).
+    // declaration (p->resumed_at): the '}' its lines lead to may be theirs.
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
@@ -4811,23 +4813,51 @@ static Ast_Proc *parse_procedure(Parser *p, Token *name) {
     return parse_procedure_rest(p, proc);
 }
 
+static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume);
+
 // What braced_next found before the next field of a struct or member of an
 // enum.
 enum Braced_Next : u8 {
     BRACED_ITEM,     // a field or a member, or a mistake where one should be: the caller's to read
     BRACED_SKIPPED,  // a #load or an #import, skipped (reported, or kept in the caller's loads)
-    BRACED_ENDED,    // the braces were never closed: "expected '}'" said, p->resume set
+    BRACED_ENDED,    // the declaration is given up, its error said: the braces were never closed
+                     // ("expected '}'", p->resume set), or an #if is among them
 };
+
+// The '}' that closes the struct, union or enum given up at the next token,
+// an #if where one of its fields or members goes (braced_next), past those
+// of the anonymous members open there. -1 when it's missing: the '}'s from
+// there to the end of the file are too few to close it and the top-level
+// #ifs' branches around it (closes_to_come), or a declaration only the top
+// level has (declaration_at) comes before it outside the #ifs' branches, so
+// that a '}' too many further on isn't taken for it.
+static s64 type_close(Parser *p) {
+    s32 fields = p->anonymous + 1;  // the braces open where a field goes
+    if (closes_to_come(p) < p->branches + fields) return -1;
+    s32 open = fields;
+    for (s64 i = p->next;; i++) {
+        Token *t = &p->tokens[i];
+        RIG_ASSERT(t->kind != TOKEN_EOF);  // the count says the '}' comes
+        if (open <= fields && !is_directive(t, "if") && declaration_at(p, i)) return -1;
+        if (t->kind == TOKEN_LBRACE) open++;
+        if (t->kind == TOKEN_RBRACE && --open == 0) return i;
+        if (open < fields) fields = open;  // an anonymous member's '}'
+    }
+}
 
 // Before a struct's field or an enum's member, with the column-1 loads up
 // to here starting at *first_load (-1 for none) and kept, not reported yet,
-// in *loads: the braces' end without their '}', or a load among them, as
-// parse_members says.
-static Braced_Next braced_next(Parser *p, s64 *first_load, Array<Token *> *loads) {
-    // A #run or an #if in column 1: the top level's.
+// in *loads: the braces' end without their '}', or a load or an #if among
+// them, as parse_members says. `among` is what an #if's message calls what
+// they hold, "a struct's fields".
+static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Array<Token *> *loads) {
+    // A #run in column 1 is the top level's, and so is an #if there when the
+    // braces' '}' is missing.
     Token *t = peek(p);
-    bool top_level_directive = (is_directive(t, "run") || is_directive(t, "if")) && t->pos.col == 1;
-    if (t->kind == TOKEN_EOF || top_level_directive || starts_declaration(p)) {
+    bool is_if = is_directive(t, "if");
+    s64 close = is_if ? type_close(p) : -1;
+    bool top_level_directive = (is_directive(t, "run") || is_if) && t->pos.col == 1;
+    if (t->kind == TOKEN_EOF || (close < 0 && (top_level_directive || starts_declaration(p)))) {
         // Those loads are the top level's, read again there.
         array_free(loads);
         if (*first_load >= 0) p->next = *first_load;
@@ -4847,6 +4877,13 @@ static Braced_Next braced_next(Parser *p, s64 *first_load, Array<Token *> *loads
     }
     report_misplaced_loads(p, loads);
     *first_load = -1;
+    if (is_if) {
+        diag_error(p->diag, t->pos, "#if can't be among %s, for now", among);
+        // The skipping after the error starts at the '}', past whatever is in
+        // column 1 before it.
+        if (close >= 0) resume_after_stray_tokens(p, p->next, close);
+        return BRACED_ENDED;
+    }
     return BRACED_ITEM;
 }
 
@@ -4862,10 +4899,12 @@ static Braced_Next braced_next(Parser *p, s64 *first_load, Array<Token *> *loads
 // (p->resume). So does any #run in column 1: a struct holds no code, so it
 // can only be the top level's. A #run anywhere else among the fields is
 // "expected a field's name" ("a member's name" in a union). An #if in
-// column 1 ends the fields too, read as the top level's; anywhere else,
-// fields compiled conditionally aren't in the language yet (spec 4.9): "#if
-// can't be among a struct's fields, for now" ("... among a union's members
-// ..."), at the '#if', and the declaration is given up. A #load among the
+// column 1 ends the fields too, read as the top level's, when their '}' is
+// missing (type_close). Any other is among them, and fields compiled
+// conditionally aren't in the language yet (spec 4.9): "#if can't be among a
+// struct's fields, for now" ("... among a union's members ..."), at the
+// '#if', and the declaration is given up, up to its '}' when it has one, so
+// nothing in column 1 before that is the top level's. A #load among the
 // fields is reported and skipped, as in a body (skip_misplaced_load), and
 // the fields after it are kept. A #scope_ directive (spec 2.14) in column 1
 // ends the fields too (starts_declaration), read as the top level's;
@@ -4919,16 +4958,10 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
     Array<Token *> loads = {};  // those loads, not reported yet
     bool members = s->is_union || s->is_tagged;  // a union's words, "member", not "field"
     while (peek(p)->kind != TOKEN_RBRACE) {
-        Braced_Next next = braced_next(p, &first_load, &loads);
+        Braced_Next next = braced_next(p, members ? "a union's members" : "a struct's fields", &first_load, &loads);
         if (next == BRACED_ENDED) return false;
         if (next == BRACED_SKIPPED) continue;
         Token *field_name = peek(p);
-        if (is_directive(field_name, "if")) {
-            diag_error(p->diag, field_name->pos,
-                       members ? "#if can't be among a union's members, for now"
-                               : "#if can't be among a struct's fields, for now");
-            return false;
-        }
         if (is_scope_directive(field_name)) {
             error_misplaced_load(p, field_name);
             return false;
@@ -5125,10 +5158,11 @@ static Ast *parse_struct(Parser *p, Token *name) {
 // (enum *u8 {) is "expected '{'". Each member is a name, alone or with '::'
 // and its value, and ends with its ';', the last too: an Ast_Const at its
 // name, its value null when none is written. The braces end as a struct's
-// do (parse_members, braced_next): a column-1 declaration, #run or #if
-// before the '}' means they were never closed, and so does a #scope_
-// directive in column 1 (spec 2.14, starts_declaration); a #load among the
-// members is reported and skipped. An #if anywhere else is "#if can't be
+// do (parse_members, braced_next): a column-1 declaration or #run before the
+// '}' means they were never closed, and so does a #scope_ directive in
+// column 1 (spec 2.14, starts_declaration); a #load among the members is
+// reported and skipped. An #if in column 1 ends them when the '}' is
+// missing, as a struct's fields (type_close); any other is "#if can't be
 // among an enum's members, for now", at the '#if', a #scope_ directive
 // anywhere else "#scope_file can only be at the top level", at it, and
 // anything else where a member's name goes "expected a member's name"; the
@@ -5148,14 +5182,10 @@ static Ast *parse_enum(Parser *p, Token *name) {
     s64 first_load = -1;        // as parse_members'
     Array<Token *> loads = {};
     while (peek(p)->kind != TOKEN_RBRACE) {
-        Braced_Next next = braced_next(p, &first_load, &loads);
+        Braced_Next next = braced_next(p, "an enum's members", &first_load, &loads);
         if (next == BRACED_ENDED) return nullptr;
         if (next == BRACED_SKIPPED) continue;
         Token *member_name = peek(p);
-        if (is_directive(member_name, "if")) {
-            diag_error(p->diag, member_name->pos, "#if can't be among an enum's members, for now");
-            return nullptr;
-        }
         if (is_scope_directive(member_name)) {
             error_misplaced_load(p, member_name);
             return nullptr;
@@ -5215,7 +5245,6 @@ static Ast *parse_enum(Parser *p, Token *name) {
 // `J :: #load "x.rig";` is a constant whose value is a misplaced #load.
 static void skip_to_next_declaration(Parser *p, s64 start);
 static s64 declaration_after_stray_tokens(Parser *p, s64 start);
-static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume);
 
 static Ast *parse_load(Parser *p, Token *alias) {
     s64 start = p->next;

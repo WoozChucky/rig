@@ -1,0 +1,42 @@
+tests/errors/if_in_column_1_in_a_type.rig:8:1: error: #if can't be among a struct's fields, for now
+    #if OS == .WINDOWS { handle: *void; }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:10:58: error: a value of type 'string' doesn't convert to 'int' implicitly
+    a :: () { p: Point; p.x = 1; p.handle = null; bad: int = "checked"; }
+                                                             ^
+tests/errors/if_in_column_1_in_a_type.rig:14:1: error: #if can't be among a struct's fields, for now
+    #if OS == .WINDOWS {
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:23:61: error: a value of type 'string' doesn't convert to 'int' implicitly
+    b :: (f: *File) { f.name = ""; f.descriptor = 1; bad: int = "checked"; }
+                                                                ^
+tests/errors/if_in_column_1_in_a_type.rig:27:1: error: #if can't be among a union's members, for now
+    #if true
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:35:1: error: #if can't be among a union's members, for now
+    #if true { radius: float; }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:40:16: error: a value of type 'string' doesn't convert to 'int' implicitly
+        bad: int = "checked";
+                   ^
+tests/errors/if_in_column_1_in_a_type.rig:45:1: error: #if can't be among an enum's members, for now
+    #if OS == .WINDOWS { OVERLAPPED; }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:50:1: error: #if can't be among an enum's members, for now
+    #if true { B; } else { B :: 4; }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:52:75: error: a value of type 'string' doesn't convert to 'int' implicitly
+    d :: () { m := Mode.WRITE; m = .OVERLAPPED; f := Flags.A | .B; bad: int = "checked"; }
+                                                                              ^
+tests/errors/if_in_column_1_in_a_type.rig:57:1: error: #if can't be among a union's members, for now
+    #if true { bits: u64; }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:61:55: error: a value of type 'string' doesn't convert to 'int' implicitly
+    e :: () { l: List(int); l.count = l.first; bad: int = "checked"; }
+                                                          ^
+tests/errors/if_in_column_1_in_a_type.rig:66:1: error: expected '}', found directive
+    #if true { g :: () { } } else { g :: () { } }
+    ^
+tests/errors/if_in_column_1_in_a_type.rig:68:72: error: a value of type 'string' doesn't convert to 'int' implicitly
+    main :: () { a(); b(null); d(); e(); g(); o: Open; o.x = 1; bad: int = "checked"; }
+                                                                           ^

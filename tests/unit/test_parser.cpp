@@ -3536,8 +3536,8 @@ TEST(parse_else_if_after_if_directive_is_refused) {
 
 TEST(parse_if_directive_in_a_struct) {
     // A struct's fields can't be conditional, for now: the struct is given
-    // up, its name kept. In column 1, the #if ends fields never closed, as
-    // a column-1 #run does, and is read as the top level's.
+    // up, its name kept. In column 1, the #if ends fields whose '}' is
+    // missing, as a column-1 #run does, and is read as the top level's.
     Arena a = arena_make();
     String errors;
     CHECK_STR(parse_src(&a, "S :: struct {\n    x: int;\n    #if A { y: int; }\n}\nmain :: () {}\n", &errors),
@@ -3546,6 +3546,82 @@ TEST(parse_if_directive_in_a_struct) {
     CHECK_STR(parse_src(&a, "S :: struct {\n    x: int;\n#if A { y: int; }\nmain :: () {}\n", &errors),
               "(broken S)\n(#if (name A) (block (var y int)))\n(proc main (params) (block))\n");
     CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    arena_free(&a);
+}
+
+TEST(parse_if_directive_in_column_1_in_a_type) {
+    // An #if in column 1 among a type's fields or members is one mistake
+    // when the type's '}' is there (issue #355), as an indented one is: the
+    // type is given up, up to that '}'. With the '}' missing, it's the top
+    // level's, and read there.
+    Arena a = arena_make();
+    struct {
+        const char *text;  // main follows each
+        const char *errors;
+        const char *dump;
+    } cases[] = {
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        {"S :: struct {\n    x: int;\n#if A {\n    y: int;\n} else #if B\n{\n    y: u8;\n}\nelse {\n    y: s8;\n}\n"
+         "    z: int;\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        {"U :: union {\n    x: int;\n#if A { y: int; }\n}\n", "3:1: #if can't be among a union's members, for now\n",
+         "(broken U)\n"},
+        {"U :: union #tagged {\n    x: int;\n#if A { y: int; }\n}\n",
+         "3:1: #if can't be among a union's members, for now\n", "(broken U)\n"},
+        {"E :: enum {\n    P;\n#if A { Q; }\n    R;\n}\n", "3:1: #if can't be among an enum's members, for now\n",
+         "(broken E)\n"},
+        // In an anonymous member: up to the '}' of the type it's in.
+        {"S :: struct {\n    union {\n        x: int;\n#if A { y: int; }\n    };\n    z: int;\n}\n",
+         "4:1: #if can't be among a union's members, for now\n", "(broken S)\n"},
+        // A procedure in a branch after that member is the branch's.
+        {"S :: struct {\n    union {\n#if A { y: int; }\n    };\n#if B {\nf :: () { }\n}\n}\n",
+         "3:1: #if can't be among a union's members, for now\n", "(broken S)\n"},
+        // After a generic struct's parameters and its #modify block.
+        {"S :: struct (T: Type) #modify { return true; } {\n    x: T;\n#if A { y: T; }\n    z: T;\n}\n",
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        // Its condition, or its branch's '{', isn't looked at.
+        {"S :: struct {\n#if A :: 1 { y: int; }\n}\n", "2:1: #if can't be among a struct's fields, for now\n",
+         "(broken S)\n"},
+        // Whatever is in column 1 before the '}' is the type's: another #if,
+        // a procedure in a branch, after an indented #if too.
+        {"S :: struct {\n    #if A {\nf :: () { if x { } }\n}\n#if B { y: int; }\n}\n",
+         "2:5: #if can't be among a struct's fields, for now\n", "(broken S)\n"},
+        // Loads before it are misplaced.
+        {"S :: struct {\n#load \"a.rig\";\n#if A { y: int; }\n}\n",
+         "2:1: #load can only be at the top level\n3:1: #if can't be among a struct's fields, for now\n",
+         "(broken S)\n"},
+        // In a branch, whose '}' isn't the type's.
+        {"#if B {\nS :: struct {\n    x: int;\n#if A { y: int; }\n}\nN :: 1;\n}\n",
+         "4:1: #if can't be among a struct's fields, for now\n", "(#if (name B) (block (broken S) (const N (int 1))))\n"},
+        {"#if B {\nS :: struct {\n    x: int;\n#if A { y: int; }\nN :: 1;\n}\n",
+         "4:1: expected '}', found directive\n",
+         "(#if (name B) (block (broken S) (#if (name A) (block (var y int))) (const N (int 1))))\n"},
+        // The '}' missing, the #if's declarations are kept.
+        {"S :: struct {\n    x: int;\n#if A { f :: () {} } else { f :: () {} }\n",
+         "3:1: expected '}', found directive\n",
+         "(broken S)\n(#if (name A) (block (proc f (params) (block))) (block (proc f (params) (block))))\n"},
+        {"E :: enum {\n    P;\n#if A {\n    f :: () {}\n}\n", "3:1: expected '}', found directive\n",
+         "(broken E)\n(#if (name A) (block (proc f (params) (block))))\n"},
+        {"S :: struct {\n    union {\n        x: int;\n#if A { y: int; }\n    };\n",
+         "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n"},
+        // A '}' too many after a procedure isn't taken for it.
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\nf :: () { } }\n",
+         "3:1: expected '}', found directive\n4:13: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(proc f (params) (block))\n(broken)\n"},
+        {"S :: struct {\n    union {\n        x: int;\n#if A { y: int; }\n    };\nf :: () { } }\n",
+         "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n"
+         "6:13: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n(proc f (params) (block))\n(broken)\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        const char *text = string_cstr(&a, string_printf(&a, "%smain :: () {}\n", cases[i].text));
+        const char *dump = string_cstr(&a, string_printf(&a, "%s(proc main (params) (block))\n", cases[i].dump));
+        CHECK_STR(parse_src(&a, text, &errors), dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
     arena_free(&a);
 }
 
@@ -4286,15 +4362,14 @@ TEST(if_missing_brace_is_one_mistake) {
         // top level's.
         {"#if A { X :: 1; }\n    Y :: 1;\nmain :: () {}\n", "",
          "(#if (name A) (block (const X (int 1))))\n(const Y (int 1))\n(proc main (params) (block))\n", false},
-        // An #if in column 1 that ended a struct's fields or a body whose
-        // '}' is missing (#355) isn't checked: the '}' after the lines
-        // after it is the struct's or the body's, and the #if is kept.
+        // One in column 1 among a struct's fields is said to be there (issue
+        // #355), and the '}' after the lines after it is the struct's.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n    z: int;\n}\nmain :: () {}\n",
-         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
-         "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n(proc main (params) (block))\n", false},
         {"S :: struct {\n    x: int;\n#if A { y: int; } z: int;\n}\nmain :: () {}\n",
-         "3:1: expected '}', found directive\n4:1: expected identifier, found '}'\n",
-         "(broken S)\n(#if (name A) (block (var y int)))\n(var z int)\n(broken)\n(proc main (params) (block))\n", false},
+         "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n(proc main (params) (block))\n", false},
+        // One that ended a body isn't checked: the '}' after the lines after
+        // it is the body's, and the #if is kept.
         {"f :: () {\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
          "3:1: expected '}', found directive\n7:1: expected identifier, found '}'\n",
          "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
