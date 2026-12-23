@@ -1,0 +1,111 @@
+tests/errors/body_recovery_init.rig:12:10: error: 'if' takes only a condition; declare 'x' before it
+        if x := next(); x > 0 {
+             ^
+tests/errors/body_recovery_init.rig:14:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            b: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:15:16: error: 'if' takes only a condition; declare 'y' before it
+        } else if y, z := pair(); y > z {
+                   ^
+tests/errors/body_recovery_init.rig:19:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            c: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:22:10: error: 'if' takes only a condition; declare 'm' before it
+        if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
+             ^
+tests/errors/body_recovery_init.rig:23:15: error: expected '{', found ':'
+        while line: int = next(); line > 0 { d: int = line; }
+                  ^
+tests/errors/body_recovery_init.rig:24:11: error: expected ':' after the iterator's name, as in for i: 0..9
+        for i := 0; i < 10; i += 1 {
+              ^
+tests/errors/body_recovery_init.rig:26:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            e: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:28:16: error: expected '..' or the loop's '{', found '='
+        for i: int = 0; i < 10; i++ { print("{}\n", i); }
+                   ^
+tests/errors/body_recovery_init.rig:29:13: error: 'if' takes only a condition; declare 'kind' before it
+        if kind := next(); kind == {
+                ^
+tests/errors/body_recovery_init.rig:31:24: error: a value of type 'string' doesn't convert to 'int' implicitly
+            case; f: int = "checked";
+                           ^
+tests/errors/body_recovery_init.rig:34:10: error: 'if' takes only a condition; declare 'g' before it
+        if g := next(); g > 0
+             ^
+tests/errors/body_recovery_init.rig:39:10: error: 'if' takes only a condition; declare 'h' before it
+        if h := next() { print("{}\n", h); }
+             ^
+tests/errors/body_recovery_init.rig:40:20: error: expected '{', found ':='
+        push_context x := context; x { k: int = x; l: int = "checked"; }
+                       ^
+tests/errors/body_recovery_init.rig:40:57: error: a value of type 'string' doesn't convert to 'int' implicitly
+        push_context x := context; x { k: int = x; l: int = "checked"; }
+                                                            ^
+tests/errors/body_recovery_init.rig:42:14: error: expected '{', found 'return'
+        if n > 0 return; if n > 1 { j: int = "checked"; }
+                 ^
+tests/errors/body_recovery_init.rig:42:42: error: a value of type 'string' doesn't convert to 'int' implicitly
+        if n > 0 return; if n > 1 { j: int = "checked"; }
+                                             ^
+tests/errors/body_recovery_init.rig:44:17: error: unknown identifier 'z'
+        gone: int = z;
+                    ^
+tests/errors/body_recovery_init.rig:45:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_init.rig:54:10: error: 'if' takes only a condition; declare 'x' before it
+        if x := next(); x > 0 {
+             ^
+tests/errors/body_recovery_init.rig:56:16: error: 'if' takes only a condition; declare 'y' before it
+        } else if y, z := pair(); y > z {
+                   ^
+tests/errors/body_recovery_init.rig:61:10: error: 'if' takes only a condition; declare 'm' before it
+        if m := next(); m > 0 { } else if m < 0 { print("{}\n", m); }
+             ^
+tests/errors/body_recovery_init.rig:62:16: error: 'while' takes only a condition; declare 'line' before it
+        while line := next(); line > 0 { print("{}\n", line); }
+                   ^
+tests/errors/body_recovery_init.rig:63:11: error: expected ':' after the iterator's name, as in for i: 0..9
+        for i := 0; i < 10; i += 1 { print("{}\n", i); }
+              ^
+tests/errors/body_recovery_init.rig:64:13: error: 'if' takes only a condition; declare 'kind' before it
+        if kind := next(); kind == { case kind; print("{}\n", kind); }
+                ^
+tests/errors/body_recovery_init.rig:65:20: error: expected '{', found ':='
+        push_context c := context; c { d := c; }
+                       ^
+tests/errors/body_recovery_init.rig:67:19: error: unknown identifier 'z'
+        print("{}\n", z);
+                      ^
+tests/errors/body_recovery_init.rig:68:19: error: unknown identifier 'line'
+        print("{}\n", line);
+                      ^
+tests/errors/body_recovery_init.rig:69:19: error: unknown identifier 'kind'
+        print("{}\n", kind);
+                      ^
+tests/errors/body_recovery_init.rig:70:10: error: unknown identifier 'c'
+        d := c;
+             ^
+tests/errors/body_recovery_init.rig:75:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for (int i = 0; i < n; i++) {
+            ^
+tests/errors/body_recovery_init.rig:77:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            a: int = "checked";
+                     ^
+tests/errors/body_recovery_init.rig:79:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for (int i = 0; i < n; i++)
+            ^
+tests/errors/body_recovery_init.rig:83:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+        for ; n > 0; { b: int = "checked"; }
+            ^
+tests/errors/body_recovery_init.rig:83:29: error: a value of type 'string' doesn't convert to 'int' implicitly
+        for ; n > 0; { b: int = "checked"; }
+                                ^
+tests/errors/body_recovery_init.rig:84:11: error: expected ')', found '..'
+        for (0..n) { print("{}\n", it); }
+              ^
+tests/errors/body_recovery_init.rig:85:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

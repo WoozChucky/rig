@@ -6999,7 +6999,10 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"for *i: 0.. {\n    }", "(block (for * i (error) (block)))", "2:17: expected an expression, found '{'\n"},
         {"for i 0..9 {\n    }", "(block (for it (error (declares i)) (block)))",
          "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
-        {"for v, i: a {\n    }", "(block (for it (error (declares v) (declares i)) (block)))",
+        {"for v, i: a {\n    }", "(block (for it (error (declares i) (declares v)) (block)))",
+         "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        // The list's last name, with no ':' after it, too.
+        {"for v, i in a {\n    }", "(block (for it (error (declares v) (declares i)) (block)))",
          "2:10: expected ':' after the iterator's name, as in for i: 0..9\n"},
         // A field's name declares nothing.
         {"defer s.b := 1;", "(block (error))", "2:15: expected ';', found ':='\n"},
@@ -7178,6 +7181,327 @@ TEST(body_recovery_reads_the_block_of_a_broken_header) {
     CHECK_EQ(file->procs.count, 1);
     if (file->procs.count == 1) CHECK(file->procs[0]->syntax_error);
     token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_recovery_reads_the_block_after_an_init_statement) {
+    // A statement before the condition in a header, as C, C++ and Go take one
+    // (issue #353), is one mistake: the block's '{' is found past up to two
+    // ';'s, none followed by a declaration, a keyword's statement or a case,
+    // or at the start of the next line, and the names it would have declared
+    // are the error's, for the checker to declare in the block.
+    Arena a = arena_make();
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        // An if's, its else's, a while's, a for's, a switch's and a push_context's.
+        {"if x := f(); x > 0 {\n        g(x);\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call g (name x)))) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if x: int = 1; x > 0 { g(x); } else { }",
+         "(block (if (error (declares x)) (block (call g (name x))) (block)))",
+         "2:9: expected '{', found ':'\n"},
+        {"if n > 0 { } else if a, b := f(); a > b { g(a); }",
+         "(block (if (binary > (name n) (int 0)) (block) (if (error (declares a) (declares b)) (block (call g (name a))))))",
+         "2:27: 'if' takes only a condition; declare 'a' before it\n"},
+        {"while x = f(); x > 0 { g(); }",
+         "(block (while (error) (block (call g))))",
+         "2:13: expected '{', found '='\n"},
+        {"for i := 0; i < 9; i += 1 { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"for i: int = 0; i < 9; i++ { g(i); }",
+         "(block (for i (error) (block (call g (name i)))))",
+         "2:16: expected '..' or the loop's '{', found '='\n"},
+        {"for ;; { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if x := f(); x == { case 1; g(x); }",
+         "(block (switch (error (declares x)) (case (int 1) (block (call g (name x))))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"push_context c := d; c { g(); }",
+         "(block (push_context (error (declares c)) (block (call g))))",
+         "2:20: expected '{', found ':='\n"},
+        // Names with no ':=' after them are no declaration.
+        {"if a, b { g(); }",
+         "(block (if (error) (block (call g))))",
+         "2:9: expected '{', found ','\n"},
+        // With parentheses, and C's types.
+        {"if (x := f(); x > 0) { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:11: expected ')', found ':='\n"},
+        {"for (int i = 0; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (T *t = a, u = b; t; t = t.next) { g(t); }",
+         "(block (for it (error (declares t) (declares u)) (block (call g (name t)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (i = 0; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ((i = 0; i < 9; i++)) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // C's names with no '=' too, but none in a value nor in no declaration.
+        {"for (int i; i < 9; i++) { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i, j = 0; j < 9; j++) { g(i); }",
+         "(block (for it (error (declares i) (declares j)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (T *t = a * b, u, *v; t; ) { g(t); }",
+         "(block (for it (error (declares t) (declares u) (declares v)) (block (call g (name t)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if a b, c { g(b); }",
+         "(block (if (error) (block (call g (name b)))))",
+         "2:10: expected '{', found identifier 'b'\n"},
+        {"if n + 1 m, n; { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:14: expected '{', found identifier 'm'\n"},
+        {"if !m, n; { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:10: expected '{', found ','\n"},
+        {"if x := a * b; x > b { g(b); }",
+         "(block (if (error (declares x)) (block (call g (name b)))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        // Its ')' missing: the '{' is found past the '(' never closed.
+        {"for (int i = 0; i < 9; i++ { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ((int i = 0; i < 9; i++ { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"n += 1; for (int i = 0; i < 9; i++ {\n        g(i);\n    }\n    y := 2;",
+         "(block (assign += (name n) (int 1)) (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:17: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++\n    {\n        g(i);\n    }\n    y := 2;",
+         "(block (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // After an iterator's name or a '*', the message is at what comes next.
+        {"for i: (int j = 0; j < 9; j++) { g(j); }",
+         "(block (for i (error (declares j)) (block (call g (name j)))))",
+         "2:12: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for *;; { g(); }",
+         "(block (for * it (error) (block (call g))))",
+         "2:10: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Its '{' missing: the lines right of it are its block's, up to the '}'
+        // at its column, with its ')' or not, on one line or more.
+        {"for (int i = 0; i < 9; i++)\n        g(i);\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++\n        g(i);\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for ; n > 0;\n        g();\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0;\n         i < 9;\n         i++) {\n        g(i);\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Nor past its line, nor past its ')', whose ';' ends the statement.
+        {"for ; n > 0;\n    g();\n    h();",
+         "(block (error) (call g) (call h))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) g(i); h();\n    y := 2;",
+         "(block (error) (call h) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // An if, a while or a for after such a header's ')' keeps its own '{',
+        // given up with the header, its else too.
+        {"for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++) { g(j); }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) if m {\n        g(i);\n    } else {\n        g(2);\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) if m { g(i); }\n    { g(n); }\n    y := 2;",
+         "(block (error) (block (call g (name n))) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) if n == { case 1; g(i); }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) #if A { g(i); } else { g(2); }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if (int x = f(); x > 0) for j: 0..n { g(j); }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:13: expected ')', found identifier 'x'\n"},
+        {"while (x := f(); (x) > 0) while m { g(x); }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:14: expected ')', found ':='\n"},
+        // Not after another ')', nor one that takes no '{' of its own, or has
+        // none on the line before a ';'.
+        {"for i := 0; i < 9; g(i) if m { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"if (x := f(); x > 0) return; else { g(); }",
+         "(block (if (error (declares x)) (block (call g))))",
+         "2:11: expected ')', found ':='\n"},
+        {"for (int i = 0; i < 9; i++) if m\n    {\n        g(i);\n    }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"for (int i = 0; i < 9; i++) if m g(i); else { g(2); }",
+         "(block (for it (error (declares i)) (block (call g (int 2)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Nor after a ')' whose '(' is on the line before, nor in a procedure
+        // literal in the header.
+        {"if f(1,\n         2 3) if m { g(1); }",
+         "(block (if (error) (block (call g (int 1)))))",
+         "3:12: expected ')', found integer literal\n"},
+        {"if x := f(() { for (;;) if m { } }) { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        // In a block on one line, it ends at the '}' that closes the block, or
+        // at a ';' that a declaration or a keyword's statement follows.
+        {"if n > 1 { for (n; }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (int i = 0; i < 9; i++ }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); } else { g(2); }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error)) (block (call g (int 2)))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n == { case 1; for (n g(1); case 2; g(2); }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (call g (int 2))))))",
+         "2:27: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); x := 2; g(x); }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error) (var x _ (int 2)) (call g (name x)))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if n > 1 { for (n g(1); return; }\n    y := 2;",
+         "(block (if (binary > (name n) (int 1)) (block (error) (return))) (var y _ (int 2)))",
+         "2:20: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // A switch's next case on its line keeps its own block's '{', on the
+        // line or the next.
+        {"if n == { case 1; if m g(); case 2; { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
+         "2:28: expected '{', found identifier 'g'\n"},
+        {"if n == { case 1; if m x = 2; case 2;\n    { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
+         "2:28: expected '{', found identifier 'x'\n"},
+        {"if n == { case 1; for (n g(1); case 2; { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error))) (case (int 2) (block (block (call g (int 2)))))))",
+         "2:27: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // But an #if's header looks for its '{' past a case, as past any ';'.
+        {"if n == { case 1; #if m x; case { g(2); } }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare))))))",
+         "2:29: expected '{', found identifier 'x'\n"},
+        // Not C's for: the ';' is the body's, after the '{' or on the next
+        // line, or a statement's after the header's ')'.
+        {"for (n { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:12: expected ')', found '{'\n"},
+        {"for (n); { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:12: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"for (n\n    g();",
+         "(block (error) (call g))",
+         "3:5: expected ')', found identifier 'g'\n"},
+        {"for\n    ; n > 0; { }",
+         "(block (error) (error) (binary > (name n) (int 0)) (block))",
+         "3:5: expected an expression, found ';'\n"},
+        // An if or a while alone on its line: the next line's declaration is
+        // a statement of its own, written before no condition.
+        {"if\n    x := f();",
+         "(block (error) (var x _ (call f)))",
+         "3:7: expected '{', found ':='\n"},
+        {"while\n    x := f();",
+         "(block (error) (var x _ (call f)))",
+         "3:7: expected '{', found ':='\n"},
+        // Its '{' on the next line, with or without a statement before it;
+        // with no ';'; and a stray ';'.
+        {"if x := f(); x > 0\n    {\n        g(x);\n    } else {\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call g (name x))) (block)) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"for i 0..9\n    {\n        g(i);\n    }\n    y := 2;",
+         "(block (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"if x := f() { g(x); }",
+         "(block (if (error (declares x)) (block (call g (name x)))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if n > 0; { g(); }",
+         "(block (if (error) (block (call g))))",
+         "2:13: expected '{', found ';'\n"},
+        // Not a '{' after a declaration, a keyword's statement or a third
+        // ';', nor on a line after a '}' of the block it's in.
+        {"if n > 0 x := 1; if n > 1 { g(); }",
+         "(block (error (declares x)) (if (binary > (name n) (int 1)) (block (call g))))",
+         "2:14: expected '{', found identifier 'x'\n"},
+        {"for i := 0; i < 9; i += 1; { g(i); }",
+         "(block (error) (binary < (name i) (int 9)) (assign += (name i) (int 1)) (block (call g (name i))))",
+         "2:11: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"if n > 0 return;\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:14: expected '{', found 'return'\n"},
+        // Nor one that begins the next line after such a ';', or with a '('
+        // left open.
+        {"if n > 0 return; q := 1;\n    { g(q); }\n    y := 2;",
+         "(block (error) (var q _ (int 1)) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found 'return'\n"},
+        {"if n > 0 g(n\n    { g(q); }\n    y := 2;",
+         "(block (error) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found identifier 'g'\n"},
+        {"if m { if n return; }\n    { g(); }\n    y := 2;",
+         "(block (if (name m) (block (error))) (block (call g)) (var y _ (int 2)))",
+         "2:17: expected '{', found 'return'\n"},
+        // A name before an '=' is declared up to the first ';' or '{' only.
+        {"for (int i = 0; i < 9; i++, j = 1) { g(j); }",
+         "(block (for it (error (declares i)) (block (call g (name j)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"if x := V.{a = 1, b = 2} { g(b); }",
+         "(block (if (error (declares x)) (block (call g (name b)))))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        // A call's argument written with its name is no declaration, whichever
+        // it is, nor a name between brackets; a name after the call still is.
+        {"if f(1, n = 3) { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:15: expected ')', found '='\n"},
+        {"if (a b) && f(1, n = 3) { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:11: expected ')', found identifier 'b'\n"},
+        {"if a[1, n = 3] { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:11: expected ']', found ','\n"},
+        {"for (int i = f(1, n = 3), j = 9; i < j; i++) { g(n); }",
+         "(block (for it (error (declares i) (declares j)) (block (call g (name n)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // A name assigned is declared by no typo for '=='.
+        {"if n = 1 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:10: expected '{', found '='\n"},
+        // Nor by one after a '*' in a longer condition, or that begins it; but
+        // a pointer's declaration, C's condition too, declares its name.
+        {"if a.b * n = 4 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:16: expected '{', found '='\n"},
+        {"if *n = 4 { g(n); }",
+         "(block (if (error) (block (call g (name n)))))",
+         "2:11: expected '{', found '='\n"},
+        {"while (1 + m * n = 4) { g(n); }",
+         "(block (while (error) (block (call g (name n)))))",
+         "2:22: expected ')', found '='\n"},
+        {"while (T *t = f(1)) { g(t); }",
+         "(block (while (error (declares t)) (block (call g (name t)))))",
+         "2:17: expected ')', found '='\n"},
+        {"if (a.T *t = f(1); t) { g(t); }",
+         "(block (if (error (declares t)) (block (call g (name t)))))",
+         "2:16: expected ')', found '='\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // C's for, with a token the lexer refused where the header's expression
+    // stops: that is the header's error. After that, C's for is one too.
+    CHECK_STR(lex_and_parse_messages(&a, "for (@ i = 0; i < 9; i++) { g(); }"), "2:10: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for (i @ = 0; i < 9; i++) { g(); }"), "2:12: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for ((@ i = 0; i < 9; i++)) { g(); }"), "2:11: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for (char c = 'a'; c < 9; c++) { g(); }"),
+              "2:19: unexpected character '''\n"
+              "2:21: unexpected character '''\n"
+              "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n");
     arena_free(&a);
 }
 
