@@ -154,6 +154,10 @@ struct Parser {
     // where a declaration starts in one, with too few '}'s after it, is that
     // branch's '}' forgotten (else_after_missing_close).
     s32 open_then_branches;
+    // How many branches ended at an else, their '}' forgotten, since the
+    // top-level declaration being read began (p->declaration): their '{'s
+    // have no '}' to come, so they don't count as open (count_open_so_far).
+    s64 unclosed;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -1446,6 +1450,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, bool br
 static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
 static bool begins_line(Parser *p, s64 i);
+static bool ends_in_comment(Parser *p, s64 i);
 static bool group_closes_later_on_line(Parser *p, s64 i);
 
 // After a '{' that begins a block or a switch's cases: the column its line
@@ -2184,15 +2189,18 @@ static Ast_Block *parse_then_branch(Parser *p, s32 column) {
 // Whether an else at the next token, in a top-level #if's then branch or in
 // anything in one, comes after a '}' forgotten: the '}'s from there to the
 // end of the file are too few to close every branch around it
-// (p->branches). With them all there, the else itself is the mistake.
+// (p->branches). With them all there, the else itself is the mistake. A
+// block comment never closed may hold the missing ones, and is then the one
+// message (ends_in_comment).
 static bool else_after_missing_close(Parser *p) {
     if (p->open_then_branches == 0 || peek(p)->kind != TOKEN_ELSE) return false;
     s64 depth = 0;
-    for (s64 i = p->next; p->tokens[i].kind != TOKEN_EOF; i++) {
+    s64 i = p->next;
+    for (; p->tokens[i].kind != TOKEN_EOF; i++) {
         if (p->tokens[i].kind == TOKEN_LBRACE) depth++;
         if (p->tokens[i].kind == TOKEN_RBRACE && --depth == -p->branches) return false;
     }
-    return true;
+    return !ends_in_comment(p, i);
 }
 
 // if_directive ='#if' expression block ['else' (block | if_directive)]
@@ -3453,18 +3461,24 @@ static void withdraw_since(Diagnostics *d, s64 first) {
     array_free(&withdraw);
 }
 
-// Whether the next token is the end of the file right after a block comment
-// never closed, which the lexer refused from its "/*" and said so: it runs
-// to the end of the file, and any '}' after it with it, so no "expected
-// '}'" is said there (end_never_closed, parse_top_level_block). Any other
-// token the lexer refused, a string never closed (it ends at its line) or
-// a character, swallows no '}': one missing after it is a mistake of its
-// own, and said.
-static bool at_end_in_comment(Parser *p) {
-    if (peek(p)->kind != TOKEN_EOF || p->next == 0) return false;
-    Token *last = &p->tokens[p->next - 1];
+// Whether token i is the end of the file right after a block comment never
+// closed, which the lexer refused from its "/*" and said so: it runs to the
+// end of the file, and any '}' after it with it, so none is said to be
+// missing because of it (at_end_in_comment, else_after_missing_close). Any
+// other token the lexer refused, a string never closed (it ends at its
+// line) or a character, swallows no '}': one missing after it is a mistake
+// of its own, and said.
+static bool ends_in_comment(Parser *p, s64 i) {
+    if (p->tokens[i].kind != TOKEN_EOF || i == 0) return false;
+    Token *last = &p->tokens[i - 1];
     return last->kind == TOKEN_ERROR && last->text.count >= 2 && last->text.data[0] == '/' &&
            last->text.data[1] == '*';
+}
+
+// Whether the next token is such an end of the file, where no "expected
+// '}'" is said (end_never_closed, parse_top_level_block).
+static bool at_end_in_comment(Parser *p) {
+    return ends_in_comment(p, p->next);
 }
 
 // Ends the braces of a block or a switch never closed at the next token,
@@ -5164,6 +5178,9 @@ static Ast *parse_declaration(Parser *p) {
                    library_example(is_directive(directive, "system_library")));
         return nullptr;
     }
+    // An else at which a branch inside this one ended has said its message
+    // (parse_top_level_block).
+    if (peek(p)->kind == TOKEN_ELSE && reported_at(p, peek(p)->pos)) return nullptr;
     Token *name = expect(p, TOKEN_IDENT);
     if (!name) return nullptr;
     Token_Kind after = peek(p)->kind;
@@ -5237,6 +5254,16 @@ static void count_open(Parser *p, s64 i, s64 *depth, s64 *parens) {
     } else if (kind == TOKEN_RPAREN && *parens > 0) {
         *parens -= 1;
     }
+}
+
+// Counts the tokens read since `start`, the one the top-level declaration
+// being read began at, as count_open does. The '{'s of the branches that
+// ended at an else since then (p->unclosed) aren't open: the '}' each lacks
+// was said to be missing, and waiting for it would take the '}' of a branch
+// around the declaration, or the rest of the file.
+static void count_open_so_far(Parser *p, s64 start, s64 *depth, s64 *parens) {
+    for (s64 i = start; i < p->next; i++) count_open(p, i, depth, parens);
+    *depth -= p->unclosed;
 }
 
 // Whether the next token is a #load that starts a line: a declaration the
@@ -5318,7 +5345,7 @@ static bool load_resumes_here(Parser *p) {
     if (!starts_load(p) && !starts_scope(p)) return false;
     s64 depth = 0;
     s64 parens = 0;
-    for (s64 i = p->declaration; i < p->next; i++) count_open(p, i, &depth, &parens);
+    count_open_so_far(p, p->declaration, &depth, &parens);
     return depth <= 0;
 }
 
@@ -5362,7 +5389,7 @@ static bool load_resumes_here(Parser *p) {
 static void skip_to_next_declaration(Parser *p, s64 start) {
     s64 depth = 0;   // braces opened and not yet closed since `start`
     s64 parens = 0;  // the same for a parameter list's parentheses
-    for (s64 i = start; i < p->next; i++) count_open(p, i, &depth, &parens);
+    count_open_so_far(p, start, &depth, &parens);
     // Where the failed declaration stopped, the declaration there is kept: a
     // procedure's or an operator's in column 1, a #run { or an #if there
     // (inside braces too: a body never closed); outside every brace, any
@@ -5660,6 +5687,7 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
 static void take_visibility(Parser *p, Ast *decl);
 
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
+    p->unclosed = 0;
     Token *t = peek(p);
     if (is_scope_directive(t)) {
         advance(p);
@@ -5776,10 +5804,10 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // only line (`X :: 1 +;`) is checked as any other.
             s64 depth = 0;
             s64 parens = 0;
+            count_open_so_far(p, start, &depth, &parens);
             bool lines = false;
-            for (s64 i = start; i < p->next; i++) {
-                count_open(p, i, &depth, &parens);
-                if (i > start && begins_line(p, i)) lines = true;
+            for (s64 i = start + 1; i < p->next; i++) {
+                if (begins_line(p, i)) lines = true;
             }
             if (p->next == failed_at || depth > 0 || lines) p->resumed_at = p->next;
         }
@@ -5824,8 +5852,9 @@ static void take_visibility(Parser *p, Ast *decl) {
 // was forgotten (skip_to_next_declaration), so the branch still closes
 // there. p->declaration is the #if's again once the branch is read, so the
 // #if's own recovery, if what follows the branch fails, counts the braces
-// from the '#if'. p->branch_column is `column`, the one the #if's line
-// begins at, while the branch is read.
+// from the '#if', and p->unclosed the branches ended at an else since it,
+// this one and those inside it included. p->branch_column is `column`, the
+// one the #if's line begins at, while the branch is read.
 //
 // A branch may be written unindented, as C's #ifdef has it: no column-1
 // rule ends it, only its '}', or an else before which that '}' was
@@ -5842,9 +5871,13 @@ static void take_visibility(Parser *p, Ast *decl) {
 // all (else_after_missing_close), is that branch's '}' forgotten:
 // "expected '}'" at the else, once (a declaration that failed right there,
 // `A :: 1` with no ';', has said the one message), and every branch up to
-// that one ends there, whose #if takes the else and is kept. The
-// declarations before the else may have been another branch's, so no name
-// is said to be unknown (p->lost_a_file).
+// that one ends there, whose #if takes the else and is kept. When too few
+// are missing for that, `else {` in an else branch with only that branch's
+// '}' forgotten, the else is no #if's: the branches whose '}' is missing end
+// there, and it's passed over with its block in the one around them, its
+// message said (parse_declaration). The declarations before the else may
+// have been another branch's, so no name is said to be unknown
+// (p->lost_a_file).
 //
 // A branch is a block for MAX_DEPTH, counted in p->blocks with a body's:
 // the stages that walk the branches recurse into each, and into the bodies
@@ -5861,6 +5894,7 @@ static Ast_Block *parse_top_level_block(Parser *p, s32 column) {
     s32 branch_column = p->branch_column;
     p->branch_column = column;
     s64 declaration = p->declaration;
+    s64 unclosed = p->unclosed;
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
     while (peek(p)->kind != TOKEN_RBRACE) {
         Token *t = peek(p);
@@ -5874,11 +5908,14 @@ static Ast_Block *parse_top_level_block(Parser *p, s32 column) {
         if (else_after_missing_close(p)) {
             if (!reported_at(p, t->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
             p->lost_a_file = true;
+            unclosed++;
             break;
         }
         parse_top_level_declaration(p, &block->statements);
+        unclosed += p->unclosed;
     }
     p->declaration = declaration;
+    p->unclosed = unclosed;
     if (block) {
         // One whose '}' is missing before an else ends at the else, the
         // #if's: no '}' is read, and its range ends with its last
@@ -5935,7 +5972,7 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0, 0};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
