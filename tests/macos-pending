@@ -20,20 +20,10 @@ unit linux_programs_need_only_libc_and_libm
 unit read_function_symbols
 unit system_library_linux
 
-test a #run whose library's stack cookie check fails ends the compiler
 test docs/rig-spec.md:2313
-test interpret mode dies of a C stack overflow, its output kept on Windows
-test interpret mode finds the C library's functions first, then each --c-library's in order
-test interpret mode prints them too when a library's #run ends it with exit
-test interpret mode prints them when a library's comparison, called by qsort, ends it with exit
-test interpret mode searches two --c-library libraries in the other order
-test interpreted tests/run/c_by_value
-test interpreted tests/run/c_callbacks
 test interpreted tests/run/if_body
 test interpreted tests/run/locale_while_compiling
 test interpreted tests/run/os_constants
-test rig check prints the diagnostics found so far when a library's #run ends it with exit
-test rig check prints them when a library's comparison, called by qsort, ends it with exit
 test tests/bindings/absolute_path
 test tests/bindings/anonymous_named
 test tests/bindings/anonymous_named_clash
@@ -70,7 +60,6 @@ test tests/libraries/bindings_program
 test tests/libraries/bindings_split_bitfields
 test tests/libraries/bindings_unnamed_bitfields
 test tests/libraries/bindings_wide_bitfields
-test tests/libraries/copy_over_program
 test tests/libraries/foreign_output_order
 test tests/libraries/run_constant
 test tests/libraries/stack_protector_thread_locals
