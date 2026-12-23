@@ -1,17 +1,17 @@
 // Basic's environment: the value of a variable of the environment the
 // program was started with, through kernel32's GetEnvironmentVariableW on
-// Windows and C's getenv on Linux (libc.rig), a command run through the
-// system's shell, through kernel32's CreateProcessW on Windows and C's
-// system on Linux, a command run with its standard output captured, the
-// same way through a pipe on Windows and through popen on Linux, and the
-// command line the program was started with, which Preload saves before
-// main's first line.
+// Windows and C's getenv on Linux and macOS (libc.rig), a command run
+// through the system's shell, through kernel32's CreateProcessW on Windows
+// and C's system on Linux and macOS, a command run with its standard output
+// captured, the same way through a pipe on Windows and through popen on
+// Linux and macOS, and the command line the program was started with, which
+// Preload saves before main's first line.
 //
 // A variable's name and a command go to the system as a copy, in UTF-16
 // and ended by a zero unit on Windows (to_wide_string, wide.rig), and
-// ended by a zero on Linux (to_c_string). The system reads each up to its
-// first zero, so a name or a command with a zero byte in it would reach it
-// cut short, another name or another command, and get_environment,
+// ended by a zero on Linux and macOS (to_c_string). The system reads each up
+// to its first zero, so a name or a command with a zero byte in it would
+// reach it cut short, another name or another command, and get_environment,
 // run_command and run_command_with_output refuse it without calling the
 // system. The copies come from the allocator each procedure is given, the
 // context's unless another is, and go back to it before the procedure
@@ -19,28 +19,29 @@
 //
 // The systems differ in what they are handed, and Basic doesn't hide it:
 // Windows' variable names are case-insensitive, so "Path" finds PATH
-// there, and Linux's aren't; a command runs in cmd.exe on Windows and in
-// sh on Linux, with each one's syntax, cmd's echo ending its line with
-// \r\n and sh's with \n; and its status is the command's exit code on
-// Windows, and a wait status on Linux (run_command).
+// there, and Linux's and macOS's aren't; a command runs in cmd.exe on
+// Windows and in sh on Linux and macOS, with each one's syntax, cmd's echo
+// ending its line with \r\n and sh's with \n; and its status is the
+// command's exit code on Windows, and a wait status on Linux and macOS
+// (run_command).
 //
 // A captured output is the bytes the command wrote to its standard output,
-// as it wrote them: neither system's pipes have a text mode, so cmd's \r\n
-// stays \r\n, as Basic's files keep their bytes (file.rig). Only standard
-// output is captured: the command's standard error and standard input are
-// the program's own, so its errors still reach the program's standard
-// error (a command can send them into the pipe too with 2>&1).
+// as it wrote them: no system's pipes have a text mode, so cmd's \r\n stays
+// \r\n, as Basic's files keep their bytes (file.rig). Only standard output
+// is captured: the command's standard error and standard input are the
+// program's own, so its errors still reach the program's standard error (a
+// command can send them into the pipe too with 2>&1).
 //
-// A variable's name and value, and a command, are UTF-8 on both systems.
-// Linux's C library takes and gives them as bytes, so UTF-8 stays UTF-8.
-// Windows' wide calls take the name and the command and give the value in
-// UTF-16, converted from and to UTF-8 (wide.rig), where C's getenv, system
-// and _popen would read and give them in the system's ANSI code page, so
-// that one with a character outside it, 日本 in code page 1252, would mean
-// something else there; a name or a command that isn't valid UTF-8, which
-// would have to change to be converted, is refused there. What a command
-// writes is its own, in whatever encoding it chooses: on Windows cmd's
-// echo writes its text in the console's code page, not in UTF-8, where
+// A variable's name and value, and a command, are UTF-8 on every system.
+// Linux's and macOS's C library takes and gives them as bytes, so UTF-8
+// stays UTF-8. Windows' wide calls take the name and the command and give
+// the value in UTF-16, converted from and to UTF-8 (wide.rig), where C's
+// getenv, system and _popen would read and give them in the system's ANSI
+// code page, so that one with a character outside it, 日本 in code page 1252,
+// would mean something else there; a name or a command that isn't valid
+// UTF-8, which would have to change to be converted, is refused there. What
+// a command writes is its own, in whatever encoding it chooses: on Windows
+// cmd's echo writes its text in the console's code page, not in UTF-8, where
 // its type writes a file's bytes as they are.
 //
 // Two names here are the module's own (#scope_module, spec 2.14), on
@@ -58,8 +59,8 @@
 
 // A copy of the value of the environment's variable name, in memory from
 // allocator, the context's unless given, which the caller gives back with
-// free(value.data, allocator), and true. On Linux C's getenv gives a
-// pointer to its own copy, which a later call may change, so the value is
+// free(value.data, allocator), and true. On Linux and macOS C's getenv gives
+// a pointer to its own copy, which a later call may change, so the value is
 // copied out at once, as its bytes, its zero not included; on Windows
 // GetEnvironmentVariableW writes it, in UTF-16, into a buffer Basic gives
 // (below), and it is converted to UTF-8 from there. On Windows an unpaired
@@ -93,8 +94,8 @@ get_environment :: (name: string, allocator: Allocator = context.allocator, loc:
     if name.count == 0 || find_byte(name, "="[0]) >= 0 || find_byte(name, 0) >= 0 { return empty, false; }
     #if OS == .WINDOWS {
         // The name's copy is given back as soon as the system has read it,
-        // before the value's is asked for, as on Linux, so an allocator
-        // sees the same calls in the same order on both systems.
+        // before the value's is asked for, as on Linux and macOS, so an
+        // allocator sees the same calls in the same order on every system.
         wide_name := to_wide_string(name, allocator, loc);
         if wide_name == null { return empty, false; }
         size := c_get_environment_variable_w(wide_name, null, 0);
@@ -137,15 +138,15 @@ get_environment :: (name: string, allocator: Allocator = context.allocator, loc:
 }
 
 // Runs command through the system's shell, cmd.exe on Windows and sh on
-// Linux, waits for it to end, and gives its status. On Windows that is
-// the command's exit code, as C's system gives it: "exit 3" gives 3, a
-// command cmd.exe can't find gives 1, and "exit -1" gives -1, the code
+// Linux and macOS, waits for it to end, and gives its status. On Windows
+// that is the command's exit code, as C's system gives it: "exit 3" gives 3,
+// a command cmd.exe can't find gives 1, and "exit -1" gives -1, the code
 // 0xFFFFFFFF read as a signed 32-bit number (run_through_shell). On Linux
-// it is C's system's wait status: the exit code times 256 when the
+// and macOS it is C's system's wait status: the exit code times 256 when the
 // command ended by itself ("exit 3" gives 768), and 32512 (127 times 256)
-// when sh can't find the command. Either way 0 means it succeeded. An
-// empty command, "" or the zeroed string, runs the shell with nothing to
-// do, which gives 0: on Linux it reaches C as a lone zero (to_c_string),
+// when sh can't find the command. Either way 0 means it succeeded. An empty
+// command, "" or the zeroed string, runs the shell with nothing to do, which
+// gives 0: on Linux and macOS it reaches C as a lone zero (to_c_string),
 // never as the null that asks whether there is a shell.
 //
 // It is -1, and nothing runs, for a command with a zero byte, which the
@@ -186,10 +187,10 @@ run_command :: (command: string, allocator: Allocator = context.allocator, loc: 
 // it to end, and gives what it wrote to its standard output, in memory
 // from allocator, the context's unless given, which the caller gives back
 // with free(output.data, allocator), and its status, as run_command gives
-// it: the exit code on Windows, a wait status on Linux, 0 for success on
-// both. The output is its bytes as the command wrote them, cmd's \r\n
-// included (the header says why). A command that writes nothing gives the
-// zeroed string (count 0, data null), which allocates nothing.
+// it: the exit code on Windows, a wait status on Linux and macOS, 0 for
+// success on both. The output is its bytes as the command wrote them, cmd's
+// \r\n included (the header says why). A command that writes nothing gives
+// the zeroed string (count 0, data null), which allocates nothing.
 //
 // Only standard output is captured: what the command writes to standard
 // error goes to the program's, as run_command's does, and it reads the
@@ -207,18 +208,18 @@ run_command :: (command: string, allocator: Allocator = context.allocator, loc: 
 // The output is read from the pipe, 4096 bytes at a time into a buffer on
 // the stack, until a read gives nothing more: with ReadFile on Windows
 // (run_through_shell), and from the pipe's file descriptor with read on
-// Linux. It is gathered in a builder on the heap, whose memory is given
-// back before it returns; then it is copied into one allocation of its
-// exact size from allocator. The heap is used for the gathering rather
-// than allocator, which may be an arena's, where a builder's growing would
-// leave each smaller copy behind. Like every builder of Basic's, the
-// heap's stops the program when it has no memory left (builder.rig).
+// Linux and macOS. It is gathered in a builder on the heap, whose memory is
+// given back before it returns; then it is copied into one allocation of its
+// exact size from allocator. The heap is used for the gathering rather than
+// allocator, which may be an arena's, where a builder's growing would leave
+// each smaller copy behind. Like every builder of Basic's, the heap's stops
+// the program when it has no memory left (builder.rig).
 //
 // The command's copy and the output are asked for, and the copy given
 // back, with loc, the place of the call unless given, as get_environment's
 // are. The copy is given back as the call returns, after the output's
-// memory is asked for, on both systems, so an allocator sees the same
-// calls in the same order on both.
+// memory is asked for, on every system, so an allocator sees the same calls
+// in the same order on both.
 run_command_with_output :: (command: string, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string, int {
     empty : string;
     if find_byte(command, 0) >= 0 { return empty, -1; }
@@ -279,16 +280,16 @@ run_command_with_output :: (command: string, allocator: Allocator = context.allo
     // run_command_with_output: "SHELL" /c COMMAND, in UTF-16 with a zero
     // unit after it, in one allocation from allocator at loc, which the
     // caller gives back with free(line, allocator, loc) once the shell has
-    // ended, as Linux's C copy is given back. The shell is the one
-    // %COMSPEC% names, cmd.exe's path, or cmd.exe when it is unset or
+    // ended, as Linux's and macOS's C copy is given back. The shell is the
+    // one %COMSPEC% names, cmd.exe's path, or cmd.exe when it is unset or
     // empty, which CreateProcessW looks for where it looks for any program
     // named without a path: the program's own directory first, then the
     // current one, the system's and PATH (C's system tries the current
-    // directory and PATH); a %COMSPEC% naming a shell that isn't there
-    // gives -1 (run_through_shell). The shell's path is in quotes, so that
-    // one with a space in it is one word; cmd.exe takes what follows /c as
-    // the command, as it does from system, so a command means what it
-    // meant there.
+    // directory and PATH); a %COMSPEC% naming a shell that isn't there gives
+    // -1 (run_through_shell). The shell's path is in quotes, so that one
+    // with a space in it is one word; cmd.exe takes what follows /c as the
+    // command, as it does from system, so a command means what it meant
+    // there.
     //
     // It is null, with nothing allocated, when the command line isn't valid
     // UTF-8 or allocator has no memory for it. The line is built in a
@@ -402,17 +403,17 @@ run_command_with_output :: (command: string, allocator: Allocator = context.allo
 // program's are converted by its start-up from the C runtime's wide ones,
 // an interpreted one's by interpret mode from the wide command line, so,
 // like a variable's name and value above, they don't depend on the ANSI
-// code page; on Linux they are the bytes the system gave, as they are.
-// The view is empty, not even a name, when the program was started with
+// code page; on Linux and macOS they are the bytes the system gave, as they
+// are. The view is empty, not even a name, when the program was started with
 // no argv[0] (argc 0, which Linux before 5.18 allowed), so check its count
-// before reading the name. Each string is followed by a zero byte its
-// count doesn't include, so its data can go to C as it is. main's
-// prologue saves them, through Preload's __save_command_line, before
-// main's first line, and this gives the view it saved: the same one every
-// call, its elements and their bytes the program's for the whole run,
-// never freed, and as changeable as any global's. A #run sees the empty
-// view, not even a name: no startup runs while compiling (spec 7.8), and
-// the compiler's own arguments aren't the program's.
+// before reading the name. Each string is followed by a zero byte its count
+// doesn't include, so its data can go to C as it is. main's prologue saves
+// them, through Preload's __save_command_line, before main's first line, and
+// this gives the view it saved: the same one every call, its elements and
+// their bytes the program's for the whole run, never freed, and as
+// changeable as any global's. A #run sees the empty view, not even a name:
+// no startup runs while compiling (spec 7.8), and the compiler's own
+// arguments aren't the program's.
 get_command_line_arguments :: () -> []string {
     return __command_line_arguments;
 }

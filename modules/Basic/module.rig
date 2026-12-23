@@ -29,10 +29,10 @@
 // before it returns. A failing assert's line is the one allocation from
 // the heap Basic never gives back: the program, or the #run, ends there.
 // sort's scratch memory and the environment's copies of a name or a
-// command for the system (UTF-16 on Windows, ended by a zero on Linux)
-// come from the allocator the call is given, the context's unless another
-// is. The command-line arguments are Preload's, saved before main's first
-// line, and never freed.
+// command for the system (UTF-16 on Windows, ended by a zero on Linux and
+// macOS) come from the allocator the call is given, the context's unless
+// another is. The command-line arguments are Preload's, saved before main's
+// first line, and never freed.
 //
 // Basic ships with rig, so a program imports all of it through this file
 // by the module's name (spec 2.14):

@@ -8,33 +8,36 @@
 // converted first (to_wide_string, wide.rig), and each name listed is
 // converted back to UTF-8. So a directory named outside the system's ANSI
 // code page, café or 日本, is made, found, listed and deleted by its UTF-8
-// name, as on Linux, and so is a file in it, or one so named (file.rig).
+// name, as on Linux and macOS, and so is a file in it, or one so named
+// (file.rig).
 //
-// On Linux they are POSIX's stat, mkdir, rmdir and opendir with readdir,
-// which take a path as bytes, so a UTF-8 path names what it says, and a
-// name that isn't UTF-8, which Linux allows, is listed as its bytes.
+// On Linux and macOS they are POSIX's stat, mkdir, rmdir and opendir with
+// readdir, which take a path as bytes, so a UTF-8 path names what it says,
+// and a name that isn't UTF-8, which Linux allows, is listed as its bytes
+// there; macOS's file system refuses one.
 //
 // Every procedure refuses, with nothing allocated and nothing asked of the
 // file system, an empty path, a path with a zero byte, which would reach
 // the system cut short, another directory's name, and on Windows a path
 // that isn't valid UTF-8, which would have to be changed to be converted
 // and so would name another directory too. The path's copy for the
-// system, UTF-16 on Windows and ended by a zero on Linux, comes from the
-// heap and is given back before the call returns, as file.rig's copies are
-// and for its reasons: not from the context's allocator, which may be an
-// arena's or the temporary storage's, where giving it back frees nothing.
+// system, UTF-16 on Windows and ended by a zero on Linux and macOS, comes
+// from the heap and is given back before the call returns, as file.rig's
+// copies are and for its reasons: not from the context's allocator, which
+// may be an arena's or the temporary storage's, where giving it back frees
+// nothing.
 //
 // A listing holds every entry's name but . and .., files and directories
 // alike, without the directory's path, sorted by bytes (less_string), so
-// it comes in the same order on both systems and on every file system,
-// whose own orders differ (NTFS's ignores case, ext4's is a hash's). It is
-// one allocation from the allocator the call is given, which the caller
-// gives back with one free: the views first, then the names' bytes, each
-// followed by a zero byte its count doesn't include, so a name's data can
-// go to C as it is, as the command-line arguments' can.
+// it comes in the same order on every system and on every file system, whose
+// own orders differ (NTFS's ignores case, ext4's is a hash's). It is one
+// allocation from the allocator the call is given, which the caller gives
+// back with one free: the views first, then the names' bytes, each followed
+// by a zero byte its count doesn't include, so a name's data can go to C as
+// it is, as the command-line arguments' can.
 //
 // One name here is the module's own (#scope_module, spec 2.14), at the
-// file's end: gather_directory_name, the step both systems' listings take
+// file's end: gather_directory_name, the step every system's listings take
 // for each entry, which a program has list_directory for.
 #load "libc.rig";
 #load "string.rig";
@@ -47,10 +50,10 @@
 
 // Whether there is a directory at path: false for a file, a missing path,
 // one that can't be reached, and the paths every procedure here refuses. A
-// symbolic link to a directory is one, on both systems. On Windows a
+// symbolic link to a directory is one, on every system. On Windows a
 // directory's link or junction whose target is gone is one too, since the
-// directory attribute is the link's own, though it can't be listed; on
-// Linux stat follows the link and finds nothing, so it isn't.
+// directory attribute is the link's own, though it can't be listed; on Linux
+// and macOS stat follows the link and finds nothing, so it isn't.
 is_directory :: (path: string) -> bool {
     if path.count <= 0 || find_byte(path, 0) >= 0 { return false; }
     #if OS == .WINDOWS {
@@ -71,9 +74,9 @@ is_directory :: (path: string) -> bool {
 
 // Makes one directory at path, whose parent must be there, and gives
 // whether it did: false when anything, a directory or a file, is at path
-// already, as both systems' calls answer, when the parent is missing, and
-// for the paths every procedure here refuses. On Linux its permissions are
-// 0o777 less the process's umask, as a shell's mkdir gives.
+// already, as every system's calls answer, when the parent is missing, and
+// for the paths every procedure here refuses. On Linux and macOS its
+// permissions are 0o777 less the process's umask, as a shell's mkdir gives.
 make_directory :: (path: string) -> bool {
     if path.count <= 0 || find_byte(path, 0) >= 0 { return false; }
     #if OS == .WINDOWS {
@@ -94,8 +97,8 @@ make_directory :: (path: string) -> bool {
 // systems' calls refuse themselves, and the paths every procedure here
 // refuses. Given a symbolic link (or, on Windows, a junction) to a
 // directory, Windows deletes the link itself, whatever its target holds,
-// and leaves the target as it is; Linux's rmdir doesn't follow the link
-// and gives false.
+// and leaves the target as it is; Linux's and macOS's rmdir doesn't follow
+// the link and gives false.
 delete_directory :: (path: string) -> bool {
     if path.count <= 0 || find_byte(path, 0) >= 0 { return false; }
     #if OS == .WINDOWS {
@@ -141,9 +144,9 @@ delete_directory :: (path: string) -> bool {
 // buffer on the stack. A name may hold an unpaired surrogate, which
 // Windows allows and UTF-8 can't hold: it becomes U+FFFD, so that name
 // doesn't reach its entry again, and two such names may list alike. On
-// Linux a name is its bytes as the system keeps them, and errno is set to
-// 0 before each readdir, since its null is both the end and an error, and
-// only errno tells them apart.
+// Linux and macOS a name is its bytes as the system keeps them, and errno is
+// set to 0 before each readdir, since its null is both the end and an error,
+// and only errno tells them apart.
 list_directory :: (path: string, allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> []string, bool {
     empty : []string;
     if path.count <= 0 || find_byte(path, 0) >= 0 { return empty, false; }
