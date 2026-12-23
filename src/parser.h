@@ -659,11 +659,12 @@
 // deferred declaration's is; one with only literals' braces open, a '.{'
 // not ending its line, does too, unless the next line is further right and
 // starts no statement), its block's '}' (one beginning a line left of the
-// statement's first token is, though a '{' it opened is open; one a ')' or
-// ']' later on its line closes a group opened before it around, and one a
-// ';' follows, aren't, but in a call the statement opened no '{' in), a
-// case or #through in a case, or the next line whose first token is at or
-// left of the statement's first, outside the braces it opened (but a line
+// statement's first token is, though a '{' it opened is open, unless it's
+// right of the column the block's '{' line begins at; one a ')' or ']'
+// later on its line closes a group opened before it around, and one a ';'
+// follows, aren't, but in a call the statement opened no '{' in), a case
+// or #through in a case, or the next line whose first token is at or left
+// of the statement's first, outside the braces it opened (but a line
 // starting with ')', ']' or else), whichever comes first, at least one
 // token on; a line at or left of it that starts a declaration or a
 // keyword's statement ends it inside a literal's '{' it opened too (but not
@@ -686,7 +687,8 @@
 // in a for's header, and the names before a value, a cast or an array's
 // type a ':=' or ':' was forgotten before (`count int = 5;`), or the names
 // of a list one is missing from (Ast_Error.declares); one starting with
-// #if, or whose declaration's name is missing (`:= 5;`, `a, , c := f();`),
+// #if, a header whose keyword, an #if maybe, is missing (`OS == .WINDOWS
+// {`), or one whose declaration's name is (`:= 5;`, `a, , c := f();`),
 // might have declared any (Ast_Error.might_declare). Each name is a guess,
 // which gives way to a declaration of it in its block, before or after it,
 // silently; one in Ast_Error.declares, of a statement not written as a

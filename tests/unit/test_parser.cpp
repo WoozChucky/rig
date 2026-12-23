@@ -4028,7 +4028,7 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     // A second ';' ends the search: two statements before the condition are
     // two mistakes.
     CHECK_STR(body_dump(&a, "#if f(); g(); true { x := 1; }", &errors),
-              "(block (error (might_declare)) (call g) (error))");
+              "(block (error (might_declare)) (call g) (error (might_declare)))");
     CHECK_STR(errors, "2:12: expected '{', found ';'\n2:24: expected ';', found '{'\n");
     // The checker says nothing more: no name the #if might have declared is
     // unknown, at the top level or after it in a body.
@@ -7684,6 +7684,88 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
     // A block comment never closed may hold the '}': none is said missing.
     lex_and_parse(&a, "f :: () {\n    #if B { g(); else #if C { h(); } /* }\n}\n", &errors);
     CHECK_STR(errors, "2:38: unterminated block comment\n2:18: expected an expression, found 'else'\n");
+    arena_free(&a);
+}
+
+TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
+    // An expression with a '{' where its ';' goes is a header with its
+    // keyword forgotten (issue #354): one error, and it's given up with its
+    // block and that one's elses, as a broken #if is, any of whose names it
+    // might have declared. A block on the line after a call is the body's.
+    Arena a = arena_make();
+    struct {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    } cases[] = {
+        {"OS == .WINDOWS {\n        x := 1;\n    } else {\n        x := 2;\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:20: expected ';', found '{'\n"},
+        // On one line, the statement after it kept.
+        {"n > 1 { g(); } else #if A { } else if m { h(); } else { } y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:11: expected ';', found '{'\n"},
+        {"g(1) { h(); } y = 3;", "(block (error (might_declare)) (assign = (name y) (int 3)))",
+         "2:10: expected ';', found '{'\n"},
+        // Its '{'s on lines of their own.
+        {"n > 1\n    {\n        g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "3:5: expected ';', found '{'\n"},
+        {"m\n    {\n        g();\n    } else #if A\n    {\n    }\n    else\n    {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "3:5: expected ';', found '{'\n"},
+        // After a call, a block of the body's own, but with an else.
+        {"g(1)\n    {\n        x := 1;\n    }\n    y := 3;",
+         "(block (error) (block (var x _ (int 1))) (var y _ (int 3)))", "3:5: expected ';', found '{'\n"},
+        {"g(1)\n    {\n        x := 1;\n    } else {\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "3:5: expected ';', found '{'\n"},
+        // And after an assignment or a declaration.
+        {"n = 1\n    {\n        g();\n    }", "(block (error) (block (call g)))", "3:5: expected ';', found '{'\n"},
+        {"x := 1\n    {\n        g();\n    }", "(block (var x _ (error)) (block (call g)))",
+         "3:5: expected ';', found '{'\n"},
+        // A switch.
+        {"n == { case 1; g(); } y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:7: expected ';', found '=='\n"},
+        {"n ==\n    {\n    case 1; g();\n    }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:7: expected ';', found '=='\n"},
+        // The space after the keyword left, or a statement before it on its
+        // line: its '}' is left of it, but right of the body's.
+        {" m {\n        g();\n    } else {\n        g();\n    }\n    y := 3;",
+         "(block (error (might_declare)) (var y _ (int 3)))", "2:8: expected ';', found '{'\n"},
+        {"g(); m {\n        h();\n    }\n    y := 3;",
+         "(block (call g) (error (might_declare)) (var y _ (int 3)))", "2:12: expected ';', found '{'\n"},
+        {"if n == {\n    case 1; m {\n            g();\n        }\n    case 2; h();\n    }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "3:15: expected ';', found '{'\n"},
+        // So with a for's, which fails before its '{', a broken #if and a
+        // broken literal.
+        {" 0..3 {\n        g();\n    }\n    y := 3;", "(block (error) (var y _ (int 3)))",
+         "2:7: expected ';', found '..'\n"},
+        {"g(); #if A B {\n        h();\n    } else {\n    }\n    y := 3;",
+         "(block (call g) (error (might_declare)) (var y _ (int 3)))", "2:16: expected '{', found identifier 'B'\n"},
+        {"g(); x := V.{1 2,\n        3\n    };\n    y := 3;",
+         "(block (call g) (var x _ (error)) (var y _ (int 3)))", "2:20: expected '}', found integer literal\n"},
+        // But after a '{' on its line, which may be a stray one, the '}' is
+        // that one's.
+        {"while { m {\n        g();\n    }\n    y := 3;",
+         "(block (while (error) (block (error (might_declare)))) (var y _ (int 3)))",
+         "2:11: expected an expression, found '{'\n2:15: expected ';', found '{'\n"},
+        // A case on its line begins the next, after a broken #if too.
+        {"if n == { case 1; m { g(); } case 2; h(); }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "2:25: expected ';', found '{'\n"},
+        {"if n == { case 1; #if A B { g(); } case 2; h(); }",
+         "(block (switch (name n) (case (int 1) (block (error (might_declare)))) (case (int 2) (block (call h)))))",
+         "2:29: expected '{', found identifier 'B'\n"},
+        // In an if's block, whose else is the if's.
+        {"if n { m { g(); } } else { h(); }",
+         "(block (if (name n) (block (error (might_declare))) (block (call h))))", "2:14: expected ';', found '{'\n"},
+        {"defer m { g(); } else { h(); }\n    y := 3;", "(block (error (might_declare)) (var y _ (int 3)))",
+         "2:13: expected ';', found '{'\n"},
+        // A literal's '.' forgotten: it ends at its ';'.
+        {"V {1, 2}; y := 3;", "(block (error (might_declare)) (var y _ (int 3)))", "2:7: expected ';', found '{'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
     arena_free(&a);
 }
 

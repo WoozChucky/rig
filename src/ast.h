@@ -1260,8 +1260,9 @@ struct Ast_Error : Ast {
                                  // = 5;` count), each an Ast_Var with no type, a guess, declared
                                  // where the statement is; a header's, in its block, and in an
                                  // if's else parts after it
-    bool might_declare;          // it starts with #if, whose branches might have declared any name,
-                                 // or a declaration's name is missing (`:= 5;`, `a, , c := f();`,
+    bool might_declare;          // it starts with #if, or its keyword, an #if maybe, is missing (`OS
+                                 // == .WINDOWS {`), whose branches might have declared any name, or
+                                 // a declaration's name is missing (`:= 5;`, `a, , c := f();`,
                                  // `for : 0..9 {`): none after it, or in the loop's body, is said
                                  // to be unknown (Checker.lost_a_local)
 };

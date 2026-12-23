@@ -1,0 +1,97 @@
+// An if, a while, a for, a push_context or an #if with its keyword
+// forgotten (issue #354) is one mistake: the statement is given up with its
+// block and its elses, and the rest of the body is checked. The names its
+// branches declare, an #if's maybe, aren't said to be unknown after it.
+#import "Basic";
+
+Mode :: enum { A; B; }
+
+ready :: () -> bool { return true; }
+
+directive :: () {
+    OS == .WINDOWS {
+        x := 1;
+    } else #if OS == .LINUX {
+        x := 2;
+    } else {
+        x := 3;
+    }
+    print("{}\n", x);
+    a: int = "checked";
+}
+
+headers :: (n: int, m: Mode) -> int {
+    n > 1 { return 1; } else if n > 0 { return 2; } b: int = "checked";
+    n < 9 {
+        break;
+    }
+    m == {
+        case .A; return 3;
+        case .B; return 4;
+    }
+    context { print("x\n"); }
+    if m == {
+        case .A; ready() { return 5; } case .B; c: int = "checked";
+    }
+    d: int = "checked";
+}
+
+// The space after the keyword left, so its '}' is left of it; and a header
+// after a case on its line, its '}' left of it too.
+space_left :: (n: int) {
+     OS == .WINDOWS {
+        s := 1;
+    } else {
+        s := 2;
+    }
+     i: 0..n {
+        print("{}\n", i);
+    }
+    if n == {
+        case 1; n > 0 {
+            print("{}\n", s);
+        }
+        case 2; h: int = "checked";
+    }
+    j: int = "checked";
+}
+
+// The '{' on the next line, as C# has it; but after a call with no else, a
+// block of the body's own, whose names end with it.
+next_line :: (n: int) {
+    n > 1
+    {
+        y := 1;
+    }
+    else
+    {
+        y := 2;
+    }
+    print("{}\n", y);
+    e: int = "checked";
+}
+
+own_block :: () {
+    ready()
+    {
+        z := 1;
+        f: int = "checked";
+    }
+    print("{}\n", z);
+}
+
+generic :: (v: $T) {
+    T == int {
+        w := v;
+    }
+    print("{}\n", w);
+}
+
+main :: () {
+    directive();
+    headers(1, .A);
+    space_left(1);
+    next_line(1);
+    own_block();
+    generic(1);
+}
