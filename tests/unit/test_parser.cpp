@@ -4545,6 +4545,16 @@ TEST(if_missing_close_before_an_else_is_one_mistake) {
         {"#if A {\n    #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n",
          "2:11: expected '{', found integer literal\n9:1: expected '}', found end of file\n",
          "(broken)\n", true},
+        // The column is its line's, not the #if's own, which the inner else
+        // is left of here.
+        {"#if A { #if B 3 {\n        X :: 1;\n    }\n    else {\n        X :: 2;\n    }\n    Y :: 1;\n else {\n    Y :: 2;\n}\nN :: 3;\n",
+         "1:15: expected '{', found integer literal\n8:2: expected '}', found 'else'\n",
+         "(#if (name A) (block (broken) (const Y (int 1))) (block (const Y (int 2))))\n(const N (int 3))\n", true},
+        // An else after a '}' on its line goes with the one given up, even
+        // when that line begins left of it.
+        {"#if A {\n    #if B 3 {\n        X :: 1;\n} else {\n    X :: 2;\n}\nN :: 3;\n",
+         "2:11: expected '{', found integer literal\n8:1: expected '}', found end of file\n",
+         "(broken)\n", true},
         // Nor is one missing in an #if inside the one given up, nor before a
         // #load where the '{' should be, which is the top level's.
         {"#if A {\n    #if B {\n        X :: 1;\n     else {\n        X :: 2;\n    }\n} else if C {\n    X :: 3;\n}\nN :: 3;\n",
@@ -8115,12 +8125,13 @@ TEST(a_walk_follows_10000_arms_along_a_loop) {
     arena_free(&a);
 }
 
-TEST(a_top_level_if_chain_of_10000_arms_on_one_line) {
+TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
     // A generated chain may be long, and all on one line: whether an else is
     // the #if's around the chain (parse_if_directive) is told without
     // walking that line back at every arm, which took time that grew with
-    // the square of their count. Nothing here measures the time.
-    const s64 ARMS = 10000;
+    // the square of their count. Nothing here measures the time, but with
+    // this many arms such a walk takes minutes, not a fraction of a second.
+    const s64 ARMS = 100000;
     Arena a = arena_make();
     char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
     char *at = text;

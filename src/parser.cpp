@@ -2336,10 +2336,12 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
         }
         arm->then_block = top_level ? parse_then_branch(p, column) : parse_then_block(p);
         if (!arm->then_block) return nullptr;
-        // An else whose line begins left of this #if's, after a '}' forgotten,
+        // An else whose line begins left of the chain's, after a '}' forgotten,
         // is the #if's around it: its branch's '}' is the one missing. One on
-        // this arm's '#if' line isn't left of it, and isn't asked about: a
-        // chain on one line would have its line walked back at every arm.
+        // this arm's '#if' line isn't asked about: the arm is known to be the
+        // chain's, wherever its line begins, and the else beside it goes with
+        // it. A chain on one line would otherwise have that line walked back
+        // at every arm.
         Token *next = peek(p);
         bool outer = top_level && next->kind == TOKEN_ELSE && next->pos.line != directive->pos.line &&
                      line_column(p, p->next) < column && else_after_missing_close(p);
