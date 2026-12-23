@@ -4194,7 +4194,8 @@ static String shown_string(Arena *a, String name) {
 // level, its file's scopes in sight), so #scope_file, #scope_module, an
 // import's public names and a taken #if branch's all apply, and must be a
 // library: anything else, or nothing, is "'kernel' isn't a library;
-// declare one with #library or #system_library", at the name. Nothing more
+// declare one with #library, #system_library or, on macOS,
+// #system_framework", at the name. Nothing more
 // is said of a name already said: one two imports both make public
 // (check_said_ambiguous), a declaration the parser gave up on (a broken
 // entry, `x :: #library;`, which keeps its name), or none at all once a
@@ -4219,7 +4220,8 @@ static void find_foreign_library(Checker *c, Ast_Proc *proc) {
     if (!found && (check_said_ambiguous(c, proc->library_pos) || c->lost_a_file)) return;
     if (!found && c->deciding && check_in_a_branch(c, proc->foreign_library, proc->library_pos)) return;
     diag_error(c->diag, proc->library_pos,
-               "'" STR_FMT "' isn't a library; declare one with #library or #system_library",
+               "'" STR_FMT "' isn't a library; declare one with #library, #system_library or, on macOS, "
+               "#system_framework",
                STR_ARG(proc->foreign_library));
 }
 

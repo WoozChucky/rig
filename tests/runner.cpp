@@ -417,8 +417,8 @@
 // to stderr. Then raylib_scope_test, reported as `raylib's system
 // libraries are the module's own`: `RIG check
 // .build/tests/raylib/scope.rig`, a program that imports raylib and names
-// the host's gdi32 or X11, must exit 1 and say the name is unknown. Then
-// raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
+// the host's gdi32, X11 or Cocoa, must exit 1 and say the name is unknown.
+// Then raylib_basic_pi_test, reported as `raylib's PI and Basic's clash, and R.PI
 // names raylib's`: the module's README's programs, checked, one using PI
 // with Basic and raylib imported, which must exit 1 and name both PIs, and
 // its fix, R.PI with raylib imported by name as well, which must check. On
@@ -455,7 +455,7 @@
 // the script's .expect. A program that opens a window
 // (`window`, which draws into a render texture and the screen and reads
 // their pixels back) isn't interpreted, as the window would open in
-// bin/unit-tests. But on macOS it draws on a software OpenGL, Mesa's llvmpipe, which each
+// bin/unit-tests. Except on macOS, it draws on a software OpenGL, Mesa's llvmpipe, which each
 // tests/raylib program's job asks for, for its own programs alone
 // (GALLIUM_DRIVER=llvmpipe, and on Linux LIBGL_ALWAYS_SOFTWARE=1 and
 // __GLX_VENDOR_LIBRARY_NAME=mesa too, which has glvnd's libGL load Mesa's
@@ -11855,8 +11855,8 @@ static String read_elf_names(Arena *a, String path, const char *what, String *so
 
 // The directories glibc is looked for in, those of src/link.cpp's
 // linux_libc_candidates (spec 10.6), where #system_library looks.
-[[maybe_unused]] static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {"/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib",
-                                                   "/lib/x86_64-linux-gnu", "/lib64"};
+[[maybe_unused]] static const char *SYSTEM_LIBRARY_DIRECTORIES[] = {
+    "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64"};
 
 // Whether the library NAME is in one of the `count` `directories` as rig's
 // #system_library finds it (src/library.h's system_library_find):
@@ -12010,7 +12010,8 @@ static String displays_unavailable(const bool *asleep, s64 count) {
     for (s64 i = 0; i < count; i++) {
         if (!asleep[i]) return {};
     }
-    return str("every display is asleep; wake one, as with caffeinate -u -t 600, and run the tests again");
+    return str("every display is asleep; wake one and run the tests again, or set RIG_RAYLIB_TESTS=required, "
+               "which wakes it");
 }
 
 // displays_unavailable's own check: no display, and every one asleep, are
@@ -12031,9 +12032,9 @@ static String displays_unavailable_test() {
     return {};
 }
 
-// displays_unavailable of this Mac's displays, asked of CoreGraphics, which
-// is loaded here since the runner links only libSystem.
-static String macos_displays_unavailable(Arena *a) {
+// displays_unavailable of this Mac's displays as they are, asked of
+// CoreGraphics, which is loaded here since the runner links only libSystem.
+static String macos_displays_now(Arena *a) {
     void *graphics = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
     if (!graphics) return string_printf(a, "CoreGraphics can't be loaded: %s", dlerror());
     auto online = (s32 (*)(u32, u32 *, u32 *))dlsym(graphics, "CGGetOnlineDisplayList");
@@ -12041,10 +12042,37 @@ static String macos_displays_unavailable(Arena *a) {
     if (!online || !is_asleep) return str("CoreGraphics has no CGGetOnlineDisplayList or CGDisplayIsAsleep");
     u32 displays[16] = {}, count = 0;
     s32 error = online(16, displays, &count);
-    if (error) return string_printf(a, "CGGetOnlineDisplayList failed with %d", error);
+    if (error) {
+        return string_printf(a,
+                             "CGGetOnlineDisplayList failed with %d; a window needs a user logged in at the Mac's "
+                             "screen",
+                             error);
+    }
     bool asleep[16] = {};
     for (u32 i = 0; i < count; i++) asleep[i] = is_asleep(displays[i]) != 0;
     return displays_unavailable(asleep, count);
+}
+
+// macos_displays_now's answer; but when the raylib programs are required
+// (raylib_required) and no display is awake, only once caffeinate has been
+// asked to wake them, as a key press would, and has had 2 seconds to. It's
+// done here, just before the window, as a locked Mac turns its display off
+// again 30 seconds later whatever caffeinate was asked for, so a display
+// woken before the tests start is asleep by the time the window opens.
+static String macos_displays_unavailable(Arena *a) {
+    String why = macos_displays_now(a);
+    if (!why.count || !raylib_required()) return why;
+    Array<String> argv = {};
+    array_add(&argv, str("/usr/bin/caffeinate"));
+    array_add(&argv, str("-u"));
+    array_add(&argv, str("-t"));
+    array_add(&argv, str("2"));
+    Process_Result woken = {};
+    String failed = {};
+    bool started = run(a, argv, {}, &woken, &failed);
+    array_free(&argv);
+    if (!started) return string_printf(a, STR_FMT " (" STR_FMT ")", STR_ARG(why), STR_ARG(failed));
+    return macos_displays_now(a);
 }
 #endif
 
@@ -12256,6 +12284,8 @@ static String with_failure(Arena *a, String list, String why) {
 // libraylib.dylib, copied into `moved`, emptied first, and run from /: it
 // must print `expected`, since it finds the dylib beside itself
 // (@executable_path), not where it was built, nor in the current directory.
+// `dir`'s own dylib is away while it runs, so that one can't be the one
+// found, and is put back after, for the debugger's run of that build.
 static String moved_program_test(Arena *a, String dir, String moved, const char *name, String expected) {
     os_remove_tree(moved);
     if (!os_make_directories(moved)) {
@@ -12272,8 +12302,15 @@ static String moved_program_test(Arena *a, String dir, String moved, const char 
     array_add(&argv, path_absolute(a, os_current_directory(a), path_join(a, moved, files[0]), HOST_IS_WINDOWS));
     Process_Result ran = {};
     String why = {};
+    String built = path_join(a, dir, files[1]);
+    os_remove_tree(built);
+    if (os_file_exists(built)) return string_printf(a, "couldn't remove " STR_FMT, STR_ARG(built));
     bool started = run(a, argv, str("/"), &ran, &why);
     array_free(&argv);
+    if (!copy_program(a, path_join(a, moved, files[1]), built)) {
+        return string_printf(a, "couldn't put " STR_FMT " back: " STR_FMT, STR_ARG(built),
+                             STR_ARG(os_error_message(a)));
+    }
     if (!started) return why;
     return expect_result(a, "the --dynamic raylib program, moved,", &ran, 0, expected, {});
 }
@@ -12307,7 +12344,8 @@ static String moved_program_test(Arena *a, String dir, String moved, const char 
 // bin/unit-tests, beside which, on Windows, there's no Mesa. A run that
 // went wrong doesn't stop the others, as each run should print the same,
 // so each one's difference is said, and a build or check that fails after
-// it is said below it. With a debugger script, NAME.gdb and NAME.cdb, once
+// it is said below it. With debugger scripts, NAME.gdb, NAME.lldb and
+// NAME.cdb, once
 // every run has printed NAME.out, each build then runs under the host's
 // debugger, what it prints held to the script's .expect, as a tests/debug
 // program's is (run_under_debugger).
@@ -12541,7 +12579,8 @@ static String bench_test(Arena *a, String rig) {
 
 // raylib's system libraries are module.rig's own, #scope_module (spec
 // 10.11), so a program that imports raylib doesn't see them: `RIG check
-// .build/tests/raylib/scope.rig`, a program naming the host's gdi32 or X11
+// .build/tests/raylib/scope.rig`, a program naming the host's gdi32, X11 or
+// Cocoa
 // after #import "raylib", must exit 1 and say that name is unknown. A
 // check needs no library's files, so this runs whatever raylib_unavailable
 // says. {} when it does, otherwise why not.

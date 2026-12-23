@@ -129,15 +129,11 @@ jobs:
       - name: Developer mode
         run: sudo DevToolsSecurity -enable
 
-      # The raylib window needs a display that's awake: caffeinate -u wakes
-      # it and keeps it so.
       - name: End-to-end tests
         env:
           RIG_DEBUGGER_TESTS: required
           RIG_RAYLIB_TESTS: required
-        run: |
-          caffeinate -u -t 3600 &
-          bin/run-tests
+        run: bin/run-tests
 
   # The same build's tests on a system with glibc's shared libraries
   # alone, beside the job above.

@@ -1,7 +1,9 @@
 // A framework's functions (spec 7.6, 10.8), declared for macOS alone, which
-// has them: Core Graphics' colour space and how many components it has. On
-// Windows and Linux a Rig procedure stands in for it, so the program prints
-// the same on each. Compiled, interpreted, in a top-level #run and in a
+// has them: Core Graphics' colour space and how many components it has, and
+// Accelerate's cblas_dasum, the sum of numbers' magnitudes, which
+// Accelerate re-exports from a library inside it. On Windows and Linux Rig
+// procedures stand in for them, so the program prints the same on each.
+// Compiled, interpreted, in a top-level #run and in a
 // constant's, each call finds the same function.
 printf :: (format: *u8, ..) -> s32 #foreign libc;
 
@@ -17,13 +19,26 @@ printf :: (format: *u8, ..) -> s32 #foreign libc;
         CGColorSpaceRelease(space);
         return count;
     }
+
+    accelerate :: #system_framework "Accelerate";
+    cblas_dasum :: (n: s32, x: *float64, step: s32) -> float64 #foreign accelerate;
+
+    sum_of_magnitudes :: () -> float64 {
+        numbers := float64.[1, -2, 3.5];
+        return cblas_dasum(3, *numbers[0], 1);
+    }
 } else {
     rgb_components :: () -> u64 {
         return 3;
     }
+
+    sum_of_magnitudes :: () -> float64 {
+        return 6.5;
+    }
 }
 
 COMPONENTS :: #run rgb_components();
+SUM :: #run sum_of_magnitudes();
 
 #run {
     printf("components of RGB: %llu\n", rgb_components());
@@ -32,4 +47,5 @@ COMPONENTS :: #run rgb_components();
 main :: () {
     printf("components of RGB: %llu\n", rgb_components());
     printf("while compiling: %llu\n", COMPONENTS);
+    printf("sum of magnitudes: %g, while compiling: %g\n", sum_of_magnitudes(), SUM);
 }

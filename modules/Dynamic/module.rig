@@ -10,8 +10,8 @@
 // lists them and says what each does. Everything else is #scope_module, the
 // module's own: the systems' loading calls, which it declares.
 //
-// A library a program declares with #library or #system_library (spec 7.6)
-// is linked when it is built. This is for one the program finds while it
+// A library a program declares with #library, #system_library or
+// #system_framework (spec 7.6) is linked when it is built. This is for one the program finds while it
 // runs: a plugin, or a library the system may not have. The library is a C
 // library, a .dll, a .so or a .dylib, built by any tool that makes one, since
 // rig build makes executables only. A symbol is a *void the caller casts to the #c_call

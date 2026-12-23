@@ -270,8 +270,9 @@ static const char *library_example(Token *directive) {
     return "raylib :: #library \"lib/raylib\";";
 }
 
-// A library's directive (`directive`) where a value goes, in a body or a global's value, at its '#': "#library can only be at the top
-// level, as in raylib :: #library "lib/raylib";". A library is a
+// A library's directive (`directive`) where a value goes, in a body or a
+// global's value, at its '#': "#library can only be at the top level, as in
+// raylib :: #library "lib/raylib";". A library is a
 // declaration of its own, which only a file's top level makes, a top-level
 // #if's branch included: a procedure calls into it, and the program links
 // it, whatever runs.

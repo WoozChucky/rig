@@ -130,7 +130,7 @@ TEST(integer_constants_must_fit) {
 TEST(foreign_names_no_library) {
     Arena a = arena_make();
     CHECK_STR(check_errors(&a, "IDENT:f :: ( ) #foreign IDENT:foo ; | IDENT:main :: ( ) { }"),
-              "1:11: 'foo' isn't a library; declare one with #library or #system_library\n");
+              "1:11: 'foo' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     arena_free(&a);
 }
 
@@ -1889,7 +1889,7 @@ TEST(foreign_c_names) {
     CHECK_STR(check_source(&a,
                            "g :: () #foreign m \"\";\n"
                            "main :: () { }\n"),
-              "1:18: 'm' isn't a library; declare one with #library or #system_library\n"
+              "1:18: 'm' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
               "1:20: a foreign procedure's C name can't be empty\n");
     arena_free(&a);
 }
@@ -20610,11 +20610,11 @@ TEST(foreign_not_a_library) {
     // constant or a named import is said at the name.
     Arena a = arena_make();
     CHECK_STR(check_loaded(&a, "f :: () #foreign kernel;\nmain :: () {}\n", SYSTEM_NONE),
-              "1:18: 'kernel' isn't a library; declare one with #library or #system_library\n");
+              "1:18: 'kernel' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     CHECK_STR(check_loaded(&a, "N :: 3;\nf :: () #foreign N;\nmain :: () {}\n", SYSTEM_NONE),
-              "2:18: 'N' isn't a library; declare one with #library or #system_library\n");
+              "2:18: 'N' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     CHECK_STR(check_loaded(&a, "J :: #import \"Basic\";\nf :: () #foreign J;\nmain :: () {}\n", SYSTEM_NONE),
-              "2:18: 'J' isn't a library; declare one with #library or #system_library\n");
+              "2:18: 'J' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     arena_free(&a);
 }
 
@@ -20652,9 +20652,9 @@ TEST(library_scopes) {
                            "main :: () {}\n"
                            "#load \"sub/part.rig\";\n",
                            &tree),
-              "main.rig:4:25: 'own' isn't a library; declare one with #library or #system_library\n"
-              "main.rig:5:24: 'gl' isn't a library; declare one with #library or #system_library\n"
-              "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library or #system_library\n");
+              "main.rig:4:25: 'own' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
+              "main.rig:5:24: 'gl' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n"
+              "modules/m/module.rig:4:26: 'mine' isn't a library; declare one with #library, #system_library or, on macOS, #system_framework\n");
     String absolute = replaced(&a, path_absolute(&a, os_current_directory(&a), dir, HOST_IS_WINDOWS), str("\\"), "/");
     const char *names[] = {"pub", "own", "mine"};
     for (s64 i = 0; i < 3; i++) {
@@ -20698,7 +20698,7 @@ TEST(library_through_a_named_import) {
               string_cstr(&a, string_printf(&a, "main.rig:2:21: 'A.greet' %smain.rig:2:33: 'A.greet' %s"
                                                 "main.rig:2:42: 'A.greet' %s"
                                                 "main.rig:3:18: 'greet' isn't a library; declare one with "
-                                                "#library or #system_library\n",
+                                                "#library, #system_library or, on macOS, #system_framework\n",
                                             said, said, said)));
     arena_free(&a);
 }

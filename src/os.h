@@ -584,5 +584,6 @@ bool os_load_library(Arena *a, String path, void **library, String *error);
 // The function, or other symbol, `name` that `library` (os_load_library's)
 // exports itself, or null: GetProcAddress, which searches only the file's
 // own exports; dlsym, which searches the libraries the file needs too, so
-// what it finds in one of those is refused.
+// what it finds in one of those is refused, but for one the file re-exports
+// on macOS, whose symbols are the file's own to the linker.
 void *os_library_function(void *library, String name);

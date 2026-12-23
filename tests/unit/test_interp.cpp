@@ -4877,6 +4877,28 @@ TEST(interp_no_run_file_on_macos) {
     arena_free(&a);
 }
 
+TEST(interp_no_run_file_without_the_sdk) {
+    // On macOS with no SDK no stub was looked for, so a #run says how to
+    // get one, as rig build does (choose_linking), for a framework and a
+    // system library alike.
+    Arena a = arena_make();
+    Library_Host host = {};
+    host.macos = true;
+    host.sdk_error = macos_sdk_message(&a, str("xcrun: error: invalid active developer path"));
+    const char *expected = "#run can't call 'f': rig needs Apple's Command Line Tools to link on macOS; install them "
+                           "with xcode-select --install (xcrun said: xcrun: error: invalid active developer path)";
+    Ir_Library cocoa = {str("cocoa"), str("Cocoa"), true, true};
+    Library_Files files = {};
+    system_framework_find(&a, &host, str("Cocoa"), &files);
+    CHECK_STR(interp_no_run_file(&a, &host, &cocoa, str("f"), &files), expected);
+    array_free(&files.looked);
+    Ir_Library z = {str("z"), str("z"), true, false};
+    system_library_find(&a, &host, str("z"), &files);
+    CHECK_STR(interp_no_run_file(&a, &host, &z, str("f"), &files), expected);
+    array_free(&files.looked);
+    arena_free(&a);
+}
+
 #ifndef _WIN32
 TEST(interp_system_library_glibc) {
     // On Linux a system library's function that its file doesn't export is

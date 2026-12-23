@@ -3,7 +3,7 @@
      Publisher must match package.json's name, version and publisher. -->
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="rig-language" Version="0.18.0" Publisher="woozchucky" />
+    <Identity Language="en-US" Id="rig-language" Version="0.19.0" Publisher="woozchucky" />
     <DisplayName>Rig</DisplayName>
     <Description xml:space="preserve">The Rig programming language: syntax highlighting (rig.lock and options files too), snippets, errors as you type (rig lsp), build, run and test commands, debugging, and a Libraries view (rig get, remove, fetch)</Description>
     <Tags>rig</Tags>
