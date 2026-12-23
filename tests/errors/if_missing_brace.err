@@ -1,0 +1,27 @@
+tests/errors/if_missing_brace.rig:11:5: error: expected '{', found identifier 'crc'
+        crc :: #system_library "ntdll";
+        ^
+tests/errors/if_missing_brace.rig:20:1: error: expected '{', found identifier 'A'
+    A :: 1;
+    ^
+tests/errors/if_missing_brace.rig:30:5: error: expected '{', found identifier 'B'
+        B :: 2;
+        ^
+tests/errors/if_missing_brace.rig:38:5: error: expected '{', found identifier 'C'
+        C :: 2;
+        ^
+tests/errors/if_missing_brace.rig:43:9: error: expected '{', found identifier 'D'
+            D :: 1;
+            ^
+tests/errors/if_missing_brace.rig:50:1: error: '}' closes the #if's branch, but more of it follows, up to the '}' at tests/errors/if_missing_brace.rig:52:1
+    }
+    ^
+tests/errors/if_missing_brace.rig:59:5: error: '}' closes the #if's branch, but more of it follows, up to the '}' at tests/errors/if_missing_brace.rig:60:1
+        }
+        ^
+tests/errors/if_missing_brace.rig:66:9: error: expected '{', found identifier 'x'
+            x := 1;
+            ^
+tests/errors/if_missing_brace.rig:72:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^

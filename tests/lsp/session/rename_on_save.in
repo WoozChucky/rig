@@ -1,0 +1,14 @@
+// Rename with check onSave in the folder rename: a.rig opened with its
+// file's text and changed, not saved, so its program's last check read
+// another text. The rename asks for its check and waits for it, then
+// renames the three uses of size the edit has, and b.rig's and shared.rig's.
+// rig/idle after it waits for that check, and for the answer.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"workspaceFolders":[{"uri":"@SESSIONS@/rename","name":"rename"}],"capabilities":{},"initializationOptions":{"check":"onSave"}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"rig/idle"}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig","languageId":"rig","version":1,"text":"#load \"shared.rig\";\nmain :: () { n := size + size; }\n"}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig","version":2},"contentChanges":[{"text":"#load \"shared.rig\";\nmain :: () { n := size + size + size; }\n"}]}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"@SESSIONS@/rename/a.rig"},"position":{"line":1,"character":18},"newName":"extent"}}
+{"jsonrpc":"2.0","id":4,"method":"rig/idle"}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

@@ -1,0 +1,19 @@
+// A prompt printed without a line feed is out before Basic reads standard
+// input: Basic flushes C's output streams first. The line written after
+// the read goes past C's buffer, straight to the system, so had the prompt
+// stayed in the buffer it would come out after that line.
+#import "Basic";
+
+main :: () {
+    print("Name: ");
+    name, ok := read_line();
+    raw := "[raw]\n";
+    #if OS == .WINDOWS {
+        written : u32;
+        c_write_file(c_get_std_handle(C_STD_OUTPUT_HANDLE), raw.data, cast(u32) raw.count, *written, null);
+    } else {
+        c_write(1, raw.data, cast(u64) raw.count);
+    }
+    print("hello {}\n", name);
+    free(name.data);
+}

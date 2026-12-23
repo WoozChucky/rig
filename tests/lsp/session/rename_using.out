@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"completionProvider":{"triggerCharacters":[".","#"],"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"inlayHintProvider":true,"renameProvider":{"prepareProvider":true},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"rig lsp","version":"@VERSION@"}}}
+{"jsonrpc":"2.0","id":2,"result":null}
+{"jsonrpc":"2.0","id":3,"error":{"code":-32803,"message":"'x' at main.rig:3 would then be both B's and A's 'x'"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32803,"message":"'x' at main.rig:3 would then be both A's and B's 'y'"}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32803,"message":"'Allocator' is already declared in this scope, as Preload's 'Allocator'"}}
+{"jsonrpc":"2.0","id":6,"error":{"code":-32803,"message":"'data' is already a field of S"}}
+{"jsonrpc":"2.0","id":99,"result":null}

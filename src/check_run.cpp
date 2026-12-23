@@ -20,9 +20,14 @@
 // Any) is lowered with every type it reaches, so the walk follows those
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
-// #run with no value, a procedure that is broken or had errors, a struct
-// still being laid out, a struct field whose type is still unknown, an enum
-// described with a member whose value is unknown.
+// compound assignment a declared operator should have served but didn't
+// (Ast_Assign.unserved), a switch's case with no constant to compare with,
+// or a switch that failed, a body's #if whose condition failed, a #run
+// with no value, a procedure that is broken or had errors, a foreign
+// procedure whose library isn't there to call (its declaration given up,
+// its ';' missing or its string refused, or a name that found no
+// library), a struct still being laid out, a struct field whose type is
+// still unknown, an enum described with a member whose value is unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -209,9 +214,19 @@ static bool uses_no_locals(Checker *c, Ast *operand) {
 // what it calls is walked as the body's calls are, whether or not a call
 // the #run makes leaves it out. A foreign procedure has no body, nor has
 // a #compiler one: C's code is called as it is, and the compiler does the
-// other itself.
+// other itself. But a foreign one needs its library (spec 7.6), unless it
+// is libc's: it has none when the library's declaration was given up or
+// found nowhere (said, checker.cpp's find_foreign_library), and can't use
+// one whose check said a mistake, or that the parser kept after its
+// missing ';' (Ast_Library.had_errors). Lowering would call the C
+// runtime's function of that name instead, or look for a file the string
+// doesn't name (issue #360).
 static bool walk_proc(Reach *r, Ast_Proc *proc) {
     if (proc->is_broken || !check_proc_signature(r->c, proc) || proc->had_errors) return false;
+    if (proc->is_foreign &&
+        (proc->library ? proc->library->had_errors : !string_eq(proc->foreign_library, str("libc")))) {
+        return false;
+    }
     if (!check_reached_body(r->c, proc, r->at)) return false;
     for (s64 i = 0; i < proc->params.count; i++) {
         if (!proc->params[i]->type) return false;
@@ -382,6 +397,11 @@ static bool walk_node(Reach *r, Ast *node) {
             array_add(nodes, assign->call ? assign->call : assign->derived);
             return true;
         }
+        // One the checker decided with neither call (Ast_Assign.unserved),
+        // unlike a built-in one, has no code: its mistake was said in the
+        // use itself (at the op= or its operand e) or at the declaration
+        // that would have served it (spec 7.13).
+        if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
         bool moves = assign->op == TOKEN_PLUS_EQUAL || assign->op == TOKEN_MINUS_EQUAL;
@@ -405,9 +425,13 @@ static bool walk_node(Reach *r, Ast *node) {
     }
     case AST_IF_DIRECTIVE: {
         // Only the taken branch is code (spec 4.9): the others were never
-        // checked, and the condition, decided, is no code either.
-        Ast_Block *taken = ((Ast_If_Directive *)node)->taken;
-        if (taken) array_add(nodes, taken);
+        // checked, and the condition, decided, is no code either. A
+        // condition that failed took neither branch, its error said, so no
+        // branch is code: the body can't be lowered as it was written
+        // (issue #350).
+        Ast_If_Directive *directive = (Ast_If_Directive *)node;
+        if (directive->failed) return false;
+        if (directive->taken) array_add(nodes, directive->taken);
         return true;
     }
     case AST_WHILE: {
@@ -441,15 +465,34 @@ static bool walk_node(Reach *r, Ast *node) {
         return true;
     }
     // A switch's expression, then each case's value and block (spec 6.14),
-    // as an if's condition and blocks. Only a string case's value is code:
+    // as an if's condition and blocks. A tagged union's cases name its
+    // members, and their values are no code. A string case's value is code:
     // lowering writes its bytes (a #run's string, or a constant's, reached
-    // by its name); any other case's is a constant, which reaches no code.
+    // by its name). Any other case's value must be a constant, which
+    // lowering reads and which reaches no code. One with none (a constant
+    // whose declaration had an error, an enum's member with no value, a
+    // #run with no value) has no value to compare with: its mistake was
+    // said where it is (issue #350). So was a switch that failed
+    // (Ast_Switch.failed): its value's error, or a value no switch takes;
+    // a #complete refused, or one that doesn't cover every value (a member
+    // with no case, a case's error, its enum's); a tagged union's switch
+    // with a mistake in a case's value (no member named, one named twice,
+    // a union with no layout), or that doesn't handle every member and has
+    // no `case;`.
     case AST_SWITCH: {
         Ast_Switch *sw = (Ast_Switch *)node;
+        Type *t = sw->value->type;
+        if (!t || sw->failed) return false;
+        bool tagged = t->kind == TYPE_STRUCT && t->is_tagged;
         for (s64 i = sw->cases.count - 1; i >= 0; i--) {
             Ast_Case *k = sw->cases[i];
             array_add(nodes, k->block);
-            if (k->value && sw->value->type == &type_string) array_add(nodes, k->value);
+            if (!k->value || tagged) continue;
+            if (t == &type_string) {
+                array_add(nodes, k->value);
+            } else if (!k->value->type || !k->value->is_constant) {
+                return false;
+            }
         }
         array_add(nodes, sw->value);
         return true;

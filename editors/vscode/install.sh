@@ -66,15 +66,30 @@ case $npm in
         ;;
 esac
 
+# Progress: npm and the rest print little or nothing while they work, so
+# each step says what it's doing as it starts, numbered against the steps
+# there are: four, or three with --vsix FILE, which installs nothing.
+step=0
+steps=4
+if [ -n "$vsix_only" ]; then steps=3; fi
+step() {
+    step=$((step + 1))
+    echo "install.sh: [$step/$steps] $1"
+}
+
 # The bundle, from the lockfile, every time. In a subshell, so the script
 # stays in the caller's directory, which --vsix FILE is relative to.
-(cd "$here" && npm ci --no-audit --no-fund --loglevel=error && npm run bundle)
+step "installing the extension's npm packages (npm ci)"
+(cd "$here" && npm ci --no-audit --no-fund --loglevel=error)
+step "bundling the extension (npm run bundle)"
+(cd "$here" && npm run bundle)
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 # dash, Ubuntu's sh, runs the EXIT trap on a signal only if the shell exits
 # through it: Ctrl+C would otherwise leave the directory behind.
 trap 'exit 1' INT TERM HUP
+step "packing the .vsix"
 cp "$here/vsix/[Content_Types].xml" "$here/vsix/extension.vsixmanifest" "$stage/"
 for f in $files; do
     mkdir -p "$stage/extension/$(dirname "$f")"
@@ -99,5 +114,6 @@ if [ -n "$vsix_only" ]; then
     exit 0
 fi
 
+step "installing it into VS Code (code --install-extension)"
 code "$@" --install-extension "$stage/rig-language.vsix" --force
 echo "Installed. Reload VS Code's windows (Developer: Reload Window) to use it."

@@ -38,7 +38,7 @@ Compiler's procedures are declared with `#compiler` after the signature and no b
 - `Workspace`: `id: s64`, one program to build. The id is the compiler's; a zeroed `Workspace` names none.
 - `Build_Options`: how a workspace's program is built.
   - `output_name: string`: the executable's name, relative to the build program's directory; its directory is made if it isn't there. `""` means the first file's name without `.rig`, as `rig build` does. Two workspaces can't write one output.
-  - `optimize: bool`: `false`, unoptimised, as `rig build` of a file is; `true`, LLVM's `-O2` pipeline.
+  - `optimize: bool`: `false`, unoptimised, as `rig build` of a file is without `--optimize`; `true`, LLVM's `-O2` pipeline.
   - `bounds_checks: bool`: `true` by default.
   - `dynamic: []string`: the libraries to link dynamically, by the names `rig build --dynamic` takes: `NAME`, `MODULE.NAME` or `all`, as in `o.dynamic = string.["raylib"];`. Empty by default: each library by the default rule, statically when it has a static file. The names are judged once the workspace's program has checked, as `--dynamic`'s are, and before its top-level `#run`s run; a mistake fails that workspace, said with its name, `rig: error: workspace 'game': dynamic 'rayblib' names no library of the program`. Each library made dynamic, but a system one, is copied beside the executable. Its executable, PDB, copies and object can't replace what an earlier workspace wrote: `rig: error: workspace 'two': its library copy 'out/libshared.so' would replace the program of workspace 'one'`; the same library copied to one path twice is fine.
 - `create_workspace(name: string) -> Workspace`: a new workspace named `name`, with no files and the default options. Two workspaces can't share a name.

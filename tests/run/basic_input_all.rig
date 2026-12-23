@@ -1,0 +1,11 @@
+// Basic's read_all_input: everything on standard input, here
+// basic_input_all.in, whose bytes are kept as they are (.gitattributes): a
+// line feed, a \r\n, UTF-8 outside ASCII and no line feed at the end, all
+// given back unchanged, in one string from the context's allocator.
+#import "Basic";
+
+main :: () {
+    text, ok := read_all_input();
+    print("{} {} {}\n", text.count, ok, text == "one\ntwo\r\ncafé 日本");
+    free(text.data);
+}

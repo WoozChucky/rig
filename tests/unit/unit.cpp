@@ -1367,4 +1367,6 @@ int main(int argc, char **argv) {
 #include "test_lsp_navigation.cpp"
 #include "test_lsp_completion.cpp"
 #include "test_lsp_check.cpp"
+// After test_lsp_check.cpp: its lsp_check_index_of and index_test_file.
+#include "test_lsp_rename.cpp"
 #include "test_jobs.cpp"

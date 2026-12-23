@@ -1,0 +1,27 @@
+// Basic's read_line, over basic_input_lines.in: a line without its \n or
+// \r\n, an empty line, a \r inside a line, which is the line's own byte,
+// and a last line with no line feed, which is a line all the same. At the
+// end it gives false, and again when asked again.
+#import "Basic";
+
+// Prints s between brackets, a carriage return as \r, so a line keeps no
+// byte hidden and an empty one shows as [].
+show :: (s: string) {
+    print_string("[");
+    for i: 0..s.count - 1 {
+        if s[i] == 13 { print_string("\\r"); } else { print_byte(s[i]); }
+    }
+    print_string("]\n");
+}
+
+main :: () {
+    while true {
+        line, ok := read_line();
+        if !ok { break; }
+        show(line);
+        free(line.data);
+    }
+    print_line("end");
+    line, ok := read_line();
+    print("{} {}\n", ok, line.count);
+}

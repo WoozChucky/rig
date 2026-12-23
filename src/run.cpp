@@ -68,16 +68,20 @@
 // union's bytes refers to the compiler's own memory: "#run's result holds a
 // pointer, which can't be baked, for now". A view or a string whose count
 // is below zero has no elements: "#run failed: its result holds a view with
-// a negative count" (a string's says string). A resizable array anywhere in
-// it but in a union's bytes, whatever it holds, is "#run's result holds a
-// resizable array, which can't be baked, for now" (spec 3.17). A tagged
-// union whose tag names no member, as C may write one, is "#run failed: its
-// result holds a tagged union whose tag names no member" (spec 3.20). A
-// union's bytes are baked as they are, whatever its members hold (spec
-// 7.8). Baking stops at the first part refused, and that is said at the
-// #run, once, after it (Baking); nothing of the value is kept, and the #run
-// has no value, as after a failure. A #modify block's results are baked
-// the same way, their refusals saying #modify where these say #run.
+// a negative count" (a string's says string). One whose data is null though
+// its count is above zero has none to copy either: "#run failed: its
+// result holds a view with a count but no data" (a string's says string);
+// a view of elements of no size reads none, and isn't refused. A resizable
+// array anywhere in it but in a union's bytes, whatever it holds, is
+// "#run's result holds a resizable array, which can't be baked, for now"
+// (spec 3.17). A tagged union whose tag names no member, as C may write
+// one, is "#run failed: its result holds a tagged union whose tag names no
+// member" (spec 3.20). A union's bytes are baked as they are, whatever its
+// members hold (spec 7.8). Baking stops at the first part refused, and that
+// is said at the #run, once, after it (Baking); nothing of the value is
+// kept, and the #run has no value, as after a failure. A #modify block's
+// results are baked the same way, their refusals saying #modify where
+// these say #run.
 
 #include "check.h"
 #include "interp.h"
@@ -358,7 +362,9 @@ static Ast *bake_elements(Baking *b, Type *array, const u8 *at) {
 // - A scalar is bake_scalar's, from its bytes.
 // - A string is a string literal (Ast_String) of its count of bytes from
 //   its data, copied, is_baked. A count below zero is "#run failed: its
-//   result holds a string with a negative count".
+//   result holds a string with a negative count", null data with a count
+//   above zero "#run failed: its result holds a string with a count but no
+//   data".
 // - A struct is a literal of its fields' values. Every field's type is
 //   made, a late one's too, even for a #run in the declaration pass,
 //   before resolve_late_fields: the walk of what the run reaches made them
@@ -383,8 +389,11 @@ static Ast *bake_elements(Baking *b, Type *array, const u8 *at) {
 //   an array value in a view's slot so). A []u8's literal holds its bytes
 //   as a string literal too (Ast_Literal.text), what a cast of it to a
 //   string is. A count below zero is "#run failed: its result holds a view
-//   with a negative count". Data that isn't memory the compiler may read
-//   is a memory error (spec 8.6), not checked.
+//   with a negative count"; null data with a count above zero, once the
+//   array isn't too big, is "#run failed: its result holds a view with a
+//   count but no data", unless its elements take no bytes: none are read
+//   then, and it bakes. Other data that isn't memory the compiler may read
+//   (not null) is a memory error (spec 8.6), not checked.
 // - A resizable array [..]T is refused (refuse), whatever it holds.
 // What a view or a string points at is copied as it is now: a later run
 // that changes it leaves the baked value as it was.
@@ -400,12 +409,17 @@ static Ast *bake_value(Baking *b, Type *t, const u8 *at) {
         }
         if (t->kind == TYPE_VIEW) {
             Type *array = check_array_type(b->c, t->element, (u64)count, b->at, {});
-            Ast *elements = array ? bake_elements(b, array, data) : nullptr;
+            if (!array) return nullptr;
+            if (count > 0 && !data && t->element->size > 0) {
+                return refuse(b, "%s failed: its result holds a view with a count but no data");
+            }
+            Ast *elements = bake_elements(b, array, data);
             if (elements && t->element == type_from_name(str("u8"))) {
                 ((Ast_Literal *)elements)->text = baked_string(b, data, count);
             }
             return elements;
         }
+        if (count > 0 && !data) return refuse(b, "%s failed: its result holds a string with a count but no data");
         return baked_string(b, data, count);
     }
     case TYPE_ARRAY: return bake_elements(b, t, at);
@@ -610,8 +624,8 @@ static void write_constant(Arena *world, Type *t, Ast *value, u8 *slot) {
 //    string (into the checker's arena), and each slot, a type by its handle
 //    (interp_global_at and ir_lowering_described turn an address back into
 //    its type), a constant baked as any value of its type is. A part
-//    refused, a string with a negative count, is said at the #modify, and
-//    the run has failed.
+//    refused, a string with a negative count or with a count but no data,
+//    is said at the #modify, and the run has failed.
 // 6. The memory is freed, as compile_time_run frees its own: the given
 //    strings' bytes stay, in the world's arena (write_constant).
 bool compile_time_modify(Compile_Time *ct, Checker *c, Ast_Modify *modify, Array<Generic_Binding> *bindings,

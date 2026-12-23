@@ -45,20 +45,30 @@ where npm >nul 2>nul || (
     exit /b 1
 )
 
+rem Progress: npm and the rest print little or nothing while they work, so
+rem each step says what it's doing as it starts (:step, below), numbered
+rem against the STEPS there are.
+set STEP=0
+set STEPS=4
+
 rem The bundle, from the lockfile, every time. npm is a batch file
 rem (npm.cmd): without `call`, this script would end with it. pushd and
 rem popd keep the caller's folder.
 pushd "%HERE%" || exit /b 1
+call :step "installing the extension's npm packages (npm ci)"
 call npm ci --no-audit --no-fund --loglevel=error || goto npmfailed
+call :step "bundling the extension (npm run bundle)"
 call npm run bundle || goto npmfailed
 popd
 
+call :step "packing the .vsix"
 mkdir "%STAGE%\extension" || exit /b 1
 copy /y "%HERE%vsix\[Content_Types].xml" "%STAGE%\" >nul || goto failed
 copy /y "%HERE%vsix\extension.vsixmanifest" "%STAGE%\" >nul || goto failed
 for %%f in (%FILES%) do call :pack "%%f" || goto failed
 
 "%TAR%" --format zip -cf "%VSIX%" -C "%STAGE%" "[Content_Types].xml" extension.vsixmanifest extension || goto failed
+call :step "installing it into VS Code (code --install-extension)"
 call code %* --install-extension "%VSIX%" --force || goto failed
 
 rmdir /s /q "%STAGE%"
@@ -77,6 +87,12 @@ rem npm said why; nothing is staged yet.
 popd
 echo install.bat: bundling the extension failed 1>&2
 exit /b 1
+
+rem call :step "WHAT" says the next step is starting: install.bat: [2/4] WHAT.
+:step
+set /a STEP+=1
+echo install.bat: [%STEP%/%STEPS%] %~1
+exit /b 0
 
 rem call :pack FILE copies one of the extension's files (a path from this
 rem folder) into the stage's extension\, making its folder first: %%~dpg is

@@ -247,7 +247,7 @@ Both print `Hello, World!`. From the release after 0.3.0 on, `rig build` also sa
 
 ## VS Code extension
 
-The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, with its hover, definitions, references, outline, completion, signature help and inlay hints, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
+The extension highlights `.rig` files, `rig.lock` and `rig bindings`' options files, shows the errors of `rig lsp`, Rig's language server, as you type, with its hover, definitions, references, outline, completion, signature help, inlay hints and rename, builds, runs and debugs the current file, and lists a project's libraries in its Libraries view, which adds, removes and fetches them. The [one-line install](#install-with-one-command) installs it when `code` is on your `PATH`; to install it yourself, download [rig-vscode.vsix](https://github.com/WoozChucky/rig/releases/latest/download/rig-vscode.vsix) and install it from the folder it is in:
 
 ```sh
 code --install-extension rig-vscode.vsix
@@ -260,6 +260,8 @@ On Windows, double-clicking the `.vsix` file opens Visual Studio's VSIX Installe
 :::
 
 The extension runs the `rig` on your `PATH` (or the one its setting `rig.compilerPath` names), and needs one with `rig lsp`, Rig's language server, as this release's is: restart VS Code after installing Rig, so it sees the new `PATH`. Debugging also needs Microsoft's [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools), and gdb on Linux (`sudo apt install gdb`). The extension's [README](https://github.com/WoozChucky/rig/blob/main/editors/vscode/README.md) says what it does and how to set it up.
+
+Other editors run `rig lsp` themselves: [Editors](/editors) says how to set up Neovim, Helix and Sublime Text.
 
 ## Build from source
 

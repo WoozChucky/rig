@@ -1,0 +1,20 @@
+tests/errors/run_reaches_failed_case.rig:22:8: error: division by zero
+    K :: 1 / 0;
+           ^
+tests/errors/run_reaches_failed_case.rig:23:6: error: unknown identifier 'Nope'
+    N :: Nope.A;
+         ^
+tests/errors/run_reaches_failed_case.rig:24:6: error: can't cast 'string' to 'int'
+    C :: cast(int) "a";
+         ^
+tests/errors/run_reaches_failed_case.rig:25:6: error: #run failed: runtime error: division by zero
+    R :: #run broken();
+         ^
+    in broken (tests/errors/run_reaches_failed_case.rig:20:32)
+    in #run (tests/errors/run_reaches_failed_case.rig:25:6)
+tests/errors/run_reaches_failed_case.rig:26:21: error: unknown identifier 'Nope'
+    Q :: enum { A; B :: Nope; }
+                        ^
+tests/errors/run_reaches_failed_case.rig:27:29: error: division by zero
+    L :: enum_flags { R; G :: 1 / 0; }
+                                ^

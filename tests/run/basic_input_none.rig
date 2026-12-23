@@ -1,0 +1,14 @@
+// Standard input that is the null device, as the runner gives a program
+// with no .in: every reader gives the end at once, nothing waits or fails,
+// and it isn't a terminal.
+#import "Basic";
+
+main :: () {
+    text, ok := read_all_input();
+    print("{} {}\n", text.count, ok);
+    line, line_ok := read_line();
+    print("{}\n", line_ok);
+    buffer : [4]u8;
+    print("{}\n", read_input(buffer));
+    print("{}\n", input_is_terminal());
+}

@@ -1,0 +1,73 @@
+// An #if whose '{' is missing (issue #362) is one mistake, said once. Its
+// branch is the lines right of the #if's column, or, written unindented as
+// C's #ifdef is, every line, up to the '}' that closes it; the #if is given
+// up whole, its else parts with it, as one whose condition has an error is
+// (issue #277), so the other branch's declarations don't become the
+// program's: CRC's #run calls no crc32. A '}' too many in a branch, which
+// closes it early, is one mistake too: the lines right of the #if after it,
+// up to a '}' in the #if's column, were the branch's, and the #if is given
+// up whole. No name a given-up #if might have declared is unknown.
+#if OS == .WINDOWS
+    crc :: #system_library "ntdll";
+    crc32 :: (crc: u32, data: *u8, n: u32) -> u32 #foreign crc "RtlComputeCrc32";
+} else {
+    crc :: #system_library "z";
+    crc32 :: (crc: u64, data: *u8, n: u32) -> u64 #foreign crc;
+}
+CRC :: #run crc32(0, "hello", 5);
+
+#if OS == .LINUX
+A :: 1;
+f :: () {}
+} else {
+A :: 2;
+f :: () {}
+}
+
+#if OS == .WINDOWS {
+    B :: 1;
+} else #if OS == .LINUX
+    B :: 2;
+} else {
+    B :: 3;
+}
+
+#if OS == .WINDOWS {
+    C :: 1;
+} else
+    C :: 2;
+}
+
+#if OS == .LINUX {
+    #if OS == .WINDOWS
+        D :: 1;
+    }
+    E :: 1;
+}
+
+#if OS == .WINDOWS {
+    F :: 1;
+}
+    G :: 1;
+} else {
+    F :: 2;
+    G :: 2;
+}
+
+#if OS == .WINDOWS {
+    H :: 1;
+    }
+} else {
+    H :: 2;
+}
+
+main :: () {
+    #if OS == .WINDOWS
+        x := 1;
+    } else {
+        x := 2;
+    }
+    n := x + A + B + C + D + E + F + G + H + CRC;
+    f();
+    wrong: int = "a string";
+}
