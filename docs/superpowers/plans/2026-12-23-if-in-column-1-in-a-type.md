@@ -17,7 +17,7 @@
 - Valid programs are untouched, their `rig lsp-check` index included.
 - A type whose `}` is missing before a column-1 `#if` keeps its one error, and the declarations in that `#if` are read.
 - Nothing takes time that grows with the square of the file.
-- #356, #377 to #379, #381 to #384 and #389 are not fixed here.
+- #356, #377 to #379, #381 to #384, #389, #391, #403 and #404 are not fixed here.
 - `OS` is `.WINDOWS`, `.LINUX` or `.MACOS`: no test's expected output may depend on which.
 - `.err` files are LF-only (Rig on Windows writes CRLF to a redirected stderr: strip the `\r`).
 - Commit with the repository's configured identity, no AI attribution trailers. The PR gets the `bug` and `compiler` labels and milestone 7: Tools, and closes #355.
@@ -26,7 +26,7 @@
 
 1. **The cause.** `braced_next` (`src/parser.cpp:4826`) runs before each field or member. For any `#if` in column 1 (`:4829`) it says `expected '}'`, sets `p->resume` to the `#if` and gives the type up, without looking for the type's `}`. The top level then reads the `#if` and the fields after it as declarations, and the `}` as a stray one.
 2. **One place serves every form.** `parse_members` (`:4916`) reads structs, unions, tagged unions, generic structs and anonymous members. `parse_enum` (`:5136`) reads `enum` and `enum_flags`. Both ask `braced_next` (`:4922`, `:5151`).
-3. **How many messages main gives** depends on what the top level makes of the rest: 2 for a struct or a union, 3 for the issue's enum (`B;` and `C;` are no declarations), 5 for a generic struct (`unknown type 'T'` too).
+3. **How many messages main gives** depends on what the top level makes of the rest: 2 for a struct or a union, 3 for the issue's enum (`B;` and `C;` are no declarations), 2 and an `unknown type 'T'` for each `T` from the `#if` on for a generic struct (5 with three).
 4. **The indented `#if`** is refused by the callers (`:4926`, `:5155`) and the type is given up. `skip_to_next_declaration` (`:5725`) counts braces from the type's start, so it passes the `}`. `broken_entry` keeps the type's name, so nothing is said of the type, its fields, or the names in the branches.
 5. **The skipping stops in column 1 too.** Inside braces it still resumes at a column-1 `#if`, procedure or type (`:5743`, `:5757`). So an indented `#if` with a column-1 `#if` or procedure after it, or in its branch, gives 2 messages on main as well.
 6. **The count is there.** `too_few_closes` (`:2340`, from #365) fills `p->closes`: for each token, how many of the braces open before it the `}`s from it on close. A `{` never closed later in the file doesn't lower it. `p->branches` counts the top-level `#if` branches open, and `p->anonymous` the anonymous members.
@@ -36,7 +36,7 @@
 
 1. **The rule.** An `#if` where a field or a member goes is among them when the type's `}` is there. It is missing when either is so:
    - The `}`s from the `#if` to the end of the file are too few to close the type (with the anonymous members open in it) and every top-level `#if` branch around it.
-   - A declaration that only the top level has (`declaration_at`: a procedure, a type, a library, an operator, `#run {` or a `#scope_` directive, in column 1) comes before that `}`, outside the `#if`s' branches.
+   - A declaration that only the top level has (`declaration_at`: a procedure, a type, a library, an operator, `#run {` or a `#scope_` directive, in column 1) comes before that `}`, outside the `#if`s' branches. A `#run g();` isn't one: a body can hold it, so it counts for nothing here, though in column 1 it ends a struct's fields by itself.
 
    With the `}` missing, main's code runs as it is.
 2. **Why both conditions.** The count alone is right for one mistake. With a second one, a `}` too many further on, it takes that `}` for the type's and loses every declaration before it: in 800 of 1,500 generated inputs with a brace mistake after the type, a procedure main reads was lost. With the second condition, none. The second alone fails for a type in a top-level `#if`'s branch: it takes the branch's `}`.
@@ -49,7 +49,7 @@
 9. **Limits:**
    - A mistake before the `#if` in the same type (`a int;`, then a column-1 `#if`) still gives a second message at the type's `}`: the skipping after the first resumes at the `#if`. As on main.
    - An `#if` and then a procedure in column 1, both in a closed struct, give main's two messages.
-   - A type whose `}` is missing, with only globals and constants between the `#if` and a `}` too many, reads as a closed struct whose fields aren't indented. The message is the `#if`'s, and those globals are unknown where they are used.
+   - A type whose `}` is missing, with only globals, constants and `#run g();`s between the `#if` and a `}` too many, reads as a closed struct whose fields aren't indented. The message is the `#if`'s, and those globals are unknown where they are used.
    - With the branch's own `}` missing, the count is one short, so the `#if` is the top level's: one message, `expected '}'`, at the `#if`. As on main.
 
 ### Main and the fix (`rig check`)
@@ -63,7 +63,7 @@ Numbers are messages. Each `#if` is in column 1 unless the row says otherwise.
 | `else #if` and `else`, each `{` on its own line | 2 | 1 |
 | in a union, a tagged union or an anonymous member | 2 | 1 |
 | in an enum or an `enum_flags`, a member after it, used | 3 | 1 |
-| in a generic struct; with a `#modify` block | 5; 4 | 1 |
+| in a generic struct, `T` three times from the `#if` on; with a `#modify` block, twice | 5; 4 | 1 |
 | a broken condition, `#if x :: 1 {` | 2 | 1 |
 | the branch's `{` missing | 3 | 1 |
 | a `}` too many in the branch | 2 | 1 |
@@ -463,7 +463,7 @@ Expected: `parse_if_directive_in_column_1_in_a_type` and `if_missing_brace_is_on
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
-Run: `build.bat`, `bin\unit-tests.exe parse_`, `bin\run-tests.exe --only if_in_column_1`.
+Run: `build.bat`, `bin\unit-tests.exe parse_`, `bin\unit-tests.exe if_missing_brace`, `bin\run-tests.exe --only if_in_column_1`.
 Expected: all PASS.
 
 - [ ] **Step 6: Update the spec**
@@ -474,14 +474,14 @@ In 4.9 (`:2346`), "and the struct is given up, unless it is in column 1, where i
 
 In 9.2 (`:5474`), the sentence that begins "Any `#if` in column 1 ends a struct's fields or an enum's members" becomes:
 
-> An `#if` in column 1 ends a struct's fields, a union's or an enum's members when their `}` is missing: when too few `}`s follow it in the file to close them and every branch around them, or when a declaration in column 1 that ends them (a procedure's, say) comes before that `}`, outside the `#if`s' branches. Any other `#if` among them, in column 1 or not, is `#if can't be among a struct's fields, for now` (`#if can't be among a union's members, for now`, `#if can't be among an enum's members, for now`), and the declaration is given up, up to its `}` when it has one, whatever is in column 1 before it.
+> An `#if` in column 1 ends a struct's fields, a union's or an enum's members when their `}` is missing: when too few `}`s follow it in the file to close them and every branch around them, or when a declaration in column 1 that ends a body too (a procedure's, say, but not a `#run g();`) comes before that `}`, outside the `#if`s' branches. Any other `#if` among them, in column 1 or not, is `#if can't be among a struct's fields, for now` (`#if can't be among a union's members, for now`, `#if can't be among an enum's members, for now`), and the declaration is given up, up to its `}` when it has one, whatever is in column 1 before it.
 
 3.18 and 3.19 say an `#if` among the members is refused, which now holds in column 1 too: they stay.
 
 - [ ] **Step 7: Run every test**
 
 Run: `bin\unit-tests.exe`, then `bin\run-tests.exe`.
-Expected: 0 failed, no other `.err` changed. Then the same on Linux: `./build.sh && bin/unit-tests && bin/run-tests`.
+Expected: 0 failed, no other `.err` changed. Linux comes after Step 8, since its checkout pulls the pushed commit: `./build.sh && bin/unit-tests && bin/run-tests`, 0 failed.
 
 - [ ] **Step 8: Commit**
 
