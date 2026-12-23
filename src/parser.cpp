@@ -1503,9 +1503,11 @@ static s32 brace_indent(Parser *p) {
 // += 1 {`. A ';' after those, or one followed by a declaration or a
 // keyword's statement (`if n > 0 x := 1; if n > 1 {`, `#if A x; while y {`,
 // `#if F :: 1; operator + :: (a: V, b: V) -> V {`, `#if F :: 1; #run {`,
-// `#if F :: 1; .f :: () {`), ends the search. Only a '{' found counts,
-// though: without one, note_missing_brace asks again with no `inits`, so a
-// line that ends after a ';' is NO_BRACE, the statement ended on its line.
+// `#if F :: 1; .f :: () {`), ends the search. In a body only a '{'
+// found counts, though: without one, note_missing_brace asks again with no
+// `inits`, so a line that ends after a ';' is NO_BRACE, the statement ended
+// on its line. At the top level missing_brace_close takes the answer as it
+// is, BRACE_MISSING when the line ends after a ';' passed over.
 static const s64 BRACE_MISSING = -1;
 static const s64 NO_BRACE = -2;
 
@@ -1929,9 +1931,9 @@ static Ast *parse_if(Parser *p) {
         advance(p);
         if (peek(p)->kind == TOKEN_LBRACE) break;  // else { ... }, the chain's end
         // Neither an 'if' nor a '{' after the else is "expected '{'", and
-        // when a '{' follows on the line, an arm whose 'if' was forgotten
-        // (`else it % 3 == 0 {`), its condition given up, which an else may
-        // follow.
+        // when its block's '{' follows (skip_to_header_brace), an arm whose
+        // 'if' was forgotten (`else it % 3 == 0 {`), its condition given up,
+        // which an else may follow.
         lost = peek(p)->kind != TOKEN_IF;
     }
     last->else_part = parse_block(p);

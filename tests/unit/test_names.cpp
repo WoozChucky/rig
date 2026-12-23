@@ -940,6 +940,54 @@ TEST(a_broken_statements_names_are_visible_after_it) {
     arena_free(&a);
 }
 
+TEST(a_broken_headers_names_are_visible_from_its_end) {
+    // An if whose broken header would have declared names owns a scope from
+    // the if to the end of its else parts, whose scopes are in it; a
+    // switch's, one its cases' are in; a while's and a push_context's names
+    // are in their block's. Each name is visible from its header's end. An
+    // if whose header would have declared none owns no scope.
+    Arena a = arena_make();
+    Indexed x;
+    indexed(&a,
+            "main :: () {\n"
+            "    if x := 1; x > 0 {\n"
+            "        a := x;\n"
+            "    } else if y, z := 2; y > z {\n"
+            "        b := y;\n"
+            "    } else {\n"
+            "        c := x;\n"
+            "    }\n"
+            "    while w := 1; w > 0 { d := w; }\n"
+            "    push_context p := 1; p { e := p; }\n"
+            "    if k := 1; k == {\n"
+            "        case k; f := k;\n"
+            "    }\n"
+            "    if 1 2 { g := 1; }\n"
+            "}\n",
+            &x,
+            "2:10: expected '{', found ':='\n"
+            "4:16: expected '{', found ','\n"
+            "9:13: expected '{', found ':='\n"
+            "10:20: expected '{', found ':='\n"
+            "11:10: expected '{', found ':='\n"
+            "14:10: expected '{', found integer literal\n"
+            "10:5: push_context needs Preload's 'Context', which the program doesn't have\n");
+    CHECK_STR(names_scopes_dump(&a, &x.n, 0),
+              "1:12-15:2 in the top level: (none)\n"
+              "2:5-8:6 in 1:12-15:2: x from 2:21\n"
+              "2:22-4:6 in 2:5-8:6: a from 3:16\n"
+              "4:12-8:6 in 2:5-8:6: y from 4:31, z from 4:31\n"
+              "4:32-6:6 in 4:12-8:6: b from 5:16\n"
+              "6:12-8:6 in 4:12-8:6: c from 7:16\n"
+              "9:25-9:36 in 1:12-15:2: w from 9:24, d from 9:34\n"
+              "10:28-10:39 in 1:12-15:2: p from 10:27, e from 10:37\n"
+              "11:5-13:6 in 1:12-15:2: k from 11:17\n"
+              "12:9-13:5 in 11:5-13:6: it from 12:9, f from 12:24\n"
+              "14:12-14:23 in 1:12-15:2: g from 14:21\n");
+    indexed_free(&x);
+    arena_free(&a);
+}
+
 TEST(a_guess_a_declaration_replaces_leaves_its_scope) {
     // A declaration after a broken statement that guessed its name takes
     // the guess's place in the scope (checker.cpp's declare): the scope

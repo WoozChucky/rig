@@ -3287,18 +3287,22 @@ static void names_statement(Name_Walk *w, Ast *statement) {
     }
     case AST_SWITCH: {
         // Whether the switch is on a tagged union, whose cases each have an
-        // it, depends on T: every case's block has one here.
+        // it, depends on T: every case's block has one here. What a broken
+        // header declares, each case's value knows too, as checker.cpp's
+        // check_switch says.
         Ast_Switch *s = (Ast_Switch *)statement;
         names_expression(w, s->value);
+        s64 before = w->names.count;
+        add_header_names(w, s->value);
         for (s64 i = 0; i < s->cases.count; i++) {
             Ast_Case *k = s->cases[i];
             names_expression(w, k->value);
             s64 outer = w->names.count;
             array_add(&w->names, str("it"));
-            add_header_names(w, s->value);
             names_statements(w, k->block);
             w->names.count = outer;
         }
+        w->names.count = before;
         return;
     }
     case AST_BREAK:

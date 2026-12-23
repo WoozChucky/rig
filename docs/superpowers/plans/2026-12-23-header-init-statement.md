@@ -105,7 +105,7 @@
 
 **Files:**
 - Modify: `src/parser.cpp`: `header_brace` and its comment (`:1474-1555`), `skip_to_header_brace` (`:1569-1600`), `header_error` (`:1602-1619`), `parse_if_directive` (`:2343`), `recover_for_header` (`:2435-2466`)
-- Modify: `src/checker.cpp`: `check_if` (`:3040`), `check_while` (`:3165`), `check_for` (`:3252-3257`), `check_push_context` (`:3327`), `check_switch` (at its `push_scope(c, k)`)
+- Modify: `src/checker.cpp`: `check_if` (`:3040`), `check_while` (`:3165`), `check_for` (`:3252-3257`), `check_push_context` (`:3327`), `check_switch` (around its case loop)
 - Modify: `src/check_generic.cpp`: `names_statement` (`:3182`), its `AST_IF`, `AST_WHILE`, `AST_FOR`, `AST_PUSH_CONTEXT` and `AST_SWITCH`
 - Modify: comments in `src/parser.h:695-699` and `src/ast.h:1237-1242`, `:1258-1261`, which say only a `for`'s header declares names; `src/ast.h:1307` (`Kept_Scope`) and the Scopes part of `src/names.h`'s header: an `if` whose failed header declares names owns a scope too, its own range, and the names of a failed header other than a `for`'s are visible from the header's end
 - Modify: `docs/rig-spec.md:5447` (9.2)
@@ -195,9 +195,24 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if n > 0 return;\n    y := 2;",
          "(block (error) (var y _ (int 2)))",
          "2:14: expected '{', found 'return'\n"},
+        // Nor one that begins the next line after such a ';', or with a '('
+        // left open.
+        {"if n > 0 return; q := 1;\n    { g(q); }\n    y := 2;",
+         "(block (error) (var q _ (int 1)) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found 'return'\n"},
+        {"if n > 0 g(n\n    { g(q); }\n    y := 2;",
+         "(block (error) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found identifier 'g'\n"},
         {"if m { if n return; }\n    { g(); }\n    y := 2;",
          "(block (if (name m) (block (error))) (block (call g)) (var y _ (int 2)))",
          "2:17: expected '{', found 'return'\n"},
+        // A name before an '=' is declared up to the first ';' or '{' only.
+        {"for (int i = 0; i < 9; i++, j = 1) { g(j); }",
+         "(block (for it (error (declares i)) (block (call g (name j)))))",
+         "2:14: expected ')', found identifier 'i'\n"},
+        {"if x := V.{a = 1, b = 2} { g(b); }",
+         "(block (if (error (declares x)) (block (call g (name b)))))",
+         "2:10: expected '{', found ':='\n"},
         // A name assigned is declared by no typo for '=='.
         {"if n = 1 { g(n); }",
          "(block (if (error) (block (call g (name n)))))",
@@ -244,7 +259,7 @@ inits :: (n: int, x: string) {
     }
     for i: int = 0; i < 10; i++ { print("{}\n", i); }
     if kind := next(); kind == {
-        case 1; print("{}\n", kind);
+        case kind; print("{}\n", kind);
         case; f: int = "checked";
     }
     // Its '{' on a line of its own.
@@ -254,6 +269,7 @@ inits :: (n: int, x: string) {
     }
     // With no ';' too.
     if h := next() { print("{}\n", h); }
+    push_context x := context; x { k: int = x; l: int = "checked"; }
     // Not an init's: the statement of a block whose '{' is missing.
     if n > 0 return; if n > 1 { j: int = "checked"; }
     // The names end with the if's else parts.
@@ -276,9 +292,13 @@ generic :: (v: $T) {
     }
     while line := next(); line > 0 { print("{}\n", line); }
     for i := 0; i < 10; i += 1 { print("{}\n", i); }
-    if kind := next(); kind == { case 1; print("{}\n", kind); }
+    if kind := next(); kind == { case kind; print("{}\n", kind); }
     push_context c := context; c { d := c; }
+    // None of the names outlives its statement.
     print("{}\n", z);
+    print("{}\n", line);
+    print("{}\n", kind);
+    d := c;
 }
 ```
 
@@ -297,17 +317,22 @@ Its `.err` holds these messages, each with its source line and caret as in the o
 29:24: error: a value of type 'string' doesn't convert to 'int' implicitly
 32:10: error: expected '{', found ':='
 37:10: error: expected '{', found ':='
-39:14: error: expected '{', found 'return'
-39:42: error: a value of type 'string' doesn't convert to 'int' implicitly
-41:17: error: unknown identifier 'z'
-42:18: error: a value of type 'string' doesn't convert to 'int' implicitly
-51:10: error: expected '{', found ':='
-53:16: error: expected '{', found ','
-58:16: error: expected '{', found ':='
-59:11: error: expected ':' after the iterator's name, as in for i: 0..9
-60:13: error: expected '{', found ':='
-61:20: error: expected '{', found ':='
-62:19: error: unknown identifier 'z'
+38:20: error: expected '{', found ':='
+38:57: error: a value of type 'string' doesn't convert to 'int' implicitly
+40:14: error: expected '{', found 'return'
+40:42: error: a value of type 'string' doesn't convert to 'int' implicitly
+42:17: error: unknown identifier 'z'
+43:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+52:10: error: expected '{', found ':='
+54:16: error: expected '{', found ','
+59:16: error: expected '{', found ':='
+60:11: error: expected ':' after the iterator's name, as in for i: 0..9
+61:13: error: expected '{', found ':='
+62:20: error: expected '{', found ':='
+64:19: error: unknown identifier 'z'
+65:19: error: unknown identifier 'line'
+66:19: error: unknown identifier 'kind'
+67:10: error: unknown identifier 'c'
 ```
 
 - [ ] **Step 3: Build and run both to verify they fail**
@@ -329,10 +354,10 @@ Expected: `FAIL body_recovery_reads_the_block_after_an_init_statement`, its firs
 3. `src/checker.cpp`: `declare_header_names` declares each of the header's `declares` in the innermost scope, or does nothing when the header isn't an `Ast_Error`. Call it:
    - in `check_while`, after `push_scope(c, loop)`;
    - in `check_for`, in place of its loop (`might_declare` stays);
-   - in `check_switch`, after `push_scope(c, k)`;
+   - in `check_switch`, in a `push_scope(c, s)` around the case loop, opened only when there are names, so the cases' values see them too;
    - in `check_push_context`, between a `push_scope(c, push->block)` and `check_block`, in place of `check_scoped_block`.
 4. `check_if`: when an arm's condition is an `Ast_Error` with names, `push_scope(c, branch)` and declare them before its block. Pop every scope opened so once the chain ends.
-5. `src/check_generic.cpp`: `add_header_names` adds the header's `declares` to `w->names`, or nothing when the header is null or no `Ast_Error`. `names_statement` calls it for an `if`'s arms (the names stay for the later arms and the `else`), a `while`, a `push_context` and each case of a switch, setting `w->names.count` back after the statement (a switch does after each case already), and for a `for` in place of its loop (`might_declare` stays).
+5. `src/check_generic.cpp`: `add_header_names` adds the header's `declares` to `w->names`, or nothing when the header is null or no `Ast_Error`. `names_statement` calls it for an `if`'s arms (the names stay for the later arms and the `else`), a `while`, a `push_context` and a switch (before its cases, whose values know the names too), setting `w->names.count` back after the statement, and for a `for` in place of its loop (`might_declare` stays).
 6. In `body_recovery_declares_what_a_broken_statement_would` (`tests/unit/test_parser.cpp:6976`), the row `for v, i: a {` now dumps `(declares i) (declares v)`. The order means nothing.
 
 - [ ] **Step 6: Run the tests to verify they pass**
@@ -347,7 +372,7 @@ In the paragraph that begins "A header with an error":
 1. Replace "loses only its expression when its block's `{` follows on its line" with "loses only its expression when its block's `{` follows on its line, or begins the next".
 2. Replace "A `{` inside parentheses or brackets opened before the error, which a `)` or `]` later on the line closes, and one after a `;` outside the braces opened after the error, are not the block's." with:
 
-> A `{` inside parentheses or brackets opened before the error, which a `)` or `]` later on the line closes, is not the block's. Nor is one after a `;` outside the braces opened after the error, unless what follows that `;` starts neither a declaration nor a keyword's statement, and it is one of the first two: it then ends a statement written before the condition, as C, C++ and Go take one (`if x := f(); x > 0 {`, `for i := 0; i < 10; i += 1 {`). The names a header's statement would have declared (`x`, `i`, C's `int i = 0`) are declared in its block with no type, and in an `if`'s `else` parts.
+> A `{` inside parentheses or brackets opened before the error, which a `)` or `]` later on the line closes, is not the block's. Nor is one after a `;` outside the braces opened after the error, unless what follows that `;` starts neither a declaration nor a keyword's statement, and it is one of the first two: it then ends a statement written before the condition, as C, C++ and Go take one (`if x := f(); x > 0 {`, `for i := 0; i < 10; i += 1 {`). The names a header's statement would have declared (`x`, `i`, C's `int i = 0`) are declared in its block with no type, and in an `if`'s `else` parts; unlike a broken statement's, they hide any declaration of the name around the statement.
 
 - [ ] **Step 8: Run every test**
 
@@ -381,7 +406,7 @@ In Task 1's unit test:
 |---|---|
 | each `if` with `x := f()` outside parentheses | `2:10: 'if' takes only a condition; declare 'x' before it` |
 | the `else if a, b := f()` | `2:27: 'if' takes only a condition; declare 'a' before it` |
-| `for ;; {`, and the three `for (` rows | `2:9: 'for' goes over a range or a sequence, as in for i: 0..9` |
+| `for ;; {`, and the four `for (` rows | `2:9: 'for' goes over a range or a sequence, as in for i: 0..9` |
 
 The others stay: `if x: int = 1`, `while x = f()`, `push_context c := d`, `if (x := f(); ...`, `for i := 0`, `for i: int = 0`.
 
@@ -404,16 +429,16 @@ c_fors :: (n: int) {
 }
 ```
 
-In the `.err`, the messages at 12:10, 15:16, 27:13, 32:10, 37:10, 51:10, 53:16 and 60:13 become `'if' takes only a condition; declare 'NAME' before it`, with `x`, `y`, `kind`, `g`, `h`, `x`, `y` and `kind`, and the one at 58:16 the `while`'s, with `line`. It also gains:
+In the `.err`, the messages at 12:10, 15:16, 27:13, 32:10, 37:10, 52:10, 54:16 and 61:13 become `'if' takes only a condition; declare 'NAME' before it`, with `x`, `y`, `kind`, `g`, `h`, `x`, `y` and `kind`, and the one at 59:16 the `while`'s, with `line`. It also gains:
 
 ```text
-67:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-69:18: error: a value of type 'string' doesn't convert to 'int' implicitly
-71:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-75:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
-75:29: error: a value of type 'string' doesn't convert to 'int' implicitly
-76:11: error: expected ')', found '..'
-77:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+72:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+74:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+76:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+80:9: error: 'for' goes over a range or a sequence, as in for i: 0..9
+80:29: error: a value of type 'string' doesn't convert to 'int' implicitly
+81:11: error: expected ')', found '..'
+82:18: error: a value of type 'string' doesn't convert to 'int' implicitly
 ```
 
 - [ ] **Step 2: Run them to verify they fail**

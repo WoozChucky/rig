@@ -700,8 +700,9 @@
 // two: `for i := 0; i < 9; i += 1 {`), or begins the next line, and the
 // block is read as any. The error declares the names the header would have
 // (x, and i; `for i 0..9 {` i), and a for's might declare any (`for : 0..9
-// {`). An else with neither an 'if' nor a '{' after it is an
-// arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
+// {`). Unlike a broken statement's, its names hide any declaration of them
+// around the statement. An else with neither an 'if' nor a '{' after it is
+// an arm whose 'if' was forgotten, and an if whose '{' a 'case' follows a
 // switch whose '==' was ("expected '=='"). A header whose '{' is missing is
 // given up with the lines right of it and a '}' at its column, a switch's
 // cases too, as its block; on the header's own line, a '}' is its block's

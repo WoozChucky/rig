@@ -1307,12 +1307,13 @@ struct Constant_Not_A_Type {
 
 // A scope the checker opened in editor mode (Ast_File.kept_scopes): the
 // node whose scope it is, its owner, and the owner of the scope open around
-// it. An owner is an enum (its members), a block, an if (the names its
-// broken header would have declared, its else parts' too), a while, a for
-// (its iterator), a defer, a case, or a procedure (its parameters: its
-// body's scope, and its default values'). outer is null for a scope with
-// none open around it: a body's outermost, or an enum's, whose members'
-// values see the top level alone (checker.cpp's push_scope, leave_scopes).
+// it. An owner is an enum (its members), a block, an if or a switch (the
+// names its broken header would have declared, its else parts' or its
+// cases' too), a while, a for (its iterator), a defer, a case, or a
+// procedure (its parameters: its body's scope, and its default values').
+// outer is null for a scope with none open around it: a body's outermost,
+// or an enum's, whose members' values see the top level alone
+// (checker.cpp's push_scope, leave_scopes).
 struct Kept_Scope {
     Ast *owner;
     Ast *outer;

@@ -7259,9 +7259,24 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"if n > 0 return;\n    y := 2;",
          "(block (error) (var y _ (int 2)))",
          "2:14: expected '{', found 'return'\n"},
+        // Nor one that begins the next line after such a ';', or with a '('
+        // left open.
+        {"if n > 0 return; q := 1;\n    { g(q); }\n    y := 2;",
+         "(block (error) (var q _ (int 1)) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found 'return'\n"},
+        {"if n > 0 g(n\n    { g(q); }\n    y := 2;",
+         "(block (error) (block (call g (name q))) (var y _ (int 2)))",
+         "2:14: expected '{', found identifier 'g'\n"},
         {"if m { if n return; }\n    { g(); }\n    y := 2;",
          "(block (if (name m) (block (error))) (block (call g)) (var y _ (int 2)))",
          "2:17: expected '{', found 'return'\n"},
+        // A name before an '=' is declared up to the first ';' or '{' only.
+        {"for (int i = 0; i < 9; i++, j = 1) { g(j); }",
+         "(block (for it (error (declares i)) (block (call g (name j)))))",
+         "2:14: expected ')', found identifier 'i'\n"},
+        {"if x := V.{a = 1, b = 2} { g(b); }",
+         "(block (if (error (declares x)) (block (call g (name b)))))",
+         "2:10: expected '{', found ':='\n"},
         // A name assigned is declared by no typo for '=='.
         {"if n = 1 { g(n); }",
          "(block (if (error) (block (call g (name n)))))",

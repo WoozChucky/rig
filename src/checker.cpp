@@ -540,9 +540,10 @@ Type *resolve_type_value(Checker *c, Ast_Type *written) {
 // use's file sees (check_top_level_name, spec 2.14).
 //
 // Each scope has an owner, the node whose scope it is (Checker.scope_owners):
-// an enum (its members), a block, an if (the names its broken header would
-// have declared, check_if), a while, a for (its iterator), a defer, a case,
-// or a procedure (its parameters, in its body and in its default values).
+// an enum (its members), a block, an if or a switch (the names its broken
+// header would have declared, push_header_scope), a while, a for (its
+// iterator), a defer, a case, or a procedure (its parameters, in its body
+// and in its default values).
 // In editor mode (Ast_File.editor) each scope opened, and each
 // declaration made in one, is kept for an editor (Ast_File.kept_scopes,
 // kept_declarations), so it knows which names each scope holds; but not
@@ -3047,19 +3048,27 @@ static void declare_header_names(Checker *c, Ast *header) {
     for (s64 i = 0; i < names.count; i++) declare(c, names[i]->name, names[i]);
 }
 
+// Opens a scope for the names `header` would have declared, and declares
+// them in it (declare_header_names), for an if or a switch, `owner`, whose
+// names more than one block sees. Whether it did: with no names it opens
+// none.
+static bool push_header_scope(Checker *c, Ast *owner, Ast *header) {
+    if (!is_broken_value(header) || ((Ast_Error *)header)->declares.count == 0) return false;
+    push_scope(c, owner);
+    declare_header_names(c, header);
+    return true;
+}
+
 // An if and the else ifs after it, in a loop along the chain rather than by
 // recursion (parse_if says why); each block is a scope of its own. An arm
-// whose header failed declares its names (declare_header_names) in one more
-// scope, the arm's, open to the end of the chain: the else parts after it
-// see them too, as C++'s and Go's do. An arm with none opens no such scope.
+// whose header failed declares its names in one more scope, the arm's
+// (push_header_scope), open to the end of the chain: the else parts after
+// it see them too, as C++'s and Go's do.
 static void check_if(Checker *c, Ast_If *branch) {
     s64 outer = c->scopes.count;
     for (;;) {
         check_condition(c, branch->condition, "if");
-        if (is_broken_value(branch->condition) && ((Ast_Error *)branch->condition)->declares.count > 0) {
-            push_scope(c, branch);
-            declare_header_names(c, branch->condition);
-        }
+        push_header_scope(c, branch, branch->condition);
         check_scoped_block(c, branch->then_block);
         Ast *rest = branch->else_part;
         if (!rest) break;
@@ -3607,8 +3616,10 @@ static String case_key(Type *t, Ast *value) {
 // its message is the only one (spec 6.11).
 //
 // Each case's statements are a block and a scope of their own
-// (check_scoped_block), so two cases may declare one name. The switch is
-// no loop: a break or continue in a case acts on the loop around it
+// (check_scoped_block), so two cases may declare one name. The names a
+// value that failed to parse would have declared are in a scope around
+// every case (push_header_scope), so the cases' values see them too. The
+// switch is no loop: a break or continue in a case acts on the loop around it
 // (check_jump).
 static void check_switch(Checker *c, Ast_Switch *s) {
     Type *t = check_operand(c, s->value);
@@ -3645,6 +3656,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
 
     Table<Ast *> seen = {};  // each value checked with no error, by case_key: its first case's
     bool cases_fine = true;  // every case's value checked with no error
+    bool named = push_header_scope(c, s, s->value);
     for (s64 i = 0; i < s->cases.count; i++) {
         Ast_Case *k = s->cases[i];
         Ast *value = k->value;
@@ -3688,7 +3700,6 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             cases_fine &= fine;
         }
         push_scope(c, k);
-        declare_header_names(c, s->value);
         // A switch with no type to go by, after its value's error (said, or
         // a #run's with no value: has_failed_run), or a value that failed to
         // parse (spec 9.2), might have been a tagged union's, whose cases
@@ -3705,6 +3716,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         check_block(c, k->block);
         pop_scope(c);
     }
+    if (named) pop_scope(c);
 
     if (complete) {
         s->checks_no_case = !s->default_case;
