@@ -18,8 +18,8 @@ rem                  folder (spec 10.10); no other command needs it
 rem   clang\include\ clang's own headers (stddef.h, stdarg.h...), which rig
 rem                  bindings gives libclang
 rem   modules\       the modules that ship with rig (Preload, Basic,
-rem                  Compiler, Testing, Network, Encoding, raylib), which rig
-rem                  finds in modules\ beside rig.exe (spec 2.14); raylib's (spec 10.11) holds its
+rem                  Compiler, Testing, Network, Encoding, Dynamic, raylib),
+rem                  which rig finds in modules\ beside rig.exe (spec 2.14); raylib's (spec 10.11) holds its
 rem                  libraries, raylib.lib and raylib.dll, which
 rem                  scripts\get_raylib.bat builds into modules\raylib\lib
 rem                  (git-ignored), with raylib.h, raylib's zlib

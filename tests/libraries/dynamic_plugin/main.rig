@@ -1,0 +1,40 @@
+// A program that loads a C plugin with Dynamic (spec 2.14): the library is on
+// no link line and isn't copied beside the program, which finds it by its
+// path. C's int is an s32. A second load of the same library is another
+// reference to it, so it stays, its count too, until both are given back.
+#import "Basic";
+#import "Dynamic";
+
+#if OS == .WINDOWS { FILE :: "plugin.dll"; } else { FILE :: "libplugin.so"; }
+
+// The program runs in the repository's root, and interpreted in the case's
+// own directory.
+load_plugin :: () -> Library, bool {
+    directories : [2]string = .["lib", ".build/tests/libraries/dynamic_plugin/lib"];
+    for directories {
+        path := path_join(it, FILE);
+        lib, ok := library_load(path);
+        free(path.data);
+        if ok { return lib, true; }
+    }
+    none : Library;
+    return none, false;
+}
+
+main :: () {
+    lib, ok := load_plugin();
+    if !ok {
+        print("the plugin can't be loaded: {}\n", library_error());
+        return;
+    }
+    add := cast((s32, s32) -> s32 #c_call) library_symbol(lib, "plugin_add");
+    print("3 + 4 = {}\n", add(3, 4));
+    print("3 + -5 = {}\n", add(3, -5));
+    print("a symbol it hasn't is null: {}\n", library_symbol(lib, "plugin_subtract") == null);
+
+    again, _ := load_plugin();
+    print("the first reference given back: {}\n", library_unload(lib));
+    calls := cast(() -> s32 #c_call) library_symbol(again, "plugin_calls");
+    print("the same library, called {} times\n", calls());
+    print("the second given back: {}\n", library_unload(again));
+}

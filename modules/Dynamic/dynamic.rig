@@ -1,0 +1,255 @@
+// Dynamic: loading shared libraries at run time, over the systems' own.
+//
+// The module's API is below the #scope_export: Library, library_load,
+// library_symbol, library_unload and library_error. The systems' loading
+// calls are the module's own, under a #scope_module: kernel32's LoadLibraryW,
+// GetProcAddress, FreeLibrary, SetLastError and FormatMessageW on Windows
+// (GetLastError is Basic's c_get_last_error), glibc's dlopen, dlsym, dlclose
+// and dlerror on Linux.
+//
+// A library loaded here is a C library — a .dll or a .so, built by any tool
+// that produces one. `rig build` makes executables only, so a plugin cannot
+// be written in Rig itself; this module is the host's half of the plugin
+// picture, the half that loads a library and calls what it exports. A symbol
+// is a *void the caller casts to the #c_call procedure type it expects (spec
+// 3.15), and Rig checks a procedure value is not null just before the call
+// (spec 5.18), so a missing symbol is caught there, not jumped to.
+//
+// On Windows the path goes to LoadLibraryW as UTF-16, the way Basic's file
+// procedures reach kernel32, so a path with a character outside the system's
+// ANSI code page still names the file it says; the symbol name is an ANSI
+// string, since export names are identifiers, ASCII. On Linux they are glibc's
+// dlopen and dlsym, in libc since 2.34, with libdl declared for the earlier
+// ones, as raylib declares it. The API is the same on both: the same
+// types and signatures, so the same program builds and runs on each.
+
+#scope_module
+
+#if OS == .WINDOWS {
+    // kernel32's LoadLibraryW: loads the library the path names, as UTF-16,
+    // and gives its handle, or null when it can't. Each load is a reference
+    // the system keeps until FreeLibrary gives it back, so loading a library
+    // already loaded gives another reference to the same one.
+    c_load_library_w :: (path: *u16) -> *void #foreign libc "LoadLibraryW";
+
+    // kernel32's GetProcAddress: the address of the library's exported
+    // function name, or null when it has none. The name is an ANSI string;
+    // export names are identifiers, ASCII, so there is no wide form of it to
+    // use, and none is needed.
+    c_get_proc_address :: (module: *void, name: *u8) -> *void #foreign libc "GetProcAddress";
+
+    // kernel32's FreeLibrary: gives one reference to the library back, and
+    // its handle with it. C's BOOL is an int, not a _Bool; non-zero is
+    // success. A symbol cast and called from the library must not be used
+    // after the library's last reference is given back: its code is gone.
+    c_free_library :: (module: *void) -> s32 #foreign libc "FreeLibrary";
+
+    // kernel32's SetLastError: sets the calling thread's last-error code. A
+    // call here starts by setting 0, so that an error read after it is its
+    // own, and a failed one sets its code again once it has freed what it
+    // took, as a call in between may have set another.
+    c_set_last_error :: (code: u32) #foreign libc "SetLastError";
+
+    // kernel32's FormatMessageW: the text of an error code, from the system's
+    // message table, as UTF-16, into buffer, at most size units with room for
+    // a zero unit after them. It gives the units written, not counting the
+    // zero, or 0 when the code has no message or the room is too small.
+    c_format_message_w :: (flags: u32, source: *void, msg_id: u32, lang_id: u32, buffer: *u16, size: u32, args: *void) -> u32 #foreign libc "FormatMessageW";
+} else {
+    // glibc's dlopen, dlsym and dlclose, in libc since 2.34; libdl is declared
+    // so the link line has it for the earlier glibc's, a stub on the later
+    // ones, as raylib declares it.
+    dl :: #system_library "dl";
+
+    // dlopen's flag to bind a library's functions as they are first called
+    // rather than all at once; glibc has it as 1.
+    RTLD_LAZY :: 1;
+
+    // glibc's dlopen: loads the library the path names and gives its handle,
+    // or null when it can't. glibc's dlsym: the address of the library's
+    // exported symbol name, or null. glibc's dlclose: gives one reference to
+    // the library back, and gives 0 on success, not a bool.
+    c_dlopen :: (path: *u8, flags: s32) -> *void #foreign libc "dlopen";
+    c_dlsym :: (handle: *void, name: *u8) -> *void #foreign libc "dlsym";
+    c_dlclose :: (handle: *void) -> s32 #foreign libc "dlclose";
+
+    // glibc's dlerror: the text of the last error dlopen, dlsym or dlclose ran
+    // into, a C string the module does not own, or null when there was no
+    // error. It is read after the call that failed and before the next one of
+    // them, which clears it, so library_error copies it.
+    c_dlerror :: () -> *u8 #foreign libc "dlerror";
+
+    // C's strlen: the length of a C string, up to but not counting its zero.
+    c_strlen :: (s: *u8) -> u64 #foreign libc "strlen";
+}
+
+#scope_export
+
+// A loaded library: the system's handle inside, null when the library isn't
+// loaded. kernel32's HMODULE on Windows, dlopen's void* on Linux, a pointer
+// here, and the system's to keep. A program loads, looks up and unloads with
+// the procedures below, and never reads the handle itself.
+Library :: struct { handle: *void; }
+
+#if OS == .WINDOWS {
+    // Loads the library the path names and gives it, or a library that isn't
+    // loaded and false when the system refuses one. The path is a file name or
+    // a library's name on the system's search path, as LoadLibraryW takes it,
+    // in UTF-16 so a character outside the system's ANSI code page still names
+    // the file it says; an empty path is refused, as it names nothing, and so
+    // is one with a zero byte in it, as Basic's file procedures refuse one,
+    // since C would see a shorter path.
+    library_load :: (path: string) -> Library, bool {
+        c_set_last_error(0);
+        if path.count <= 0 || find_byte(path, 0) >= 0 { return Library.{null}, false; }
+        wide := to_wide_string(path, HEAP_ALLOCATOR);
+        if wide == null { return Library.{null}, false; }
+        handle := c_load_library_w(wide);
+        code := c_get_last_error();
+        free(wide, HEAP_ALLOCATOR);
+        // A load that succeeds may leave a code behind too.
+        if handle != null { code = 0; }
+        c_set_last_error(code);
+        return Library.{handle}, handle != null;
+    }
+
+    // The address of the loaded library's exported function name, for the
+    // caller to cast to the #c_call procedure type it expects, or null when
+    // the library isn't loaded or has no such symbol. The name is given to
+    // GetProcAddress as an ANSI string, a copy the module makes and gives
+    // back, since a runtime string does not reach C on its own.
+    library_symbol :: (lib: Library, name: string) -> *void {
+        c_set_last_error(0);
+        if lib.handle == null { return null; }
+        if find_byte(name, 0) >= 0 { return null; }
+        c_name := to_c_string(name, HEAP_ALLOCATOR);
+        if c_name == null { return null; }
+        symbol := c_get_proc_address(lib.handle, c_name);
+        code := c_get_last_error();
+        free(c_name, HEAP_ALLOCATOR);
+        if symbol != null { code = 0; }
+        c_set_last_error(code);
+        return symbol;
+    }
+
+    // Gives one reference to the loaded library back and says whether the
+    // system took it; a library that isn't loaded gives false and does
+    // nothing. A symbol cast and called from the library must not be used
+    // after this and the library's last reference is gone: its code is gone
+    // with it.
+    library_unload :: (lib: Library) -> bool {
+        c_set_last_error(0);
+        if lib.handle == null { return false; }
+        if c_free_library(lib.handle) == 0 { return false; }
+        c_set_last_error(0);
+        return true;
+    }
+
+    // The text of the last error this module's calls ran into, from the
+    // system's message table, a copy in memory from the allocator given, the
+    // context's unless another is, for the caller to give back, without the
+    // line break the system ends it with; the empty string when the last call
+    // succeeded, when the module refused it itself, with nothing asked of the
+    // system, or when the code has no message. Reading the error clears it,
+    // as dlerror does on Linux. It is read after a library_load,
+    // library_symbol or library_unload that gave a failure, before anything
+    // else of the thread's runs, since the code is the thread's last-error
+    // and another call may set another.
+    library_error :: (allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string {
+        empty : string;
+        code := c_get_last_error();
+        if code == 0 { return empty; }
+        // Room for the message in UTF-16, from the heap and given back before
+        // the return: 2048 units is far more than any system error's text.
+        buffer := cast(*u16) alloc(2048 * 2, HEAP_ALLOCATOR);
+        if buffer == null { return empty; }
+        defer {
+            free(buffer, HEAP_ALLOCATOR);
+            c_set_last_error(0);
+        }
+        // FORMAT_MESSAGE_FROM_SYSTEM, 0x1000, reads the system's message
+        // table; FORMAT_MESSAGE_IGNORE_INSERTS, 0x200, takes a code's text as
+        // it is, with no arguments to fill the inserts it may hold. The
+        // language is 0, the system's default.
+        units := cast(int) c_format_message_w(0x1000 + 0x200, null, code, 0, buffer, 2048, null);
+        if units >= 2048 { return empty; }
+        // The message ends in a carriage return and a line feed, 13 and 10,
+        // which are the message table's, not the error's.
+        while units > 0 && (buffer[units - 1] == 13 || buffer[units - 1] == 10 || buffer[units - 1] == 32) {
+            units -= 1;
+        }
+        text, ok := from_wide_string(buffer, units, allocator, loc);
+        if !ok { return empty; }
+        return text;
+    }
+} else {
+    // Loads the library the path names and gives it, or a library that isn't
+    // loaded and false when the system refuses one. The path is a file name or
+    // a library's name on the system's search path, as dlopen takes it; an
+    // empty path is refused, as it names nothing, though dlopen would give the
+    // program itself for one, and so is a path with a zero byte in it, as
+    // Basic's file procedures refuse one, since C would see a shorter path.
+    //
+    // This and the two below start by reading dlerror, which clears it, so
+    // that an error read after a call the module refuses itself is not an
+    // earlier call's.
+    library_load :: (path: string) -> Library, bool {
+        c_dlerror();
+        if path.count <= 0 || find_byte(path, 0) >= 0 { return Library.{null}, false; }
+        c_path := to_c_string(path, HEAP_ALLOCATOR);
+        if c_path == null { return Library.{null}, false; }
+        handle := c_dlopen(c_path, RTLD_LAZY);
+        free(c_path, HEAP_ALLOCATOR);
+        if handle == null { return Library.{null}, false; }
+        return Library.{handle}, true;
+    }
+
+    // The address of the loaded library's exported symbol name, for the caller
+    // to cast to the #c_call procedure type it expects, or null when the
+    // library isn't loaded or has no such symbol. The name is given to dlsym
+    // as a C string, a copy the module makes and gives back, since a runtime
+    // string does not reach C on its own.
+    library_symbol :: (lib: Library, name: string) -> *void {
+        c_dlerror();
+        if lib.handle == null { return null; }
+        if find_byte(name, 0) >= 0 { return null; }
+        c_name := to_c_string(name, HEAP_ALLOCATOR);
+        if c_name == null { return null; }
+        symbol := c_dlsym(lib.handle, c_name);
+        free(c_name, HEAP_ALLOCATOR);
+        return symbol;
+    }
+
+    // Gives one reference to the loaded library back and says whether the
+    // system took it; a library that isn't loaded gives false and does
+    // nothing. A symbol cast and called from the library must not be used
+    // after this and the library's last reference is gone: its code is gone
+    // with it.
+    library_unload :: (lib: Library) -> bool {
+        c_dlerror();
+        if lib.handle == null { return false; }
+        return c_dlclose(lib.handle) == 0;
+    }
+
+    // The text of the last error dlopen, dlsym or dlclose ran into, a copy in
+    // memory from the allocator given, the context's unless another is, for
+    // the caller to give back; the empty string when the last call succeeded
+    // or the module refused it itself, with nothing asked of the system.
+    // Reading the error clears it. It is read after the call that failed and
+    // before the next dlopen, dlsym or dlclose, which clears glibc's error:
+    // dlerror's string is the module's to copy, not to keep.
+    library_error :: (allocator: Allocator = context.allocator, loc: Source_Code_Location = #caller_location) -> string {
+        empty : string;
+        message := c_dlerror();
+        if message == null { return empty; }
+        count := cast(int) c_strlen(message);
+        if count <= 0 { return empty; }
+        data := cast(*u8) alloc(count, allocator, loc);
+        if data == null { return empty; }
+        copy_memory(data, message, count);
+        s : string;
+        s.data = data;
+        s.count = count;
+        return s;
+    }
+}
