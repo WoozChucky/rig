@@ -253,8 +253,9 @@
 // tests/network/NAME.rig` from the root: it passes when rig test exits with
 // 0 and writes nothing to stderr, and is reported as tests/network/NAME. Its
 // output isn't compared, since a test's skips differ from one system to the
-// other (module_test). Then tests/encoding's, the Encoding module's, and
-// tests/dynamic's, the Dynamic module's, the same way.
+// other (module_test). Then tests/encoding's, the Encoding module's,
+// tests/dynamic's, the Dynamic module's, and tests/threads's, the Threads
+// module's, the same way.
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -949,9 +950,9 @@
 // sessions and indexes, which write nothing; and tests/network's tests,
 // each holding object:NAME-test and, on Windows, root-libraries, and,
 // with the network lock cases, tests/network, so one runs at a time, and
-// tests/encoding's and tests/dynamic's, each holding object:NAME-test. On
-// Windows two keys that differ in their ASCII letters' case alone are one
-// (job_hold). Each job runs in an arena of its own, freed once its lines
+// tests/encoding's, tests/dynamic's and tests/threads's, each holding
+// object:NAME-test. On Windows two keys that differ in their ASCII letters'
+// case alone are one (job_hold). Each job runs in an arena of its own, freed once its lines
 // are printed; what one leaves for later jobs (lsp_index_trusted,
 // bad_archives, the memoised builds of fltused_object and gs_program) is
 // copied into runner_arena, under runner_lock. With --only the list is cut
@@ -8507,9 +8508,8 @@ static String testing_own_tests_test(Arena *a, String rig) {
 
 // DIR/NAME.rig, one of the tests of a module that ships with rig (path is
 // DIR/NAME: tests/network's are Network's, tests/encoding's Encoding's,
-// tests/dynamic's Dynamic's), run
-// as `rig test DIR/NAME.rig` from the repository's root and reported as
-// DIR/NAME. It passes when rig test exits with 0 and writes nothing to
+// tests/dynamic's Dynamic's, tests/threads's Threads'), run as `rig test
+// DIR/NAME.rig` from the repository's root and reported as DIR/NAME. It passes when rig test exits with 0 and writes nothing to
 // stderr. What it prints isn't compared: a test skips where its system can't
 // do what it checks, so the report differs from one system to the other. {}
 // when it passes, otherwise why not.
@@ -17128,6 +17128,7 @@ int main(int argc, char **argv) {
     add_module_tests(&list, "tests/network", true);
     add_module_tests(&list, "tests/encoding", false);
     add_module_tests(&list, "tests/dynamic", false);
+    add_module_tests(&list, "tests/threads", false);
     s64 fetched = add_project_tests(&list, archives);
     add_library_case_tests(&list);
     add_bindings_case_tests(&list);

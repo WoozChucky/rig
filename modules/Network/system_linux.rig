@@ -65,6 +65,11 @@
     os_poll :: (entries: *System_Poll, count: u64, timeout: s32) -> s32 #foreign libc "poll";
     os_clock_gettime :: (clock: s32, time: *System_Time) -> s32 #foreign libc "clock_gettime";
 
+    // glibc's mutex, a pthread_mutex_t of 40 bytes, free when they are 0
+    // (PTHREAD_MUTEX_INITIALIZER).
+    os_pthread_mutex_lock :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_lock";
+    os_pthread_mutex_unlock :: (mutex: *void) -> s32 #foreign libc "pthread_mutex_unlock";
+
     // The system's numbers, under the names the module uses for both
     // systems. AF_INET6 is 10 here, 23 on Windows; the rest of a sockaddr's
     // layout is the same.
@@ -142,6 +147,17 @@
     // The last system error code of a call mapped to OTHER (the design's
     // net_last_system_error).
     last_other_error: s32 = 0;
+
+    // The lock over the table of timeouts (socket.rig).
+    timeouts_lock: [5]u64;
+
+    lock_timeouts :: () {
+        os_pthread_mutex_lock(*timeouts_lock[0]);
+    }
+
+    unlock_timeouts :: () {
+        os_pthread_mutex_unlock(*timeouts_lock[0]);
+    }
 
     // Linux needs nothing started.
     ensure_started :: () -> bool {
