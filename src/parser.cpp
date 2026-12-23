@@ -3328,12 +3328,14 @@ static bool ends_c_do(Parser *p, s64 i) {
 //   one's '}' would be at or right of it: `x := V.{1, 2` with its '}'
 //   forgotten doesn't take the body's. But not one right of `close_col`,
 //   the last column the block's '}' may begin a line at (parse_statements;
-//   0 when the block's '{' doesn't end its line): it's the statement's own,
-//   whose first token isn't where its line was meant to begin (`if x {`
-//   with its 'if' deleted, the space after it left), or doesn't begin it
-//   (`case 1; #if A B {`). Unless only '{'s after a '.' are open, a
-//   literal's, and no ';', ',', ')' or ']' follows the '}', as none follows
-//   a block's: a literal that lost its '}' takes no other;
+//   0 when the block's '{' doesn't end its line, and for a case's value,
+//   recover_case_value, whose '}' left of it is always taken for the
+//   switch's): it's the statement's own, whose first token isn't where its
+//   line was meant to begin (`if x {` with its 'if' deleted, the space
+//   after it left), or doesn't begin it (`case 1; #if A B {`). Unless only
+//   '{'s after a '.' are open, a literal's, and no ';', ',', ')' or ']'
+//   follows the '}', as none follows a block's: a literal that lost its '}'
+//   takes no other;
 // - in a switch's case (`in_case`), a 'case' or a '#through' outside the
 //   braces it opened, which begin the next case or end this one;
 // - the first token of a line at or left of the statement's first,
@@ -3351,13 +3353,16 @@ static bool ends_c_do(Parser *p, s64 i) {
 // the '}' that closes that '{', unless an else follows it, whose block's
 // '{' (or its #if's branch's: the first not right after a '.') is matched
 // the same way, and so on. Before that, a '}' that begins a line and closes
-// the block it's in, as above, ends it, its branch's '}' forgotten; so does
-// a 'case' or a '#through' in a switch's case, as above; and in an else's
-// header, a '}' or a line that begins with no '{' (nor an #if). So `#if F
-// :: 1; true {` in column 1 doesn't take the indented statements after its
-// branch. But when that '}' is followed on its line by a token that is no
-// else, no '}' and starts no statement, neither a declaration nor a
-// keyword's (starts_a_statement) nor an assignment or a call
+// the block it's in, as above, ends it, its branch's '}' forgotten, but not
+// one at or right of where the line of that branch's '{' begins, a line
+// after the statement's first (`case 1; m` then `{`, in the column of the
+// switch's '}'): it's the branch's. A 'case' or a '#through' in a switch's
+// case, as above, ends it too; and in an else's header, a '}' or a line
+// that begins with no '{' (nor an #if). So `#if F :: 1; true {` in column 1
+// doesn't take the indented statements after its branch. But when its last
+// branch's '}' is followed on its line by a token that is no else, no '}'
+// and starts no statement, neither a declaration nor a keyword's
+// (starts_a_statement) nor an assignment or a call
 // (assignment_or_call_at: `#if A :: 1 { } y = 2;` reads y's), the '{' was
 // none of its branches' (`#if () {} true { }`, `#if OS == { a } := 1;`,
 // `#if OS == .A f :: () {} {`): the statement goes on from that token as
@@ -3393,12 +3398,15 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
     bool opened = false;    // a '{' came before token i
     s64 outer = 0;          // the braces it opened before `failed`
     bool else_arm = false;  // an else came after a branch, and its block's '{' not yet
+    s32 line_col = 0;       // the column token i's line begins at, 0 on the statement's first
+    s32 branch_col = 0;     // line_col at the '{' of the branch token i is in
     s64 i = start;
     for (;; i++) {
         Token *t = &p->tokens[i];
         if (missing && i == failed) open = {1, 0, 0, 0};  // the '{' it lacks
         if (i == failed) outer = open.braces;
         if (i > start) {
+            if (begins_line(p, i)) line_col = t->pos.col;
             bool left = begins_line(p, i) && t->pos.col <= first->pos.col;
             bool line = open.braces <= 0 && left;
             // A '}' of the block around it, whatever it opened. Right of
@@ -3425,7 +3433,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
                 break;
             } else if (branches && i > failed) {
                 if (open.braces > outer) {
-                    if (outer_close) break;
+                    if (outer_close && (branch_col == 0 || t->pos.col < branch_col)) break;
                 } else if (t->kind == TOKEN_ELSE) {
                     else_arm = true;
                 } else if (!else_arm && !begins_line(p, i) && t->kind != TOKEN_RBRACE &&
@@ -3458,6 +3466,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
                 break;
             }
         }
+        if (t->kind == TOKEN_LBRACE && open.braces <= outer) branch_col = line_col;
         count_open_token(p, &open, i);
         if (t->kind == TOKEN_LBRACE) opened = true;
         if (t->kind == TOKEN_SEMICOLON && i >= failed && !branches &&
@@ -3921,12 +3930,13 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
             // The last column the block's '}' may begin a line at
             // (statement_end): `indent`; or right of it, as a block may
             // begin after a statement on its line (`g(); if x {`), any
-            // column left of where this statement's line begins, one column
-            // left of it when it begins the line, as the space after a
-            // deleted keyword may be left. Its line may begin with an
-            // earlier 'case', or with the end of a statement begun on a
-            // line before (`g(1 +` then `1); m {`): then left of that
-            // statement's line too.
+            // column left of where this statement's line begins; but two or
+            // more left of a statement that begins the line, as a '}' one
+            // column left may be its own, the space after a deleted keyword
+            // left before it. Its line may begin with an earlier 'case', or
+            // with the end of a statement begun on a line before (`g(1 +`
+            // then `1); m {`): then left of that statement's line too, when
+            // it's in this block or case (not when `1); case 1; m {`).
             s32 close_col = col - 2;
             if (!starts_line) {
                 s32 begins = line_column(p, start);

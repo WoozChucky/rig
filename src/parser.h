@@ -668,11 +668,16 @@
 // starts no statement), its block's '}' (one beginning a line left of the
 // statement's first token is, though a '{' it opened is open, unless it's
 // right of the column the block's '{' line begins at, that '{' ending its
-// line, and at or right of where the statement's line begins (or one
-// column left of the statement, when it begins its line), with a block's
-// '{' it opened open or a ';', ',', ')' or ']' after it; one a ')' or ']'
-// later on its line closes a group opened before it around, and one a ';'
-// follows, aren't, but in a call the statement opened no '{' in), a case
+// line, and at or right of where the statement's line begins (or where an
+// earlier statement's of the same block or case does, further left, whose
+// end that line begins with; or one column left of the statement, when it
+// begins its line), with a block's '{' it opened open or a ';', ',', ')'
+// or ']' after it; or it's in a block of a header whose keyword was
+// forgotten, below, or in an #if's branch, and at or right of where the
+// line of that block's '{' begins, a line after the statement's first; one
+// a ')' or ']' later on its line closes a group opened before it around,
+// and one a ';' follows, aren't, but in a call the statement opened no '{'
+// in), a case
 // or #through in a case, or the next line whose first token is at or left
 // of the statement's first, outside the braces it opened (but a line
 // starting with ')', ']' or else, or a '{' whose header's keyword was
@@ -709,8 +714,9 @@
 // is one the case ends at, the switch's '}', a case, a #through, the end of
 // the file or a declaration only the top level has in column 1, or begins a
 // line and starts a declaration or a keyword's statement, the value
-// forgotten), and kept, the Ast_Error its value and its statements read
-// after it, so the switch is kept too.
+// forgotten), a '}' that begins a line left of it always the switch's, and
+// kept, the Ast_Error its value and its statements read after it, so the
+// switch is kept too.
 //
 // A header's expression that fails (an if's, an else's, a while's, a for's
 // after its iterator, a switch's, a push_context's), or is read whole with
