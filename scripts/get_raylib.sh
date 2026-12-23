@@ -8,7 +8,8 @@
 #              the shared library, whose SONAME is libraylib.so.620 (raylib's
 #              RAYLIB_API_VERSION): rig build --dynamic raylib links it and
 #              copies it beside the program as that name, and a #run calls
-#              raylib through it (spec 7.6)
+#              raylib through it (spec 7.6). On macOS it is libraylib.dylib,
+#              whose install name is @rpath/libraylib.dylib, copied as that
 #   modules/raylib/raylib.h, modules/raylib/LICENSE
 #              the release's src/raylib.h, which the module's bindings are
 #              written from (rig bindings, spec 10.10), and its zlib licence,
@@ -21,7 +22,9 @@
 #
 # What it compiles is what raylib's own src/Makefile compiles for the
 # desktop: its seven sources, rcore, rshapes, rtextures, rtext, rmodels,
-# raudio, and rglfw, which compiles GLFW in for X11, with
+# raudio, and rglfw, which compiles GLFW in for X11, or for Cocoa on macOS
+# (there it is Objective-C, -x objective-c, and GNU C, for GLFW's blocks
+# and typeof), with
 # PLATFORM_DESKTOP_GLFW and GRAPHICS_API_OPENGL_33. The Makefile's flags
 # are kept, -std=c99, -fno-strict-aliasing and -D_DEFAULT_SOURCE (not
 # _GNU_SOURCE, with which glibc 2.38 and later would redirect strtol and
@@ -52,15 +55,23 @@
 # binutils' ar writes the .a, with D for deterministic members (no dates or
 # owners).
 #
-# It needs X11's development headers, which GLFW includes, ar, glibc and
-# libX11.so.6; all are looked for first, so a missing one stops it before
-# the download.
+# On macOS the .dylib is linked by the same lld, as ld64.lld, for Apple
+# Silicon and macOS 14, as rig's programs are, against the SDK's stubs of
+# libSystem and of the five frameworks raylib's Makefile links: Cocoa,
+# IOKit, QuartzCore, CoreVideo and OpenGL, which modules/raylib/module.rig
+# names too. Apple's ar writes the .a, with no dates or owners in it
+# (ZERO_AR_DATE).
+#
+# On Linux it needs X11's development headers, which GLFW includes, ar,
+# glibc and libX11.so.6; on macOS, Apple's Command Line Tools. All are
+# looked for first, so a missing one stops it before the download.
 #
 # The work is done in .build/raylib/, emptied first; the tarball is
 # deleted when the script ends, however it ends, and the libraries are
 # moved into modules/raylib/lib only once both are built, so a failure
 # leaves the ones there as they were. The pinned clang and lld come from
-# RIG_LLVM_DIR, or else deps/llvm-linux, as the build's do.
+# RIG_LLVM_DIR, or else deps/llvm-linux or deps/llvm-macos, as the build's
+# do.
 #
 # The version is pinned on purpose: changing it is a deliberate change to
 # this file, its checksum, get_raylib.bat, the SONAME's number, the
@@ -71,7 +82,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 VERSION=6.2
-# raylib's RAYLIB_API_VERSION (src/Makefile), the SONAME's number.
+# raylib's RAYLIB_API_VERSION (src/Makefile), the Linux SONAME's number.
 API_VERSION=620
 ARCHIVE=raylib-$VERSION.tar.gz
 SHA256=df7a13129b1bec9e73a6962efff170beba310ee6eab8f94cd000b7316b4db5ee
@@ -82,9 +93,26 @@ SOURCES="rcore rshapes rtextures rtext rmodels raudio rglfw"
 HEADERS="X11/Xlib.h X11/XKBlib.h X11/Xatom.h X11/Xresource.h X11/cursorfont.h X11/keysym.h
 X11/Xcursor/Xcursor.h X11/extensions/Xrandr.h X11/extensions/Xinerama.h X11/extensions/XInput2.h
 X11/extensions/shape.h"
-LLVM="${RIG_LLVM_DIR:-deps/llvm-linux}"
+SYSTEM=$(uname -s)
+case "$SYSTEM" in
+Linux)
+    LLVM="${RIG_LLVM_DIR:-deps/llvm-linux}"
+    LLD="$LLVM/bin/lld"
+    SHARED=libraylib.so
+    ;;
+Darwin)
+    LLVM="${RIG_LLVM_DIR:-deps/llvm-macos}"
+    LLD="$LLVM/bin/ld64.lld"
+    SHARED=libraylib.dylib
+    ;;
+*)
+    echo "get_raylib.sh: raylib isn't built for $SYSTEM; Rig builds on Linux, macOS (Apple Silicon) and Windows (scripts\\get_raylib.bat)" >&2
+    exit 1
+    ;;
+esac
 CC="$LLVM/bin/clang"
-LLD="$LLVM/bin/lld"
+# macOS's SDK, found below; empty on Linux.
+SDK=
 DEST=modules/raylib/lib
 work=.build/raylib
 
@@ -94,42 +122,54 @@ for tool in "$CC" "$LLD"; do
         exit 1
     fi
 done
-# Each header is looked for by the compiler that will include it, which
-# searches the system's include directories, as raylib's compile will.
-for header in $HEADERS; do
-    echo "#include <$header>" | "$CC" -E -x c - -o /dev/null 2>/dev/null || {
-        echo "get_raylib.sh: X11's development headers are missing ($header); on Debian and Ubuntu: sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev" >&2
+# Apple's Command Line Tools: the SDK raylib compiles and links against, and
+# ar. xcrun finds both, and fails without them.
+if [ "$SYSTEM" = Darwin ]; then
+    { SDK=$(xcrun --show-sdk-path 2>/dev/null) && SDK_VERSION=$(xcrun --show-sdk-version 2>/dev/null) &&
+        AR=$(xcrun --find ar 2>/dev/null) && [ -d "$SDK" ]; } || {
+        echo "get_raylib.sh: Apple's Command Line Tools are missing; install them with xcode-select --install" >&2
         exit 1
     }
-done
-command -v ar >/dev/null || {
-    echo "get_raylib.sh: ar isn't installed; on Debian and Ubuntu: sudo apt install binutils" >&2
-    exit 1
-}
-# The directories rig looks for glibc and system libraries in, in its order
-# (spec 10.6).
-LIBRARY_DIRS="/usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64"
-libc_dir=
-for dir in $LIBRARY_DIRS; do
-    if [ -f "$dir/libc.so.6" ] && [ -f "$dir/libm.so.6" ]; then
-        libc_dir=$dir
-        break
-    fi
-done
-if [ -z "$libc_dir" ]; then
-    echo "get_raylib.sh: glibc's libc.so.6 and libm.so.6 weren't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64" >&2
-    exit 1
 fi
-x11_dir=
-for dir in $LIBRARY_DIRS; do
-    if [ -f "$dir/libX11.so.6" ]; then
-        x11_dir=$dir
-        break
+
+if [ "$SYSTEM" = Linux ]; then
+    # Each header is looked for by the compiler that will include it, which
+    # searches the system's include directories, as raylib's compile will.
+    for header in $HEADERS; do
+        echo "#include <$header>" | "$CC" -E -x c - -o /dev/null 2>/dev/null || {
+            echo "get_raylib.sh: X11's development headers are missing ($header); on Debian and Ubuntu: sudo apt install libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev" >&2
+            exit 1
+        }
+    done
+    command -v ar >/dev/null || {
+        echo "get_raylib.sh: ar isn't installed; on Debian and Ubuntu: sudo apt install binutils" >&2
+        exit 1
+    }
+    # The directories rig looks for glibc and system libraries in, in its order
+    # (spec 10.6).
+    LIBRARY_DIRS="/usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib64"
+    libc_dir=
+    for dir in $LIBRARY_DIRS; do
+        if [ -f "$dir/libc.so.6" ] && [ -f "$dir/libm.so.6" ]; then
+            libc_dir=$dir
+            break
+        fi
+    done
+    if [ -z "$libc_dir" ]; then
+        echo "get_raylib.sh: glibc's libc.so.6 and libm.so.6 weren't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64" >&2
+        exit 1
     fi
-done
-if [ -z "$x11_dir" ]; then
-    echo "get_raylib.sh: libX11.so.6 wasn't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64; on Debian and Ubuntu: sudo apt install libx11-6" >&2
-    exit 1
+    x11_dir=
+    for dir in $LIBRARY_DIRS; do
+        if [ -f "$dir/libX11.so.6" ]; then
+            x11_dir=$dir
+            break
+        fi
+    done
+    if [ -z "$x11_dir" ]; then
+        echo "get_raylib.sh: libX11.so.6 wasn't found in /usr/lib/x86_64-linux-gnu, /usr/lib64, /usr/lib, /lib/x86_64-linux-gnu or /lib64; on Debian and Ubuntu: sudo apt install libx11-6" >&2
+        exit 1
+    fi
 fi
 
 rm -rf "$work"
@@ -141,7 +181,9 @@ trap 'exit 1' INT TERM HUP
 
 echo "downloading $URL"
 curl -fL -o "$work/$ARCHIVE" "$URL"
-(cd "$work" && echo "$SHA256  $ARCHIVE" | sha256sum -c -) || {
+# macOS has no sha256sum; its shasum checks the same line.
+if [ "$SYSTEM" = Darwin ]; then CHECK="shasum -a 256 -c -"; else CHECK="sha256sum -c -"; fi
+(cd "$work" && echo "$SHA256  $ARCHIVE" | $CHECK) || {
     echo "get_raylib.sh: $ARCHIVE doesn't match the pinned checksum" >&2
     exit 1
 }
@@ -149,14 +191,23 @@ tar -xzf "$work/$ARCHIVE" -C "$work" "raylib-$VERSION/src" "raylib-$VERSION/LICE
 src="$work/raylib-$VERSION/src"
 
 echo "compiling raylib $VERSION"
-FLAGS="-std=c99 -O2 -fPIC -fvisibility=hidden -fno-strict-aliasing -w -D_DEFAULT_SOURCE
--DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 -D_GLFW_X11 -DBUILD_LIBTYPE_SHARED
+FLAGS="-O2 -fPIC -fvisibility=hidden -fno-strict-aliasing -w -D_DEFAULT_SOURCE
+-DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 -DBUILD_LIBTYPE_SHARED
 -I$src -I$src/external/glfw/include"
+if [ "$SYSTEM" = Darwin ]; then
+    FLAGS="$FLAGS --target=arm64-apple-macos14.0"
+else
+    FLAGS="$FLAGS -D_GLFW_X11"
+fi
 pids=
 objects=
 for source in $SOURCES; do
-    # shellcheck disable=SC2086 # FLAGS is a list of words
-    "$CC" $FLAGS -c "$src/$source.c" -o "$work/$source.o" &
+    language="-std=c99"
+    if [ "$SYSTEM" = Darwin ] && [ "$source" = rglfw ]; then language="-x objective-c -std=gnu99"; fi
+    # The SDK's path may hold a space (an Xcode's name), so it's a word of
+    # its own, in quotes.
+    # shellcheck disable=SC2086 # language and FLAGS are lists of words
+    "$CC" $language $FLAGS ${SDK:+-isysroot "$SDK"} -c "$src/$source.c" -o "$work/$source.o" &
     pids="$pids $!"
     objects="$objects $work/$source.o"
 done
@@ -172,15 +223,24 @@ if [ "$failed" -ne 0 ]; then
     exit 1
 fi
 
-# shellcheck disable=SC2086 # objects is a list of paths without spaces
-ar rcsD "$work/libraylib.a" $objects
-# shellcheck disable=SC2086 # as above
-"$LLD" -flavor gnu -shared -z defs --as-needed -soname "libraylib.so.$API_VERSION" \
-    -o "$work/libraylib.so" $objects \
-    "$x11_dir/libX11.so.6" "$libc_dir/libm.so.6" "$libc_dir/libc.so.6" /lib64/ld-linux-x86-64.so.2
+if [ "$SYSTEM" = Darwin ]; then
+    # shellcheck disable=SC2086 # objects is a list of paths without spaces
+    ZERO_AR_DATE=1 "$AR" rcs "$work/libraylib.a" $objects
+    # shellcheck disable=SC2086 # as above
+    "$LLD" -dylib -arch arm64 -platform_version macos 14.0 "$SDK_VERSION" -syslibroot "$SDK" \
+        -install_name "@rpath/$SHARED" -o "$work/$SHARED" $objects \
+        -framework Cocoa -framework IOKit -framework QuartzCore -framework CoreVideo -framework OpenGL -lSystem
+else
+    # shellcheck disable=SC2086 # objects is a list of paths without spaces
+    ar rcsD "$work/libraylib.a" $objects
+    # shellcheck disable=SC2086 # as above
+    "$LLD" -flavor gnu -shared -z defs --as-needed -soname "libraylib.so.$API_VERSION" \
+        -o "$work/$SHARED" $objects \
+        "$x11_dir/libX11.so.6" "$libc_dir/libm.so.6" "$libc_dir/libc.so.6" /lib64/ld-linux-x86-64.so.2
+fi
 
 mkdir -p "$DEST"
-mv -f "$work/libraylib.a" "$work/libraylib.so" "$DEST/"
+mv -f "$work/libraylib.a" "$work/$SHARED" "$DEST/"
 cp "$src/raylib.h" modules/raylib/raylib.h
 cp "$work/raylib-$VERSION/LICENSE" modules/raylib/LICENSE
 echo "raylib $VERSION is in $DEST"

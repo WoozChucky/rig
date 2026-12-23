@@ -391,9 +391,9 @@
 // bindings_write_failure_test: an output rig bindings can't write.
 //
 // Then raylib (add_raylib_tests), the module that ships with rig (spec
-// 10.11). Its two committed bindings files,
-// modules/raylib/raylib_windows.rig and raylib_linux.rig, are written again
-// on either host, as the module's README says to, each for its own system
+// 10.11). Its three committed bindings files,
+// modules/raylib/raylib_windows.rig, raylib_linux.rig and raylib_macos.rig,
+// are written again on any host, as the module's README says to, each for its own system
 // with clang's --target (raylib_bindings_test): `RIG bindings RAYLIB_H -o
 // .build/tests/raylib/FILE --library raylib --options OPTIONS --
 // -nostdlibinc --target=TARGET`, the module's raylib.h and raylib.options
@@ -12367,7 +12367,7 @@ static String raylib_scope_test(Arena *a, String rig) {
     if (!os_make_directories(dir)) {
         return string_printf(a, "couldn't make " STR_FMT ": " STR_FMT, STR_ARG(dir), STR_ARG(os_error_message(a)));
     }
-    const char *name = HOST_IS_WINDOWS ? "gdi32" : "X11";
+    const char *name = HOST_IS_WINDOWS ? "gdi32" : HOST_IS_MACOS ? "Cocoa" : "X11";
     String source = path_join(a, dir, str("scope.rig"));
     String text = string_printf(a, "#import \"raylib\";\n\nmain :: () {\n    x := %s;\n}\n", name);
     if (!os_write_file(source, text)) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(source));
@@ -12403,7 +12403,9 @@ static String raylib_basic_pi_test(Arena *a, String rig) {
     const char *clash_text = "#import \"Basic\";\n#import \"raylib\";\n\nmain :: () {\n"
                              "    angle: float32 = PI / 4;\n    print(\"{}\\n\", angle);\n}\n";
     if (!os_write_file(clash, str(clash_text))) return string_printf(a, "couldn't write " STR_FMT, STR_ARG(clash));
-    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig" : "raylib_linux.rig";
+    const char *bindings = HOST_IS_WINDOWS ? "raylib_windows.rig"
+                           : HOST_IS_MACOS ? "raylib_macos.rig"
+                                           : "raylib_linux.rig";
     String expected = string_printf(a,
                                     STR_FMT ":5:22: error: 'PI' is both Basic's (at @MODULES@/Basic/math.rig:110:1) "
                                             "and raylib's (at @MODULES@/raylib/%s:28:1); import one by name, as in "
@@ -12507,6 +12509,9 @@ static void add_raylib_tests(Job_List *list) {
     });
     add_test(list, "modules/raylib/raylib_linux.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
         job_report(job, raylib_bindings_test(a, runner_rig, "raylib_linux.rig", "x86_64-pc-linux-gnu"));
+    });
+    add_test(list, "modules/raylib/raylib_macos.rig is what rig bindings writes", "raylib", [](Job *job, Arena *a) {
+        job_report(job, raylib_bindings_test(a, runner_rig, "raylib_macos.rig", "arm64-apple-macos14.0"));
     });
     add_test(list, "examples/'s programs check", "raylib",
              [](Job *job, Arena *a) { job_report(job, examples_test(a, runner_rig)); });
