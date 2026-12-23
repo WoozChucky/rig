@@ -11,24 +11,25 @@
 // nothing.
 //
 // A datagram is kept whole or cut: one longer than the receive's buffer
-// gives the bytes that fit, and MESSAGE_TOO_LONG, on both systems (Windows
-// says so; Linux is asked for the datagram's real length). The rest of it is
-// lost. A send longer than a datagram holds is MESSAGE_TOO_LONG, whatever
-// the count's size: no count ends the program. A datagram of no bytes is
-// valid, to send and to receive. Windows' habit of failing a receive for an
+// gives the bytes that fit, and MESSAGE_TOO_LONG, on every system (Windows
+// and macOS say so; Linux is asked for the datagram's real length). The rest
+// of it is lost. A send longer than a datagram holds is MESSAGE_TOO_LONG,
+// whatever the count's size: no count ends the program. A datagram of no bytes
+// is valid, to send and to receive. Windows' habit of failing a receive for an
 // earlier send's unreachable port is turned off for an unconnected socket,
-// so neither system gives RESET or REFUSED for one. A connected socket whose
-// peer's port is unreachable gives REFUSED on the next udp_receive, on both
-// systems; on Linux a udp_send may give it first (Windows' report is turned
+// so no system gives RESET or REFUSED for one. A connected socket whose
+// peer's port is unreachable gives REFUSED on the next udp_receive, on every
+// system; on Linux and macOS a udp_send may give it first, and has then
+// taken it from the receive (Windows' report is turned
 // back on by udp_connect, and its WSAECONNRESET is REFUSED here); net_poll
-// says READ for it on both. The same on both: an endpoint of the other
+// says READ for it on each. The same on each: an endpoint of the other
 // address family than the socket's, the any address, an IPv4-mapped
 // address or port 0 is ADDRESS_NOT_AVAILABLE, from udp_send_to and
 // udp_connect (is_no_destination, address.rig), and a udp_send
 // on a socket that isn't connected is NOT_CONNECTED. A port another UDP
 // socket holds on another address of the machine is not: Windows binds it,
-// Linux says ADDRESS_IN_USE (README.md, What it doesn't hide). Nothing here
-// allocates.
+// the others say ADDRESS_IN_USE (README.md, What it doesn't hide). Nothing
+// here allocates.
 
 // The most a datagram can hold (UDP's length field is 16 bits).
 MAX_DATAGRAM :: 65535;
@@ -122,8 +123,9 @@ udp_connect :: (udp: Udp_Socket, endpoint: Endpoint) -> Net_Error {
 }
 
 // Sends data as one datagram to the endpoint udp is connected to: how many
-// bytes went. NOT_CONNECTED if it isn't connected. On Linux, REFUSED if an
-// earlier send met a closed port (on both systems, udp_receive says so).
+// bytes went. NOT_CONNECTED if it isn't connected. On Linux and macOS, REFUSED
+// if an earlier send met a closed port (on every system, udp_receive says so
+// when no send did).
 udp_send :: (udp: Udp_Socket, data: []u8) -> int, Net_Error {
     handle: SYSTEM_SOCKET;
     if !handle_of(udp.socket, *handle) { return 0, .INVALID; }
@@ -135,7 +137,7 @@ udp_send :: (udp: Udp_Socket, data: []u8) -> int, Net_Error {
 
 // Waits for a datagram from the endpoint udp is connected to and keeps up to
 // buffer's size of it: how many bytes. Cut as udp_receive_from cuts. REFUSED
-// if an earlier send met a closed port, on both systems. TIMED_OUT when the
+// if an earlier send met a closed port, on every system. TIMED_OUT when the
 // read timeout runs out first.
 udp_receive :: (udp: Udp_Socket, buffer: []u8) -> int, Net_Error {
     handle: SYSTEM_SOCKET;
@@ -162,7 +164,7 @@ set_broadcast :: (udp: Udp_Socket, on: bool) -> Net_Error {
 #scope_module
 
 // NONE if endpoint is of the address family handle's socket was made with,
-// ADDRESS_NOT_AVAILABLE if not: the two systems say it differently
+// ADDRESS_NOT_AVAILABLE if not: the systems say it differently
 // otherwise.
 check_family :: (handle: SYSTEM_SOCKET, endpoint: Endpoint) -> Net_Error {
     family, error := sys_family(handle);

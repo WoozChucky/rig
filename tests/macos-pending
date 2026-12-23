@@ -27,8 +27,6 @@ test interpret mode finds the C library's functions first, then each --c-library
 test interpret mode prints them too when a library's #run ends it with exit
 test interpret mode prints them when a library's comparison, called by qsort, ends it with exit
 test interpret mode searches two --c-library libraries in the other order
-test interpreted tests/run/basic_directory
-test interpreted tests/run/basic_file_utf8
 test interpreted tests/run/c_by_value
 test interpreted tests/run/c_callbacks
 test interpreted tests/run/if_body
@@ -77,14 +75,6 @@ test tests/libraries/foreign_output_order
 test tests/libraries/run_constant
 test tests/libraries/stack_protector_thread_locals
 test tests/libraries/static_needs_system
-test tests/network/poll
-test tests/network/readme_example
-test tests/network/resolve
-test tests/network/tcp
-test tests/network/timeouts
-test tests/network/udp
-test tests/run/basic_directory
-test tests/run/basic_file_utf8
 test tests/run/context_callback
 test tests/run/if_body
 test tests/run/locale_while_compiling

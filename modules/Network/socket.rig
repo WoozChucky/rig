@@ -5,30 +5,32 @@
 // the sockaddr's layout, opening and closing a socket by handle, and the
 // timeouts kept for each socket.
 //
-// A Socket stores the system's handle plus one, and 0 is no socket, on both
-// systems. Rig has no field defaults, so a handle declared and never
-// opened is all zero bytes; on Linux 0 is standard input's descriptor, so if
+// A Socket stores the system's handle plus one, and 0 is no socket, on every
+// system. Rig has no field defaults, so a handle declared and never
+// opened is all zero bytes; on Linux and macOS 0 is standard input's, so if
 // the field held the descriptor itself, closing a handle that never was open
 // would close standard input. The system's own value is reached through
 // socket_system_handle and made with socket_from_system, never through the
 // field. A call on a zeroed or closed handle gives INVALID.
 //
 // The system's calls are the module's own (system_windows.rig and
-// system_linux.rig, #scope_module); this file calls them through the names
+// system_posix.rig, #scope_module); this file calls them through the names
 // both files give alike. A sockaddr is built here, as bytes, one layout for
-// both systems: sockaddr_in is 16 bytes, a 2-byte family (the system's own
-// number), the port in network order at 2, the address at 4 and 8 zero
-// bytes; sockaddr_in6 is 28, the family, the port at 2, 4 zero bytes of flow
-// information, the address at 8 and the scope id, in the host's order, at
-// 24. These are the two systems' layouts, which agree but for the family's
-// number.
+// every system: sockaddr_in is 16 bytes, the family (the system's own
+// number) in the first 2, the port in network order at 2, the address at 4
+// and 8 zero bytes; sockaddr_in6 is 28, the family, the port at 2, 4 zero
+// bytes of flow information, the address at 8 and the scope id, in the
+// host's order, at 24. The systems' layouts agree but for the family's
+// number and how the first 2 bytes hold it: one 2-byte number on Windows and
+// Linux, and on macOS the sockaddr's length in the first byte and the family
+// in the second.
 //
 // A timeout is kept by Network, not by the system: Windows' own
 // (SO_RCVTIMEO, SO_SNDTIMEO) leave a socket in a state Winsock doesn't
 // define once they fire, so a stream couldn't be used after TIMED_OUT. A
 // call on a socket with a timeout waits for it with net_poll's wait, up to
 // the timeout, and then makes the system call without waiting (poll.rig),
-// so TIMED_OUT is Network's own, the same on both systems, and the socket is
+// so TIMED_OUT is Network's own, the same on every system, and the socket is
 // as it was. The timeouts are kept in a table at the module's scope, an
 // entry for each socket that has one, found by the socket's handle: a fixed
 // table of MAX_TIMED_SOCKETS entries, so keeping them allocates nothing,
@@ -46,7 +48,7 @@
 // to be asked, which Windows can't do.
 
 // The system's own handle for a socket: SOCKET on Windows, the descriptor
-// on Linux.
+// on Linux and macOS.
 #if OS == .WINDOWS {
     SYSTEM_SOCKET :: u64;
 } else {
@@ -59,8 +61,8 @@ Socket :: struct {
 }
 
 // The system's own handle of socket: SOCKET on Windows, the descriptor on
-// Linux. Meaningless for a socket that is none (stored 0), which gives the
-// system's invalid handle.
+// Linux and macOS. Meaningless for a socket that is none (stored 0), which
+// gives the system's invalid handle.
 socket_system_handle :: (socket: Socket) -> SYSTEM_SOCKET {
     return cast,trunc(SYSTEM_SOCKET) (socket.stored - 1);
 }
@@ -162,6 +164,27 @@ handle_of :: (socket: Socket, handle: *SYSTEM_SOCKET) -> bool {
     return true;
 }
 
+// Writes a sockaddr's first 2 bytes: its family, and on macOS its length
+// (see the header). A family's number fits in a byte on every system.
+write_sockaddr_start :: (bytes: *u8, family: int, length: int) {
+    #if OS == .MACOS {
+        bytes[0] = cast(u8) length;
+        bytes[1] = cast(u8) family;
+    } else {
+        bytes[0] = cast(u8) family;
+    }
+}
+
+// The family's number in a sockaddr the system wrote into storage.
+sockaddr_family :: (storage: *Sockaddr) -> int {
+    bytes := cast(*u8) *storage.words[0];
+    #if OS == .MACOS {
+        return cast(int) bytes[1];
+    } else {
+        return cast(int) bytes[0] | (cast(int) bytes[1] << 8);
+    }
+}
+
 // Writes endpoint as a sockaddr to storage (all of it zeroed first): the
 // sockaddr's length in bytes.
 write_sockaddr :: (endpoint: Endpoint, storage: *Sockaddr) -> s32 {
@@ -172,11 +195,11 @@ write_sockaddr :: (endpoint: Endpoint, storage: *Sockaddr) -> s32 {
     bytes[2] = cast(u8) (endpoint.port >> 8);
     bytes[3] = cast(u8) (endpoint.port & 255);
     if address.family == .IPV4 {
-        bytes[0] = cast(u8) AF_INET;
+        write_sockaddr_start(bytes, AF_INET, SOCKADDR_IN_SIZE);
         copy_memory(*bytes[4], *address.bytes[0], 4);
         return SOCKADDR_IN_SIZE;
     }
-    bytes[0] = cast(u8) AF_INET6;
+    write_sockaddr_start(bytes, AF_INET6, SOCKADDR_IN6_SIZE);
     copy_memory(*bytes[8], *address.bytes[0], 16);
     scope := address.scope_id;
     bytes[24] = cast(u8) (scope & 255);
@@ -190,7 +213,7 @@ write_sockaddr :: (endpoint: Endpoint, storage: *Sockaddr) -> s32 {
 // a family that isn't IPv4 or IPv6.
 read_sockaddr :: (storage: *Sockaddr, endpoint: *Endpoint) -> bool {
     bytes := cast(*u8) *storage.words[0];
-    family := cast(int) bytes[0] | (cast(int) bytes[1] << 8);
+    family := sockaddr_family(storage);
     result: Endpoint;
     result.port = (cast(u16) bytes[2] << 8) | cast(u16) bytes[3];
     if family == AF_INET {
