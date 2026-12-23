@@ -98,7 +98,7 @@ tests/errors/body_recovery_init.rig:80:29: error: a value of type 'string' doesn
         for ; n > 0; { b: int = "checked"; }
                                 ^
 tests/errors/body_recovery_init.rig:81:11: error: expected ')', found '..'
-        for (0..n) { }
+        for (0..n) { print("{}\n", it); }
               ^
 tests/errors/body_recovery_init.rig:82:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";

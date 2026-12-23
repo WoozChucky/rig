@@ -7234,6 +7234,35 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         {"for (i = 0; i < 9; i++) { g(i); }",
          "(block (for it (error (declares i)) (block (call g (name i)))))",
          "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Its ')' missing: the '{' is found past the '(' never closed.
+        {"for (int i = 0; i < 9; i++ { g(i); }",
+         "(block (for it (error (declares i)) (block (call g (name i)))))",
+         "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        {"n += 1; for (int i = 0; i < 9; i++ {\n        g(i);\n    }\n    y := 2;",
+         "(block (assign += (name n) (int 1)) (for it (error (declares i)) (block (call g (name i)))) (var y _ (int 2)))",
+         "2:17: 'for' goes over a range or a sequence, as in for i: 0..9\n"},
+        // Not C's for: the ';' is the body's, after the '{' or on the next
+        // line, or a statement's after the header's ')'.
+        {"for (n { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:12: expected ')', found '{'\n"},
+        {"for (n); { g(); }",
+         "(block (for it (error) (block (call g))))",
+         "2:12: expected ':' after the iterator's name, as in for i: 0..9\n"},
+        {"for (n\n    g();",
+         "(block (error) (call g))",
+         "3:5: expected ')', found identifier 'g'\n"},
+        {"for\n    ; n > 0; { }",
+         "(block (error) (error) (binary > (name n) (int 0)) (block))",
+         "3:5: expected an expression, found ';'\n"},
+        // An if or a while alone on its line: the next line's declaration is
+        // a statement of its own, written before no condition.
+        {"if\n    x := f();",
+         "(block (error) (var x _ (call f)))",
+         "3:7: expected '{', found ':='\n"},
+        {"while\n    x := f();",
+         "(block (error) (var x _ (call f)))",
+         "3:7: expected '{', found ':='\n"},
         // Its '{' on the next line, with or without a statement before it;
         // with no ';'; and a stray ';'.
         {"if x := f(); x > 0\n    {\n        g(x);\n    } else {\n    }\n    y := 2;",
@@ -7295,9 +7324,14 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
         CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
-    // C's for, with a token the lexer refused before its first ';': that is
-    // the header's error.
+    // C's for, with a token the lexer refused where the header's expression
+    // stops: that is the header's error. After that, C's for is one too.
     CHECK_STR(lex_and_parse_messages(&a, "for (@ i = 0; i < 9; i++) { g(); }"), "2:10: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for (i @ = 0; i < 9; i++) { g(); }"), "2:12: unexpected character '@'\n");
+    CHECK_STR(lex_and_parse_messages(&a, "for (char c = 'a'; c < 9; c++) { g(); }"),
+              "2:19: unexpected character '''\n"
+              "2:21: unexpected character '''\n"
+              "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n");
     arena_free(&a);
 }
 

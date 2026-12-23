@@ -78,6 +78,6 @@ c_fors :: (n: int) {
         print("{}\n", i);
     }
     for ; n > 0; { b: int = "checked"; }
-    for (0..n) { }
+    for (0..n) { print("{}\n", it); }
     wrong: int = "a string";
 }

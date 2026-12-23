@@ -1664,10 +1664,12 @@ static s64 names_declared_from(Parser *p, s64 i);
 // expression is the first name of a declaration (`if x := f(); x > 0 {`,
 // `while a, b := f(); a > b {`), as C++ and Go take one, says what to write
 // instead: "'if' takes only a condition; declare 'x' before it", at the
-// ':=' or the ','. A push_context, whose expression is no condition, has a
-// null `keyword`.
+// ':=' or the ','. Not when the expression begins a line: the keyword is
+// alone on the line above, its condition missing, the declaration the next
+// statement (`if` then `x := f();`). A push_context, whose expression is no
+// condition, has a null `keyword`.
 static void error_header(Parser *p, s64 from, const char *keyword) {
-    if (keyword && names_declared_from(p, from) >= 0) {
+    if (keyword && !begins_line(p, from) && names_declared_from(p, from) >= 0) {
         diag_error(p->diag, peek(p)->pos, "'%s' takes only a condition; declare '" STR_FMT "' before it", keyword,
                    STR_ARG(p->tokens[from].text));
     } else {
@@ -2528,17 +2530,25 @@ static Ast *recover_for_header(Parser *p, Ast_For *loop, s64 from, bool misnamed
 
 // Whether a for's header, at the next token, is C's, `for (int i = 0; i <
 // 10; i++) {` or `for ; n > 0; {`: a ';' is on the line there, first or in
-// the '(' the header begins with, before any '{'. No expression has one but
-// in braces (a procedure literal's), so a valid header is never C's. A
-// token the lexer refused before the ';' is the header's error, said.
+// the '(' the header begins with, before any '{'. No expression has a ';',
+// so a valid header is never C's; those after a '{' are the body's, the
+// header's ')' forgotten (`for (n { g(); }`). A token the lexer refused
+// where the header's expression would stop, first after the '('s or after a
+// name there (`for (@ i = 0; ...`), is the header's error, said; a later one
+// is a mistake besides C's form (`for (char c = 'a'; ...`).
 static bool is_c_for(Parser *p) {
     s64 open = 0;  // the '('s
+    s64 first = p->next;
+    while (p->tokens[first].kind == TOKEN_LPAREN) first++;
+    s64 stop = p->tokens[first].kind == TOKEN_IDENT ? first + 1 : first;  // where an expression may stop
     for (s64 i = p->next; !begins_line(p, i); i++) {
         switch (p->tokens[i].kind) {
         case TOKEN_SEMICOLON: return true;
         case TOKEN_LBRACE:
-        case TOKEN_ERROR:
         case TOKEN_EOF: return false;
+        case TOKEN_ERROR:
+            if (i <= stop) return false;
+            break;
         case TOKEN_LPAREN: open++; break;
         case TOKEN_RPAREN: open--; break;
         default: break;
@@ -2552,7 +2562,9 @@ static bool is_c_for(Parser *p) {
 //
 // C's header, with ';'s (is_c_for), is "'for' goes over a range or a
 // sequence, as in for i: 0..9", at its first token after the iterator's
-// name, if any.
+// name, if any. With its ')' missing, its body's '{' is in the '(' still
+// open (`for (int i = 0; i < 10; i++ {`), found by asking past the '('s
+// (header_brace).
 //
 // The first expression is a whole one, which stops at the '..' since that
 // isn't a binary operator: `for a + 1..n` starts at a + 1. After it:
@@ -2589,6 +2601,10 @@ static Ast *parse_for(Parser *p) {
     s64 from = p->next;
     if (is_c_for(p)) {
         diag_error(p->diag, peek(p)->pos, "'for' goes over a range or a sequence, as in for i: 0..9");
+        if (header_brace(p, 2, true) < 0) {
+            while (peek(p)->kind == TOKEN_LPAREN) advance(p);
+            if (header_brace(p, 2, true) < 0) p->next = from;
+        }
         return recover_for_header(p, loop, from);
     }
     loop->first = parse_expression(p, 1);

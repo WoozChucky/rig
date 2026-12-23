@@ -97,7 +97,7 @@
 2. **A name in scope with another type.** With a parameter `x: string`, `if x := next(); x > 0 { a: int = x; }` says nothing about `x`'s type. In the error test.
 3. **`else` parts see the names, statements after the chain don't.** The scopes `check_if` opens are all closed, also after `else if`s with inits of their own. In the error test (`gone`, and the last `print` of `generic`).
 4. **A typo for `==` keeps the variable's type.** `if n = 1 { g(n); }` declares nothing. Unit row.
-5. **A valid `for` with parentheses and semicolons in its body.** `is_c_for` stops at the first `{` and at the line's end, and never passes the header's closing `)`. `for (0..n) { }` keeps its own message. In the error test (Task 2).
+5. **A valid `for` with parentheses and semicolons in its body.** `is_c_for` stops at the first `{` and at the line's end, and never passes the header's closing `)`. `for (0..n) { ... }` keeps its own message (in the error test), and `for (n { g(); }`, `for (n); { g(); }`, `for (n` with `g();` on the next line and a `for` alone on its line theirs (unit rows, Task 2).
 
 ---
 
@@ -408,7 +408,7 @@ In Task 1's unit test:
 | the `else if a, b := f()` | `2:27: 'if' takes only a condition; declare 'a' before it` |
 | `for ;; {`, and the five `for (` rows | `2:9: 'for' goes over a range or a sequence, as in for i: 0..9` |
 
-The others stay: `if x: int = 1`, `while x = f()`, `push_context c := d`, `if (x := f(); ...`, `for i := 0`, `for i: int = 0`. After the rows, a token the lexer refused before the first `;`: `for (@ i = 0; ...` gives the lexer's message alone. In `tests/unit/test_names.cpp`, `a_broken_headers_names_are_visible_from_its_end` gets the new messages too, at 2:10, 4:16, 9:13 and 11:10.
+The others stay: `if x: int = 1`, `while x = f()`, `push_context c := d`, `if (x := f(); ...`, `for i := 0`, `for i: int = 0`. New rows: C's `for` with its `)` missing (the block is read), the four of Review Focus 5, and an `if` and a `while` alone on their line above `x := f();` (`expected '{', found ':='`). After the rows, a token the lexer refused where the header's expression stops: `for (@ i = 0; ...` and `for (i @ = 0; ...` give the lexer's message alone, while `for (char c = 'a'; ...` gives the `for`'s too. In `tests/unit/test_names.cpp`, `a_broken_headers_names_are_visible_from_its_end` gets the new messages too, at 2:10, 4:16, 9:13 and 11:10.
 
 Append to `tests/errors/body_recovery_init.rig`, after a blank line:
 
@@ -424,7 +424,7 @@ c_fors :: (n: int) {
         print("{}\n", i);
     }
     for ; n > 0; { b: int = "checked"; }
-    for (0..n) { }
+    for (0..n) { print("{}\n", it); }
     wrong: int = "a string";
 }
 ```
@@ -448,9 +448,9 @@ Expected: both FAIL, the unit test's first row getting `2:10: expected '{', foun
 
 - [ ] **Step 3: Implement**
 
-1. `error_header`: the error of a header whose expression, from token `from`, was read whole with no `{` after it. When `keyword` isn't null and `names_declared_from(p, from) >= 0`, it is `'KEYWORD' takes only a condition; declare 'NAME' before it` at the next token, NAME being the first name. Otherwise it is `error_expected_or_load(p, token_kind_name(TOKEN_LBRACE))`, as today. `parse_if` (its second arm only, not the `lost` one) and `reach_header_brace` call it. `parse_while` passes `"while"`, `parse_push_context` null.
-2. `is_c_for`: whether the for's header, at the next token, is C's. From that token to the end of its line, none when it begins a line: true at a `;`, false at a `{`, a token the lexer refused (its message is the header's), the end of the file, or a token that leaves no `(` open.
-3. `parse_for`: when `is_c_for(p)`, right before the first `parse_expression`, say the message at the next token and return `recover_for_header(p, loop, from)`.
+1. `error_header`: the error of a header whose expression, from token `from`, was read whole with no `{` after it. When `keyword` isn't null, token `from` doesn't begin a line and `names_declared_from(p, from) >= 0`, it is `'KEYWORD' takes only a condition; declare 'NAME' before it` at the next token, NAME being the first name. Otherwise it is `error_expected_or_load(p, token_kind_name(TOKEN_LBRACE))`, as today. `parse_if` (its second arm only, not the `lost` one) and `reach_header_brace` call it. `parse_while` passes `"while"`, `parse_push_context` null.
+2. `is_c_for`: whether the for's header, at the next token, is C's. From that token to the end of its line, none when it begins a line: true at a `;`, false at a `{`, a token the lexer refused where the header's expression would stop (first after the `(`s, or after a name there: its message is the header's), the end of the file, or a token that leaves no `(` open.
+3. `parse_for`: when `is_c_for(p)`, right before the first `parse_expression`, say the message at the next token and return `recover_for_header(p, loop, from)`. When `header_brace(p, 2, true)` finds no `{`, ask it again past the header's `(`s, whose `)` may be missing, and go on from there if it finds one.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
