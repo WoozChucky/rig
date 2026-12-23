@@ -253,7 +253,9 @@
 // tests/network/NAME.rig` from the root: it passes when rig test exits with
 // 0 and writes nothing to stderr, and is reported as tests/network/NAME. Its
 // output isn't compared, since a test's skips differ from one system to the
-// other (network_test).
+// other (module_test). Then tests/encoding's, the Encoding module's,
+// tests/dynamic's, the Dynamic module's, and tests/threads's, the Threads
+// module's, the same way.
 //
 // After tests/test, tests/projects: each subdirectory NAME is a project,
 // with its rig.lock, and the modules it needs, its own module.rig when the
@@ -947,9 +949,10 @@
 // cases but the network ones, each needing the archives' job, and the lsp
 // sessions and indexes, which write nothing; and tests/network's tests,
 // each holding object:NAME-test and, on Windows, root-libraries, and,
-// with the network lock cases, tests/network, so one runs at a time. On
-// Windows two keys that differ in their ASCII letters' case alone are one
-// (job_hold). Each job runs in an arena of its own, freed once its lines
+// with the network lock cases, tests/network, so one runs at a time, and
+// tests/encoding's, tests/dynamic's and tests/threads's, each holding
+// object:NAME-test. On Windows two keys that differ in their ASCII letters'
+// case alone are one (job_hold). Each job runs in an arena of its own, freed once its lines
 // are printed; what one leaves for later jobs (lsp_index_trusted,
 // bad_archives, the memoised builds of fltused_object and gs_program) is
 // copied into runner_arena, under runner_lock. With --only the list is cut
@@ -8460,7 +8463,7 @@ enum Directory_Jobs {
 // the same way; a system library goes on the line by its path, so
 // tests/run/system_library writes nothing there. Every job that links one
 // from the root holds root-libraries: these programs', and on Windows
-// tests/network's, whose rig test links ws2_32 (add_network_tests).
+// tests/network's, whose rig test links ws2_32 (add_module_tests).
 static const char *const ROOT_LIBRARY_PROGRAMS[] = {"tests/run/system_library"};
 
 // The keys a job of DIR/NAME's program holds (jobs.h), for what it writes
@@ -8591,17 +8594,18 @@ static String testing_own_tests_test(Arena *a, String rig) {
     return {};
 }
 
-// tests/network/NAME.rig, one of the Network module's tests, run as `rig
-// test tests/network/NAME.rig` from the repository's root and reported as
-// tests/network/NAME. It passes when rig test exits with 0 and writes
-// nothing to stderr. What it prints isn't compared: a test skips where its
-// system can't do what it checks, so the report differs from one system to
-// the other. {} when it passes, otherwise why not.
-static String network_test(Arena *a, String rig, String name) {
+// DIR/NAME.rig, one of the tests of a module that ships with rig (path is
+// DIR/NAME: tests/network's are Network's, tests/encoding's Encoding's,
+// tests/dynamic's Dynamic's, tests/threads's Threads'), run as `rig test
+// DIR/NAME.rig` from the repository's root and reported as DIR/NAME. It passes when rig test exits with 0 and writes nothing to
+// stderr. What it prints isn't compared: a test skips where its system can't
+// do what it checks, so the report differs from one system to the other. {}
+// when it passes, otherwise why not.
+static String module_test(Arena *a, String rig, String path) {
     Array<String> argv = {};
     array_add(&argv, rig);
     array_add(&argv, str("test"));
-    array_add(&argv, string_printf(a, "tests/network/" STR_FMT ".rig", STR_ARG(name)));
+    array_add(&argv, string_printf(a, STR_FMT ".rig", STR_ARG(path)));
     Process_Result ran = {};
     String why = {};
     bool started = run(a, argv, {}, &ran, &why);
@@ -8613,9 +8617,9 @@ static String network_test(Arena *a, String rig, String name) {
     return why;
 }
 
-// Every tests/network/NAME.rig (network_test). In the pool, each holding:
-// - object:NAME-test, as rig test of NAME.rig from the root writes
-//   .build/NAME-test.obj and .build/NAME-test[.exe] there;
+// Every DIR/NAME.rig (module_test). In the pool, each holding object:NAME-test,
+// as rig test of NAME.rig from the root writes .build/NAME-test.obj and
+// .build/NAME-test[.exe] there. Network's (of_network) hold two more:
 // - on Windows root-libraries, as the Network module links ws2_32, a
 //   system library, whose import library rig writes in .build/imports in
 //   the root (ROOT_LIBRARY_PROGRAMS says why that's shared);
@@ -8623,23 +8627,24 @@ static String network_test(Arena *a, String rig, String name) {
 //   at a time: they bind ports of the loopback the system picks, none
 //   fixed, but time their waits, with bounds of a few seconds, which two
 //   of them at once, competing for the loopback, could stretch.
-static void add_network_tests(Job_List *list) {
+static void add_module_tests(Job_List *list, const char *dir, bool of_network) {
     Arena *a = &runner_arena;
     Array<String> names = {};
-    if (!os_list_directory(a, str("tests/network"), &names)) {
-        add_failure(list, str("tests/network"), "tests/network",
-                    string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
+    if (!os_list_directory(a, str(dir), &names)) {
+        add_failure(list, str(dir), dir, string_printf(a, "can't list it: " STR_FMT, STR_ARG(os_error_message(a))));
         return;
     }
     for (s64 i = 0; i < names.count; i++) {
         if (!ends_with(names[i], ".rig")) continue;
         String name = string_slice(names[i], 0, names[i].count - 4);
+        String path = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(name));
         s64 job =
-            add_test(list, string_printf(a, "tests/network/" STR_FMT, STR_ARG(name)), "tests/network",
-                     [](Job *job, Arena *a) { job_report(job, network_test(a, runner_rig, *(const String *)job->data)); },
-                     kept_string(name));
+            add_test(list, path, dir,
+                     [](Job *job, Arena *a) { job_report(job, module_test(a, runner_rig, *(const String *)job->data)); },
+                     kept_string(path));
         job_in_pool(list, job);
         job_hold(list, job, string_printf(a, "object:" STR_FMT "-test", STR_ARG(name)));
+        if (!of_network) continue;
         if (HOST_IS_WINDOWS) job_hold(list, job, str("root-libraries"));
         job_hold(list, job, str("tests/network"));
     }
@@ -16161,7 +16166,7 @@ struct Lock_Test {
 // (variable_set). Each case but the network ones needs the test archives'
 // job, `archives`, which they fetch from, and which fills bad_archives for
 // fetch_refuses_bad_archives. The network cases need nothing, but hold
-// tests/network, as tests/network's tests do (add_network_tests), so they
+// tests/network, as tests/network's tests do (add_module_tests), so they
 // fetch from github.com one at a time, never beside those tests' timed
 // waits.
 static void add_lock_tests(Job_List *list, s64 archives) {
@@ -17247,7 +17252,10 @@ int main(int argc, char **argv) {
 #endif
     add_test(&list, "rig test modules/Testing runs Testing's own tests", "one-off",
              [](Job *job, Arena *a) { job_report(job, testing_own_tests_test(a, runner_rig)); });
-    add_network_tests(&list);
+    add_module_tests(&list, "tests/network", true);
+    add_module_tests(&list, "tests/encoding", false);
+    add_module_tests(&list, "tests/dynamic", false);
+    add_module_tests(&list, "tests/threads", false);
     s64 fetched = add_project_tests(&list, archives);
     add_library_case_tests(&list);
     add_bindings_case_tests(&list);

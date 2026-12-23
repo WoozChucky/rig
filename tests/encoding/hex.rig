@@ -1,0 +1,70 @@
+// Encoding's hex: lowercase out, either case in, a round trip of bytes of
+// every length, and text that isn't well formed turned away. Each test runs
+// under Testing's memory debugger and frees what it is given.
+#import "Basic";
+#import "Encoding";
+#import "Testing";
+
+test_hex_encodes_lowercase :: (t: *Test_State) #test {
+    // Every byte becomes two lowercase digits, its high nibble then its
+    // low: 0x00 gives "00", 0xFF gives "ff", 0x0F gives "0f", 0xAB gives
+    // "ab".
+    data: [4]u8 = .[0x00, 0xFF, 0x0F, 0xAB];
+    view: []u8 = data;
+    got := hex_encode(view);
+    expect_equal(t, got, "00ff0fab");
+    free(got.data);
+}
+
+test_hex_decodes_either_case :: (t: *Test_State) #test {
+    // Lowercase and uppercase digits decode to the same bytes.
+    lower, ok1 := hex_decode("00ff0fab");
+    upper, ok2 := hex_decode("00FF0FAB");
+    expect(t, ok1);
+    expect(t, ok2);
+    expect_equal(t, lower.count, upper.count);
+    expect_equal(t, lower.count, 4);
+    for i: 0..3 {
+        expect_equal(t, lower[i], upper[i]);
+    }
+    free(lower.data);
+    free(upper.data);
+}
+
+test_hex_round_trips_every_length :: (t: *Test_State) #test {
+    // Bytes of every length from 0 to 20 survive the trip out and back.
+    buffer := cast(*u8) alloc(20);
+    for i: 0..19 {
+        buffer[i] = cast(u8) ((i * 91 + 3) % 256);
+    }
+    for length: 0..20 {
+        view: []u8;
+        view.data = buffer;
+        view.count = length;
+        encoded := hex_encode(view);
+        decoded, ok := hex_decode(encoded);
+        expect(t, ok);
+        expect_equal(t, decoded.count, length);
+        for i: 0..length - 1 {
+            expect_equal(t, decoded[i], view[i]);
+        }
+        free(encoded.data);
+        free(decoded.data);
+    }
+    free(buffer);
+}
+
+test_hex_decode_rejects_text_that_is_not_well_formed :: (t: *Test_State) #test {
+    // An odd count of digits, and a byte that isn't a hex digit, are not
+    // well formed; the empty text is, and gives no bytes.
+    got: []u8;
+    _, ok := hex_decode("abc");   // an odd count
+    expect(t, !ok);
+    _, ok = hex_decode("gh");     // g is not a hex digit
+    expect(t, !ok);
+    _, ok = hex_decode("00:1");   // : is not a hex digit
+    expect(t, !ok);
+    got, ok = hex_decode("");
+    expect(t, ok);
+    expect_equal(t, got.count, 0);
+}

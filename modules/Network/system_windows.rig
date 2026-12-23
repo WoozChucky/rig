@@ -8,8 +8,9 @@
 // Winsock must be started before its first call. ensure_started does it, on
 // the first call that needs it, with WSAStartup asking for version 2.2, once,
 // with a flag at the module's scope; it is never cleaned up, as the end of
-// the process does that. Rig has no threads, so the flag needs no lock; when
-// threads come this must be revisited. If it fails, the call that wanted it
+// the process does that. The flag needs no lock: it is set only once Winsock
+// is started, so threads whose first calls come at once each start it, which
+// Winsock counts and any thread may do. If it fails, the call that wanted it
 // gives NO_RESOURCES.
 //
 // What a call gives back is the system's own status turned into a Net_Error
@@ -94,6 +95,10 @@
     os_query_performance_counter :: (count: *s64) -> s32 #foreign libc "QueryPerformanceCounter";
     os_query_performance_frequency :: (frequency: *s64) -> s32 #foreign libc "QueryPerformanceFrequency";
 
+    // kernel32's slim lock, 8 bytes, free when they are 0.
+    os_acquire_srw_lock_exclusive :: (lock: *void) #foreign libc "AcquireSRWLockExclusive";
+    os_release_srw_lock_exclusive :: (lock: *void) #foreign libc "ReleaseSRWLockExclusive";
+
     // The system's numbers, under the names the module uses for both
     // systems. AF_INET6 is 23 here, 10 on Linux; the rest of a sockaddr's
     // layout is the same.
@@ -169,6 +174,17 @@
     // The last system error code of a call mapped to OTHER, which
     // net_last_system_error gives.
     last_other_error: s32 = 0;
+
+    // The lock over the table of timeouts (socket.rig).
+    timeouts_lock: u64 = 0;
+
+    lock_timeouts :: () {
+        os_acquire_srw_lock_exclusive(*timeouts_lock);
+    }
+
+    unlock_timeouts :: () {
+        os_release_srw_lock_exclusive(*timeouts_lock);
+    }
 
     // Starts Winsock on the first call, with version 2.2: true when it is
     // started, false when WSAStartup failed.
