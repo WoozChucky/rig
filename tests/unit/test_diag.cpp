@@ -104,6 +104,77 @@ TEST(bom_is_not_part_of_line_one) {
     diag_free(&d);
 }
 
+TEST(a_files_lines_start_where_the_text_says) {
+    // The table of a file's lines (diag_line_starts) gives each line the
+    // start diag_line_start finds from the text: line 1 after a byte-order
+    // mark, line 0 as line 1, and a line past the last at the text's end.
+    // The texts end with a line break and without one, or are empty.
+    String texts[] = {
+        str(""),
+        str("a"),
+        str("a\n"),
+        str("\n\n"),
+        str("a\r\nbc\r\n\r\nd"),
+        str("\xEF\xBB\xBF"),
+        str(("\xEF\xBB\xBF"
+             "ab\nc\n")),
+    };
+    const s64 counts[] = {1, 1, 2, 3, 4, 1, 3};
+    Diagnostics d = {};
+    for (s64 i = 0; i < 7; i++) {
+        s32 file = diag_add_file(&d, str("x.rig"), texts[i]);
+        for (s32 line = 0; line <= 6; line++) {
+            CHECK_EQ(diag_file_line_start(&d, file, line), diag_line_start(texts[i], line));
+        }
+        CHECK_EQ(diag_line_starts(&d, file)->count, counts[i]);
+    }
+    diag_free(&d);
+}
+
+TEST(a_files_line_table_is_made_when_a_line_is_asked_for) {
+    // An error's line, and the source a message quotes, are looked up in
+    // their file's table (Source_File.line_starts), not looked for from the
+    // file's start each time (issues #323 and #391): the table, empty until
+    // a line is asked for, is there after. Nothing asks for a line of a.rig,
+    // so its table stays empty.
+    Diagnostics d = {};
+    s32 a = diag_add_file(&d, str("a.rig"), str("x;\ny;\n"));
+    s32 b = diag_add_file(&d, str("b.rig"), str("x;\ny;\nz;\n"));
+    s32 quoted = diag_add_file(&d, str("q.rig"), str("x;\nshape .area;\n"));
+    diag_error(&d, {b, 2, 1}, "x");
+    CHECK_EQ(d.files[b].line_starts.count, 0);
+    Arena arena = arena_make();
+    CHECK_STR(diag_render(&arena, &d), "b.rig:2:1: error: x\n    y;\n    ^\n");
+    CHECK_EQ(d.files[b].line_starts.count, 4);
+    CHECK_EQ(d.files[quoted].line_starts.count, 0);
+    Checker checker = {};
+    checker.diag = &d;
+    CHECK_STR(source_text(&checker, {quoted, 2, 1}, {quoted, 2, 8}, '.'), "shape");
+    CHECK_EQ(d.files[quoted].line_starts.count, 3);
+    CHECK_EQ(d.files[a].line_starts.count, 0);
+    arena_free(&arena);
+    diag_free(&d);
+}
+
+TEST(a_line_table_cut_short_still_finds_every_line) {
+    // rig may run out of memory making a file's table (diag_line_starts),
+    // while the checker quotes a line of it, and prints the errors as it
+    // exits (diag_print_at_exit): the table holds only the first lines then,
+    // and a line after them is looked for in the text.
+    Diagnostics d = {};
+    s32 file = diag_add_file(&d, str("a.rig"), str("x;\ny;\nz;\n"));
+    diag_error(&d, {file, 2, 1}, "in the table");
+    diag_error(&d, {file, 3, 2}, "after it");
+    diag_line_starts(&d, file);
+    d.files[file].line_starts.count = 2;
+    Arena arena = arena_make();
+    CHECK_STR(diag_render(&arena, &d),
+              "a.rig:2:1: error: in the table\n    y;\n    ^\n"
+              "a.rig:3:2: error: after it\n    z;\n     ^\n");
+    arena_free(&arena);
+    diag_free(&d);
+}
+
 TEST(sorting_puts_errors_in_source_order) {
     // Each stage reports in its own order (the lexer the whole file first);
     // rig sorts before printing. Errors at the same place keep their order.
@@ -278,22 +349,26 @@ TEST(a_message_keeps_or_gets_its_end) {
     // diag_error_range keeps the end it's given, which may be on a later
     // line; diag_fill_ends gives each message without one the end of the
     // token at its position, in its own file's text, and leaves a message
-    // with no position, or with an end, as it is.
+    // with no position, or with an end, as it is. The two files' second
+    // lines start at different bytes, so b.rig's end shows whose line it is.
+    // It looks the line up in the file's table, which is made for that.
     Diagnostics d = {};
     diag_add_file(&d, str("a.rig"), str("x := 1;\n"));
-    s32 b = diag_add_file(&d, str("b.rig"), str("xyz := 1;\n"));
+    s32 b = diag_add_file(&d, str("b.rig"), str("abcdef\nxyz := 1;\n"));
     diag_error_range(&d, {0, 1, 3}, {0, 2, 5}, "m %d", 7);
     diag_error(&d, {0, 1, 1}, "in a");
-    diag_error(&d, {b, 1, 1}, "in b");
+    diag_error(&d, {b, 2, 1}, "in b");
     diag_error(&d, {}, "nowhere");
     CHECK_EQ(d.messages[1].end.line, 0);
+    CHECK_EQ(d.files[b].line_starts.count, 0);
     diag_fill_ends(&d);
+    CHECK_EQ(d.files[b].line_starts.count, 3);
     CHECK_EQ(d.messages.count, 4);
     CHECK_STR(d.messages[0].message, "m 7");
     Position want[][2] = {
         {{0, 1, 3}, {0, 2, 5}},
         {{0, 1, 1}, {0, 1, 2}},
-        {{b, 1, 1}, {b, 1, 4}},
+        {{b, 2, 1}, {b, 2, 4}},
         {{}, {}},
     };
     for (s64 i = 0; i < d.messages.count; i++) {

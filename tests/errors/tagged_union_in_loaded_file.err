@@ -1,0 +1,6 @@
+tests/errors/load/tagged_union.rig:6:16: error: a tagged union's member is read in a switch: if shape == { case .size; ... it ... }
+        x := shape.size + 1;
+                   ^
+tests/errors/load/tagged_union.rig:8:10: error: a tagged union's member is read in a switch: if shape == { case .size; ... it ... }
+            .size;
+             ^

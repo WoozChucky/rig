@@ -1,0 +1,9 @@
+// Loaded by tests/errors/tagged_union_in_loaded_file.rig.
+Shape :: union #tagged { size: int; empty: void; }
+
+read_members :: () {
+    shape: Shape;
+    x := shape.size + 1;
+    y := shape
+        .size;
+}
