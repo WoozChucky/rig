@@ -4229,6 +4229,10 @@ TEST(if_given_up_unindented_is_one_mistake) {
          "(broken)\n(proc g (params) (block))\n", true},
         {"#if A {\n#if x :: 1 {\nf :: () {}\n}\n", "2:7: expected '{', found '::'\n",
          "(#if (name A) (block (broken) (proc f (params) (block))))\n", true},
+        // So it is with an #if of the branch open too, one '}' for the two.
+        {"#if x :: 1 {\n    #if B {\nf :: () {}\n}\n",
+         "1:7: expected '{', found '::'\n4:1: expected identifier, found '}'\n",
+         "(broken)\n(proc f (params) (block))\n(broken)\n", true},
         // An #if in column 1 is read there too, its branch a constant alone.
         {"#if x :: 1 {\nK :: 1;\n#if B { N :: 1; }\n", "1:7: expected '{', found '::'\n",
          "(broken)\n(#if (name B) (block (const N (int 1))))\n", true},

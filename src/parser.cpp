@@ -5773,7 +5773,10 @@ static bool load_resumes_here(Parser *p) {
 // column 1 inside its braces is a branch's, which may be written unindented,
 // and is passed over: the '}'s from there on close those braces and the
 // branches around the #if (closes_to_come). Only when they're too few was a
-// '}' forgotten before it, and it's where the skipping resumes.
+// '}' forgotten before it, and it's where the skipping resumes. One the #if
+// stopped right at is kept without counting, as any declaration is: a header
+// hardly ever stops there, but an #if nested past MAX_DEPTH does, after its
+// branch's '{'.
 //
 // Inside a body, `N :: 5;` starting a line is a local constant, not the next
 // declaration, so the skipping counts braces from `start` on: an IDENT '::'
