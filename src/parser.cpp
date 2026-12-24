@@ -1528,8 +1528,9 @@ static bool nested_after_c_header(Parser *p, s64 i) {
 // on the line closes (group_closes_later_on_line: `if f(() { return; }, )
 // {` has the last), before any ';' outside them (but `inits` of them,
 // below); or the '{' that begins the next line, when neither a ';' nor a
-// group left open ends the search before it: for a top-level #if's header,
-// and, with `body`, for that of a body's statement but an #if.
+// group left open ends the search before it: for the header of a top-level
+// #if or of its else, and, with `body`, for that of a body's statement but
+// an #if.
 // Without one, BRACE_MISSING when the line ends first, or the token the
 // header failed at begins a line: the lines after the header are what its
 // block, its '{' forgotten, holds (`if n > 2` then `return 1;` then `}`),

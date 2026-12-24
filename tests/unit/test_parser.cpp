@@ -4214,9 +4214,17 @@ TEST(if_given_up_unindented_is_one_mistake) {
         // Its '{' beginning the next line, after a name the condition read.
         {"#if x :: 1\n{\nf :: () {}\n}\nelse\n{\nf :: () {}\n}\n", "1:7: expected '{', found '::'\n", "(broken)\n", true},
         {"#if x := g();\n{\n    f :: () {}\n}\n", "1:7: expected '{', found ':='\n", "(broken)\n", true},
-        // But a stray #if's declaration still has its own there.
+        // Its else's '{' there too: a '}' too many later isn't its branch's.
+        {"#if A {\nf :: () {}\n} else x\n{\nf :: () {}\n}\n", "3:8: expected '{', found identifier 'x'\n", "(broken)\n", true},
+        {"#if A {\n    N :: 1;\n} else x\n{\n    N :: 1;\n}\ng :: () {}\n}\n",
+         "3:8: expected '{', found identifier 'x'\n8:1: expected identifier, found '}'\n",
+         "(broken)\n(proc g (params) (block))\n(broken)\n", true},
+        // But a stray #if's declaration still has its own there, and so
+        // does one after another's ';'.
         {"#if h :: () -> int\n{\n    return 3;\n}\n", "1:7: expected '{', found '::'\n",
          "(proc h (params) (returns int) (block (return (int 3))))\n", false},
+        {"#if N :: 5; f :: ()\n{\n}\n", "1:7: expected '{', found '::'\n",
+         "(const N (int 5))\n(proc f (params) (block))\n", false},
         // In a branch: the rest of that branch is read.
         {"#if A {\n#if x :: 1 {\nf :: () {}\n}\nelse {\nf :: () {}\n}\ng :: () {}\n}\n",
          "2:7: expected '{', found '::'\n", "(#if (name A) (block (broken) (proc g (params) (block))))\n", true},

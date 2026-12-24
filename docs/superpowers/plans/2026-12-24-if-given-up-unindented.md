@@ -59,6 +59,7 @@
    - **An unclosed string in a branch that swallows a `}`** (#377's kind) makes the count one short, so the messages are main's.
    - **A `}` missing before an unindented `else`** keeps main's 4 messages (1 when indented).
    - **The `{` on the next line and a `}` too many in that branch** give 2 messages, as with the `{` on the header's line. Main gives 1, but reads nothing up to the next unmatched `}`.
+   - **A `}` missing later in the `#if` around the broken one** (in its last `else`, say) is `expected '}'` at the end of the file, and that `#if` is given up whole, as when no header is broken. Main's stray `}`s closed it early, so what followed was read. The same goes for a broken `#if` in a branch, its `{` on the next line, whose own `}` is missing, as main has it with the `{` on the header's line.
 
 ### Main and the fix (`rig check`)
 
@@ -354,8 +355,9 @@ Expected: `if_given_up_unindented_is_one_mistake` FAILS, the first row getting `
 
    ```cpp
    // below); or the '{' that begins the next line, when neither a ';' nor a
-   // group left open ends the search before it: for a top-level #if's header,
-   // and, with `body`, for that of a body's statement but an #if.
+   // group left open ends the search before it: for the header of a top-level
+   // #if or of its else, and, with `body`, for that of a body's statement but
+   // an #if.
    ```
 
 4. The comments that say a top-level `#if`'s `{` is "on its line" now say it is found, or follows it: the file header (`:17`), `Parser.if_given_up` (`:147`), `missing_brace_close` (`:2129`), `parse_if_directive` (`:2398`), `declaration_after_stray_tokens` (`:5871`), `parse_top_level_declaration` (`:6109`, `:6148`), and `src/parser.h:556` ("its branch's '{' on its line (or, at the top level, beginning the next)"). `src/parser.h:591`, on where the skipping resumes in column 1, gets "(but at neither in the branches of a top-level #if given up, unless a '}' is missing)", and so does `if_in_column_1`'s comment (`src/parser.cpp:5708`), which says the same.
@@ -375,7 +377,7 @@ Three edits in 9.2 (`:5474`):
 
 - After "the `#if` is given up as any declaration is." and before "A `}` too many in a branch closes the `#if` early." (not where the prototype has it, after "reported once the condition is fixed.": the sentence that follows there, "So is one whose branch's `{` is missing", means given up whole, and would seem to say that the declaration is read):
 
-  > The skipping after an error in a top-level `#if` doesn't resume in column 1 inside its braces, as its branches may be written unindented, unless a `}` was forgotten: when the `}`s from a column-1 declaration to the end of the file are too few to close the braces open since the `#if` and every branch around it, that declaration is read.
+  > After a top-level `#if` given up for a mistake in its header or in an `else`'s, the skipping doesn't resume in column 1 inside its braces, as its branches may be written unindented, unless a `}` was forgotten: when the `}`s from a column-1 declaration to the end of the file are too few to close the braces open since the `#if` and every branch around it, that declaration is read.
 
 - "when no branch's `{` follows on the line (`#if N :: 5;`)," becomes:
 
