@@ -131,6 +131,31 @@ TEST(a_files_lines_start_where_the_text_says) {
     diag_free(&d);
 }
 
+TEST(a_files_line_table_is_made_when_a_line_is_asked_for) {
+    // An error's line, and the source a message quotes, are looked up in
+    // their file's table (Source_File.line_starts), not looked for from the
+    // file's start each time (issues #323 and #391): the table, empty until
+    // a line is asked for, is there after. Nothing asks for a line of a.rig,
+    // so its table stays empty.
+    Diagnostics d = {};
+    s32 a = diag_add_file(&d, str("a.rig"), str("x;\ny;\n"));
+    s32 b = diag_add_file(&d, str("b.rig"), str("x;\ny;\nz;\n"));
+    s32 quoted = diag_add_file(&d, str("q.rig"), str("x;\nshape .area;\n"));
+    diag_error(&d, {b, 2, 1}, "x");
+    CHECK_EQ(d.files[b].line_starts.count, 0);
+    Arena arena = arena_make();
+    CHECK_STR(diag_render(&arena, &d), "b.rig:2:1: error: x\n    y;\n    ^\n");
+    CHECK_EQ(d.files[b].line_starts.count, 4);
+    CHECK_EQ(d.files[quoted].line_starts.count, 0);
+    Checker checker = {};
+    checker.diag = &d;
+    CHECK_STR(source_text(&checker, {quoted, 2, 1}, {quoted, 2, 8}, '.'), "shape");
+    CHECK_EQ(d.files[quoted].line_starts.count, 3);
+    CHECK_EQ(d.files[a].line_starts.count, 0);
+    arena_free(&arena);
+    diag_free(&d);
+}
+
 TEST(sorting_puts_errors_in_source_order) {
     // Each stage reports in its own order (the lexer the whole file first);
     // rig sorts before printing. Errors at the same place keep their order.
@@ -307,6 +332,7 @@ TEST(a_message_keeps_or_gets_its_end) {
     // token at its position, in its own file's text, and leaves a message
     // with no position, or with an end, as it is. The two files' second
     // lines start at different bytes, so b.rig's end shows whose line it is.
+    // It looks the line up in the file's table, which is made for that.
     Diagnostics d = {};
     diag_add_file(&d, str("a.rig"), str("x := 1;\n"));
     s32 b = diag_add_file(&d, str("b.rig"), str("abcdef\nxyz := 1;\n"));
@@ -315,7 +341,9 @@ TEST(a_message_keeps_or_gets_its_end) {
     diag_error(&d, {b, 2, 1}, "in b");
     diag_error(&d, {}, "nowhere");
     CHECK_EQ(d.messages[1].end.line, 0);
+    CHECK_EQ(d.files[b].line_starts.count, 0);
     diag_fill_ends(&d);
+    CHECK_EQ(d.files[b].line_starts.count, 3);
     CHECK_EQ(d.messages.count, 4);
     CHECK_STR(d.messages[0].message, "m 7");
     Position want[][2] = {
