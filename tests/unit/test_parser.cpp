@@ -8111,16 +8111,23 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (call g)) (block (call h)))))\n(var b _ (int 3))\n(broken",
          "4:5: expected '}', found 'else'\n9:1: expected identifier, found '}'\n"},
+        {"if x {\n        g();\n    else if y {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (name y) (block (call h))))))\n(var b _ (int 3))\n(broken",
+         "4:5: expected '}', found 'else'\n9:1: expected identifier, found '}'\n"},
         // The same after a '}' that begins the line, the while's.
         {"if x {\n        while y {\n            g();\n    } else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (while (name y) (block (call g)))) (block (call h)))))\n(var b _ (int 3))\n"
          "(broken",
          "5:7: expected '}', found 'else'\n10:1: expected identifier, found '}'\n"},
-        // But not of an `else #if`, which only the count gives to a block.
+        // But not when the block's '{' doesn't end its line.
+        {"if x { g();\n    else { h(); }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "3:5: expected an expression, found 'else'\n"},
+        // Nor for an `else #if`, which only the count gives to a block.
         {"#if A {\n        g();\n    else #if B { h(); }\n    }\n    b := 3;",
          "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
          "4:5: expected an expression, found 'else'\n"},
-        // Nor of an `else if` in an #if's block, which takes none, or in a
+        // Nor for an `else if` in an #if's block, which takes none, or in a
         // while's inside it. After an if inside the #if closed, too.
         {"#if A {\n        g();\n    else if y { h(); }\n    }\n    b := 3;",
          "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
@@ -8271,6 +8278,8 @@ TEST(strings_never_closed_give_back_their_closes) {
         {"#if A { X :: \"a; }\nelse { X :: \"b\"; }\nN :: 1;\n",
          "(#if (name A) (block (broken X)) (block (const X (string \"b\"))))\n(const N (int 1))\n",
          "1:14: unterminated string literal\n"},
+        // The file's last token.
+        {"f :: () { g(\"a); }\n", "(proc f (params) (block (error)))\n", "1:13: unterminated string literal\n"},
         // Two blocks closed on the line, and a '{' the string opens.
         {"f :: () { if x { g(\"a{}); } }\nN :: 1;\n",
          "(proc f (params) (block (if (name x) (block (error)))))\n(const N (int 1))\n",
@@ -8368,10 +8377,10 @@ TEST(strings_never_closed_give_back_their_closes) {
         CHECK_STR(lex_and_parse(&a, cases[i].text, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
-    // The '}' given back is where it's written, and one byte wide, so its
-    // block ends there.
+    // The '}' given back is where it's written, and one byte wide, though the
+    // string goes on after it, so its block ends there.
     Diagnostics d = {};
-    s32 text = diag_add_file(&d, str("test.rig"), str("f :: () {\n    if x { g(\"a); }\n    b := 3;\n}\n"));
+    s32 text = diag_add_file(&d, str("test.rig"), str("f :: () {\n    if x { g(\"a); } \n    b := 3;\n}\n"));
     Array<Token> tokens = lex(&d, text, &a);
     Ast_File *file = parse(tokens, &a, &d);
     CHECK_EQ(file->procs.count, 1);
