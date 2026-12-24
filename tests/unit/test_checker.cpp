@@ -352,6 +352,11 @@ TEST(a_syntax_error_says_no_missing_return) {
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "f :: () -> int { x := ; }\nmain :: () {}\n"),
               "1:23: expected an expression, found ';'\n");
+    // So might the cases after a '}' forgotten.
+    CHECK_STR(check_source(&a,
+                           "f :: (n: int) -> int {\n    if n == {\n    case 1;\n        if n == {\n        case 2;\n"
+                           "    case;\n    }\n}\nmain :: () {}\n"),
+              "6:5: expected '}', found 'case'\n");
     arena_free(&a);
 }
 

@@ -1052,9 +1052,9 @@ struct Ast_Switch : Ast {
     Position complete;        // the '#complete', when is_complete
     Array<Ast_Case *> cases;  // in source order, `case;` among them
     Position end;             // the '}'; for a switch never closed, the token the top level resumes
-                              // at, and for one whose '}' was forgotten before a line left of it,
-                              // that token, no '}' read (parser.cpp's parse_switch,
-                              // end_never_closed)
+                              // at, and for one whose '}' was forgotten before an else, a case of
+                              // a switch around it or a line left of it, that token, no '}' read
+                              // (parser.cpp's parse_switch, end_never_closed)
     // The checker's (checker.cpp's check_switch):
     Ast_Case *default_case;   // the `case;`, or null
     bool checks_no_case;      // a value no case has stops the program (#complete without case;, or

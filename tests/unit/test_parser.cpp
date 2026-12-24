@@ -7771,9 +7771,10 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
 
 TEST(body_recovery_ends_a_then_block_at_an_else) {
     // An else where a statement starts, in an if's then block, is that
-    // block's '}' forgotten: "expected '}'" there, once, and the block ends
-    // there, as does each block it's in up to the if's, which takes the
-    // else. Anywhere else, an else is the statement's mistake.
+    // block's '}' forgotten when the '}'s after it are too few: "expected
+    // '}'" there, once, and the block ends there, as does each block it's in
+    // up to the if's, which takes the else. Any other else is the statement's
+    // mistake (body_recovery_counts_the_closes_before_an_else).
     Arena a = arena_make();
     String errors;
     CHECK_STR(body_dump(&a, "if n > 0 {\n        g();\n    else {\n        h();\n    }\n    y := 2;", &errors),
@@ -7849,15 +7850,15 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
         {"if x { g(); else #if B { h(); }\n    b := 3;",
          "(block (if (name x) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
          "2:17: expected '}', found 'else'\n2:22: expected '{', found directive\n"},
-        // In a while's block in an #if's: both '}'s missing, or only one, too
-        // few for the else to be the #if's.
+        // In a while's block in an #if's: both '}'s missing, or only the
+        // while's, whose block ends, the else then the #if's block's mistake.
         {"#if A { while x { g(); else #if B { h(); }\n    b := 3;",
          "(block (#if (name A) (block (while (name x) (block (call g)))) (#if (name B) (block (call h)))) (var b _ (int "
          "3)))",
          "2:28: expected '}', found 'else'\n"},
         {"#if A { while x { g(); else #if B { h(); } }\n    b := 3;",
-         "(block (#if (name A) (block (while (name x) (block (call g) (error))) (var b _ (int 3)))))",
-         "2:28: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
+         "(block (#if (name A) (block (while (name x) (block (call g))) (error))) (var b _ (int 3)))",
+         "2:28: expected '}', found 'else'\n"},
         // Every '}' there, and in no if's block.
         {"#if A { a := 1; else #if B { a := 2; } }\n    b := 3;",
          "(block (#if (name A) (block (var a _ (int 1)) (error))) (var b _ (int 3)))",
@@ -7891,9 +7892,8 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
         CHECK_STR(errors, cases[i].errors);
     }
     String errors;
-    // An else #if whose line ends with a '{' ends the branch whatever the
-    // count says: here a '}' too many in a later procedure makes up for the
-    // missing one.
+    // A '}' too many in a later procedure makes up for the missing one in the
+    // count to the end of the file; the count before that procedure doesn't.
     CHECK_STR(parse_src(&a,
                         "f :: () {\n    #if A {\n        a := 1;\n    else #if B {\n        a := 2;\n    }\n"
                         "    b := 3;\n}\ng :: () {\n    }\n}\n",
@@ -7909,6 +7909,556 @@ TEST(body_recovery_ends_a_branch_at_an_else_if_directive) {
     // A block comment never closed may hold the '}': none is said missing.
     lex_and_parse(&a, "f :: () {\n    #if B { g(); else #if C { h(); } /* }\n}\n", &errors);
     CHECK_STR(errors, "2:38: unterminated block comment\n2:18: expected an expression, found 'else'\n");
+    arena_free(&a);
+}
+
+TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
+    // An else right after a block of an if or an #if inside a then block whose
+    // '}' was forgotten (issue #378): what follows it tells whose it is, as an
+    // if takes no `else #if` and an #if no `else if`, or else the column its
+    // line begins at. Only with too few '}'s after it to close the blocks
+    // around it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"#if A {\n        if x {\n            g();\n        }\n    else #if B {\n        h();\n    }\n    b := 3;",
+         "(block (#if (name A) (block (if (name x) (block (call g)))) (#if (name B) (block (call h)))) (var b _ "
+         "(int 3)))",
+         "6:5: expected '}', found 'else'\n"},
+        // The same on one line: the column says nothing.
+        {"#if A { if x { g(); } else #if B { h(); }\n    b := 3;",
+         "(block (#if (name A) (block (if (name x) (block (call g)))) (#if (name B) (block (call h)))) (var b _ "
+         "(int 3)))",
+         "2:27: expected '}', found 'else'\n"},
+        {"if x {\n        #if A {\n            g();\n        }\n    else if y {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (#if (name A) (block (call g)))) (if (name y) (block (call h)))) (var b _ "
+         "(int 3)))",
+         "6:5: expected '}', found 'else'\n"},
+        {"if x { #if A { g(); } else if y { h(); }\n    b := 3;",
+         "(block (if (name x) (block (#if (name A) (block (call g)))) (if (name y) (block (call h)))) (var b _ "
+         "(int 3)))",
+         "2:27: expected '}', found 'else'\n"},
+        // An `else {` either could take: the outer's by its column, the inner's
+        // on the line of the inner one's '}', or right of it.
+        {"#if A {\n        if x {\n            g();\n        }\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (#if (name A) (block (if (name x) (block (call g)))) (block (call h))) (var b _ (int 3)))",
+         "6:5: expected '}', found 'else'\n"},
+        {"if x {\n        if y {\n            g();\n        }\n    } else {\n        h();\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block (call g)))) (block (call h))) (var b _ (int 3)))",
+         "8:5: expected '}', found identifier 'b'\n"},
+        {"#if A {\n        if x {\n            g();\n        } else {\n            h();\n        }\n    else {\n     "
+         "   h();\n    }\n    b := 3;",
+         "(block (#if (name A) (block (if (name x) (block (call g)) (block (call h)))) (block (call h))) (var b "
+         "_ (int 3)))",
+         "8:5: expected '}', found 'else'\n"},
+        // After an else if's block, the chain's column is its first if's.
+        {"if x {\n        if y {\n        } else if x {\n        }\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block) (if (name x) (block)))) (block (call h))) (var b _ "
+         "(int 3)))",
+         "6:5: expected '}', found 'else'\n"},
+        // Not its last arm's, an else if further right: this else is the chain's.
+        {"if x {\n        if y {\n        }\n            else if z {\n            }\n        else {\n            h();\n"
+         "        }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block) (if (name z) (block) (block (call h)))))) (var b _ (int 3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
+        {"if x {\n        #if A {\n        }\n            else #if B {\n            }\n        else {\n            h();\n"
+         "        }\n    b := 3;",
+         "(block (if (name x) (block (#if (name A) (block) (#if (name B) (block) (block (call h)))))) (var b _ (int "
+         "3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
+        // A switch takes no else, so whichever follows its '}' is the outer's;
+        // with every '}' there it's the mistake, and goes with its block.
+        {"if x {\n        if n == {\n        case 1;\n        }\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block)))) (block (call h))) (var b _ (int 3)))",
+         "6:5: expected '}', found 'else'\n"},
+        {"if x { if n == { case 1; g(); } else { h(); } }\n    b := 3;",
+         "(block (if (name x) (block (error))) (var b _ (int 3)))",
+         "2:37: a switch takes no else; its 'case;' runs when no case does\n"},
+        // Only the while's '}' missing: the if around it lacks none, so the else
+        // is the inner one's, though its line begins left of it.
+        {"if x {\n        while y {\n            if z {\n            }\n        else {\n            h();\n"
+         "        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (if (name z) (block) (block (call h))))))) (var b "
+         "_ (int 3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
+        // An else whose 'if' was forgotten, its line ending with a '{', may be
+        // the outer's as any.
+        {"if x {\n        if y {\n            g();\n        }\n    else n > 1 {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block (call g)))) (if (error) (block (call h)))) (var b _ (int "
+         "3)))",
+         "6:5: expected '}', found 'else'\n6:10: expected '{', found identifier 'n'\n"},
+        // One with neither a '{' nor an if after it shows no '}' forgotten: it
+        // stays the inner if's, or is a mistake after a switch.
+        {"if x {\n        if y {\n            g();\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (name x) (block (error) (call h))) (var b _ (int 3)))",
+         "7:9: expected '{', found identifier 'h'\n8:5: expected '}', found identifier 'b'\n"},
+        {"if x {\n        if n == {\n        case 1;\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (name x) (block (error) (call h))) (var b _ (int 3)))",
+         "6:5: a switch takes no else; its 'case;' runs when no case does\n"
+         "8:5: expected '}', found identifier 'b'\n"},
+        // Every '}' there: an if inside keeps its else, whatever the columns.
+        {"if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block) (block (call h))))) (var b _ (int 3)))",
+         ""},
+        // The same under a defer, a level with no '}' of its own.
+        {"defer if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (defer (if (name x) (block (if (name y) (block) (block (call h)))))) (var b _ (int 3)))",
+         ""},
+        {"defer if x { if n == { case 1; g(); } else { h(); } }\n    b := 3;",
+         "(block (defer (if (name x) (block (error)))) (var b _ (int 3)))",
+         "2:43: a switch takes no else; its 'case;' runs when no case does\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_counts_the_closes_before_an_else) {
+    // An else where a statement starts in a then block, or in a block or a case
+    // inside one, is a '}' forgotten when the '}'s after it are too few, and
+    // otherwise one too many, given up with its block and the elses after it
+    // (issue #379). A case's own asks only for the '}'s of the then block and
+    // of the blocks around it, as a switch takes no else.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"#if A { a := 1; else { a := 2; } }\n    b := 3;",
+         "(block (#if (name A) (block (var a _ (int 1)) (error))) (var b _ (int 3)))",
+         "2:21: expected an expression, found 'else'\n"},
+        {"if x { g(); else if y { h(); } else { } a := 1; }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error) (var a _ (int 1)))) (var b _ (int 3)))",
+         "2:17: expected an expression, found 'else'\n"},
+        {"if x { while y { g(); else { h(); } } }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (call g) (error))))) (var b _ (int 3)))",
+         "2:27: expected an expression, found 'else'\n"},
+        // On a line of its own, among its block's statements.
+        {"if x {\n        g();\n        else {\n            h();\n        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:9: expected an expression, found 'else'\n"},
+        // Its own '}' left of it, and right of the if's.
+        {"if x {\n        g();\n            else {\n            h();\n        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:13: expected an expression, found 'else'\n"},
+        // At the column of a while's block, no if around it: no block ends.
+        {"while x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (while (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
+        // The while's '}' missing, and still no if to take the else.
+        {"while y { g(); else { h(); }\n    b := 3;",
+         "(block (while (name y) (block (call g) (error) (var b _ (int 3)))))",
+         "2:20: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
+        // Two with no '{', given up together.
+        {"while x {\n        g();\n    else\n        g();\n    else\n        h();\n    }\n    b := 3;",
+         "(block (while (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
+        // One '}' missing, an `else if` after it.
+        {"if x { g(); else if y { h(); }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (name y) (block (call h)))) (var b _ (int 3)))",
+         "2:17: expected '}', found 'else'\n"},
+        // Or an else whose 'if' was forgotten, its line ending with a '{'.
+        {"if x { g(); else n > 1 {\n        h(); }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "2:17: expected '}', found 'else'\n2:22: expected '{', found identifier 'n'\n"},
+        // One '}' missing: the while's, whose block is the innermost.
+        {"if x { while y { g(); else { h(); } }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (call g))) (error))) (var b _ (int 3)))",
+         "2:27: expected '}', found 'else'\n"},
+        // In a switch's case: the switch's '}' and the while's are missing, and
+        // the if takes the else. With only the while's missing, the else is the
+        // case's mistake.
+        {"if x { if n == { case 1; while y { g(); else { h(); }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (while (name y) (block (call g))))))) "
+         "(block (call h))) (var b _ (int 3)))",
+         "2:45: expected '}', found 'else'\n"},
+        {"if x { if n == { case 1; while y { g(); else { h(); } } }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (while (name y) (block (call g))) "
+         "(error)))))) (var b _ (int 3)))",
+         "2:45: expected '}', found 'else'\n"},
+        {"if x { if n == { case 1; g(); else { h(); } } }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))))) (var b _ (int 3)))",
+         "2:35: expected an expression, found 'else'\n"},
+        // Given up with no block of its own, it ends at the next case.
+        {"if n == { case 1; g(); else case 2; h(); }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (call g) (error))) (case (int 2) (block (call h)))) "
+         "(var b _ (int 3)))",
+         "2:28: expected an expression, found 'else'\n"},
+        // Only the switch's missing: a switch takes no else, so it's the case's
+        // mistake too.
+        {"if x { if n == { case 1; g(); else { h(); } }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))) (var b _ (int 3)))))",
+         "2:35: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
+        // The switch's missing, and the else left of its case: the switch ends
+        // there, and says nothing more of the else.
+        {"if n == {\n    case 1;\n        g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (call g)))) (error) (var b _ (int 3)))",
+         "5:5: expected '}', found 'else'\n"},
+        // Every '}' there, in an unindented branch.
+        {"#if A {\n    g(); else { h(); }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
+         "3:10: expected an expression, found 'else'\n"},
+        // At the column of the block's line too, or after a '}' that is there.
+        {"if x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
+        {"if x {\n        while y {\n            g();\n    } else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (call g))) (error))) (var b _ (int 3)))",
+         "5:7: expected an expression, found 'else'\n"},
+        {"#if A {\n        while x {\n            g();\n    else if y { h(); }\n    }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (while (name x) (block (call g) (error))))) (var b _ (int 3)))",
+         "5:5: expected an expression, found 'else'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // A '}' too many in a later procedure hides none missing in this one.
+    String errors;
+    CHECK_STR(parse_src(&a, "f :: () {\n    #if A { g(); else #if B { h(); }\n}\ng :: () {\n}\n}\n", &errors),
+              "(proc f (params) (block (#if (name A) (block (call g)) (#if (name B) (block (call h))))))\n"
+              "(proc g (params) (block))\n(broken)\n");
+    CHECK_STR(errors, "2:18: expected '}', found 'else'\n6:1: expected identifier, found '}'\n");
+    // Every '}' there, in a top-level #if's branch: the '}'s before the next
+    // procedure close the blocks of this one, not the branch.
+    CHECK_STR(parse_src(&a, "#if A {\nf :: () {\n    #if B { g(); else { h(); } }\n}\ng :: () {\n}\n}\n", &errors),
+              "(#if (name A) (block (proc f (params) (block (#if (name B) (block (call g) (error))))) "
+              "(proc g (params) (block))))\n");
+    CHECK_STR(errors, "3:18: expected an expression, found 'else'\n");
+    arena_free(&a);
+}
+
+TEST(body_recovery_ends_a_switch_at_a_case_of_the_one_around_it) {
+    // A 'case' left of the first case of a switch in another's case is the
+    // other's, when the '}'s after it are too few: the inner switch's '}' was
+    // forgotten before it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"if n == {\n    case 1;\n        if m == {\n        case 1;\n            g();\n    case 2;\n        h();\n    }\n"
+         "    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block (call g)))))) "
+         "(case (int 2) (block (call h)))) (var b _ (int 3)))",
+         "7:5: expected '}', found 'case'\n"},
+        // An if's else after them is that if's.
+        {"if x {\n    if n == {\n    case 1;\n        if m == {\n        case 1;\n    case;\n    }\n    } else {\n        h();\n"
+         "    }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block))))) "
+         "(case _ (block)))) (block (call h))) (var b _ (int 3)))",
+         "7:5: expected '}', found 'case'\n"},
+        // In a block in the case, whose '}' is missing too: said once.
+        {"if n == {\n    case 1;\n        while x {\n        if m == {\n        case 1;\n    case 2;\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (while (name x) (block (switch (name m) (case (int 1) "
+         "(block))))))) (case (int 2) (block))) (var b _ (int 3)))",
+         "7:5: expected '}', found 'case'\n"},
+        // A ';' forgotten there too: one error a place.
+        {"if n == {\n    case 1;\n        if m == {\n        case 1;\n            g()\n    case 2;\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block (error)))))) "
+         "(case (int 2) (block))) (var b _ (int 3)))",
+         "7:5: expected ';', found 'case'\n"},
+        // In a block in the inner one's case: every '}' is the if's.
+        {"if n == {\n    case 1;\n        if m == {\n        case 1;\n            if x {\n        }\n    case 2;\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block (if (name x) (block))))))) "
+         "(case (int 2) (block))) (var b _ (int 3)))",
+         "8:5: expected '}', found 'case'\n"},
+        // Under a defer, a level with no '}' of its own.
+        {"if n == {\n    case 1;\n        defer if m == {\n        case 1;\n    case 2;\n        }\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (defer (switch (name m) (case (int 1) (block)) (case (int 2) "
+         "(block))))))) (var b _ (int 3)))",
+         ""},
+        // Every '}' there: the columns say nothing.
+        {"if n == {\n    case 1;\n        if m == {\n        case 1;\n    case 2;\n        }\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block)) (case (int 2) (block)))))) "
+         "(var b _ (int 3)))",
+         ""},
+        // Left of the case before it, but not of the switch's first.
+        {"if n == {\n    case 1;\n        if m == {\n        case 1;\n            case 2;\n        case 3;\n        }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block)) (case (int 2) (block)) "
+         "(case (int 3) (block)))))) (var b _ (int 3)))",
+         "9:5: expected '}', found identifier 'b'\n"},
+        // One missing, but the case is at the column of the first, or right of
+        // it, or the first is on the '{' line, or it's in no other switch's case.
+        {"if n == {\n    case 1;\n    if m == {\n    case 1;\n    case 2;\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block)) (case (int 2) (block))) "
+         "(var b _ (int 3))))))",
+         "10:1: expected '}', found end of file\n"},
+        {"if n == {\n    case 1;\n        if m == { case 1;\n    case 2; }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block)) (case (int 2) (block)))))) "
+         "(var b _ (int 3)))",
+         "6:5: expected '}', found identifier 'b'\n"},
+        {"if n == {\n        case 1;\n            if m == {\n                case 1; case 2;\n        }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (switch (name m) (case (int 1) (block)) (case (int 2) (block)))))) "
+         "(var b _ (int 3)))",
+         "7:5: expected '}', found identifier 'b'\n"},
+        {"if n == {\n        case 1;\n    case 2;\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block)) (case (int 2) (block (var b _ (int 3))))))",
+         "7:1: expected '}', found end of file\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // The body last in a top-level #if's branch, whose '}' it would take.
+    String errors;
+    CHECK_STR(parse_src(&a,
+                        "#if A {\nf :: () {\n    if n == {\n    case 1;\n        if m == {\n        case 1;\n    case 2;\n"
+                        "    }\n}\n}\nN :: 1;\n",
+                        &errors),
+              "(#if (name A) (block (proc f (params) (block (switch (name n) (case (int 1) (block (switch (name m) "
+              "(case (int 1) (block))))) (case (int 2) (block)))))))\n(const N (int 1))\n");
+    CHECK_STR(errors, "7:5: expected '}', found 'case'\n");
+    arena_free(&a);
+}
+
+TEST(body_recovery_gives_up_an_ifs_elses) {
+    // An if given up goes with the elses after its block (issue #383), each up
+    // to the end of its own, but not with one of an if around it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"if (n > 0)\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"if n >\n        g();\n    else if n\n        h();\n    else\n        g();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        // An #if's, its '{' forgotten.
+        {"#if A 1\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
+        // An else with its '{', on its line or beginning the next.
+        {"if n >\n        g();\n    else if x {\n    h();\n    }\n    else\n    {\n    g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        // An else's own '}' left of it, and right of the block's around it.
+        {"while x {\n            if n >\n                g();\n            else {\n                h();\n        }\n    "
+         "}\n    b := 3;",
+         "(block (while (name x) (block (error))) (var b _ (int 3)))",
+         "4:20: expected '{', found ';'\n"},
+        {"if x {\n        if n >\n            g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n5:5: expected '}', found 'else'\n"},
+        {"if x {\n        if n >\n            g();\n        else\n            h();\n    } else {\n        h();\n    "
+         "}\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n"},
+        // A deferred if goes with its elses too, but not with an outer if's.
+        {"defer if (n > 1) g(); else g();\n    b := 3;", "(block (error) (var b _ (int 3)))",
+         "2:22: expected '{', found identifier 'g'\n"},
+        {"defer if (n > 1)\n        g();\n    else if x\n        h();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"defer defer if n >\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        {"if x {\n        defer if n >\n            g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n5:5: expected '}', found 'else'\n"},
+        // A deferred switch, its '{' forgotten: its cases, at its column, go too.
+        {"defer if n ==\n    case 1;\n        g();\n    }\n    b := 3;",
+         "(block (error (name n)) (var b _ (int 3)))",
+         "3:5: expected an expression, found 'case'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_finds_a_directives_brace_on_the_next_line) {
+    // The '{' of a body's #if that fails may begin the next line, as an if's may
+    // (issue #384): the #if is given up whole, its branches and elses with it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"#if A 1\n    {\n        a := 1;\n    } else {\n        a := 2;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
+        {"#if A ==\n    {\n    a := 1;\n    }\n    else #if B\n    {\n    a := 2;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found '=='\n"},
+        // After a statement on the header's line, it begins a block of the body's
+        // own.
+        {"#if A 1; g();\n    {\n        a := 1;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (call g) (block (var a _ (int 1))) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
+        // A deferred one, whose branches' names are its own.
+        {"defer #if A 1\n    {\n        g();\n    }\n    else\n    {\n        g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "2:17: expected '{', found integer literal\n"},
+        {"defer #if A 1 {\n    g();\n    } else {\n    g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "2:17: expected '{', found integer literal\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(strings_never_closed_give_back_their_closes) {
+    // A string never closed runs to the end of its line, a '}' there with it
+    // (issue #377). That '}' still closes its block when the '}'s after it are
+    // too few to; otherwise it's the string's own text.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"f :: () {\n    if x { g(\"a); }\n    else { h(); }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)) (block (call h))) (var b _ (int 3))))\n(const N "
+         "(int 1))\n",
+         "2:14: unterminated string literal\n"},
+        {"#if A {\n    X :: 1;\n    Y :: \"a; }\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1)) (broken Y)))\n(const N (int 1))\n",
+         "3:10: unterminated string literal\n"},
+        {"#if A { X :: \"a; }\nelse { X :: \"b\"; }\nN :: 1;\n",
+         "(#if (name A) (block (broken X)) (block (const X (string \"b\"))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n"},
+        // The file's last token.
+        {"f :: () { g(\"a); }\n", "(proc f (params) (block (error)))\n", "1:13: unterminated string literal\n"},
+        // Two blocks closed on the line, and a '{' the string opens.
+        {"f :: () { if x { g(\"a{}); } }\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)))))\n(const N (int 1))\n",
+         "1:20: unterminated string literal\n"},
+        // Every '}' there: the string's text.
+        {"f :: () {\n    if x {\n        g(\"a});\n    }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "3:11: unterminated string literal\n"},
+        // Only the first missing: the second is the text's.
+        {"f :: () {\n    if x { g(\"a); } }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "2:14: unterminated string literal\n"},
+        // The '}'s after it are counted again with those given back: enough for
+        // the else to be the mistake.
+        {"f :: () {\n    if a { if b { if c { if d { g(\"x); } } } }\n    if x { g(); else { } }\n    b := 3;\n}\n"
+         "N :: 1;\n",
+         "(proc f (params) (block (if (name a) (block (if (name b) (block (if (name c) (block (if (name d) (block "
+         "(error))))))))) (if (name x) (block (call g) (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "2:35: unterminated string literal\n3:17: expected an expression, found 'else'\n"},
+        // A '}' too many before it closes nothing.
+        {"}\nf :: () {\n    if x { g(\"a); }\n    b := 3;\n}\nN :: 1;\n",
+         "(broken)\n(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "3:14: unterminated string literal\n1:1: expected identifier, found '}'\n"},
+        // One missing in a procedure before it isn't missing in this one, whose
+        // own are all there.
+        {"f :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (while (name x) (block (call g)))))\n(proc h (params) (block (error) (var b _ "
+         "(int 3))))\n(const N (int 1))\n",
+         "6:7: unterminated string literal\n5:1: expected '}', found identifier 'h'\n"},
+        // The same in branches, whose '}'s are still to come.
+        {"#if A {\n    X :: 1;\n} else {\n#if B {\nf :: () {\n    while x {\n}\nh :: () {\n    if x { g(\"a); }\n"
+         "}\n}\n}\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1))) (block (#if (name B) (block (proc f (params) (block (while (name x) "
+         "(block)))) (proc h (params) (block (if (name x) (block (error)))))))))\n(const N (int 1))\n",
+         "9:14: unterminated string literal\n8:1: expected '}', found identifier 'h'\n"},
+        // Only a top-level #if's '{' opens a branch, not one in the body before
+        // it, nor, in a branch, that body's own; and a branch closed before
+        // them is no longer open.
+        {"f :: () {\n    #if A {\n        g();\n}\nh :: () {\n    g(\"a});\n}\nN :: 1;\n",
+         "(proc f (params) (block (#if (name A) (block (call g)))))\n(proc h (params) (block (error)))\n"
+         "(const N (int 1))\n",
+         "6:7: unterminated string literal\n5:1: expected '}', found identifier 'h'\n"},
+        {"#if A { X :: 1; }\nf :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n}\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1))))\n(proc f (params) (block (while (name x) (block (call g)))))\n"
+         "(proc h (params) (block (error)))\n(const N (int 1))\n",
+         "7:7: unterminated string literal\n6:1: expected '}', found identifier 'h'\n"},
+        {"#if A {\nf :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n}\n}\nN :: 1;\n",
+         "(#if (name A) (block (proc f (params) (block (while (name x) (block (call g))))) "
+         "(proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "7:7: unterminated string literal\n6:1: expected '}', found identifier 'h'\n"},
+        // Nor is a branch closed by a '}' given back, whether an #if or an else
+        // comes next.
+        {"#if A { X :: \"a; }\n#if B {\nf :: () {\n    while x {\n}\nh :: () {\n    g(\"b); }\n}\nN :: 1;\n",
+         "(#if (name A) (block (broken X)))\n(#if (name B) (block (proc f (params) (block (while (name x) "
+         "(block)))) (proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n7:7: unterminated string literal\n"
+         "6:1: expected '}', found identifier 'h'\n"},
+        {"#if A { X :: \"a; }\nelse {\nf :: () {\n    while x {\n}\nh :: () {\n    g(\"b); }\n}\nN :: 1;\n",
+         "(#if (name A) (block (broken X)) (block (proc f (params) (block (while (name x) (block)))) "
+         "(proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n7:7: unterminated string literal\n"
+         "6:1: expected '}', found identifier 'h'\n"},
+        // A literal's '{' in an #if's condition opens no branch either.
+        {"#if S.{1} == S.{2} {\nh :: () {\n    g(\"a); }\n}\nN :: 1;\n",
+         "(#if (binary == (literal S (int 1)) (literal S (int 2))) (block (proc h (params) (block (error)))))\n"
+         "(const N (int 1))\n",
+         "3:7: unterminated string literal\n"},
+        // One that a '{' in it opens is the text's, so the body's is missing.
+        {"f :: () {\n    g(\"{});\nN :: 1;\n",
+         "(proc f (params) (block (error)))\n(const N (int 1))\n",
+         "2:7: unterminated string literal\n3:1: expected '}', found identifier 'N'\n"},
+        // So it is after a '}' given back, which leaves none open in it.
+        {"f :: () {\n    if x { g(\"a} {});\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)))))\n(const N (int 1))\n",
+         "2:14: unterminated string literal\n3:1: expected '}', found identifier 'N'\n"},
+        // A string closed that the lexer refuses gives nothing back.
+        {"f :: () {\n    x := \"\\q }\" + 1;\n    b := 3;\n",
+         "(proc f (params) (block (var x _ (error)) (var b _ (int 3))))\n",
+         "2:11: unknown escape sequence '\\q'\n4:1: expected '}', found end of file\n"},
+        // Nor one that ends its line, where a string never closed does.
+        {"f :: () {\n    if x {\n        g(\"\\q }\"\n        );\n    }\n    b := 3;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n",
+         "3:12: unknown escape sequence '\\q'\n7:1: expected '}', found end of file\n"},
+        // An escaped quote closes no string.
+        {"f :: () { g(\"a\\\"); }\nN :: 1;\n",
+         "(proc f (params) (block (error)))\n(const N (int 1))\n",
+         "1:13: unterminated string literal\n"},
+        // A block comment never closed may hold the '}' that's missing.
+        {"f :: () {\n    g(\"a); }\n    /* }\n",
+         "(proc f (params) (block (error) (error)))\n",
+         "2:7: unterminated string literal\n3:5: unterminated block comment\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(lex_and_parse(&a, cases[i].text, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    // The '}' given back is where it's written, and one byte wide, though the
+    // string goes on after it, so its block ends there.
+    Diagnostics d = {};
+    s32 text = diag_add_file(&d, str("test.rig"), str("f :: () {\n    if x { g(\"a); } \n    b := 3;\n}\n"));
+    Array<Token> tokens = lex(&d, text, &a);
+    Ast_File *file = parse(tokens, &a, &d);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) {
+        Ast_If *branch = (Ast_If *)file->procs[0]->body->statements[0];
+        CHECK_EQ(branch->then_block->end.line, 2);
+        CHECK_EQ(branch->then_block->end.col, 19);
+        CHECK_EQ(branch->then_block->span_end.line, 2);
+        CHECK_EQ(branch->then_block->span_end.col, 20);
+    }
+    array_free(&tokens);
+    diag_free(&d);
     arena_free(&a);
 }
 
@@ -9176,6 +9726,34 @@ TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
         if (branch->statements.count == 1) CHECK_EQ(count_arms(branch->statements[0]), ARMS);
     }
     token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_if_chains_of_100000_arms_on_one_line) {
+    // The same of an if's chain and an #if's in a body, where whether an else
+    // is an outer if's (else_of_an_outer_if) is asked at every arm.
+    const s64 ARMS = 100000;
+    const char *keywords[] = {"if", "#if"};
+    Arena a = arena_make();
+    for (const char *keyword : keywords) {
+        char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
+        char *at = text;
+        at += test_sprintf(at, "f :: () { ");
+        for (s64 i = 0; i < ARMS; i++) {
+            at += test_sprintf(at, "%s%s x == %lld { }", i ? " else " : "", keyword, (long long)i);
+        }
+        test_sprintf(at, " }\n");
+        Token_List *list = src(text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_EQ(list->diag.error_count, 0);
+        CHECK_EQ(file->procs.count, 1);
+        if (file->procs.count == 1) {
+            Ast_Block *body = file->procs[0]->body;
+            CHECK_EQ(body->statements.count, 1);
+            if (body->statements.count == 1) CHECK_EQ(count_arms(body->statements[0]), ARMS);
+        }
+        token_list_free(list);
+    }
     arena_free(&a);
 }
 
