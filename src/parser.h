@@ -553,14 +553,13 @@
 // file's lists: which is taken is the loader's to decide, a body's the
 // checker's. The parser reads every branch alike, so a syntax error in a
 // branch not taken is reported too, unless the #if is given up for an
-// error in its condition, its branch's '{' on its line (or, at the top
-// level, beginning the next), whose branches aren't read, or for a
-// branch's '{' missing, or (at the top level) a '}' too many in a branch,
-// which leave unread only what comes after when the '}' meant to close that
-// branch is found: the branch whose '{' is missing, or the branch's lines
-// after the '}' too many up to the '}' its indentation says closes it, and
-// the else parts after them; the branches read before stay read, their
-// errors reported.
+// error in its condition, its branch's '{' on its line or beginning the next,
+// whose branches aren't read, or for a branch's '{' missing, or (at the top
+// level) a '}' too many in a branch, which leave unread only what comes after
+// when the '}' meant to close that branch is found: the branch whose '{' is
+// missing, or the branch's lines after the '}' too many up to the '}' its
+// indentation says closes it, and the else parts after them; the branches
+// read before stay read, their errors reported.
 // At the top level it's a broken entry with no name, and the program
 // counts as lacking a file (Ast_File.lost_a_file), as its branches might
 // have declared any name; in a body, a statement that ends with its
@@ -742,20 +741,26 @@
 // '=='"). A header whose '{' is missing is given up with the lines right
 // of it and a '}' at its column, a switch's cases too, as its block; on
 // the header's own line, a '}' is its block's when the statement begins
-// the line. An else where a statement starts in an if's block, or a
-// 'case' in a block inside a switch's case, ends the blocks up to the
-// if's (the case's statements), "expected '}'", its '}' forgotten (an
-// else that neither a '{' nor an 'if' follows, nor a '{' at its line's
-// end, is a statement that fails); and in a body whose '{' nothing in the
-// file closes, a line left of the block's first statement (a case's
-// 'case', its first on its line) and at or left of the column its block's
-// (or switch's) '{' line begins at, that '{' ending its line, but not in
-// column 1, ends that block or switch, once. The procedure is kept,
-// marked (Ast_Proc.syntax_error), so the checker says nothing of its
-// missing return and never runs it; a message said again, the same text
-// at the same place, as by a statement read again, is dropped. A
-// misplaced #load or #import the skipping passes over isn't reported, but
-// its file is lost, as above.
+// the line; an if's elses go with it. An else where a statement starts in an
+// if's or an #if's block, followed by a '{', an 'if' or an '#if' or ending
+// its line with a '{', ends the blocks up to that of the if it can be the
+// else of, "expected '}'", their '}' forgotten, when the '}'s after it are
+// too few to close them, or when it begins a line at or left of the column
+// its block's '{' line begins at and isn't an `else #if`; so does one right
+// after an if, an #if or a switch inside that it can't belong to. Any other
+// else there is the mistake itself, "expected an expression", given up with
+// its block. A 'case' in a block inside a switch's case ends the blocks up to
+// the case's statements; and in a body whose '{' nothing in the file closes,
+// a line left of the block's first statement (a case's 'case', its first on
+// its line) and at or left of the column its block's (or switch's) '{' line
+// begins at, that '{' ending its line, but not in column 1, ends that block
+// or switch, once. The procedure is kept, marked (Ast_Proc.syntax_error), so
+// the checker says nothing of its missing return and never runs it; a message
+// said again, the same text at the same place, as by a statement read again,
+// is dropped. A misplaced #load or #import the skipping passes over isn't
+// reported, but its file is lost, as above. A string never closed ends at its
+// line, its error the lexer's; the '}'s it ran over still close their blocks,
+// when the file has too few without them.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is
