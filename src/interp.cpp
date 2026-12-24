@@ -642,9 +642,10 @@ static thread_local jmp_buf *interp_c_call;
 //
 // Anywhere else no call of the run's is to blame, and nothing can be gone
 // back to: a thread C made, a signal that comes while Rig code runs or on
-// another thread, a handler that runs as the process ends. The process
-// ends there, with one line on stderr and status 1, the diagnostics found
-// so far not printed: another thread may be changing them.
+// another thread, a handler that runs as the process ends, a stream's write
+// function when the compiler flushes C's streams. The process ends there,
+// with one line on stderr and status 1, the diagnostics found so far not
+// printed: another thread may be changing them.
 extern "C" [[noreturn]] void rig_c_called_rig() {
     if (interp_c_call) os_leave_c_call(*interp_c_call);
     os_end_with("rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; "

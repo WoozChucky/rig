@@ -1,11 +1,12 @@
-// thunk.cpp: the call thunks (see thunk.h).
+// thunk.cpp: the call thunks, and the entries that stand for Rig procedures
+// (see thunk.h).
 //
 // Every name here starts with Thunk_ or thunk_, but the assembly's
-// rig_thunk_call: in the unity build, the files around this one have
-// static names of their own that would collide. rig_thunk_call isn't
-// static but a global symbol of the executable, which the linker sees
-// beside the C library's and LLVM's, so it carries rig_ to stay clear of
-// theirs.
+// rig_thunk_call and rig_thunk_entries: in the unity build, the files
+// around this one have static names of their own that would collide. Those
+// two aren't static but global symbols of the executable, which the linker
+// sees beside the C library's and LLVM's, so they carry rig_ to stay clear
+// of theirs.
 //
 // rig_thunk_call is written in assembly, as a file-scope asm statement: the
 // compiler passes its text to its assembler as it is, into the same object

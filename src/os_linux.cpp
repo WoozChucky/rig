@@ -1364,8 +1364,10 @@ struct Thread_Start {
     sigset_t mask = {};
 };
 
-// Whether os_leave_c_call has gone back once, from any thread's C.
+// Whether os_leave_c_call has gone back once, from any thread's C, and the
+// thread it did so on, written first.
 static bool os_c_was_left;
+static pthread_t os_c_left_by;
 
 // Once C was left, this thread flushes C's streams itself, as its last act:
 // the C may have been left inside a stream's function, and only the thread
@@ -1445,6 +1447,7 @@ void os_note_signals() {
 // _longjmp, unlike longjmp on macOS, leaves the signals blocked as they
 // are, so they're put back first.
 void os_leave_c_call(jmp_buf at) {
+    os_c_left_by = pthread_self();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
     pthread_sigmask(SIG_SETMASK, &os_noted_signals, nullptr);
     _longjmp(at, 1);
@@ -1483,9 +1486,19 @@ void os_end_with(const char *message) {
 // POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,
 // and macOS doesn't, so the SIGILL raised here would come back to this
 // handler, again and again.
+//
+// Once C was left, a stream's lock may be held for good by the thread that
+// left it (thread_start). That thread can still flush them all; on any
+// other, a thread C made, fflush(nullptr) would wait for ever, so there
+// only stdout is flushed, and only if nobody else holds its lock, as in
+// os_end_with.
 static void os_flush_on_signal(int crash) {
     signal(crash, SIG_DFL);
-    fflush(nullptr);
+    if (!__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST) || pthread_equal(pthread_self(), os_c_left_by)) {
+        fflush(nullptr);
+    } else if (ftrylockfile(stdout) == 0) {
+        fflush(stdout);
+    }
     raise(crash);
 }
 

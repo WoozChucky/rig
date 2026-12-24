@@ -1323,7 +1323,8 @@ TEST(interp_mismatched_calls_by_hand) {
 // The message of a C function that isn't there, as the tests below name it.
 static const char *INTERP_TEST_NOPE = "'nope_not_a_function' isn't in the C library at compile time";
 
-// The message of a Rig procedure given to C, refused before C runs.
+// The message of a Rig procedure given to C: refused before C runs, or,
+// when the call didn't see it, once C calls it.
 static const char *INTERP_TEST_REFUSED = "a Rig procedure can't be passed to C at compile time, for now";
 
 TEST(interp_c_functions_by_hand) {
@@ -5460,7 +5461,9 @@ TEST(interpret_mode_c_calls_a_rig_procedure_outside_a_call) {
     // call: the run fails there, and the process ends though the C library
     // still holds the lock exit took. So it does when C faulted in fwrite,
     // the procedure being what handles a fault, though the stream stays
-    // locked by a thread that has ended. Before issue #212's fix the
+    // locked by a thread that has ended. When Rig code itself faults, no C
+    // is running, though calls of C returned before: no call fails, and
+    // none that returned is gone back to. Before issue #212's fix the
     // process crashed in each; a lock waited for would run into
     // interpret_test_raw's time limit.
     const char *ended = "rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler "
@@ -5492,6 +5495,15 @@ TEST(interpret_mode_c_calls_a_rig_procedure_outside_a_call) {
          "    printf(\"lost\\n\");\n"
          "}\n",
          12},
+        {"called_in_rig_code",
+         "AddVectoredExceptionHandler :: (first: u32, handler: u64) -> *void #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    AddVectoredExceptionHandler(1, address());\n"
+         "    x := (cast(*int) 16).*;\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
 #else
         {"called_on_thread",
          "pthread_create :: (thread: *u64, options: *void, start: u64, data: *void) -> s32 #foreign libc;\n"
@@ -5524,6 +5536,22 @@ TEST(interpret_mode_c_calls_a_rig_procedure_outside_a_call) {
          "    printf(\"lost\\n\");\n"
          "}\n",
          15},
+        {"called_in_rig_code",
+#ifdef __APPLE__
+         "C_Sigaction :: struct { handler: u64; mask: u32; flags: s32; }\n"
+#else
+         "C_Sigaction :: struct { handler: u64; mask: [16]u64; flags: s32; pad: s32; restorer: *void; }\n"
+#endif
+         "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    action : C_Sigaction;\n"
+         "    action.handler = address();\n"
+         "    sigaction(11, *action, null);\n"
+         "    x := (cast(*int) 16).*;\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
 #endif
         {"called_at_end",
          "atexit :: (f: u64) -> s32 #foreign libc;\n"
@@ -5563,9 +5591,14 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
     // sigaction is given the handler in a struct (issue #212). raise runs it
     // at once, in the C call: the run fails there, twice, as the signal,
     // blocked while its handler runs, is no longer blocked after, nor is
-    // one the action's mask adds.
+    // one the action's mask adds. One this thread blocked before the run
+    // still is.
     struct sigaction before = {};
     sigaction(SIGUSR1, nullptr, &before);
+    sigset_t window, mask_before;
+    sigemptyset(&window);
+    sigaddset(&window, SIGWINCH);
+    pthread_sigmask(SIG_BLOCK, &window, &mask_before);
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a,
                                 "C_Sigaction :: struct { handler: (signal: s32) #c_call; %s }\n"
@@ -5594,10 +5627,12 @@ TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
         pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
         CHECK(!sigismember(&blocked, SIGUSR1));
         CHECK(!sigismember(&blocked, SIGUSR2));
+        CHECK(sigismember(&blocked, SIGWINCH));
     }
     interp_free(in);
     arena_free(&a);
     sigaction(SIGUSR1, &before, nullptr);
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
 }
 #endif
 

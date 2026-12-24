@@ -1286,8 +1286,10 @@ struct Thread_Start {
     void *data;
 };
 
-// Whether os_leave_c_call has gone back once, from any thread's C.
+// Whether os_leave_c_call has gone back once, from any thread's C, and the
+// thread it did so on, written first.
 static bool os_c_was_left;
+static DWORD os_c_left_by;
 
 static void os_flush_both_runtimes();
 
@@ -1343,6 +1345,7 @@ static bool os_process_ending() {
 // that set it; without one it puts the registers back and goes there.
 void os_leave_c_call(jmp_buf at) {
     if (os_process_ending()) return;
+    os_c_left_by = GetCurrentThreadId();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
     ((_JUMP_BUFFER *)at)->Frame = 0;
     longjmp(at, 1);
@@ -1375,6 +1378,15 @@ void os_end_with(const char *message) {
 // if there was none.
 static LPTOP_LEVEL_EXCEPTION_FILTER os_previous_crash_filter;
 
+// Flushes C's streams for the three hooks below. Once C was left, a stream's
+// lock may be held for good by the thread that left it (thread_start). That
+// thread can still flush them; any other, a thread C made, would wait for
+// ever, so there nothing is flushed, as in os_end_with.
+static void os_flush_for_crash() {
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST) && GetCurrentThreadId() != os_c_left_by) return;
+    fflush(nullptr);
+}
+
 // Windows calls the top-level filter for an exception nothing handled, a
 // fault in any thread (the compiler's work runs on os_run_on_stack's, which
 // the C runtime's own handler around main doesn't cover), before it ends
@@ -1382,7 +1394,7 @@ static LPTOP_LEVEL_EXCEPTION_FILTER os_previous_crash_filter;
 // filter this one replaced, or, with EXCEPTION_CONTINUE_SEARCH, to
 // Windows, which ends the process with the exception's code as its status.
 static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
-    fflush(nullptr);
+    os_flush_for_crash();
     if (os_previous_crash_filter) return os_previous_crash_filter(exception);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1396,7 +1408,7 @@ static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
 // which keeps signal handlers of its own, and this one never sees that
 // signal.
 static void os_flush_on_abort(int) {
-    fflush(nullptr);
+    os_flush_for_crash();
 }
 
 // A C runtime function given an invalid argument, fclose(null) or
@@ -1406,7 +1418,7 @@ static void os_flush_on_abort(int) {
 // fast as the default does, with the same status (0xC0000409). It must not
 // return: the function that called it would go on, returning EINVAL.
 static void os_flush_on_invalid_parameter(const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
-    fflush(nullptr);
+    os_flush_for_crash();
     __fastfail(FAST_FAIL_INVALID_ARG);
 }
 

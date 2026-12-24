@@ -99,10 +99,10 @@ The prototype flushes C's streams on the main thread (decision 5), and `os_end_w
 
 ## Review Focus
 
-1. `interp_c_call` is null whenever this thread isn't in the thunk: after a return, after a jump, and on other threads. No test in the suites covers a signal on the interpreter's thread while Rig code runs.
+1. `interp_c_call` is null whenever this thread isn't in the thunk: after a return, after a jump, and on other threads. `called_in_rig_code` covers a signal on the interpreter's thread while Rig code runs.
 2. No local of `interp_call_c` that changes after `_setjmp` is read after the jump (`apart` is set before it).
 3. `os_end_with` runs in a signal's handler: only `fflush(stdout)`, `write`, `_exit`, and `ftrylockfile(stdout)` once C was left, as the working thread may hold stdout's lock for good (Fact 6). `fflush(nullptr)` would wait for ever while another thread reads stdin.
-4. Both `main`s call `os_end_if_c_was_left` last, and after a jump nothing but the working thread flushes a stream without asking first.
+4. Both `main`s call `os_end_if_c_was_left` last, and after a jump nothing but the working thread flushes a stream without asking first, the crash hooks included: on another thread they flush only stdout, if it is free, and on Windows nothing.
 5. The 65,536 in the assembly and `THUNK_ENTRIES` agree (the test calls the last entry).
 
 ## What a Mac must run

@@ -156,7 +156,10 @@
 // runtime's exit: the diagnostics found so far are printed, after what the
 // run and the library printed, and the status is the library's
 // (library_exit_test); then both again with the library's exit called from
-// its comparison function, which the #run gives to qsort.
+// its comparison function, which the #run gives to qsort. Then rig check of
+// programs whose #runs have C call a Rig procedure, each of which must end
+// rig as it should, in time, whatever lock the C was left holding
+// (c_calls_rig_test).
 //
 // Then four fixed cases: rig build without -o from another directory
 // (default_output_test), a runtime error's order after the program's
@@ -1799,11 +1802,12 @@ static String clang_for(Arena *a, String source, String *clang) {
 // by the linker beside rig; compiled with the stack protector when
 // `stack_protector` (-fstack-protector-strong, what clang-cl's /GS turns
 // on). On Windows the DLL is linked with rig_runtime.lib too, after the
-// import libraries, for its stack protector and thread-local storage. {}
-// when it's built, otherwise why not (which step failed, with what it
-// wrote).
+// import libraries, for its stack protector and thread-local storage, and
+// has no entry point but the C's DllMain, when `dll_main`; the other
+// systems have none. {} when it's built, otherwise why not (which step
+// failed, with what it wrote).
 static String c_library(Arena *a, String rig, String clang, String source, String compiled, String library,
-                        bool stack_protector) {
+                        bool stack_protector, [[maybe_unused]] bool dll_main = false) {
 #ifdef _WIN32
     Array<String> argv = {};
     Array<String> compile = c_compile_command(a, clang, source, "__declspec(dllexport)", false, compiled);
@@ -1813,7 +1817,7 @@ static String c_library(Arena *a, String rig, String clang, String source, Strin
     String fltused = fltused_object(a, clang, &why);
     if (why.count) return why;
     array_add(&argv, load_path(a, rig, str("lld-link.exe"), HOST_IS_WINDOWS));
-    const char *flags[] = {"/nologo", "/dll", "/noentry", "/nodefaultlib"};
+    const char *flags[] = {"/nologo", "/dll", dll_main ? "/entry:DllMain" : "/noentry", "/nodefaultlib"};
     for (const char *flag : flags) array_add(&argv, str(flag));
     array_add(&argv, string_printf(a, "/out:" STR_FMT, STR_ARG(library)));
     array_add(&argv, compiled);
@@ -2061,8 +2065,8 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
 // gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
 // tls_callbacks_test, c_stack_cookie_test, c_libraries_test,
-// c_stack_overflow_test and library_exit_test: its path, or {} with *why
-// set.
+// c_stack_overflow_test, library_exit_test and c_calls_rig_test: its path,
+// or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -4153,6 +4157,249 @@ static String library_exit_test(Arena *a, String program, bool interpreted, bool
     if (ran.exit_code != status) {
         return string_printf(a, "exit code " STR_FMT ", expected %d", STR_ARG(exit_code_text(a, ran.exit_code)),
                              status);
+    }
+    return {};
+}
+
+// A program whose #runs have C call a Rig procedure, which rig check runs
+// (c_calls_rig_test): how rig itself ends then, which the programs of
+// tests/errors and bin/unit-tests --interpret, whose main isn't rig's, don't
+// show.
+struct C_Calls_Rig_Case {
+    const char *name;      // its files' in .build/tests/c-link: NAME.rig, NAME.c
+    const char *what;      // the test's name
+    const char *program;   // after C_CALLS_RIG_ADDRESS's four lines
+    const char *library;   // the C, with a DllMain, of the DLL it names NAME, or null
+    const char *expected;  // stdout and stderr, in one pipe
+    s32 status;
+    const char *left;      // what .build/tests/c-link/NAME.txt holds after, or null
+};
+
+// address() is the Rig procedure's as an integer, which a call of C doesn't
+// look at.
+static const char *C_CALLS_RIG_ADDRESS =
+    "Holder :: struct { f: (a: *void, b: *void) -> s32 #c_call; }\n"
+    "called :: (a: *void, b: *void) -> s32 #c_call { return 0; }\n"
+    "address :: () -> u64 { h: Holder; h.f = called; return (cast(*u64) *h).*; }\n"
+    "printf :: (format: *u8, ..) -> s32 #foreign libc;\n";
+
+#define C_CALLS_RIG_ENDED                                                                                              \
+    "rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; a Rig "          \
+    "procedure can't be passed to C at compile time, for now\n"
+
+// faults(f) has the Rig procedure handle the fault of an fwrite to `f` from
+// address 16, which C is left in with f's lock held; on_thread(f) runs `f`
+// on a thread C makes, and waits for it.
+#ifdef _WIN32
+#define C_CALLS_RIG_FAULTS                                                                                             \
+    "AddVectoredExceptionHandler :: (first: u32, handler: u64) -> *void #foreign libc;\n"                              \
+    "fwrite :: (data: *void, size: u64, count: u64, file: *void) -> u64 #foreign libc;\n"                              \
+    "faults :: (f: *void) {\n"                                                                                         \
+    "    AddVectoredExceptionHandler(1, address());\n"                                                                 \
+    "    fwrite(cast(*void) 16, 1, 100, f);\n"                                                                         \
+    "}\n"
+#define C_CALLS_RIG_ON_THREAD                                                                                          \
+    "CreateThread :: (security: *void, stack: u64, start: u64, data: *void, flags: u32, id: *u32) -> *void "           \
+    "#foreign libc;\n"                                                                                                 \
+    "WaitForSingleObject :: (handle: *void, ms: u32) -> u32 #foreign libc;\n"                                          \
+    "on_thread :: (f: u64) { WaitForSingleObject(CreateThread(null, 0, f, null, 0, null), 0xFFFF_FFFF); }\n"
+#else
+// SIGSEGV is 11 on Linux and macOS, and what address 16 raises.
+#ifdef __APPLE__
+#define C_CALLS_RIG_SIGACTION "C_Sigaction :: struct { handler: u64; mask: u32; flags: s32; }\n"
+#define C_CALLS_RIG_STDOUT "__stdoutp"
+#else
+#define C_CALLS_RIG_SIGACTION                                                                                          \
+    "C_Sigaction :: struct { handler: u64; mask: [16]u64; flags: s32; pad: s32; restorer: *void; }\n"
+#define C_CALLS_RIG_STDOUT "stdout"
+#endif
+#define C_CALLS_RIG_FAULTS                                                                                             \
+    C_CALLS_RIG_SIGACTION                                                                                              \
+    "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 #foreign libc;\n"                      \
+    "fwrite :: (data: *void, size: u64, count: u64, file: *void) -> u64 #foreign libc;\n"                              \
+    "faults :: (f: *void) {\n"                                                                                         \
+    "    action : C_Sigaction;\n"                                                                                      \
+    "    action.handler = address();\n"                                                                                \
+    "    sigaction(11, *action, null);\n"                                                                              \
+    "    fwrite(cast(*void) 16, 1, 100, f);\n"                                                                         \
+    "}\n"
+#define C_CALLS_RIG_ON_THREAD                                                                                          \
+    "pthread_create :: (thread: *u64, options: *void, start: u64, data: *void) -> s32 #foreign libc;\n"                \
+    "pthread_join :: (thread: u64, result: *void) -> s32 #foreign libc;\n"                                             \
+    "on_thread :: (f: u64) { t : u64; pthread_create(*t, null, f, null); pthread_join(t, null); }\n"
+#endif
+
+static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
+    // C is left in exit, which holds a lock rig's own exit would wait for.
+    {"calls_in_exit", "rig check ends after a #run whose C called a Rig procedure in exit",
+     "atexit :: (f: u64) -> s32 #foreign libc;\n"
+     "exit :: (status: s32) #foreign libc;\n"
+     "leaves :: () -> int {\n"
+     "    atexit(address());\n"
+     "    exit(3);\n"
+     "    return 1;\n"
+     "}\n"
+     "FIRST :: #run leaves();\n"
+     "wrong: bool = 5;\n"
+     "main :: () {}\n",
+     nullptr,
+     ".build/tests/c-link/calls_in_exit.rig:12:10: error: #run failed: runtime error: a Rig procedure can't be passed "
+     "to C at compile time, for now\n"
+     "    FIRST :: #run leaves();\n"
+     "             ^\n"
+     "    in leaves (.build/tests/c-link/calls_in_exit.rig:9:5)\n"
+     "    in #run (.build/tests/c-link/calls_in_exit.rig:12:10)\n"
+     ".build/tests/c-link/calls_in_exit.rig:13:15: error: a value of type 'int' doesn't convert to 'bool' implicitly\n"
+     "    wrong: bool = 5;\n"
+     "                  ^\n",
+     1, nullptr},
+    // Nothing else flushes the file: rig doesn't end with exit.
+    {"calls_with_a_file", "a file a #run's C left open is written when rig ends after C called a Rig procedure",
+     "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
+     "fputs :: (text: *u8, file: *void) -> s32 #foreign libc;\n"
+     "qsort :: (base: *void, count: u64, size: u64, compare: u64) #foreign libc;\n"
+     "leaves :: () -> int {\n"
+     "    numbers := int.[3, 1, 2];\n"
+     "    fputs(\"written\\n\", fopen(\".build/tests/c-link/calls_with_a_file.txt\", \"wb\"));\n"
+     "    qsort(numbers.data, 3, 8, address());\n"
+     "    return 1;\n"
+     "}\n"
+     "FIRST :: #run leaves();\n"
+     "main :: () {}\n",
+     nullptr,
+     ".build/tests/c-link/calls_with_a_file.rig:14:10: error: #run failed: runtime error: a Rig procedure can't be "
+     "passed to C at compile time, for now\n"
+     "    FIRST :: #run leaves();\n"
+     "             ^\n"
+     "    in leaves (.build/tests/c-link/calls_with_a_file.rig:11:5)\n"
+     "    in #run (.build/tests/c-link/calls_with_a_file.rig:14:10)\n",
+     1, "written\n"},
+    // The first run leaves a file's lock held for good, so the crash hook
+    // can't flush every stream on the thread that calls abort.
+    {"calls_then_crash", "a crash on a thread C made ends rig after C was left in fwrite",
+     "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
+     "fputs :: (text: *u8, file: *void) -> s32 #foreign libc;\n"
+     "abort :: () #foreign libc;\n"
+     C_CALLS_RIG_FAULTS
+     C_CALLS_RIG_ON_THREAD
+     "leaves :: () -> int {\n"
+     "    f := fopen(\".build/tests/c-link/calls_then_crash.txt\", \"wb\");\n"
+     "    fputs(\"buffered\\n\", f);\n"
+     "    faults(f);\n"
+     "    return 1;\n"
+     "}\n"
+     "crashes :: () -> int {\n"
+     "    printf(\"kept\\n\");\n"
+     "    on_thread(cast(u64) cast(*void) abort);\n"
+     "    return 2;\n"
+     "}\n"
+     "FIRST :: #run leaves();\n"
+     "SECOND :: #run crashes();\n"
+     "main :: () {}\n",
+     nullptr, "kept\n",
+#ifdef _WIN32
+     (s32)0xC0000409,
+#else
+     128 + SIGABRT,
+#endif
+     nullptr},
+#ifdef _WIN32
+    // ExitProcess tells the library once every other thread is gone, and
+    // with them whatever locks they held.
+    {"calls_from_a_dll", "a library that calls a Rig procedure as rig exits ends rig with an error",
+     "calls_from_a_dll :: #library \"calls_from_a_dll\";\n"
+     "rig_test_call_at_end :: (f: u64) #foreign calls_from_a_dll;\n"
+     "exit :: (status: s32) #foreign libc;\n"
+     "ends :: () -> int {\n"
+     "    rig_test_call_at_end(address());\n"
+     "    printf(\"kept\\n\");\n"
+     "    exit(3);\n"
+     "    return 1;\n"
+     "}\n"
+     "FIRST :: #run ends();\n"
+     "main :: () {}\n",
+     "static int (*called)(void *, void *);\n"
+     "RIG_TEST_EXPORT void rig_test_call_at_end(unsigned long long f) { called = (int (*)(void *, void *))f; }\n"
+     "int __stdcall DllMain(void *dll, unsigned reason, void *reserved) {\n"
+     "    (void)dll;\n"
+     "    (void)reserved;\n"
+     "    if (reason == 0 && called) called(0, 0);  // DLL_PROCESS_DETACH\n"
+     "    return 1;\n"
+     "}\n",
+     "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+#else
+    // The first run leaves stdout's lock held for good: what ends the
+    // process on another thread must not wait for it. On Windows it never
+    // asks.
+    {"calls_on_thread", "C that calls a Rig procedure on a thread ends rig after C was left with stdout locked",
+     "stdout_variable :: () #foreign libc \"" C_CALLS_RIG_STDOUT "\";\n"
+     C_CALLS_RIG_FAULTS
+     C_CALLS_RIG_ON_THREAD
+     "leaves :: () -> int { faults((cast(**void) cast(*void) stdout_variable).*); return 1; }\n"
+     "ends :: () -> int { on_thread(address()); return 2; }\n"
+     "FIRST :: #run leaves();\n"
+     "SECOND :: #run ends();\n"
+     "main :: () {}\n",
+     nullptr, C_CALLS_RIG_ENDED, 1, nullptr},
+#endif
+};
+
+// rig check of a C_Calls_Rig_Case: what it prints, its status, and the file
+// the program leaves. A hang, on a lock the C was left holding, runs into
+// the time limit. A crash leaves no core file, as in c_stack_overflow_test.
+static String c_calls_rig_test(Arena *a, String rig, const C_Calls_Rig_Case *c) {
+    String why = {};
+    String source = c_link_file(a, string_cstr(a, string_printf(a, "%s.rig", c->name)),
+                                string_cstr(a, string_printf(a, "%s%s", C_CALLS_RIG_ADDRESS, c->program)), &why);
+    if (why.count) return why;
+    if (c->library) {
+        String library_c = c_link_file(a, string_cstr(a, string_printf(a, "%s.c", c->name)), c->library, &why);
+        if (why.count) return why;
+        String clang = {};
+        why = clang_for(a, library_c, &clang);
+        if (why.count) return why;
+        why = c_library(a, rig, clang, library_c, string_printf(a, ".build/tests/c-link/%s%s", c->name, OBJ),
+                        string_printf(a, ".build/tests/c-link/%s%s%s", HOST_IS_WINDOWS ? "" : "lib", c->name,
+                                      DYNAMIC_EXTENSION),
+                        false, true);
+        if (why.count) return why;
+    }
+    String left = string_printf(a, ".build/tests/c-link/%s.txt", c->name);
+    remove(string_cstr(a, left));
+
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("check"));
+    array_add(&argv, source);
+#ifndef _WIN32
+    struct rlimit core = {};
+    getrlimit(RLIMIT_CORE, &core);
+    struct rlimit no_core = {0, core.rlim_max};
+    setrlimit(RLIMIT_CORE, &no_core);
+#endif
+    Process_Result ran = {};
+    bool started = os_run_merged(a, argv, {}, TIMEOUT, &ran);
+#ifndef _WIN32
+    setrlimit(RLIMIT_CORE, &core);
+#endif
+    array_free(&argv);
+    if (!started) {
+        return string_printf(a, "couldn't run " STR_FMT ": " STR_FMT, STR_ARG(rig), STR_ARG(os_error_message(a)));
+    }
+    String out = normalise_newlines(a, ran.out);
+    if (ran.timed_out) return with_stderr(a, string_printf(a, "it took longer than %d seconds", TIMEOUT), out);
+    String expected = str(c->expected);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout and stderr", expected, out);
+    if (ran.exit_code != c->status) {
+        return string_printf(a, "exit code " STR_FMT ", expected " STR_FMT, STR_ARG(exit_code_text(a, ran.exit_code)),
+                             STR_ARG(exit_code_text(a, c->status)));
+    }
+    if (c->left) {
+        String text = {};
+        if (!os_read_file(a, left, &text)) {
+            return string_printf(a, "couldn't read " STR_FMT ": " STR_FMT, STR_ARG(left), STR_ARG(os_error_message(a)));
+        }
+        if (!string_eq(text, str(c->left))) return first_difference(a, string_cstr(a, left), str(c->left), text);
     }
     return {};
 }
@@ -17879,6 +18126,11 @@ int main(int argc, char **argv) {
     add_test(&list, "interpret mode prints them when a library's comparison, called by qsort, ends it with exit",
              "one-off",
              [](Job *job, Arena *a) { job_report(job, library_exit_test(a, runner_unit_tests, true, true)); });
+    for (const C_Calls_Rig_Case &c : C_CALLS_RIG_CASES) {
+        add_test(&list, str(c.what), "one-off", [](Job *job, Arena *a) {
+            job_report(job, c_calls_rig_test(a, runner_rig, (const C_Calls_Rig_Case *)job->data));
+        }, &c);
+    }
     add_test(&list, "rig build without -o, from another directory", "one-off",
              [](Job *job, Arena *a) { job_report(job, default_output_test(a, runner_rig)); });
     add_test(&list, "a runtime error after the program's output, both in one pipe", "one-off",
