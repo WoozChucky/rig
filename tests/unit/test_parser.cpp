@@ -8263,10 +8263,34 @@ TEST(strings_never_closed_give_back_their_closes) {
          "(#if (name A) (block (const X (int 1))) (block (#if (name B) (block (proc f (params) (block (while (name x) "
          "(block)))) (proc h (params) (block (if (name x) (block (error)))))))))\n(const N (int 1))\n",
          "9:14: unterminated string literal\n8:1: expected '}', found identifier 'h'\n"},
+        // Only a top-level #if's '{' opens a branch, not one in the body before
+        // it, nor, in a branch, that body's own; and a branch closed before
+        // them is no longer open.
+        {"f :: () {\n    #if A {\n        g();\n}\nh :: () {\n    g(\"a});\n}\nN :: 1;\n",
+         "(proc f (params) (block (#if (name A) (block (call g)))))\n(proc h (params) (block (error)))\n"
+         "(const N (int 1))\n",
+         "6:7: unterminated string literal\n5:1: expected '}', found identifier 'h'\n"},
+        {"#if A { X :: 1; }\nf :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n}\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1))))\n(proc f (params) (block (while (name x) (block (call g)))))\n"
+         "(proc h (params) (block (error)))\n(const N (int 1))\n",
+         "7:7: unterminated string literal\n6:1: expected '}', found identifier 'h'\n"},
+        {"#if A {\nf :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n}\n}\nN :: 1;\n",
+         "(#if (name A) (block (proc f (params) (block (while (name x) (block (call g))))) "
+         "(proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "7:7: unterminated string literal\n6:1: expected '}', found identifier 'h'\n"},
+        // A literal's '{' in an #if's condition opens no branch either.
+        {"#if S.{1} == S.{2} {\nh :: () {\n    g(\"a); }\n}\nN :: 1;\n",
+         "(#if (binary == (literal S (int 1)) (literal S (int 2))) (block (proc h (params) (block (error)))))\n"
+         "(const N (int 1))\n",
+         "3:7: unterminated string literal\n"},
         // One that a '{' in it opens is the text's, so the body's is missing.
         {"f :: () {\n    g(\"{});\nN :: 1;\n",
          "(proc f (params) (block (error)))\n(const N (int 1))\n",
          "2:7: unterminated string literal\n3:1: expected '}', found identifier 'N'\n"},
+        // So it is after a '}' given back, which leaves none open in it.
+        {"f :: () {\n    if x { g(\"a} {});\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)))))\n(const N (int 1))\n",
+         "2:14: unterminated string literal\n3:1: expected '}', found identifier 'N'\n"},
         // A string closed that the lexer refuses gives nothing back.
         {"f :: () {\n    x := \"\\q }\" + 1;\n    b := 3;\n",
          "(proc f (params) (block (var x _ (error)) (var b _ (int 3))))\n",
