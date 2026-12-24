@@ -239,30 +239,33 @@ static void run_destructors(void) {
 
 // The program's entry point, which the linker is told to start it at
 // (/ENTRY:mainCRTStartup, link.cpp). It starts the C runtime as Visual
-// Studio's start-up does for a console program, C or C++, in this order:
-// first the stack protector's cookie (windows_gs.c), when Windows' loader
-// hasn't set it, before any function that checks it is called (the
-// start-up itself checks none, compiled without the protector as the whole
-// runtime is, build.bat, so its frame holds no copy the change would
-// smash); the printf and scanf families' options, set to a C program's
-// defaults; the app type, which says where the C runtime's own error
-// messages go; the narrow argv, which C code reads as __argv; and the
-// narrow environment, which getenv reads (main gets none: Rig's main takes
-// no envp, and Basic reads the environment wide, through
-// GetEnvironmentVariableW). The narrow argv failing (memory) ends the
-// program at once, as there; so does the narrow environment failing,
-// which is Rig's own choice: Visual Studio's start-up ignores that result
-// and goes on without it. Then the C objects' initialisers, first those
-// that can fail (.CRT$XI*), then the rest (.CRT$XC*): after all of the
-// above, so that they may use the whole of C's library, and so that what
-// one changes, the printf options say (windows_wide.c), stays changed. One
-// that fails ends the program at once with status 255, no exit handler run,
-// as there. Then main, with the arguments in UTF-8 when they can be had,
-// and the narrow ones as given when they can't; and exit with main's
-// result, which runs the exit handlers, then the C objects' destructors,
-// and flushes C's streams. A program's own procedure named mainCRTStartup
-// is the program's alone (tests/run/own_start_names): Rig's procedures
-// aren't visible to the linker by their names.
+// Studio's start-up does for a console program, in this order: first the
+// stack protector's cookie (windows_gs.c), when Windows' loader hasn't set
+// it, before any function that checks it is called (the start-up itself
+// checks none, compiled without the protector as the whole runtime is,
+// build.bat, so its frame holds no copy the change would smash); the
+// printf and scanf families' options, set to a C program's defaults; the
+// app type, which says where the C runtime's own error messages go; the
+// narrow argv, which C code reads as __argv; and the narrow environment,
+// which getenv reads (main gets none: Rig's main takes no envp, and Basic
+// reads the environment wide, through GetEnvironmentVariableW). The narrow
+// argv failing (memory) ends the program at once, as there; so does the
+// narrow environment failing, which is Rig's own choice: Visual Studio's
+// start-up ignores that result and goes on without it. Then the exit
+// handler that runs the C objects' destructors (run_destructors), Rig's
+// own choice too, as on Linux: Visual Studio's start-up runs none in a
+// program that uses the C runtime's DLL. Failing to register it (memory)
+// ends the program at once as well. Then the C objects' initialisers,
+// first those that can fail (.CRT$XI*), then the rest (.CRT$XC*): after
+// all of the above, so that they may use the whole of C's library, and so
+// that what one changes, the printf options say (windows_wide.c), stays
+// changed. One that fails ends the program at once with status 255, no
+// exit handler run, as there. Then main, with the arguments in UTF-8 when
+// they can be had, and the narrow ones as given when they can't; and exit
+// with main's result, which runs the exit handlers, then the C objects'
+// destructors, and flushes C's streams. A program's own procedure named
+// mainCRTStartup is the program's alone (tests/run/own_start_names): Rig's
+// procedures aren't visible to the linker by their names.
 //
 // The initialisers, main and exit run inside the C runtime's exception
 // filter, _seh_filter_exe, as there: a hardware exception, an access
