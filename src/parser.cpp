@@ -3139,8 +3139,8 @@ static Ast_Block *parse_block_rest(Parser *p, Token *open) {
     parse_statements(p, block, false, indent, close_column(p, indent));
     // A block never closed ends at the token the top level resumes at,
     // which is the top level's, and one whose '}' is missing before an else
-    // at the else, the if's: no '}' is read, and its range ends with its
-    // last statement.
+    // at the else: no '}' is read, and its range ends with its last
+    // statement.
     block->end = peek(p)->pos;
     if (p->resume < 0 && peek(p)->kind == TOKEN_RBRACE) advance(p);
     finish(p, block);
@@ -3949,13 +3949,14 @@ static bool block_ends_at_else(Parser *p, bool in_case, s32 indent) {
 // one, it ends there too, with no '}' to read: every block it's in ends
 // there, each of them kept, up to the body, whose procedure is kept, and
 // the top level resumes there. It ends with no '}' read too, its '}'
-// forgotten, before an if's else in an if's block, a 'case' in a block
-// inside a switch's case, or, in a body whose '}' is missing, a line left
-// of `column`, the column of the block's first statement that begins a
-// line (0 until then, or a case's 'case' column when its first statement
-// is on its line), and at or left of `indent`, the column its '{' line
-// begins at (0 for none), each said below. `close` is the column its '}'
-// goes in (close_column; 0 when not known), for a statement that fails.
+// forgotten, before an else in a then block, or in a block or a case inside
+// one, that shows it was (block_ends_at_else), a 'case' in a block inside a
+// switch's case, or, in a body whose '}' is missing, a line left of
+// `column`, the column of the block's first statement that begins a line
+// (0 until then, or a case's 'case' column when its first statement is on
+// its line), and at or left of `indent`, the column its '{' line begins at
+// (0 for none), each said below. `close` is the column its '}' goes in
+// (close_column; 0 when not known), for a statement that fails.
 static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 indent, s32 close, s32 column) {
     s64 run = -1;                  // where the run of column-1 declarations up to here starts, or -1
     s64 run_statements = 0;        // the block's statements before the run

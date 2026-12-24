@@ -7771,9 +7771,11 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
 
 TEST(body_recovery_ends_a_then_block_at_an_else) {
     // An else where a statement starts, in an if's then block, is that
-    // block's '}' forgotten: "expected '}'" there, once, and the block ends
-    // there, as does each block it's in up to the if's, which takes the
-    // else. Anywhere else, an else is the statement's mistake.
+    // block's '}' forgotten when the '}'s after it are too few, or when it
+    // begins its line at or left of the block's column: "expected '}'" there,
+    // once, and the block ends there, as does each block it's in up to the
+    // if's, which takes the else. Any other else is the statement's mistake
+    // (body_recovery_counts_the_closes_before_an_else).
     Arena a = arena_make();
     String errors;
     CHECK_STR(body_dump(&a, "if n > 0 {\n        g();\n    else {\n        h();\n    }\n    y := 2;", &errors),
