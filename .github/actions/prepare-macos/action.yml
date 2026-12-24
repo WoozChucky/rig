@@ -1,7 +1,7 @@
-# What each job that runs on a Mac needs before it builds, ci.yml's two and
-# release.yml's one: LLVM, mbedTLS's objects, raylib's libraries, and a
-# system whose debugger tests can run. prepare is its counterpart for the
-# Linux jobs. With the caches warm this takes seconds.
+# What release.yml's macos job needs before it builds: LLVM, mbedTLS's
+# objects, raylib's libraries, and a system whose debugger tests can run.
+# prepare is its counterpart for the Linux jobs. With the caches warm this
+# takes seconds.
 name: prepare-macos
 description: LLVM, mbedTLS, raylib and developer mode, on a macOS runner
 runs:
