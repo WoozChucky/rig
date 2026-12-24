@@ -1343,9 +1343,15 @@ static bool os_process_ending() {
 }
 
 // longjmp unwinds the frames it leaves only when the buffer names the frame
-// that set it; without one it puts the registers back and goes there.
+// that set it; without one it puts the registers back and goes there. The
+// stack the system believes the thread is on stays the same, so a fiber's
+// can't be left: back on the thread's own, the stack couldn't grow.
 void os_leave_c_call(jmp_buf at) {
     if (os_process_ending()) return;
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    ULONG_PTR back = ((_JUMP_BUFFER *)at)->Rsp;
+    if (back < low || back >= high) return;
     os_add_exit_handler_again();
     os_c_left_by = GetCurrentThreadId();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);

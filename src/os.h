@@ -421,8 +421,8 @@ void os_note_signals();
 // would run the C's exception handlers. On Linux and macOS the signals
 // blocked are os_note_signals's again: the C may have been a signal's
 // handler, which runs with that signal blocked. Returns only when it can't
-// go back: on Windows, once the process is ending and its DLLs are being
-// told, when no other thread runs.
+// go back, on Windows alone: once the process is ending and its DLLs are
+// being told, when no other thread runs, and on a fiber's stack.
 void os_leave_c_call(jmp_buf at);
 
 // Ends the process with `status` when os_leave_c_call has gone back once,

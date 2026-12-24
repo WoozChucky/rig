@@ -4538,6 +4538,21 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      4, nullptr},
     // Windows has three crash hooks: calls_then_crash comes to abort's, and
     // these two to the others.
+    // A fiber runs on this thread, in a call of the run's, but on a stack of
+    // its own, which can't be left for the thread's.
+    {"calls_on_a_fiber", "C that calls a Rig procedure on a fiber ends rig with an error",
+     "ConvertThreadToFiber :: (data: *void) -> *void #foreign libc;\n"
+     "CreateFiber :: (stack: u64, start: u64, data: *void) -> *void #foreign libc;\n"
+     "SwitchToFiber :: (fiber: *void) #foreign libc;\n"
+     "ends :: () -> int {\n"
+     "    printf(\"kept\\n\");\n"
+     "    ConvertThreadToFiber(null);\n"
+     "    SwitchToFiber(CreateFiber(0, address(), null));\n"
+     "    return 1;\n"
+     "}\n"
+     "FIRST :: #run ends();\n"
+     "main :: () {}\n",
+     nullptr, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
     {"calls_then_faults", "a fault on a thread C made ends rig after C was left with a file locked",
      "strlen :: (text: *u8) -> u64 #foreign libc;\n"
      C_CALLS_RIG_LEAVES_LOCKED(".build/tests/c-link/calls_then_faults.txt")
