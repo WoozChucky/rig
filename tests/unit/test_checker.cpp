@@ -7224,7 +7224,7 @@ TEST(the_decider_and_the_checker_share_an_enum) {
     arena_free(&a);
     // An enum a top-level #if's branch declares is used as any of its
     // names, from main, but can't decide another top-level #if, whether
-    // its branch was taken or not (branch_declares).
+    // its branch was taken or not (check_in_a_branch).
     Arena b = arena_make();
     CHECK_STR(check_loaded(&b,
                            "#if OS == .WINDOWS || OS == .LINUX { E :: enum { A; B; } }\n"

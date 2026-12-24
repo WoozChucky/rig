@@ -65,6 +65,45 @@ struct Lost_Name {
     s64 scope;    // the scope (an index of Checker.scopes) it would be declared in
 };
 
+// Where a declaration a top-level #if gives is, in the order
+// check_in_a_branch looks: among the procedures, the globals or the loads
+// that joined the top level since the decider's base, or written in a branch.
+enum Branch_Name_Place {
+    BRANCH_NAME_PROC,
+    BRANCH_NAME_GLOBAL,
+    BRANCH_NAME_LOAD,
+    BRANCH_NAME_WRITTEN,
+    BRANCH_NAME_PLACE_COUNT,
+};
+
+// A declaration of a name, and the index in Branch_Names.declarations of
+// the next one of the same name and place, -1 after the last.
+struct Branch_Declaration {
+    Ast *decl;
+    s32 next;
+};
+
+// The first and the last declaration of a name in one place.
+struct Branch_Declarations {
+    s32 first;
+    s32 last;
+};
+
+// A decider's index of the names the top-level #ifs declare, so a name a
+// condition misses isn't looked for in every branch of every #if each time.
+// It's empty until the first such name, and brought up to date before each
+// look (index_branches), as a taken branch may have added declarations or
+// loaded files with more #ifs since: the tree's lists only grow while there
+// is a decider. The keys are the names in the tree, which outlives it.
+struct Branch_Names {
+    Table<Branch_Declarations> places[BRANCH_NAME_PLACE_COUNT];
+    Array<Branch_Declaration> declarations;
+    s64 procs;    // how many of file->procs, file->globals, file->loads and
+    s64 globals;  // file->ifs were looked through: the first three start at
+    s64 loads;    // the base's counts, as its declarations are in no branch
+    s64 ifs;
+};
+
 struct Checker {
     Arena *arena;
     Diagnostics *diag;
@@ -162,12 +201,10 @@ struct Checker {
                                  // conditions only, knowing the base's names alone, and refuses any
                                  // #run they reach (check_run) and any name a top-level #if's branch
                                  // declares (check_in_a_branch)
-    s64 base_procs;              // a decider's: file->procs.count, file->globals.count and
-    s64 base_globals;            // file->loads.count when it was made, the base; what's added after
-    s64 base_loads;              // them joined through a branch
     s64 base_files;              // a decider's: how many files were read when it was made, those outside
                                  // every #if; a file numbered from here on was read by a branch's
                                  // #load or #import, or by a file one of those read
+    Branch_Names branch_names;   // a decider's: the names the branches declare (check_in_a_branch)
     Type *type_info_type;        // Preload's Type_Info (spec 3.16): what type_info(T) points at; null
                                  // without Preload (checker.cpp's declare_top_level finds both)
     Type *any_type;              // Preload's Any (spec 3.16): what every value converts to; null
@@ -492,7 +529,8 @@ bool check_reached_body(Checker *c, Ast_Proc *proc, Position at);
 // 2.14). If so, "'NAME' is declared in a top-level #if, so it can't decide
 // another top-level #if" at `at`, missing file or not (the name is known to
 // be declared), and true. A name in a file not read yet is neither, and
-// stays unknown. The callers, which report a name declared nowhere, ask
+// stays unknown. The names are looked up in the decider's index
+// (Branch_Names). The callers, which report a name declared nowhere, ask
 // this first (but for a built-in type's name, which means the built-in
 // type).
 bool check_in_a_branch(Checker *c, String name, Position at);

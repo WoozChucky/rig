@@ -457,7 +457,7 @@ static bool dynamic_word_names(String word, String scope, String name) {
 // #if of the files read, taken or not (a branch not taken declares it for
 // another system), at any depth: so one command line, or one build
 // program's dynamic names, serves every system.
-// The branches are walked as checker.cpp's check_in_a_branch walks them,
+// The branches are walked as checker.cpp's index_branches walks them,
 // the nested #ifs through a worklist and an else #if chain along a loop. A
 // file only a branch not taken would load isn't read, so what it declares
 // isn't known.

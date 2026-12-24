@@ -2506,6 +2506,67 @@ TEST(if_condition_cant_see_a_name_in_an_if_of_a_file_a_branch_reads) {
     arena_free(&a);
 }
 
+TEST(if_condition_sees_what_joined_since_the_last_unknown_name) {
+    // The names the branches declare are indexed at the first name a
+    // condition misses, X here, before OWN and LATE join the top level and
+    // before w.rig, with an #if of its own, is read. The later misses find
+    // them all the same.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_sees_what_joined_since_the_last_unknown_name");
+    write_source(&a, dir, "w.rig", "LATE :: true;\n#if false { LATER :: 1; }\n");
+    Diagnostics d = {};
+    Ast_File *tree = load_text(&a, &d, dir,
+                               "#if X { }\n"
+                               "#if true { OWN :: true; #load \"w.rig\"; }\n"
+                               "#if OWN { }\n"
+                               "#if LATE { }\n"
+                               "#if LATER { }\n",
+                               SYSTEM_NONE);
+    CHECK_STR(messages(&a, &d),
+              "1:5: unknown identifier 'X'\n"
+              "3:5: 'OWN' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "4:5: 'LATE' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"
+              "5:5: 'LATER' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    CHECK(tree->lost_a_file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
+TEST(if_condition_name_declared_twice_in_branches) {
+    // Two branches declare the name. H: h1.rig's is its #scope_file's, which
+    // main doesn't see, so h2.rig's is the one that counts, and without it H
+    // is unknown. N: main sees both, and the message is the procedure's, as
+    // the procedures are looked through first, though the constant joined
+    // before it.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_name_declared_twice_in_branches");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir))));
+    write_source(&a, dir, "modules/m/module.rig", "N :: 1;\n");
+    write_source(&a, dir, "p.rig", "N :: () {}\n");
+    write_source(&a, dir, "h1.rig", "#scope_file\n#if true { H :: 1; }\n");
+    write_source(&a, dir, "h2.rig", "#if false { H :: 1; }\n");
+    struct Case {
+        const char *text;
+        const char *message;
+    };
+    const Case cases[] = {
+        {"#load \"h1.rig\";\n#load \"h2.rig\";\n#if H > 0 { }\n",
+         "3:5: 'H' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"#load \"h1.rig\";\n#if H > 0 { }\n", "2:5: unknown identifier 'H'\n"},
+        {"#if true { #import \"m\"; #load \"p.rig\"; }\n#if N { }\n",
+         "2:5: 'N' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"},
+    };
+    for (const Case &k : cases) {
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, k.text, SYSTEM_NONE);
+        CHECK_STR(messages(&a, &d), k.message);
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 TEST(if_condition_cant_see_a_file_not_read_yet) {
     // A file a later taken branch loads isn't read when an earlier #if is
     // decided, so a name only it declares is unknown there, and that #if
