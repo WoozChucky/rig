@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- A program with no C keeps its behaviour, its two DLLs, and its size but for 1 KB at most.
+- A program with no C keeps its behaviour, its two DLLs, and its size but for 1 KB at most, measured on Fact 16's programs.
 - No new test needs Visual Studio or a Windows SDK header. (`sdk_stdio_test`, which is there today, includes `stdio.h`.)
 - Linux's and macOS's runtime and link line don't change, nor does Windows' link line.
 - `build.bat` and `scripts/get_llvm.bat` keep their CRLF line ends.
@@ -50,7 +50,7 @@
 12. **Ways to link**, each with and without `--optimize`: `rig build --link` of `.obj` and `.lib` files, a `#library`'s static file, and `rig test`, which runs a constructor once for the run. The order is the link line's. A static library's member that nothing uses isn't linked, so its constructor doesn't run, as on Linux.
 13. **DLLs.** One that clang links with VS's libraries, `/MD` or `/MT`, has VS's start-up: its constructor runs when a `#run` loads it and again in the program, on main and with the prototype. One linked `/dll /noentry` with `rig_runtime.lib` has no start-up and runs none, on both. On Linux a `.so`'s constructor runs in both places.
 14. **Rig's globals are data.** Their values are in the object's `.data`. Their symbols and the procedures' are local, `main` aside, so C can't name them, and no Rig code runs before `main`.
-15. **Rig does nothing at exit itself:** no `atexit` in `src` or `modules`. `main` returns to the start-up, which calls `exit`.
+15. **A Rig program does nothing at exit itself:** nothing in `modules` or in the code Rig generates calls `atexit`. (The compiler itself registers one, in `src/diag.cpp`; it isn't linked with Rig's runtime.) `main` returns to the start-up, which calls `exit`, as a failed runtime check does.
 16. **Cost**, both compilers installed at paths of the same length:
 
     | Program | main | prototype |
@@ -59,6 +59,8 @@
     | the same, `--optimize` | 33,280 | 33,792 |
     | empty `main` | 34,304 | 34,816 |
     | the same, `--optimize` | 6,144 | 7,168 |
+
+    The content grows by about 320 bytes: 176 of code, 76 of imports, 24 of unwind tables, 48 of markers. The file grows by the sections' padding to 512: the new `.CRT` section always takes 512, and `.text`, `.rdata` or `.pdata` 512 more when what is added crosses a boundary. So the figures shift with the program's path, which the file holds: at a longer one the four grew by 512, 1,024, 1,024 and 1,024. A program where two sections cross a boundary at once would grow by 1,536.
 
     The DLLs are the same two. Two names more are imported, `_initterm` and `_initterm_e`. A run takes about 7 ms before and after; the difference is noise.
 
@@ -76,7 +78,7 @@
 ## Limits
 
 - **C that worked around the gap runs its initialisers twice** when it defines its own markers and walks them: once by the start-up, once by itself (seen). With VS such C doesn't link (`duplicate symbol: __xc_a`).
-- A DLL linked `/noentry` with `rig_runtime.lib` still runs none. When its C asks for a wide specifier symbol it now links, where it stopped before. Its options start at 0, so it reads `%s` the ISO way whichever it asked for.
+- A DLL linked `/noentry` with `rig_runtime.lib` still runs none. When its C asks for the legacy symbol it now links, where it stopped before. The ISO object also names `__local_stdio_printf_options` and `__local_stdio_scanf_options`, so such a DLL links only when its own C defines both; otherwise the link takes the start-up's object and stops, as for any C that needs that object (spec 10.6, the DLL paragraph). Its options start at 0, so it reads `%s` the ISO way whichever it asked for.
 - `.CRT$XP*`, VS's "pre-terminators", isn't walked. No compiler puts anything there.
 - C++ that needs its runtime (exceptions, `_Init_thread_*`, constructors of thread-locals) doesn't link, as before.
 
@@ -96,8 +98,8 @@
 - Modify: `runtime/windows.c`, `build.bat`, `src/link.cpp` (a comment), `docs/rig-spec.md`, `site/features.md`
 - Test: `tests/runner.cpp`
 
-- [ ] **Step 1: Write the tests** in `tests/runner.cpp`. First move `build_c_link_program` and `c_link_program_prints` before the first `#ifdef _WIN32` that follows `link_for_rig_test_test`.
-  - `initialisers_test`, on every system: an object with a constructor that fills a table and a destructor, and a static library with both. Expected output:
+- [ ] **Step 1: Write the tests** in `tests/runner.cpp`. First move `build_c_link_program` and `c_link_program_prints` before the first `#ifdef _WIN32` that follows `link_for_rig_test_test`, with `EXE` for `.exe`. Add each test to `main`'s list, the file's header comment, and the list of users above `c_link_file`.
+  - `initialisers_test`, on every system, "a C object's constructors run before main, and its destructors after the exit handlers": an object with a constructor that fills a table and a destructor, and a static library with both. Expected output:
 
 ```text
 constructor one
@@ -108,7 +110,7 @@ destructor two
 destructor one
 ```
 
-  - `initialiser_ends_test`, Windows, one program run five times. Its `.CRT$XIU` initialiser reads the case from `__argv`:
+  - `initialiser_ends_test`, Windows, "a C object's initialiser that fails, exits or faults ends the program as C's start-up does", one program run five times. Its `.CRT$XIU` initialiser reads the case from `__argv`:
 
 | Argument | Output, a line each | Status |
 |---|---|---|
@@ -119,7 +121,45 @@ destructor one
 | `fault_at_exit` | `first: fault_at_exit`, `constructor 101`, `constructor`, `main`, `exit handler`, `destructor`, `caught 11` | 4 |
 
 - [ ] **Step 2: Run them:** `bin/run-tests --only "constructors run"`, `bin/run-tests --only "initialiser that"`. On Windows both fail with main's runtime: `stdout line 1: expected "constructor one", got "main: 0 0"` and `ok line 1: expected "first: ok", got "main"`. On Linux the first passes.
-- [ ] **Step 3: Change `runtime/windows.c`.** The markers and `run_destructors` go before the entry point (their comments are in the diff). The start-up's end becomes:
+- [ ] **Step 3: Change `runtime/windows.c`.** Declare the two functions with the Universal C Runtime's others:
+
+```c
+typedef int (*Fallible_Initialiser)(void);
+typedef void (*Initialiser)(void);
+int _initterm_e(const Fallible_Initialiser *first, const Fallible_Initialiser *last);
+void _initterm(const Initialiser *first, const Initialiser *last);
+```
+
+  The markers and `run_destructors` go before the entry point. Their comments say what the sections are and who fills them, why the markers bound the arrays and are static, the destructors' order, and what the empty `__asm__` is for (Review Focus 3):
+
+```c
+#pragma section(".CRT$XIA", read)
+#pragma section(".CRT$XIZ", read)
+#pragma section(".CRT$XCA", read)
+#pragma section(".CRT$XCZ", read)
+#pragma section(".CRT$XTA", read)
+#pragma section(".CRT$XTZ", read)
+__declspec(allocate(".CRT$XIA")) static const Fallible_Initialiser fallible_initialisers_start = 0;
+__declspec(allocate(".CRT$XIZ")) static const Fallible_Initialiser fallible_initialisers_end = 0;
+__declspec(allocate(".CRT$XCA")) static const Initialiser initialisers_start = 0;
+__declspec(allocate(".CRT$XCZ")) static const Initialiser initialisers_end = 0;
+__declspec(allocate(".CRT$XTA")) static const Initialiser destructors_start = 0;
+__declspec(allocate(".CRT$XTZ")) static const Initialiser destructors_end = 0;
+
+#define INITIALISER_FAILED 255
+
+static void run_destructors(void) {
+    const Initialiser *first = &destructors_start;
+    const Initialiser *next = &destructors_end;
+    __asm__("" : "+r"(first), "+r"(next));
+    while (next != first) {
+        next--;
+        if (*next) (*next)();
+    }
+}
+```
+
+  The start-up's end becomes:
 
 ```c
     if (_crt_atexit(run_destructors) != 0) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
@@ -130,9 +170,9 @@ destructor one
     } __except (_seh_filter_exe(_exception_code(), _exception_info())) {
 ```
 
-- [ ] **Step 4: Add `-fasynchronous-unwind-tables`** to `windows.c`'s line in `build.bat`, and say why in the comment above.
+- [ ] **Step 4: Add `-fasynchronous-unwind-tables`** to `windows.c`'s line in `build.bat`, and say why in the comment above. The comments that say what the start-up does gain the initialisers: `windows.c`'s header and the one above `mainCRTStartup`, `build.bat`'s above the runtime, and `src/link.cpp`'s above the runtime's libraries.
 - [ ] **Step 5: Build and run the two tests.** Expected: `PASS`, `1 passed, 0 failed` each.
-- [ ] **Step 6: Edit the spec** (below) and `site/features.md`'s C interop entry: the C's constructors run before `main`, and its destructors as the program exits, on every system.
+- [ ] **Step 6: Edit the spec** (below, the parts marked Task 1) and `site/features.md`'s C interop entry: the C's constructors run before `main`, and its destructors as the program exits, on every system.
 - [ ] **Step 7: Commit:** "Run a linked C object's initialisers on Windows (#303)" (54 characters).
 
 ### Task 2: The two wide specifier symbols
@@ -142,12 +182,12 @@ destructor one
 - Modify: `build.bat`, `scripts/get_llvm.bat` and `CONTRIBUTING.md` (each lists the runtime's files), `runtime/windows.c` (its header comment), `docs/rig-spec.md`
 - Test: `tests/runner.cpp`
 
-- [ ] **Step 1: Write `wide_specifiers_test`**, Windows, with no header. Two C files hold only the header's directive, `#pragma comment(linker, "/include:__PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib")` and the legacy one. A third gives `swprintf`'s `%s` bytes that are `a` as narrow text and `ab` as wide, and has `swscanf` read `ab`, from a constructor and from `main`.
+- [ ] **Step 1: Write `wide_specifiers_test`**, Windows, "C may choose what a wide format's %s is, for the whole program", with no header. Two C files hold only the header's directive, `#pragma comment(linker, "/include:__PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib")` and the legacy one. A third gives `swprintf`'s `%s` bytes that are `a` as narrow text and `ab` as wide, and has `swscanf` read `ab`, from a constructor and from `main`.
   - ISO: `constructor: printf a, scanf narrow`, `main: printf a, scanf narrow`.
   - Legacy: `constructor: printf ab, scanf wide`, `main: printf ab, scanf wide`.
   - Both: the build fails, its stderr holding `/failifmismatch: mismatch detected for '_CRT_STDIO_ISO_WIDE_SPECIFIERS'`.
 - [ ] **Step 2: Run it:** `bin/run-tests --only "wide format"`. Expected: fails with `iso: rig build exited with 1`, `undefined symbol: __PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib`.
-- [ ] **Step 3: Write `runtime/windows_wide.c`**, compiled twice, with `RIG_WIDE_ISO` and `RIG_WIDE_LEGACY`. The first is:
+- [ ] **Step 3: Write `runtime/windows_wide.c`**, compiled twice, with `RIG_WIDE_ISO` and `RIG_WIDE_LEGACY`, an `#error` with neither. The first is below, after its declarations of the two options functions and `windows.c`'s two `LEGACY_WIDE_SPECIFIERS` constants:
 
 ```c
 #pragma comment(linker, "/failifmismatch:_CRT_STDIO_ISO_WIDE_SPECIFIERS=1")
@@ -162,19 +202,19 @@ __declspec(allocate(".CRT$XIC")) __attribute__((used)) static int (*const initia
 ```
 
   The second is the directive with `=0` and the symbol alone.
-- [ ] **Step 4: Compile both in `build.bat`** and add them to `rig_runtime.lib`.
+- [ ] **Step 4: Compile both in `build.bat`** and add them to `rig_runtime.lib`. Name the file in the lists of the runtime's files (`build.bat`'s comment, `scripts/get_llvm.bat`, `CONTRIBUTING.md`, `windows.c`'s header), and edit the spec (below, the parts marked Task 2).
 - [ ] **Step 5: Build and run the test.** Expected: `PASS`.
 - [ ] **Step 6: Run both suites**, debug and release on Windows, debug on Linux.
 - [ ] **Step 7: Commit:** "Link C that chooses a wide format's %s (#303)" (45 characters).
 
-## The spec's text (10.6; whole in the diff)
+## The spec's text (10.6)
 
-- **`mainCRTStartup`'s bullet:** it runs the C objects' initialisers before `main`, inside the filter, and the destructors within `exit`.
-- **A new bullet, the initialisers and destructors:** the sections, the order, status 255, `exit` in one, when the destructors run, and that a static library's object must be used to be linked.
-- **A new bullet, the two symbols:** what each does, that the choice is the whole program's, and the mismatch error.
-- **The DLL paragraph:** nothing runs the initialisers of a DLL linked `/noentry`, and one built with Visual Studio's libraries has their start-up.
-- **C built against the Windows SDK's headers:** "Two things such C may ask for" becomes one, the POSIX names. The sentences saying an initialiser is never run go.
-- **The list of the runtime's files** gains `runtime/windows_wide.c`.
+- **`mainCRTStartup`'s bullet** (Task 1): it runs the C objects' initialisers before `main`, inside the filter, and the destructors within `exit`.
+- **A new bullet, the initialisers and destructors** (Task 1): the sections, the order, status 255, `exit` in one, when the destructors run, and that a static library's object must be used to be linked.
+- **A new bullet, the two symbols** (Task 2): what each does, that the choice is the whole program's, and the mismatch error.
+- **The DLL paragraph** (Task 1): nothing runs the initialisers of a DLL linked `/noentry`, and one built with Visual Studio's libraries has their start-up.
+- **C built against the Windows SDK's headers:** the sentences saying an initialiser is never run go (Task 1). "Two things such C may ask for" becomes one, the POSIX names (Task 2).
+- **The list of the runtime's files** (Task 2) gains `runtime/windows_wide.c`.
 
 ## Release note
 
