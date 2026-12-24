@@ -26,6 +26,7 @@
 3. **The compiler works on a thread of its own** (`os_run_on_stack`), while the main thread waits with the crash signals blocked. A signal sent to the whole process, an alarm's among them, goes to the main thread on Linux, not to the one in the C call.
 4. **`exit` holds a lock while it runs handlers**, in glibc (seen with 2.43) and in the Universal C Runtime. A thread that leaves `exit` with `longjmp` keeps it, and the main thread's own `exit` then waits for ever. The first prototype hung there on both systems.
 5. **Windows' `longjmp` unwinds** the frames it leaves when its buffer names a frame. Out of a window procedure, or out of a handler `exit` runs, that ends the process (`0xC000041D`, `0xC0000409`). With `Frame` set to 0 it only puts the registers back, and both work.
+6. **A stream's lock belongs to the thread that took it.** C left in the middle of a stream's function (a `SIGSEGV` handler that is a Rig procedure, then `fwrite` from a bad address) leaves the stream locked by the compiler's working thread, which can still use it. Any other thread that flushes it, with `fflush(nullptr)` or in `exit`, waits for ever, after the working thread has ended too. Seen with glibc 2.43 and the Universal C Runtime.
 
 ## The designs
 
@@ -47,7 +48,7 @@
 2. **During a call of C, the run fails at that call.** It may be a later call than the one that gave C the procedure. Everything after is as for any failed run.
 3. **The jump unwinds nothing**, on every system (Fact 5).
 4. **The signal mask is put back** to what it was when the run started, since a signal's handler runs with that signal blocked. It is read once a run, not once a call, as reading it is a system call.
-5. **After a jump, rig ends without `exit`** (`os_end_if_c_was_left`): it flushes C's streams, then `_exit` or `TerminateProcess` (Fact 4; the Universal C Runtime's `_Exit` takes the same lock).
+5. **After a jump, rig ends without `exit`** (`os_end_if_c_was_left`): `_exit` or `TerminateProcess` (Fact 4; the Universal C Runtime's `_Exit` takes the same lock). C's streams are flushed before that by the working thread, as its last act in `os_run_on_stack`, and not by the main thread, which could wait for ever (Fact 6; the prototype flushed them in `main`, and hung).
 6. **Outside a call of C, the process ends** with status 1 and one line: `rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; a Rig procedure can't be passed to C at compile time, for now`. This is a thread C made, a signal while Rig code runs or on another thread, and a handler that runs as the process ends. No call is to blame, and the interpreter can't be left at any instruction. Diagnostics not printed yet are lost, since another thread may be changing them.
 7. **The message has no procedure name.** The address tells which it was, but the refusal doesn't name one either (see **Settled**).
 8. **Reading through the pointer now works**, giving code bytes, as in a built program. Writing through it still crashes, as there.
@@ -69,6 +70,7 @@ Each case as a program under `unit-tests --interpret` and as a `#run` under `rig
 | `atexit`, then `exit(3)` in the run (both) | crash | fails at `exit` |
 | The same, the handler registered by a DLL (Windows) | crash | the line: DLLs are told once the other threads are gone |
 | A `SIGSEGV` handler, then C faults (Linux) | crash | fails at the call |
+| The same, C faulting in `fwrite`, the stream locked (both; a vectored exception handler on Windows) | crash | fails at the call (the prototype hung as rig ended) |
 | C calls null or `0x1234560` (both) | crash | the same crash |
 | C reads through the pointer (both) | crash | reads a byte |
 | C writes through it (both) | crash | the same crash |
@@ -76,6 +78,8 @@ Each case as a program under `unit-tests --interpret` and as a `#run` under `rig
 | `rig lsp-check` (Linux) | no answer | the index with the error; none for "the line" |
 
 ## Checked with the prototype
+
+The prototype differs from this plan in one thing: it flushes C's streams on the main thread (decision 5). With the flush moved as this plan says, the `fwrite` case, the new tests and the crash hook's passed on Linux (release). On Windows only a C program that leaves `fwrite` the same way was tried.
 
 - **Suites**, debug and release: Windows 2223 unit tests and 3848 of `run-tests`, Linux 2207 and 3827, none failed.
 - **200 runs of each case, interpreted and in a `#run`**, release builds: every run ended as the table says, with no hang and no crash. Windows: 9 cases. Linux: 17, among them a thread sending the interpreter's thread a signal every 0.3 ms while C calls `malloc` and `free`. 20 runs of most of them in debug builds, the same.
@@ -86,6 +90,7 @@ Each case as a program under `unit-tests --interpret` and as a `#run` under `rig
 
 ## Limits
 
+- A thread C made that waits for input holds stdin's lock, so the last flush waits for it, as `exit`'s does in glibc.
 - **A lock the C left holds stays held.** If a later `#run` calls the same library and it waits for that lock, rig hangs, without having printed the first error (seen with a library that calls back with its mutex locked). A built program that leaves a callback with `longjmp` hangs the same way.
 - A signal that comes inside C's `malloc` could leave `malloc`'s lock held in the same way. It didn't happen in the runs above.
 - Each window procedure left stays on the system's stack for the thread. After 31 in one process, `CreateWindowExA` gave null.
@@ -96,8 +101,8 @@ Each case as a program under `unit-tests --interpret` and as a `#run` under `rig
 
 1. `interp_c_call` is null whenever this thread isn't in the thunk: after a return, after a jump, and on other threads. No test in the suites covers a signal on the interpreter's thread while Rig code runs.
 2. No local of `interp_call_c` that changes after `_setjmp` is read after the jump (`apart` is set before it).
-3. `os_end_with` runs in a signal's handler: only `fflush(stdout)`, `write`, `_exit`. `fflush(nullptr)` would wait for ever while another thread reads stdin.
-4. Both `main`s call `os_end_if_c_was_left` last.
+3. `os_end_with` runs in a signal's handler: only `fflush(stdout)`, `write`, `_exit`, and `ftrylockfile(stdout)` once C was left, as the working thread may hold stdout's lock for good (Fact 6). `fflush(nullptr)` would wait for ever while another thread reads stdin.
+4. Both `main`s call `os_end_if_c_was_left` last, and after a jump nothing but the working thread flushes a stream without asking first.
 5. The 65,536 in the assembly and `THUNK_ENTRIES` agree (the test calls the last entry).
 
 ## What a Mac must run
@@ -132,7 +137,7 @@ From knowledge of the system, not tested: the design needs no fault address, no 
   - `tests/errors/run_c_calls_rig`: `FIRST :: #run sorted();` does the same, `FIVE :: #run abs(-5);` works after it, and `wrong: bool = FIVE;` is an error. `.err`: `16:10: error: #run failed: runtime error: ...` with the frames `in sorted (...:12:5)` and `in #run (...:16:10)`, then `18:15: error: a value of type 's32' doesn't convert to 'bool' implicitly`.
   - `interp_c_that_calls_a_rig_procedure_fails_the_call` (unit), 100 times in one interpreter: `qsort` with the address fails at the call; so does the range's last address, `interp_proc_address(in, 0) + 16 * 65535`; then a run that calls `abs` and `getpid` works.
   - `interp_a_signals_handler_that_is_a_rig_procedure` (unit, not Windows), twice: `sigaction` for SIGUSR1 with SIGUSR2 in its mask, then `raise`, fails at `raise`, and neither signal is blocked after. The test puts back SIGUSR1's action.
-  - `interpret_mode_c_calls_a_rig_procedure_outside_a_call` (unit), with the address as a `u64`: a thread (`pthread_create`, `CreateThread`) and `atexit` each give `kept`, decision 6's line and status 1. `atexit` then `exit(3)` gives `kept`, the runtime error at `exit`, and status 101.
+  - `interpret_mode_c_calls_a_rig_procedure_outside_a_call` (unit), with the address as a `u64`: a thread (`pthread_create`, `CreateThread`) and `atexit` each give `kept`, decision 6's line and status 1. `atexit` then `exit(3)` gives `kept`, the runtime error at `exit`, and status 101. So does a fault in C with a stream locked, at `fwrite`: the address is the handler of `SIGSEGV` (`sigaction`, the struct macOS's on macOS) or a vectored exception handler (`AddVectoredExceptionHandler(1, address())`), and the program calls `fwrite(cast(*void) 16, 1, 100, f)`, `f` being `/dev/null` or `NUL` opened to write. The prototype hangs there. `interpret_test_raw`'s limit of 60 seconds makes a hang a failure.
   - `interrupted_read_test` takes `unit_tests` too, and runs its program interpreted after the compiled run: decision 6's line alone, status 1.
 - [ ] **Step 2: Run them on main's code.** The process crashes in each, with the table's status.
 - [ ] **Step 3: Add the table** to `src/thunk.cpp`, outside its processor `#if`s:
@@ -167,12 +172,12 @@ asm("    .text\n"
 
   `interp_c_call` is a `static thread_local jmp_buf *`. `rig_c_called_rig` calls `os_leave_c_call(*interp_c_call)` when it isn't null, then `os_end_with` the line. `interp_run` calls `os_note_signals()` after `os_c_locale_for_run()`.
 
-- [ ] **Step 5: Write the four `os_` functions.**
-  - Linux and macOS: `os_leave_c_call` notes that C was left, puts the mask back, and calls `_longjmp`. `os_end_with` is `fflush(stdout)`, `write`, `_exit(1)`. `os_end_if_c_was_left` is `fflush(nullptr)`, `_exit(status)`.
-  - Windows: `os_leave_c_call` returns when `ntdll.dll`'s `RtlDllShutdownInProgress` says the process is ending, as no thread can go on then. Otherwise it sets the buffer's `Frame` to 0 and calls `longjmp`. `os_end_with` skips the flushes when the process is ending, writes with `WriteFile`, and calls `TerminateProcess`. `os_end_if_c_was_left` flushes both runtimes' streams and calls `TerminateProcess`.
+- [ ] **Step 5: Write the four `os_` functions.** On every system the thread `os_run_on_stack` starts flushes C's streams (both runtimes' on Windows) when `fn` has returned and C was left (Fact 6), so the note that C was left stands before `thread_start` in each file. `os.h` says so at `os_run_on_stack`.
+  - Linux and macOS: `os_leave_c_call` notes that C was left, puts the mask back, and calls `_longjmp`. `os_end_with` is `fflush(stdout)`, `write`, `_exit(1)`; once C was left, it flushes only when `ftrylockfile(stdout)` gives 0. `os_end_if_c_was_left` is `_exit(status)`.
+  - Windows: `os_leave_c_call` returns when `ntdll.dll`'s `RtlDllShutdownInProgress` says the process is ending, as no thread can go on then. Otherwise it sets the buffer's `Frame` to 0 and calls `longjmp`. `os_end_with` skips the flushes when the process is ending, or once C was left (a stream's lock can't be tried here, and each call of C outside the image has flushed them), writes with `WriteFile`, and calls `TerminateProcess`. `os_end_if_c_was_left` calls `TerminateProcess`.
   - `main` in `src/main.cpp` calls `os_end_if_c_was_left(status)` last, and so does `tests/unit/unit.cpp`'s `--interpret`.
 - [ ] **Step 6: Remove what nothing uses** (Interfaces). `--crash-after-two-hooks` reads address 16 instead, whose signal is SIGSEGV on macOS too. `interp_procedure_values` no longer asks whether the range was freed.
-- [ ] **Step 7: Correct the comments** that say such a call faults: `interp.h`, `interp.cpp` (`interp_call_c`), `interp_struct_arguments`' in `test_interp.cpp`, and `interrupted_read_test`'s.
+- [ ] **Step 7: Correct the comments** that say such a call faults: `interp.h`, `interp.cpp` (`interp_call_c`), `interp_struct_arguments`' in `test_interp.cpp`, and `interrupted_read_test`'s. The prototype misses three that say the range is reserved: `interp_run_steps`' in `interp.cpp` (1254), and two in `test_interp.cpp` (1512, which says C would fault on every address of it, and 1581). Wrap the lines it leaves long: two in `interp.h`, and the `<signal.h>` include's comment in `test_interp.cpp`.
 - [ ] **Step 8: Edit the spec.**
   - 10.8, **Procedure values**: the range is "of the compiler's own code". The paragraph that ends "a call of it by C faults and stops the compiler" says instead that the call of C that is running fails with the same runtime error, that C is left as `longjmp` leaves it, and what that leaves held. A new paragraph gives decision 6's line, when it comes, and that a program whose signal handler is a Rig procedure can't be tested interpreted for that reason.
   - 10.8, **Failures**: add "or calls C that calls one" after "hands C a Rig procedure".
