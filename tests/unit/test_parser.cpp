@@ -7966,6 +7966,11 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
          "        }\n    b := 3;",
          "(block (if (name x) (block (if (name y) (block) (if (name z) (block) (block (call h)))))) (var b _ (int 3)))",
          "10:5: expected '}', found identifier 'b'\n"},
+        {"if x {\n        #if A {\n        }\n            else #if B {\n            }\n        else {\n            h();\n"
+         "        }\n    b := 3;",
+         "(block (if (name x) (block (#if (name A) (block) (#if (name B) (block) (block (call h)))))) (var b _ (int "
+         "3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
         // A switch takes no else, so whichever follows its '}' is the outer's;
         // with every '}' there it's the mistake, and goes with its block.
         {"if x {\n        if n == {\n        case 1;\n        }\n    else {\n        h();\n    }\n    b := 3;",
@@ -8363,7 +8368,8 @@ TEST(strings_never_closed_give_back_their_closes) {
         CHECK_STR(lex_and_parse(&a, cases[i].text, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
-    // The '}' given back is where it's written, so its block ends there.
+    // The '}' given back is where it's written, and one byte wide, so its
+    // block ends there.
     Diagnostics d = {};
     s32 text = diag_add_file(&d, str("test.rig"), str("f :: () {\n    if x { g(\"a); }\n    b := 3;\n}\n"));
     Array<Token> tokens = lex(&d, text, &a);
@@ -8373,6 +8379,8 @@ TEST(strings_never_closed_give_back_their_closes) {
         Ast_If *branch = (Ast_If *)file->procs[0]->body->statements[0];
         CHECK_EQ(branch->then_block->end.line, 2);
         CHECK_EQ(branch->then_block->end.col, 19);
+        CHECK_EQ(branch->then_block->span_end.line, 2);
+        CHECK_EQ(branch->then_block->span_end.col, 20);
     }
     array_free(&tokens);
     diag_free(&d);

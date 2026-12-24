@@ -1868,10 +1868,10 @@ static bool else_of_an_outer_if(Parser *p, s64 first, Token *arm) {
 //
 // A switch in another's case, its '}' forgotten, takes the cases after it
 // that are the other's, and the other's '}'. Which are whose isn't known,
-// so when the '}'s after such a switch, before the next declaration only the
-// top level has, are too few to close the blocks around it, it's marked, and
-// so is each switch it's in a case of (Ast_Switch.cases_mixed): the checker
-// checks no case of theirs against the value.
+// so when the '}'s after such a switch are too few to close the blocks
+// around it (too_few_closes_in_body), it's marked, and so is each switch
+// it's in a case of (Ast_Switch.cases_mixed): the checker checks no case of
+// theirs against the value.
 //
 // The braces are one block level (MAX_DEPTH), counted at the '{' as
 // parse_block counts; each case's block is inside that level, as an if's
@@ -1966,9 +1966,7 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     // with no '}' read, as a block does (parse_block_rest), or at the
     // statement its '}' was found forgotten before.
     s->end = p->resume >= 0 || cut ? peek(p)->pos : advance(p)->pos;
-    // The top-level #ifs' branches around the body are among p->blocks, but
-    // their '}'s come after that declaration.
-    if (p->open_cases > 0 && closes_before_declaration(p) < body_blocks(p) - p->defers) p->mixed_switches++;
+    if (p->open_cases > 0 && too_few_closes_in_body(p, p->blocks - p->defers)) p->mixed_switches++;
     s->cases_mixed = p->mixed_switches > mixed;
     finish(p, s);
     for (s64 i = 0; i < s->cases.count; i++) s->cases[i]->block->end = s->end;

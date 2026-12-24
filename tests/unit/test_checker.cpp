@@ -407,6 +407,31 @@ TEST(a_switch_with_another_s_cases_says_nothing_of_them) {
                                  "main :: () {}\n#if true {\nf :: (n: int) {\n    if n == {\n    case 1;\n"
                                  "        if n == {\n        case 1;\n    case 1;\n    }\n}\ng :: () {\n}\n}\n"),
               "11:1: expected '}', found identifier 'g'\n");
+    // The body last in the branch, so no declaration comes before the branch's
+    // '}': the '}'s to the end of the file tell, an #else after them or not.
+    CHECK_STR(check_with_preload(&a,
+                                 "g :: () {}\n#if true {\nf :: (n: int, x: bool) {\n    if x {\n        if n == {\n"
+                                 "        case 1;\n            if n == {\n            case 2; g();\n"
+                                 "            case; g();\n        case;\n            g();\n        }\n    } else {\n"
+                                 "        g();\n    }\n}\n}\nmain :: () {}\n"),
+              "13:7: expected '}', found 'else'\n");
+    CHECK_STR(check_with_preload(&a,
+                                 "main :: () {}\n#if true {\nf :: (n: int) {\n    if n == {\n    case 1;\n"
+                                 "        if n == {\n        case 1;\n    case 1;\n    }\n}\n} else {\n}\n"),
+              "11:3: expected '}', found 'else'\n");
+    // A block comment never closed may hold the '}'s that are missing, so none
+    // is taken as forgotten.
+    CHECK_STR(check_with_preload(&a,
+                                 "main :: () {}\nf :: (n: int) {\n    if n == {\n    case 1;\n        if n == {\n"
+                                 "        case 1;\n        case 1;\n        }\n    /* }\n}\n"),
+              "7:14: this value already has a case at test.rig:6:14\n9:5: unterminated block comment\n");
+    // Only the two switches are marked: a later one's cases are checked.
+    CHECK_STR(check_source(&a,
+                           "main :: () {}\nf :: (n: int) {\n    if n == {\n    case 1;\n        if n == {\n"
+                           "        case 1;\n    case 1;\n    }\n}\ng :: (n: int) {\n    if n == {\n    case 1;\n"
+                           "    case 1;\n    }\n}\n"),
+              "10:1: expected '}', found identifier 'g'\n"
+              "13:10: this value already has a case at test.rig:12:10\n");
     // In a generic, whose value has no type yet.
     CHECK_STR(check_source(&a,
                            "main :: () {}\nf :: (v: $T, n: int) {\n    if v == {\n    case 1;\n        if n == {\n"

@@ -1064,11 +1064,12 @@ struct Ast_Switch : Ast {
                               // a tagged union's switch without one)
     bool covers_every_value;  // #complete, checked cleanly, every member's value has a case; or a
                               // tagged union's switch, checked cleanly, every member has a case
-    bool failed;              // the switched expression had an error, #complete was refused (not an
-                              // enum, or an enum_flags), or a #complete switch doesn't cover every
-                              // value (said), or a tagged union's switch had a mistake in a case's
-                              // value or doesn't handle every member (said): taken not to go past
-                              // (spec 6.11)
+    bool failed;              // the switched expression had an error, some of its cases may be
+                              // another switch's (cases_mixed), #complete was refused (not an enum,
+                              // or an enum_flags), or a #complete switch doesn't cover every value
+                              // (said), or a tagged union's switch had a mistake in a case's value
+                              // or doesn't handle every member (said): taken not to go past (spec
+                              // 6.11)
 };
 
 // while condition { ... }; pos is the 'while'.
