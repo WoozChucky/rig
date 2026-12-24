@@ -1359,10 +1359,15 @@ String os_error_message(Arena *a) {
 struct Thread_Start {
     void (*fn)(void *data);
     void *data;
+    // os_run_on_stack's: the signals its thread blocks while fn runs, the
+    // caller's own (thread_start). lsp_thread_start leaves it out, which
+    // would warn without the default, and its threads ignore it.
+    sigset_t mask = {};
 };
 
 static void *thread_start(void *start) {
     Thread_Start *s = (Thread_Start *)start;
+    pthread_sigmask(SIG_SETMASK, &s->mask, nullptr);
     s->fn(s->data);
     return nullptr;
 }
@@ -1373,29 +1378,30 @@ static const int os_crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}
 
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     Thread_Start start = {fn, data};
+    // A crash signal sent to the whole process, with kill, goes to a thread
+    // that doesn't block it, the main thread first, which would run the
+    // crash hook's handler (os_flush_streams_on_crash) while the new thread
+    // went on running. Blocked here while it runs, it goes to the new
+    // thread, the one doing the work, which dies of it as of a raise. They
+    // are blocked before the thread is made, since it may send one before
+    // this thread runs again. A thread starts with its creator's mask, so
+    // the new one first puts back the caller's (thread_start).
+    sigset_t crashes;
+    sigemptyset(&crashes);
+    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
+    pthread_sigmask(SIG_BLOCK, &crashes, &start.mask);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     int error = pthread_attr_setstacksize(&attributes, (size_t)stack_size);
     pthread_t thread;
     if (!error) error = pthread_create(&thread, &attributes, thread_start, &start);
     pthread_attr_destroy(&attributes);
+    if (!error) pthread_join(thread, nullptr);
+    pthread_sigmask(SIG_SETMASK, &start.mask, nullptr);
     if (error) {
         os_last_error = error;
         return false;
     }
-    // A crash signal sent to the whole process, with kill, goes to a thread
-    // that doesn't block it, the main thread first, which would run the
-    // crash hook's handler (os_flush_streams_on_crash) while the new thread
-    // went on running. Blocked here while it runs, it goes to the new
-    // thread, the one doing the work, which dies of it as of a raise. The
-    // new thread doesn't block them: it was made before, and a thread
-    // starts with its creator's mask.
-    sigset_t crashes, before;
-    sigemptyset(&crashes);
-    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
-    pthread_sigmask(SIG_BLOCK, &crashes, &before);
-    pthread_join(thread, nullptr);
-    pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return true;
 }
 
@@ -1449,10 +1455,12 @@ void os_release_inaccessible(void *p, u64 size) {
 // the work going on while it flushes, racing the flush and printing past
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks these
-// signals. A fault inside the flush ends the process with the default
-// action. The default action is put back here too: POSIX leaves it to the
-// system whether SA_RESETHAND does so for SIGILL, and macOS doesn't, so
-// the SIGILL raised here would come back to this handler, again and again.
+// signals. (On macOS, os_wait_for_parent_end's thread, in a process that
+// has one, doesn't, and may take it.) A fault inside the flush ends the
+// process with the default action. The default action is put back here too:
+// POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,
+// and macOS doesn't, so the SIGILL raised here would come back to this
+// handler, again and again.
 static void os_flush_on_signal(int crash) {
     signal(crash, SIG_DFL);
     fflush(nullptr);

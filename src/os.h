@@ -389,8 +389,9 @@ const u64 RIG_STACK_SIZE = 8 * 1024 * 1024;
 
 // Runs fn(data) on a new thread with a stack of stack_size bytes, and waits
 // for it to end. False, with nothing run, when the thread can't be made.
-// Linux: the waiting thread blocks the crash hook's signals while it waits
-// (os_flush_streams_on_crash), so one sent to the process goes to fn's.
+// Linux: the waiting thread blocks the crash hook's signals
+// (os_flush_streams_on_crash) from before the new one starts, so one sent
+// to the process goes to fn's, which runs with the caller's signal mask.
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data);
 
 // The size of the calling thread's stack, as the system reports it: the
