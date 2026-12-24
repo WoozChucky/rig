@@ -174,13 +174,14 @@ xcopy /e /i /q /y "%LLVM%\lib\clang\%LLVM_MAJOR%\include" bin\clang\include >nul
 
 rem Rig's runtime, beside rig.exe too, which rig links into every program
 rem with the two import libraries below (spec 10.6): runtime\windows.c, the
-rem start-up, with the printf and scanf families' options it sets, the
-rem stack probe and C's exit handlers; runtime\windows_stdio.c, the printf
-rem family; runtime\windows_gs.c, the stack protector that C compiled with
-rem /GS calls, compiled once for each of its parts, the macro naming the
-rem part, into objects of their own, as vcruntime.lib keeps them, so that
-rem a link takes only the parts it needs and C may bring its own cookie;
-rem and runtime\windows_tls.c, the thread-local storage that C with
+rem start-up, with the printf and scanf families' options it sets and the
+rem C objects' initialisers it runs, the stack probe and C's exit handlers;
+rem runtime\windows_stdio.c, the printf family; runtime\windows_gs.c, the
+rem stack protector that C compiled with /GS calls, compiled once for each
+rem of its parts, the macro naming the part, into objects of their own, as
+rem vcruntime.lib keeps them, so that a link takes only the parts it needs
+rem and C may bring its own cookie; and runtime\windows_tls.c, the
+rem thread-local storage that C with
 rem _Thread_local variables needs, an object of its own too. None of them
 rem names main, as the start-up's does, so a DLL can take them.
 rem Always compiled by the pinned clang, whatever CXX says, so that every
@@ -191,17 +192,19 @@ rem header, no C runtime of its own (it is the C runtime's static part), no
 rem builtin turned into a call of the C library's, and no stack protector
 rem of its own: __security_init_cookie changes the cookie while the
 rem start-up's frame, and its own, are live, so no frame of the runtime's
-rem may hold a copy of it. windows_gs.c's parts alone also have unwind
-rem information for each function (-fasynchronous-unwind-tables): its
-rem handlers run while an exception is dispatched, and an unwind that
-rem starts under one goes through its frame, as a debugger's walk of the
-rem stack does.
+rem may hold a copy of it. windows.c and windows_gs.c's parts alone also
+rem have unwind information for each function
+rem (-fasynchronous-unwind-tables): the first calls C's destructors, and an
+rem exception in one passes its frame on the way to the start-up's filter;
+rem the second's handlers run while an exception is dispatched, and an
+rem unwind that starts under one goes through its frame, as a debugger's
+rem walk of the stack does.
 rem lld-link /lib, LLVM's lib.exe, puts the objects into a static library,
 rem whose members a link takes only when it needs them.
 call :step "compiling Rig's runtime and its import libraries"
 if not exist .build\runtime mkdir .build\runtime
 set RUNTIME_FLAGS=-x c --target=x86_64-pc-windows-msvc -std=c17 -ffreestanding -fno-builtin -nostdinc -fno-stack-protector -O2 -Wall -Wextra
-"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows.c -o .build\runtime\windows.obj || exit /b 1
+"%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -c runtime\windows.c -o .build\runtime\windows.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -c runtime\windows_stdio.c -o .build\runtime\windows_stdio.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_COOKIE -c runtime\windows_gs.c -o .build\runtime\windows_gs_cookie.obj || exit /b 1
 "%LLVM%\bin\clang++.exe" %RUNTIME_FLAGS% -fasynchronous-unwind-tables -DRIG_GS_LOAD_CONFIG -c runtime\windows_gs.c -o .build\runtime\windows_gs_load_config.obj || exit /b 1
