@@ -74,19 +74,19 @@ Numbers are messages. A column-1 procedure is in each branch unless the row says
 | `else if B {`, an `else` after it | 4 | 1 |
 | a struct, an enum, a library, an operator, `#run {`, `#scope_file` or an `#if` in column 1 | 2 | 1 |
 | a constant, an alias, a global, `#import`, `#load` or `#run f();` in column 1 | 1 | 1, the same |
-| a nested column-1 `#if`; broken too | 2; 4 | 1 |
+| a nested column-1 `#if`; broken too, a procedure after it in the branch | 2; 4 | 1 |
 | an indented nested `#if`, its procedure in column 1 | 2 | 1 |
 | no condition; the error at the header's end; a `(` left open | 2 | 1 |
 | the `{` on the next line, after `x :: 1`; with an `else` | 3; 5 | 1 |
 | the same, the branch indented | 2 | 1 |
-| inside another top-level `#if`'s branch; with an `else` | 2; 5 | 1 |
+| inside another top-level `#if`'s branch; that one with an `else` declaring `f` too | 2; 4 | 1 |
 | the first line of the branch indented, the next ones not | 2 | 1 |
 | a later procedure missing its `}` | 3 | 2: the header's and that one |
 | the branch's `}` missing | 1 | 1, the same, what follows read |
-| an `else`'s `}` missing | 3 | 1, what follows read |
+| an `else`'s `}` missing, both branches declaring `f` | 3 | 1, what follows read |
 | the branch's `}` missing, a `}` too many later | 2 | 1, what is between not read (Limits) |
 | the branch's `}` missing before an unindented `else` | 4 | 4, the same |
-| a `}` too many in the branch | 3 | 2, as when indented |
+| a `}` too many in the branch, a procedure between it and the branch's own | 3 | 2, as when indented |
 | `#if h :: () -> int { return 3; }`, `#if N :: 5;` | 1 | 1, the same |
 | a good header, a broken declaration in the branch | 1 | 1, the same |
 
@@ -358,7 +358,7 @@ Expected: `if_given_up_unindented_is_one_mistake` FAILS, the first row getting `
    // and, with `body`, for that of a body's statement but an #if.
    ```
 
-4. The comments that say a top-level `#if`'s `{` is "on its line" now say it is found, or follows it: the file header (`:17`), `Parser.if_given_up` (`:147`), `missing_brace_close` (`:2129`), `parse_if_directive` (`:2398`), `declaration_after_stray_tokens` (`:5871`), `parse_top_level_declaration` (`:6109`, `:6148`), and `src/parser.h:556` ("its branch's '{' on its line (or, at the top level, beginning the next)"). `src/parser.h:591`, on where the skipping resumes in column 1, gets "(but at neither in the branches of a top-level #if given up, unless a '}' is missing)".
+4. The comments that say a top-level `#if`'s `{` is "on its line" now say it is found, or follows it: the file header (`:17`), `Parser.if_given_up` (`:147`), `missing_brace_close` (`:2129`), `parse_if_directive` (`:2398`), `declaration_after_stray_tokens` (`:5871`), `parse_top_level_declaration` (`:6109`, `:6148`), and `src/parser.h:556` ("its branch's '{' on its line (or, at the top level, beginning the next)"). `src/parser.h:591`, on where the skipping resumes in column 1, gets "(but at neither in the branches of a top-level #if given up, unless a '}' is missing)", and so does `if_in_column_1`'s comment (`src/parser.cpp:5708`), which says the same.
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -373,7 +373,7 @@ Three edits in 9.2 (`:5474`):
 
   > its branch's `{` on its line (found as a body's `#if` finds it) or beginning the next, is given up whole,
 
-- After "reported once the condition is fixed.":
+- After "the `#if` is given up as any declaration is." and before "A `}` too many in a branch closes the `#if` early." (not where the prototype has it, after "reported once the condition is fixed.": the sentence that follows there, "So is one whose branch's `{` is missing", means given up whole, and would seem to say that the declaration is read):
 
   > The skipping after an error in a top-level `#if` doesn't resume in column 1 inside its braces, as its branches may be written unindented, unless a `}` was forgotten: when the `}`s from a column-1 declaration to the end of the file are too few to close the braces open since the `#if` and every branch around it, that declaration is read.
 
