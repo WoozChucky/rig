@@ -93,8 +93,10 @@ struct Branch_Declarations {
 // condition misses isn't looked for in every branch of every #if each time.
 // It's empty until the first such name, and brought up to date before each
 // look (index_branches), as a taken branch may have added declarations or
-// loaded files with more #ifs since: the tree's lists only grow while there
-// is a decider. The keys are the names in the tree, which outlives it.
+// loaded files with more #ifs since: the tree's lists only grow until the
+// last #if is decided, and are sorted only then (load.cpp's
+// ast_sort_declarations). The keys are the names in the tree, which outlives
+// the index.
 struct Branch_Names {
     Table<Branch_Declarations> places[BRANCH_NAME_PLACE_COUNT];
     Array<Branch_Declaration> declarations;

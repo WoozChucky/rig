@@ -2549,7 +2549,8 @@ TEST(if_condition_name_declared_twice_in_branches) {
     // the one that counts, and without it H is unknown. N, at the top level
     // through one branch: main sees both, and the message is that of the
     // first procedure to join, if there is none that of the first constant,
-    // and only then a named import's, though it joined before them.
+    // then a named import's, though it joined before them, and only then that
+    // of one still in a branch.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "if_condition_name_declared_twice_in_branches");
     CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
@@ -2557,6 +2558,7 @@ TEST(if_condition_name_declared_twice_in_branches) {
     write_source(&a, dir, "modules/m/module.rig", "N :: 1;\n");
     write_source(&a, dir, "n.rig", "N :: 1;\n");
     write_source(&a, dir, "p.rig", "N :: () {}\n");
+    write_source(&a, dir, "i.rig", "N :: #import \"m\";\n");
     write_source(&a, dir, "h1.rig", "#scope_file\n#if true { H :: 1; }\n");
     write_source(&a, dir, "h2.rig", "#if false { H :: 1; }\n");
     write_source(&a, dir, "h3.rig", "#scope_file\n#if true { H :: 1; }\n");
@@ -2578,11 +2580,38 @@ TEST(if_condition_name_declared_twice_in_branches) {
          "2:5: 'N' is imported by an #import in a top-level #if, so it can't decide another top-level #if\n"},
         {"#if true { N :: #import \"m\"; #load \"n.rig\"; }\n#if N { }\n",
          "2:5: 'N' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"},
+        {"#if true { #load \"i.rig\"; }\n#if false { N :: 1; }\n#if N { }\n",
+         "3:5: 'N' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"},
     };
     for (const Case &k : cases) {
         Diagnostics d = {};
         Ast_File *tree = load_text(&a, &d, dir, k.text, SYSTEM_NONE);
         CHECK_STR(messages(&a, &d), k.message);
+        CHECK(tree->lost_a_file);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
+TEST(if_condition_name_of_a_module_read_before_the_branches) {
+    // k imports m outside any #if, so m's names, a constant, a procedure and
+    // a named import, are none that a branch declares, though main sees them
+    // only through its branch's #import: they're unknown to its #ifs.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "if_condition_name_of_a_module_read_before_the_branches");
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/k", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir))));
+    CHECK(os_make_directory(string_printf(&a, STR_FMT "/modules/n", STR_ARG(dir))));
+    write_source(&a, dir, "modules/k/module.rig", "#import \"m\";\n");
+    write_source(&a, dir, "modules/m/module.rig", "CONST :: true;\nPROC :: () {}\nMODULE :: #import \"n\";\n");
+    write_source(&a, dir, "modules/n/module.rig", "LEVEL :: 2;\n");
+    const char *names[] = {"CONST", "PROC", "MODULE"};
+    for (const char *name : names) {
+        String text = string_printf(&a, "#import \"k\";\n#if true { #import \"m\"; }\n#if %s { }\n", name);
+        Diagnostics d = {};
+        Ast_File *tree = load_text(&a, &d, dir, string_cstr(&a, text), SYSTEM_NONE);
+        CHECK_STR(messages(&a, &d), string_cstr(&a, string_printf(&a, "3:5: unknown identifier '%s'\n", name)));
         CHECK(tree->lost_a_file);
         diag_free(&d);
     }
