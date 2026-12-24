@@ -146,7 +146,8 @@
 // start, and once each for a thread's start and end (tls_callbacks_test).
 // On Windows too, rig build of a program given C with an initialiser of
 // each kind the start-up runs, run once for each way one may end
-// (initialiser_ends_test).
+// (initialiser_ends_test), and of programs whose C asks for a wide format's
+// %s to be narrow text, wide text or both (wide_specifiers_test).
 // Then, on every system, rig build of a program whose C, in an object and
 // in a static library, has constructors, which run before main, and
 // destructors, which run after its exit handlers (initialisers_test).
@@ -2073,8 +2074,9 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
 // gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
 // tls_callbacks_test, initialisers_test, initialiser_ends_test,
-// c_stack_cookie_test, c_libraries_test, c_stack_overflow_test,
-// library_exit_test and c_calls_rig_test: its path, or {} with *why set.
+// wide_specifiers_test, c_stack_cookie_test, c_libraries_test,
+// c_stack_overflow_test, library_exit_test and c_calls_rig_test: its path,
+// or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
     os_make_directory(str(".build/tests/c-link"));
     String path = string_printf(a, ".build/tests/c-link/%s", name);
@@ -3973,6 +3975,77 @@ static String initialiser_ends_test(Arena *a, String rig) {
                                              STR_ARG(exit_code_text(a, ran.exit_code)), end.status),
                                ran.err);
         }
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of a program given C that asks the
+// linker for the symbol of _CRT_STDIO_ISO_WIDE_SPECIFIERS, of
+// _CRT_STDIO_LEGACY_WIDE_SPECIFIERS, or of both (spec 10.6), in the words
+// of the Windows SDK's corecrt_stdio_config.h, whose text isn't needed. The
+// C gives swprintf's %s the bytes a 0 b 0 0 0, "a" as narrow text and "ab"
+// as wide, and has swscanf's %s read "ab" and says which kind it wrote,
+// from a constructor and from main. With the first symbol both are narrow,
+// in the constructor too, with the second wide; and with both the link
+// stops at the mismatch. {} when so, otherwise why not.
+static String wide_specifiers_test(Arena *a, String rig) {
+    String why = {};
+    String wide_c = c_link_file(a, "wide.c",
+                                "typedef unsigned short wchar_t;\n"
+                                "int printf(const char *format, ...);\n"
+                                "int swprintf(wchar_t *to, unsigned long long count, const wchar_t *format, ...);\n"
+                                "int swscanf(const wchar_t *text, const wchar_t *format, ...);\n"
+                                "\n"
+                                "static void show(const char *when) {\n"
+                                "    static const wchar_t text[] = {'a', 'b', 0};\n"
+                                "    wchar_t to[8] = {0};\n"
+                                "    char read[8] = {0};\n"
+                                "    swprintf(to, 8, L\"%s\", (const void *)text);\n"
+                                "    swscanf(L\"ab\", L\"%s\", (void *)read);\n"
+                                "    printf(\"%s: printf %ls, scanf %s\\n\", when, to, read[1] ? \"narrow\" : \"wide\");\n"
+                                "}\n"
+                                "__attribute__((constructor)) static void set_up(void) { show(\"constructor\"); }\n"
+                                "void rig_test_wide(void) { show(\"main\"); }\n",
+                                &why);
+    String iso_c = c_link_file(
+        a, "wide_iso.c",
+        "#pragma comment(linker, \"/include:__PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib\")\n", &why);
+    String legacy_c = c_link_file(
+        a, "wide_legacy.c",
+        "#pragma comment(linker, \"/include:__PLEASE_LINK_WITH_legacy_stdio_wide_specifiers.lib\")\n", &why);
+    const char *program_text = "rig_test_wide :: () #foreign libc;\nmain :: () { rig_test_wide(); }\n";
+    c_link_file(a, "wide_iso.rig", program_text, &why);
+    c_link_file(a, "wide_legacy.rig", program_text, &why);
+    c_link_file(a, "wide_both.rig", program_text, &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, wide_c, &clang);
+    if (why.count) return why;
+    String sources[] = {wide_c, iso_c, legacy_c};
+    String objects[] = {str("wide.obj"), str("wide_iso.obj"), str("wide_legacy.obj")};
+    for (s64 i = 0; i < 3; i++) {
+        why = c_build_step(a, "clang",
+                           c_compile_command(a, clang, sources[i], "", false,
+                                             string_printf(a, ".build/tests/c-link/" STR_FMT, STR_ARG(objects[i]))));
+        if (why.count) return why;
+    }
+    String program = {};
+    why = build_c_link_program(a, rig, "wide_iso", {objects, 2, 2}, &program);
+    if (!why.count) {
+        why = c_link_program_prints(
+            a, program, str("constructor: printf a, scanf narrow\nmain: printf a, scanf narrow\n"));
+    }
+    if (why.count) return string_printf(a, "iso: " STR_FMT, STR_ARG(why));
+    String wide_and_legacy[] = {objects[0], objects[2]};
+    why = build_c_link_program(a, rig, "wide_legacy", {wide_and_legacy, 2, 2}, &program);
+    if (!why.count) {
+        why = c_link_program_prints(a, program,
+                                    str("constructor: printf ab, scanf wide\nmain: printf ab, scanf wide\n"));
+    }
+    if (why.count) return string_printf(a, "legacy: " STR_FMT, STR_ARG(why));
+    why = build_c_link_program(a, rig, "wide_both", {objects, 3, 3}, &program);
+    if (find_from(why, 0, str("/failifmismatch: mismatch detected for '_CRT_STDIO_ISO_WIDE_SPECIFIERS'")) < 0) {
+        return string_printf(a, "both: expected a mismatch, not: " STR_FMT, STR_ARG(why));
     }
     return {};
 }
@@ -18625,6 +18698,8 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, tls_callbacks_test(a, runner_rig)); });
     add_test(&list, "a C object's initialiser that fails, exits or faults ends the program as C's start-up does",
              "one-off", [](Job *job, Arena *a) { job_report(job, initialiser_ends_test(a, runner_rig)); });
+    add_test(&list, "C may choose what a wide format's %s is, for the whole program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, wide_specifiers_test(a, runner_rig)); });
 #endif
     add_test(&list, "a #run whose library's stack cookie check fails ends the compiler", "one-off",
              [](Job *job, Arena *a) { job_report(job, c_stack_cookie_test(a, runner_unit_tests)); });

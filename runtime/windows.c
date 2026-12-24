@@ -3,8 +3,9 @@
 // scanf families' options it sets and the C objects' initialisers it runs,
 // the stack probe, floating point's mark, C's exit handlers and
 // msvcrt.lib's other names. windows_stdio.c has the printf family,
-// windows_gs.c the stack protector (one object for each of its parts), and
-// windows_tls.c thread-local storage, each in objects of its own.
+// windows_wide.c what C that chooses a wide format's %s asks the linker
+// for, windows_gs.c the stack protector (one object for each of its parts),
+// and windows_tls.c thread-local storage, each in objects of its own.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio
@@ -254,14 +255,14 @@ static void run_destructors(void) {
 // and goes on without it. Then the C objects' initialisers, first those
 // that can fail (.CRT$XI*), then the rest (.CRT$XC*): after all of the
 // above, so that they may use the whole of C's library, and so that what
-// one changes, the printf options say, stays changed. One that fails ends
-// the program at once with status 255, no exit handler run, as there. Then
-// main, with the arguments in UTF-8 when they can be had, and the narrow
-// ones as given when they can't; and exit with main's result, which runs
-// the exit handlers, then the C objects' destructors, and flushes C's
-// streams. A program's own procedure named mainCRTStartup is the program's
-// alone (tests/run/own_start_names): Rig's procedures aren't visible to the
-// linker by their names.
+// one changes, the printf options say (windows_wide.c), stays changed. One
+// that fails ends the program at once with status 255, no exit handler run,
+// as there. Then main, with the arguments in UTF-8 when they can be had,
+// and the narrow ones as given when they can't; and exit with main's
+// result, which runs the exit handlers, then the C objects' destructors,
+// and flushes C's streams. A program's own procedure named mainCRTStartup
+// is the program's alone (tests/run/own_start_names): Rig's procedures
+// aren't visible to the linker by their names.
 //
 // The initialisers, main and exit run inside the C runtime's exception
 // filter, _seh_filter_exe, as there: a hardware exception, an access
