@@ -7937,6 +7937,10 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
          "(block (if (name x) (block (#if (name A) (block (call g)))) (if (name y) (block (call h)))) (var b _ "
          "(int 3)))",
          "6:5: expected '}', found 'else'\n"},
+        {"if x { #if A { g(); } else if y { h(); }\n    b := 3;",
+         "(block (if (name x) (block (#if (name A) (block (call g)))) (if (name y) (block (call h)))) (var b _ "
+         "(int 3)))",
+         "2:27: expected '}', found 'else'\n"},
         // An `else {` either could take: the outer's by its column, the inner's
         // on the line of the inner one's '}', or right of it.
         {"#if A {\n        if x {\n            g();\n        }\n    else {\n        h();\n    }\n    b := 3;",
@@ -7955,6 +7959,11 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
          "(block (if (name x) (block (if (name y) (block) (if (name x) (block)))) (block (call h))) (var b _ "
          "(int 3)))",
          "6:5: expected '}', found 'else'\n"},
+        // Not its last arm's, an else if further right: this else is the chain's.
+        {"if x {\n        if y {\n        }\n            else if z {\n            }\n        else {\n            h();\n"
+         "        }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block) (if (name z) (block) (block (call h)))))) (var b _ (int 3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
         // A switch takes no else, so whichever follows its '}' is the outer's;
         // with every '}' there it's the mistake, and goes with its block.
         {"if x {\n        if n == {\n        case 1;\n        }\n    else {\n        h();\n    }\n    b := 3;",
@@ -7963,6 +7972,13 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
         {"if x { if n == { case 1; g(); } else { h(); } }\n    b := 3;",
          "(block (if (name x) (block (error))) (var b _ (int 3)))",
          "2:37: a switch takes no else; its 'case;' runs when no case does\n"},
+        // Only the while's '}' missing: the if around it lacks none, so the else
+        // is the inner one's, though its line begins left of it.
+        {"if x {\n        while y {\n            if z {\n            }\n        else {\n            h();\n"
+         "        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (if (name z) (block) (block (call h))))))) (var b "
+         "_ (int 3)))",
+         "10:5: expected '}', found identifier 'b'\n"},
         // Every '}' there: an if inside keeps its else, whatever the columns.
         {"if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (if (name y) (block) (block (call h))))) (var b _ (int 3)))",
@@ -7997,6 +8013,18 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x { while y { g(); else { h(); } } }\n    b := 3;",
          "(block (if (name x) (block (while (name y) (block (call g) (error))))) (var b _ (int 3)))",
          "2:27: expected an expression, found 'else'\n"},
+        // On a line of its own, among its block's statements.
+        {"if x {\n        g();\n        else {\n            h();\n        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:9: expected an expression, found 'else'\n"},
+        // Two with no '{', given up together.
+        {"while x {\n        g();\n    else\n        g();\n    else\n        h();\n    }\n    b := 3;",
+         "(block (while (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
+        // One '}' missing, an `else if` after it.
+        {"if x { g(); else if y { h(); }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (name y) (block (call h)))) (var b _ (int 3)))",
+         "2:17: expected '}', found 'else'\n"},
         // One '}' missing: the while's, whose block is the innermost.
         {"if x { while y { g(); else { h(); } }\n    b := 3;",
          "(block (if (name x) (block (while (name y) (block (call g))) (error))) (var b _ (int 3)))",
@@ -8015,6 +8043,11 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x { if n == { case 1; g(); else { h(); } } }\n    b := 3;",
          "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))))) (var b _ (int 3)))",
          "2:35: expected an expression, found 'else'\n"},
+        // Only the switch's missing: a switch takes no else, so it's the case's
+        // mistake too.
+        {"if x { if n == { case 1; g(); else { h(); } }\n    b := 3;",
+         "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))) (var b _ (int 3)))))",
+         "2:35: expected an expression, found 'else'\n5:1: expected '}', found end of file\n"},
         // The switch's missing, and the else left of its case: the switch ends
         // there, and says nothing more of the else.
         {"if n == {\n    case 1;\n        g();\n    else {\n        h();\n    }\n    b := 3;",
@@ -8031,6 +8064,11 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (call g)) (block (call h)))))\n(var b _ (int 3))\n(broken",
          "4:5: expected '}', found 'else'\n9:1: expected identifier, found '}'\n"},
+        // The same after a '}' that begins the line, the while's.
+        {"if x {\n        while y {\n            g();\n    } else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (if (name x) (block (while (name y) (block (call g)))) (block (call h)))))\n(var b _ (int 3))\n"
+         "(broken",
+         "5:7: expected '}', found 'else'\n10:1: expected identifier, found '}'\n"},
         // But not of an `else #if`, which only the count gives to a block.
         {"#if A {\n        g();\n    else #if B { h(); }\n    }\n    b := 3;",
          "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
@@ -8072,6 +8110,10 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"if n >\n        g();\n    else if n\n        h();\n    else\n        g();\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
          "3:12: expected '{', found ';'\n"},
+        // An #if's, its '{' forgotten.
+        {"#if A 1\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
         // An else with its '{', on its line or beginning the next.
         {"if n >\n        g();\n    else if x {\n    h();\n    }\n    else\n    {\n    g();\n    }\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
