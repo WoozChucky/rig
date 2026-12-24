@@ -69,7 +69,7 @@
 
 1. `too_few_closes_in_body` subtracts `p->branches` only for the second count: the `}`s before the next procedure close the body's blocks, not the top-level branches around it.
 2. `parse_switch`'s rule for a `case` left of the switch's first: only in another switch's case, with too few `}`s after it, and only when the switch's first begins a line.
-3. `recover_statement`'s loop restores `p->keyword_missing_at`, which the end of the function asks for. It moves on at least one token each time.
+3. `recover_statement`'s loop leaves `p->keyword_missing_at` at the last `else`'s `{`. The end of the function compares it with the token the statement failed at, which comes before. The loop moves on at least one token each time.
 4. `give_back_closes` runs before anything keeps a token index, and resets `p->closes`, which it made for the old tokens.
 5. An `else` whose error was already said at its place is given up silently. No other token is.
 
