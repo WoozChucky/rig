@@ -1359,7 +1359,10 @@ String os_error_message(Arena *a) {
 struct Thread_Start {
     void (*fn)(void *data);
     void *data;
-    sigset_t mask = {};  // the signals to block while fn runs: os_run_on_stack's caller's (thread_start)
+    // os_run_on_stack's: the signals its thread blocks while fn runs, the
+    // caller's own (thread_start). lsp_thread_start leaves it out, which
+    // would warn without the default, and its threads ignore it.
+    sigset_t mask = {};
 };
 
 static void *thread_start(void *start) {
@@ -1452,10 +1455,12 @@ void os_release_inaccessible(void *p, u64 size) {
 // the work going on while it flushes, racing the flush and printing past
 // the kill. So a signal sent with kill, to the whole process, comes here on
 // that thread too, as os_run_on_stack's waiting thread blocks these
-// signals. A fault inside the flush ends the process with the default
-// action. The default action is put back here too: POSIX leaves it to the
-// system whether SA_RESETHAND does so for SIGILL, and macOS doesn't, so
-// the SIGILL raised here would come back to this handler, again and again.
+// signals. (On macOS, os_wait_for_parent_end's thread, in a process that
+// has one, doesn't, and may take it.) A fault inside the flush ends the
+// process with the default action. The default action is put back here too:
+// POSIX leaves it to the system whether SA_RESETHAND does so for SIGILL,
+// and macOS doesn't, so the SIGILL raised here would come back to this
+// handler, again and again.
 static void os_flush_on_signal(int crash) {
     signal(crash, SIG_DFL);
     fflush(nullptr);
