@@ -3881,6 +3881,9 @@ static String tls_callbacks_test(Arena *a, String rig) {
 //   - fault and fault_at_exit: a constructor, or a destructor, writes to a
 //     bad address, and the handler the first installed with C's signal is
 //     called, as the start-up's filter is around both.
+// The C also defines __xc_a and __xc_z, Visual Studio's names for the
+// markers around the constructors, as C that ran its own would: it links,
+// as the start-up's markers are static (windows.c).
 // {} when each prints and gives what it should, otherwise why not.
 static String initialiser_ends_test(Arena *a, String rig) {
     String why = {};
@@ -3911,6 +3914,11 @@ static String initialiser_ends_test(Arena *a, String rig) {
                            "#pragma section(\".CRT$XIU\", read)\n"
                            "__declspec(allocate(\".CRT$XIU\")) __attribute__((used)) static int (*const pointer)(void) = "
                            "first;\n"
+                           "\n"
+                           "#pragma section(\".CRT$XCA\", read)\n"
+                           "#pragma section(\".CRT$XCZ\", read)\n"
+                           "__declspec(allocate(\".CRT$XCA\")) void (*const __xc_a)(void) = 0;\n"
+                           "__declspec(allocate(\".CRT$XCZ\")) void (*const __xc_z)(void) = 0;\n"
                            "\n"
                            "__attribute__((constructor)) static void set_up(void) {\n"
                            "    puts(\"constructor\");\n"
@@ -3987,7 +3995,9 @@ static String initialiser_ends_test(Arena *a, String rig) {
 // as wide, and has swscanf's %s read "ab" and says which kind it wrote,
 // from a constructor and from main. With the first symbol both are narrow,
 // in the constructor too, with the second wide; and with both the link
-// stops at the mismatch. {} when so, otherwise why not.
+// stops at the mismatch, the first's object having the value 1 and the
+// second's 0, as the header gives them to C++. {} when so, otherwise why
+// not.
 static String wide_specifiers_test(Arena *a, String rig) {
     String why = {};
     String wide_c = c_link_file(a, "wide.c",
@@ -4044,8 +4054,13 @@ static String wide_specifiers_test(Arena *a, String rig) {
     }
     if (why.count) return string_printf(a, "legacy: " STR_FMT, STR_ARG(why));
     why = build_c_link_program(a, rig, "wide_both", {objects, 3, 3}, &program);
-    if (find_from(why, 0, str("/failifmismatch: mismatch detected for '_CRT_STDIO_ISO_WIDE_SPECIFIERS'")) < 0) {
-        return string_printf(a, "both: expected a mismatch, not: " STR_FMT, STR_ARG(why));
+    const char *mismatch[] = {"/failifmismatch: mismatch detected for '_CRT_STDIO_ISO_WIDE_SPECIFIERS'",
+                              "rig_runtime.lib(windows_wide_iso.obj) has value 1",
+                              "rig_runtime.lib(windows_wide_legacy.obj) has value 0"};
+    for (const char *part : mismatch) {
+        if (find_from(why, 0, str(part)) < 0) {
+            return string_printf(a, "both: expected \"%s\", not: " STR_FMT, part, STR_ARG(why));
+        }
     }
     return {};
 }
