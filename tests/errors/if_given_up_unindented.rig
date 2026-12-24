@@ -1,0 +1,44 @@
+// A top-level #if given up for a mistake in its header is one mistake when
+// its branches are written unindented too (issue #356, spec 9.2): the
+// skipping doesn't resume at a declaration in column 1 inside them. What
+// follows the #if is read and checked, and no name its branches might have
+// declared is unknown, nor is a file they import looked for.
+#import "Basic";
+
+#if OS = .WINDOWS {
+handle :: () -> int { return 1; }
+Handle :: struct {
+    value: int;
+}
+} else #if OS == .LINUX {
+#import "NoSuchModule";
+handle :: () -> int { return 2; }
+Handle :: struct { value: s32; }
+}
+else {
+#if true {
+handle :: () -> int { return 3; }
+}
+LIMIT :: 4;
+}
+a :: (h: *Handle) { h.value = handle() + LIMIT; bad: int = "checked"; }
+
+#if version := 2
+{
+b_name :: () -> string { return "two"; }
+}
+b :: () { print("{}\n", b_name()); bad: int = "checked"; }
+
+#if true {
+#if {
+c_name :: () { }
+}
+c :: () { c_name(); bad: int = "checked"; }
+}
+
+// Its '}' forgotten: d is read.
+#if OS == .MACOS && {
+#run { d(); }
+d :: () { bad: int = "checked"; }
+
+main :: () { a(null); b(); c(); d(); bad: int = "checked"; }

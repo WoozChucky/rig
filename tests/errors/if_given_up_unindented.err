@@ -1,0 +1,27 @@
+tests/errors/if_given_up_unindented.rig:8:8: error: expected '{', found '='
+    #if OS = .WINDOWS {
+           ^
+tests/errors/if_given_up_unindented.rig:24:60: error: a value of type 'string' doesn't convert to 'int' implicitly
+    a :: (h: *Handle) { h.value = handle() + LIMIT; bad: int = "checked"; }
+                                                               ^
+tests/errors/if_given_up_unindented.rig:26:13: error: expected '{', found ':='
+    #if version := 2
+                ^
+tests/errors/if_given_up_unindented.rig:30:47: error: a value of type 'string' doesn't convert to 'int' implicitly
+    b :: () { print("{}\n", b_name()); bad: int = "checked"; }
+                                                  ^
+tests/errors/if_given_up_unindented.rig:33:5: error: expected an expression, found '{'
+    #if {
+        ^
+tests/errors/if_given_up_unindented.rig:36:32: error: a value of type 'string' doesn't convert to 'int' implicitly
+    c :: () { c_name(); bad: int = "checked"; }
+                                   ^
+tests/errors/if_given_up_unindented.rig:40:21: error: expected an expression, found '{'
+    #if OS == .MACOS && {
+                        ^
+tests/errors/if_given_up_unindented.rig:42:22: error: a value of type 'string' doesn't convert to 'int' implicitly
+    d :: () { bad: int = "checked"; }
+                         ^
+tests/errors/if_given_up_unindented.rig:44:49: error: a value of type 'string' doesn't convert to 'int' implicitly
+    main :: () { a(null); b(); c(); d(); bad: int = "checked"; }
+                                                    ^

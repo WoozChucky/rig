@@ -14,7 +14,7 @@
 // null travels up to parse_declaration, which gives up on that declaration;
 // parse_top_level_declaration keeps a broken entry (its name alone) and
 // skips to the next one. A top-level #if whose condition fails, its
-// branch's '{' on its line, is given up whole that way, its branches with
+// branch's '{' found (header_brace), is given up whole, its branches with
 // it (parse_if_directive); so is one whose branch's '{' is missing, or with
 // a '}' too many in a branch, up to the '}' its indentation says closes it,
 // its else parts with it. When only stray tokens came before a declaration
@@ -144,9 +144,9 @@ struct Parser {
     s32 cut_level;
     // Whether the top-level #if being read was given up whole
     // (parse_if_directive): for an error in its condition, its branch's '{'
-    // on its line; for a branch's or an else's '{' missing, the '}' meant to
-    // close that branch found (if_end); or for a '}' too many in a branch
-    // (if_end, or -1 when an else part after the later '}' has no '}').
+    // found; for a branch's or an else's '{' missing, the '}' meant to close
+    // that branch found (if_end); or for a '}' too many in a branch (if_end,
+    // or -1 when an else part after the later '}' has no '}').
     // parse_top_level_declaration then doesn't go back to a name its
     // condition read, as at a stray directive.
     bool if_given_up;
@@ -1527,9 +1527,9 @@ static bool nested_after_c_header(Parser *p, s64 i) {
 // literal), and outside those opened before it that a ')' or a ']' later
 // on the line closes (group_closes_later_on_line: `if f(() { return; }, )
 // {` has the last), before any ';' outside them (but `inits` of them,
-// below); or, with `body`, for the header of a body's statement but an
-// #if, the '{' that begins the next line, when neither a ';' nor a group
-// left open ends the search before it.
+// below); or the '{' that begins the next line, when neither a ';' nor a
+// group left open ends the search before it: for a top-level #if's header,
+// and, with `body`, for that of a body's statement but an #if.
 // Without one, BRACE_MISSING when the line ends first, or the token the
 // header failed at begins a line: the lines after the header are what its
 // block, its '{' forgotten, holds (`if n > 2` then `return 1;` then `}`),
@@ -1614,7 +1614,7 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
         }
     }
     // Token i begins the next line.
-    if (body && !ended && open == 0 && p->tokens[i].kind == TOKEN_LBRACE) return i;
+    if ((body || p->statement < 0) && !ended && open == 0 && p->tokens[i].kind == TOKEN_LBRACE) return i;
     return ended ? NO_BRACE : BRACE_MISSING;
 }
 
@@ -2126,7 +2126,7 @@ static s64 branch_close(Parser *p, s64 from, s32 col, bool extra) {
 }
 
 // After a top-level #if's header (or an else) failed at the next token
-// with no branch's '{' on its line, header_brace having said `brace`
+// with no branch's '{' after it, header_brace having said `brace`
 // (BRACE_MISSING or NO_BRACE): the '}' meant to close that branch
 // (branch_close), or -1. When header_brace said NO_BRACE, a '}' that none
 // of the line's tokens opens ended the header's line, and only that one
@@ -2395,8 +2395,9 @@ static bool else_after_missing_close(Parser *p) {
 // a declaration or a statement in the condition, `#if F :: 1; true { X ::
 // 1; }`, is one mistake, said once, and a mistake inside a branch is said
 // once the condition is fixed. Its branch's '{' is looked for on its line
-// as an if's is (header_brace), past one ';' that ends a statement written
-// before the condition, as C++ and Go take one (`#if x := f(); x > 0 {`).
+// as an if's is, and at the top level where the next line begins too
+// (header_brace), past one ';' that ends a statement written before the
+// condition, as C++ and Go take one (`#if x := f(); x > 0 {`).
 // - In a body, with that '{' the parser is left at it, so the statement
 //   given up ends with the branches and their else parts (recover_statement,
 //   statement_end); without it, statement_end is told whether the '{' is
@@ -5706,8 +5707,10 @@ static bool starts_scope(Parser *p) {
 }
 
 // Whether the next token is an #if in column 1, which the recovery resumes
-// at inside braces too, as at a procedure's declaration in column 1: a
-// branch written unindented, after a body never closed, is still read.
+// at inside braces too, as at a procedure's declaration in column 1 (but at
+// neither in the branches of a top-level #if given up, unless a '}' is
+// missing): a branch written unindented, after a body never closed, is
+// still read.
 static bool if_in_column_1(Parser *p) {
     Token *t = peek(p);
     return is_directive(t, "if") && t->pos.col == 1;
@@ -5766,6 +5769,12 @@ static bool load_resumes_here(Parser *p) {
 // #if. An #if in column 1 is where it resumes inside braces too, as at a
 // procedure's declaration there (if_in_column_1).
 //
+// But when it's a top-level #if that failed (issue #356), a declaration in
+// column 1 inside its braces is a branch's, which may be written unindented,
+// and is passed over: the '}'s from there on close those braces and the
+// branches around the #if (closes_to_come). Only when they're too few was a
+// '}' forgotten before it, and it's where the skipping resumes.
+//
 // Inside a body, `N :: 5;` starting a line is a local constant, not the next
 // declaration, so the skipping counts braces from `start` on: an IDENT '::'
 // inside braces still open is passed over, unless it's a procedure's in
@@ -5808,6 +5817,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
          (outside && parens <= 0 && starts_global(p)))) {
         return;
     }
+    bool in_if = is_directive(&p->tokens[start], "if");
     // At least one token is skipped, whatever it is (a declaration never
     // starts at its branch's '}', or at an else before which that '}' was
     // forgotten, which parse_top_level_block stops at).
@@ -5817,7 +5827,8 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
         if (!first && starts_line &&
             ((depth <= 0 && t->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_COLON_COLON) ||
              (depth <= 0 && t->kind == TOKEN_OPERATOR) ||
-             if_in_column_1(p) || starts_declaration(p))) {
+             ((if_in_column_1(p) || starts_declaration(p)) &&
+              (!in_if || closes_to_come(p) < p->branches + depth)))) {
             return;
         }
         if (!first && starts_line && depth <= 0 && parens <= 0 && starts_global(p)) return;
@@ -5868,11 +5879,11 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
 // declaration. A #run's or an #if's expression reads one too, as in `#run
 // main :: () {}`, and that is a stray directive in front of a declaration,
 // as a stray '*' is: the name is returned, and the recovery goes back to
-// it. An #if's only when no branch's '{' follows on its line, or the
-// declaration takes a block, its '{' its own (parse_if_directive): `#if F
-// :: 1; true { X :: 1; }` is an #if given up, its condition what's wrong,
-// and the recovery isn't asked; nor is it for one given up up to its
-// branch's '}' (`#if N :: 5` then indented lines and a '}').
+// it. An #if's only when no branch's '{' follows it, or the declaration
+// takes a block, its '{' its own (parse_if_directive): `#if F :: 1; true {
+// X :: 1; }` is an #if given up, its condition what's wrong, and the
+// recovery isn't asked; nor is it for one given up up to its branch's '}'
+// (`#if N :: 5` then indented lines and a '}').
 static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
     s32 line = p->tokens[start].pos.line;
     // A declaration that begins with a name, as a global does; a #run or an
@@ -6106,9 +6117,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     p->declaration = start;
     Ast *decl = parse_declaration(p);
     // An #if given up whole (parse_if_directive): for its condition, its
-    // branch's '{' on its line; for a branch's or an else's '{' missing; or
-    // for a '}' too many in a branch. if_end is where it ends, the '}' meant
-    // to close the branch found and the else parts after it passed, or -1.
+    // branch's '{' found; for a branch's or an else's '{' missing; or for a
+    // '}' too many in a branch. if_end is where it ends, the '}' meant to
+    // close the branch found and the else parts after it passed, or -1.
     bool if_given_up = p->if_given_up;
     p->if_given_up = false;
     s64 if_end = p->if_end;
@@ -6145,11 +6156,11 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // resume, as the search passes over a name it read; a #run's
             // or an #if's expression may have read the name resumed at
             // (`#run main :: () {}`), and the recovery goes back to it: an
-            // #if's only when no branch's '{' follows on its line (`#if N
-            // :: 5;`), or when the declaration takes a block, its '{' its
-            // own (`#if h :: () -> int { return 3; }`, parse_if_directive),
-            // and it wasn't given up up to its branch's '}' (`#if N :: 5`
-            // then indented lines and a '}', p->if_end).
+            // #if's only when no branch's '{' follows it (`#if N :: 5;`),
+            // or when the declaration takes a block, its '{' its own (`#if
+            // h :: () -> int { return 3; }`, parse_if_directive), and it
+            // wasn't given up up to its branch's '}' (`#if N :: 5` then
+            // indented lines and a '}', p->if_end).
             // Either way resume > start, so the caller moves on.
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
