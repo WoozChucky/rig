@@ -1531,9 +1531,7 @@ static bool nested_after_c_header(Parser *p, s64 i) {
 // on the line closes (group_closes_later_on_line: `if f(() { return; }, )
 // {` has the last), before any ';' outside them (but `inits` of them,
 // below); or the '{' that begins the next line, when neither a ';' nor a
-// group left open ends the search before it: for the header of a top-level
-// #if or of its else, and, with `body`, for that of a body's statement but
-// an #if.
+// group left open ends the search before it.
 // Without one, BRACE_MISSING when the line ends first, or the token the
 // header failed at begins a line: the lines after the header are what its
 // block, its '{' forgotten, holds (`if n > 2` then `return 1;` then `}`),
@@ -1618,7 +1616,7 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
         }
     }
     // Token i begins the next line.
-    if ((body || p->statement < 0) && !ended && open == 0 && p->tokens[i].kind == TOKEN_LBRACE) return i;
+    if (!ended && open == 0 && p->tokens[i].kind == TOKEN_LBRACE) return i;
     return ended ? NO_BRACE : BRACE_MISSING;
 }
 
@@ -2453,9 +2451,9 @@ static bool else_after_missing_close(Parser *p) {
 // a declaration or a statement in the condition, `#if F :: 1; true { X ::
 // 1; }`, is one mistake, said once, and a mistake inside a branch is said
 // once the condition is fixed. Its branch's '{' is looked for on its line
-// as an if's is, and at the top level where the next line begins too
-// (header_brace), past one ';' that ends a statement written before the
-// condition, as C++ and Go take one (`#if x := f(); x > 0 {`).
+// as an if's is, or where the next line begins (header_brace), past one ';'
+// that ends a statement written before the condition, as C++ and Go take one
+// (`#if x := f(); x > 0 {`).
 // - In a body, with that '{' the parser is left at it, so the statement
 //   given up ends with the branches and their else parts (recover_statement,
 //   statement_end); without it, statement_end is told whether the '{' is
@@ -3680,9 +3678,9 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 // After the statement of a body that began at token `start` failed, its
 // error said: skips it to its end (statement_end) and returns what stands
 // for it in its block, so the body goes on with the next statement, and is
-// kept (spec 9.2). An else that is itself the statement, one too many, goes
-// with its block and the elses after it. Its first tokens say what it was
-// meant to be:
+// kept (spec 9.2). An if's elses go with it, and an #if's, and so do those
+// after an else that is itself the statement, one too many. Its first tokens
+// say what it was meant to be:
 // - IDENT ':' or IDENT ':=': that variable, an Ast_Var whose value is the
 //   error, with its type when parse_variable read it whole before the error
 //   (`x: Vec2 = ;`), so its uses are still checked against it;
@@ -3718,14 +3716,17 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
     // here, and this statement's only.
     s64 missing = p->brace_missing_of == start && p->brace_missing_at == failed ? failed : -1;
     p->brace_missing_of = -1;
-    // An else that is no if's goes with its arm and the elses after it: each
-    // up to the end of its block, whose '{' header_brace finds, as that of a
-    // header whose keyword was forgotten. With no such '{', it ends as any
-    // statement does.
+    // The elses after an if or an #if given up go with it, up to one that is
+    // an if's around it (else_of_an_outer_if), and an else that is no if's
+    // goes with its arm and the elses after it: each up to the end of its
+    // block, whose '{' header_brace finds, as that of a header whose keyword
+    // was forgotten. With no such '{', it ends as any statement does.
     bool stray = p->tokens[start].kind == TOKEN_ELSE;
     s64 end = stray ? start : statement_end(p, start, failed, in_case, close, missing >= 0);
     p->next = end;
-    while (stray && peek(p)->kind == TOKEN_ELSE) {
+    bool is_if = p->tokens[start].kind == TOKEN_IF || is_directive(&p->tokens[start], "if");
+    while (peek(p)->kind == TOKEN_ELSE &&
+           (stray || (is_if && !else_of_an_outer_if(p, start, &p->tokens[start])))) {
         p->next = end + 1;
         s64 brace = header_brace(p, 0, true);
         s64 keyword_missing_at = p->keyword_missing_at;  // the statement's own, asked for below

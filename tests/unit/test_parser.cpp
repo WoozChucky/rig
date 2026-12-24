@@ -8047,6 +8047,72 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
     arena_free(&a);
 }
 
+TEST(body_recovery_gives_up_an_ifs_elses) {
+    // An if given up goes with the elses after its block (issue #383), each up
+    // to the end of its own, but not with one of an if around it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"if (n > 0)\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"if n >\n        g();\n    else if n\n        h();\n    else\n        g();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        // An else with its '{', on its line or beginning the next.
+        {"if n >\n        g();\n    else if x {\n    h();\n    }\n    else\n    {\n    g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        {"if x {\n        if n >\n            g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n5:5: expected '}', found 'else'\n"},
+        {"if x {\n        if n >\n            g();\n        else\n            h();\n    } else {\n        h();\n    "
+         "}\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_finds_a_directives_brace_on_the_next_line) {
+    // The '{' of a body's #if that fails may begin the next line, as an if's may
+    // (issue #384): the #if is given up whole, its branches and elses with it.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"#if A 1\n    {\n        a := 1;\n    } else {\n        a := 2;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
+        {"#if A ==\n    {\n    a := 1;\n    }\n    else #if B\n    {\n    a := 2;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (var b _ (int 3)))",
+         "2:11: expected '{', found '=='\n"},
+        // After a statement on the header's line, it begins a block of the body's
+        // own.
+        {"#if A 1; g();\n    {\n        a := 1;\n    }\n    b := 3;",
+         "(block (error (might_declare)) (call g) (block (var a _ (int 1))) (var b _ (int 3)))",
+         "2:11: expected '{', found integer literal\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
 TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     // An expression with a '{' where its ';' goes is a header with its
     // keyword forgotten (issue #354): one error, and it's given up with its
