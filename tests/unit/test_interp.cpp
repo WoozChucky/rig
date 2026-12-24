@@ -24,11 +24,9 @@
 #include <process.h>  // _getpid, for interp_calls_a_windows_function
 #else
 #include <dlfcn.h>         // dlopen, dlsym, RTLD_LAZY, RTLD_NOLOAD and RTLD_DEFAULT, for interp_finds_c_functions_by_name
-#include <errno.h>         // errno, ENOMEM, for interp_procedure_values
 #include <execinfo.h>      // backtrace, for thunk_unwinds_through_the_thunk
 #include <pthread.h>       // pthread_atfork, for interp_finds_c_functions_by_name
-#include <signal.h>        // the crash signals, for interpret_mode_keeps_output_when_c_crashes
-#include <sys/mman.h>      // mincore, for interp_procedure_values
+#include <signal.h>        // the crash signals, and sigaction, for the tests of C that crashes or calls Rig
 #include <sys/resource.h>  // getrlimit and setrlimit, for interpret_mode_keeps_output_when_c_crashes
 #include <unwind.h>        // _Unwind_Backtrace, for thunk_unwinds_the_callers_registers
 #endif
@@ -1009,9 +1007,9 @@ TEST(interp_procedure_values) {
     }
     interp_test_free(&r);
     // Each Rig procedure's address is where spec 10.8 puts it, procedure
-    // k at 16 x k bytes past the reserved range's start (16 written out, the
-    // spec's number, not INTERP_PROC_STRIDE), and maps back to it, and
-    // nothing else does: not null, not an address between two, not one past
+    // k at 16 x k bytes past the range's start (16 written out, the spec's
+    // number, not INTERP_PROC_STRIDE), and maps back to it, and nothing
+    // else does: not null, not an address between two, not one past
     // the module's procedures, not a native one. The range starts at
     // procedure 0's address, add's.
     u64 base = interp_proc_address(in, 0);
@@ -1027,19 +1025,7 @@ TEST(interp_procedure_values) {
     CHECK_EQ(interp_proc_at(in, interp_proc_address(in, 0) + INTERP_PROC_STRIDE * (u64)m->procs.count), -1);
     CHECK_EQ(interp_proc_at(in, 0), -1);
     CHECK_EQ(interp_proc_at(in, (u64)(uintptr_t)&r), -1);
-    // Torn down, the interpreter gives its range back, or each Interp would
-    // leak its addresses (a compilation's compile-time world makes one once
-    // a #run runs, and the unit tests make many). Asked as
-    // os_reserve_inaccessible_gives_untouchable_addresses asks.
     interp_free(in);
-    u8 *range = (u8 *)(uintptr_t)base;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info = {};
-    CHECK(VirtualQuery(range, &info, sizeof info) == sizeof info);
-    CHECK_EQ(info.State, MEM_FREE);
-#else
-    CHECK(test_range_is_free(range));
-#endif
     arena_free(&a);
 }
 
@@ -1337,7 +1323,8 @@ TEST(interp_mismatched_calls_by_hand) {
 // The message of a C function that isn't there, as the tests below name it.
 static const char *INTERP_TEST_NOPE = "'nope_not_a_function' isn't in the C library at compile time";
 
-// The message of a Rig procedure given to C, refused before C runs.
+// The message of a Rig procedure given to C: refused before C runs, or,
+// when the call didn't see it, once C calls it.
 static const char *INTERP_TEST_REFUSED = "a Rig procedure can't be passed to C at compile time, for now";
 
 TEST(interp_c_functions_by_hand) {
@@ -1510,9 +1497,9 @@ TEST(interp_c_functions_by_hand) {
     }
     interp_test_free(&r);
     // Not only a procedure's own address is refused: any address in the
-    // reserved range is, halfway into one (+ 8) or at the range's last
-    // byte, as C would fault on every one of them. (Procedure 0 is foreign,
-    // with no address of its own; the range starts there all the same.)
+    // range is, halfway into one (+ 8) or at the range's last byte, as C
+    // can run none of them. (Procedure 0 is foreign, with no address of its
+    // own; the range starts there all the same.)
     s32 value = interp_test_proc(m, "value");
     u64 value_address = interp_proc_address(in, value);
     u64 base = value_address - INTERP_PROC_STRIDE * (u64)value;
@@ -1579,7 +1566,7 @@ TEST(interp_global_that_cant_be_mapped) {
 
 TEST(interp_too_many_procedures) {
     // Each procedure's index, a C function's too, takes a 16-byte place in
-    // the range reserved for their values, which has room for 65,536: a
+    // the range their values come from, which has room for 65,536: a
     // module of more isn't run at all, failing before it starts, with no
     // frames.
     Arena a = arena_make();
@@ -3939,17 +3926,17 @@ TEST(interp_refuses_a_rig_procedure_inside_a_struct_to_c) {
     // whose members overlap, the 16 bytes of two pieces on Linux, in the
     // pointer that lies in the first and in the second pointer of its
     // member a, in the second. strlen is never called: given these, it
-    // would read the procedure's address, which is never accessible. A
-    // struct whose integer field holds the address, PI, isn't refused: as
-    // an integer argument, it may lie in the range by chance; llabs, given
-    // PI by value (8 bytes, an integer piece on both), gives it back. Nor
-    // is a Tail whose first Q's integer holds it, at 8, where its group
-    // starts, nor a Tails, an array of two Tails (a group of groups), whose
-    // second Tail's first Q's does: a group's entries are read once per
-    // element at their own offsets, never as a leaf themselves nor again
-    // from the top. llabs, given these by reference on Windows and on the
-    // stack on Linux, reads only their address or garbage, so only that the
-    // call ran is checked.
+    // would read the code at the procedure's address. A struct whose
+    // integer field holds the address, PI, isn't refused: as an integer
+    // argument, it may lie in the range by chance; llabs, given PI by
+    // value (8 bytes, an integer piece on both), gives it back. Nor is a
+    // Tail whose first Q's integer holds it, at 8, where its group starts,
+    // nor a Tails, an array of two Tails (a group of groups), whose second
+    // Tail's first Q's does: a group's entries are read once per element at
+    // their own offsets, never as a leaf themselves nor again from the top.
+    // llabs, given these by reference on Windows and on the stack on Linux,
+    // reads only their address or garbage, so only that the call ran is
+    // checked.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "PF :: struct { f: (x: s32) -> s32 #c_call; k: s32; }\n"
@@ -5313,8 +5300,8 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     // in the repository on Linux (where `ulimit -c` allows one): the
     // children inherit both settings, set here for the test's length and
     // then put back, so that a later crash of bin/unit-tests itself still
-    // leaves its dialog, its report or its core file (--touch-reserved sets
-    // them in the child, for itself; these children are --interpret's,
+    // leaves its dialog, its report or its core file (--crash-after-two-hooks
+    // sets them in the child, for itself; these children are --interpret's,
     // which has no such setting). Only the soft core limit is lowered: the
     // hard one, once lowered, couldn't be raised again.
 #ifdef _WIN32
@@ -5430,6 +5417,224 @@ TEST(interpret_mode_keeps_output_when_c_crashes) {
     setrlimit(RLIMIT_CORE, &core);
 #endif
 }
+
+// The programs below give C a Rig procedure's address as an integer, which
+// a C call doesn't look at. The declarations take three lines.
+static const char *INTERP_TEST_ADDRESS =
+    "Holder :: struct { f: (a: *void, b: *void) -> s32 #c_call; }\n"
+    "called :: (a: *void, b: *void) -> s32 #c_call { return 0; }\n"
+    "address :: () -> u64 { h: Holder; h.f = called; return (cast(*u64) *h).*; }\n";
+
+TEST(interp_c_that_calls_a_rig_procedure_fails_the_call) {
+    // C's qsort calls the procedure (issue #212): the run fails at the call
+    // of qsort, and the interpreter goes on: the next run's C calls work,
+    // in both C runtimes on Windows. The range's last address (the 65,536
+    // and the 16 written out, the spec's numbers), which is no procedure's
+    // here, fails the same way.
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a,
+                                "%s"
+                                "qsort :: (base: *void, count: u64, size: u64, compare: u64) #foreign libc;\n"
+                                "abs :: (x: s32) -> s32 #foreign libc;\n"
+                                "getpid :: () -> s32 #foreign libc \"%s\";\n"
+                                "sorts :: () { n := int.[3, 1, 2]; qsort(n.data, 3, 8, address()); }\n"
+                                "last : u64;\n"
+                                "no_procedure :: () { n := int.[3, 1, 2]; qsort(n.data, 3, 8, last); }\n"
+                                "works :: () -> bool { return abs(-5) == 5 && getpid() > 0; }\n"
+                                "main :: () { }\n",
+                                INTERP_TEST_ADDRESS, HOST_IS_WINDOWS ? "_getpid" : "getpid")));
+    Interp *in = interp_new(m);
+    for (int i = 0; i < 100; i++) {
+        interp_test_fails_at(in, m, "sorts", &a, INTERP_TEST_REFUSED, 7, 35);
+        *(u64 *)interp_global(in, interp_test_global(m, "last")) = interp_proc_address(in, 0) + 16 * 65535;
+        interp_test_fails_at(in, m, "no_procedure", &a, INTERP_TEST_REFUSED, 9, 42);
+        CHECK_EQ(interp_test_value_in(&a, in, m, "works"), 1);
+    }
+    interp_free(in);
+    arena_free(&a);
+}
+
+TEST(interpret_mode_c_calls_a_rig_procedure_outside_a_call) {
+    // On a thread C made, and as the process ends: no call of the run's is
+    // to blame, so the process ends with a line on stderr and status 1,
+    // what the program printed kept. exit called by the program is such a
+    // call: the run fails there, and the process ends though the C library
+    // still holds the lock exit took. So it does when C faulted in fwrite,
+    // the procedure being what handles a fault, though the stream stays
+    // locked by a thread that has ended. When Rig code itself faults, no C
+    // is running, though calls of C returned before: no call fails, and
+    // none that returned is gone back to. Before issue #212's fix the
+    // process crashed in each; a lock waited for would run into
+    // interpret_test_raw's time limit.
+    const char *ended = "rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler "
+                        "ended; a Rig procedure can't be passed to C at compile time, for now\n";
+    struct {
+        const char *name, *text;
+        s32 line;  // of the call that fails, at column 5; 0 for `ended`
+    } cases[] = {
+#ifdef _WIN32
+        {"called_on_thread",
+         "CreateThread :: (security: *void, stack: u64, start: u64, data: *void, flags: u32, id: *u32) -> *void "
+         "#foreign libc;\n"
+         "WaitForSingleObject :: (handle: *void, ms: u32) -> u32 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    WaitForSingleObject(CreateThread(null, 0, address(), null, 0, null), 0xFFFF_FFFF);\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
+        {"called_in_fwrite",
+         "AddVectoredExceptionHandler :: (first: u32, handler: u64) -> *void #foreign libc;\n"
+         "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
+         "fwrite :: (data: *void, size: u64, count: u64, file: *void) -> u64 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    f := fopen(\"NUL\", \"wb\");\n"
+         "    AddVectoredExceptionHandler(1, address());\n"
+         "    fwrite(cast(*void) 16, 1, 100, f);\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         12},
+        {"called_in_rig_code",
+         "AddVectoredExceptionHandler :: (first: u32, handler: u64) -> *void #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    AddVectoredExceptionHandler(1, address());\n"
+         "    x := (cast(*int) 16).*;\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
+#else
+        {"called_on_thread",
+         "pthread_create :: (thread: *u64, options: *void, start: u64, data: *void) -> s32 #foreign libc;\n"
+         "pthread_join :: (thread: u64, result: *void) -> s32 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    t : u64;\n"
+         "    pthread_create(*t, null, address(), null);\n"
+         "    pthread_join(t, null);\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
+        // SIGSEGV is 11 on Linux and macOS, and what address 16 raises.
+        {"called_in_fwrite",
+#ifdef __APPLE__
+         "C_Sigaction :: struct { handler: u64; mask: u32; flags: s32; }\n"
+#else
+         "C_Sigaction :: struct { handler: u64; mask: [16]u64; flags: s32; pad: s32; restorer: *void; }\n"
+#endif
+         "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 #foreign libc;\n"
+         "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"
+         "fwrite :: (data: *void, size: u64, count: u64, file: *void) -> u64 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    f := fopen(\"/dev/null\", \"wb\");\n"
+         "    action : C_Sigaction;\n"
+         "    action.handler = address();\n"
+         "    sigaction(11, *action, null);\n"
+         "    fwrite(cast(*void) 16, 1, 100, f);\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         15},
+        {"called_in_rig_code",
+#ifdef __APPLE__
+         "C_Sigaction :: struct { handler: u64; mask: u32; flags: s32; }\n"
+#else
+         "C_Sigaction :: struct { handler: u64; mask: [16]u64; flags: s32; pad: s32; restorer: *void; }\n"
+#endif
+         "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    action : C_Sigaction;\n"
+         "    action.handler = address();\n"
+         "    sigaction(11, *action, null);\n"
+         "    x := (cast(*int) 16).*;\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         0},
+#endif
+        {"called_at_end",
+         "atexit :: (f: u64) -> s32 #foreign libc;\n"
+         "main :: () {\n"
+         "    atexit(address());\n"
+         "    printf(\"kept\\n\");\n"
+         "}\n",
+         0},
+        {"called_in_exit",
+         "atexit :: (f: u64) -> s32 #foreign libc;\n"
+         "exit :: (status: s32) #foreign libc;\n"
+         "main :: () {\n"
+         "    printf(\"kept\\n\");\n"
+         "    atexit(address());\n"
+         "    exit(3);\n"
+         "    printf(\"lost\\n\");\n"
+         "}\n",
+         10},
+    };
+    Arena a = arena_make();
+    for (auto c : cases) {
+        String text = string_printf(&a, "%sprintf :: (format: *u8, ..) -> s32 #foreign libc;\n%s", INTERP_TEST_ADDRESS,
+                                    c.text);
+        String path = interpret_test_file(&a, c.name, string_cstr(&a, text));
+        Process_Result r = interpret_test_run(&a, &path, 1, false);
+        CHECK_STR(r.out, "kept\n");
+        String failed = string_printf(&a, STR_FMT ":%d:5: runtime error: %s\n", STR_ARG(path), c.line,
+                                      INTERP_TEST_REFUSED);
+        CHECK_STR(r.err, c.line ? string_cstr(&a, failed) : ended);
+        CHECK_EQ(r.exit_code, c.line ? 101 : 1);
+    }
+    arena_free(&a);
+}
+
+#ifndef _WIN32
+TEST(interp_a_signals_handler_that_is_a_rig_procedure) {
+    // sigaction is given the handler in a struct (issue #212). raise runs it
+    // at once, in the C call: the run fails there, twice, as the signal,
+    // blocked while its handler runs, is no longer blocked after, nor is
+    // one the action's mask adds. One this thread blocked before the run
+    // still is.
+    struct sigaction before = {};
+    sigaction(SIGUSR1, nullptr, &before);
+    sigset_t window, mask_before;
+    sigemptyset(&window);
+    sigaddset(&window, SIGWINCH);
+    pthread_sigmask(SIG_BLOCK, &window, &mask_before);
+    Arena a = arena_make();
+    Ir_Module *m = lower_source(&a, string_cstr(&a, string_printf(&a,
+                                "C_Sigaction :: struct { handler: (signal: s32) #c_call; %s }\n"
+                                "sigaction :: (signal: s32, action: *C_Sigaction, old: *C_Sigaction) -> s32 "
+                                "#foreign libc;\n"
+                                "raise :: (signal: s32) -> s32 #foreign libc;\n"
+                                "on_signal :: (signal: s32) #c_call { }\n"
+                                "raises :: () {\n"
+                                "    action : C_Sigaction;\n"
+                                "    action.handler = on_signal;\n"
+                                "    action.%s = %d;\n"
+                                "    sigaction(%d, *action, null);\n"
+                                "    raise(%d);\n"
+                                "}\n"
+                                "main :: () { }\n",
+#ifdef __APPLE__
+                                "mask: u32; flags: s32;", "mask",
+#else
+                                "mask: [16]u64; flags: s32; pad: s32; restorer: *void;", "mask[0]",
+#endif
+                                1 << (SIGUSR2 - 1), SIGUSR1, SIGUSR1)));
+    Interp *in = interp_new(m);
+    for (int i = 0; i < 2; i++) {
+        interp_test_fails_at(in, m, "raises", &a, INTERP_TEST_REFUSED, 10, 5);
+        sigset_t blocked;
+        pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
+        CHECK(!sigismember(&blocked, SIGUSR1));
+        CHECK(!sigismember(&blocked, SIGUSR2));
+        CHECK(sigismember(&blocked, SIGWINCH));
+    }
+    interp_free(in);
+    arena_free(&a);
+    sigaction(SIGUSR1, &before, nullptr);
+    pthread_sigmask(SIG_SETMASK, &mask_before, nullptr);
+}
+#endif
 
 TEST(interpret_mode_leaves_c_output_buffered) {
     // A call of the compiler's own copy of a C function, printf here,

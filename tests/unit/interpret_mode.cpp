@@ -5,7 +5,7 @@
 // bin/run-tests runs every tests/run program this way too, and holds it to
 // the same .out, .err and .exit as the compiled program: the interpreter
 // must give the same results (but for one with a NAME.interp.err, which the
-// interpreter refuses: runner.cpp). It lives in bin/unit-tests because the
+// interpreter can't run: runner.cpp). It lives in bin/unit-tests because the
 // runner has no compiler in it, and it is a process of its own because a
 // program's exit really exits.
 //
@@ -45,6 +45,11 @@
 //    the interpreter can't make) in the same form, "PATH:L:C: runtime error:
 //    MESSAGE\n", at its innermost frame; one that failed before main started
 //    has no frame, and names the file alone, "PATH: runtime error: MESSAGE\n".
+// C that calls a Rig procedure outside every call the program makes ends
+// the process at once, with rig's own line and status 1 (interp.cpp's
+// rig_c_called_rig). Once a call of C was left, C calling a Rig procedure
+// during it, the mode ends without exit, so C's exit handlers don't run
+// (os_end_if_c_was_left).
 // stdout and stderr stay in text mode, as a compiled program's are (main
 // starts this mode before helper_mode makes them binary): on Windows each
 // "\n" is written "\r\n", which the runner reads as "\n" either way.

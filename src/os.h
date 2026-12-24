@@ -13,6 +13,8 @@
 
 #include "base.h"
 
+#include <setjmp.h>  // jmp_buf, for os_leave_c_call
+
 // The whole file into the arena. False if it can't be read, and for what
 // isn't a file: a directory, whose size says nothing of its contents (an
 // empty one's is 0 on some file systems, btrfs's), or, on Linux, a pipe or
@@ -392,6 +394,9 @@ const u64 RIG_STACK_SIZE = 8 * 1024 * 1024;
 // Linux: the waiting thread blocks the crash hook's signals
 // (os_flush_streams_on_crash) from before the new one starts, so one sent
 // to the process goes to fn's, which runs with the caller's signal mask.
+// When C was left during fn or before (os_leave_c_call), the new thread
+// flushes C's streams, both C runtimes' on Windows, once fn has returned:
+// the caller may not be able to.
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data);
 
 // The size of the calling thread's stack, as the system reports it: the
@@ -406,16 +411,37 @@ bool os_on_main_thread();
 
 // Compile-time execution (issue #114).
 
-// `size` bytes of addresses reserved and never made accessible: reading,
-// writing or calling any of them faults, and nothing else the process maps
-// can land there while they're held. The interpreter gives each Rig
-// procedure an address there as its value: distinct, stable, and of no use
-// to C by mistake. Null on failure.
-void *os_reserve_inaccessible(u64 size);
+// Notes the signals the calling thread blocks, for os_leave_c_call. Called
+// as a run starts. Windows has no signals to block: nothing.
+void os_note_signals();
 
-// Gives back what os_reserve_inaccessible reserved: `p` as it returned it,
-// and the same size.
-void os_release_inaccessible(void *p, u64 size);
+// Goes back to `at`, set with _setjmp by a function still running on this
+// thread, over the frames of the C it called, as C's own longjmp out of a
+// callback does. No frame is unwound, on Windows either, where longjmp
+// would run the C's exception handlers. On Linux and macOS the signals
+// blocked are os_note_signals's again: the C may have been a signal's
+// handler, which runs with that signal blocked. Returns only when it can't
+// go back, on Windows alone: once the process is ending and its DLLs are
+// being told, when no other thread runs, and on a fiber's stack.
+void os_leave_c_call(jmp_buf at);
+
+// Ends the process with `status` when os_leave_c_call has gone back once,
+// without running what exit runs: the C left may hold a lock that exit
+// waits for, exit's own when exit called it, or a stream's. C's streams are
+// flushed already, by the thread os_run_on_stack started. Otherwise
+// nothing. main calls it last.
+void os_end_if_c_was_left(int status);
+
+// Writes `message` on stderr and ends the process at once with status 1.
+// C's stdout is flushed first, on Windows ucrtbase.dll's stdout and stderr
+// too, unless its lock may never be free: once C was left, on Linux and
+// macOS, when another thread holds it, and on Windows, where that can't be
+// asked, always. Nor is it on Windows once the process is ending and its
+// DLLs are being told, as a thread that held the lock is gone. Callable from
+// any thread, from a signal's handler and while the process ends. When
+// several threads call it, one writes its message, and the others wait for
+// the process to end.
+[[noreturn]] void os_end_with(const char *message);
 
 // Has a crash of the process flush every C stream first (issue #264): when
 // C that compile-time code calls faults or calls abort, what it and the
@@ -440,6 +466,10 @@ void os_release_inaccessible(void *p, u64 size);
 // the thread doing the work because os_run_on_stack's waiting thread
 // blocks these signals. Process-wide and idempotent: the first call
 // installs it, from any thread, and later ones do nothing.
+//
+// Once C was left (os_leave_c_call), a stream's lock may never be free, so
+// a crash on any thread but the one that left it flushes stdout alone, and
+// only when no other thread holds its lock; on Windows it flushes nothing.
 //
 // Some crashes it can't help: one inside stdio itself (printf faulting on
 // a bad string while it holds stdout's lock), where the flush re-enters the

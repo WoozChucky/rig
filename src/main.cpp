@@ -125,7 +125,8 @@ int main(int argc, char **argv) {
     // shows it as such instead of in its own code page. The code page is
     // the console's, not rig's: it's put back when main returns, or every
     // program run after rig in that window would get UTF-8 too. (Running
-    // out of memory exits without coming back here; that's rare enough.)
+    // out of memory, a #run's exit and os_end_with end rig without coming
+    // back here; that's rare enough.)
     UINT console_code_page = GetConsoleOutputCP();
     SetConsoleOutputCP(CP_UTF8);
 #endif
@@ -144,5 +145,6 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (console_code_page) SetConsoleOutputCP(console_code_page);  // 0: no console
 #endif
+    os_end_if_c_was_left(status);
     return status;
 }

@@ -1,11 +1,12 @@
-// thunk.cpp: the call thunks (see thunk.h).
+// thunk.cpp: the call thunks, and the entries that stand for Rig procedures
+// (see thunk.h).
 //
 // Every name here starts with Thunk_ or thunk_, but the assembly's
-// rig_thunk_call: in the unity build, the files around this one have
-// static names of their own that would collide. rig_thunk_call isn't
-// static but a global symbol of the executable, which the linker sees
-// beside the C library's and LLVM's, so it carries rig_ to stay clear of
-// theirs.
+// rig_thunk_call and rig_thunk_entries: in the unity build, the files
+// around this one have static names of their own that would collide. Those
+// two aren't static but global symbols of the executable, which the linker
+// sees beside the C library's and LLVM's, so they carry rig_ to stay clear
+// of theirs.
 //
 // rig_thunk_call is written in assembly, as a file-scope asm statement: the
 // compiler passes its text to its assembler as it is, into the same object
@@ -269,6 +270,30 @@ _rig_thunk_call:
 // refuses a C call there (interp_call_c).
 
 #endif
+
+// The Rig procedures' entries (thunk.h): 65,536 jumps, 1 MB of code, all to
+// the one after the last, which goes on to rig_c_called_rig as if C had
+// called it. They use no stack and touch no register, so they need no
+// unwind information.
+#ifdef __APPLE__
+#define THUNK_SYMBOL(name) "_" name
+#else
+#define THUNK_SYMBOL(name) name
+#endif
+#ifdef __aarch64__
+#define THUNK_JUMP "b "
+#else
+#define THUNK_JUMP "jmp "
+#endif
+asm("    .text\n"
+    "    .globl " THUNK_SYMBOL("rig_thunk_entries") "\n"
+    "    .p2align 4\n"
+    THUNK_SYMBOL("rig_thunk_entries") ":\n"
+    "    .rept 65536\n"
+    "    " THUNK_JUMP "1f\n"
+    "    .p2align 4\n"
+    "    .endr\n"
+    "1:  " THUNK_JUMP THUNK_SYMBOL("rig_c_called_rig") "\n");
 
 #if THUNK_ARM64
 

@@ -1286,9 +1286,22 @@ struct Thread_Start {
     void *data;
 };
 
+// Whether os_leave_c_call has gone back once, from any thread's C, and the
+// thread it did so on, written first.
+static bool os_c_was_left;
+static DWORD os_c_left_by;
+
+static void os_flush_both_runtimes();
+static void os_add_exit_handler_again();
+
+// Once C was left, this thread flushes the streams itself, as its last act:
+// the C may have been left inside a stream's function, and only the thread
+// that took a stream's lock can still use it. Any other, the main thread
+// flushing them among them, would wait for ever.
 static DWORD WINAPI thread_start(LPVOID start) {
     Thread_Start *s = (Thread_Start *)start;
     s->fn(s->data);
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) os_flush_both_runtimes();
     return 0;
 }
 
@@ -1320,22 +1333,83 @@ bool os_on_main_thread() {
 
 // Compile-time execution.
 
-// MEM_RESERVE without MEM_COMMIT takes the addresses and no memory; a
-// reservation has no access anyway, and PAGE_NOACCESS says so.
-void *os_reserve_inaccessible(u64 size) {
-    void *p = VirtualAlloc(nullptr, (SIZE_T)size, MEM_RESERVE, PAGE_NOACCESS);
-    if (!p) os_fail();
-    return p;
+void os_note_signals() {}
+
+// Whether ExitProcess has stopped the other threads and is telling the DLLs.
+static bool os_process_ending() {
+    BOOLEAN(NTAPI *ending)() =
+        (BOOLEAN(NTAPI *)())GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress");
+    return ending && ending();
 }
 
-// MEM_RELEASE frees the whole reservation, and takes a size of 0.
-void os_release_inaccessible(void *p, [[maybe_unused]] u64 size) {
-    VirtualFree(p, 0, MEM_RELEASE);
+// longjmp unwinds the frames it leaves only when the buffer names the frame
+// that set it; without one it puts the registers back and goes there. The
+// stack the system believes the thread is on stays the same, so a fiber's
+// can't be left: back on the thread's own, the stack couldn't grow.
+void os_leave_c_call(jmp_buf at) {
+    if (os_process_ending()) return;
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    ULONG_PTR back = ((_JUMP_BUFFER *)at)->Rsp;
+    if (back < low || back >= high) return;
+    os_add_exit_handler_again();
+    os_c_left_by = GetCurrentThreadId();
+    __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
+    ((_JUMP_BUFFER *)at)->Frame = 0;
+    longjmp(at, 1);
+}
+
+// TerminateProcess, as the C runtime's _Exit takes the lock exit holds.
+void os_end_if_c_was_left(int status) {
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) TerminateProcess(GetCurrentProcess(), (UINT)status);
+}
+
+// The message goes straight to the system, and the process is terminated
+// rather than exited: it may be ending already, its other threads stopped
+// whatever they held, and C's streams can't be used then. Nor can they
+// once C was left, when a stream's lock may be held for good (thread_start)
+// and there is no asking whether it is: what the code printed since the
+// last call of C outside the image, which flushed the compiler's stdout
+// (os_before_c_call), is lost then, and what a library wrote through
+// ucrtbase.dll in a call still running. What is still in the buffer of a
+// file the code or a library opened is lost either way.
+//
+// Several threads may come here at once, those a C library shares its work
+// among, say: the first past the flushes writes the message, and the others
+// wait for it to end the process. The first past the flushes, not the first
+// to come, as one that waits may hold a stream's lock, which the flushes
+// would wait for in turn. Once the process is ending there is no other
+// thread to wait for, and one that was first may have been stopped before
+// it wrote, so the message is written whether or not there was one.
+//
+// No call of C has returned here: os_after_c_call is called for what it
+// flushes, ucrtbase.dll's stdout and stderr, which a library writes through.
+void os_end_with(const char *message) {
+    bool ending = os_process_ending();
+    if (!ending && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
+        fflush(stdout);
+        os_after_c_call();
+    }
+    static bool begun;
+    if (__atomic_exchange_n(&begun, true, __ATOMIC_SEQ_CST) && !ending) Sleep(INFINITE);
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD)strlen(message), &written, nullptr);
+    TerminateProcess(GetCurrentProcess(), 1);
+    __assume(false);
 }
 
 // The top-level exception filter os_flush_streams_on_crash replaced, null
 // if there was none.
 static LPTOP_LEVEL_EXCEPTION_FILTER os_previous_crash_filter;
+
+// Flushes C's streams for the three hooks below. Once C was left, a stream's
+// lock may be held for good by the thread that left it (thread_start). That
+// thread can still flush them; any other, a thread C made, would wait for
+// ever, so there nothing is flushed, as in os_end_with.
+static void os_flush_for_crash() {
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST) && GetCurrentThreadId() != os_c_left_by) return;
+    fflush(nullptr);
+}
 
 // Windows calls the top-level filter for an exception nothing handled, a
 // fault in any thread (the compiler's work runs on os_run_on_stack's, which
@@ -1344,7 +1418,7 @@ static LPTOP_LEVEL_EXCEPTION_FILTER os_previous_crash_filter;
 // filter this one replaced, or, with EXCEPTION_CONTINUE_SEARCH, to
 // Windows, which ends the process with the exception's code as its status.
 static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
-    fflush(nullptr);
+    os_flush_for_crash();
     if (os_previous_crash_filter) return os_previous_crash_filter(exception);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1358,7 +1432,7 @@ static LONG WINAPI os_flush_on_exception(EXCEPTION_POINTERS *exception) {
 // which keeps signal handlers of its own, and this one never sees that
 // signal.
 static void os_flush_on_abort(int) {
-    fflush(nullptr);
+    os_flush_for_crash();
 }
 
 // A C runtime function given an invalid argument, fclose(null) or
@@ -1368,7 +1442,7 @@ static void os_flush_on_abort(int) {
 // fast as the default does, with the same status (0xC0000409). It must not
 // return: the function that called it would go on, returning EINVAL.
 static void os_flush_on_invalid_parameter(const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
-    fflush(nullptr);
+    os_flush_for_crash();
     __fastfail(FAST_FAIL_INVALID_ARG);
 }
 
@@ -1413,15 +1487,21 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 // its stdout and stderr (__acrt_iob_func(1) and (2), which stay the same
 // FILEs for the process's life) and its _errno, which gives the calling
 // thread's errno, so it's called each time. All null when ucrtbase.dll, or
-// any of the four, can't be found.
+// any of the four, can't be found. With them its _crt_atexit, which
+// os_exit_through_ucrtbase is added to its exit table with, null when only
+// it can't be found.
 struct Os_Ucrt_Streams {
     int (*flush)(FILE *stream);
     FILE *out;
     FILE *err;
     int *(*error_number)();
+    int (*at_exit)(void (*handler)());
 };
 
 static const Os_Ucrt_Streams &os_ucrt_streams();
+
+// Whether this thread has begun os_exit_through_ucrtbase and not left it.
+static thread_local bool os_in_exit_through_ucrtbase;
 
 // The handler os_find_ucrt_streams adds to ucrtbase.dll's own exit table
 // (its _crt_atexit's), which only ucrtbase.dll's exit runs: a library's C
@@ -1443,12 +1523,23 @@ static const Os_Ucrt_Streams &os_ucrt_streams();
 // ucrtbase.dll's table, and _cexit empties the compiler's table as it runs
 // it.
 static void os_exit_through_ucrtbase() {
+    os_in_exit_through_ucrtbase = true;
     fflush(stdout);
     fflush(stderr);
     const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
     ucrt.flush(ucrt.out);
     ucrt.flush(ucrt.err);
     _cexit();
+}
+
+// For os_leave_c_call: ucrtbase.dll takes a handler out of its exit table
+// before it calls it, so when C is left inside os_exit_through_ucrtbase, in
+// an exit handler of the run's that _cexit called, it's added again, for a
+// later exit of a library's to do the compiler's exit work.
+static void os_add_exit_handler_again() {
+    if (!os_in_exit_through_ucrtbase) return;
+    os_in_exit_through_ucrtbase = false;
+    os_ucrt_streams().at_exit(os_exit_through_ucrtbase);
 }
 
 // LoadLibraryW as os_find_c_function does it: ucrtbase.dll is usually
@@ -1462,13 +1553,13 @@ static Os_Ucrt_Streams os_find_ucrt_streams() {
     int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
     FILE *(*iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
     int *(*error_number)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
-    int (*at_exit)(void (*)()) = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
     if (!flush || !iob || !error_number) return streams;
     streams.flush = flush;
     streams.out = iob(1);
     streams.err = iob(2);
     streams.error_number = error_number;
-    if (at_exit) at_exit(os_exit_through_ucrtbase);
+    streams.at_exit = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
+    if (streams.at_exit) streams.at_exit(os_exit_through_ucrtbase);
     return streams;
 }
 
@@ -1519,6 +1610,15 @@ void os_after_c_call() {
         *error_number = saved;
     }
     SetLastError(last_error);
+}
+
+// Every stream, not only stdout and stderr, as exit would: ucrtbase.dll
+// flushes its own as the process exits, but isn't told when it's terminated
+// (os_end_if_c_was_left), and a library may have left a file open.
+static void os_flush_both_runtimes() {
+    fflush(nullptr);
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
+    if (ucrt.flush) ucrt.flush(nullptr);
 }
 
 // Whether the compiler's global locale may be other than "C": set by a

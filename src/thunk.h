@@ -1,4 +1,5 @@
-// thunk.h: calling C from the interpreter (issue #114).
+// thunk.h: calling C from the interpreter (issue #114), and the addresses
+// that stand for Rig procedures there, for C that calls one (issue #212).
 //
 // The interpreter holds a C call's arguments as values (interp.h's
 // canonical u64s) and the C function as an address it found at run time,
@@ -91,6 +92,17 @@ struct Thunk_Call {
 // defines the symbol by its plain name, which a C++ declaration would
 // mangle.
 extern "C" void rig_thunk_call(Thunk_Call *call);
+
+// The addresses that stand for Rig procedures at compile time (interp.h):
+// THUNK_ENTRIES places THUNK_ENTRY_SIZE bytes apart in the compiler's own
+// code, each a jump to rig_c_called_rig, so C that calls one, whatever way
+// it got it, arrives there as at any function of C's, on whichever thread.
+constexpr u64 THUNK_ENTRY_SIZE = 16;
+constexpr u64 THUNK_ENTRIES = 65536;  // thunk.cpp's .rept
+extern "C" const u8 rig_thunk_entries[];
+
+// Where C that calls a Rig procedure arrives (interp.cpp). It never returns.
+extern "C" [[noreturn]] void rig_c_called_rig();
 
 // One argument of a C call, as the interpreter gathers it from the
 // callee's C signature (interp_c_argument).

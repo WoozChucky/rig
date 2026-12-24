@@ -1,9 +1,11 @@
 // interp.cpp: the IR interpreter (see interp.h).
 //
-// Every name here is Interp or starts with interp_, Interp_ or INTERP_: in
-// the unity build, the files around this one have static names of their
-// own (check_expr.cpp's saturate and divide, lower.cpp's emit and resize,
-// ...) that would collide.
+// Every name here is Interp or starts with interp_, Interp_ or INTERP_, but
+// rig_c_called_rig (thunk.h): in the unity build, the files around this one
+// have static names of their own (check_expr.cpp's saturate and divide,
+// lower.cpp's emit and resize, ...) that would collide. rig_c_called_rig
+// isn't static but a global symbol, which the assembly in thunk.cpp jumps
+// to.
 //
 // The data stack. A run pushes a frame for each call of a Rig procedure (a
 // C call runs in its caller's frame) and pops it at the return, on a stack
@@ -28,22 +30,24 @@
 // themselves.
 
 #include "interp.h"
+#include "diag.h"
 #include "library.h"
 #include "os.h"
 #include "thunk.h"
 
-// The range Rig procedures' values come from: 1 MB of addresses reserved
-// and never accessible. The k-th procedure of the module (counting from 0,
-// the compiler's and foreign ones included, though a foreign one's place is
-// never handed out) stands at 16 x k bytes past the range's start, so the
-// range holds 65,536 procedures. 16 bytes apart, as functions' code is
-// aligned, so the values look like code addresses.
-static const u64 INTERP_PROC_RANGE = 1024 * 1024;
-static const u64 INTERP_PROC_STRIDE = 16;
-static const u64 INTERP_PROC_LIMIT = INTERP_PROC_RANGE / INTERP_PROC_STRIDE;  // 65,536
+// The range Rig procedures' values come from: rig_thunk_entries (thunk.h),
+// 1 MB of the compiler's own code, the same for every interpreter. The k-th
+// procedure of the module (counting from 0, the compiler's and foreign ones
+// included, though a foreign one's place is never handed out) stands at
+// 16 x k bytes past the range's start, so the range holds 65,536
+// procedures. 16 bytes apart, as functions' code is aligned. C that calls
+// one runs the entry there, which goes to rig_c_called_rig.
+static const u64 INTERP_PROC_STRIDE = THUNK_ENTRY_SIZE;
+static const u64 INTERP_PROC_LIMIT = THUNK_ENTRIES;
+static const u64 INTERP_PROC_RANGE = INTERP_PROC_LIMIT * INTERP_PROC_STRIDE;
 
-// A C call given a Rig procedure fails (interp.h): C would need a way back
-// into the interpreter to call it.
+// A C call given a Rig procedure, or during which C calls one, fails
+// (interp.h): C would need a way back into the interpreter to call it.
 static const char *INTERP_RIG_TO_C = "a Rig procedure can't be passed to C at compile time, for now";
 // Why a C call can't be made on a host the thunks (thunk.cpp) aren't
 // written for: Linux on arm64.
@@ -91,7 +95,6 @@ struct Interp {
     // has loaded it: found and loaded once, whichever of its functions the
     // runs call.
     Array<Interp_Library> libraries;
-    u8 *proc_base;               // INTERP_PROC_RANGE reserved bytes (os_reserve_inaccessible)
     u8 *stack, *stack_end;       // the data stack, RIG_STACK_SIZE bytes
     u8 *top;                     // its first free byte
     // A C call's arguments, gathered afresh for each call (interp_c_argument)
@@ -330,8 +333,8 @@ static Interp_Record *interp_push(Interp *in, Interp_Record *caller, s32 k, Inte
 
 // Whether `address` is in the range Rig procedures' values come from: if
 // not, it's native code, C's, or null.
-static bool interp_in_proc_range(Interp *in, u64 address) {
-    u64 base = (u64)in->proc_base;
+static bool interp_in_proc_range(u64 address) {
+    u64 base = (u64)rig_thunk_entries;
     return address >= base && address - base < INTERP_PROC_RANGE;
 }
 
@@ -578,7 +581,7 @@ static s64 interp_look_at_runs(Interp *in, const Ir_Param *param, u64 value, s64
         } else {
             RIG_ASSERT(offset == 0);
         }
-        if (interp_in_proc_range(in, address)) in->c_given_rig = true;
+        if (interp_in_proc_range(address)) in->c_given_rig = true;
     }
     return end;
 }
@@ -630,20 +633,48 @@ static s64 interp_c_results(Ir_Proc *p) {
     return p->results.count > 0 ? 1 : 0;
 }
 
+// Where the C call this thread is making began, for rig_c_called_rig to go
+// back to: null outside one, and on a thread C made.
+static thread_local jmp_buf *interp_c_call;
+
+// C called a Rig procedure (thunk.h). The code here runs as that procedure
+// would have, a function C called, so during a C call of the interpreter's
+// it goes back to where the call began, as C's longjmp may leave a
+// callback, and the call fails (interp_call_c). What the C had taken by
+// then stays taken: memory, a file, a lock (os_end_if_c_was_left).
+//
+// Anywhere else no call of the run's is to blame, or nothing can be gone
+// back to: a thread C made, a fiber on Windows (os_leave_c_call), a signal
+// that comes while Rig code runs or on another thread, a handler that runs
+// as the process ends, a stream's write function when the compiler flushes
+// C's streams. The process ends there, with one line on stderr and status
+// 1, the diagnostics found so far not printed: another thread may be
+// changing them.
+//
+// It ends there too when the call is of C's exit and the diagnostics have
+// been printed (diag_at_exit_began): exit goes on after that, to a loaded
+// library's destructors and the streams' write functions on Linux, but a
+// compilation gone back to would print them twice, or never the later ones.
+extern "C" [[noreturn]] void rig_c_called_rig() {
+    if (interp_c_call && !diag_at_exit_began()) os_leave_c_call(*interp_c_call);
+    os_end_with("rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; "
+                "a Rig procedure can't be passed to C at compile time, for now\n");
+}
+
 // Calls the C function at `target` with the arguments gathered, through the
 // thunk, and gives the canonical bits of its `count` results, typed
 // `results`, in out[0] to out[count - 1]: none, one, or a struct's two
-// pieces (thunk_results). False, with nothing called, when a pointer
+// pieces (thunk_results). A failure, with nothing called, when a pointer
 // argument lies in the Rig procedures' range (a procedure's value, or any
-// other address there, all of which C would fault on, at once or when it
-// keeps one and calls it later: interp.h). A procedure value is a ptr,
+// other address there, none of which C can run, at once or when it keeps
+// one and calls it later: interp.h). A procedure value is a ptr,
 // through a procedure type or a *void alike, so only pointers are looked
 // at: an integer, a count or a size, may lie in the range by chance. A
 // struct C takes by value is looked into the same way, at its pointers and
 // procedure values alone, wherever they lie in it (interp_c_argument), so
 // its integer fields aren't. A Rig procedure C is given some other way,
-// stored in memory a pointer argument points to, faults when C calls it
-// (spec 10.8).
+// stored in memory a pointer argument points to, fails the call during
+// which C calls it (rig_c_called_rig, spec 10.8).
 //
 // A call of the compiler's own copy of a C function (interp_c_functions.cpp)
 // is made with nothing flushed, so printf's in a loop keep their buffering.
@@ -662,13 +693,14 @@ static s64 interp_c_results(Ir_Proc *p) {
 // the crash hook interp_new installs (os_flush_streams_on_crash) flushes
 // C's streams before the process dies.
 //
-// The reason it wasn't called, or null when it was: INTERP_RIG_TO_C, or
-// INTERP_NO_THUNK on a processor without a thunk.
+// The reason the call failed, or null when it returned: INTERP_RIG_TO_C,
+// with nothing called or with the C left where it called a Rig procedure,
+// or INTERP_NO_THUNK on a processor without a thunk.
 static const char *interp_call_c(Interp *in, void *target, const Ir_Param *results, s64 count, u64 *out) {
     if (in->c_given_rig) return INTERP_RIG_TO_C;
     for (s64 k = 0; k < in->c_arguments.count; k++) {
         const Thunk_Argument &arg = in->c_arguments[k];
-        if (arg.type == IR_PTR && interp_in_proc_range(in, arg.value)) return INTERP_RIG_TO_C;
+        if (arg.type == IR_PTR && interp_in_proc_range(arg.value)) return INTERP_RIG_TO_C;
     }
 #if !THUNK_HAS_ONE
     (void)target;
@@ -681,7 +713,15 @@ static const char *interp_call_c(Interp *in, void *target, const Ir_Param *resul
     call.target = target;
     thunk_place(&call, in->c_arguments.data, in->c_arguments.count, &in->c_stack);
     bool apart = os_before_c_call(target);
+    jmp_buf here;  // no local set after this is read once it comes back
+    if (_setjmp(here) != 0) {
+        interp_c_call = nullptr;
+        if (apart) os_after_c_call();
+        return INTERP_RIG_TO_C;
+    }
+    interp_c_call = &here;
     rig_thunk_call(&call);
+    interp_c_call = nullptr;
     if (apart) os_after_c_call();
     thunk_results(&call, results, count, out);
     return nullptr;
@@ -896,7 +936,7 @@ static void interp_loop(Interp *in, Interp_Record *frame, Arena *a, Interp_Resul
                     interp_fail(in, frame, block, index, a, result, str("null procedure call"));
                     return;
                 }
-                if (!interp_in_proc_range(in, address)) {
+                if (!interp_in_proc_range(address)) {
                     c_function = (void *)address;
                 } else {
                     callee = interp_proc_at(in, address);
@@ -1219,10 +1259,6 @@ Interp *interp_new(Ir_Module *m) {
     Interp *in = (Interp *)heap_realloc(nullptr, sizeof(Interp));
     *in = {};
     in->module = m;
-    // Reserving addresses fails only when the address space is used up,
-    // which is running out of memory.
-    in->proc_base = (u8 *)os_reserve_inaccessible(INTERP_PROC_RANGE);
-    if (!in->proc_base) out_of_memory();
     in->stack = (u8 *)heap_realloc(nullptr, RIG_STACK_SIZE);
     in->stack_end = in->stack + RIG_STACK_SIZE;
     in->top = in->stack;
@@ -1240,7 +1276,6 @@ void interp_free(Interp *in) {
     array_free(&in->libraries);
     array_free(&in->c_arguments);
     array_free(&in->c_stack);
-    os_release_inaccessible(in->proc_base, INTERP_PROC_RANGE);
     free(in->stack);
     free(in);
 }
@@ -1251,9 +1286,9 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
     *result = {};
     Ir_Module *m = in->module;
     RIG_ASSERT(proc >= 0 && proc < m->procs.count);
-    // Procedure k's address is 16 x k bytes past the reserved range's
-    // start, so every index, a C function's too (whose place is never
-    // handed out), must fall inside it.
+    // Procedure k's address is 16 x k bytes past the range's start, so
+    // every index, a C function's too (whose place is never handed out),
+    // must fall inside it.
     if ((u64)m->procs.count > INTERP_PROC_LIMIT) {
         result->message = string_printf(a, "the program has %lld procedures, more than the %llu the interpreter "
                                            "can give addresses to", (long long)m->procs.count,
@@ -1296,9 +1331,12 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
 // The run's C functions use the program's locale, the global one. After
 // the run, whether it ended, failed or never started, the compiler's own
 // work uses a "C" locale of its thread's own (os_c_locale_for_run, spec
-// 10.8).
+// 10.8). The signals the thread blocks are noted for a C call that is left
+// from a signal's handler (rig_c_called_rig), once a run and not once a
+// call, as reading them is a system call.
 void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
     os_c_locale_for_run();
+    os_note_signals();
     interp_run_steps(in, proc, args, a, result);
     os_c_locale_for_compiler();
 }
@@ -1311,12 +1349,12 @@ void interp_set_compiler(Interp *in, Interp_Compiler_Call *call, void *context) 
 u64 interp_proc_address(Interp *in, s32 proc) {
     RIG_ASSERT(proc >= 0 && proc < in->module->procs.count && !in->module->procs[proc]->is_foreign);
     RIG_ASSERT((u64)proc < INTERP_PROC_LIMIT);
-    return (u64)in->proc_base + (u64)proc * INTERP_PROC_STRIDE;
+    return (u64)rig_thunk_entries + (u64)proc * INTERP_PROC_STRIDE;
 }
 
 s32 interp_proc_at(Interp *in, u64 address) {
-    if (!interp_in_proc_range(in, address)) return -1;
-    u64 offset = address - (u64)in->proc_base;
+    if (!interp_in_proc_range(address)) return -1;
+    u64 offset = address - (u64)rig_thunk_entries;
     if (offset % INTERP_PROC_STRIDE != 0) return -1;
     u64 k = offset / INTERP_PROC_STRIDE;
     if (k >= (u64)in->module->procs.count || in->module->procs[(s64)k]->is_foreign) return -1;

@@ -57,13 +57,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <errno.h>         // ENOMEM, mincore's, for test_range_is_free
-#include <sys/mman.h>      // mincore, for test_range_is_free
-#include <sys/resource.h>  // setrlimit, for --touch-reserved and --crash-after-two-hooks
-#ifdef __APPLE__
-#include <mach/mach.h>     // mach_task_self, for test_range_is_free
-#include <mach/mach_vm.h>  // mach_vm_region, for test_range_is_free
-#endif
+#include <sys/resource.h>  // setrlimit, for --crash-after-two-hooks
 #endif
 
 static const int MAX_TESTS = 4096;
@@ -118,24 +112,6 @@ int test_sprintf(char *at, const char *format, ...) {
     va_end(args);
     return n;
 }
-
-#ifndef _WIN32
-bool test_range_is_free(const void *address) {
-#ifdef __APPLE__
-    mach_vm_address_t at = (mach_vm_address_t)(uintptr_t)address;
-    mach_vm_size_t size = 0;
-    vm_region_basic_info_data_64_t info = {};
-    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-    mach_port_t object = MACH_PORT_NULL;
-    kern_return_t found = mach_vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64,
-                                         (vm_region_info_t)&info, &count, &object);
-    return found != KERN_SUCCESS || at > (mach_vm_address_t)(uintptr_t)address;
-#else
-    Mincore_Vector resident;
-    return mincore((void *)address, 1, &resident) == -1 && errno == ENOMEM;
-#endif
-}
-#endif
 
 void test_skip(const char *why) {
     current_test_skip = why;
@@ -669,34 +645,10 @@ static int helper_mode(int argc, char **argv) {
         arena_free(&a);
         return whole ? 0 : 1;
     }
-    if (strcmp(argv[1], "--touch-reserved") == 0) {
-        // Reads a byte of what os_reserve_inaccessible reserved, which must
-        // fault and end this process; "survived" on stdout if it doesn't,
-        // and "can't reserve" on stderr, exiting 1, if there's nothing to
-        // read. The read is volatile, so the compiler can't drop it.
-#ifdef _WIN32
-        SetErrorMode(SEM_NOGPFAULTERRORBOX);  // the crash ends it, with no dialog box waiting for a click
-#else
-        // The crash ends it with no core file: where cores are allowed
-        // (`ulimit -c`), the kernel would write one to the current
-        // directory, the repository's, on every run.
-        struct rlimit no_core = {0, 0};
-        setrlimit(RLIMIT_CORE, &no_core);
-#endif
-        volatile u8 *p = (volatile u8 *)os_reserve_inaccessible(1024 * 1024);
-        if (!p) {
-            Arena a = arena_make();
-            fprintf(stderr, "can't reserve: " STR_FMT "\n", STR_ARG(os_error_message(&a)));
-            return 1;
-        }
-        u8 byte = p[0];
-        printf("survived %d\n", byte);
-        return 0;
-    }
     if (strcmp(argv[1], "--crash-after-two-hooks") == 0) {
         // Installs the crash hook twice, prints "kept" to its stdout, a
-        // pipe, so still in C's buffer, then faults as --touch-reserved
-        // does: the hook must flush the line, and the second install must
+        // pipe, so still in C's buffer, then reads address 16, which
+        // faults: the hook must flush the line, and the second install must
         // change nothing, so the process dies of the fault itself. On
         // Windows a filter of its own goes first, which prints "previous"
         // and lets the exception go on: the hook must call it once it has
@@ -710,10 +662,8 @@ static int helper_mode(int argc, char **argv) {
 #endif
         os_flush_streams_on_crash();
         os_flush_streams_on_crash();
-        volatile u8 *p = (volatile u8 *)os_reserve_inaccessible(1024 * 1024);
-        if (!p) return 1;
         printf("kept\n");
-        u8 byte = p[0];
+        u8 byte = *(volatile u8 *)(uintptr_t)16;
         printf("survived %d\n", byte);
         return 0;
     }
@@ -1164,6 +1114,7 @@ int main(int argc, char **argv) {
             arena_free(&a);
             return 1;
         }
+        os_end_if_c_was_left(mode.status);
         return mode.status;
     }
     if (argc >= 2 && strcmp(argv[1], "--names") == 0) {
@@ -1183,6 +1134,7 @@ int main(int argc, char **argv) {
             arena_free(&a);
             return 1;
         }
+        os_end_if_c_was_left(mode.status);
         return mode.status;
     }
 #ifndef _WIN32

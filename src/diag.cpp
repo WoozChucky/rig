@@ -201,6 +201,9 @@ void diag_print(Diagnostics *d) {
 // null: rig printed them itself, or there's no compilation under way.
 static Diagnostics *printed_at_exit;
 
+// Whether print_at_exit has begun (diag_at_exit_began).
+static bool at_exit_began;
+
 // The atexit handler. A #run's code that calls C's exit() ends the process
 // from inside the checker or a top-level run, where rig would print what it
 // found only later: they come out here instead, before the C runtime's own
@@ -222,6 +225,7 @@ static Diagnostics *printed_at_exit;
 // UTF-8 of a source line or a path, as a run's "de-DE" (code page 1252)
 // makes é "Ã©".
 static void print_at_exit() {
+    at_exit_began = true;
     Diagnostics *d = printed_at_exit;
     printed_at_exit = nullptr;
     if (!d) return;
@@ -238,6 +242,10 @@ void diag_print_at_exit(Diagnostics *d) {
         registered = true;
     }
     printed_at_exit = d;
+}
+
+bool diag_at_exit_began() {
+    return at_exit_began;
 }
 
 void diag_free(Diagnostics *d) {
