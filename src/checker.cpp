@@ -6122,9 +6122,9 @@ Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d) {
     c->diag = d;
     c->file = file;
     c->deciding = true;
-    c->base_procs = file->procs.count;
-    c->base_globals = file->globals.count;
-    c->base_loads = file->loads.count;
+    c->branch_names.procs = file->procs.count;
+    c->branch_names.globals = file->globals.count;
+    c->branch_names.loads = file->loads.count;
     c->base_files = d->files.count;
     Array<Ast *> declarations = ast_declarations(file);
     declare_top_level(c, declarations, false);
@@ -6167,6 +6167,8 @@ static void free_checker_fields(Checker *c) {
     for (s64 i = 0; i < c->indexed.count; i++) table_free(&c->indexed[i]->member_index);
     array_free(&c->indexed);
     for (s32 op = 0; op < TOKEN_KIND_COUNT; op++) array_free(&c->operators[op]);
+    for (s32 place = 0; place < BRANCH_NAME_PLACE_COUNT; place++) table_free(&c->branch_names.places[place]);
+    array_free(&c->branch_names.declarations);
 }
 
 void check_decider_free(Checker *c) {
@@ -6307,11 +6309,23 @@ static bool seen_from(Checker *c, Ast *decl, Position at) {
     return false;
 }
 
-// Whether `block`, a top-level #if's branch, declares `name` right inside
-// it, a declaration a use at `at` would see (seen_from); the #ifs nested in
-// it are added to *nested, to look into in turn.
-static bool branch_declares(Checker *c, Ast_Block *block, String name, Position at,
-                            Array<Ast_If_Directive *> *nested) {
+// Adds `decl`, which declares `name` in `place`, to the index, after the
+// ones of that name and place already there.
+static void index_branch_name(Branch_Names *n, Branch_Name_Place place, String name, Ast *decl) {
+    s32 added = (s32)n->declarations.count;
+    array_add(&n->declarations, {decl, -1});
+    Branch_Declarations *same = table_get(&n->places[place], name);
+    if (same) {
+        n->declarations[same->last].next = added;
+        same->last = added;
+    } else {
+        table_put(&n->places[place], name, {added, added});
+    }
+}
+
+// Adds what `block`, a top-level #if's branch, declares right inside it;
+// the #ifs nested in it are added to *nested, to look into in turn.
+static void index_branch(Branch_Names *n, Ast_Block *block, Array<Ast_If_Directive *> *nested) {
     for (s64 i = 0; i < block->statements.count; i++) {
         Ast *s = block->statements[i];
         switch (s->kind) {
@@ -6325,14 +6339,47 @@ static bool branch_declares(Checker *c, Ast_Block *block, String name, Position 
         case AST_CONST:
         case AST_STRUCT:
         case AST_ENUM:
-        case AST_LIBRARY:
-            if (string_eq(declared_name(s), name) && seen_from(c, s, at)) return true;
-            break;
+        case AST_LIBRARY: index_branch_name(n, BRANCH_NAME_WRITTEN, declared_name(s), s); break;
         case AST_IF_DIRECTIVE: array_add(nested, (Ast_If_Directive *)s); break;
         default: break;  // a #run declares nothing
         }
     }
-    return false;
+}
+
+// Adds to the index what the tree gained since the last look: the
+// declarations that joined the top level, named imports among them, then
+// every branch of every top-level #if read, the nested #ifs' through a
+// worklist rather than by recursion, and an else #if chain along a loop: a
+// chain of generated arms may be long (parse_if says why).
+static void index_branches(Checker *c) {
+    Ast_File *file = c->file;
+    Branch_Names *n = &c->branch_names;
+    for (; n->procs < file->procs.count; n->procs++) {
+        Ast_Proc *proc = file->procs[n->procs];
+        index_branch_name(n, BRANCH_NAME_PROC, proc->name, proc);
+    }
+    for (; n->globals < file->globals.count; n->globals++) {
+        Ast *global = file->globals[n->globals];
+        index_branch_name(n, BRANCH_NAME_GLOBAL, declared_name(global), global);
+    }
+    for (; n->loads < file->loads.count; n->loads++) {
+        Ast_Load *load = file->loads[n->loads];
+        if (load->alias.count) index_branch_name(n, BRANCH_NAME_LOAD, load->alias, load);
+    }
+    Array<Ast_If_Directive *> work = {};
+    for (; n->ifs < file->ifs.count; n->ifs++) {
+        array_add(&work, file->ifs[n->ifs]);
+        while (work.count) {
+            Ast *part = array_pop(&work);
+            while (part && part->kind == AST_IF_DIRECTIVE) {
+                Ast_If_Directive *arm = (Ast_If_Directive *)part;
+                index_branch(n, arm->then_block, &work);
+                part = arm->else_part;
+            }
+            if (part && part->kind == AST_BLOCK) index_branch(n, (Ast_Block *)part, &work);
+        }
+    }
+    array_free(&work);
 }
 
 // The #load or #import in a top-level #if's branch that brought file `file`
@@ -6359,13 +6406,13 @@ static Ast_Load *reached_through(Checker *c, s32 file) {
     return nullptr;
 }
 
-// The declarations that joined the top level since the base first, named
-// imports among them, then every branch of every top-level #if read so
-// far, the nested #ifs' through a worklist rather than by recursion, and
-// an else #if chain along a loop: a chain of generated arms may be long
-// (parse_if says why). Only those the use at `at` would see count
-// (seen_from): a name only another scope, or another file's #scope_file,
-// declares is no name of at's, and is unknown there.
+// The name's declarations are looked up in the index, brought up to date
+// first (index_branches): those that joined the top level since the base,
+// the procedures, then the globals, then the named imports, and after them
+// those written in a branch. Only those the use at `at` would see count
+// (seen_from), so one it doesn't see is passed over for the next: a name
+// only another scope, or another file's #scope_file, declares is no name of
+// at's, and is unknown there.
 //
 // A declaration that joined the top level from a file a branch's #load or
 // #import read (reached_through) isn't written in the #if, so the message
@@ -6373,36 +6420,17 @@ static Ast_Load *reached_through(Checker *c, s32 file) {
 // or "is loaded by a #load in a top-level #if"; the rule is the same (spec
 // 4.9).
 bool check_in_a_branch(Checker *c, String name, Position at) {
-    Ast_File *file = c->file;
+    index_branches(c);
+    Branch_Names *n = &c->branch_names;
     bool found = false;
     Ast *joined = nullptr;  // the declaration found among those that joined the top level
-    for (s64 i = c->base_procs; i < file->procs.count && !found; i++) {
-        found = string_eq(file->procs[i]->name, name) && seen_from(c, file->procs[i], at);
-        if (found) joined = file->procs[i];
-    }
-    for (s64 i = c->base_globals; i < file->globals.count && !found; i++) {
-        found = string_eq(declared_name(file->globals[i]), name) && seen_from(c, file->globals[i], at);
-        if (found) joined = file->globals[i];
-    }
-    for (s64 i = c->base_loads; i < file->loads.count && !found; i++) {
-        Ast_Load *load = file->loads[i];
-        found = load->alias.count && string_eq(load->alias, name) && seen_from(c, load, at);
-        if (found) joined = load;
-    }
-    Array<Ast_If_Directive *> work = {};
-    for (s64 i = 0; i < file->ifs.count; i++) array_add(&work, file->ifs[i]);
-    while (work.count && !found) {
-        Ast *part = array_pop(&work);
-        while (part && part->kind == AST_IF_DIRECTIVE && !found) {
-            Ast_If_Directive *arm = (Ast_If_Directive *)part;
-            found = branch_declares(c, arm->then_block, name, at, &work);
-            part = arm->else_part;
-        }
-        if (part && part->kind == AST_BLOCK && !found) {
-            found = branch_declares(c, (Ast_Block *)part, name, at, &work);
+    for (s32 place = 0; place < BRANCH_NAME_PLACE_COUNT && !found; place++) {
+        Branch_Declarations *same = table_get(&n->places[place], name);
+        for (s32 i = same ? same->first : -1; i >= 0 && !found; i = n->declarations[i].next) {
+            found = seen_from(c, n->declarations[i].decl, at);
+            if (found && place != BRANCH_NAME_WRITTEN) joined = n->declarations[i].decl;
         }
     }
-    array_free(&work);
     Ast_Load *through = joined ? reached_through(c, joined->pos.file) : nullptr;
     if (through) {
         diag_error(c->diag, at, "'" STR_FMT "' is %s in a top-level #if, so it can't decide another top-level #if",
