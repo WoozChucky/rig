@@ -370,7 +370,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$COMMIT"
 
-      # The rest as ci.yml's macos-release job does it.
+      # The one place macOS is tested on GitHub: ci.yml has no Mac job.
       - uses: ./.github/actions/prepare-macos
 
       - name: Pack rig-macos-arm64.tar.gz

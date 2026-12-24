@@ -1,8 +1,9 @@
 #!/bin/sh
 # test_install.sh: tests site/public/install.sh, the one-line installer, as
 # its users run it: piped into sh. CI runs it on Linux (ci.yml's
-# install-script job) and on macOS (macos-release); so can anyone on Linux
-# x86-64 or a Mac with Apple Silicon, since it changes nothing of theirs.
+# install-script job), and the release workflow on macOS (release.yml's
+# macos job); so can anyone on Linux x86-64 or a Mac with Apple Silicon,
+# since it changes nothing of theirs.
 #
 # Every run gets a HOME of its own in a temporary directory, and a PATH of
 # the system's folders only: no ~/.local/bin, and no real VS Code. A stand-in

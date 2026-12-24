@@ -1,12 +1,14 @@
-# CI runs on Linux and macOS (Apple Silicon); Windows is checked locally
-# before each push (spec section 9).
+# CI runs on Linux; Windows is checked locally before each push (spec
+# section 9). macOS is tested when a release is made, by release.yml's
+# macos job, its dry run included, and not here: GitHub's Mac runners are
+# often unavailable for so long that it cancels the job, which would fail
+# a push or a pull request with nothing wrong in it.
 #
 # The checks run as parallel jobs, each on its own runner: the debug
 # build's tests, the same tests without libc6-dev, the release build
-# packed and tested, the VS Code extension, and the installers; and on macOS
-# the debug build's tests, and the release build packed, installed and
-# tested. Each job builds what it tests (a build takes seconds with LLVM
-# cached, by .github/actions/prepare and prepare-macos), so a run takes about as long as its longest
+# packed and tested, the VS Code extension, and the installers. Each job
+# builds what it tests (a build takes seconds with LLVM cached, by
+# .github/actions/prepare), so a run takes about as long as its longest
 # job, not the sum of them.
 #
 # Every Linux job runs on vars.CI_RUNNER, an image whose glibc makes
@@ -21,9 +23,7 @@ name: ci
 
 on:
   push:
-    # milestone/macos: the branch Rig on macOS is built on, where its pull
-    # requests and main's merges land until it's merged into main.
-    branches: [main, milestone/macos]
+    branches: [main]
   pull_request:
 
 jobs:
@@ -59,73 +59,6 @@ jobs:
           RIG_NETWORK_TESTS: required
           RIG_RAYLIB_TESTS: required
         run: xvfb-run -a -s "-screen 0 1024x768x24" bin/run-tests
-
-  # The debug build and its tests on macOS (Apple Silicon), with Apple's
-  # Command Line Tools, which the image has. A test it can't pass there
-  # would be listed in tests/macos-pending, which both test programs read on
-  # macOS alone; none is. The debugger, network and raylib tests are
-  # required, as on Linux. The runner has a user logged in at its screen, so the raylib window opens on it, with
-  # macOS's own OpenGL. It has three cores to the Linux runner's many, so
-  # the suite takes longer.
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/prepare-macos
-
-      - name: Build
-        run: ./build.sh
-
-      - name: rig version
-        run: bin/rig version
-
-      - name: Unit tests
-        run: bin/unit-tests --self-test && bin/unit-tests
-
-      - name: End-to-end tests
-        env:
-          RIG_DEBUGGER_TESTS: required
-          RIG_NETWORK_TESTS: required
-          RIG_RAYLIB_TESTS: required
-        run: bin/run-tests
-
-  # The release compiler on macOS, built, packed and tested as release.yml
-  # does it, beside the job above: package_macos.sh packs it and tries the
-  # archive's rig, the whole suite runs with the packed files in bin/, and
-  # install.sh installs the archive as its users would. So a broken strip
-  # or signature, a missing notice, a file that needs a newer macOS than
-  # Rig supports, or an installer that fails there, stops the pull request,
-  # not the release.
-  macos-release:
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/prepare-macos
-
-      - name: Pack (release)
-        run: scripts/package_macos.sh
-
-      - name: install.sh
-        env:
-          RIG_TEST_ARCHIVE: dist/rig-macos-arm64.tar.gz
-        run: scripts/test_install.sh
-
-      - name: The packed files in bin/
-        run: scripts/packed_into_bin.sh
-
-      - name: Unit tests (release)
-        run: bin/unit-tests --self-test && bin/unit-tests
-
-      - name: End-to-end tests (release)
-        env:
-          RIG_DEBUGGER_TESTS: required
-          RIG_NETWORK_TESTS: required
-          RIG_RAYLIB_TESTS: required
-        run: bin/run-tests
 
   # The same build's tests on a system with glibc's shared libraries
   # alone, beside the job above.
