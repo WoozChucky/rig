@@ -1,0 +1,20 @@
+// C that calls a Rig procedure while compiling, given to it where no call
+// looks, fails the #run at the call C was in (spec 10.8). The compilation
+// goes on: the next #run calls C too, and the error after is found.
+Order :: struct { compare: (a: *void, b: *void) -> s32 #c_call; }
+qsort :: (base: *void, count: u64, size: u64, compare: u64) #foreign libc;
+abs :: (x: s32) -> s32 #foreign libc;
+equal :: (a: *void, b: *void) -> s32 #c_call { return 0; }
+
+sorted :: () -> int {
+    numbers := int.[3, 1, 2];
+    order := Order.{equal};
+    qsort(numbers.data, 3, 8, (cast(*u64) *order).*);
+    return numbers[0];
+}
+
+FIRST :: #run sorted();
+FIVE :: #run abs(-5);
+wrong: bool = FIVE;
+
+main :: () { }

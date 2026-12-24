@@ -15,14 +15,14 @@
 //   recursion always ends there, as the runtime error "stack overflow".
 // - Globals are mapped into native memory from their bytes, their
 //   relocations written as real addresses.
-// - A Rig procedure's value is an address in a range reserved and never
-//   made accessible (os_reserve_inaccessible), which the interpreter maps
-//   back to the procedure: distinct, stable and non-null, as the program's
-//   own procedure values are, and of no use to C, which faults if it calls
-//   one. A call of an address in that range that is no procedure's, or of
-//   a procedure only declared, with no blocks (IR made by hand: on-demand
-//   lowering lowers every body a run reaches before the run), fails: "call
-//   of an address that isn't a procedure".
+// - A Rig procedure's value is an address in a range of the compiler's own
+//   code (rig_thunk_entries, thunk.h), which the interpreter maps back to
+//   the procedure: distinct, stable and non-null, as the program's own
+//   procedure values are. C that calls one fails the run (below). A call of
+//   an address in that range that is no procedure's, or of a procedure only
+//   declared, with no blocks (IR made by hand: on-demand lowering lowers
+//   every body a run reaches before the run), fails: "call of an address
+//   that isn't a procedure".
 //
 // C is called for real. A foreign procedure is found by its C name (the
 // one #foreign libc "free" or #foreign raylib "Init" gives, or else its
@@ -73,14 +73,17 @@
 // fails: "a Rig procedure can't be passed to C at compile time, for now".
 // The IR can't tell a procedure-typed parameter from a *void, so both are
 // refused, and so is a pointer or a procedure value inside a struct C takes
-// by value, wherever it lies in it (Ir_Param.addresses); one C gets some
-// other way (in memory a pointer argument points to, as an integer) faults
-// when C calls it. On Windows a call of any C function but the compiler's
-// own copies has the compiler's streams flushed before it and ucrtbase.dll's
-// after it (os_before_c_call), so what a library prints comes out in order
-// with the code's printf, as in the built program. A C function that ends
-// the process (exit) ends the compiler, a library's exit after the
-// compiler's own exit work, as the compiler's exit would (os_load_library).
+// by value, wherever it lies in it (Ir_Param.addresses). One C gets some
+// other way (in memory a pointer argument points to, as an integer) isn't
+// seen, but when C calls it, the call of C that is running fails the same
+// way, and the C is left where it was (rig_c_called_rig). Outside a call of
+// the run's, on a thread C made, say, the process ends with a message. On
+// Windows a call of any C function but the compiler's own copies has the
+// compiler's streams flushed before it and ucrtbase.dll's after it
+// (os_before_c_call), so what a library prints comes out in order with the
+// code's printf, as in the built program. A C function that ends the
+// process (exit) ends the compiler, a library's exit after the compiler's
+// own exit work, as the compiler's exit would (os_load_library).
 //
 // A #compiler procedure (spec 7.9) has no body and no C function: the
 // compiler does it, in C++ (compiler_module.h does the Compiler module's).
@@ -129,14 +132,14 @@ struct Interp_Result {
 // data stack. Its fields are interp.cpp's own.
 struct Interp;
 
-// A new interpreter of m: reserves the range Rig procedures' addresses come
-// from, and allocates the RIG_STACK_SIZE data stack. Nothing of m is mapped
-// until a run. Also installs, once per process, the crash hook that flushes
-// C's streams when C crashes the compiler (os_flush_streams_on_crash): its
-// signal handlers, and on Windows its exception filter and invalid-parameter
-// handler, are process-wide. interp_free puts the global C locale back to
-// "C" (os_c_locale_reset), so the next interpreter's runs start in "C", as
-// a program does, whatever this one's set.
+// A new interpreter of m: allocates the RIG_STACK_SIZE data stack. Nothing
+// of m is mapped until a run. Also installs, once per process, the crash
+// hook that flushes C's streams when C crashes the compiler
+// (os_flush_streams_on_crash): its signal handlers, and on Windows its
+// exception filter and invalid-parameter handler, are process-wide.
+// interp_free puts the global C locale back to "C" (os_c_locale_reset), so
+// the next interpreter's runs start in "C", as a program does, whatever
+// this one's set.
 Interp *interp_new(Ir_Module *m);
 void interp_free(Interp *in);
 

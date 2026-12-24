@@ -1286,9 +1286,19 @@ struct Thread_Start {
     void *data;
 };
 
+// Whether os_leave_c_call has gone back once, from any thread's C.
+static bool os_c_was_left;
+
+static void os_flush_both_runtimes();
+
+// Once C was left, this thread flushes the streams itself, as its last act:
+// the C may have been left inside a stream's function, and only the thread
+// that took a stream's lock can still use it. Any other, the main thread
+// flushing them among them, would wait for ever.
 static DWORD WINAPI thread_start(LPVOID start) {
     Thread_Start *s = (Thread_Start *)start;
     s->fn(s->data);
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) os_flush_both_runtimes();
     return 0;
 }
 
@@ -1320,17 +1330,45 @@ bool os_on_main_thread() {
 
 // Compile-time execution.
 
-// MEM_RESERVE without MEM_COMMIT takes the addresses and no memory; a
-// reservation has no access anyway, and PAGE_NOACCESS says so.
-void *os_reserve_inaccessible(u64 size) {
-    void *p = VirtualAlloc(nullptr, (SIZE_T)size, MEM_RESERVE, PAGE_NOACCESS);
-    if (!p) os_fail();
-    return p;
+void os_note_signals() {}
+
+// Whether ExitProcess has stopped the other threads and is telling the DLLs.
+static bool os_process_ending() {
+    BOOLEAN(NTAPI *ending)() =
+        (BOOLEAN(NTAPI *)())GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress");
+    return ending && ending();
 }
 
-// MEM_RELEASE frees the whole reservation, and takes a size of 0.
-void os_release_inaccessible(void *p, [[maybe_unused]] u64 size) {
-    VirtualFree(p, 0, MEM_RELEASE);
+// longjmp unwinds the frames it leaves only when the buffer names the frame
+// that set it; without one it puts the registers back and goes there.
+void os_leave_c_call(jmp_buf at) {
+    if (os_process_ending()) return;
+    __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
+    ((_JUMP_BUFFER *)at)->Frame = 0;
+    longjmp(at, 1);
+}
+
+// TerminateProcess, as the C runtime's _Exit takes the lock exit holds.
+void os_end_if_c_was_left(int status) {
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) TerminateProcess(GetCurrentProcess(), (UINT)status);
+}
+
+// The message goes straight to the system, and the process is terminated
+// rather than exited: it may be ending already, its other threads stopped
+// whatever they held, and C's streams can't be used then. Nor can they
+// once C was left, when a stream's lock may be held for good (thread_start)
+// and there is no asking whether it is: only what the code printed since
+// the last call of C outside the image, which flushed them
+// (os_before_c_call), is lost.
+void os_end_with(const char *message) {
+    if (!os_process_ending() && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
+        fflush(stdout);
+        os_after_c_call();
+    }
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD)strlen(message), &written, nullptr);
+    TerminateProcess(GetCurrentProcess(), 1);
+    __assume(false);
 }
 
 // The top-level exception filter os_flush_streams_on_crash replaced, null
@@ -1519,6 +1557,15 @@ void os_after_c_call() {
         *error_number = saved;
     }
     SetLastError(last_error);
+}
+
+// Every stream, not only stdout and stderr, as exit would: ucrtbase.dll
+// flushes its own as the process exits, but isn't told when it's terminated
+// (os_end_if_c_was_left), and a library may have left a file open.
+static void os_flush_both_runtimes() {
+    fflush(nullptr);
+    const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
+    if (ucrt.flush) ucrt.flush(nullptr);
 }
 
 // Whether the compiler's global locale may be other than "C": set by a

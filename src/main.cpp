@@ -144,5 +144,6 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (console_code_page) SetConsoleOutputCP(console_code_page);  // 0: no console
 #endif
+    os_end_if_c_was_left(status);
     return status;
 }

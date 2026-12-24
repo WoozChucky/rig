@@ -270,6 +270,30 @@ _rig_thunk_call:
 
 #endif
 
+// The Rig procedures' entries (thunk.h): 65,536 jumps, 1 MB of code, all to
+// the one after the last, which goes on to rig_c_called_rig as if C had
+// called it. They use no stack and touch no register, so they need no
+// unwind information.
+#ifdef __APPLE__
+#define THUNK_SYMBOL(name) "_" name
+#else
+#define THUNK_SYMBOL(name) name
+#endif
+#ifdef __aarch64__
+#define THUNK_JUMP "b "
+#else
+#define THUNK_JUMP "jmp "
+#endif
+asm("    .text\n"
+    "    .globl " THUNK_SYMBOL("rig_thunk_entries") "\n"
+    "    .p2align 4\n"
+    THUNK_SYMBOL("rig_thunk_entries") ":\n"
+    "    .rept 65536\n"
+    "    " THUNK_JUMP "1f\n"
+    "    .p2align 4\n"
+    "    .endr\n"
+    "1:  " THUNK_JUMP THUNK_SYMBOL("rig_c_called_rig") "\n");
+
 #if THUNK_ARM64
 
 // The bytes a value of IR type `type` takes on the stack on macOS, where

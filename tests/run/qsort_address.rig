@@ -1,0 +1,24 @@
+// A Rig procedure C is given as an integer, read out of a struct that holds
+// it: C's qsort calls it compiled. Interpreted, the call of qsort doesn't
+// look at an integer, so C calls the procedure's compile-time address, and
+// the run fails at that call (spec 10.8, qsort_address.interp.err).
+qsort :: (base: *void, count: u64, size: u64, compare: u64) #foreign libc;
+printf :: (format: *u8, ..) -> s32 #foreign libc;
+
+Order :: struct { compare: (a: *void, b: *void) -> s32 #c_call; }
+
+ascending :: (a: *void, b: *void) -> s32 #c_call {
+    x := (cast(*int) a).*;
+    y := (cast(*int) b).*;
+    if x < y { return -1; }
+    if x > y { return 1; }
+    return 0;
+}
+
+main :: () {
+    numbers := int.[3, 1, 2];
+    order := Order.{ascending};
+    printf("sorting\n");
+    qsort(numbers.data, 3, 8, (cast(*u64) *order).*);
+    printf("%lld %lld %lld\n", numbers[0], numbers[1], numbers[2]);
+}

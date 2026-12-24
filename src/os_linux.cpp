@@ -12,7 +12,6 @@
 #include <poll.h>
 #include <pthread.h>
 #include <spawn.h>
-#include <sys/mman.h>  // mmap, for os_reserve_inaccessible
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <signal.h>  // kill; sigaction, also for os_flush_streams_on_crash, as raise is
@@ -1365,10 +1364,18 @@ struct Thread_Start {
     sigset_t mask = {};
 };
 
+// Whether os_leave_c_call has gone back once, from any thread's C.
+static bool os_c_was_left;
+
+// Once C was left, this thread flushes C's streams itself, as its last act:
+// the C may have been left inside a stream's function, and only the thread
+// that took a stream's lock can still use it. Any other, the main thread
+// flushing them among them, would wait for ever.
 static void *thread_start(void *start) {
     Thread_Start *s = (Thread_Start *)start;
     pthread_sigmask(SIG_SETMASK, &s->mask, nullptr);
     s->fn(s->data);
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) fflush(nullptr);
     return nullptr;
 }
 
@@ -1428,19 +1435,34 @@ bool os_on_main_thread() {
 
 // Compile-time execution.
 
-// PROT_NONE pages can't be read, written or run; MAP_NORESERVE asks for no
-// swap to back them, since nothing is ever stored there.
-void *os_reserve_inaccessible(u64 size) {
-    void *p = mmap(nullptr, (size_t)size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED) {
-        os_fail();
-        return nullptr;
-    }
-    return p;
+// The signals this thread blocked when its run started.
+static thread_local sigset_t os_noted_signals;
+
+void os_note_signals() {
+    pthread_sigmask(SIG_BLOCK, nullptr, &os_noted_signals);
 }
 
-void os_release_inaccessible(void *p, u64 size) {
-    munmap(p, (size_t)size);
+// _longjmp, unlike longjmp on macOS, leaves the signals blocked as they
+// are, so they're put back first.
+void os_leave_c_call(jmp_buf at) {
+    __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
+    pthread_sigmask(SIG_SETMASK, &os_noted_signals, nullptr);
+    _longjmp(at, 1);
+}
+
+void os_end_if_c_was_left(int status) {
+    if (__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) _exit(status);
+}
+
+// Only stdout is flushed: another thread may be waiting for input with
+// stdin's lock held, which fflush(nullptr) would wait for. Once C was left,
+// stdout's own lock may be held for good (thread_start), so then it's
+// flushed only if nobody else holds it.
+void os_end_with(const char *message) {
+    if (!__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST) || ftrylockfile(stdout) == 0) fflush(stdout);
+    ssize_t written = write(STDERR_FILENO, message, strlen(message));
+    (void)written;
+    _exit(1);
 }
 
 // Flushes, then raises the same signal again. SA_RESETHAND has put back

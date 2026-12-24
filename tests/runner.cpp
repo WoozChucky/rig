@@ -5420,11 +5420,12 @@ static String comspec_test(Arena *a, String rig) {
 // and a timer that fires 100 ms later, while the command still sleeps its
 // half second, so the read gives -1 with EINTR before the command writes.
 // Basic must read again, and give the whole output and the command's
-// status 0. Compiled only: the interpreter can't hand C a Rig procedure,
-// and the handler is one. Passed to C inside a struct, as here, it isn't
-// refused as tests/run/qsort_callback's is: interpreted, C's call of it
-// crashes. Linux only, as Windows has no signals that stop a read.
-static String interrupted_read_test(Arena *a, String rig) {
+// status 0. Then the same program interpreted, where C can't call the
+// handler, a Rig procedure (spec 10.8): the signal, sent to the process,
+// comes on the compiler's main thread, outside every C call of the
+// program's, so the process ends with a line that says so. Linux only, as
+// Windows has no signals that stop a read.
+static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
     String name = str("interrupted_read");
     String source = string_printf(a, ".build/tests/" STR_FMT ".rig", STR_ARG(name));
     String text = str("#import \"Basic\";\n"
@@ -5474,6 +5475,22 @@ static String interrupted_read_test(Arena *a, String rig) {
     if (!string_eq(ran.out, expected)) return first_difference(a, "stdout and stderr", expected, ran.out);
     if (ran.exit_code != 0) {
         return string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(exit_code_text(a, ran.exit_code)));
+    }
+
+    Array<String> interpreted = {};
+    array_add(&interpreted, unit_tests);
+    array_add(&interpreted, str("--interpret"));
+    array_add(&interpreted, source);
+    started = os_run_merged(a, interpreted, {}, INTERPRETED_TIMEOUT, &ran);
+    array_free(&interpreted);
+    if (!started) return string_printf(a, "couldn't interpret it: " STR_FMT, STR_ARG(os_error_message(a)));
+    if (ran.timed_out) return string_printf(a, "interpreted, it took longer than %d seconds", INTERPRETED_TIMEOUT);
+    expected = str("rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; "
+                   "a Rig procedure can't be passed to C at compile time, for now\n");
+    if (!string_eq(ran.out, expected)) return first_difference(a, "interpreted, stdout and stderr", expected, ran.out);
+    if (ran.exit_code != 1) {
+        return string_printf(a, "interpreted, exit code " STR_FMT ", expected 1",
+                             STR_ARG(exit_code_text(a, ran.exit_code)));
     }
     return {};
 }
@@ -17876,7 +17893,7 @@ int main(int argc, char **argv) {
 #endif
 #ifndef _WIN32
     add_test(&list, "run_command_with_output's whole output when a signal stops its read", "one-off",
-             [](Job *job, Arena *a) { job_report(job, interrupted_read_test(a, runner_rig)); });
+             [](Job *job, Arena *a) { job_report(job, interrupted_read_test(a, runner_rig, runner_unit_tests)); });
 #endif
     add_directory(&list, rig, "", &ERROR_PROGRAMS, error_test, "tests/errors", DIRECTORY_PROGRAMS);
     add_build_directory_tests(&list);
