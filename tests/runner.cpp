@@ -3881,6 +3881,8 @@ static String tls_callbacks_test(Arena *a, String rig) {
 //   - fault and fault_at_exit: a constructor, or a destructor, writes to a
 //     bad address, and the handler the first installed with C's signal is
 //     called, as the start-up's filter is around both.
+// A destructor also checks that the function that called it, the start-up's
+// own, has unwind information, which an exception passing through needs.
 // The C also defines __xc_a and __xc_z, Visual Studio's names for the
 // markers around the constructors, as C that ran its own would: it links,
 // as the start-up's markers are static (windows.c).
@@ -3895,6 +3897,7 @@ static String initialiser_ends_test(Arena *a, String rig) {
                            "_Noreturn void exit(int status);\n"
                            "void (*signal(int number, void (*handler)(int)))(int);\n"
                            "char ***__p___argv(void);\n"
+                           "void *RtlLookupFunctionEntry(unsigned long long at, unsigned long long *base, void *history);\n"
                            "\n"
                            "static int told(const char *what) { return strcmp((*__p___argv())[1], what) == 0; }\n"
                            "static void fault(void) { *(volatile int *)16 = 1; }\n"
@@ -3929,6 +3932,8 @@ static String initialiser_ends_test(Arena *a, String rig) {
                            "}\n"
                            "__attribute__((destructor)) static void clean_up(void) {\n"
                            "    puts(\"destructor\");\n"
+                           "    unsigned long long base, caller = (unsigned long long)__builtin_return_address(0);\n"
+                           "    if (!RtlLookupFunctionEntry(caller, &base, 0)) puts(\"no unwind information\");\n"
                            "    if (told(\"fault_at_exit\")) fault();\n"
                            "}\n"
                            "__attribute__((destructor(101))) static void clean_up_late(void) {\n"
@@ -3994,7 +3999,8 @@ static String initialiser_ends_test(Arena *a, String rig) {
 // C gives swprintf's %s the bytes a 0 b 0 0 0, "a" as narrow text and "ab"
 // as wide, and has swscanf's %s read "ab" and says which kind it wrote,
 // from a constructor and from main. With the first symbol both are narrow,
-// in the constructor too, with the second wide; and with both the link
+// in the constructor too, with the second wide, and with either %.0f of 2.5
+// is still 2, the options' other bit left as it was; and with both the link
 // stops at the mismatch, the first's object having the value 1 and the
 // second's 0, as the header gives them to C++. {} when so, otherwise why
 // not.
@@ -4012,7 +4018,7 @@ static String wide_specifiers_test(Arena *a, String rig) {
                                 "    char read[8] = {0};\n"
                                 "    swprintf(to, 8, L\"%s\", (const void *)text);\n"
                                 "    swscanf(L\"ab\", L\"%s\", (void *)read);\n"
-                                "    printf(\"%s: printf %ls, scanf %s\\n\", when, to, read[1] ? \"narrow\" : \"wide\");\n"
+                                "    printf(\"%s: printf %ls, scanf %s, %.0f\\n\", when, to, read[1] ? \"narrow\" : \"wide\", 2.5);\n"
                                 "}\n"
                                 "__attribute__((constructor)) static void set_up(void) { show(\"constructor\"); }\n"
                                 "void rig_test_wide(void) { show(\"main\"); }\n",
@@ -4043,14 +4049,14 @@ static String wide_specifiers_test(Arena *a, String rig) {
     why = build_c_link_program(a, rig, "wide_iso", {objects, 2, 2}, &program);
     if (!why.count) {
         why = c_link_program_prints(
-            a, program, str("constructor: printf a, scanf narrow\nmain: printf a, scanf narrow\n"));
+            a, program, str("constructor: printf a, scanf narrow, 2\nmain: printf a, scanf narrow, 2\n"));
     }
     if (why.count) return string_printf(a, "iso: " STR_FMT, STR_ARG(why));
     String wide_and_legacy[] = {objects[0], objects[2]};
     why = build_c_link_program(a, rig, "wide_legacy", {wide_and_legacy, 2, 2}, &program);
     if (!why.count) {
         why = c_link_program_prints(a, program,
-                                    str("constructor: printf ab, scanf wide\nmain: printf ab, scanf wide\n"));
+                                    str("constructor: printf ab, scanf wide, 2\nmain: printf ab, scanf wide, 2\n"));
     }
     if (why.count) return string_printf(a, "legacy: " STR_FMT, STR_ARG(why));
     why = build_c_link_program(a, rig, "wide_both", {objects, 3, 3}, &program);
