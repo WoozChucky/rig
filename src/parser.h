@@ -553,13 +553,14 @@
 // file's lists: which is taken is the loader's to decide, a body's the
 // checker's. The parser reads every branch alike, so a syntax error in a
 // branch not taken is reported too, unless the #if is given up for an
-// error in its condition, its branch's '{' on its line, whose branches
-// aren't read, or for a branch's '{' missing, or (at the top level) a '}'
-// too many in a branch, which leave unread only what comes after when the
-// '}' meant to close that branch is found: the branch whose '{' is
-// missing, or the branch's lines after the '}' too many up to the '}' its
-// indentation says closes it, and the else parts after them; the branches
-// read before stay read, their errors reported.
+// error in its condition, its branch's '{' on its line (or, at the top
+// level, beginning the next), whose branches aren't read, or for a
+// branch's '{' missing, or (at the top level) a '}' too many in a branch,
+// which leave unread only what comes after when the '}' meant to close that
+// branch is found: the branch whose '{' is missing, or the branch's lines
+// after the '}' too many up to the '}' its indentation says closes it, and
+// the else parts after them; the branches read before stay read, their
+// errors reported.
 // At the top level it's a broken entry with no name, and the program
 // counts as lacking a file (Ast_File.lost_a_file), as its branches might
 // have declared any name; in a body, a statement that ends with its
@@ -588,8 +589,9 @@
 // procedure, a struct or a library, or holds a #run { }, which only a
 // top-level #if's branch can, and it then ends the body as a procedure's
 // declaration does), the skipping resumes at it inside braces too, as at a
-// procedure's declaration in column 1, and it ends the fields of a struct
-// whose '}' is missing.
+// procedure's declaration in column 1 (but at neither in the branches of a
+// top-level #if given up, unless a '}' is missing), and it ends the fields
+// of a struct whose '}' is missing.
 //
 // Positions. Every node has three (Ast): pos, where messages about it
 // point, its name, its operator or its keyword (a call's '(', a member's

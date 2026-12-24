@@ -3937,12 +3937,12 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     // mistake, said once. A statement before the condition, as C++ and Go
     // take one, ends at its ';' when an expression follows it, and the '{'
     // after that is the branch's. At the top level the #if is given up
-    // whole when its branch's '{' follows on its line: the recovery doesn't
-    // go back to a name the condition read, unless that name declares a
-    // procedure, an operator, a struct, a union or an enum (issue #322),
-    // whose '{' is its own. With no '{' on the line, a declaration the
-    // condition read is still the one a stray #if hid. A top-level #if given
-    // up might have declared any name (Ast_File.lost_a_file).
+    // whole when its branch's '{' follows on its line or begins the next:
+    // the recovery doesn't go back to a name the condition read, unless that
+    // name declares a procedure, an operator, a struct, a union or an enum
+    // (issue #322), whose '{' is its own. With no '{' there, a declaration
+    // the condition read is still the one a stray #if hid. A top-level #if
+    // given up might have declared any name (Ast_File.lost_a_file).
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -4177,6 +4177,88 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     CHECK_STR(check_source(&a, "main :: () {\n    #if F :: 1; true {\n        x := 1;\n    } else\n    y := 2;\n"
                                "    z: int = \"s\";\n}\n"),
               "2:11: expected '{', found '::'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    arena_free(&a);
+}
+
+TEST(if_given_up_unindented_is_one_mistake) {
+    // A top-level #if given up for its header is one mistake when its
+    // branches hold declarations in column 1 too (issue #356): the skipping
+    // passes over them, to the chain's last '}'. With a '}' missing, too
+    // few after such a declaration to close the #if's braces and the
+    // branches around it, it's read, as after any error.
+    Arena a = arena_make();
+    struct {
+        const char *text;  // `main :: () {}` follows each
+        const char *errors;
+        const char *dump;
+        bool lost;  // Ast_File.lost_a_file
+    } cases[] = {
+        {"#if x :: 1 {\nf :: () {}\n}\n", "1:7: expected '{', found '::'\n", "(broken)\n", true},
+        // Each declaration the skipping stops at in column 1.
+        {"#if x :: 1 {\nS :: struct {\n    a: int;\n}\nU :: union { a: int; }\nE :: enum { A; }\nl :: #library \"l\";\n"
+         "operator + :: (a: S, b: S) -> S { return a; }\n#run { f(); }\n#scope_file\n#if B { }\n}\n",
+         "1:7: expected '{', found '::'\n", "(broken)\n", true},
+        // Its else parts, a broken one too, and an else whose own header is
+        // the mistake.
+        {"#if x :: 1 {\nf :: () {}\n} else #if y :: 2 {\nf :: () {}\n}\nelse {\nf :: () {}\n}\n",
+         "1:7: expected '{', found '::'\n", "(broken)\n", true},
+        {"#if A {\nf :: () {}\n} else #if {\nf :: () {}\n} else {\nf :: () {}\n}\n",
+         "3:12: expected an expression, found '{'\n", "(broken)\n", true},
+        {"#if A {\nf :: () {}\n} else if B {\nf :: () {}\n} else {\nf :: () {}\n}\n",
+         "3:8: an #if's else is a block or another #if, as in else #if OS == .LINUX { ... }\n", "(broken)\n", true},
+        // An #if inside, in column 1 or not, broken too.
+        {"#if A == {\n#if x :: 1 {\nf :: () {}\n}\n    #if B {\nf :: () {}\n    }\ng :: () {}\n}\n",
+         "1:7: expected '{', found '=='\n", "(broken)\n", true},
+        // Its first line indented and the next ones not.
+        {"#if x :: 1 {\n    N :: 1;\nf :: () {}\n}\n", "1:7: expected '{', found '::'\n", "(broken)\n", true},
+        // Its '{' beginning the next line, after a name the condition read.
+        {"#if x :: 1\n{\nf :: () {}\n}\nelse\n{\nf :: () {}\n}\n", "1:7: expected '{', found '::'\n", "(broken)\n", true},
+        {"#if x := g();\n{\n    f :: () {}\n}\n", "1:7: expected '{', found ':='\n", "(broken)\n", true},
+        // Its else's '{' there too: a '}' too many later isn't its branch's.
+        {"#if A {\nf :: () {}\n} else x\n{\nf :: () {}\n}\n", "3:8: expected '{', found identifier 'x'\n", "(broken)\n", true},
+        {"#if A {\n    N :: 1;\n} else x\n{\n    N :: 1;\n}\ng :: () {}\n}\n",
+         "3:8: expected '{', found identifier 'x'\n8:1: expected identifier, found '}'\n",
+         "(broken)\n(proc g (params) (block))\n(broken)\n", true},
+        // But a stray #if's declaration still has its own there, and so
+        // does one after another's ';'.
+        {"#if h :: () -> int\n{\n    return 3;\n}\n", "1:7: expected '{', found '::'\n",
+         "(proc h (params) (returns int) (block (return (int 3))))\n", false},
+        {"#if N :: 5; f :: ()\n{\n}\n", "1:7: expected '{', found '::'\n",
+         "(const N (int 5))\n(proc f (params) (block))\n", false},
+        // In a branch: the rest of that branch is read.
+        {"#if A {\n#if x :: 1 {\nf :: () {}\n}\nelse {\nf :: () {}\n}\ng :: () {}\n}\n",
+         "2:7: expected '{', found '::'\n", "(#if (name A) (block (broken) (proc g (params) (block))))\n", true},
+        // A later procedure's '}' missing isn't the #if's.
+        {"#if x :: 1 {\nf :: () {}\n}\ng :: () {\n", "1:7: expected '{', found '::'\n5:1: expected '}', found identifier 'main'\n",
+         "(broken)\n(proc g (params) (block))\n", true},
+        // Its '}' missing, or its else's: what follows is read.
+        {"#if x :: 1 {\nf :: () {}\n", "1:7: expected '{', found '::'\n", "(broken)\n(proc f (params) (block))\n", true},
+        {"#if x :: 1 {\nf :: () {}\n} else {\ng :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc g (params) (block))\n", true},
+        {"#if A {\n#if x :: 1 {\nf :: () {}\n}\n", "2:7: expected '{', found '::'\n",
+         "(#if (name A) (block (broken) (proc f (params) (block))))\n", true},
+        // So it is with an #if of the branch open too, one '}' for the two.
+        {"#if x :: 1 {\n    #if B {\nf :: () {}\n}\n",
+         "1:7: expected '{', found '::'\n4:1: expected identifier, found '}'\n",
+         "(broken)\n(proc f (params) (block))\n(broken)\n", true},
+        // An #if in column 1 is read there too, its branch a constant alone.
+        {"#if x :: 1 {\nK :: 1;\n#if B { N :: 1; }\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(#if (name B) (block (const N (int 1))))\n", true},
+        // With a '}' too many later, up to that one is the branch, as it is
+        // once the header is fixed.
+        {"#if x :: 1 {\nf :: () {}\ng :: () { } }\nh :: () {}\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(proc h (params) (block))\n", true},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        const char *text = string_cstr(&a, string_printf(&a, "%smain :: () {}\n", cases[i].text));
+        Token_List *list = src(text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_STR(messages(&a, &list->diag), cases[i].errors);
+        const char *dump = string_cstr(&a, string_printf(&a, "%s(proc main (params) (block))\n", cases[i].dump));
+        CHECK_STR(ast_dump(&a, file), dump);
+        CHECK_EQ(file->lost_a_file, cases[i].lost);
+        token_list_free(list);
+    }
     arena_free(&a);
 }
 
