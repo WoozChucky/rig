@@ -1052,24 +1052,20 @@ struct Ast_Switch : Ast {
     Position complete;        // the '#complete', when is_complete
     Array<Ast_Case *> cases;  // in source order, `case;` among them
     Position end;             // the '}'; for a switch never closed, the token the top level resumes
-                              // at, and for one whose '}' was forgotten before an else or a line
-                              // left of it, that token, no '}' read (parser.cpp's parse_switch,
-                              // end_never_closed)
-    bool cases_mixed;         // it's in another switch's case, or has one in a case, and a '}' is
-                              // missing: some of its cases may be the other's (parser.cpp's
-                              // parse_switch)
+                              // at, and for one whose '}' was forgotten before an else, a case of
+                              // a switch around it or a line left of it, that token, no '}' read
+                              // (parser.cpp's parse_switch, end_never_closed)
     // The checker's (checker.cpp's check_switch):
     Ast_Case *default_case;   // the `case;`, or null
     bool checks_no_case;      // a value no case has stops the program (#complete without case;, or
                               // a tagged union's switch without one)
     bool covers_every_value;  // #complete, checked cleanly, every member's value has a case; or a
                               // tagged union's switch, checked cleanly, every member has a case
-    bool failed;              // the switched expression had an error, some of its cases may be
-                              // another switch's (cases_mixed), #complete was refused (not an enum,
-                              // or an enum_flags), or a #complete switch doesn't cover every value
-                              // (said), or a tagged union's switch had a mistake in a case's value
-                              // or doesn't handle every member (said): taken not to go past (spec
-                              // 6.11)
+    bool failed;              // the switched expression had an error, #complete was refused (not an
+                              // enum, or an enum_flags), or a #complete switch doesn't cover every
+                              // value (said), or a tagged union's switch had a mistake in a case's
+                              // value or doesn't handle every member (said): taken not to go past
+                              // (spec 6.11)
 };
 
 // while condition { ... }; pos is the 'while'.

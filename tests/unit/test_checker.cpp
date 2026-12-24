@@ -347,104 +347,16 @@ TEST(a_broken_header_s_block_is_checked) {
     arena_free(&a);
 }
 
-TEST(a_switch_with_another_s_cases_says_nothing_of_them) {
-    // A switch in another's case, its '}' forgotten, takes the cases after it
-    // and the other's '}': neither's cases are checked against its value, nor
-    // said to be missing or there twice. Their statements are checked.
-    Arena a = arena_make();
-    const char *head = "E :: enum { A; B; }\n"
-                       "Shape :: union #tagged { circle: float; square: int; }\n"
-                       "main :: () {}\n"
-                       "f :: (x: bool, n: int, e: E, s: Shape) {\n";
-    struct {
-        const char *body;
-        const char *errors;
-    } cases[] = {
-        // The same value, or a second `case;`, before an if's else.
-        {"if x {\n    if n == {\n    case 1;\n        if n == {\n        case 1;\n    case 1;\n        w: int = \"w\";\n"
-         "    }\n} else {\n}\n}\n",
-         "11:18: a value of type 'string' doesn't convert to 'int' implicitly\n13:3: expected '}', found 'else'\n"},
-        {"if x {\n    if n == {\n    case 1;\n        if n == {\n        case;\n    case;\n    }\n} else {\n}\n}\n",
-         "12:3: expected '}', found 'else'\n"},
-        // A value of another type, and one the outer lacks.
-        {"if x {\n    if #complete e == {\n    case .A;\n        if n == {\n        case 1;\n    case .B;\n    }\n"
-         "} else {\n}\n}\n",
-         "12:3: expected '}', found 'else'\n"},
-        // A tagged union's, whose cases each have an `it`.
-        {"if x {\n    if s == {\n    case .circle;\n        if n == {\n        case 1;\n    case .square;\n"
-         "        w := it + 1;\n    }\n} else {\n}\n}\n",
-         "13:3: expected '}', found 'else'\n"},
-        // The inner one deeper in the case, and no else.
-        {"    if #complete e == {\n    case .A;\n        while x { if n == {\n        case 1; }\n"
-         "        if n == {\n        case 1;\n    case .B;\n    }\n    w: int = \"w\";\n}\n",
-         "13:14: a value of type 'string' doesn't convert to 'int' implicitly\n"
-         "15:1: expected '}', found end of file\n"},
-        // Every '}' there, or missing in the next procedure: said as any.
-        {"    if n == {\n    case 1;\n        if n == {\n        case 1;\n        case 1;\n        }\n    }\n    x = ;\n}\n"
-         "g :: (x: bool) {\n    if x {\n}\nh :: () {\n}\n",
-         "9:14: this value already has a case at test.rig:8:14\n"
-         "12:9: expected an expression, found ';'\n"
-         "17:1: expected '}', found identifier 'h'\n"},
-        // A deferred one, a level with no '}' of its own.
-        {"    if n == {\n    case 1;\n        defer if n == {\n        case 1;\n        case 1;\n        }\n    }\n}\n",
-         "9:14: this value already has a case at test.rig:8:14\n"},
-        // Not in another's case, a switch has no cases but its own.
-        {"    if n == {\n    case 1;\n    case 1;\n    }\n    if x {\n}\n",
-         "7:10: this value already has a case at test.rig:6:10\n"
-         "11:1: expected '}', found end of file\n"},
-    };
-    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
-        CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a, "%s%s", head, cases[i].body))), cases[i].errors);
-    }
-    // In a top-level #if's branch, every '}' there, or one missing: the body
-    // takes the branch's.
-    CHECK_STR(check_with_preload(&a,
-                                 "main :: () {}\n#if true {\nf :: (n: int) {\n    if n == {\n    case 1;\n"
-                                 "        if n == {\n        case 1;\n        case 1;\n        }\n    }\n}\n"
-                                 "g :: () {\n}\n}\n"),
-              "8:14: this value already has a case at test.rig:7:14\n");
-    CHECK_STR(check_with_preload(&a,
-                                 "main :: () {}\n#if true {\nf :: (n: int) {\n    if n == {\n    case 1;\n"
-                                 "        if n == {\n        case 1;\n    case 1;\n    }\n}\ng :: () {\n}\n}\n"),
-              "11:1: expected '}', found identifier 'g'\n");
-    // The body last in the branch, so no declaration comes before the branch's
-    // '}': the '}'s to the end of the file tell, an #else after them or not.
-    CHECK_STR(check_with_preload(&a,
-                                 "g :: () {}\n#if true {\nf :: (n: int, x: bool) {\n    if x {\n        if n == {\n"
-                                 "        case 1;\n            if n == {\n            case 2; g();\n"
-                                 "            case; g();\n        case;\n            g();\n        }\n    } else {\n"
-                                 "        g();\n    }\n}\n}\nmain :: () {}\n"),
-              "13:7: expected '}', found 'else'\n");
-    CHECK_STR(check_with_preload(&a,
-                                 "main :: () {}\n#if true {\nf :: (n: int) {\n    if n == {\n    case 1;\n"
-                                 "        if n == {\n        case 1;\n    case 1;\n    }\n}\n} else {\n}\n"),
-              "11:3: expected '}', found 'else'\n");
-    // A block comment never closed may hold the '}'s that are missing, so none
-    // is taken as forgotten.
-    CHECK_STR(check_with_preload(&a,
-                                 "main :: () {}\nf :: (n: int) {\n    if n == {\n    case 1;\n        if n == {\n"
-                                 "        case 1;\n        case 1;\n        }\n    /* }\n}\n"),
-              "7:14: this value already has a case at test.rig:6:14\n9:5: unterminated block comment\n");
-    // Only the two switches are marked: a later one's cases are checked.
-    CHECK_STR(check_source(&a,
-                           "main :: () {}\nf :: (n: int) {\n    if n == {\n    case 1;\n        if n == {\n"
-                           "        case 1;\n    case 1;\n    }\n}\ng :: (n: int) {\n    if n == {\n    case 1;\n"
-                           "    case 1;\n    }\n}\n"),
-              "10:1: expected '}', found identifier 'g'\n"
-              "13:10: this value already has a case at test.rig:12:10\n");
-    // In a generic, whose value has no type yet.
-    CHECK_STR(check_source(&a,
-                           "main :: () {}\nf :: (v: $T, n: int) {\n    if v == {\n    case 1;\n        if n == {\n"
-                           "        case 1;\n    case 1;\n        w := it;\n    }\n}\ng :: () {\n}\n"),
-              "11:1: expected '}', found identifier 'g'\n");
-    arena_free(&a);
-}
-
 TEST(a_syntax_error_says_no_missing_return) {
     // The broken statement might have returned.
     Arena a = arena_make();
     CHECK_STR(check_source(&a, "f :: () -> int { x := ; }\nmain :: () {}\n"),
               "1:23: expected an expression, found ';'\n");
+    // So might the cases after a '}' forgotten.
+    CHECK_STR(check_source(&a,
+                           "f :: (n: int) -> int {\n    if n == {\n    case 1;\n        if n == {\n        case 2;\n"
+                           "    case;\n    }\n}\nmain :: () {}\n"),
+              "6:5: expected '}', found 'case'\n");
     arena_free(&a);
 }
 

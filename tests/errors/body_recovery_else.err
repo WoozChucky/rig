@@ -1,72 +1,81 @@
-tests/errors/body_recovery_else.rig:13:5: error: expected '}', found 'else'
+tests/errors/body_recovery_else.rig:14:5: error: expected '}', found 'else'
         else #if OS == .LINUX {
         ^
-tests/errors/body_recovery_else.rig:16:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:17:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:24:5: error: expected '}', found 'else'
+tests/errors/body_recovery_else.rig:25:5: error: expected '}', found 'else'
         else {
         ^
-tests/errors/body_recovery_else.rig:27:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:28:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:36:5: error: expected '}', found 'else'
+tests/errors/body_recovery_else.rig:37:5: error: expected '}', found 'else'
         else {
         ^
-tests/errors/body_recovery_else.rig:39:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:40:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:43:37: error: expected an expression, found 'else'
+tests/errors/body_recovery_else.rig:44:37: error: expected an expression, found 'else'
         #if OS == .WINDOWS { helper(1); else { helper(2); } }
                                         ^
-tests/errors/body_recovery_else.rig:44:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:45:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:48:51: error: expected '}', found 'else'
+tests/errors/body_recovery_else.rig:49:51: error: expected '}', found 'else'
         if x { if n == { case 1; while x { helper(1); else { helper(2); } } }
                                                       ^
-tests/errors/body_recovery_else.rig:49:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:50:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:54:9: error: expected '{', found identifier 'helper'
+tests/errors/body_recovery_else.rig:55:9: error: expected '{', found identifier 'helper'
             helper(1);
             ^
-tests/errors/body_recovery_else.rig:57:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:58:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:61:12: error: expected '{', found integer literal
+tests/errors/body_recovery_else.rig:62:12: error: expected '{', found integer literal
         #if OS 1
                ^
-tests/errors/body_recovery_else.rig:67:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:68:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:71:22: error: expected '{', found identifier 'helper'
+tests/errors/body_recovery_else.rig:72:22: error: expected '{', found identifier 'helper'
         defer if (n > 0) helper(1); else helper(2);
                          ^
-tests/errors/body_recovery_else.rig:72:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:73:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:76:18: error: expected '{', found integer literal
+tests/errors/body_recovery_else.rig:77:18: error: expected '{', found integer literal
         defer #if OS 1
                      ^
-tests/errors/body_recovery_else.rig:84:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:85:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:97:7: error: expected '}', found 'else'
-        } else {
-          ^
-tests/errors/body_recovery_else.rig:100:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:95:9: error: expected '}', found 'case'
+            case 2;
+            ^
+tests/errors/body_recovery_else.rig:101:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:104:17: error: unterminated string literal
+tests/errors/body_recovery_else.rig:110:14: error: this value already has a case at tests/errors/body_recovery_else.rig:109:14
+            case 2;
+                 ^
+tests/errors/body_recovery_else.rig:115:5: error: expected '}', found 'else'
+        else {
+        ^
+tests/errors/body_recovery_else.rig:118:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+        wrong: int = "a string";
+                     ^
+tests/errors/body_recovery_else.rig:122:17: error: unterminated string literal
         if x { name("one); }
                     ^
-tests/errors/body_recovery_else.rig:106:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:124:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
-tests/errors/body_recovery_else.rig:111:13: error: unterminated string literal
+tests/errors/body_recovery_else.rig:129:13: error: unterminated string literal
         NAME :: "windows; }
                 ^
-tests/errors/body_recovery_else.rig:114:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+tests/errors/body_recovery_else.rig:132:18: error: a value of type 'string' doesn't convert to 'int' implicitly
         wrong: int = "a string";
                      ^
