@@ -8026,6 +8026,10 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (call g)) (block (call h)))))\n(var b _ (int 3))\n(broken",
          "4:5: expected '}', found 'else'\n9:1: expected identifier, found '}'\n"},
+        // But not of an `else #if`, which only the count gives to a block.
+        {"#if A {\n        g();\n    else #if B { h(); }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

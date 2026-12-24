@@ -3909,16 +3909,19 @@ static void end_never_closed(Parser *p) {
 // forgotten: an arm follows it, and either the '}'s after it are too few to
 // close the block and those around it, or, in a block, it begins a line, or
 // follows a '}' that does, at or left of `indent`, the column the block's
-// '{' line begins at, where only the block's end goes. In a case only the
-// count tells, and of the if's blocks (else_lacks_close): a switch lacking
-// only its own '}' takes no else. Any other else is itself the mistake: one
-// too many (`else {` typed in the middle of a block, every '}' there), or
-// one no arm follows (`else` then `print("x");`), and its statement fails
-// as any (parse_statements).
+// '{' line begins at, where only the block's end goes. The column isn't
+// asked of an `else #if`: the block may be an if's, which takes none, so
+// with every '}' there it's the mistake. In a case only the count tells,
+// and of the if's blocks (else_lacks_close): a switch lacking only its own
+// '}' takes no else. Any other else is itself the mistake: one too many
+// (`else {` typed in the middle of a block, every '}' there), or one no arm
+// follows (`else` then `print("x");`), and its statement fails as any
+// (parse_statements).
 static bool block_ends_at_else(Parser *p, bool in_case, s32 indent) {
     if (in_case) return else_lacks_close(p);
     if (p->then_level == 0 || !arm_follows_else(p)) return false;
     if (too_few_closes_in_body(p, p->blocks - p->defers)) return true;
+    if (is_directive(peek(p, 1), "if")) return false;
     bool starts_line = begins_line(p, p->next) ||
                        (p->tokens[p->next - 1].kind == TOKEN_RBRACE && begins_line(p, p->next - 1));
     return starts_line && line_column(p, p->next) <= indent;
