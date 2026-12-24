@@ -56,7 +56,7 @@ A release build of the prototype on Windows passes `run-tests --only tests/error
 
 **Files:**
 - Modify: `src/check.h` (`Checker`), `src/checker.cpp` (`check_in_a_branch`, `branch_declares`, `check_decider_new`, `free_checker_fields`)
-- Test: `tests/unit/test_load.cpp`
+- Test: `tests/unit/test_load.cpp`; `tests/unit/test_checker.cpp` (a comment only)
 
 **Interfaces:**
 - Produces, in `src/check.h`: `struct Branch_Names`, with a `Table` from a name to its first and last declaration for each of four places (procedures, globals and loads that joined, and those written in a branch), the declarations in one array with the index of the next, and how many of `file->procs`, `globals`, `loads` and `ifs` it covers; `Branch_Names Checker.branch_names`.
@@ -67,9 +67,9 @@ A release build of the prototype on Windows passes `run-tests --only tests/error
   - `if_condition_sees_what_joined_since_the_last_unknown_name`. `w.rig` is `LATE :: true;` and, on line 2, `#if false { LATER :: 1; }`. Main is `#if X { }`, `#if true { OWN :: true; #load "w.rig"; }`, `#if OWN { }`, `#if LATE { }`, `#if LATER { }`, a line each. Messages: `1:5: unknown identifier 'X'`; `3:5: 'OWN' is declared in a top-level #if, ...`; `4:5: 'LATE' is loaded by a #load in a top-level #if, ...`; `5:5: 'LATER' is declared in a top-level #if, ...`, each ending `so it can't decide another top-level #if`.
   - `if_condition_name_declared_twice_in_branches`. With `h1.rig` = `#scope_file` and `#if true { H :: 1; }`, and `h2.rig` = `#if false { H :: 1; }`, main's `#if H > 0 { }` after loading both is `3:5: 'H' is declared in a top-level #if, ...`; after loading only `h1.rig` it is `2:5: unknown identifier 'H'`. With a module `m` whose `module.rig` is `N :: 1;`, and `p.rig` = `N :: () {}`, main's `#if true { #import "m"; #load "p.rig"; }` and then `#if N { }` give `2:5: 'N' is loaded by a #load in a top-level #if, ...`: the procedure's, though the constant joined first.
 
-- [ ] **Step 2: Run them on main's code.** They pass: they pin what must not change. In a scratch copy, check that each fails with its own mistake put in the new code of step 3: the index not extended after the first miss, the look stopped at a name's first declaration, and the globals looked through before the procedures.
+- [ ] **Step 2: Run them on main's code.** They pass: they pin what must not change. In a scratch copy, once step 3 is done, put each of three mistakes in its code, one at a time, and check that a test fails: the index not extended after the first miss (the first test), the look stopped at a name's first declaration, and the globals looked through before the procedures (both the second).
 
-- [ ] **Step 3: Implement.** The nested `#if`s go through a worklist and an `else #if` chain along a loop, as today: a chain of generated arms may be long. `branch_declares` goes. The comments of `check_in_a_branch` in both files, and the one in `src/driver.cpp` that says how it walks the branches (`branch_declares_library`), say what is true after the change.
+- [ ] **Step 3: Implement.** The nested `#if`s go through a worklist and an `else #if` chain along a loop, as today: a chain of generated arms may be long. `branch_declares` goes, and the comment in `tests/unit/test_checker.cpp` that names it (`the_decider_and_the_checker_share_an_enum`) names `check_in_a_branch` instead. The comments of `check_in_a_branch` in both files, and the one in `src/driver.cpp` that says how it walks the branches (`branch_declares_library`), say what is true after the change.
 
 - [ ] **Step 4: Run** `bin/unit-tests if_condition`, `bin/unit-tests decid`, `bin/unit-tests foreign_library` and `bin/run-tests --only tests/errors`. Expected: all pass.
 
