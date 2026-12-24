@@ -747,21 +747,22 @@
 // its line with a '{', ends the blocks up to that of the if it can be the
 // else of, "expected '}'", their '}' forgotten, when the '}'s after it are
 // too few to close them, or when it begins a line at or left of the column
-// its block's '{' line begins at and isn't an `else #if`; so does one right
-// after an if, an #if or a switch inside that it can't belong to. Any other
-// else there is the mistake itself, "expected an expression", given up with
-// its block. A 'case' in a block inside a switch's case ends the blocks up to
-// the case's statements; and in a body whose '{' nothing in the file closes,
-// a line left of the block's first statement (a case's 'case', its first on
-// its line) and at or left of the column its block's (or switch's) '{' line
-// begins at, that '{' ending its line, but not in column 1, ends that block
-// or switch, once. The procedure is kept, marked (Ast_Proc.syntax_error), so
-// the checker says nothing of its missing return and never runs it; a message
-// said again, the same text at the same place, as by a statement read again,
-// is dropped. A misplaced #load or #import the skipping passes over isn't
-// reported, but its file is lost, as above. A string never closed ends at its
-// line, its error the lexer's; the '}'s it ran over still close their blocks,
-// when the file has too few without them.
+// its block's '{' line begins at, that '{' ending its line, and isn't an
+// `else #if`; so does one right after an if, an #if or a switch inside that
+// it can't belong to. Any other else there is the mistake itself, "expected
+// an expression", given up with its block. A 'case' in a block inside a
+// switch's case ends the blocks up to the case's statements; and in a body
+// whose '{' nothing in the file closes, a line left of the block's first
+// statement (a case's 'case', its first on its line) and at or left of the
+// column its block's (or switch's) '{' line begins at, that '{' ending its
+// line, but not in column 1, ends that block or switch, once. The procedure
+// is kept, marked (Ast_Proc.syntax_error), so the checker says nothing of its
+// missing return and never runs it; a message said again, the same text at
+// the same place, as by a statement read again, is dropped. A misplaced #load
+// or #import the skipping passes over isn't reported, but its file is lost,
+// as above. A string never closed ends at its line, its error the lexer's;
+// the '}'s it ran over still close their blocks, when the file has too few
+// without them.
 //
 // So one mistake gives one error, and the checker can still check the rest
 // of the program (every file of it): the broken declaration's name is

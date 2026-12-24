@@ -7,10 +7,10 @@
 // an arm of the chain; a switch with its '==' forgotten is still a switch;
 // an else where a statement starts in a body's #if's block, and a 'case' in
 // a block inside a switch's case, end the blocks they're in, on one line
-// too, but there an else an #if follows only with a '}' missing; a
-// push_context's context followed by more before its '{' is given up; and
-// in a body a '}' is missing from, a statement at or left of where its
-// block's or its switch's line begins ends that block or switch.
+// too, but there an else only with a '}' missing; a push_context's
+// context followed by more before its '{' is given up; and in a body a
+// '}' is missing from, a statement at or left of where its block's or its
+// switch's line begins ends that block or switch.
 #import "Basic";
 
 Mode :: enum { A; B; }
