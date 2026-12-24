@@ -104,6 +104,33 @@ TEST(bom_is_not_part_of_line_one) {
     diag_free(&d);
 }
 
+TEST(a_files_lines_start_where_the_text_says) {
+    // The table of a file's lines (diag_line_starts) gives each line the
+    // start diag_line_start finds from the text: line 1 after a byte-order
+    // mark, line 0 as line 1, and a line past the last at the text's end.
+    // The texts end with a line break and without one, or are empty.
+    String texts[] = {
+        str(""),
+        str("a"),
+        str("a\n"),
+        str("\n\n"),
+        str("a\r\nbc\r\n\r\nd"),
+        str("\xEF\xBB\xBF"),
+        str(("\xEF\xBB\xBF"
+             "ab\nc\n")),
+    };
+    const s64 counts[] = {1, 1, 2, 3, 4, 1, 3};
+    Diagnostics d = {};
+    for (s64 i = 0; i < 7; i++) {
+        s32 file = diag_add_file(&d, str("x.rig"), texts[i]);
+        for (s32 line = 0; line <= 6; line++) {
+            CHECK_EQ(diag_file_line_start(&d, file, line), diag_line_start(texts[i], line));
+        }
+        CHECK_EQ(diag_line_starts(&d, file)->count, counts[i]);
+    }
+    diag_free(&d);
+}
+
 TEST(sorting_puts_errors_in_source_order) {
     // Each stage reports in its own order (the lexer the whole file first);
     // rig sorts before printing. Errors at the same place keep their order.

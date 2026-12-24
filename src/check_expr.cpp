@@ -4428,8 +4428,8 @@ static bool is_blank(u8 b) {
 String source_text(Checker *c, Position from, Position to, u8 drop) {
     if (from.file != to.file) return str("s");
     String text = c->diag->files[from.file].text;
-    s64 start = diag_line_start(text, from.line) + from.col - 1;
-    s64 end = diag_line_start(text, to.line) + to.col - 1;
+    s64 start = diag_file_line_start(c->diag, from.file, from.line) + from.col - 1;
+    s64 end = diag_file_line_start(c->diag, to.file, to.line) + to.col - 1;
     if (end > text.count) return str("s");
     while (end > start && is_blank(text.data[end - 1])) end--;
     if (drop && end > start && text.data[end - 1] == drop) end--;

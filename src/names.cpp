@@ -9,32 +9,16 @@ static bool blank(u8 b) {
     return b == ' ' || b == '\t';
 }
 
-// Where each line of file `file` starts, in bytes (Names.line_starts),
-// made the first time it's asked for: line 1 after the UTF-8 byte-order
-// mark (diag_line_start), each later line after a '\n'. Every text has a
-// line 1, so a file's list is empty only until it's made.
-static Array<s64> *line_starts_of(Names *n, s32 file) {
-    while (n->line_starts.count <= file) array_add(&n->line_starts, Array<s64>{});
-    Array<s64> *starts = &n->line_starts[file];
-    if (starts->count) return starts;
-    String text = n->d->files[file].text;
-    array_add(starts, diag_line_start(text, 1));
-    for (s64 i = 0; i < text.count; i++) {
-        if (text.data[i] == '\n') array_add(starts, i + 1);
-    }
-    return starts;
-}
-
 // The byte place `at` is at in its file's text, or -1 when it's at no
 // line of it (a node the checker made with no place, 0:0), or past its
 // line's end: a column may be its line's '\n', just past its last byte, or
 // on the last line the text's end, but not on a later line.
 static s64 offset_of(Names *n, Position at) {
     if (at.file < 0 || at.file >= n->d->files.count || at.line < 1 || at.col < 1) return -1;
-    Array<s64> *starts = line_starts_of(n, at.file);
+    const Array<s64> *starts = diag_line_starts(n->d, at.file);
     if (at.line > starts->count) return -1;
-    s64 offset = (*starts)[at.line - 1] + at.col - 1;
-    if (at.line < starts->count && offset >= (*starts)[at.line]) return -1;
+    s64 offset = starts->data[at.line - 1] + at.col - 1;
+    if (at.line < starts->count && offset >= starts->data[at.line]) return -1;
     return offset <= n->d->files[at.file].text.count ? offset : -1;
 }
 
@@ -527,7 +511,7 @@ static void load_string(Names *n, Ast_Load *load, Ast_File *file) {
     s64 offset = offset_of(n, load->path_pos);
     String text = offset >= 0 ? n->d->files[load->path_pos.file].text : String{};
     if (target < 0 || offset < 0 || offset >= text.count || text.data[offset] != '"') return;
-    s32 end = lex_token_end(text, load->path_pos);
+    s32 end = lex_token_end(text, offset - (load->path_pos.col - 1), load->path_pos);
     array_add(&n->strings, Name_String{load->path_pos, end - load->path_pos.col, target});
 }
 
@@ -981,7 +965,7 @@ s32 names_declaration_at(Names *n, Position at) {
     s64 offset = offset_of(n, at);
     if (offset < 0) return -1;
     String text = n->d->files[at.file].text;
-    s32 end = lex_token_end(text, at);
+    s32 end = lex_token_end(text, offset - (at.col - 1), at);
     if (offset + (end - at.col) > text.count) return -1;
     return find_declaration(n, at, string_slice(text, offset, end - at.col));
 }
@@ -1021,8 +1005,9 @@ static bool comment_range(String text, s64 lowest, s64 line, s32 col, s64 *from,
 bool names_comment_range(Names *n, Position start, s64 *from, s64 *to) {
     // A node the checker made, at no place, or at none of the file's lines.
     if (offset_of(n, start) < 0) return false;
-    Array<s64> *starts = line_starts_of(n, start.file);
-    return comment_range(n->d->files[start.file].text, (*starts)[0], (*starts)[start.line - 1], start.col, from, to);
+    const Array<s64> *starts = diag_line_starts(n->d, start.file);
+    String text = n->d->files[start.file].text;
+    return comment_range(text, starts->data[0], starts->data[start.line - 1], start.col, from, to);
 }
 
 String names_comment_text(Arena *a, String text, s64 from, s64 to) {
@@ -1348,8 +1333,6 @@ void names_free(Names *n) {
     array_free(&n->scopes);
     table_free(&n->by_name);
     table_free(&n->by_reference);
-    for (s64 i = 0; i < n->line_starts.count; i++) array_free(&n->line_starts[i]);
-    array_free(&n->line_starts);
     arena_free(&n->arena);
     *n = {};
 }

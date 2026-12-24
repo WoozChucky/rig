@@ -5,7 +5,7 @@
 
 s32 diag_add_file(Diagnostics *d, String path, String text) {
     s32 index = (s32)d->files.count;
-    array_add(&d->files, {string_copy(&d->arena, path), text, {}, {}, false, index});
+    array_add(&d->files, {string_copy(&d->arena, path), text, {}, {}, false, index, {}});
     return index;
 }
 
@@ -51,7 +51,8 @@ void diag_fill_ends(Diagnostics *d) {
     for (s64 i = 0; i < d->messages.count; i++) {
         Diagnostic *m = &d->messages[i];
         if (m->end.line != 0 || m->pos.line == 0) continue;
-        m->end = {m->pos.file, m->pos.line, lex_token_end(d->files[m->pos.file].text, m->pos)};
+        s64 line = diag_file_line_start(d, m->pos.file, m->pos.line);
+        m->end = {m->pos.file, m->pos.line, lex_token_end(d->files[m->pos.file].text, line, m->pos)};
     }
 }
 
@@ -82,10 +83,26 @@ s64 diag_line_start(String text, s32 line) {
     return start;
 }
 
-// The text of line number `line` (from 1), without its line break, and
-// without the file's UTF-8 byte-order mark (diag_line_start).
-static String source_line(String text, s32 line) {
-    s64 start = diag_line_start(text, line);
+const Array<s64> *diag_line_starts(Diagnostics *d, s32 file) {
+    Source_File *f = &d->files[file];
+    if (!f->line_starts.count) {
+        // Line 1 starts after a byte-order mark, each later one after a '\n'.
+        array_add(&f->line_starts, diag_line_start(f->text, 1));
+        for (s64 i = 0; i < f->text.count; i++) {
+            if (f->text.data[i] == '\n') array_add(&f->line_starts, i + 1);
+        }
+    }
+    return &f->line_starts;
+}
+
+s64 diag_file_line_start(Diagnostics *d, s32 file, s32 line) {
+    const Array<s64> *starts = diag_line_starts(d, file);
+    if (line > starts->count) return d->files[file].text.count;
+    return starts->data[line > 1 ? line - 1 : 0];
+}
+
+// The text of the line that starts at byte `start`, without its line break.
+static String source_line(String text, s64 start) {
     s64 end = start;
     while (end < text.count && text.data[end] != '\n') end++;
     if (end > start && text.data[end - 1] == '\r') end--;
@@ -148,7 +165,7 @@ String diag_render(Arena *a, Diagnostics *d) {
         // The line, then the caret under the column. Each byte before the
         // column becomes a space, except a tab, which stays a tab, so the
         // caret lines up however wide tabs are drawn.
-        String line = source_line(file->text, m->pos.line);
+        String line = source_line(file->text, diag_file_line_start(d, m->pos.file, m->pos.line));
         append(&out, str("    "));
         append(&out, line);
         append(&out, str("\n    "));
@@ -221,6 +238,7 @@ void diag_print_at_exit(Diagnostics *d) {
 }
 
 void diag_free(Diagnostics *d) {
+    for (s64 i = 0; i < d->files.count; i++) array_free(&d->files[i].line_starts);
     array_free(&d->files);
     array_free(&d->messages);
     arena_free(&d->arena);

@@ -505,9 +505,13 @@ static bool inside_string_or_comment(String text, s64 k) {
 }
 
 s32 lex_token_end(String text, Position at) {
+    return lex_token_end(text, diag_line_start(text, at.line), at);
+}
+
+s32 lex_token_end(String text, s64 line, Position at) {
     // The byte at `at`, found as the lexer counts positions: none on line 0,
     // nor past the line's end or the text's.
-    s64 i = diag_line_start(text, at.line);
+    s64 i = line;
     bool on_line = at.line > 0 && at.col > 0;
     for (s32 col = 1; on_line && col < at.col; col++, i++) {
         if (i >= text.count || text.data[i] == '\n') on_line = false;

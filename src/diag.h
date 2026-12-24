@@ -49,6 +49,9 @@ struct Source_File {
                 // in load order with every file it reaches, so the main file, file 0, and the
                 // files after it move down (spec 2.13); and where a #load in a taken #if
                 // branch read a file out of order
+    Array<s64> line_starts;  // where each line starts in text, in bytes, line 1 first: made from
+                             // text the first time one is asked for (diag_line_starts), empty until
+                             // then. text must not change after that
 };
 
 struct Diagnostic {
@@ -134,6 +137,17 @@ void diag_add_lines(Diagnostics *d, String lines);
 // plus the column less one.
 s64 diag_line_start(String text, s32 line);
 
+// The table of where each line of file `file` starts, line 1 first
+// (Source_File.line_starts), made if it isn't yet. It's never empty: every
+// text has a line 1. The pointer is good until the next diag_add_file,
+// which may move the files.
+const Array<s64> *diag_line_starts(Diagnostics *d, s32 file);
+
+// diag_line_start in the text of file `file`, looked up in its table: once
+// that is made, a line costs the same however far down the file it is, and
+// thousands of errors don't each read the text from its start.
+s64 diag_file_line_start(Diagnostics *d, s32 file, s32 line);
+
 // Sorts the errors by file, in load order (Source_File.order), then line,
 // then column, keeping the order of errors at the same place. Each stage
 // reports in its own order (the lexer the whole file before the parser
@@ -155,5 +169,5 @@ void diag_print(Diagnostics *d);
 // d's at_exit, if it's set (Diagnostics.at_exit).
 void diag_print_at_exit(Diagnostics *d);
 
-// Frees the messages and the file list.
+// Frees the messages, and the file list with each file's table of lines.
 void diag_free(Diagnostics *d);

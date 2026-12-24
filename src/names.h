@@ -252,7 +252,6 @@ struct Names {
     Array<Name_Scope> scopes;
     Table<s32> by_name;                 // a declaration's index, by its name's place and the name
     Table<s32> by_reference;              // a reference's index, by its place
-    Array<Array<s64>> line_starts;        // each file's lines' starts, in bytes, made when first needed
 };
 
 // Builds the index of `file`, a program checked (check()), whose files are

@@ -186,5 +186,10 @@ Array<Token> lex(Diagnostics *d, s32 file, Arena *a);
 // line 0, it is at.col + 1. A '*' after a '.' token ends alone, as lex()
 // reads it, unless a comment comes between them; a '.' inside a string or a
 // comment is no token. At a comment, the end is that of its '/*', or of a
-// line comment's line. For a diagnostic's end (diag_fill_ends).
+// line comment's line.
 s32 lex_token_end(String text, Position at);
+
+// The same, the line `at` is on known to start at byte `line` of the text
+// (diag_file_line_start), which isn't looked for then. For a diagnostic's
+// end (diag_fill_ends).
+s32 lex_token_end(String text, s64 line, Position at);
