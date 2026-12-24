@@ -22,13 +22,14 @@
 2. **The fix closes it.** With the same sleep and the fix, the test passes.
 3. **It is rare.** 1500 runs on one CPU and 1500 on all, of an interpreted program that kills itself with SIGABRT, never showed it on Linux without the sleep, before or after the fix.
 4. **macOS isn't checked here.** The cause fits what CI saw, but macOS could also deliver such a signal late. POSIX says `kill` doesn't return before one is delivered when the calling thread is the only one that doesn't block it, which the fix makes so.
+5. **`Thread_Start` is shared.** `lsp_thread_start` (`src/lsp_os_linux.cpp`) makes one too, with `{fn, data}`, for threads of its own that don't use `thread_start`. A new field without a default value gives `-Wmissing-field-initializers` there and in `os_run_on_stack`; with `= {}` neither warns, and `lsp_os_linux.cpp` doesn't change.
 
 ## Review Focus
 
 1. The new thread blocks the crash signals for good, because the caller's mask isn't put back: a `kill` or a `raise` would then wait for ever and the program go on. (Existing: `interpret_mode_keeps_output_when_c_crashes`. New: the test below.)
 2. The caller had signals blocked itself: the new thread must have the same ones, and the caller must have them afterwards. (New test.)
 3. The thread can't be made: the caller's mask must still be put back, and `os_last_error` be `pthread_create`'s error.
-4. The other threads of the process: a thread made elsewhere that doesn't block these signals could take one. On macOS, `os_wait_for_parent_end`'s is one, in processes that ask to end with their parent. Say in the PR if any can matter; don't widen the fix.
+4. The other threads of the process: a thread made elsewhere that doesn't block these signals could take one. On macOS, `os_wait_for_parent_end`'s is one, in processes that ask to end with their parent (`rig lsp-check`, which runs a program's `#run`s, and `unit-tests --in-file`). Say in the PR if any can matter; don't widen the fix.
 
 ---
 
@@ -46,7 +47,7 @@
   - in the function, SIGUSR1 and SIGFPE are blocked, and SIGSEGV, SIGBUS, SIGILL and SIGABRT are not;
   - after the call, the caller's mask is the same: those two blocked, those four not.
 
-  Then the test puts back the mask it found. It passes on main too: it guards the new code. The race itself can't be shown without a delay in the compiler (Fact 1).
+  Then the test puts back the mask it found. It passes on main too: it guards the new code. The race itself can't be shown without a delay in the compiler (Fact 1). The `signal.h` include's comment, which lists its uses, names this one.
 
 - [ ] **Step 2: Run it** with `bin/unit-tests os_run_on_stack` on Linux. Expected: passes.
 
@@ -56,9 +57,11 @@
 struct Thread_Start {
     void (*fn)(void *data);
     void *data;
-    sigset_t mask;  // the signals to block while fn runs: os_run_on_stack's caller's
+    sigset_t mask = {};  // the signals to block while fn runs: os_run_on_stack's caller's (thread_start)
 };
 ```
+
+  The default value is for `lsp_thread_start`, which leaves the field out (Fact 5).
 
   `os_run_on_stack` blocks the crash signals, saving the mask before in `start.mask`, then makes the thread, joins it if it was made, and puts its own mask back. It returns false after that when the thread wasn't made. Its comment says why the signals are blocked before the thread is made: the new thread may send one before this one runs again.
 
@@ -66,7 +69,7 @@ struct Thread_Start {
 
 - [ ] **Step 5: Show that the race is gone,** in a scratch copy only: with `usleep(300000)` right after `pthread_create`, `bin/unit-tests interpret_mode_keeps_output_when_c_crashes` fails on main and passes with the change.
 
-- [ ] **Step 6: Mutate, in a scratch copy:** without `thread_start`'s `pthread_sigmask`, the new test and the `kill` cases must fail; without the caller's mask put back, the new test must fail.
+- [ ] **Step 6: Mutate, in a scratch copy:** without `thread_start`'s `pthread_sigmask`, the new test and the `kill` cases must fail (the `strlen`, `abort` and `raise` cases do too); without the caller's mask put back, the new test must fail.
 
 - [ ] **Step 7: Run both suites** on Linux and Windows, then commit: "Block crash signals before the working thread starts (#402)".
 
