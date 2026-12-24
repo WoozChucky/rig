@@ -1446,6 +1446,12 @@ void os_note_signals() {
 
 // _longjmp, unlike longjmp on macOS, leaves the signals blocked as they
 // are, so they're put back first.
+//
+// On macOS, C left in a signal's handler that runs on an alternate stack
+// (SA_ONSTACK) leaves the thread counted as on that stack, so a later
+// sigaltstack on it fails with EPERM. setjmp and longjmp would put that
+// back too, but setjmp takes about 280 ns there, on every call of C, and
+// _setjmp 3; the run has failed by then, and rig never calls sigaltstack.
 void os_leave_c_call(jmp_buf at) {
     os_c_left_by = pthread_self();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);

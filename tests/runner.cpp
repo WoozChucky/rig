@@ -6005,8 +6005,8 @@ static String comspec_test(Arena *a, String rig) {
 // status 0. Then the same program interpreted, where C can't call the
 // handler, a Rig procedure (spec 10.8): the signal, sent to the process,
 // comes on the compiler's main thread, outside every C call of the
-// program's, so the process ends with a line that says so. Linux only, as
-// Windows has no signals that stop a read.
+// program's, so the process ends with a line that says so. Not on Windows,
+// which has no signals that stop a read.
 static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
     String name = str("interrupted_read");
     String source = string_printf(a, ".build/tests/" STR_FMT ".rig", STR_ARG(name));
