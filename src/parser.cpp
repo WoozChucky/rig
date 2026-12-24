@@ -1808,12 +1808,13 @@ static bool else_lacks_close(Parser *p) {
 // no `else if`. Otherwise the column does: the else's line begins left of
 // the chain's. An else on the arm's own line is the arm's, wherever that
 // line begins, so a chain written on one line doesn't walk back along it at
-// every arm.
+// every arm. The '}'s are asked about last, so a program with nothing wrong
+// seldom has them counted.
 static bool else_of_an_outer_if(Parser *p, s64 first, Token *arm) {
-    if (!else_lacks_close(p)) return false;
     bool directive = is_directive(&p->tokens[first], "if");
-    if (directive ? peek(p, 1)->kind == TOKEN_IF : is_directive(peek(p, 1), "if")) return true;
-    return peek(p)->pos.line != arm->pos.line && line_column(p, p->next) < line_column(p, first);
+    bool outer = directive ? peek(p, 1)->kind == TOKEN_IF : is_directive(peek(p, 1), "if");
+    if (!outer) outer = peek(p)->pos.line != arm->pos.line && line_column(p, p->next) < line_column(p, first);
+    return outer && else_lacks_close(p);
 }
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
