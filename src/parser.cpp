@@ -139,7 +139,9 @@ struct Parser {
     // or left of the column its '{' line begins at, is that block's '}'
     // forgotten (parse_statements), once: the token it was found at then,
     // and the level of that block (a switch's cases' level is its
-    // braces').
+    // braces'). An else in a switch's case that an if around the switch
+    // takes sets both too, in any body, and as often as there is one: the
+    // switch's '}' was forgotten before it (block_ends_at_else).
     bool short_body;
     s32 body_level;
     s64 cut_at;
@@ -1780,6 +1782,7 @@ static Ast_Block *parse_then_block(Parser *p) {
 }
 
 static bool too_few_closes_in_body(Parser *p, s32 open);
+static bool reported_at(Parser *p, Position pos);
 
 // Whether an arm of an if or an #if follows the else at the next token: a
 // '{', an 'if' or an '#if' does, or the else's line ends with a '{', an arm
@@ -1981,10 +1984,12 @@ static T *finish_arms(Parser *p, T *first) {
 // else, unless a '}' was forgotten before it (else_lacks_close): it's then
 // the else of an if around the switch, which ends that if's block. So does
 // an else after an if's block that isn't this chain's (else_of_an_outer_if).
-// `else if x == {` is fine: the switch is then the one statement of
-// a block at its 'if', ending at its '}', which is the arm before's else
-// part, so whatever follows an else-if chain sees a block there, as after
-// `else { ... }`.
+// Nor is it said of an else the switch's own '}' was forgotten before, whose
+// error was said there (parse_statements): the switch is kept, and the else
+// is the next statement, given up. `else if x == {` is fine: the switch is
+// then the one statement of a block at its 'if', ending at its '}', which is
+// the arm before's else part, so whatever follows an else-if chain sees a
+// block there, as after `else { ... }`.
 //
 // A condition that fails, or one read whole with neither a '{' nor '== {'
 // after it (`if n 2 {`, "expected '{'"; `if x := f(); x > 0 {`, "'if' takes
@@ -2052,7 +2057,7 @@ static Ast *parse_if(Parser *p) {
         if (lost_equals || (peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
             Ast_Switch *s = parse_switch(p, keyword, complete, condition);
             if (!s) return nullptr;
-            if (peek(p)->kind == TOKEN_ELSE && !else_lacks_close(p)) {
+            if (peek(p)->kind == TOKEN_ELSE && !else_lacks_close(p) && !reported_at(p, peek(p)->pos)) {
                 diag_error(p->diag, peek(p)->pos, "a switch takes no else; its 'case;' runs when no case does");
                 return nullptr;
             }

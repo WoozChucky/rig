@@ -8015,6 +8015,11 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x { if n == { case 1; g(); else { h(); } } }\n    b := 3;",
          "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))))) (var b _ (int 3)))",
          "2:35: expected an expression, found 'else'\n"},
+        // The switch's missing, and the else left of its case: the switch ends
+        // there, and says nothing more of the else.
+        {"if n == {\n    case 1;\n        g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (call g)))) (error) (var b _ (int 3)))",
+         "5:5: expected '}', found 'else'\n"},
         // Every '}' there, in an unindented branch: the else doesn't begin its
         // line, so its column says nothing.
         {"#if A {\n    g(); else { h(); }\n    }\n    b := 3;",
