@@ -10,6 +10,13 @@
       "groupName": "GitHub Actions"
     },
     {
+      "description": "The Mac runner a release is tested on stays the oldest macOS GitHub offers that Rig supports, the one nearest the oldest macOS it promises to run on, so a newer image isn't an update: it's changed by hand, in .github/workflows/release.yml, when GitHub retires this one",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-runners"],
+      "matchPackageNames": ["macos"],
+      "enabled": false
+    },
+    {
       "description": "The docs site's minor and patch updates together; majors on their own",
       "matchFileNames": ["site/**"],
       "matchUpdateTypes": ["minor", "patch"],
