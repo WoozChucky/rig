@@ -243,7 +243,9 @@ struct Name_Range {
 
 // The index of a checked program's names (names_build).
 struct Names {
-    Diagnostics *d;                       // the program's files: their paths and texts
+    Diagnostics *d;                       // the program's files: their paths, their texts and the
+                                          // tables of their lines, made here if they aren't yet
+                                          // (diag_line_starts)
     Arena arena;                          // the tables' keys
     Array<Name_Declaration> declarations;
     Array<Name_Reference> references;     // the declarations' own names are not among them
