@@ -14,9 +14,9 @@
 
 #include <time.h>  // time(), for the timeouts
 #ifndef _WIN32
-#include <errno.h>         // errno, EEXIST, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
+#include <errno.h>         // errno, EAGAIN, EEXIST, EISDIR, EINVAL, ENOENT, ENOMEM (mincore's), ENOTDIR
 #include <fcntl.h>         // O_WRONLY, for the crash hook's child
-#include <signal.h>        // SIGSEGV and SIGBUS, the touched reservation's death
+#include <signal.h>        // SIGSEGV and SIGBUS, the touched reservation's death; os_run_on_stack's signal masks
 #include <spawn.h>         // posix_spawn, for the crash hook's child
 #include <stdlib.h>        // realpath, setenv, unsetenv
 #include <sys/mman.h>      // mincore
@@ -1887,6 +1887,46 @@ TEST(os_run_on_stack_gives_the_stack_asked_for) {
     // main) is the system's.
     CHECK(os_stack_size() > 0);
 }
+
+#ifndef _WIN32
+static void look_at_signal_mask(void *data) {
+    pthread_sigmask(SIG_BLOCK, nullptr, (sigset_t *)data);
+}
+
+TEST(os_run_on_stack_gives_the_callers_signal_mask) {
+    // The waiting thread blocks the crash hook's signals before it makes
+    // the new one (issue #402), which would start with them blocked too: a
+    // program that killed itself there would go on running. So the function
+    // must be given the mask the caller had before, and the caller get it
+    // back. Here that blocks SIGUSR1, which the hook doesn't catch, and
+    // SIGFPE, which it does, but none of the hook's other signals.
+    sigset_t blocked, found;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGUSR1);
+    sigaddset(&blocked, SIGFPE);
+    pthread_sigmask(SIG_BLOCK, &blocked, &found);
+    sigset_t inside, after, after_failure;
+    sigemptyset(&inside);
+    CHECK(os_run_on_stack(RIG_STACK_SIZE, look_at_signal_mask, &inside));
+    look_at_signal_mask(&after);
+    // Nor does a thread that can't be made, its stack larger than any
+    // address space, leave them blocked, or lose pthread_create's error.
+    os_last_error = 0;
+    CHECK(!os_run_on_stack(1ull << 60, look_at_signal_mask, &inside));
+    CHECK_EQ(os_last_error, EAGAIN);
+    look_at_signal_mask(&after_failure);
+    pthread_sigmask(SIG_SETMASK, &found, nullptr);
+    const sigset_t *masks[] = {&inside, &after, &after_failure};
+    for (const sigset_t *mask : masks) {
+        CHECK(sigismember(mask, SIGUSR1) == 1);
+        CHECK(sigismember(mask, SIGFPE) == 1);
+        CHECK(sigismember(mask, SIGSEGV) == 0);
+        CHECK(sigismember(mask, SIGBUS) == 0);
+        CHECK(sigismember(mask, SIGILL) == 0);
+        CHECK(sigismember(mask, SIGABRT) == 0);
+    }
+}
+#endif
 
 TEST(the_tests_run_on_the_compilers_stack) {
     // unit.cpp runs the tests on a stack of RIG_STACK_SIZE, as rig runs the

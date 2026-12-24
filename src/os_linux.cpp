@@ -1359,10 +1359,12 @@ String os_error_message(Arena *a) {
 struct Thread_Start {
     void (*fn)(void *data);
     void *data;
+    sigset_t mask = {};  // the signals to block while fn runs: os_run_on_stack's caller's (thread_start)
 };
 
 static void *thread_start(void *start) {
     Thread_Start *s = (Thread_Start *)start;
+    pthread_sigmask(SIG_SETMASK, &s->mask, nullptr);
     s->fn(s->data);
     return nullptr;
 }
@@ -1373,29 +1375,30 @@ static const int os_crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}
 
 bool os_run_on_stack(u64 stack_size, void (*fn)(void *data), void *data) {
     Thread_Start start = {fn, data};
+    // A crash signal sent to the whole process, with kill, goes to a thread
+    // that doesn't block it, the main thread first, which would run the
+    // crash hook's handler (os_flush_streams_on_crash) while the new thread
+    // went on running. Blocked here while it runs, it goes to the new
+    // thread, the one doing the work, which dies of it as of a raise. They
+    // are blocked before the thread is made, since it may send one before
+    // this thread runs again. A thread starts with its creator's mask, so
+    // the new one first puts back the caller's (thread_start).
+    sigset_t crashes;
+    sigemptyset(&crashes);
+    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
+    pthread_sigmask(SIG_BLOCK, &crashes, &start.mask);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     int error = pthread_attr_setstacksize(&attributes, (size_t)stack_size);
     pthread_t thread;
     if (!error) error = pthread_create(&thread, &attributes, thread_start, &start);
     pthread_attr_destroy(&attributes);
+    if (!error) pthread_join(thread, nullptr);
+    pthread_sigmask(SIG_SETMASK, &start.mask, nullptr);
     if (error) {
         os_last_error = error;
         return false;
     }
-    // A crash signal sent to the whole process, with kill, goes to a thread
-    // that doesn't block it, the main thread first, which would run the
-    // crash hook's handler (os_flush_streams_on_crash) while the new thread
-    // went on running. Blocked here while it runs, it goes to the new
-    // thread, the one doing the work, which dies of it as of a raise. The
-    // new thread doesn't block them: it was made before, and a thread
-    // starts with its creator's mask.
-    sigset_t crashes, before;
-    sigemptyset(&crashes);
-    for (int crash : os_crash_signals) sigaddset(&crashes, crash);
-    pthread_sigmask(SIG_BLOCK, &crashes, &before);
-    pthread_join(thread, nullptr);
-    pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return true;
 }
 
