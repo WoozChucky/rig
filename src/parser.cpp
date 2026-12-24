@@ -2394,10 +2394,11 @@ static s32 closes_to_come(Parser *p) {
     return p->closes[p->next];
 }
 
-// Whether a '}' was forgotten before the next token, an else: the '}'s from
-// there to the end of the file close fewer than `open` of the braces open
-// before it (closes_to_come). A block comment never closed may hold the
-// missing ones, so none is said to be missing then (ends_in_comment).
+// Whether a '}' was forgotten before the next token, an else, or is in it, a
+// string never closed (give_back_closes): the '}'s from there to the end of
+// the file close fewer than `open` of the braces open before it
+// (closes_to_come). A block comment never closed may hold the missing ones,
+// so none is said to be missing then (ends_in_comment).
 static bool too_few_closes(Parser *p, s32 open) {
     return closes_to_come(p) < open && !ends_in_comment(p, p->tokens.count - 1);
 }
@@ -6497,18 +6498,32 @@ static bool string_never_closed(Token *t) {
 // opens becomes a token of its own, right after the string's, as long as
 // the '}'s after it in the file are too few to close the braces open there
 // (too_few_closes). With them all there, the '}' was the string's text
-// (`print("a});` in a block closed below). Called before the first
-// declaration is read, when there is an error at all; one pass over the
-// file, whose tokens are copied only when a '}' is given back.
+// (`print("a});` in a block closed below). A body whose '}' is missing ends
+// at the next declaration only the top level has, as the parser ends it
+// (starts_declaration): from there, only the branches of the top-level #ifs
+// around it are open. Called before the first declaration is read, when
+// there is an error at all; one pass over the file, whose tokens are copied
+// only when a '}' is given back.
 static void give_back_closes(Parser *p) {
     s64 last = p->tokens.count - 1;  // its TOKEN_EOF
     s32 open = 0;                    // the braces open before the next token
+    s32 branches = 0;                // the outermost of them that are top-level #ifs' branches'
+    bool opens_branch = false;       // the next '{' that is no literal's opens one: an #if or its else came
     Array<Token> tokens = {};
     s64 copied = 0;
     for (; p->next < last; p->next++) {
         Token *t = peek(p);
+        if (open > branches && declaration_at(p, p->next)) open = branches;
+        if (open == branches) {
+            if (t->kind == TOKEN_ELSE || is_directive(t, "if")) opens_branch = true;
+            if (t->kind == TOKEN_LBRACE && opens_branch && p->tokens[p->next - 1].kind != TOKEN_DOT) {
+                branches++;
+                opens_branch = false;
+            }
+        }
         if (t->kind == TOKEN_LBRACE) open++;
         if (t->kind == TOKEN_RBRACE && open > 0) open--;
+        if (branches > open) branches = open;
         if (!string_never_closed(t)) continue;
         s64 inside = 0;  // the '{'s in the string open before character k
         for (s64 k = 1; k < t->text.count; k++) {
@@ -6524,6 +6539,7 @@ static void give_back_closes(Parser *p) {
             close.text = string_slice(t->text, k, 1);
             array_add(&tokens, close);
             open--;
+            if (branches > open) branches = open;
         }
     }
     p->next = 0;

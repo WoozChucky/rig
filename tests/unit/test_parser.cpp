@@ -8146,6 +8146,33 @@ TEST(strings_never_closed_give_back_their_closes) {
         {"f :: () {\n    if x {\n        g(\"a});\n    }\n    b := 3;\n}\nN :: 1;\n",
          "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
          "3:11: unterminated string literal\n"},
+        // Only the first missing: the second is the text's.
+        {"f :: () {\n    if x { g(\"a); } }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "2:14: unterminated string literal\n"},
+        // The '}'s after it are counted again with those given back: enough for
+        // the else to be the mistake.
+        {"f :: () {\n    if a { if b { if c { if d { g(\"x); } } } }\n    if x { g(); else { } }\n    b := 3;\n}\n"
+         "N :: 1;\n",
+         "(proc f (params) (block (if (name a) (block (if (name b) (block (if (name c) (block (if (name d) (block "
+         "(error))))))))) (if (name x) (block (call g) (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "2:35: unterminated string literal\n3:17: expected an expression, found 'else'\n"},
+        // A '}' too many before it closes nothing.
+        {"}\nf :: () {\n    if x { g(\"a); }\n    b := 3;\n}\nN :: 1;\n",
+         "(broken)\n(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "3:14: unterminated string literal\n1:1: expected identifier, found '}'\n"},
+        // One missing in a procedure before it isn't missing in this one, whose
+        // own are all there.
+        {"f :: () {\n    while x {\n        g();\n}\nh :: () {\n    g(\"a});\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (while (name x) (block (call g)))))\n(proc h (params) (block (error) (var b _ "
+         "(int 3))))\n(const N (int 1))\n",
+         "6:7: unterminated string literal\n5:1: expected '}', found identifier 'h'\n"},
+        // The same in branches, whose '}'s are still to come.
+        {"#if A {\n    X :: 1;\n} else {\n#if B {\nf :: () {\n    while x {\n}\nh :: () {\n    if x { g(\"a); }\n"
+         "}\n}\n}\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1))) (block (#if (name B) (block (proc f (params) (block (while (name x) "
+         "(block)))) (proc h (params) (block (if (name x) (block (error)))))))))\n(const N (int 1))\n",
+         "9:14: unterminated string literal\n8:1: expected '}', found identifier 'h'\n"},
         // One that a '{' in it opens is the text's, so the body's is missing.
         {"f :: () {\n    g(\"{});\nN :: 1;\n",
          "(proc f (params) (block (error)))\n(const N (int 1))\n",
@@ -8172,6 +8199,19 @@ TEST(strings_never_closed_give_back_their_closes) {
         CHECK_STR(lex_and_parse(&a, cases[i].text, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
+    // The '}' given back is where it's written, so its block ends there.
+    Diagnostics d = {};
+    s32 text = diag_add_file(&d, str("test.rig"), str("f :: () {\n    if x { g(\"a); }\n    b := 3;\n}\n"));
+    Array<Token> tokens = lex(&d, text, &a);
+    Ast_File *file = parse(tokens, &a, &d);
+    CHECK_EQ(file->procs.count, 1);
+    if (file->procs.count == 1) {
+        Ast_If *branch = (Ast_If *)file->procs[0]->body->statements[0];
+        CHECK_EQ(branch->then_block->end.line, 2);
+        CHECK_EQ(branch->then_block->end.col, 19);
+    }
+    array_free(&tokens);
+    diag_free(&d);
     arena_free(&a);
 }
 

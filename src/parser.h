@@ -654,16 +654,17 @@
 // "expected '}'" is reported where the end was found; but not at the end
 // of the file right after a block comment never closed, which the lexer
 // reported: it runs to the end of the file, the '}' with it (a string
-// never closed ends at its line, and swallows no '}'). The body ends there, and so does every block and switch of
-// it still open, each kept with what was read before that point, the
-// column-1 declarations dropped: the procedure is kept, a top-level #run {
-// } too, so its other statements are checked, and its calls against its
-// signature. It's marked as having a syntax error (Ast_Proc.syntax_error),
-// as after a statement's error (below): the statements after the end
-// might have returned, and the body is never run while compiling. A
-// #modify block never closed gives its declaration up, the body or the
-// fields after it never read; and a struct never closed is given up, a
-// broken entry, as an enum is.
+// never closed ends at its line, and the '}'s it ran over are given back
+// when the file lacks them, below). The body ends there, and so does every
+// block and switch of it still open, each kept with what was read before
+// that point, the column-1 declarations dropped: the procedure is kept, a
+// top-level #run { } too, so its other statements are checked, and its
+// calls against its signature. It's marked as having a syntax error
+// (Ast_Proc.syntax_error), as after a statement's error (below): the
+// statements after the end might have returned, and the body is never run
+// while compiling. A #modify block never closed gives its declaration up,
+// the body or the fields after it never read; and a struct never closed is
+// given up, a broken entry, as an enum is.
 //
 // Inside a body, an error gives up the statement, not the procedure (spec
 // 9.2): the statement is an Ast_Error in its block, and the parser goes on
