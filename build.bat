@@ -184,8 +184,9 @@ rem calls, compiled once for each of its parts, the macro naming the part,
 rem into objects of their own, as vcruntime.lib keeps them, so that a link
 rem takes only the parts it needs and C may bring its own cookie; and
 rem runtime\windows_tls.c, the thread-local storage that C with
-rem _Thread_local variables needs, an object of its own too. None of them
-rem names main, as the start-up's does, so a DLL can take them.
+rem _Thread_local variables needs, an object of its own too. The last two
+rem files' objects need nothing of the start-up's, which names main, so a
+rem DLL can take them.
 rem Always compiled by the pinned clang, whatever CXX says, so that every
 rem rig links programs with the same runtime, and at -O2 without -g in both
 rem kinds of build: it has no source on a user's machine to step through,
