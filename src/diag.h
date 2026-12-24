@@ -169,5 +169,9 @@ void diag_print(Diagnostics *d);
 // d's at_exit, if it's set (Diagnostics.at_exit).
 void diag_print_at_exit(Diagnostics *d);
 
+// Whether that handler has begun: the process is ending, and what it prints
+// is the last of the diagnostics.
+bool diag_at_exit_began();
+
 // Frees the messages, and the file list with each file's table of lines.
 void diag_free(Diagnostics *d);

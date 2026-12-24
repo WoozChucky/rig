@@ -1,9 +1,11 @@
 // interp.cpp: the IR interpreter (see interp.h).
 //
-// Every name here is Interp or starts with interp_, Interp_ or INTERP_: in
-// the unity build, the files around this one have static names of their
-// own (check_expr.cpp's saturate and divide, lower.cpp's emit and resize,
-// ...) that would collide.
+// Every name here is Interp or starts with interp_, Interp_ or INTERP_, but
+// rig_c_called_rig (thunk.h): in the unity build, the files around this one
+// have static names of their own (check_expr.cpp's saturate and divide,
+// lower.cpp's emit and resize, ...) that would collide. rig_c_called_rig
+// isn't static but a global symbol, which the assembly in thunk.cpp jumps
+// to.
 //
 // The data stack. A run pushes a frame for each call of a Rig procedure (a
 // C call runs in its caller's frame) and pops it at the return, on a stack
@@ -28,6 +30,7 @@
 // themselves.
 
 #include "interp.h"
+#include "diag.h"
 #include "library.h"
 #include "os.h"
 #include "thunk.h"
@@ -646,8 +649,13 @@ static thread_local jmp_buf *interp_c_call;
 // function when the compiler flushes C's streams. The process ends there,
 // with one line on stderr and status 1, the diagnostics found so far not
 // printed: another thread may be changing them.
+//
+// It ends there too when the call is of C's exit and the diagnostics have
+// been printed (diag_at_exit_began): exit goes on after that, to a loaded
+// library's destructors and the streams' write functions on Linux, but a
+// compilation gone back to would print them twice, or never the later ones.
 extern "C" [[noreturn]] void rig_c_called_rig() {
-    if (interp_c_call) os_leave_c_call(*interp_c_call);
+    if (interp_c_call && !diag_at_exit_began()) os_leave_c_call(*interp_c_call);
     os_end_with("rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; "
                 "a Rig procedure can't be passed to C at compile time, for now\n");
 }

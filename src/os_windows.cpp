@@ -1292,6 +1292,7 @@ static bool os_c_was_left;
 static DWORD os_c_left_by;
 
 static void os_flush_both_runtimes();
+static void os_add_exit_handler_again();
 
 // Once C was left, this thread flushes the streams itself, as its last act:
 // the C may have been left inside a stream's function, and only the thread
@@ -1345,6 +1346,7 @@ static bool os_process_ending() {
 // that set it; without one it puts the registers back and goes there.
 void os_leave_c_call(jmp_buf at) {
     if (os_process_ending()) return;
+    os_add_exit_handler_again();
     os_c_left_by = GetCurrentThreadId();
     __atomic_store_n(&os_c_was_left, true, __ATOMIC_SEQ_CST);
     ((_JUMP_BUFFER *)at)->Frame = 0;
@@ -1360,9 +1362,11 @@ void os_end_if_c_was_left(int status) {
 // rather than exited: it may be ending already, its other threads stopped
 // whatever they held, and C's streams can't be used then. Nor can they
 // once C was left, when a stream's lock may be held for good (thread_start)
-// and there is no asking whether it is: only what the code printed since
-// the last call of C outside the image, which flushed them
-// (os_before_c_call), is lost.
+// and there is no asking whether it is: what the code printed since the
+// last call of C outside the image, which flushed the compiler's stdout
+// (os_before_c_call), is lost then, and what a library wrote through
+// ucrtbase.dll in a call still running. What is still in the buffer of a
+// file the code or a library opened is lost either way.
 void os_end_with(const char *message) {
     if (!os_process_ending() && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
         fflush(stdout);
@@ -1463,15 +1467,21 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 // its stdout and stderr (__acrt_iob_func(1) and (2), which stay the same
 // FILEs for the process's life) and its _errno, which gives the calling
 // thread's errno, so it's called each time. All null when ucrtbase.dll, or
-// any of the four, can't be found.
+// any of the four, can't be found. With them its _crt_atexit, which
+// os_exit_through_ucrtbase is added to its exit table with, null when only
+// it can't be found.
 struct Os_Ucrt_Streams {
     int (*flush)(FILE *stream);
     FILE *out;
     FILE *err;
     int *(*error_number)();
+    int (*at_exit)(void (*handler)());
 };
 
 static const Os_Ucrt_Streams &os_ucrt_streams();
+
+// Whether this thread has begun os_exit_through_ucrtbase and not left it.
+static thread_local bool os_in_exit_through_ucrtbase;
 
 // The handler os_find_ucrt_streams adds to ucrtbase.dll's own exit table
 // (its _crt_atexit's), which only ucrtbase.dll's exit runs: a library's C
@@ -1493,12 +1503,23 @@ static const Os_Ucrt_Streams &os_ucrt_streams();
 // ucrtbase.dll's table, and _cexit empties the compiler's table as it runs
 // it.
 static void os_exit_through_ucrtbase() {
+    os_in_exit_through_ucrtbase = true;
     fflush(stdout);
     fflush(stderr);
     const Os_Ucrt_Streams &ucrt = os_ucrt_streams();
     ucrt.flush(ucrt.out);
     ucrt.flush(ucrt.err);
     _cexit();
+}
+
+// For os_leave_c_call: ucrtbase.dll takes a handler out of its exit table
+// before it calls it, so when C is left inside os_exit_through_ucrtbase, in
+// an exit handler of the run's that _cexit called, it's added again, for a
+// later exit of a library's to do the compiler's exit work.
+static void os_add_exit_handler_again() {
+    if (!os_in_exit_through_ucrtbase) return;
+    os_in_exit_through_ucrtbase = false;
+    os_ucrt_streams().at_exit(os_exit_through_ucrtbase);
 }
 
 // LoadLibraryW as os_find_c_function does it: ucrtbase.dll is usually
@@ -1512,13 +1533,13 @@ static Os_Ucrt_Streams os_find_ucrt_streams() {
     int (*flush)(FILE *) = (int (*)(FILE *))GetProcAddress(ucrtbase, "fflush");
     FILE *(*iob)(unsigned) = (FILE * (*)(unsigned))GetProcAddress(ucrtbase, "__acrt_iob_func");
     int *(*error_number)() = (int *(*)())GetProcAddress(ucrtbase, "_errno");
-    int (*at_exit)(void (*)()) = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
     if (!flush || !iob || !error_number) return streams;
     streams.flush = flush;
     streams.out = iob(1);
     streams.err = iob(2);
     streams.error_number = error_number;
-    if (at_exit) at_exit(os_exit_through_ucrtbase);
+    streams.at_exit = (int (*)(void (*)()))GetProcAddress(ucrtbase, "_crt_atexit");
+    if (streams.at_exit) streams.at_exit(os_exit_through_ucrtbase);
     return streams;
 }
 
