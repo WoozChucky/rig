@@ -438,7 +438,8 @@ void os_end_if_c_was_left(int status);
 // Windows, where that can't be asked, always. Nor is it on Windows once the
 // process is ending and its DLLs are being told, as a thread that held the
 // lock is gone. Callable from any thread, from a signal's handler and while
-// the process ends.
+// the process ends. When several threads call it, one writes its message,
+// and the others wait for the process to end.
 [[noreturn]] void os_end_with(const char *message);
 
 // Has a crash of the process flush every C stream first (issue #264): when

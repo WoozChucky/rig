@@ -1896,7 +1896,8 @@ static String lsp_outcome_message(Arena *a, const Program_Answer *answer) {
                              STR_ARG(lsp_seconds(a, answer->limit)));
     case CHECK_NO_ANSWER:
         // Output that isn't JSON, or isn't an index, has its why; a child
-        // that ended with a status but 0 (a crash, a #run's exit) none.
+        // that ended with a status but 0 (a crash, a #run's exit, C that
+        // called a Rig procedure outside every call a #run makes) none.
         if (answer->why.count) {
             return string_printf(a, "rig lsp-check's output isn't an index: " STR_FMT, STR_ARG(answer->why));
         }

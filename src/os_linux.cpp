@@ -1461,8 +1461,23 @@ void os_end_if_c_was_left(int status) {
 // stdin's lock held, which fflush(nullptr) would wait for. Once C was left,
 // stdout's own lock may be held for good (thread_start), so then it's
 // flushed only if nobody else holds it.
+//
+// Several threads may come here at once, those a C library shares its work
+// among, say: the first past the flush writes the message, and the others
+// wait for it to end the process. The first past the flush, not the first
+// to come, as one that waits may hold stdout's lock, which the flush would
+// wait for in turn. Every signal is blocked before one is chosen, so that
+// no handler comes back here on the thread that is to write, and waits for
+// that same thread.
 void os_end_with(const char *message) {
     if (!__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST) || ftrylockfile(stdout) == 0) fflush(stdout);
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, nullptr);
+    static bool begun;
+    if (__atomic_exchange_n(&begun, true, __ATOMIC_SEQ_CST)) {
+        for (;;) pause();
+    }
     ssize_t written = write(STDERR_FILENO, message, strlen(message));
     (void)written;
     _exit(1);

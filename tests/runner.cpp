@@ -4236,6 +4236,20 @@ static const char *C_CALLS_RIG_ADDRESS =
     "on_thread :: (f: u64) { t : u64; pthread_create(*t, null, f, null); pthread_join(t, null); }\n"
 #endif
 
+#ifdef _WIN32
+// The C of a library that, given a Rig procedure's address, calls it when
+// Windows tells the library that the process is ending.
+#define C_CALLS_RIG_AT_END                                                                                             \
+    "static int (*called)(void *, void *);\n"                                                                          \
+    "RIG_TEST_EXPORT void rig_test_call_at_end(unsigned long long f) { called = (int (*)(void *, void *))f; }\n"       \
+    "int __stdcall DllMain(void *dll, unsigned reason, void *reserved) {\n"                                            \
+    "    (void)dll;\n"                                                                                                 \
+    "    (void)reserved;\n"                                                                                            \
+    "    if (reason == 0 && called) called(0, 0);  // DLL_PROCESS_DETACH\n"                                            \
+    "    return 1;\n"                                                                                                  \
+    "}\n"
+#endif
+
 // The status of a process C's abort ends.
 #ifdef _WIN32
 #define C_CALLS_RIG_ABORTED ((s32)0xC0000409)
@@ -4365,6 +4379,64 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "SECOND :: #run ends();\n"
      "main :: () {}\n",
      nullptr, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+    // stdout's lock is held for good, as in calls_on_thread, and it's the
+    // crash hook that must not wait for it, as in calls_then_crash.
+    {"calls_then_crash_locked", "a crash on a thread C made ends rig after C was left with stdout locked",
+     "fflush :: (file: *void) -> s32 #foreign libc;\n"
+     "abort :: () #foreign libc;\n"
+     C_CALLS_RIG_STDOUT
+     C_CALLS_RIG_FAULTS
+     C_CALLS_RIG_ON_THREAD
+     "leaves :: () -> int {\n"
+     "    printf(\"kept\\n\");\n"
+     "    fflush(c_stdout());\n"
+     "    faults(c_stdout());\n"
+     "    return 1;\n"
+     "}\n"
+     "crashes :: () -> int { on_thread(cast(u64) cast(*void) abort); return 2; }\n"
+     "FIRST :: #run leaves();\n"
+     "SECOND :: #run crashes();\n"
+     "main :: () {}\n",
+     nullptr, "kept\n", C_CALLS_RIG_ABORTED, nullptr},
+    // Every thread calls the Rig procedure once the last has started, so
+    // several come to the message before the process ends. Which is first is
+    // chance, and so is whether two would write it if nothing stopped them,
+    // but it must come out once whatever the order.
+    {"calls_on_many_threads", "C that calls a Rig procedure on many threads at once ends rig with one message",
+     "calls_on_many_threads :: #library \"calls_on_many_threads\";\n"
+     "rig_test_call_on_threads :: (f: u64) #foreign calls_on_many_threads;\n"
+     "ends :: () -> int { printf(\"kept\\n\"); rig_test_call_on_threads(address()); return 1; }\n"
+     "FIRST :: #run ends();\n"
+     "main :: () {}\n",
+     "enum { THREADS = 32 };\n"
+     "static int (*called)(void *, void *);\n"
+     "static int started;\n"
+     "static void call_together(void) {\n"
+     "    __atomic_add_fetch(&started, 1, __ATOMIC_SEQ_CST);\n"
+     "    while (__atomic_load_n(&started, __ATOMIC_SEQ_CST) < THREADS) {}\n"
+     "    called(0, 0);\n"
+     "}\n"
+     "#ifdef _WIN32\n"
+     "void *CreateThread(void *security, unsigned long long stack, unsigned long (*start)(void *), void *data,\n"
+     "                   unsigned flags, unsigned *id);\n"
+     "unsigned WaitForSingleObject(void *handle, unsigned ms);\n"
+     "static unsigned long run(void *data) { (void)data; call_together(); return 0; }\n"
+     "static void *start(void) { return CreateThread(0, 0, run, 0, 0, 0); }\n"
+     "static void wait_for(void *thread) { WaitForSingleObject(thread, 0xFFFFFFFF); }\n"
+     "#else\n"
+     "int pthread_create(void **thread, const void *options, void *(*start)(void *), void *data);\n"
+     "int pthread_join(void *thread, void **result);\n"
+     "static void *run(void *data) { call_together(); return data; }\n"
+     "static void *start(void) { void *thread = 0; pthread_create(&thread, 0, run, 0); return thread; }\n"
+     "static void wait_for(void *thread) { pthread_join(thread, 0); }\n"
+     "#endif\n"
+     "RIG_TEST_EXPORT void rig_test_call_on_threads(unsigned long long f) {\n"
+     "    called = (int (*)(void *, void *))f;\n"
+     "    void *last = 0;\n"
+     "    for (int i = 0; i < THREADS; i++) last = start();\n"
+     "    wait_for(last);\n"
+     "}\n",
+     "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
     // rig lsp-check moves its stdout aside before the code runs.
     {"calls_in_lsp_check", "rig lsp-check gives no index when C calls a Rig procedure on a thread",
      C_CALLS_RIG_ON_THREAD
@@ -4461,15 +4533,22 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "}\n"
      "FIRST :: #run ends();\n"
      "main :: () {}\n",
-     "static int (*called)(void *, void *);\n"
-     "RIG_TEST_EXPORT void rig_test_call_at_end(unsigned long long f) { called = (int (*)(void *, void *))f; }\n"
-     "int __stdcall DllMain(void *dll, unsigned reason, void *reserved) {\n"
-     "    (void)dll;\n"
-     "    (void)reserved;\n"
-     "    if (reason == 0 && called) called(0, 0);  // DLL_PROCESS_DETACH\n"
+     C_CALLS_RIG_AT_END, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+    // The same with no exit of C's first, so nothing says the process is
+    // ending but Windows: the call of ExitProcess can't be left any more.
+    {"calls_as_the_process_ends", "a library that calls a Rig procedure in ExitProcess ends rig with an error",
+     "calls_as_the_process_ends :: #library \"calls_as_the_process_ends\";\n"
+     "rig_test_call_at_end :: (f: u64) #foreign calls_as_the_process_ends;\n"
+     "ExitProcess :: (status: u32) #foreign libc;\n"
+     "ends :: () -> int {\n"
+     "    rig_test_call_at_end(address());\n"
+     "    printf(\"kept\\n\");\n"
+     "    ExitProcess(3);\n"
      "    return 1;\n"
-     "}\n",
-     "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+     "}\n"
+     "FIRST :: #run ends();\n"
+     "main :: () {}\n",
+     C_CALLS_RIG_AT_END, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
 #elif defined(__linux__)
     // exit flushes the streams after the compiler's handler has printed the
     // diagnostics, which must come out once, whole. macOS has no

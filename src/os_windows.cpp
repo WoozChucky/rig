@@ -1367,11 +1367,22 @@ void os_end_if_c_was_left(int status) {
 // (os_before_c_call), is lost then, and what a library wrote through
 // ucrtbase.dll in a call still running. What is still in the buffer of a
 // file the code or a library opened is lost either way.
+//
+// Several threads may come here at once, those a C library shares its work
+// among, say: the first past the flushes writes the message, and the others
+// wait for it to end the process. The first past the flushes, not the first
+// to come, as one that waits may hold a stream's lock, which the flushes
+// would wait for in turn. Once the process is ending there is no other
+// thread to wait for, and one that was first may have been stopped before
+// it wrote, so the message is written whether or not there was one.
 void os_end_with(const char *message) {
-    if (!os_process_ending() && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
+    bool ending = os_process_ending();
+    if (!ending && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
         fflush(stdout);
         os_after_c_call();
     }
+    static bool begun;
+    if (__atomic_exchange_n(&begun, true, __ATOMIC_SEQ_CST) && !ending) Sleep(INFINITE);
     DWORD written;
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD)strlen(message), &written, nullptr);
     TerminateProcess(GetCurrentProcess(), 1);
