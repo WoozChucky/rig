@@ -1055,6 +1055,9 @@ struct Ast_Switch : Ast {
                               // at, and for one whose '}' was forgotten before an else or a line
                               // left of it, that token, no '}' read (parser.cpp's parse_switch,
                               // end_never_closed)
+    bool cases_mixed;         // it's in another switch's case, or has one in a case, and a '}' is
+                              // missing: some of its cases may be the other's (parser.cpp's
+                              // parse_switch)
     // The checker's (checker.cpp's check_switch):
     Ast_Case *default_case;   // the `case;`, or null
     bool checks_no_case;      // a value no case has stops the program (#complete without case;, or

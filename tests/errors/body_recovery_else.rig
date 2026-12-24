@@ -1,8 +1,9 @@
 // An else, or a '}', given to the wrong block made one mistake two or
 // three errors. Now an else after a '}' forgotten goes to the if it fits,
 // one too many goes with its block, an if given up takes its elses with it,
-// and a '}' in a string never closed still closes its block (spec 9.2). In
-// each procedure one syntax error is said, and the type error after it too.
+// a switch's '}' forgotten says nothing of the cases it takes, and a '}' in a
+// string never closed still closes its block (spec 9.2). In each procedure one
+// syntax error is said, and the type error after it too.
 
 else_if_directive_after_an_if :: (x: bool) {
     #if OS == .WINDOWS {
@@ -62,6 +63,39 @@ directive_brace_on_the_next_line :: () {
         helper(1);
     } else {
         helper(2);
+    }
+    wrong: int = "a string";
+}
+
+parentheses_in_a_defer :: (n: int) {
+    defer if (n > 0) helper(1); else helper(2);
+    wrong: int = "a string";
+}
+
+directive_in_a_defer :: () {
+    defer #if OS 1
+    {
+        helper(1);
+    }
+    else
+    {
+        helper(2);
+    }
+    wrong: int = "a string";
+}
+
+else_after_a_switch_in_a_case :: (x: bool, n: int) {
+    if x {
+        if n == {
+        case 1;
+            if n == {
+            case 1;
+                helper(1);
+        case 1;
+            helper(2);
+        }
+    } else {
+        helper(3);
     }
     wrong: int = "a string";
 }

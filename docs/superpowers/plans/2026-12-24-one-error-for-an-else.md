@@ -48,10 +48,11 @@
 2. **What follows the `else` decides before the column.** An `if` takes no `else #if`, an `#if` no `else if`, a switch no `else`. This holds on one line and in any indentation.
 3. **An `else` in a switch's case** cuts the switch only when the count is short for the `if`'s block itself, as a switch can't take the `else`. It reuses `p->cut_at` and `p->cut_level`.
 4. **An `else` that is the mistake goes with its block** and the `else`s after it. Reading the block as statements of the block around it was tried and rejected. In an `#if`'s branch it checks the other system's code, and gives false `unknown identifier` errors.
-5. **An `else` after an `if` given up** is skipped by `statement_end` in its "branches" mode, through `p->keyword_missing_at`, which already means "a header given up at this `{`". No new state is needed.
+5. **An `else` after an `if` given up**, a deferred one too, is skipped by `statement_end` in its "branches" mode, through `p->keyword_missing_at`, which already means "a header given up at this `{`". No new state is needed.
 6. **`}`s are given back before parsing, not while parsing.** The parser looks ahead by token index in many places, so tokens can't be added later. The pass runs only when an error was said already, in this file or in one read before it (they share `d`), so a correct program doesn't pay for it.
 7. **A `}` is given back only when the file lacks it**, and never one that a `{` in the string opens. `print("{a});` with its quote forgotten keeps its text.
 8. **All five issues are in.** #377 is a rule of another kind, but it is one separate function, and the `else` rules rely on the count it repairs.
+9. **A switch kept before an `else`** may have taken the cases of the switch around it, its own `}` forgotten, where main gave it up. With too few `}`s after a switch in a case, both are marked (`Ast_Switch.cases_mixed`), and the checker checks no case of theirs against the value: no value twice, of another type or missing is said. This covers the same mistake with no `else` too, which main had.
 
 ## Limits
 

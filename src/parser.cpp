@@ -182,6 +182,9 @@ struct Parser {
     // only the top level has close; null until asked for
     // (closes_before_declaration).
     s32 *closes_before;
+    // How many switches in another's case were read whose cases may be that
+    // other's, their '}' forgotten (parse_switch, Ast_Switch.cases_mixed).
+    s64 mixed_switches;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -1787,6 +1790,7 @@ static Ast_Block *parse_then_block(Parser *p, bool directive) {
 }
 
 static bool too_few_closes_in_body(Parser *p, s32 open);
+static s32 closes_before_declaration(Parser *p);
 static bool reported_at(Parser *p, Position pos);
 
 // Whether an arm of an if or an #if follows the else at the next token: a
@@ -1862,6 +1866,13 @@ static bool else_of_an_outer_if(Parser *p, s64 first, Token *arm) {
 // 1;`), is "expected '=='" at the '{', and the switch read all the same
 // (parse_if): the value is whole, and its cases are checked against it.
 //
+// A switch in another's case, its '}' forgotten, takes the cases after it
+// that are the other's, and the other's '}'. Which are whose isn't known,
+// so when the '}'s after such a switch, before the next declaration only the
+// top level has, are too few to close the blocks around it, it's marked, and
+// so is each switch it's in a case of (Ast_Switch.cases_mixed): the checker
+// checks no case of theirs against the value.
+//
 // The braces are one block level (MAX_DEPTH), counted at the '{' as
 // parse_block counts; each case's block is inside that level, as an if's
 // block is.
@@ -1885,6 +1896,7 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     s32 close = close_column(p, indent);
     bool fine = true;
     bool cut = false;  // its '}' found forgotten (parse_statements' p->cut_at)
+    s64 mixed = p->mixed_switches;
     while (fine && !cut && peek(p)->kind != TOKEN_RBRACE && p->resume < 0) {
         if (peek(p)->kind != TOKEN_CASE) {
             // The end of the file, or a procedure's declaration at the
@@ -1954,6 +1966,10 @@ static Ast_Switch *parse_switch(Parser *p, Token *keyword, Token *complete, Ast 
     // with no '}' read, as a block does (parse_block_rest), or at the
     // statement its '}' was found forgotten before.
     s->end = p->resume >= 0 || cut ? peek(p)->pos : advance(p)->pos;
+    // The top-level #ifs' branches around the body are among p->blocks, but
+    // their '}'s come after that declaration.
+    if (p->open_cases > 0 && closes_before_declaration(p) < body_blocks(p) - p->defers) p->mixed_switches++;
+    s->cases_mixed = p->mixed_switches > mixed;
     finish(p, s);
     for (s64 i = 0; i < s->cases.count; i++) s->cases[i]->block->end = s->end;
     return s;
@@ -2412,8 +2428,6 @@ static s32 closes_to_come(Parser *p) {
 static bool too_few_closes(Parser *p, s32 open) {
     return closes_to_come(p) < open && !ends_in_comment(p, p->tokens.count - 1);
 }
-
-static s32 closes_before_declaration(Parser *p);
 
 // The same for the innermost `open` blocks around the next token in a body,
 // the top-level #ifs' branches around it counted among them (p->branches).
@@ -3198,6 +3212,13 @@ static bool declaration_at(Parser *p, s64 i) {
     return found;
 }
 
+// The first token of the statement that begins at token `start`, past the
+// 'defer's before it: what a deferred statement is, an if or an #if maybe.
+static s64 after_defers(Parser *p, s64 start) {
+    while (p->tokens[start].kind == TOKEN_DEFER) start++;
+    return start;
+}
+
 // The braces a statement opened and hasn't closed, and its parentheses and
 // brackets together (its groups), counted from its first token on
 // (statement_end, declare_names): a '}', ')' or ']' with none of its kind
@@ -3506,7 +3527,8 @@ static bool ends_c_do(Parser *p, s64 i) {
 static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 close, bool missing) {
     Token *first = &p->tokens[start];
     RIG_ASSERT(first->kind != TOKEN_EOF && failed >= start);
-    bool unindented = is_directive(first, "if");  // its branches' statements may be unindented
+    Token *keyword = &p->tokens[after_defers(p, start)];
+    bool unindented = is_directive(keyword, "if");  // its branches' statements may be unindented
     // An #if given up at its branch's '{' (parse_if_directive), a header
     // with its keyword forgotten at its block's (parse_statement), or an else
     // given up at its own (recover_statement).
@@ -3564,7 +3586,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             } else if (missing && left && open.braces == 1) {
                 // The block it lacks the '{' of: its '}', or a switch's case.
                 bool column = t->pos.col == first->pos.col;
-                bool case_of_it = t->kind == TOKEN_CASE && first->kind == TOKEN_IF;
+                bool case_of_it = t->kind == TOKEN_CASE && keyword->kind == TOKEN_IF;
                 if (!column || (t->kind != TOKEN_RBRACE && !case_of_it)) break;
             } else if (t->kind == TOKEN_RBRACE) {
                 bool in_a_group = !begins_line(p, i) && open.groups > 0 && group_closes_later_on_line(p, i);
@@ -3690,9 +3712,9 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 // After the statement of a body that began at token `start` failed, its
 // error said: skips it to its end (statement_end) and returns what stands
 // for it in its block, so the body goes on with the next statement, and is
-// kept (spec 9.2). An if's elses go with it, and an #if's, and so do those
-// after an else that is itself the statement, one too many. Its first tokens
-// say what it was meant to be:
+// kept (spec 9.2). An if's elses go with it, and an #if's, a deferred one's
+// too, and so do those after an else that is itself the statement, one too
+// many. Its first tokens say what it was meant to be:
 // - IDENT ':' or IDENT ':=': that variable, an Ast_Var whose value is the
 //   error, with its type when parse_variable read it whole before the error
 //   (`x: Vec2 = ;`), so its uses are still checked against it;
@@ -3736,9 +3758,10 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
     bool stray = p->tokens[start].kind == TOKEN_ELSE;
     s64 end = stray ? start : statement_end(p, start, failed, in_case, close, missing >= 0);
     p->next = end;
-    bool is_if = p->tokens[start].kind == TOKEN_IF || is_directive(&p->tokens[start], "if");
+    s64 keyword = after_defers(p, start);  // a deferred if's is its own
+    bool is_if = p->tokens[keyword].kind == TOKEN_IF || is_directive(&p->tokens[keyword], "if");
     while (peek(p)->kind == TOKEN_ELSE &&
-           (stray || (is_if && !else_of_an_outer_if(p, start, &p->tokens[start])))) {
+           (stray || (is_if && !else_of_an_outer_if(p, keyword, &p->tokens[keyword])))) {
         p->next = end + 1;
         s64 brace = header_brace(p, 0, true);
         s64 keyword_missing_at = p->keyword_missing_at;  // the statement's own, asked for below
@@ -6568,7 +6591,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
                 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, false, 0, 0, false, 0, -1, 0, false, -1, 0, 0,
-                0, nullptr, nullptr};
+                0, nullptr, nullptr, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now

@@ -8000,6 +8000,13 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
         {"if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (if (name y) (block) (block (call h))))) (var b _ (int 3)))",
          ""},
+        // The same under a defer, a level with no '}' of its own.
+        {"defer if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (defer (if (name x) (block (if (name y) (block) (block (call h)))))) (var b _ (int 3)))",
+         ""},
+        {"defer if x { if n == { case 1; g(); } else { h(); } }\n    b := 3;",
+         "(block (defer (if (name x) (block (error)))) (var b _ (int 3)))",
+         "2:43: a switch takes no else; its 'case;' runs when no case does\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -8013,7 +8020,8 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
     // An else where a statement starts in a then block, or in a block or a case
     // inside one, is a '}' forgotten when the '}'s after it are too few, and
     // otherwise one too many, given up with its block and the elses after it
-    // (issue #379).
+    // (issue #379). A case's own asks only for the '}'s of the then block and
+    // of the blocks around it, as a switch takes no else.
     Arena a = arena_make();
     struct Case {
         const char *body;
@@ -8072,6 +8080,11 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x { if n == { case 1; g(); else { h(); } } }\n    b := 3;",
          "(block (if (name x) (block (switch (name n) (case (int 1) (block (call g) (error)))))) (var b _ (int 3)))",
          "2:35: expected an expression, found 'else'\n"},
+        // Given up with no block of its own, it ends at the next case.
+        {"if n == { case 1; g(); else case 2; h(); }\n    b := 3;",
+         "(block (switch (name n) (case (int 1) (block (call g) (error))) (case (int 2) (block (call h)))) "
+         "(var b _ (int 3)))",
+         "2:28: expected an expression, found 'else'\n"},
         // Only the switch's missing: a switch takes no else, so it's the case's
         // mistake too.
         {"if x { if n == { case 1; g(); else { h(); } }\n    b := 3;",
@@ -8170,6 +8183,22 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
          "}\n    b := 3;",
          "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
          "4:16: expected '{', found ';'\n"},
+        // A deferred if goes with its elses too, but not with an outer if's.
+        {"defer if (n > 1) g(); else g();\n    b := 3;", "(block (error) (var b _ (int 3)))",
+         "2:22: expected '{', found identifier 'g'\n"},
+        {"defer if (n > 1)\n        g();\n    else if x\n        h();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"defer defer if n >\n        g();\n    else\n        h();\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:12: expected '{', found ';'\n"},
+        {"if x {\n        defer if n >\n            g();\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
+         "4:16: expected '{', found ';'\n5:5: expected '}', found 'else'\n"},
+        // A deferred switch, its '{' forgotten: its cases, at its column, go too.
+        {"defer if n ==\n    case 1;\n        g();\n    }\n    b := 3;",
+         "(block (error (name n)) (var b _ (int 3)))",
+         "3:5: expected an expression, found 'case'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -8200,6 +8229,13 @@ TEST(body_recovery_finds_a_directives_brace_on_the_next_line) {
         {"#if A 1; g();\n    {\n        a := 1;\n    }\n    b := 3;",
          "(block (error (might_declare)) (call g) (block (var a _ (int 1))) (var b _ (int 3)))",
          "2:11: expected '{', found integer literal\n"},
+        // A deferred one, whose branches' names are its own.
+        {"defer #if A 1\n    {\n        g();\n    }\n    else\n    {\n        g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "2:17: expected '{', found integer literal\n"},
+        {"defer #if A 1 {\n    g();\n    } else {\n    g();\n    }\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "2:17: expected '{', found integer literal\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -8280,6 +8316,18 @@ TEST(strings_never_closed_give_back_their_closes) {
          "(#if (name A) (block (proc f (params) (block (while (name x) (block (call g))))) "
          "(proc h (params) (block (error)))))\n(const N (int 1))\n",
          "7:7: unterminated string literal\n6:1: expected '}', found identifier 'h'\n"},
+        // Nor is a branch closed by a '}' given back, whether an #if or an else
+        // comes next.
+        {"#if A { X :: \"a; }\n#if B {\nf :: () {\n    while x {\n}\nh :: () {\n    g(\"b); }\n}\nN :: 1;\n",
+         "(#if (name A) (block (broken X)))\n(#if (name B) (block (proc f (params) (block (while (name x) "
+         "(block)))) (proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n7:7: unterminated string literal\n"
+         "6:1: expected '}', found identifier 'h'\n"},
+        {"#if A { X :: \"a; }\nelse {\nf :: () {\n    while x {\n}\nh :: () {\n    g(\"b); }\n}\nN :: 1;\n",
+         "(#if (name A) (block (broken X)) (block (proc f (params) (block (while (name x) (block)))) "
+         "(proc h (params) (block (error)))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n7:7: unterminated string literal\n"
+         "6:1: expected '}', found identifier 'h'\n"},
         // A literal's '{' in an #if's condition opens no branch either.
         {"#if S.{1} == S.{2} {\nh :: () {\n    g(\"a); }\n}\nN :: 1;\n",
          "(#if (binary == (literal S (int 1)) (literal S (int 2))) (block (proc h (params) (block (error)))))\n"

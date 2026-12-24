@@ -1238,6 +1238,7 @@ Ast *ast_clone(Arena *a, Ast *node) {
         to->complete = from->complete;
         to->cases = clone_list(a, from->cases);
         to->end = from->end;
+        to->cases_mixed = from->cases_mixed;
         return to;
     }
     case AST_CASE: {

@@ -3369,9 +3369,11 @@ static bool is_switchable(Type *t) {
 }
 
 // Switch s's `case;`, k: its default, or "this switch already has a
-// 'case;' at PATH:L:C", at k's 'case', after the first.
+// 'case;' at PATH:L:C", at k's 'case', after the first, unless it may be
+// another switch's (Ast_Switch.cases_mixed).
 static void check_default_case(Checker *c, Ast_Switch *s, Ast_Case *k) {
     if (s->default_case) {
+        if (s->cases_mixed) return;
         Position at = s->default_case->pos;
         diag_error(c->diag, k->pos, "this switch already has a 'case;' at " STR_FMT ":%d:%d",
                    STR_ARG(c->diag->files[at.file].path), at.line, at.col);
@@ -3558,14 +3560,16 @@ static String case_key(Type *t, Ast *value) {
 // does (check_condition). When x isn't switchable, the cases' values are
 // checked against nothing but their own types (check_value, so a .FREE
 // among them says nothing more), and the switch is `failed`, as one whose
-// x had an error. Whenever the switch has no type to go by (x's error, or
-// x not switchable, said; a #run's with no value, has_failed_run; or x
-// failed to parse, spec 9.2), it might have been meant on a tagged union,
-// whose cases each have an `it` (spec 3.20, 6.14), so each case declares a
-// guessed `it`, of no type, whose uses say nothing more. Not in a generic's
-// shadow (in_shadow), where a value of type T has no type but no error
-// either, and an `it` around the switch, a for's, is the one its cases
-// mean, as in every instance.
+// x had an error. So are those of a switch some of whose cases may be
+// another's, a '}' forgotten (Ast_Switch.cases_mixed, spec 9.2). Whenever
+// the switch has no type to go by (x's error, or x not switchable, said; a
+// #run's with no value, has_failed_run; x failed to parse, spec 9.2; or its
+// cases another's), it might have been meant on a tagged union, whose cases
+// each have an `it` (spec 3.20, 6.14), so each case declares a guessed `it`,
+// of no type, whose uses say nothing more. Not in a generic's shadow
+// (in_shadow), where a value of type T has no type but no error either, and
+// an `it` around the switch, a for's, is the one its cases mean, as in every
+// instance.
 //
 // Each case's value converts to x's type as an assignment's value does
 // (check_convert: .FREE takes the enum, an untyped constant the integer
@@ -3638,6 +3642,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
                   STR_ARG(type_name(c->arena, t)));
         t = nullptr;
     }
+    if (s->cases_mixed) t = nullptr;
     if (t && t->kind == TYPE_STRUCT) {
         check_tagged_switch(c, s, t);
         return;
@@ -3702,7 +3707,8 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         }
         push_scope(c, k);
         // A switch with no type to go by, after its value's error (said, or
-        // a #run's with no value: has_failed_run), or a value that failed to
+        // a #run's with no value: has_failed_run) or with cases that may be
+        // another's (Ast_Switch.cases_mixed), or a value that failed to
         // parse (spec 9.2), might have been a tagged union's, whose cases
         // each have an `it`: declared here as a guess, with no type, its
         // uses say nothing more, and a case's own `it` wins over it

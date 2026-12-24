@@ -746,15 +746,19 @@
 // if's or an #if's block, followed by a '{', an 'if' or an '#if' or ending
 // its line with a '{', ends the blocks up to that of the if it can be the
 // else of, "expected '}'", their '}' forgotten, when the '}'s after it are
-// too few to close them; with as few, so does one right after an if, an #if
-// or a switch inside that it can't belong to, or whose line begins left of
-// that if's. With every '}' there, one still ends its block, but not a
-// switch's case, when it begins a line at or left of the column the block's
-// '{' line begins at, that '{' ending its line, and isn't an `else #if`, nor
-// an `else if` in an #if's block. Any other else there is the mistake
-// itself, "expected an expression", given up with its block. A 'case' in a
-// block inside a switch's case ends the blocks up to the case's statements;
-// and in a body whose '{' nothing in the file closes, a line left of the
+// too few to close them (for one that is a case's own statement, to close
+// the if's block around the switch and those around that: a switch takes no
+// else); with as few, so does one right after an if, an #if or a switch
+// inside that it can't belong to, or whose line begins left of that if's.
+// With every '}' there, one still ends its block, but not a switch's case,
+// when it begins a line at or left of the column the block's '{' line begins
+// at, that '{' ending its line, and isn't an `else #if`, nor an `else if` in
+// an #if's block. Any other else there is the mistake itself, "expected an
+// expression", given up with its block. A 'case' in a block inside a
+// switch's case ends the blocks up to the case's statements. A switch in a
+// case, its '}' forgotten, takes the cases after it of the switch around it:
+// neither's cases are checked against its value (Ast_Switch.cases_mixed).
+// And in a body whose '{' nothing in the file closes, a line left of the
 // block's first statement (a case's 'case', its first on its line) and at or
 // left of the column its block's (or switch's) '{' line begins at, that '{'
 // ending its line, but not in column 1, ends that block or switch, once. The
