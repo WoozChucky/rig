@@ -7979,6 +7979,21 @@ TEST(body_recovery_gives_an_else_to_the_if_it_fits) {
          "(block (if (name x) (block (while (name y) (block (if (name z) (block) (block (call h))))))) (var b "
          "_ (int 3)))",
          "10:5: expected '}', found identifier 'b'\n"},
+        // An else whose 'if' was forgotten, its line ending with a '{', may be
+        // the outer's as any.
+        {"if x {\n        if y {\n            g();\n        }\n    else n > 1 {\n        h();\n    }\n    b := 3;",
+         "(block (if (name x) (block (if (name y) (block (call g)))) (if (error) (block (call h)))) (var b _ (int "
+         "3)))",
+         "6:5: expected '}', found 'else'\n6:10: expected '{', found identifier 'n'\n"},
+        // One with neither a '{' nor an if after it shows no '}' forgotten: it
+        // stays the inner if's, or is a mistake after a switch.
+        {"if x {\n        if y {\n            g();\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (name x) (block (error) (call h))) (var b _ (int 3)))",
+         "7:9: expected '{', found identifier 'h'\n8:5: expected '}', found identifier 'b'\n"},
+        {"if x {\n        if n == {\n        case 1;\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (name x) (block (error) (call h))) (var b _ (int 3)))",
+         "6:5: a switch takes no else; its 'case;' runs when no case does\n"
+         "8:5: expected '}', found identifier 'b'\n"},
         // Every '}' there: an if inside keeps its else, whatever the columns.
         {"if x {\n        if y {\n        }\n    else {\n        h();\n    }\n    }\n    b := 3;",
          "(block (if (name x) (block (if (name y) (block) (block (call h))))) (var b _ (int 3)))",
@@ -8017,6 +8032,14 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x {\n        g();\n        else {\n            h();\n        }\n    }\n    b := 3;",
          "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
          "4:9: expected an expression, found 'else'\n"},
+        // Its own '}' left of it, and right of the if's.
+        {"if x {\n        g();\n            else {\n            h();\n        }\n    }\n    b := 3;",
+         "(block (if (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:13: expected an expression, found 'else'\n"},
+        // At the column of a while's block, no if around it: no block ends.
+        {"while x {\n        g();\n    else {\n        h();\n    }\n    }\n    b := 3;",
+         "(block (while (name x) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
         // Two with no '{', given up together.
         {"while x {\n        g();\n    else\n        g();\n    else\n        h();\n    }\n    b := 3;",
          "(block (while (name x) (block (call g) (error))) (var b _ (int 3)))",
@@ -8025,6 +8048,10 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"if x { g(); else if y { h(); }\n    b := 3;",
          "(block (if (name x) (block (call g)) (if (name y) (block (call h)))) (var b _ (int 3)))",
          "2:17: expected '}', found 'else'\n"},
+        // Or an else whose 'if' was forgotten, its line ending with a '{'.
+        {"if x { g(); else n > 1 {\n        h(); }\n    b := 3;",
+         "(block (if (name x) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "2:17: expected '}', found 'else'\n2:22: expected '{', found identifier 'n'\n"},
         // One '}' missing: the while's, whose block is the innermost.
         {"if x { while y { g(); else { h(); } }\n    b := 3;",
          "(block (if (name x) (block (while (name y) (block (call g))) (error))) (var b _ (int 3)))",
@@ -8129,6 +8156,11 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"if n >\n        g();\n    else if x {\n    h();\n    }\n    else\n    {\n    g();\n    }\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
          "3:12: expected '{', found ';'\n"},
+        // An else's own '}' left of it, and right of the block's around it.
+        {"while x {\n            if n >\n                g();\n            else {\n                h();\n        }\n    "
+         "}\n    b := 3;",
+         "(block (while (name x) (block (error))) (var b _ (int 3)))",
+         "4:20: expected '{', found ';'\n"},
         {"if x {\n        if n >\n            g();\n    else {\n        h();\n    }\n    b := 3;",
          "(block (if (name x) (block (error)) (block (call h))) (var b _ (int 3)))",
          "4:16: expected '{', found ';'\n5:5: expected '}', found 'else'\n"},
@@ -9537,6 +9569,34 @@ TEST(a_top_level_if_chain_of_100000_arms_on_one_line) {
         if (branch->statements.count == 1) CHECK_EQ(count_arms(branch->statements[0]), ARMS);
     }
     token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(body_if_chains_of_100000_arms_on_one_line) {
+    // The same of an if's chain and an #if's in a body, where whether an else
+    // is an outer if's (else_of_an_outer_if) is asked at every arm.
+    const s64 ARMS = 100000;
+    const char *keywords[] = {"if", "#if"};
+    Arena a = arena_make();
+    for (const char *keyword : keywords) {
+        char *text = (char *)arena_alloc(&a, (u64)(ARMS * 64 + 64), 1);
+        char *at = text;
+        at += test_sprintf(at, "f :: () { ");
+        for (s64 i = 0; i < ARMS; i++) {
+            at += test_sprintf(at, "%s%s x == %lld { }", i ? " else " : "", keyword, (long long)i);
+        }
+        test_sprintf(at, " }\n");
+        Token_List *list = src(text);
+        Ast_File *file = parse(list->tokens, &a, &list->diag);
+        CHECK_EQ(list->diag.error_count, 0);
+        CHECK_EQ(file->procs.count, 1);
+        if (file->procs.count == 1) {
+            Ast_Block *body = file->procs[0]->body;
+            CHECK_EQ(body->statements.count, 1);
+            if (body->statements.count == 1) CHECK_EQ(count_arms(body->statements[0]), ARMS);
+        }
+        token_list_free(list);
+    }
     arena_free(&a);
 }
 
