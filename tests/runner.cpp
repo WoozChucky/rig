@@ -4248,6 +4248,23 @@ static const char *C_CALLS_RIG_ADDRESS =
     "    if (reason == 0 && called) called(0, 0);  // DLL_PROCESS_DETACH\n"                                            \
     "    return 1;\n"                                                                                                  \
     "}\n"
+
+// leaves() leaves C with a file's lock held and text in its buffer, so a
+// flush of every stream would wait for the lock. It locks the file itself,
+// as faults' exception handler stays installed and would take a later fault.
+#define C_CALLS_RIG_LEAVES_LOCKED(PATH)                                                                                \
+    "fopen :: (path: *u8, mode: *u8) -> *void #foreign libc;\n"                                                        \
+    "fputs :: (text: *u8, file: *void) -> s32 #foreign libc;\n"                                                        \
+    "lock_file :: (file: *void) #foreign libc \"_lock_file\";\n"                                                       \
+    "qsort :: (base: *void, count: u64, size: u64, compare: u64) #foreign libc;\n"                                     \
+    "leaves :: () -> int {\n"                                                                                          \
+    "    numbers := int.[3, 1, 2];\n"                                                                                  \
+    "    f := fopen(\"" PATH "\", \"wb\");\n"                                                                          \
+    "    fputs(\"buffered\\n\", f);\n"                                                                                 \
+    "    lock_file(f);\n"                                                                                              \
+    "    qsort(numbers.data, 3, 8, address());\n"                                                                      \
+    "    return 1;\n"                                                                                                  \
+    "}\n"
 #endif
 
 // The status of a process C's abort ends.
@@ -4519,8 +4536,35 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "    in leaves (.build/tests/c-link/calls_in_a_librarys_exit.rig:10:5)\n"
      "    in #run (.build/tests/c-link/calls_in_a_librarys_exit.rig:14:10)\n",
      4, nullptr},
-    // ExitProcess tells the library once every other thread is gone, and
-    // with them whatever locks they held.
+    // Windows has three crash hooks: calls_then_crash comes to abort's, and
+    // these two to the others.
+    {"calls_then_faults", "a fault on a thread C made ends rig after C was left with a file locked",
+     "strlen :: (text: *u8) -> u64 #foreign libc;\n"
+     C_CALLS_RIG_LEAVES_LOCKED(".build/tests/c-link/calls_then_faults.txt")
+     C_CALLS_RIG_ON_THREAD
+     "crashes :: () -> int {\n"
+     "    printf(\"kept\\n\");\n"
+     "    on_thread(cast(u64) cast(*void) strlen);\n"
+     "    return 2;\n"
+     "}\n"
+     "FIRST :: #run leaves();\n"
+     "SECOND :: #run crashes();\n"
+     "main :: () {}\n",
+     nullptr, "kept\n", (s32)0xC0000005, nullptr},
+    {"calls_then_invalid", "an invalid argument on a thread C made ends rig after C was left with a file locked",
+     "fclose :: (file: *void) -> s32 #foreign libc;\n"
+     C_CALLS_RIG_LEAVES_LOCKED(".build/tests/c-link/calls_then_invalid.txt")
+     C_CALLS_RIG_ON_THREAD
+     "crashes :: () -> int {\n"
+     "    printf(\"kept\\n\");\n"
+     "    on_thread(cast(u64) cast(*void) fclose);\n"
+     "    return 2;\n"
+     "}\n"
+     "FIRST :: #run leaves();\n"
+     "SECOND :: #run crashes();\n"
+     "main :: () {}\n",
+     nullptr, "kept\n", (s32)0xC0000409, nullptr},
+    // ExitProcess tells the library once every other thread is gone.
     {"calls_from_a_dll", "a library that calls a Rig procedure as rig exits ends rig with an error",
      "calls_from_a_dll :: #library \"calls_from_a_dll\";\n"
      "rig_test_call_at_end :: (f: u64) #foreign calls_from_a_dll;\n"
@@ -4535,20 +4579,38 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "main :: () {}\n",
      C_CALLS_RIG_AT_END, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
     // The same with no exit of C's first, so nothing says the process is
-    // ending but Windows: the call of ExitProcess can't be left any more.
+    // ending but Windows: the call of the library can't be left any more. A
+    // thread that is gone holds stdout's lock, and Windows ends a process
+    // that waits for such a lock now, with the library's status. The library
+    // calls ExitProcess itself, as a call from the Rig code would flush
+    // stdout first, and wait for the lock.
     {"calls_as_the_process_ends", "a library that calls a Rig procedure in ExitProcess ends rig with an error",
      "calls_as_the_process_ends :: #library \"calls_as_the_process_ends\";\n"
      "rig_test_call_at_end :: (f: u64) #foreign calls_as_the_process_ends;\n"
-     "ExitProcess :: (status: u32) #foreign libc;\n"
+     "rig_test_lock_and_end :: (lock: u64, stream: *void) #foreign calls_as_the_process_ends;\n"
+     "lock_file :: (file: *void) #foreign libc \"_lock_file\";\n"
+     C_CALLS_RIG_STDOUT
      "ends :: () -> int {\n"
      "    rig_test_call_at_end(address());\n"
      "    printf(\"kept\\n\");\n"
-     "    ExitProcess(3);\n"
+     "    rig_test_lock_and_end(cast(u64) cast(*void) lock_file, c_stdout());\n"
      "    return 1;\n"
      "}\n"
      "FIRST :: #run ends();\n"
      "main :: () {}\n",
-     C_CALLS_RIG_AT_END, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+     C_CALLS_RIG_AT_END
+     "void *CreateThread(void *security, unsigned long long stack, unsigned long (*start)(void *), void *data,\n"
+     "                   unsigned flags, unsigned *id);\n"
+     "unsigned WaitForSingleObject(void *handle, unsigned ms);\n"
+     "void ExitProcess(unsigned status);\n"
+     "static void (*lock)(void *);\n"
+     "static unsigned long run(void *stream) { lock(stream); return 0; }\n"
+     "RIG_TEST_EXPORT void rig_test_lock_and_end(unsigned long long f, void *stream) {\n"
+     "    lock = (void (*)(void *))f;\n"
+     "    WaitForSingleObject(CreateThread(0, 0, run, stream, 0, 0), 0xFFFFFFFF);\n"
+     "    ExitProcess(3);\n"
+     "}\n",
+     "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
 #elif defined(__linux__)
     // exit flushes the streams after the compiler's handler has printed the
     // diagnostics, which must come out once, whole. macOS has no
