@@ -60,7 +60,7 @@
 // modules, where the project reaches that file (lsp_relocate), and, on each
 // program's main file, those with no place, how its last check ended when
 // that gave no index (lsp_outcome_message: a check past its time limit, a
-// crash, a #run's exit), and why a program couldn't be loaded
+// crash, a #run's exit, say), and why a program couldn't be loaded
 // (lsp_file_diagnostics): each index's entries in it, mapped from the
 // text the check read to the file's text now, an open document's or the
 // disk's, through the edits since (lsp_answer_file_map, lsp_edits_map),

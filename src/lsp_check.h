@@ -257,8 +257,9 @@
 // gone too: lsp_os.h's lsp_check_stdio), its input can't be read or isn't
 // right, or the index couldn't be written, or C that a #run called ran a
 // Rig procedure outside every call the run makes (spec 10.8), which ends
-// the check with one line on stderr, no index and none of the diagnostics
-// found so far; and a #run's exit()'s, when one calls it, which ends the
+// the check with one line on stderr and none of the diagnostics found so
+// far, and no index unless it was written by then, as when an atexit
+// handler is one; and a #run's exit()'s, when one calls it, which ends the
 // check as it ends rig check's (spec 7.8): the diagnostics found so far on
 // stderr, and no index. Anything after "lsp-check" on its command line is
 // the usage's mistake, 2.

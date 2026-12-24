@@ -89,10 +89,11 @@
 // Interpret mode runs the top-level #runs too, before main, so its stdout
 // is NAME.build.out followed by NAME.out. It is reported as `interpreted
 // tests/run/NAME`. A program the interpreter can't run, one that hands C a
-// Rig procedure (qsort_callback), has a NAME.interp.err instead: its
-// stderr must be that, its exit code 101, and its stdout what it printed
-// before it stopped, its NAME.build.out, then the first lines of NAME.out,
-// whole, and one at least (its NAME.exit is the compiled run's).
+// Rig procedure (qsort_callback) or whose C calls one it got some other way
+// (qsort_address), has a NAME.interp.err instead: its stderr must be that,
+// its exit code 101, and its stdout what it printed before it stopped, its
+// NAME.build.out, then the first lines of NAME.out, whole, and one at least
+// (its NAME.exit is the compiled run's).
 // The interpreter is always bin/unit-tests's, whatever RIG is given.
 //
 // Then every program of tests/run and tests/errors checked by
@@ -171,8 +172,9 @@
 // program's standard input, compiled and interpreted
 // (command_input_test). On Windows a fifth: run_command_with_output's
 // shell, %COMSPEC%'s or cmd.exe when it is unset or empty (comspec_test);
-// on Linux a fifth: run_command_with_output's whole output when a signal
-// stops its read (interrupted_read_test).
+// on Linux and macOS a fifth: run_command_with_output's whole output when a
+// signal stops its read, compiled, and interpreted, where the signal's
+// handler, a Rig procedure, ends the process (interrupted_read_test).
 //
 // tests/errors/NAME.rig must fail to build: rig exits 1, its stderr equals
 // NAME.err, its stdout is empty (none prints from a top-level #run), and it
@@ -1013,7 +1015,7 @@
 #ifdef __APPLE__
 #include <dlfcn.h>  // dlopen, for macos_displays_unavailable
 #endif
-#include <sys/resource.h>  // getrlimit and setrlimit, for c_stack_overflow_test
+#include <sys/resource.h>  // getrlimit and setrlimit, for the tests of C that crashes
 #endif
 #include "jobs.cpp"
 #include "pending.h"  // tests/macos-pending, on macOS
@@ -4536,8 +4538,6 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "    in leaves (.build/tests/c-link/calls_in_a_librarys_exit.rig:10:5)\n"
      "    in #run (.build/tests/c-link/calls_in_a_librarys_exit.rig:14:10)\n",
      4, nullptr},
-    // Windows has three crash hooks: calls_then_crash comes to abort's, and
-    // these two to the others.
     // A fiber runs on this thread, in a call of the run's, but on a stack of
     // its own, which can't be left for the thread's.
     {"calls_on_a_fiber", "C that calls a Rig procedure on a fiber ends rig with an error",
@@ -4553,6 +4553,8 @@ static const C_Calls_Rig_Case C_CALLS_RIG_CASES[] = {
      "FIRST :: #run ends();\n"
      "main :: () {}\n",
      nullptr, "kept\n" C_CALLS_RIG_ENDED, 1, nullptr},
+    // Windows has three crash hooks: calls_then_crash comes to abort's, and
+    // these two to the others.
     {"calls_then_faults", "a fault on a thread C made ends rig after C was left with a file locked",
      "strlen :: (text: *u8) -> u64 #foreign libc;\n"
      C_CALLS_RIG_LEAVES_LOCKED(".build/tests/c-link/calls_then_faults.txt")
@@ -4673,8 +4675,9 @@ static String lsp_check_input(Arena *a, String file, bool run_compile_time_code)
 }
 
 // rig check, or rig lsp-check, of a C_Calls_Rig_Case: what it prints, its
-// status, and the file the program leaves. A hang, on a lock the C was left holding, runs into
-// the time limit. A crash leaves no core file, as in c_stack_overflow_test.
+// status, and the file the program leaves. A hang, on a lock the C was left
+// holding, runs into the time limit. A crash leaves no core file, as in
+// c_stack_overflow_test.
 static String c_calls_rig_test(Arena *a, String rig, const C_Calls_Rig_Case *c) {
     String why = {};
     String source = c_link_file(a, string_cstr(a, string_printf(a, "%s.rig", c->name)),
@@ -6064,8 +6067,7 @@ static String interrupted_read_test(Arena *a, String rig, String unit_tests) {
     array_free(&interpreted);
     if (!started) return string_printf(a, "couldn't interpret it: " STR_FMT, STR_ARG(os_error_message(a)));
     if (ran.timed_out) return string_printf(a, "interpreted, it took longer than %d seconds", INTERPRETED_TIMEOUT);
-    expected = str("rig: error: C called a Rig procedure on another thread, from a signal, or as the compiler ended; "
-                   "a Rig procedure can't be passed to C at compile time, for now\n");
+    expected = str(C_CALLS_RIG_ENDED);
     if (!string_eq(ran.out, expected)) return first_difference(a, "interpreted, stdout and stderr", expected, ran.out);
     if (ran.exit_code != 1) {
         return string_printf(a, "interpreted, exit code " STR_FMT ", expected 1",

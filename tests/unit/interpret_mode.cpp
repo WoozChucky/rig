@@ -5,7 +5,7 @@
 // bin/run-tests runs every tests/run program this way too, and holds it to
 // the same .out, .err and .exit as the compiled program: the interpreter
 // must give the same results (but for one with a NAME.interp.err, which the
-// interpreter refuses: runner.cpp). It lives in bin/unit-tests because the
+// interpreter can't run: runner.cpp). It lives in bin/unit-tests because the
 // runner has no compiler in it, and it is a process of its own because a
 // program's exit really exits.
 //

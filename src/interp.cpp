@@ -1331,7 +1331,9 @@ static void interp_run_steps(Interp *in, s32 proc, Array<u64> args, Arena *a, In
 // The run's C functions use the program's locale, the global one. After
 // the run, whether it ended, failed or never started, the compiler's own
 // work uses a "C" locale of its thread's own (os_c_locale_for_run, spec
-// 10.8).
+// 10.8). The signals the thread blocks are noted for a C call that is left
+// from a signal's handler (rig_c_called_rig), once a run and not once a
+// call, as reading them is a system call.
 void interp_run(Interp *in, s32 proc, Array<u64> args, Arena *a, Interp_Result *result) {
     os_c_locale_for_run();
     os_note_signals();

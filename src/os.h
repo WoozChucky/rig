@@ -433,13 +433,14 @@ void os_leave_c_call(jmp_buf at);
 void os_end_if_c_was_left(int status);
 
 // Writes `message` on stderr and ends the process at once with status 1.
-// C's stdout is flushed first, unless its lock may never be free: once C
-// was left, on Linux and macOS, when another thread holds it, and on
-// Windows, where that can't be asked, always. Nor is it on Windows once the
-// process is ending and its DLLs are being told, as a thread that held the
-// lock is gone. Callable from any thread, from a signal's handler and while
-// the process ends. When several threads call it, one writes its message,
-// and the others wait for the process to end.
+// C's stdout is flushed first, on Windows ucrtbase.dll's stdout and stderr
+// too, unless its lock may never be free: once C was left, on Linux and
+// macOS, when another thread holds it, and on Windows, where that can't be
+// asked, always. Nor is it on Windows once the process is ending and its
+// DLLs are being told, as a thread that held the lock is gone. Callable from
+// any thread, from a signal's handler and while the process ends. When
+// several threads call it, one writes its message, and the others wait for
+// the process to end.
 [[noreturn]] void os_end_with(const char *message);
 
 // Has a crash of the process flush every C stream first (issue #264): when

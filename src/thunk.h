@@ -1,4 +1,5 @@
-// thunk.h: calling C from the interpreter (issue #114).
+// thunk.h: calling C from the interpreter (issue #114), and the addresses
+// that stand for Rig procedures there, for C that calls one (issue #212).
 //
 // The interpreter holds a C call's arguments as values (interp.h's
 // canonical u64s) and the C function as an address it found at run time,

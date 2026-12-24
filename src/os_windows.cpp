@@ -1381,6 +1381,9 @@ void os_end_if_c_was_left(int status) {
 // would wait for in turn. Once the process is ending there is no other
 // thread to wait for, and one that was first may have been stopped before
 // it wrote, so the message is written whether or not there was one.
+//
+// No call of C has returned here: os_after_c_call is called for what it
+// flushes, ucrtbase.dll's stdout and stderr, which a library writes through.
 void os_end_with(const char *message) {
     bool ending = os_process_ending();
     if (!ending && !__atomic_load_n(&os_c_was_left, __ATOMIC_SEQ_CST)) {
