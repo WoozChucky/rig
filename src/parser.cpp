@@ -4941,7 +4941,9 @@ static Braced_Next braced_next(Parser *p, const char *among, s64 *first_load, Ar
 // the fields after it are kept. A #scope_ directive (spec 2.14) in column 1
 // ends the fields too (starts_declaration), read as the top level's;
 // anywhere else among them it's "#scope_file can only be at the top
-// level", at it, and the declaration is given up, as for an #if.
+// level", at it, and the declaration is given up, though not up to its '}'
+// as at an #if: the top level resumes at an #if or a procedure's
+// declaration in column 1 before it (skip_to_next_declaration).
 //
 // The #loads in column 1 right before such an end are read again at the
 // top level, as after a body never closed (parse_block_rest): "expected

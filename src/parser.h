@@ -486,12 +486,13 @@
 // for now". Otherwise it's misplaced as a #load is, and recovered from as a
 // #load is (below), but that it names no file the program would lack: in a
 // body or a switch's case it's skipped, the body kept; among a struct's
-// fields or an enum's members the declaration is given up, as for an #if
-// there; a directive that starts a line after a top-level declaration that
-// stopped short is where the recovery resumes, as at a #load, so there the
-// error is what's missing. One in column 1 is where a body never closed, a
-// struct's fields or an enum's members end, as a procedure's declaration
-// in column 1 is: only a file's top level can hold it.
+// fields or an enum's members the declaration is given up, but not up to
+// its '}' as at an #if there; a directive that starts a line after a
+// top-level declaration that stopped short is where the recovery resumes,
+// as at a #load, so there the error is what's missing. One in column 1 is
+// where a body never closed, a struct's fields or an enum's members end, as
+// a procedure's declaration in column 1 is: only a file's top level can
+// hold it.
 //
 // A C library is declared by its name (spec 7.6): `raylib :: #library
 // "lib/raylib";`, `fast :: #library,dynamic "lib/fast";`, `opengl ::
