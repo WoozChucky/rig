@@ -1,10 +1,11 @@
 // windows.c: Rig's runtime on Windows, what a program needs besides its own
 // objects and Windows' DLLs (spec 10.6): its start-up, with the printf and
-// scanf families' options it sets, the stack probe, floating point's mark,
-// C's exit handlers and msvcrt.lib's other names. windows_stdio.c has the
-// printf family, windows_gs.c the stack protector (one object for each of
-// its parts), and windows_tls.c thread-local storage, each in objects of
-// its own.
+// scanf families' options it sets and the C objects' initialisers it runs,
+// the stack probe, floating point's mark, C's exit handlers and
+// msvcrt.lib's other names. windows_stdio.c has the printf family,
+// windows_wide.c what C that chooses a wide format's %s asks the linker
+// for, windows_gs.c the stack protector (one object for each of its parts),
+// and windows_tls.c thread-local storage, each in objects of its own.
 //
 // A C program built with Visual Studio gets these from its static
 // libraries, msvcrt.lib and vcruntime.lib, which only Visual Studio
@@ -41,6 +42,13 @@ struct _EXCEPTION_POINTERS;
 int _seh_filter_exe(unsigned long code, struct _EXCEPTION_POINTERS *pointers);
 int _crt_atexit(void (*function)(void));
 int _crt_at_quick_exit(void (*function)(void));
+// Each calls the functions of an array of pointers, in order, from the one
+// at `first` to the one before `last`, skipping the null ones; _initterm_e
+// stops at the first that returns other than 0 and returns that.
+typedef int (*Fallible_Initialiser)(void);
+typedef void (*Initialiser)(void);
+int _initterm_e(const Fallible_Initialiser *first, const Fallible_Initialiser *last);
+void _initterm(const Initialiser *first, const Initialiser *last);
 
 // windows_gs.c's: sets the stack protector's cookie when Windows' loader
 // hasn't.
@@ -173,36 +181,100 @@ __declspec(noinline) __inline __attribute__((used)) unsigned long long *__local_
     return &storage;
 }
 
+// The initialisers and destructors of the program's C objects. An object
+// has a function run before main by putting a pointer to it in a section
+// whose name says when: .CRT$XI and more letters for one that returns an
+// int, 0 when all is well, and .CRT$XC and more for one that returns
+// nothing. clang puts a function marked __attribute__((constructor)) in
+// .CRT$XCU, as cl.exe and clang do the function that runs a C++ file's
+// constructors, and a constructor with a priority in a section that sorts
+// earlier (.CRT$XCA00101 for 101). A function marked
+// __attribute__((destructor)), to run as the program exits, goes in
+// .CRT$XTX, or .CRT$XTA00101 and its kind.
+//
+// The linker sorts the parts of a section by the name after its '$', and
+// keeps those of one name in the objects' order, so the null pointers
+// here, in parts that sort before and after every other of their kind,
+// bound three arrays, as __xi_a and __xi_z, __xc_a and __xc_z do in Visual
+// Studio's start-up. What is between two parts is zeros, more null
+// pointers, which are skipped. The start-up reads only what is between its
+// own six, which are static, so that a C object that brings markers of
+// those names itself still links. Read-only, as compilers make the
+// sections; lld-link makes one section of all the parts, a writable one's
+// too.
+#pragma section(".CRT$XIA", read)
+#pragma section(".CRT$XIZ", read)
+#pragma section(".CRT$XCA", read)
+#pragma section(".CRT$XCZ", read)
+#pragma section(".CRT$XTA", read)
+#pragma section(".CRT$XTZ", read)
+__declspec(allocate(".CRT$XIA")) static const Fallible_Initialiser fallible_initialisers_start = 0;
+__declspec(allocate(".CRT$XIZ")) static const Fallible_Initialiser fallible_initialisers_end = 0;
+__declspec(allocate(".CRT$XCA")) static const Initialiser initialisers_start = 0;
+__declspec(allocate(".CRT$XCZ")) static const Initialiser initialisers_end = 0;
+__declspec(allocate(".CRT$XTA")) static const Initialiser destructors_start = 0;
+__declspec(allocate(".CRT$XTZ")) static const Initialiser destructors_end = 0;
+
+// The program's status when an initialiser of .CRT$XI* fails, as Visual
+// Studio's start-up gives it.
+#define INITIALISER_FAILED 255
+
+// Runs the destructors, the last first, as glibc does: of two in one file
+// the later, and one with a priority, whose section sorts earlier, after
+// those without. The start-up registers it as the first exit handler,
+// before any initialiser runs, so it is the last to run, after every
+// handler the program registered, and before C's streams are flushed.
+static void run_destructors(void) {
+    const Initialiser *first = &destructors_start;
+    const Initialiser *next = &destructors_end;
+    // Assembly that does nothing, but that may have changed the two for all
+    // the compiler knows: it could otherwise take each for the one null
+    // pointer it is declared as, with nothing beside it to read.
+    __asm__("" : "+r"(first), "+r"(next));
+    while (next != first) {
+        next--;
+        if (*next) (*next)();
+    }
+}
+
 // The program's entry point, which the linker is told to start it at
 // (/ENTRY:mainCRTStartup, link.cpp). It starts the C runtime as Visual
-// Studio's start-up does for a console program that has no C++ in it:
-// first the stack protector's cookie (windows_gs.c), when Windows' loader
-// hasn't set it, before any function that checks it is called (the
-// start-up itself checks none, compiled without the protector as the whole
-// runtime is, build.bat, so its frame holds no copy the change would
-// smash); the printf and scanf families' options, set to a C program's
-// defaults; the app type, which says where the C runtime's own error
-// messages go; the narrow argv, which C code reads as __argv; and the
-// narrow environment, which getenv reads (main gets none: Rig's main takes
-// no envp, and Basic reads the environment wide, through
-// GetEnvironmentVariableW). The narrow argv failing (memory) ends the
-// program at once, as there; so does the narrow environment failing,
-// which is Rig's own choice: Visual Studio's start-up ignores that result
-// and goes on without it. Then main, with the arguments in UTF-8 when they
-// can be had, and the narrow ones as given when they can't; and exit with
-// main's result, which runs the exit handlers and flushes C's streams. A
-// program's own procedure named mainCRTStartup is the program's alone
-// (tests/run/own_start_names): Rig's procedures aren't visible to the
-// linker by their names.
+// Studio's start-up does for a console program, in this order: first the
+// stack protector's cookie (windows_gs.c), when Windows' loader hasn't set
+// it, before any function that checks it is called (the start-up itself
+// checks none, compiled without the protector as the whole runtime is,
+// build.bat, so its frame holds no copy the change would smash); the
+// printf and scanf families' options, set to a C program's defaults; the
+// app type, which says where the C runtime's own error messages go; the
+// narrow argv, which C code reads as __argv; and the narrow environment,
+// which getenv reads (main gets none: Rig's main takes no envp, and Basic
+// reads the environment wide, through GetEnvironmentVariableW). The narrow
+// argv failing (memory) ends the program at once, as there; so does the
+// narrow environment failing, which is Rig's own choice: Visual Studio's
+// start-up ignores that result and goes on without it. Then the exit
+// handler that runs the C objects' destructors (run_destructors), Rig's
+// own choice too, as on Linux: Visual Studio's start-up runs none in a
+// program that uses the C runtime's DLL. Failing to register it (memory)
+// ends the program at once as well. Then the C objects' initialisers,
+// first those that can fail (.CRT$XI*), then the rest (.CRT$XC*): after
+// all of the above, so that they may use the whole of C's library, and so
+// that what one changes, the printf options say (windows_wide.c), stays
+// changed. One that fails ends the program at once with status 255, no
+// exit handler run, as there. Then main, with the arguments in UTF-8 when
+// they can be had, and the narrow ones as given when they can't; and exit
+// with main's result, which runs the exit handlers, then the C objects'
+// destructors, and flushes C's streams. A program's own procedure named
+// mainCRTStartup is the program's alone (tests/run/own_start_names): Rig's
+// procedures aren't visible to the linker by their names.
 //
-// main and exit run inside the C runtime's exception filter,
-// _seh_filter_exe, as there: a hardware exception, an access violation,
-// an illegal instruction or a floating-point one, reaches the handler C's
-// signal installed for SIGSEGV, SIGILL or SIGFPE only through it. The
-// filter calls that handler and has the program go on where the exception
-// was; with none installed it lets the exception pass, and the program
-// dies of it as it would without the filter. When the filter has the
-// exception handled here instead, the program ends at once, the
+// The initialisers, main and exit run inside the C runtime's exception
+// filter, _seh_filter_exe, as there: a hardware exception, an access
+// violation, an illegal instruction or a floating-point one, reaches the
+// handler C's signal installed for SIGSEGV, SIGILL or SIGFPE only through
+// it. The filter calls that handler and has the program go on where the
+// exception was; with none installed it lets the exception pass, and the
+// program dies of it as it would without the filter. When the filter has
+// the exception handled here instead, the program ends at once, the
 // exception's code its exit status, as there.
 void mainCRTStartup(void) {
     __security_init_cookie();
@@ -220,7 +292,10 @@ void mainCRTStartup(void) {
         argc = *__p___argc();
         argv = *__p___argv();
     }
+    if (_crt_atexit(run_destructors) != 0) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     __try {
+        if (_initterm_e(&fallible_initialisers_start, &fallible_initialisers_end) != 0) _exit(INITIALISER_FAILED);
+        _initterm(&initialisers_start, &initialisers_end);
         exit(main(argc, argv));
     } __except (_seh_filter_exe(_exception_code(), _exception_info())) {
         _exit((int)_exception_code());

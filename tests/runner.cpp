@@ -144,6 +144,13 @@
 // (plain_directories_test); and of one given C with a TLS callback and no
 // thread-local variable, which the system calls once for the process's
 // start, and once each for a thread's start and end (tls_callbacks_test).
+// On Windows too, rig build of a program given C with an initialiser of
+// each kind the start-up runs, run once for each way one may end
+// (initialiser_ends_test), and of programs whose C asks for a wide format's
+// %s to be narrow text, wide text or both (wide_specifiers_test).
+// Then, on every system, rig build of a program whose C, in an object and
+// in a static library, has constructors, which run before main, and
+// destructors, which run after its exit handlers (initialisers_test).
 // Then, on either system, bin/unit-tests --interpret of one whose #run
 // calls a --c-library's C, compiled with the stack protector, that smashes
 // its cookie, which ends the compiler, on Windows at once, with
@@ -2066,7 +2073,8 @@ static String interpreted_test(Arena *a, String unit_tests, const Program_Dir *p
 // `text` written to .build/tests/c-link/NAME, for link_order_test,
 // link_not_at_compile_time_test, link_for_rig_test_test, sdk_stdio_test,
 // gs_program, gs_init_test, gs_own_parts_test, plain_directories_test,
-// tls_callbacks_test, c_stack_cookie_test, c_libraries_test,
+// tls_callbacks_test, initialisers_test, initialiser_ends_test,
+// wide_specifiers_test, c_stack_cookie_test, c_libraries_test,
 // c_stack_overflow_test, library_exit_test and c_calls_rig_test: its path,
 // or {} with *why set.
 static String c_link_file(Arena *a, const char *name, const char *text, String *why) {
@@ -2277,6 +2285,116 @@ static String link_for_rig_test_test(Arena *a, String rig) {
     String expected = str("test_linked ... PASS (1 check)\n\n1 passed, 0 failed, 0 skipped\n");
     if (!string_eq(ran.out, expected)) return first_difference(a, "stdout", expected, ran.out);
     return {};
+}
+
+// rig build, in .build/tests/c-link, of the program `name` from `name`.rig and
+// the files `objects` (--link). Its path in *program; {} when it's built,
+// otherwise why not.
+static String build_c_link_program(Arena *a, String rig, const char *name, Array<String> objects, String *program) {
+    const char *dir = ".build/tests/c-link";
+    *program = string_printf(a, "%s/%s%s", dir, name, EXE);
+    Array<String> argv = {};
+    array_add(&argv, rig);
+    array_add(&argv, str("build"));
+    array_add(&argv, string_printf(a, "%s.rig", name));
+    array_add(&argv, str("-o"));
+    array_add(&argv, string_printf(a, "%s%s", name, EXE));
+    array_add(&argv, str("--quiet"));
+    for (s64 i = 0; i < objects.count; i++) {
+        array_add(&argv, str("--link"));
+        array_add(&argv, objects[i]);
+    }
+    return build_program(a, argv, str(dir), *program);
+}
+
+// `program`, run with no argument, must print `expected`, exit with 0 and
+// write nothing on stderr. {} when it does, otherwise what differs.
+static String c_link_program_prints(Arena *a, String program, String expected) {
+    String why = {};
+    Array<String> argv = {};
+    array_add(&argv, program);
+    Process_Result ran = {};
+    bool started = run(a, argv, {}, &ran, &why);
+    array_free(&argv);
+    if (!started) return why;
+    String out = normalise_newlines(a, ran.out);
+    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
+    if (ran.exit_code != 0 || ran.err.count) {
+        String code = exit_code_text(a, ran.exit_code);
+        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of a program given C with constructors
+// and destructors (spec 10.6): initialiser_one.obj (.o on Linux), whose
+// constructor fills the table rig_test_doubled reads, and the static
+// library initialiser_two.lib (.a), whose member with
+// rig_test_initialised has both too. Each constructor and destructor
+// prints a line, and main another, and main registers an exit handler,
+// which prints one. The constructors run before main, in the files' order,
+// and the destructors last, in the opposite order, after main's exit
+// handler. A constructor that prints can't be run by clang at -O2 as it
+// compiles, so the values are the running constructors'. {} when all this
+// holds, otherwise why not.
+static String initialisers_test(Arena *a, String rig) {
+    String why = {};
+    String one_c = c_link_file(a, "initialiser_one.c",
+                               "int puts(const char *text);\n"
+                               "static int table[256];\n"
+                               "__attribute__((constructor)) static void set_up(void) {\n"
+                               "    puts(\"constructor one\");\n"
+                               "    for (int i = 0; i < 256; i++) table[i] = i * 2;\n"
+                               "}\n"
+                               "__attribute__((destructor)) static void clean_up(void) { puts(\"destructor one\"); }\n"
+                               "int rig_test_doubled(int i) { return table[i]; }\n",
+                               &why);
+    String two_c = c_link_file(a, "initialiser_two.c",
+                               "int puts(const char *text);\n"
+                               "static int initialised;\n"
+                               "__attribute__((constructor)) static void set_up(void) {\n"
+                               "    puts(\"constructor two\");\n"
+                               "    initialised = 7;\n"
+                               "}\n"
+                               "__attribute__((destructor)) static void clean_up(void) { puts(\"destructor two\"); }\n"
+                               "int rig_test_initialised(void) { return initialised; }\n",
+                               &why);
+    c_link_file(a, "initialisers.rig",
+                "printf :: (format: *u8, ..) -> s32 #foreign libc;\n"
+                "puts :: (text: *u8) -> s32 #foreign libc;\n"
+                "atexit :: (handler: () #c_call) -> s32 #foreign libc;\n"
+                "rig_test_doubled :: (i: s32) -> s32 #foreign libc;\n"
+                "rig_test_initialised :: () -> s32 #foreign libc;\n"
+                "at_exit :: () #c_call { puts(\"exit handler\"); }\n"
+                "main :: () {\n"
+                "    atexit(at_exit);\n"
+                "    printf(\"main: %d %d\\n\", rig_test_doubled(21), rig_test_initialised());\n"
+                "}\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, one_c, &clang);
+    if (why.count) return why;
+    const char *dir = ".build/tests/c-link";
+    String one = string_printf(a, "initialiser_one%s", OBJ);
+    String two = str(HOST_IS_WINDOWS ? "initialiser_two.lib" : "initialiser_two.a");
+    String one_object = string_printf(a, "%s/" STR_FMT, dir, STR_ARG(one));
+    String two_object = string_printf(a, "%s/initialiser_two%s", dir, OBJ);
+    why = c_build_step(a, "clang", c_compile_command(a, clang, one_c, "", false, one_object));
+    if (!why.count) why = c_build_step(a, "clang", c_compile_command(a, clang, two_c, "", false, two_object));
+    if (!why.count) why = c_archive(a, rig, {&two_object, 1, 1}, string_printf(a, "%s/" STR_FMT, dir, STR_ARG(two)));
+    if (why.count) return why;
+    String files[] = {one, two};
+    String program = {};
+    why = build_c_link_program(a, rig, "initialisers", {files, 2, 2}, &program);
+    if (why.count) return why;
+    return c_link_program_prints(a, program,
+                                 str("constructor one\n"
+                                     "constructor two\n"
+                                     "main: 42 7\n"
+                                     "exit handler\n"
+                                     "destructor two\n"
+                                     "destructor one\n"));
 }
 
 #ifdef _WIN32
@@ -3392,45 +3510,6 @@ static String gs_cookie_test(Arena *a, String rig) {
 // and load configuration (pe_directories, below imported_dlls).
 static bool pe_directories(Arena *a, String path, u32 *tls, u32 *load_config);
 
-// rig build, in .build/tests/c-link, of `name`.exe from `name`.rig and the
-// objects `objects` (--link). Its path in *program; {} when it's built,
-// otherwise why not.
-static String build_c_link_program(Arena *a, String rig, const char *name, Array<String> objects, String *program) {
-    const char *dir = ".build/tests/c-link";
-    *program = string_printf(a, "%s/%s.exe", dir, name);
-    Array<String> argv = {};
-    array_add(&argv, rig);
-    array_add(&argv, str("build"));
-    array_add(&argv, string_printf(a, "%s.rig", name));
-    array_add(&argv, str("-o"));
-    array_add(&argv, string_printf(a, "%s.exe", name));
-    array_add(&argv, str("--quiet"));
-    for (s64 i = 0; i < objects.count; i++) {
-        array_add(&argv, str("--link"));
-        array_add(&argv, objects[i]);
-    }
-    return build_program(a, argv, str(dir), *program);
-}
-
-// `program`, run with no argument, must print `expected`, exit with 0 and
-// write nothing on stderr. {} when it does, otherwise what differs.
-static String c_link_program_prints(Arena *a, String program, String expected) {
-    String why = {};
-    Array<String> argv = {};
-    array_add(&argv, program);
-    Process_Result ran = {};
-    bool started = run(a, argv, {}, &ran, &why);
-    array_free(&argv);
-    if (!started) return why;
-    String out = normalise_newlines(a, ran.out);
-    if (!string_eq(out, expected)) return first_difference(a, "stdout", expected, out);
-    if (ran.exit_code != 0 || ran.err.count) {
-        String code = exit_code_text(a, ran.exit_code);
-        return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
-    }
-    return {};
-}
-
 // rig build, in .build/tests/c-link, of gs_init.exe, given C with a TLS
 // callback that, as the process starts, before the program's entry point,
 // notes the runtime's cookie and puts the default back in it, so that
@@ -3782,6 +3861,212 @@ static String tls_callbacks_test(Arena *a, String rig) {
     if (ran.exit_code != 0 || ran.err.count) {
         String code = exit_code_text(a, ran.exit_code);
         return with_stderr(a, string_printf(a, "exit code " STR_FMT ", expected 0", STR_ARG(code)), ran.err);
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of a program given C with an
+// initialiser of each kind Rig's start-up runs on Windows (spec 10.6), run
+// once for each way one may end, which its argument names and the C reads
+// from __argv, there before any initialiser runs:
+//   - ok: the .CRT$XI* one, which can fail, runs first, then the
+//     constructors, the one with a priority first, then main; then the exit
+//     handler the first registered, and the destructors, the one with a
+//     priority last;
+//   - fail: the first returns 7, so the program ends with status 255, what
+//     it printed kept, and nothing else of it runs, its exit handler
+//     neither;
+//   - exit: the first calls exit(3), which runs the exit handler and the
+//     destructors, and main never runs;
+//   - fault and fault_at_exit: a constructor, or a destructor, writes to a
+//     bad address, and the handler the first installed with C's signal is
+//     called, as the start-up's filter is around both.
+// A destructor also checks that the function that called it, the start-up's
+// own, has unwind information, which an exception passing through needs.
+// The C also defines __xc_a and __xc_z, Visual Studio's names for the
+// markers around the constructors, as C that ran its own would: it links,
+// as the start-up's markers are static (windows.c).
+// {} when each prints and gives what it should, otherwise why not.
+static String initialiser_ends_test(Arena *a, String rig) {
+    String why = {};
+    String c = c_link_file(a, "initialiser_ends.c",
+                           "int puts(const char *text);\n"
+                           "int printf(const char *format, ...);\n"
+                           "int strcmp(const char *a, const char *b);\n"
+                           "int atexit(void (*handler)(void));\n"
+                           "_Noreturn void exit(int status);\n"
+                           "void (*signal(int number, void (*handler)(int)))(int);\n"
+                           "char ***__p___argv(void);\n"
+                           "void *RtlLookupFunctionEntry(unsigned long long at, unsigned long long *base, void *history);\n"
+                           "\n"
+                           "static int told(const char *what) { return strcmp((*__p___argv())[1], what) == 0; }\n"
+                           "static void fault(void) { *(volatile int *)16 = 1; }\n"
+                           "static void at_exit(void) { puts(\"exit handler\"); }\n"
+                           "static void on_signal(int number) {\n"
+                           "    printf(\"caught %d\\n\", number);\n"
+                           "    exit(4);\n"
+                           "}\n"
+                           "\n"
+                           "static int first(void) {\n"
+                           "    printf(\"first: %s\\n\", (*__p___argv())[1]);\n"
+                           "    atexit(at_exit);\n"
+                           "    signal(11, on_signal);\n"
+                           "    if (told(\"exit\")) exit(3);\n"
+                           "    return told(\"fail\") ? 7 : 0;\n"
+                           "}\n"
+                           "#pragma section(\".CRT$XIU\", read)\n"
+                           "__declspec(allocate(\".CRT$XIU\")) __attribute__((used)) static int (*const pointer)(void) = "
+                           "first;\n"
+                           "\n"
+                           "#pragma section(\".CRT$XCA\", read)\n"
+                           "#pragma section(\".CRT$XCZ\", read)\n"
+                           "__declspec(allocate(\".CRT$XCA\")) void (*const __xc_a)(void) = 0;\n"
+                           "__declspec(allocate(\".CRT$XCZ\")) void (*const __xc_z)(void) = 0;\n"
+                           "\n"
+                           "__attribute__((constructor)) static void set_up(void) {\n"
+                           "    puts(\"constructor\");\n"
+                           "    if (told(\"fault\")) fault();\n"
+                           "}\n"
+                           "__attribute__((constructor(101))) static void set_up_early(void) {\n"
+                           "    puts(\"constructor 101\");\n"
+                           "}\n"
+                           "__attribute__((destructor)) static void clean_up(void) {\n"
+                           "    puts(\"destructor\");\n"
+                           "    unsigned long long base, caller = (unsigned long long)__builtin_return_address(0);\n"
+                           "    if (!RtlLookupFunctionEntry(caller, &base, 0)) puts(\"no unwind information\");\n"
+                           "    if (told(\"fault_at_exit\")) fault();\n"
+                           "}\n"
+                           "__attribute__((destructor(101))) static void clean_up_late(void) {\n"
+                           "    puts(\"destructor 101\");\n"
+                           "}\n",
+                           &why);
+    c_link_file(a, "initialiser_ends.rig",
+                "puts :: (text: *u8) -> s32 #foreign libc;\n"
+                "main :: () { puts(\"main\"); }\n",
+                &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, c, &clang);
+    if (why.count) return why;
+    why = c_build_step(a, "clang",
+                       c_compile_command(a, clang, c, "", false, str(".build/tests/c-link/initialiser_ends.obj")));
+    if (why.count) return why;
+    String object = str("initialiser_ends.obj");
+    String program = {};
+    why = build_c_link_program(a, rig, "initialiser_ends", {&object, 1, 1}, &program);
+    if (why.count) return why;
+
+    struct End {
+        const char *what, *expected;
+        s32 status;
+    };
+    const End ends[] = {
+        {"ok",
+         "first: ok\nconstructor 101\nconstructor\nmain\nexit handler\ndestructor\ndestructor 101\n", 0},
+        {"fail", "first: fail\n", 255},
+        {"exit", "first: exit\nexit handler\ndestructor\ndestructor 101\n", 3},
+        {"fault",
+         "first: fault\nconstructor 101\nconstructor\ncaught 11\nexit handler\ndestructor\ndestructor 101\n", 4},
+        {"fault_at_exit",
+         "first: fault_at_exit\nconstructor 101\nconstructor\nmain\nexit handler\ndestructor\ncaught 11\n", 4},
+    };
+    for (const End &end : ends) {
+        Array<String> argv = {};
+        array_add(&argv, program);
+        array_add(&argv, str(end.what));
+        Process_Result ran = {};
+        bool started = run(a, argv, {}, &ran, &why);
+        array_free(&argv);
+        if (!started) return why;
+        String out = normalise_newlines(a, ran.out);
+        if (!string_eq(out, str(end.expected))) {
+            return first_difference(a, end.what, str(end.expected), out);
+        }
+        if (ran.exit_code != end.status || ran.err.count) {
+            return with_stderr(a,
+                               string_printf(a, "%s: exit code " STR_FMT ", expected %d", end.what,
+                                             STR_ARG(exit_code_text(a, ran.exit_code)), end.status),
+                               ran.err);
+        }
+    }
+    return {};
+}
+
+// rig build, in .build/tests/c-link, of a program given C that asks the
+// linker for the symbol of _CRT_STDIO_ISO_WIDE_SPECIFIERS, of
+// _CRT_STDIO_LEGACY_WIDE_SPECIFIERS, or of both (spec 10.6), in the words
+// of the Windows SDK's corecrt_stdio_config.h, whose text isn't needed. The
+// C gives swprintf's %s the bytes a 0 b 0 0 0, "a" as narrow text and "ab"
+// as wide, and has swscanf's %s read "ab" and says which kind it wrote,
+// from a constructor and from main. With the first symbol both are narrow,
+// in the constructor too, with the second wide, and with either %.0f of 2.5
+// is still 2, the options' other bit left as it was; and with both the link
+// stops at the mismatch, the first's object having the value 1 and the
+// second's 0, as the header gives them to C++. {} when so, otherwise why
+// not.
+static String wide_specifiers_test(Arena *a, String rig) {
+    String why = {};
+    String wide_c = c_link_file(a, "wide.c",
+                                "typedef unsigned short wchar_t;\n"
+                                "int printf(const char *format, ...);\n"
+                                "int swprintf(wchar_t *to, unsigned long long count, const wchar_t *format, ...);\n"
+                                "int swscanf(const wchar_t *text, const wchar_t *format, ...);\n"
+                                "\n"
+                                "static void show(const char *when) {\n"
+                                "    static const wchar_t text[] = {'a', 'b', 0};\n"
+                                "    wchar_t to[8] = {0};\n"
+                                "    char read[8] = {0};\n"
+                                "    swprintf(to, 8, L\"%s\", (const void *)text);\n"
+                                "    swscanf(L\"ab\", L\"%s\", (void *)read);\n"
+                                "    printf(\"%s: printf %ls, scanf %s, %.0f\\n\", when, to, read[1] ? \"narrow\" : \"wide\", 2.5);\n"
+                                "}\n"
+                                "__attribute__((constructor)) static void set_up(void) { show(\"constructor\"); }\n"
+                                "void rig_test_wide(void) { show(\"main\"); }\n",
+                                &why);
+    String iso_c = c_link_file(
+        a, "wide_iso.c",
+        "#pragma comment(linker, \"/include:__PLEASE_LINK_WITH_iso_stdio_wide_specifiers.lib\")\n", &why);
+    String legacy_c = c_link_file(
+        a, "wide_legacy.c",
+        "#pragma comment(linker, \"/include:__PLEASE_LINK_WITH_legacy_stdio_wide_specifiers.lib\")\n", &why);
+    const char *program_text = "rig_test_wide :: () #foreign libc;\nmain :: () { rig_test_wide(); }\n";
+    c_link_file(a, "wide_iso.rig", program_text, &why);
+    c_link_file(a, "wide_legacy.rig", program_text, &why);
+    c_link_file(a, "wide_both.rig", program_text, &why);
+    if (why.count) return why;
+    String clang = {};
+    why = clang_for(a, wide_c, &clang);
+    if (why.count) return why;
+    String sources[] = {wide_c, iso_c, legacy_c};
+    String objects[] = {str("wide.obj"), str("wide_iso.obj"), str("wide_legacy.obj")};
+    for (s64 i = 0; i < 3; i++) {
+        why = c_build_step(a, "clang",
+                           c_compile_command(a, clang, sources[i], "", false,
+                                             string_printf(a, ".build/tests/c-link/" STR_FMT, STR_ARG(objects[i]))));
+        if (why.count) return why;
+    }
+    String program = {};
+    why = build_c_link_program(a, rig, "wide_iso", {objects, 2, 2}, &program);
+    if (!why.count) {
+        why = c_link_program_prints(
+            a, program, str("constructor: printf a, scanf narrow, 2\nmain: printf a, scanf narrow, 2\n"));
+    }
+    if (why.count) return string_printf(a, "iso: " STR_FMT, STR_ARG(why));
+    String wide_and_legacy[] = {objects[0], objects[2]};
+    why = build_c_link_program(a, rig, "wide_legacy", {wide_and_legacy, 2, 2}, &program);
+    if (!why.count) {
+        why = c_link_program_prints(a, program,
+                                    str("constructor: printf ab, scanf wide, 2\nmain: printf ab, scanf wide, 2\n"));
+    }
+    if (why.count) return string_printf(a, "legacy: " STR_FMT, STR_ARG(why));
+    why = build_c_link_program(a, rig, "wide_both", {objects, 3, 3}, &program);
+    const char *mismatch[] = {"/failifmismatch: mismatch detected for '_CRT_STDIO_ISO_WIDE_SPECIFIERS'",
+                              "rig_runtime.lib(windows_wide_iso.obj) has value 1",
+                              "rig_runtime.lib(windows_wide_legacy.obj) has value 0"};
+    for (const char *part : mismatch) {
+        if (find_from(why, 0, str(part)) < 0) {
+            return string_printf(a, "both: expected \"%s\", not: " STR_FMT, part, STR_ARG(why));
+        }
     }
     return {};
 }
@@ -18398,6 +18683,8 @@ int main(int argc, char **argv) {
              [](Job *job, Arena *a) { job_report(job, link_not_at_compile_time_test(a, runner_rig)); });
     add_test(&list, "rig test links a --link file into the test program", "one-off",
              [](Job *job, Arena *a) { job_report(job, link_for_rig_test_test(a, runner_rig)); });
+    add_test(&list, "a C object's constructors run before main, and its destructors after the exit handlers", "one-off",
+             [](Job *job, Arena *a) { job_report(job, initialisers_test(a, runner_rig)); });
 #ifdef _WIN32
     add_test(&list, "a C object built with the Windows SDK's headers shares printf and its options with the program",
              "one-off", [](Job *job, Arena *a) { job_report(job, sdk_stdio_test(a, runner_rig, false)); });
@@ -18430,6 +18717,10 @@ int main(int argc, char **argv) {
     }
     add_test(&list, "a C object's TLS callbacks run for the process and for each thread", "one-off",
              [](Job *job, Arena *a) { job_report(job, tls_callbacks_test(a, runner_rig)); });
+    add_test(&list, "a C object's initialiser that fails, exits or faults ends the program as C's start-up does",
+             "one-off", [](Job *job, Arena *a) { job_report(job, initialiser_ends_test(a, runner_rig)); });
+    add_test(&list, "C may choose what a wide format's %s is, for the whole program", "one-off",
+             [](Job *job, Arena *a) { job_report(job, wide_specifiers_test(a, runner_rig)); });
 #endif
     add_test(&list, "a #run whose library's stack cookie check fails ends the compiler", "one-off",
              [](Job *job, Arena *a) { job_report(job, c_stack_cookie_test(a, runner_unit_tests)); });
