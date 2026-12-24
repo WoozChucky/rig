@@ -2049,9 +2049,9 @@ static Ast *parse_if(Parser *p) {
 // declaration the recovery would go back to on the #if's line
 // (declaration_after_stray_tokens, from p->declaration) is an operator's,
 // or IDENT '::' followed by what parse_declaration reads as a procedure, a
-// struct, a union or an enum. The '{' on the line is then that
-// declaration's own, not a branch's: `#if h :: () -> int { return 3; }`
-// reads h.
+// struct, a union or an enum. The '{' found (header_brace), on the line or
+// beginning the next, is then that declaration's own, not a branch's:
+// `#if h :: () -> int { return 3; }` reads h.
 static bool if_hides_block_declaration(Parser *p) {
     s64 at = declaration_after_stray_tokens(p, p->declaration);
     if (at < 0) return false;

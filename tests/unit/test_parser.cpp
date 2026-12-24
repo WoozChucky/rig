@@ -3937,12 +3937,12 @@ TEST(if_condition_with_a_declaration_is_one_mistake) {
     // mistake, said once. A statement before the condition, as C++ and Go
     // take one, ends at its ';' when an expression follows it, and the '{'
     // after that is the branch's. At the top level the #if is given up
-    // whole when its branch's '{' follows on its line: the recovery doesn't
-    // go back to a name the condition read, unless that name declares a
-    // procedure, an operator, a struct, a union or an enum (issue #322),
-    // whose '{' is its own. With no '{' on the line, a declaration the
-    // condition read is still the one a stray #if hid. A top-level #if given
-    // up might have declared any name (Ast_File.lost_a_file).
+    // whole when its branch's '{' follows on its line or begins the next:
+    // the recovery doesn't go back to a name the condition read, unless that
+    // name declares a procedure, an operator, a struct, a union or an enum
+    // (issue #322), whose '{' is its own. With no '{' there, a declaration
+    // the condition read is still the one a stray #if hid. A top-level #if
+    // given up might have declared any name (Ast_File.lost_a_file).
     Arena a = arena_make();
     struct Case {
         const char *text;
@@ -4229,6 +4229,9 @@ TEST(if_given_up_unindented_is_one_mistake) {
          "(broken)\n(proc g (params) (block))\n", true},
         {"#if A {\n#if x :: 1 {\nf :: () {}\n}\n", "2:7: expected '{', found '::'\n",
          "(#if (name A) (block (broken) (proc f (params) (block))))\n", true},
+        // An #if in column 1 is read there too, its branch a constant alone.
+        {"#if x :: 1 {\nK :: 1;\n#if B { N :: 1; }\n", "1:7: expected '{', found '::'\n",
+         "(broken)\n(#if (name B) (block (const N (int 1))))\n", true},
         // With a '}' too many later, up to that one is the branch, as it is
         // once the header is fixed.
         {"#if x :: 1 {\nf :: () {}\ng :: () { } }\nh :: () {}\n", "1:7: expected '{', found '::'\n",
