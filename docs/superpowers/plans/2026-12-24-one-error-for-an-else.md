@@ -49,7 +49,7 @@
 3. **An `else` in a switch's case** cuts the switch only when the count is short for the `if`'s block itself, as a switch can't take the `else`. It reuses `p->cut_at` and `p->cut_level`.
 4. **An `else` that is the mistake goes with its block** and the `else`s after it. Reading the block as statements of the block around it was tried and rejected. In an `#if`'s branch it checks the other system's code, and gives false `unknown identifier` errors.
 5. **An `else` after an `if` given up** is skipped by `statement_end` in its "branches" mode, through `p->keyword_missing_at`, which already means "a header given up at this `{`". No new state is needed.
-6. **`}`s are given back before parsing, not while parsing.** The parser looks ahead by token index in many places, so tokens can't be added later. The pass runs only when the file has an error already, so a correct file doesn't pay for it.
+6. **`}`s are given back before parsing, not while parsing.** The parser looks ahead by token index in many places, so tokens can't be added later. The pass runs only when an error was said already, in this file or in one read before it (they share `d`), so a correct program doesn't pay for it.
 7. **A `}` is given back only when the file lacks it**, and never one that a `{` in the string opens. `print("{a});` with its quote forgotten keeps its text.
 8. **All five issues are in.** #377 is a rule of another kind, but it is one separate function, and the `else` rules rely on the count it repairs.
 
@@ -59,6 +59,8 @@
 - **A balanced `else {` typed at or left of its block's column** still ends the block, as on main, and the leftover `}` ends the body early.
 - **Two mistakes in one procedure** can cancel in the count, or make a `}` look missing where it isn't: 53 of 10,000 generated inputs with two mistakes got more errors, 1,561 got fewer.
 - **A quote forgotten with more quotes later on its line** pairs with the next one, so the string is closed and nothing is given back: `X :: "a; } else { X :: "b"; }`.
+- **An `else` too many in the middle of a line, its block on lines of its own**, still gives two errors, as on main: `if x { g(); else {`, then `h();`, `}` and `}` on lines of their own. `statement_end` takes the first `}`, left of the `else`, as the `if`'s.
+- **A body's `#if` whose `else` is followed by neither a `{` nor an `#if`** isn't covered by #384: with its `{` on the next line (`} else foo`, then `{`), the block is read as one of the body's, as on main. The error is still one.
 - **A `{` a string never closed ran over isn't given back.** `} else "{` leaves its `}` one too many.
 
 ## Review Focus
@@ -86,6 +88,7 @@
 | `#if A { if x { g(); } else #if B { h(); }` | `2:27: expected '}', found 'else'` |
 | the first with `if x`, `#if A` and `else if y` | `6:5: expected '}', found 'else'` |
 | the first with `else {` | `6:5: expected '}', found 'else'` |
+| `if x {` / `if y {` / `g();` / `}` / `} else {` / `h();` / Y, the `else` at the outer's column, after a `}` that closes the outer | `8:5: expected '}', found identifier 'b'`; the `else` is the outer `if`'s |
 | the inner `if` with an `else` of its own, then `else {` at the `#if`'s column | `8:5: expected '}', found 'else'` |
 | the inner chain `if y { } else if x { }`, then `else {` at the outer's column | `6:5: expected '}', found 'else'` |
 | a switch inside, then `else {` | `6:5: expected '}', found 'else'` |
@@ -107,9 +110,9 @@
 | `if x {` / `g();` / `else {` / `h();` / `}` / `}`, the else and both `}` at column 5 | `4:5: expected '}', found 'else'` and `9:1: expected identifier, found '}'` |
 
     Two whole files after the table. `#if A { g(); else #if B { h(); }` in `f`, with a `}` too many after `g`: `2:18: expected '}', found 'else'` and `6:1: expected identifier, found '}'`. And `#if B { g(); else { h(); } }` in the first of two procedures in a top-level `#if`, every `}` there: `3:18: expected an expression, found 'else'` alone.
-  - In `body_recovery_ends_a_branch_at_an_else_if_directive`, the case `#if A { while x { g(); else #if B { h(); } }` changes. It had two errors, and has one: `2:28: expected '}', found 'else'`, dump `(block (#if (name A) (block (while (name x) (block (call g))) (error))) (var b _ (int 3)))`.
+  - In `body_recovery_ends_a_branch_at_an_else_if_directive`, the case `#if A { while x { g(); else #if B { h(); } }` changes. It had two errors, and has one: `2:28: expected '}', found 'else'`, dump `(block (#if (name A) (block (while (name x) (block (call g))) (error))) (var b _ (int 3)))`. Its comment ("too few for the else to be the #if's") changes with it. So does the one on the first whole file after the table, "ends the branch whatever the count says": the errors stay, but now the count before the next procedure finds the `}` missing.
 - [ ] **Step 2: Run them:** `bin/unit-tests body_recovery`. Expected on main's code: the two new tests and the changed one fail, for instance `got "2:21: expected '}', found 'else'\n4:1: ..."` for the first case of the second test.
-- [ ] **Step 3: The questions.** Beside `parse_then_block`, with `too_few_closes_in_body` after `too_few_closes`:
+- [ ] **Step 3: The questions.** Beside `parse_then_block`, with `too_few_closes_in_body` after `too_few_closes`. Three need declaring before their first use: `too_few_closes_in_body` before these questions, `line_column` beside `begins_line`'s declaration, and `closes_before_declaration` before `too_few_closes_in_body`.
 
 ```cpp
 static bool too_few_closes_in_body(Parser *p, s32 open) {
@@ -172,7 +175,7 @@ static bool block_ends_at_else(Parser *p, bool in_case, s32 indent) {
     }
 ```
 
-- [ ] **Step 6: Correct the comments** that say the old rule: `Parser.then_level`, `Parser.keyword_missing_at`, `parse_if`'s on a switch's `else`, `parse_statements`' on an `else`, `statement_end`'s on `#if`s and forgotten keywords, and `recover_statement`'s.
+- [ ] **Step 6: Correct the comments** that say the old rule: `Parser.then_level`, `Parser.keyword_missing_at`, the one on `Parser.cut_at` and `cut_level` (an `else` in a case sets them too, in any body), `parse_if`'s on a switch's `else`, `parse_if_directive`'s on an `else` left of the chain, `parse_statements`' two on an `else` (above it and in it), `statement_end`'s on `#if`s and forgotten keywords, and `recover_statement`'s.
 - [ ] **Step 7: Build and run** `bin/unit-tests pars`. Expected: 0 failed.
 - [ ] **Step 8: Commit:** "Give an else to the if whose '}' is missing (#378, #379)" (56 characters).
 
