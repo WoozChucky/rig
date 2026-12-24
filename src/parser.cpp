@@ -3871,9 +3871,9 @@ static void withdraw_since(Diagnostics *d, s64 first) {
 // closed, which the lexer refused from its "/*" and said so: it runs to the
 // end of the file, and any '}' after it with it, so none is said to be
 // missing because of it (at_end_in_comment, too_few_closes). Any other token
-// the lexer refused, a string never closed (it ends at its line) or a
-// character, swallows no '}': one missing after it is a mistake of its own,
-// and said.
+// the lexer refused holds no '}' that counts: a string never closed ends at
+// its line, and the '}'s it ran over are given back (give_back_closes), so
+// one missing after it is a mistake of its own, and said.
 static bool ends_in_comment(Parser *p, s64 i) {
     if (p->tokens[i].kind != TOKEN_EOF || i == 0) return false;
     Token *last = &p->tokens[i - 1];
@@ -6475,6 +6475,63 @@ static void withdraw_repeated(Diagnostics *d, s64 first) {
     arena_free(&keys);
 }
 
+// Whether token t is a string never closed, a TOKEN_ERROR from its quote to
+// the end of its line. A string the lexer refused for an escape is one from
+// its quote too, but its closing quote ends it.
+static bool string_never_closed(Token *t) {
+    if (t->kind != TOKEN_ERROR || t->text.data[0] != '"') return false;
+    for (s64 i = 1; i < t->text.count; i++) {
+        if (t->text.data[i] == '\\') i++;  // the character escaped too, a quote maybe
+        else if (t->text.data[i] == '"') return false;
+    }
+    return true;
+}
+
+// Gives back the '}'s that a string never closed ran over: `if n > 0 {
+// print("a); }` is one mistake, the quote's, which the lexer said, though
+// the string holds the block's '}' too. Each '}' in it that no '{' in it
+// opens becomes a token of its own, right after the string's, as long as
+// the '}'s after it in the file are too few to close the braces open there
+// (too_few_closes). With them all there, the '}' was the string's text
+// (`print("a});` in a block closed below). Called before the first
+// declaration is read, when there is an error at all; one pass over the
+// file, whose tokens are copied only when a '}' is given back.
+static void give_back_closes(Parser *p) {
+    s64 last = p->tokens.count - 1;  // its TOKEN_EOF
+    s32 open = 0;                    // the braces open before the next token
+    Array<Token> tokens = {};
+    s64 copied = 0;
+    for (; p->next < last; p->next++) {
+        Token *t = peek(p);
+        if (t->kind == TOKEN_LBRACE) open++;
+        if (t->kind == TOKEN_RBRACE && open > 0) open--;
+        if (!string_never_closed(t)) continue;
+        s64 inside = 0;  // the '{'s in the string open before character k
+        for (s64 k = 1; k < t->text.count; k++) {
+            u8 c = t->text.data[k];
+            if (c == '{') inside++;
+            if (c != '}' || --inside >= 0) continue;
+            inside = 0;
+            if (!too_few_closes(p, open)) break;
+            for (; copied <= p->next; copied++) array_add(&tokens, p->tokens[copied]);
+            Token close = {};
+            close.kind = TOKEN_RBRACE;
+            close.pos = {t->pos.file, t->pos.line, t->pos.col + (s32)k};
+            close.text = string_slice(t->text, k, 1);
+            array_add(&tokens, close);
+            open--;
+        }
+    }
+    p->next = 0;
+    if (tokens.count == 0) return;
+    for (; copied <= last; copied++) array_add(&tokens, p->tokens[copied]);
+    Token *data = arena_new_array<Token>(p->arena, tokens.count);
+    for (s64 i = 0; i < tokens.count; i++) data[i] = tokens[i];
+    p->tokens = {data, tokens.count, tokens.count};
+    p->closes = nullptr;
+    array_free(&tokens);
+}
+
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
@@ -6482,6 +6539,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
                 nullptr, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
+    if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now
     while (peek(&p)->kind != TOKEN_EOF) parse_top_level_declaration(&p, &declarations);
     withdraw_repeated(d, first);
     for (s64 i = 0; i < declarations.count; i++) ast_add_declaration(file, declarations[i]);

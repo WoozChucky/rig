@@ -8113,6 +8113,64 @@ TEST(body_recovery_finds_a_directives_brace_on_the_next_line) {
     arena_free(&a);
 }
 
+TEST(strings_never_closed_give_back_their_closes) {
+    // A string never closed runs to the end of its line, a '}' there with it
+    // (issue #377). That '}' still closes its block when the '}'s after it are
+    // too few to; otherwise it's the string's own text.
+    Arena a = arena_make();
+    struct Case {
+        const char *text;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"f :: () {\n    if x { g(\"a); }\n    else { h(); }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)) (block (call h))) (var b _ (int 3))))\n(const N "
+         "(int 1))\n",
+         "2:14: unterminated string literal\n"},
+        {"#if A {\n    X :: 1;\n    Y :: \"a; }\nN :: 1;\n",
+         "(#if (name A) (block (const X (int 1)) (broken Y)))\n(const N (int 1))\n",
+         "3:10: unterminated string literal\n"},
+        {"#if A { X :: \"a; }\nelse { X :: \"b\"; }\nN :: 1;\n",
+         "(#if (name A) (block (broken X)) (block (const X (string \"b\"))))\n(const N (int 1))\n",
+         "1:14: unterminated string literal\n"},
+        // Two blocks closed on the line, and a '{' the string opens.
+        {"f :: () { if x { g(\"a{}); } }\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error)))))\n(const N (int 1))\n",
+         "1:20: unterminated string literal\n"},
+        // Every '}' there: the string's text.
+        {"f :: () {\n    if x {\n        g(\"a});\n    }\n    b := 3;\n}\nN :: 1;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n(const N (int 1))\n",
+         "3:11: unterminated string literal\n"},
+        // One that a '{' in it opens is the text's, so the body's is missing.
+        {"f :: () {\n    g(\"{});\nN :: 1;\n",
+         "(proc f (params) (block (error)))\n(const N (int 1))\n",
+         "2:7: unterminated string literal\n3:1: expected '}', found identifier 'N'\n"},
+        // A string closed that the lexer refuses gives nothing back.
+        {"f :: () {\n    x := \"\\q }\" + 1;\n    b := 3;\n",
+         "(proc f (params) (block (var x _ (error)) (var b _ (int 3))))\n",
+         "2:11: unknown escape sequence '\\q'\n4:1: expected '}', found end of file\n"},
+        // Nor one that ends its line, where a string never closed does.
+        {"f :: () {\n    if x {\n        g(\"\\q }\"\n        );\n    }\n    b := 3;\n",
+         "(proc f (params) (block (if (name x) (block (error))) (var b _ (int 3))))\n",
+         "3:12: unknown escape sequence '\\q'\n7:1: expected '}', found end of file\n"},
+        // An escaped quote closes no string.
+        {"f :: () { g(\"a\\\"); }\nN :: 1;\n",
+         "(proc f (params) (block (error)))\n(const N (int 1))\n",
+         "1:13: unterminated string literal\n"},
+        // A block comment never closed may hold the '}' that's missing.
+        {"f :: () {\n    g(\"a); }\n    /* }\n",
+         "(proc f (params) (block (error) (error)))\n",
+         "2:7: unterminated string literal\n3:5: unterminated block comment\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(lex_and_parse(&a, cases[i].text, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
 TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
     // An expression with a '{' where its ';' goes is a header with its
     // keyword forgotten (issue #354): one error, and it's given up with its
