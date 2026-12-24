@@ -305,13 +305,14 @@ TEST(a_message_keeps_or_gets_its_end) {
     // diag_error_range keeps the end it's given, which may be on a later
     // line; diag_fill_ends gives each message without one the end of the
     // token at its position, in its own file's text, and leaves a message
-    // with no position, or with an end, as it is.
+    // with no position, or with an end, as it is. The two files' second
+    // lines start at different bytes, so b.rig's end shows whose line it is.
     Diagnostics d = {};
     diag_add_file(&d, str("a.rig"), str("x := 1;\n"));
-    s32 b = diag_add_file(&d, str("b.rig"), str("xyz := 1;\n"));
+    s32 b = diag_add_file(&d, str("b.rig"), str("abcdef\nxyz := 1;\n"));
     diag_error_range(&d, {0, 1, 3}, {0, 2, 5}, "m %d", 7);
     diag_error(&d, {0, 1, 1}, "in a");
-    diag_error(&d, {b, 1, 1}, "in b");
+    diag_error(&d, {b, 2, 1}, "in b");
     diag_error(&d, {}, "nowhere");
     CHECK_EQ(d.messages[1].end.line, 0);
     diag_fill_ends(&d);
@@ -320,7 +321,7 @@ TEST(a_message_keeps_or_gets_its_end) {
     Position want[][2] = {
         {{0, 1, 3}, {0, 2, 5}},
         {{0, 1, 1}, {0, 1, 2}},
-        {{b, 1, 1}, {b, 1, 4}},
+        {{b, 2, 1}, {b, 2, 4}},
         {{}, {}},
     };
     for (s64 i = 0; i < d.messages.count; i++) {

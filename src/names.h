@@ -284,9 +284,10 @@ String names_comment(Arena *a, String text, Position start);
 // start.file of n's program, is (names_comment's lines): from the first
 // line's // to the end of the last line, before its '\r' or '\n', in
 // *from and *to, byte offsets into the file's text. False when it has
-// none. The line's start is the names index's (offset_of's), made once per
-// file, so finding every declaration's comment costs no more than a walk
-// of the file (rig lsp-check's index holds the ranges alone: lsp_check.h).
+// none. The line's start is looked up in the file's table
+// (diag_line_starts), made once per file, so finding every declaration's
+// comment costs no more than a walk of the file (rig lsp-check's index
+// holds the ranges alone: lsp_check.h).
 bool names_comment_range(Names *n, Position start, s64 *from, s64 *to);
 
 // The comment held in text's bytes from `from` to `to`

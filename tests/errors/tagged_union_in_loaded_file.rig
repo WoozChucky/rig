@@ -1,0 +1,10 @@
+// A message that shows source text (tagged_union_uses.rig) takes it from
+// the file the mistake is in (issue #323): the loaded file's members are
+// read outside a switch on lines that start at other bytes than this
+// file's lines of the same numbers, and each message shows the operand
+// as that file writes it, one with its '.' on the line after it too.
+#load "load/tagged_union.rig";
+
+main :: () {
+    read_members();
+}
