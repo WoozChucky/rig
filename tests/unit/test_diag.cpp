@@ -156,6 +156,25 @@ TEST(a_files_line_table_is_made_when_a_line_is_asked_for) {
     diag_free(&d);
 }
 
+TEST(a_line_table_cut_short_still_finds_every_line) {
+    // rig may run out of memory making a file's table (diag_line_starts),
+    // while the checker quotes a line of it, and prints the errors as it
+    // exits (diag_print_at_exit): the table holds only the first lines then,
+    // and a line after them is looked for in the text.
+    Diagnostics d = {};
+    s32 file = diag_add_file(&d, str("a.rig"), str("x;\ny;\nz;\n"));
+    diag_error(&d, {file, 2, 1}, "in the table");
+    diag_error(&d, {file, 3, 2}, "after it");
+    diag_line_starts(&d, file);
+    d.files[file].line_starts.count = 2;
+    Arena arena = arena_make();
+    CHECK_STR(diag_render(&arena, &d),
+              "a.rig:2:1: error: in the table\n    y;\n    ^\n"
+              "a.rig:3:2: error: after it\n    z;\n     ^\n");
+    arena_free(&arena);
+    diag_free(&d);
+}
+
 TEST(sorting_puts_errors_in_source_order) {
     // Each stage reports in its own order (the lexer the whole file first);
     // rig sorts before printing. Errors at the same place keep their order.

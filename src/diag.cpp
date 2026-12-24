@@ -97,7 +97,10 @@ const Array<s64> *diag_line_starts(Diagnostics *d, s32 file) {
 
 s64 diag_file_line_start(Diagnostics *d, s32 file, s32 line) {
     const Array<s64> *starts = diag_line_starts(d, file);
-    if (line > starts->count) return d->files[file].text.count;
+    // Past the table's last line is the text's end, unless rig ran out of
+    // memory making the table and is printing the errors as it exits: it was
+    // cut short then, and the line is looked for in the text.
+    if (line > starts->count) return diag_line_start(d->files[file].text, line);
     return starts->data[line > 1 ? line - 1 : 0];
 }
 
