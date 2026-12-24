@@ -48,11 +48,11 @@
 // Compiled without the stack protector, as the whole runtime is
 // (build.bat): __security_init_cookie changes the cookie under the live
 // frames of its callers, so none of them may hold a copy of it, the
-// start-up included. And, unlike the rest of the runtime, with unwind
-// information for each function: an unwind that starts under a handler,
-// as __C_specific_handler's does, goes through the handler's frame, and a
-// debugger walks the stack through it to the frame whose cookie failed
-// its check.
+// start-up included. And, as windows.c but unlike the rest of the runtime,
+// with unwind information for each function: an unwind that starts under a
+// handler, as __C_specific_handler's does, goes through the handler's
+// frame, and a debugger walks the stack through it to the frame whose
+// cookie failed its check.
 
 typedef unsigned long long u64;
 
