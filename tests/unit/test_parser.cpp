@@ -8073,6 +8073,17 @@ TEST(body_recovery_counts_the_closes_before_an_else) {
         {"#if A {\n        g();\n    else #if B { h(); }\n    }\n    b := 3;",
          "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
          "4:5: expected an expression, found 'else'\n"},
+        // Nor of an `else if` in an #if's block, which takes none, or in a
+        // while's inside it. After an if inside the #if closed, too.
+        {"#if A {\n        g();\n    else if y { h(); }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (call g) (error))) (var b _ (int 3)))",
+         "4:5: expected an expression, found 'else'\n"},
+        {"#if A {\n        while x {\n            g();\n    else if y { h(); }\n    }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (while (name x) (block (call g) (error))))) (var b _ (int 3)))",
+         "5:5: expected an expression, found 'else'\n"},
+        {"#if A {\n    if x { g(); }\n    h();\n    else if y { h(); }\n    }\n    b := 3;",
+         "(block (#if (name A) (block (if (name x) (block (call g))) (call h) (error))) (var b _ (int 3)))",
+         "5:5: expected an expression, found 'else'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;

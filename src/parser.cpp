@@ -128,6 +128,7 @@ struct Parser {
     // never read inside another's block, so they're all the body's being
     // read.
     s32 then_level;
+    bool then_directive;  // whether that then block is an #if's
     s32 open_cases;
     // The defers open around the next token (parse_defer), each a level of
     // p->blocks with no '}' of its own, so then_level doesn't count them.
@@ -1773,11 +1774,15 @@ static bool reach_header_brace(Parser *p, s64 from, bool *skipped, const char *k
 
 // The then block of an if or of a body's #if (parse_block): while it's read,
 // it's the innermost one an else may end (p->then_level, parse_statements).
-static Ast_Block *parse_then_block(Parser *p) {
+// `directive` says whether it's an #if's.
+static Ast_Block *parse_then_block(Parser *p, bool directive) {
     s32 outer = p->then_level;
+    bool outer_directive = p->then_directive;
     p->then_level = p->blocks - p->defers + 1;
+    p->then_directive = directive;
     Ast_Block *block = parse_block(p);
     p->then_level = outer;
+    p->then_directive = outer_directive;
     return block;
 }
 
@@ -2078,7 +2083,7 @@ static Ast *parse_if(Parser *p) {
         else first = branch;
         last = branch;
         branch->condition = condition;
-        branch->then_block = parse_then_block(p);
+        branch->then_block = parse_then_block(p, false);
         if (!branch->then_block) return nullptr;
         if (peek(p)->kind != TOKEN_ELSE || else_of_an_outer_if(p, first_at, keyword)) return finish_arms(p, first);
         advance(p);
@@ -2561,7 +2566,7 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
             }
             return nullptr;
         }
-        arm->then_block = top_level ? parse_then_branch(p, column) : parse_then_block(p);
+        arm->then_block = top_level ? parse_then_branch(p, column) : parse_then_block(p, true);
         if (!arm->then_block) return nullptr;
         // An else whose line begins left of the chain's, after a '}' forgotten,
         // is the #if's around it: its branch's '}' is the one missing. One on
@@ -3918,8 +3923,9 @@ static void end_never_closed(Parser *p) {
 // follows a '}' that does, at or left of `indent`, the column the block's
 // '{' line begins at (0 when that '{' doesn't end its line), where only the
 // block's end goes. The column isn't asked of an `else #if`: the block may
-// be an if's, which takes none, so with every '}' there it's the mistake. In
-// a case only the count tells, and of the if's blocks (else_lacks_close): a
+// be an if's, which takes none, so with every '}' there it's the mistake.
+// Nor is it of an `else if` in an #if's block, which takes none either. In a
+// case only the count tells, and of the if's blocks (else_lacks_close): a
 // switch lacking only its own '}' takes no else. Any other else is itself
 // the mistake: one too many (`else {` typed in the middle of a block, every
 // '}' there), or one no arm follows (`else` then `print("x");`), and its
@@ -3928,7 +3934,7 @@ static bool block_ends_at_else(Parser *p, bool in_case, s32 indent) {
     if (in_case) return else_lacks_close(p);
     if (p->then_level == 0 || !arm_follows_else(p)) return false;
     if (too_few_closes_in_body(p, p->blocks - p->defers)) return true;
-    if (is_directive(peek(p, 1), "if")) return false;
+    if (is_directive(peek(p, 1), "if") || (p->then_directive && peek(p, 1)->kind == TOKEN_IF)) return false;
     bool starts_line = begins_line(p, p->next) ||
                        (p->tokens[p->next - 1].kind == TOKEN_RBRACE && begins_line(p, p->next - 1));
     return starts_line && line_column(p, p->next) <= indent;
@@ -6560,8 +6566,8 @@ static void give_back_closes(Parser *p) {
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0,
-                nullptr, nullptr};
+                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, false, 0, 0, false, 0, -1, 0, false, -1, 0, 0,
+                0, nullptr, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now
