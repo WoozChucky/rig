@@ -3610,6 +3610,14 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
          "8:1: expected identifier, found '}'\n",
          "(#if (name B) (block (broken S) (#if (name A) (block (var y int)))))\n(broken)\n(const N (int 1))\n"
          "(broken)\n"},
+        // A procedure in the branch after the type doesn't say its '}' is
+        // missing: only the type's comes before it.
+        {"#if B {\nS :: struct {\n    x: int;\n#if A { y: int; }\n}\nf :: () { }\n}\n",
+         "4:1: #if can't be among a struct's fields, for now\n",
+         "(#if (name B) (block (broken S) (proc f (params) (block))))\n"},
+        // What follows the type on the next line is read, indented too.
+        {"#if B {\n    S :: struct {\n        x: int;\n#if A { y: int; }\n    }\n    N :: 1;\n}\n",
+         "4:1: #if can't be among a struct's fields, for now\n", "(#if (name B) (block (broken S) (const N (int 1))))\n"},
         // The '}' missing, the #if's declarations are kept.
         {"S :: struct {\n    x: int;\n#if A { f :: () {} } else { f :: () {} }\n",
          "3:1: expected '}', found directive\n",
@@ -3641,6 +3649,9 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n#run { }\n}\n",
          "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(run (block))\n(broken)\n"},
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n#scope_export\n}\n",
+         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n"},
         // But one inside braces opened after the #if doesn't say the '}' is
         // missing, an anonymous member's too.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n    union {\n        z: int;\nf :: () { }\n    };\n}\n",
