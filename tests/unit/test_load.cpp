@@ -685,8 +685,10 @@ TEST(load_failure_loses_a_file) {
     // among a struct's fields, after a signature or where a ';' should be,
     // which only the top level can have, reported, in column 1 or not, or
     // passed over with a statement skipped after another error (`x := 1 2
-    // #load "b.rig";`); and one passed over after stray tokens, on the way
-    // to a declaration later on its line (`* #load "b.rig"; main :: ...`).
+    // #load "b.rig";`); one passed over after stray tokens, on the way to a
+    // declaration later on its line (`* #load "b.rig"; main :: ...`); and
+    // one passed over with a type given up at an #if among its fields, in
+    // the #if's branch or after it.
     // So does a loaded file's #load that fails, and a failure stays recorded
     // when a file parsed later has none. A file loaded twice, the main file
     // loaded back, a syntax error in a loaded file, a #load missing only its
@@ -719,6 +721,9 @@ TEST(load_failure_loses_a_file) {
         {"#load \"e.rig\";\n", true},
         {"main :: () { #load \"b.rig\"; }\n", true},
         {"V :: struct {\n    #load \"b.rig\";\n}\n", true},
+        {"S :: struct {\n    x: int;\n#if A {\n    #load \"b.rig\";\n}\n}\n", true},
+        {"S :: struct {\n    x: int;\n    #if A {\n        #load \"b.rig\";\n    }\n}\n", true},
+        {"S :: struct {\n    x: int;\n#if A { y: int; }\n#load \"b.rig\";\n}\n", true},
         {"f :: () #load \"b.rig\"; {}\n", true},
         {"main :: () {\n    x := 1 #load \"b.rig\";\n}\n", true},
         {"main :: () {\n    x := 1 2 #load \"b.rig\";\n}\n", true},

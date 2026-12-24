@@ -1,0 +1,68 @@
+// An #if in column 1 among a type's fields or members is one mistake (issue
+// #355, spec 9.2): the type is given up, up to its '}', and nothing more is
+// said of it or of its fields. What follows the type is read and checked.
+#import "Basic";
+
+Point :: struct {
+    x: int;
+#if OS == .WINDOWS { handle: *void; }
+}
+a :: () { p: Point; p.x = 1; p.handle = null; bad: int = "checked"; }
+
+File :: struct {
+    size: s64;
+#if OS == .WINDOWS {
+    handle: *void;
+} else #if OS == .LINUX {
+    descriptor: s32;
+} else {
+    descriptor: s32;
+}
+    name: string;
+}
+b :: (f: *File) { f.name = ""; f.descriptor = 1; bad: int = "checked"; }
+
+Value :: union {
+    i: int;
+#if true
+{
+    f: float;
+}
+    s: string;
+}
+Shape :: union #tagged {
+    side: int;
+#if true { radius: float; }
+}
+c :: (v: Value, s: Shape) {
+    print("{}\n", v.f);
+    if s == { case .side; case .radius; }
+    bad: int = "checked";
+}
+
+Mode :: enum {
+    READ;
+#if OS == .WINDOWS { OVERLAPPED; }
+    WRITE;
+}
+Flags :: enum_flags u8 {
+    A;
+#if true { B; } else { B :: 4; }
+}
+d :: () { m := Mode.WRITE; m = .OVERLAPPED; f := Flags.A | .B; bad: int = "checked"; }
+
+List :: struct (T: Type) {
+    union {
+        first: T;
+#if true { bits: u64; }
+    };
+    count: int;
+}
+e :: () { l: List(int); l.count = l.first; bad: int = "checked"; }
+
+// The '}' forgotten: the #if is the top level's, its branches read.
+Open :: struct {
+    x: int;
+#if true { g :: () { } } else { g :: () { } }
+
+main :: () { a(); b(null); d(); e(); g(); o: Open; o.x = 1; bad: int = "checked"; }

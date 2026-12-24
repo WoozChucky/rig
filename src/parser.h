@@ -486,12 +486,13 @@
 // for now". Otherwise it's misplaced as a #load is, and recovered from as a
 // #load is (below), but that it names no file the program would lack: in a
 // body or a switch's case it's skipped, the body kept; among a struct's
-// fields or an enum's members the declaration is given up, as for an #if
-// there; a directive that starts a line after a top-level declaration that
-// stopped short is where the recovery resumes, as at a #load, so there the
-// error is what's missing. One in column 1 is where a body never closed, a
-// struct's fields or an enum's members end, as a procedure's declaration
-// in column 1 is: only a file's top level can hold it.
+// fields or an enum's members the declaration is given up, but not up to
+// its '}' as at an #if there; a directive that starts a line after a
+// top-level declaration that stopped short is where the recovery resumes,
+// as at a #load, so there the error is what's missing. One in column 1 is
+// where a body never closed, a struct's fields or an enum's members end, as
+// a procedure's declaration in column 1 is: only a file's top level can
+// hold it.
 //
 // A C library is declared by its name (spec 7.6): `raylib :: #library
 // "lib/raylib";`, `fast :: #library,dynamic "lib/fast";`, `opengl ::
@@ -587,7 +588,8 @@
 // procedure, a struct or a library, or holds a #run { }, which only a
 // top-level #if's branch can, and it then ends the body as a procedure's
 // declaration does), the skipping resumes at it inside braces too, as at a
-// procedure's declaration in column 1, and it ends a struct's fields.
+// procedure's declaration in column 1, and it ends the fields of a struct
+// whose '}' is missing.
 //
 // Positions. Every node has three (Ast): pos, where messages about it
 // point, its name, its operator or its keyword (a call's '(', a member's
@@ -637,7 +639,8 @@
 // can only start a top-level declaration. A constant in column 1 (`N ::
 // 5;`) is a local constant, as an indented one is, a procedure type's alias
 // (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
-// too, and at any #run or #if in column 1. The body is then taken to end
+// too, and at any #run or #if in column 1 (an #if whose struct has its '}'
+// after it is among the fields instead). The body is then taken to end
 // before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a
 // #run or an #if) right before that point, at its own level: "expected '}'"
 // is reported at the first of them, and the top level resumes there, so
