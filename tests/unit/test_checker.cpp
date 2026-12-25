@@ -12919,6 +12919,221 @@ TEST(an_alias_of_a_broken_declaration_is_a_type) {
     arena_free(&a);
 }
 
+TEST(a_size_a_mistake_hides_is_unknown) {
+    // A field whose type is a mistake, or nowhere to be found, may have any
+    // size, and so has whatever holds it (issue #423): what needs that size
+    // says nothing. Each of `mistakes` declares an S.
+    static const char *const mistakes[][2] = {
+        {"B :: struct { x int; }\nS :: struct { b: B; }", "1:17: expected ':', found identifier 'int'\n"},
+        {"S :: struct { b: Gone; }", "1:18: unknown type 'Gone'\n"},
+        {"S :: struct { b: void; }", "1:18: 'void' is only a pointer's target, as in *void\n"},
+        {"S :: struct { b: [nope]int; }", "1:19: unknown identifier 'nope'\n"},
+        {"S :: struct { b: [nope]*int; }", "1:19: unknown identifier 'nope'\n"},
+        {"S :: struct { b: [2][1 << 39]*u8; }", "1:21: '[549755813888]*u8' is too big\n"},
+        {"S :: struct { b: B; } B :: struct { b: B; }",
+         "1:23: 'B' contains itself; it can hold a pointer to itself, *B\n"},
+        {"S :: struct { b: E; } E :: enum Gone { A; }", "1:33: unknown type 'Gone'\n"},
+        {"S :: struct { b: [2]E; } E :: enum float32 { A; }",
+         "1:36: an enum's type must be an integer type, not 'float32'\n"},
+        {"S :: struct { e: [0]int; e: int; }", "1:26: 'e' is already declared at test.rig:1:15\n"},
+        {"S :: union { b: Gone; }", "1:17: unknown type 'Gone'\n"},
+        {"S :: union #tagged { b: Gone; }", "1:25: unknown type 'Gone'\n"},
+        {"S :: union #tagged Gone { b: int; }", "1:20: unknown type 'Gone'\n"},
+        {"S :: struct { n: int; union { b: Gone; }; }", "1:34: unknown type 'Gone'\n"},
+        {"Box :: struct (T: Type) { b: T; } B :: struct { x: Gone; } S :: Box(B);", "1:52: unknown type 'Gone'\n"},
+        {"B :: struct { x: Gone; } H :: [3]B; S :: struct { n: int; h: H; }", "1:18: unknown type 'Gone'\n"},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof mistakes / sizeof *mistakes); i++) {
+        CHECK_STR(check_loaded(&a,
+                               string_cstr(&a, string_printf(&a,
+                               "%s\n"
+                               "f :: (s: S) -> S #foreign libc;\n"
+                               "g :: (s: Holds) #c_call { }\n"
+                               "Holds :: struct { s: S; }\n"
+                               "N :: size_of(S);\n"
+                               "buf: [N]int;\n"
+                               "M: u8 = 1 << (size_of(S) & 3);\n"
+                               "Members :: enum u8 { A :: size_of(S); B; }\n"
+                               "Buffer :: struct { bytes: [size_of(Holds)]u8; }\n"
+                               "h :: (b: Buffer) #foreign libc;\n"
+                               "#if size_of(S) > 0 { yes :: () {} } else { no :: () {} }\n"
+                               "main :: () {\n"
+                               "    n := 10 / size_of(S) + 10 %% size_of([3]S);\n"
+                               "    n /= size_of(Holds);\n"
+                               "    p: *S; n = p - p;\n"
+                               "    if n == { case size_of(S); case Members.B; }\n"
+                               "    yes(); no();\n"
+                               "}\n",
+                               mistakes[i][0])),
+                               SYSTEM_WINDOWS),
+                  mistakes[i][1]);
+    }
+    arena_free(&a);
+}
+
+TEST(a_size_says_what_its_enums_type_got_wrong) {
+    // A top-level #if with no value hides every unknown name (spec 4.9), so
+    // the enum's, which is why it has none, is said where its size is read:
+    // else the program would have no error at all. The name after the enum
+    // is the top level's, whatever a body reading the size declares.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "E :: enum Gone { A; }\n"
+                           "#if size_of(E) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "1:11: unknown type 'Gone'\n");
+    CHECK_STR(check_loaded(&a,
+                           "E :: enum Gone { A; }\n"
+                           "H :: [2]E;\n"
+                           "#if size_of(H) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "1:11: unknown type 'Gone'\n");
+    CHECK_STR(check_source(&a,
+                           "x :: #run f();\n"
+                           "f :: () -> int { Local :: u8; y: Local = 1; return size_of(E) + y; }\n"
+                           "E :: enum Local { A; }\n"
+                           "main :: () { }\n"),
+              "3:11: unknown type 'Local'\n");
+    // Its size is int's until then, in the count of the array it names too.
+    CHECK_STR(check_loaded(&a,
+                           "Bytes :: [size_of(E)]u8;\n"
+                           "E :: enum Bytes { A; }\n"
+                           "#if size_of(E) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:11: an enum's type must be an integer type, not '[8]u8'\n");
+    arena_free(&a);
+}
+
+TEST(a_size_over_an_alias_is_known) {
+    // An alias of an integer type is no mistake after enum, so nothing is
+    // silent for want of the enum's size: the #run has a value, 3, and an
+    // array of none is of size 0.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a,
+                                 "Byte :: u8;\n"
+                                 "E :: enum Byte { A; B; }\n"
+                                 "S :: struct { e: [2]E; }\n"
+                                 "f :: () -> int { s: S; s.e[0] = .B; return size_of(S) / size_of(E) + cast(int) s.e[0]; }\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { n := 1 / (N - 3); p: *[0]E; n = p - p; }\n"),
+              "6:21: division by zero\n"
+              "6:48: can't subtract pointers to '[0]E': it has no size\n");
+    arena_free(&a);
+}
+
+TEST(an_if_reaches_an_instance_in_a_circle) {
+    // The instance has no type once the #if's condition finds the circle,
+    // so there's nothing of it to name when the program is checked.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "Box :: struct (T: Type) { v: T; }\n"
+                           "S :: struct { b: Box(S); }\n"
+                           "#if size_of(S) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:1: 'S' contains itself; it can hold a pointer to itself, *S\n"
+              "    in 'Box' with T = S, used at test.rig:2:18\n");
+    CHECK_STR(check_loaded(&a,
+                           "Box :: struct (T: Type) { v: T; }\n"
+                           "S :: struct { b: Box(E); }\n"
+                           "H :: [3]S;\n"
+                           "E :: enum H { A; }\n"
+                           "#if size_of(S) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:1: 'S' is defined in terms of itself\n");
+    arena_free(&a);
+}
+
+TEST(a_size_behind_a_mistake_is_known) {
+    // A pointer, a view or a resizable array has its size whatever it leads
+    // to, and an empty struct is empty beside a mistake.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "B :: struct { x int; }\n"
+                           "S :: struct { a: *B; b: []B; c: [2]*Gone; d: (b: B) -> B; }\n"
+                           "Empty :: struct {}\n"
+                           "Holds :: struct { b: B; e: Empty; }\n"
+                           "f :: (h: Holds) #foreign libc;\n"
+                           "N :: size_of(S) - 48;\n"
+                           "#if size_of(S) == 48 { yes :: () {} } else { no :: () {} }\n"
+                           "main :: () { yes(); no(); n := 1 / N; n = 1 / size_of(Empty); }\n",
+                           SYSTEM_WINDOWS),
+              "1:17: expected ':', found identifier 'int'\n"
+              "2:37: unknown type 'Gone'\n"
+              "5:10: a foreign procedure can't take 'Holds': it holds 'Empty', a struct of size 0, which C has no way to "
+              "pass\n"
+              "8:21: unknown identifier 'no'\n"
+              "8:34: division by zero\n"
+              "8:45: division by zero\n");
+    arena_free(&a);
+}
+
+TEST(a_size_not_known_is_still_an_integer) {
+    // Only the number is unknown: a size where no integer goes is an error,
+    // and so is a mistake beside one.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "S :: struct { b: Gone; }\n"
+                           "main :: () {\n"
+                           "    s: string = size_of(S);\n"
+                           "    n := size_of(S) * 2;\n"
+                           "    n.x = 1;\n"
+                           "    n = size_of(S) / 0;\n"
+                           "    x: u8 = 1 << size_of(S);\n"
+                           "    x = 1 << n;\n"
+                           "    y: int = size_of(S) * 1.5;\n"
+                           "    p: *S; s = p - p;\n"
+                           "    if n == { case size_of(S); case 1; case 1; }\n"
+                           "    if size_of(S) { }\n"
+                           "}\n"),
+              "1:18: unknown type 'Gone'\n"
+              "3:17: a value of type 'int' doesn't convert to 'string' implicitly\n"
+              "5:7: '.x' needs a struct or a pointer to one, not 'int'\n"
+              "6:20: division by zero\n"
+              "8:9: a value of type 'int' doesn't convert to 'u8' implicitly\n"
+              "9:14: a value of type 'float32' doesn't convert to 'int' implicitly\n"
+              "10:16: a value of type 'int' doesn't convert to 'string' implicitly\n"
+              "11:45: this value already has a case at test.rig:11:37\n"
+              "12:8: the condition of 'if' must be a bool, not 'int'\n");
+    arena_free(&a);
+}
+
+TEST(no_run_uses_a_size_not_known) {
+    // A #run that needs the size, or holds or describes a value of it,
+    // doesn't run: it has no value, and what needs that says nothing more.
+    // Any other does.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a,
+                                 "S :: struct { b: Gone; }\n"
+                                 "D :: struct { a: int; a: int; }\n"
+                                 "E :: enum float32 { A; }\n"
+                                 "size :: () -> int { return 1 / (size_of(S) - size_of(S)); }\n"
+                                 "held :: () -> int { d: D; return 1 / d.a; }\n"
+                                 "moved :: () -> int { p: *S; p += 1; return 1 / (p - p); }\n"
+                                 "enumerated :: () -> int { e := E.A; return 1 / cast(int) e; }\n"
+                                 "described :: () -> int { return 1 / (type_info(E).size - 8); }\n"
+                                 "fine :: () -> int { p: *S; return 1 / cast(int) p; }\n"
+                                 "a: [#run size()]int;\n"
+                                 "b :: #run held();\n"
+                                 "c :: #run moved();\n"
+                                 "d :: #run enumerated();\n"
+                                 "e :: #run described();\n"
+                                 "f :: #run fine();\n"
+                                 "main :: () { n := b + c + d + e; }\n"),
+              "1:18: unknown type 'Gone'\n"
+              "2:23: 'a' is already declared at test.rig:2:15\n"
+              "3:11: an enum's type must be an integer type, not 'float32'\n"
+              "15:6: #run failed: runtime error: division by zero\n"
+              "    in fine (test.rig:9:37)\n"
+              "    in #run (test.rig:15:6)\n");
+    arena_free(&a);
+}
+
 TEST(a_shift_by_a_failed_run_takes_the_type_it_meets) {
     // 1 << n of a constant n takes the type it meets. A #run that failed is
     // a constant all the same, only its value isn't known.

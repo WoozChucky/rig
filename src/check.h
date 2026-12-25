@@ -485,6 +485,13 @@ bool check_c_sizes(Checker *c, bool finish);
 // reported).
 bool check_layout(Checker *c, Type *t);
 
+// Whether t's size, an array's elements' too, is known (Type.size_unknown).
+// When it isn't, the mistake that hides it is said by then, so what needs
+// the size says nothing: an enum's, in the type after its keyword, is
+// looked for here, and said, if it wasn't yet, as an enum has its Type
+// before that's looked at (declare_top_level).
+bool check_size_known(Checker *c, Type *t);
+
 // check_layout, for the code a #run reaches (check_run.cpp's walk), which
 // needs every struct whole: one whose layout is still under way, a #run in
 // one of its counts reaching code that holds it, is a circle, "'S' is
@@ -1014,7 +1021,8 @@ void check_top_level_run(Checker *c, Ast_Run *run);
 // has no value: its failure (or its reached errors) was said already, or,
 // in a generic's shadow (Checker.shadowing) or in a check that runs no
 // compile-time code (Ast_File.no_compile_time_code), it never ran; so a
-// value needing it says nothing more.
+// value needing it says nothing more. Or a size_of whose type's size a
+// mistake hides (check_size_known), said too.
 bool has_failed_run(Ast *e);
 
 // What a #modify block reaches (spec 7.12), walked as a block #run's is

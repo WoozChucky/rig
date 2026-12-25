@@ -3049,7 +3049,7 @@ static Type *check_pointer_arithmetic(Checker *c, Ast_Binary *b, Type *left, Typ
         // The size is the struct's layout's, which may not have had its
         // turn yet (check_layout); one found wrong has been said.
         if (left->pointee->kind == TYPE_STRUCT && !check_layout(c, left->pointee)) return nullptr;
-        if (left->pointee->size == 0) {
+        if (type_is_empty(left->pointee)) {
             diag_error(c->diag, b->pos, "can't subtract pointers to '" STR_FMT "': it has no size",
                        STR_ARG(type_name(c->arena, left->pointee)));
             return nullptr;
@@ -4380,7 +4380,10 @@ static Type *check_index(Checker *c, Ast_Index *ix) {
 
 // size_of(T): T's size in bytes (types.h has them), an untyped integer
 // constant, so it takes the type it meets: malloc(10 * size_of(int)) passes
-// the u64 80. void has no size, being nothing.
+// the u64 80. void has no size, being nothing. A size a mistake hides
+// (check_size_known) is an integer all the same, but no constant, and what
+// needs its value says nothing more (has_failed_run), as for a #run's that
+// failed.
 static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
     Type *t = resolve_type_or_void(c, size_of->type_expr);
     if (!t) return nullptr;
@@ -4388,8 +4391,8 @@ static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
         diag_error(c->diag, size_of->type_expr->pos, "'void' has no size");
         return nullptr;
     }
-    size_of->is_constant = true;
-    size_of->constant = (u64)t->size;
+    size_of->is_constant = check_size_known(c, t);
+    if (size_of->is_constant) size_of->constant = (u64)t->size;
     return &type_untyped_int;
 }
 

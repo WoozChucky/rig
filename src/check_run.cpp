@@ -249,7 +249,8 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 
 // An expression reached. Every one must have a type: one without had an
 // error, said; and none may be a pointer whose conversion waits for an
-// unknown type (Ast.might_convert). Its type is reached, so a struct it is
+// unknown type (Ast.might_convert), nor a size_of whose type's size isn't
+// known (check_size_known). Its type is reached, so a struct it is
 // (p.*, p[i], a copy through two pointers) is laid out, as is the struct a
 // pointer it moves points at (p + 1): lowering needs their sizes. A name
 // reaches its declaration: a procedure, a global or a constant (a local
@@ -275,7 +276,7 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // then. A type_info(t) of a variable t reaches no description: which one is
 // known only when the block runs.
 static bool walk_expression(Reach *r, Ast *e) {
-    if (!e->type || e->might_convert) return false;
+    if (!e->type || e->might_convert || (e->kind == AST_SIZE_OF && !e->is_constant)) return false;
     if (e->kind == AST_BINARY && e->is_constant && ((Ast_Binary *)e)->operand_type == &type_type) return true;
     if (e->type == &type_type) {
         Ast *decl = e->kind == AST_NAME ? ((Ast_Name *)e)->decl : nullptr;
@@ -510,9 +511,10 @@ static bool walk_node(Reach *r, Ast *node) {
 // A struct reached, held by value (walk_type) or described (walk_described):
 // laid out (check_finished_layout), and each field's type made
 // (check_late_field) and handed to `reach`. False when the struct has no
-// layout, or is still being laid out, or a field has no type: errors, said.
+// layout, or one that leaves something out (Type.size_unknown), or is still
+// being laid out, or a field has no type: errors, said.
 static bool walk_struct(Reach *r, Type *t, void (*reach)(Reach *r, Type *t)) {
-    if (!check_finished_layout(r->c, t)) return false;
+    if (!check_finished_layout(r->c, t) || t->size_unknown) return false;
     for (s64 i = 0; i < t->fields.count; i++) {
         check_late_field(r->c, t, (s32)i);
         if (!t->fields[i].type) return false;
@@ -524,9 +526,10 @@ static bool walk_struct(Reach *r, Type *t, void (*reach)(Reach *r, Type *t)) {
 // An enum described (walk_described): its members' values worked out
 // (check_enum_values), which lowering writes into its description. False
 // when they need the #run itself (a circle), or a member has none (a
-// mistake in its value, or a circle met before): errors, said.
+// mistake in its value, or a circle met before), or its integer type is a
+// guess (Type.size_unknown): errors, said.
 static bool walk_enum(Reach *r, Type *t) {
-    if (!check_enum_values(r->c, t)) return false;
+    if (!check_enum_values(r->c, t) || t->size_unknown) return false;
     Ast_Enum *e = t->enum_decl;
     for (s64 i = 0; i < e->members.count; i++) {
         if (!e->members[i]->is_constant) return false;
@@ -550,14 +553,15 @@ static bool walk_enum(Reach *r, Type *t) {
 // (walk_described). So a member's #run may hold a value of its own enum.
 // False when a struct has no layout (a circle, too big, too deep), or is
 // still being laid out (a circle through this #run, check_finished_layout),
-// or a field has no type: errors, said.
+// or a field has no type, or an enum's integer type is a guess
+// (check_size_known): errors, said.
 static bool walk_type(Reach *r, Type *t) {
     if (t->kind == TYPE_ARRAY || t->kind == TYPE_VIEW || t->kind == TYPE_RESIZABLE) {
         reach_type(r, t->element);
         if (t->kind == TYPE_RESIZABLE) reach_type(r, r->c->file->resizable_array_type);
         return true;
     }
-    if (t->kind != TYPE_STRUCT) return true;
+    if (t->kind != TYPE_STRUCT) return check_size_known(r->c, t);
     return walk_struct(r, t, reach_type);
 }
 
@@ -800,6 +804,7 @@ void check_top_level_run(Checker *c, Ast_Run *run) {
 bool has_failed_run(Ast *e) {
     switch (e->kind) {
     case AST_RUN: return ((Ast_Run *)e)->checked && !((Ast_Run *)e)->value;
+    case AST_SIZE_OF: return e->type && !e->is_constant;
     case AST_UNARY: return has_failed_run(((Ast_Unary *)e)->operand);
     case AST_SPREAD: return has_failed_run(((Ast_Spread *)e)->operand);
     case AST_BINARY: return has_failed_run(((Ast_Binary *)e)->left) || has_failed_run(((Ast_Binary *)e)->right);

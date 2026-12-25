@@ -130,6 +130,11 @@ struct Type {
                           // any depth (a field, a member, an array's elements, whatever their
                           // count), which C has no struct like (spec 7.6); null when none. Set by
                           // its layout (checker.cpp's lay_out)
+    bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM: a mistake, said, hides part of what decides its
+                          // size, as a field with no type does (spec 9.2), so size, align and the
+                          // fields' offsets are a guess, and an array's of it too. Set only where
+                          // the mistake is said. What reads a size while checking asks first
+                          // (check.h's check_size_known)
 };
 
 // The largest size a type may have, 2^40 bytes (a terabyte): an array over
@@ -302,6 +307,11 @@ String type_name_debug(Arena *a, Type *t);
 
 // t's alignment, in bytes: where in memory a value of type t may start.
 s32 type_align(Type *t);
+
+// Whether t is of size 0, an empty struct or an array of none, and is known
+// to be: false when its size, or its elements', isn't known
+// (Type.size_unknown).
+bool type_is_empty(Type *t);
 
 // Whether t is a pointer type, *T (null's type isn't one: it converts to
 // every pointer type, but has no type to point at).

@@ -340,7 +340,9 @@
 //   null casts to a pointer and stays a constant; no other pointer cast is
 //   one.
 // - size_of(T) is T's size in bytes, an untyped integer constant;
-//   size_of(void) is "'void' has no size".
+//   size_of(void) is "'void' has no size". The size of a type with a part
+//   missing, a field of a broken type, say, isn't known: it says nothing
+//   more, wherever it's needed (Type.size_unknown, spec 9.2).
 //
 // Structs (spec 6.5, Jai's).
 // - `Vec2 :: struct { x: float; y: float; }` declares a type, at the top

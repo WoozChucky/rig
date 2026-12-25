@@ -708,6 +708,7 @@ struct Ast_Enum : Ast {
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
                                  // the checker gives it an Ast_Int of its number
     Ast_Resolve resolve;         // its members' values (checker.cpp's resolve_enum)
+    bool type_checked;           // type_expr's mistakes are said (checker.cpp's check_enum_type)
     Type *declared;              // its TYPE_ENUM, made with the top level's names
     Table<s32> member_index;     // each member's index, by its name: made at the first lookup
                                  // (checker.cpp's enum_member_index), freed with the checker
@@ -787,8 +788,9 @@ struct Ast_Deref : Ast {
     Ast *operand;
 };
 
-// size_of(T): T's size in bytes, an untyped integer constant. pos is the
-// name size_of.
+// size_of(T): T's size in bytes, an untyped integer constant, but one with
+// no value when a mistake hides T's size (Type.size_unknown): is_constant
+// is then false. pos is the name size_of.
 struct Ast_Size_Of : Ast {
     Ast_Type *type_expr;
 };
