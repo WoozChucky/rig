@@ -1366,9 +1366,10 @@ struct Checker;
 // over by the recovery after another error (parser.h): the program lacks
 // that file, so what it declares is unknown, as it is for a broken entry
 // whose name was lost, and the checker doesn't report a name as unknown,
-// or main as missing, because of it (checker.h). The loader sets it too
-// when a top-level #if's condition had an error (load.h, spec 4.9), and
-// the parser when it gave a top-level #if up for a syntax error
+// or main as missing, because of it (checker.h). The parser sets it too
+// when a block comment is never closed, which holds the rest of its file,
+// the loader when a top-level #if's condition had an error (load.h, spec
+// 4.9), and the parser when it gave a top-level #if up for a syntax error
 // (parse_top_level_declaration), or kept one with a branch ended at an
 // else, its '}' forgotten (parse_top_level_block): the program lacks what
 // its branches might have declared.
@@ -1568,9 +1569,10 @@ bool ast_is_build_program(Ast_File *file);
 // past its end and in a tree no loader made, which has no scopes.
 s32 ast_scope_of(Ast_File *file, s32 f);
 
-// Records that the program lacks what a #load in file f, or a branch of an
-// #if there, would have declared: Ast_File.lost_a_file, and its scope's
-// (Ast_Scope.lost_a_file), which a tree no loader made doesn't have.
+// Records that the program lacks what a #load in file f, a branch of an #if
+// there, or its text after a block comment never closed, would have
+// declared: Ast_File.lost_a_file, and its scope's (Ast_Scope.lost_a_file),
+// which a tree no loader made doesn't have.
 void ast_lose_file(Ast_File *file, s32 f);
 
 // Who top-level declaration `node` is visible to (spec 2.14, Visibility):

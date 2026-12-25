@@ -161,10 +161,10 @@ struct Checker {
                                  // declaration's own turn (checker.cpp's open_declaration)
     Array<Ast *> too_deep;       // the declarations found nested too deeply so far, each said once
     Array<Ast_Enum *> indexed;   // the enums whose member_index this checker made, freed with it
-    bool lost_a_file;            // a #load failed, or a top-level #if's condition did
-                                 // (Ast_File.lost_a_file): a name declared nowhere
-                                 // may be the missing file's, so it isn't reported as unknown,
-                                 // nor main as missing
+    bool lost_a_file;            // a #load failed, a top-level #if's condition did, or a block
+                                 // comment is never closed (Ast_File.lost_a_file): a name declared
+                                 // nowhere may be the missing file's, so it isn't reported as
+                                 // unknown, nor main as missing
     bool refused_compiler;       // a #compiler procedure of a module named Compiler that isn't rig's,
                                  // a project's, was refused (spec 7.9, check_refuse_compiler): the
                                  // program meant to be a build program, so main isn't reported as
@@ -353,8 +353,9 @@ void check_kept_free(Ast_File *file);
 s32 check_scope_of(Checker *c, s32 file);
 
 // Whether scope `scope` lacks declarations of its own (Ast_Scope.
-// lost_a_file): a file its #load failed to load, or the branches of an #if
-// that failed. In a tree no loader made, whether the program does.
+// lost_a_file): a file its #load failed to load, the branches of an #if
+// that failed, or what a block comment never closed holds. In a tree no
+// loader made, whether the program does.
 bool lost_declarations(Checker *c, s32 scope);
 
 // Says "#compiler is only for the modules that ship with rig", at `at`, a

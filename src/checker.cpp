@@ -6783,12 +6783,13 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     check_c_sizes(&c, true);
 
     // A broken main, a broken declaration whose name was lost, a file a
-    // #load failed to load, or a top-level #if whose condition failed
-    // (Ast_File.lost_a_file) has nothing to say about main: what it declares
-    // is unknown. A global called main is no procedure, so it's as if there
-    // were none. A build program (spec 7.9) needs none: it builds others, and
-    // is never an executable itself. main is the program scope's, whatever
-    // its visibility (spec 7.4): a module's main is an ordinary procedure.
+    // #load failed to load, a top-level #if whose condition failed, or a
+    // block comment never closed (Ast_File.lost_a_file) has nothing to say
+    // about main: what it declares is unknown. A global called main is no
+    // procedure, so it's as if there were none. A build program (spec 7.9)
+    // needs none: it builds others, and is never an executable itself. main
+    // is the program scope's, whatever its visibility (spec 7.4): a module's
+    // main is an ordinary procedure.
     // A program that imports a module named Compiler that isn't rig's, one
     // of its project's, whose own #compiler procedures were refused
     // (Checker.refused_compiler), meant to be a build program, and is told

@@ -12661,6 +12661,25 @@ TEST(what_a_missing_file_may_declare) {
     arena_free(&a);
 }
 
+TEST(an_unclosed_comment_may_hold_declarations) {
+    // What a block comment never closed holds is as lost as a missing file
+    // (issue #409): main, any other name, and an operator may be in it. What
+    // is known is checked.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a, "S :: struct {\n    a int;\n}\n/* x\nmain :: () { }\n", SYSTEM_WINDOWS),
+              "2:7: expected ':', found identifier 'int'\n"
+              "4:1: unterminated block comment\n");
+    CHECK_STR(check_loaded(&a,
+                           "V :: struct { x: int; }\n"
+                           "main :: () { v: V; w := v + v; helper(); t: Lost; v.y = 1; n: int = \"a\"; }\n"
+                           "/* x\nhelper :: () { }\n",
+                           SYSTEM_WINDOWS),
+              "2:53: 'V' has no field 'y'\n"
+              "2:69: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "3:1: unterminated block comment\n");
+    arena_free(&a);
+}
+
 TEST(an_alias_of_a_broken_declaration_is_a_type) {
     // The name of a declaration given up on may be a type's, a generic
     // struct's too, so an alias of one, or of an alias of one, isn't said to

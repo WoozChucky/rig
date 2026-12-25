@@ -1496,15 +1496,17 @@ TEST(load_failure_loses_a_scopes_file) {
     // The scope that lacks declarations of its own says so too
     // (Ast_Scope.lost_a_file): the program's, or a module's, whose #load
     // failed, or was no #load the loader could follow, or whose #if's
-    // condition failed or was given up; each of two that name one unreadable
-    // file. A failed #import, or one the parser lost, leaves its scope whole,
-    // the module's names being its own.
+    // condition failed or was given up, or whose block comment is never
+    // closed; each of two that name one unreadable file. A failed #import,
+    // or one the parser lost, leaves its scope whole, the module's names
+    // being its own.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "load_failure_loses_a_scopes_file");
     Module_Places places = test_places(&a, dir);
     write_module(&a, places.places[0], "Whole", "whole :: () {}\n");
     write_module(&a, places.places[0], "Lacks", "#load \"gone.rig\";\n");
     write_module(&a, places.places[0], "Undecided", "#if nope { x :: 1; }\n");
+    write_module(&a, places.places[0], "Comment", "x :: 1;\n/* y :: 1;\n");
     struct Case {
         const char *text;
         bool lost;     // the program's scope
@@ -1521,8 +1523,10 @@ TEST(load_failure_loses_a_scopes_file) {
         {"#import \"Whole\";\n#import \"Nope\";\n", false, false},
         {"#import \"Whole\";\n#load \"gone.rig\";\n", true, false},
         {"#import \"Whole\";\n#if nope { x :: 1; }\n", true, false},
+        {"#import \"Whole\";\n/* x\n", true, false},
         {"#import \"Lacks\";\n", false, true},
         {"#import \"Undecided\";\n", false, true},
+        {"#import \"Comment\";\n", false, true},
         {"#import \"Lacks\";\n#load \"first/Lacks/gone.rig\";\n", true, true},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {

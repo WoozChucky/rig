@@ -6582,9 +6582,11 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     // A #load with no string, where only the top level can have one, or
     // passed over by the recovery names no file the loader could follow, so
     // the program lacks the one it was meant to, as after a #load the loader
-    // can't follow (Ast_File.lost_a_file).
+    // can't follow (Ast_File.lost_a_file). A block comment never closed holds
+    // the rest of its file, so the program lacks what that declares too.
+    s64 last = p.tokens.count - 1;  // its TOKEN_EOF
     if (p.lost_a_file) file->lost_a_file = true;
-    if (p.lost_own_file) ast_lose_file(file, p.tokens[p.tokens.count - 1].pos.file);
+    if (p.lost_own_file || ends_in_comment(&p, last)) ast_lose_file(file, p.tokens[last].pos.file);
 }
 
 Ast_File *parse(Array<Token> tokens, Arena *a, Diagnostics *d) {
