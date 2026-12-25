@@ -22745,6 +22745,8 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
                            "P :: struct { x: int; }\n"
                            "f :: (t: $T) { P *p = null; p.x = 1; }\nmain :: () { f(1); }\n"),
               "2:19: unknown identifier 'p'\n");
+    CHECK_STR(check_source(&a, "P :: struct { x: int; }\nf :: (t: $T) { P *p; p.x = 1; }\nmain :: () { f(1); }\n"),
+              "2:19: unknown identifier 'p'\n");
     // In a #modify block, where a type is a value.
     CHECK_STR(check_source(&a,
                            "f :: (a: $T) -> T #modify { int *p = null; return p == null; } { return a; }\n"

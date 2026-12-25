@@ -7846,6 +7846,10 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    { g(); }\n    g();\n}\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
     CHECK_STR(dump, "(proc f (params) (block (call g) (block (call g)) (call g)))\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "f :: () {\n    g();\n#if A {\n    h :: () { }\n}\n    { g(); }\n    g();\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g) (block (call g)) (call g)))\n"
+                    "(#if (name A) (block (proc h (params) (block))))\n");
     // Right after a statement left unfinished, whose error is the only one.
     dump = parse_src(&a, "f :: () {\n    x := 1;\n    x = 3\nh :: () { }\n    x = 2;\n}\n", &errors);
     CHECK_STR(errors, "4:1: expected ';', found identifier 'h'\n");
@@ -7855,22 +7859,22 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     CHECK_STR(errors, "4:1: expected '{', found identifier 'h'\n");
     CHECK_STR(dump, "(proc f (params) (block (var x _ (int 1)) (error) (assign = (name x) (int 2))))\n"
                     "(proc h (params) (block))\n");
-    // Two bodies, or two types, of one indented branch: the first's are held
-    // until the #if's end, so the second ends at its own, and its '}' is one
-    // too many, which gives the #if up.
+    // Two bodies, or two types, of one indented branch: each's are read after
+    // the #if.
     dump = parse_src(&a,
                      "#if A {\n    f :: () {\nh :: () { }\n        g();\n    }\n    k :: () {\ni :: () { }\n"
                      "        g();\n    }\n}\nm :: () { }\n",
                      &errors);
-    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n7:1: expected '}', found identifier 'i'\n"
-                      "8:10: expected '::', found '('\n");
-    CHECK_STR(dump, "(broken)\n(proc h (params) (block))\n(proc m (params) (block))\n");
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n7:1: expected '}', found identifier 'i'\n");
+    CHECK_STR(dump, "(#if (name A) (block (proc f (params) (block (call g))) (proc k (params) (block (call g)))))\n"
+                    "(proc h (params) (block))\n(proc i (params) (block))\n(proc m (params) (block))\n");
     dump = parse_src(&a,
                      "#if A {\n    S :: struct {\nh :: () { }\n        b: int;\n    }\n    T :: struct {\ni :: () { }\n"
                      "        b: int;\n    }\n}\nm :: () { }\n",
                      &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n7:1: expected '}', found identifier 'i'\n");
-    CHECK_STR(dump, "(broken)\n(proc h (params) (block))\n(proc m (params) (block))\n");
+    CHECK_STR(dump, "(#if (name A) (block (broken S) (broken T)))\n"
+                    "(proc h (params) (block))\n(proc i (params) (block))\n(proc m (params) (block))\n");
     // In a deferred block, whose braces are none of the body's blocks'.
     dump = parse_src(&a, "f :: () {\n    defer {\n        g();\nh :: () { }\n        k();\n    }\n    k();\n}\n", &errors);
     CHECK_STR(errors, "4:1: expected '}', found identifier 'h'\n");
@@ -7913,6 +7917,14 @@ TEST(a_declaration_in_column_1_inside_a_body) {
                       "5:10: expected '::', found '('\n");
     CHECK_STR(dump, "(proc f (params) (block (error (might_declare))))\n(proc g (params) (block))\n(broken)\n"
                     "(proc m (params) (block))\n");
+    // And not at them again, though the '}' of a block in it is where its own
+    // would be.
+    dump = parse_src(&a, "f :: () {\n    if n == {\n    case 1;\n        k();\ng :: () { }\n        #through;\n"
+                         "        k();\n}\n}\nm :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "5:1: expected '}', found identifier 'g'\n6:9: #through must be its case's last statement\n"
+                      "6:9: expected identifier, found directive\n");
+    CHECK_STR(dump, "(proc f (params) (block (error)))\n(proc g (params) (block))\n(broken)\n(proc m (params) (block))\n");
     // Those of a later body or type are then its own again.
     dump = parse_src(&a,
                      "f :: () {\n    #if A {\n        k();\ng :: () { }\n        k();\n    } else foo { }\n}\n"
@@ -7933,6 +7945,16 @@ TEST(a_declaration_in_column_1_inside_a_body) {
               "4:1: expected '}', found identifier 'g'\n4:16: expected an expression, found '.'\n"
               "5:1: expected '}', found identifier 'h'\n"
               "5:20: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // One read on past the body it's in ends at the next declaration, as one
+    // never closed does, and that is read once.
+    dump = parse_src(&a,
+                     "f :: () {\n    x();\ng :: () { if a { if a { m(.1, 2}, m(.1, 3}, 4)); }\n    x();\n}\n"
+                     "k :: () { }\n}\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'g'\n3:27: expected an expression, found '.'\n"
+                      "6:1: expected '}', found identifier 'k'\n7:1: expected identifier, found '}'\n");
+    CHECK(contains(dump, "\n(proc k (params) (block))\n(broken)\n"));
+    CHECK(!contains(dump, "(proc k (params) (block))\n(proc k "));
     // One with a '{' missing in it ends further on than its first '}' that
     // leaves none open, so the body ends at it, and it's read once.
     CHECK_STR(check_source(&a,
@@ -7980,6 +8002,7 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
         "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
         "func N(a int) int {\n}", "fn N(a: int) -> int { return a; }",    "N (a: int) -> int { return a; }",
         "N (a: int) :: enum {\n}", "class N {\n}",                         "N (a: int) { }",
+        "enum_flags N { A; B; }",
     };
     for (s64 i = 0; i < (s64)(sizeof DECLARATIONS / sizeof DECLARATIONS[0]); i++) {
         // Alone, and right after another mistake of the kind.
@@ -8055,6 +8078,13 @@ TEST(a_declaration_in_column_1_inside_a_type) {
               "6:24: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "7:1: expected identifier, found '}'\n");
     CHECK_STR(check_source(&a,
+                           "S :: struct {\n    union {\nf :: () { }\n        a: int;\n    };\n"
+                           "    operator + :: (a: T, b: T) -> T { return 1; }\n}\nT :: struct { a: int; }\n"
+                           "main :: () { f(); t: T; t = t + t; }\n"),
+              "3:1: expected '}', found identifier 'f'\n5:5: expected identifier, found '}'\n"
+              "6:46: a value of type 'int' doesn't convert to 'T' implicitly\n"
+              "7:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
                            "S :: struct {\n    a: int;\nf :: () { } g :: () { }\n    T :: struct { n: int; }\n"
                            "    N :: 5;\n    b: int;\n}\nmain :: () { f(); g(); t: T; t.n = N; }\n"),
               "3:1: expected '}', found identifier 'f'\n7:1: expected identifier, found '}'\n");
@@ -8088,10 +8118,21 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     CHECK_STR(check_source(&a,
                            "S :: struct {\n    struct {\n        c: int;\nN :: 4;\n    };\nmain :: () { n := N; }\n"),
               "4:3: expected ':', found '::'\n5:5: expected identifier, found '}'\n");
+    // Nor an #if's branch's.
+    dump = parse_src(&a, "#if A {\n    S :: struct {\n        a: int;\nN :: 4;\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "4:3: expected ':', found '::'\n");
+    CHECK_STR(dump, "(#if (name A) (block (broken S) (const N (int 4))))\n(proc h (params) (block))\n");
     // But not one in a type written unindented, before any field, indented, or
     // with another further on.
     CHECK_STR(check_source(&a, "S :: struct {\na: int;\nb: int = 1;\nc: int;\n}\nmain :: () { s: S; b = 1; }\n"),
               "3:8: expected ';', found '='\n6:20: unknown identifier 'b'\n");
+    CHECK_STR(check_source(&a,
+                           "E :: struct { n: int; }\ncount: int = 3;\n"
+                           "S :: struct {\nusing e: E;\ncount: int = 0;\nm: int;\n}\n"
+                           "main :: () { s: S; s.m = 1; count = 2; m = 4; }\n"),
+              "5:12: expected ';', found '='\n8:40: unknown identifier 'm'\n");
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\nb: int\n    c: int;\n}\nmain :: () { b = 1; }\n"),
+              "4:5: expected ';', found identifier 'c'\n6:14: unknown identifier 'b'\n");
     CHECK_STR(check_source(&a, "S :: struct {\nN :: 4;\n    b: int;\n}\nmain :: () { n := N; }\n"),
               "2:3: expected ':', found '::'\n5:19: unknown identifier 'N'\n");
     CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n    n: int = 4;\nmain :: () { n = 1; }\n"),
@@ -10331,6 +10372,29 @@ TEST(ranges_of_recovered_nodes) {
               "3:1-3:20 lib :: #library \"x\"\n"
               "4:1-4:11 g :: () {}\n"
               "4:9-4:11 {}\n");
+    // A type or a procedure closed after what was pasted into it ends at its
+    // own '}', and what was pasted spans its own text.
+    CHECK_STR(ranges_dump(&a, "S :: struct {\n"
+                              "    a: int;\n"
+                              "h :: () { }\n"
+                              "    b: int;\n"
+                              "}\n"
+                              "f :: () {\n"
+                              "    a();\n"
+                              "g :: () { }\n"
+                              "    b();\n"
+                              "}\n"),
+              "1:1-5:2 S :: struct {\\n    a: int;\\nh :: () { }\\n    b: int;\\n}\n"
+              "3:1-3:12 h :: () { }\n"
+              "3:9-3:12 { }\n"
+              "6:1-10:2 f :: () {\\n    a();\\ng :: () { }\\n    b();\\n}\n"
+              "6:9-10:2 {\\n    a();\\ng :: () { }\\n    b();\\n}\n"
+              "7:5-7:8 a()\n"
+              "7:5-7:6 a\n"
+              "8:1-8:12 g :: () { }\n"
+              "8:9-8:12 { }\n"
+              "9:5-9:8 b()\n"
+              "9:5-9:6 b\n");
     arena_free(&a);
 }
 

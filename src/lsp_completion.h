@@ -311,13 +311,14 @@ struct Lsp_Name {
 // The names visible at `offset` of file `file` of `x` (an offset in the text
 // the index's check read) into *out (cleared first), nearest first, each
 // name once, a nearer one hiding a farther one of its name:
-// - The scopes holding the offset (start <= offset < end), innermost
-//   first: each one's names visible from the offset on (`from <=
-//   offset`), then its implicit names, then the members its `using`
-//   parameters bring, their structs' and those their own `using` fields
-//   reach, the structs of all of them together at depth 0, depth by depth,
-//   in parameter order (spec 3.21). LSP_TIER_SCOPE. A read-only file has
-//   no scopes: its places see the top level alone.
+// - The innermost scope holding the offset (start <= offset < end), then
+//   each one's parent (not a body a procedure was pasted into, spec 9.2,
+//   which holds the offset too): each one's names visible from the offset
+//   on (`from <= offset`), then its implicit names, then the members its
+//   `using` parameters bring, their structs' and those their own `using`
+//   fields reach, the structs of all of them together at depth 0, depth by
+//   depth, in parameter order (spec 3.21). LSP_TIER_SCOPE. A read-only file
+//   has no scopes: its places see the top level alone.
 // - The top level, by check_visible_names' tiers (checker.cpp): the file's
 //   #scope_file names, then its module's (LSP_TIER_TOP); the public names
 //   of the modules the file and its module import, each module once

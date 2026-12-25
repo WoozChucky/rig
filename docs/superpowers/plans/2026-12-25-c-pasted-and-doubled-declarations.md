@@ -99,13 +99,14 @@
 - **A kept word hides its uses.** After `const int n = 5;`, an unknown `const` elsewhere says nothing until the line is fixed. The editor's outline lists the words while it is there.
 - **A guess gives way to an import's.** `fn min(...)` in a file that imports a module with a `min` has its calls checked against the module's, as on main.
 - **A literal with one value too many of a struct with a field declared twice** isn't said to have too many until the field is fixed. These are nearly all the real errors lost.
-- **In an `#if`'s branch in column 1 that isn't taken,** the procedure something was pasted into is now read as the branch's, and so isn't checked. Main read the rest of it as the top level's, among its false errors, and showed real ones there.
+- **In an `#if`'s branch in column 1 that isn't taken,** the procedure something was pasted into is now read as the branch's, and so isn't checked. Main read the rest of it as the top level's, among its false errors, and showed real ones there. The rest of a generic procedure's body, which makes no instance until its syntax error is fixed, and of a body's `#if` branch that isn't taken aren't checked either.
+- **A second declaration on a pasted one's line,** in a body (`h :: () { } i :: () { }`), is read as the body's: "procedures can only be declared at the top level", and its uses are unknown.
 - **Pasted between a header and its `{`, or between a `}` and its `else`,** or right after a switch's `{`: two errors or more, as on main. `#scope_file` pasted in a branch in column 1 also says that it can't be there.
 - **A constant or a global pasted alone into a body** is a local, and its uses in other procedures are unknown: nothing tells it from a local.
 
 ## Review Focus
 
-1. `p->pasted` holds the declarations of one body or type. `pasted_in_body` and `closed_type_end` say no while it is set. `parse_top_level_declaration` clears it once it has read them, or when the recovery went back to them, so nothing is read twice or lost.
+1. `p->pasted` lists the declarations of each body and type, in an `#if`'s branch of several. `pasted_in_body` and `closed_type_end` say no while they're read (`p->reading_pasted`), and `pasted_in_body` when the recovery went back to them (`went_back`). `parse_top_level_declaration` drops them once it has read them, or when the recovery went back to them, so nothing is read twice or lost.
 2. `after_pasted` must end where the parser ends each declaration. Look for a declaration that ends elsewhere: a `}` followed by more, or one with no `;`.
 3. The searches must stop at the next line in column 1, or at the line's end. A file of bodies never closed, each asking, is otherwise quadratic. So is adding a line's words through `add_declared`, which looks for each among those before it.
 4. `pasted_field` asks only when the type's first field isn't in column 1. A struct written unindented has fields that look like globals.
