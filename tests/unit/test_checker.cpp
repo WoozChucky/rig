@@ -8562,22 +8562,27 @@ TEST(a_run_describes_an_instances_arguments) {
     // Issue #433: a generic struct's instance's description holds its
     // arguments, which none of its fields need hold. So a #run that
     // describes one lays out a type it's given, Late, and makes Late's
-    // field and Later behind it, and works out an enum's values, a type
-    // argument's (ENUM) and a constant one's (CONSTANT), all declared after
-    // it. An instance given to another is described with its own (NESTED).
-    // So does a #modify block given one (MODIFY), which refuses it unless it
-    // reads Fourth's size through Last's field.
+    // field and Later behind it, and works out an enum's values (ENUM), all
+    // declared after it. It does so for every argument, not the first alone
+    // (SECOND), and an instance given to another is described with its own
+    // (NESTED). So does a #modify block given one (MODIFY), which refuses it
+    // unless it reads Fourth's size through Last's field. A constant's enum
+    // has its values already, worked out when .A was checked: CONSTANT only
+    // checks that its description is right.
     Arena a = arena_make();
     Ast_File *tree = nullptr;
     CHECK_STR(check_with_preload(&a,
                                  "TYPE :: #run pointee_size(argument(type_info(Box(Late))));\n"
                                  "NESTED :: #run pointee_size(argument(argument(type_info(Box(Box(Other))))));\n"
                                  "ENUM :: #run second(argument(type_info(Box(Mode))));\n"
-                                 "CONSTANT :: #run second(first(type_info(Tag(.A))).type);\n"
+                                 "SECOND :: #run second(argument(type_info(Pair(u8, Kind)), 1));\n"
+                                 "CONSTANT :: #run second(parameter(type_info(Tag(.A))).type);\n"
                                  "MODIFY :: size_of(Check(Box(Last)));\n"
-                                 "first :: (t: *Type_Info) -> Any { return (cast(*Type_Info_Struct) t).parameters[0]; }\n"
-                                 "argument :: (t: *Type_Info) -> *Type_Info {\n"
-                                 "    return (cast(**Type_Info) first(t).value_pointer).*;\n"
+                                 "parameter :: (t: *Type_Info, i: int = 0) -> Any {\n"
+                                 "    return (cast(*Type_Info_Struct) t).parameters[i];\n"
+                                 "}\n"
+                                 "argument :: (t: *Type_Info, i: int = 0) -> *Type_Info {\n"
+                                 "    return (cast(**Type_Info) parameter(t, i).value_pointer).*;\n"
                                  "}\n"
                                  "pointee_size :: (t: *Type_Info) -> int {\n"
                                  "    s := cast(*Type_Info_Struct) t;\n"
@@ -8585,6 +8590,7 @@ TEST(a_run_describes_an_instances_arguments) {
                                  "}\n"
                                  "second :: (t: *Type_Info) -> s64 { return (cast(*Type_Info_Enum) t).values[1]; }\n"
                                  "Box :: struct (T: Type) { v: u8; }\n"
+                                 "Pair :: struct (T: Type, U: Type) { v: u8; }\n"
                                  "Tag :: struct (M: Level) { v: u8; }\n"
                                  "Check :: struct (T: Type) #modify {\n"
                                  "    return pointee_size(argument(type_info(T))) == 32;\n"
@@ -8596,13 +8602,14 @@ TEST(a_run_describes_an_instances_arguments) {
                                  "Last :: struct { next: *Fourth; }\n"
                                  "Fourth :: struct { a: int; b: int; c: int; d: int; }\n"
                                  "Mode :: enum u16 { FIRST :: 3; SECOND; }\n"
+                                 "Kind :: enum { A; B :: 9; }\n"
                                  "Level :: enum { A; B :: 7; }\n"
                                  "main :: () { }\n",
                                  &tree),
               "");
-    const char *names[] = {"TYPE", "NESTED", "ENUM", "CONSTANT", "MODIFY"};
-    s64 values[] = {16, 24, 4, 7, 2};
-    for (s64 i = 0; i < 5; i++) {
+    const char *names[] = {"TYPE", "NESTED", "ENUM", "SECOND", "CONSTANT", "MODIFY"};
+    s64 values[] = {16, 24, 4, 9, 7, 2};
+    for (s64 i = 0; i < 6; i++) {
         Ast *k = top_level_named(tree, names[i]);
         CHECK_EQ(k->kind, AST_CONST);
         CHECK(k->is_constant);

@@ -58,7 +58,7 @@
 **Files:** `src/check_run.cpp`, `tests/unit/test_checker.cpp`, `docs/rig-spec.md`.
 
 - [ ] **Step 1: Write the failing tests**, in `tests/unit/test_checker.cpp` beside `a_run_doesnt_describe_an_enum_with_an_unknown_member`:
-  - `a_run_describes_an_instances_arguments`: four `#run`s, each the first to reach a type declared after it, through `Box(Late)`, `Box(Box(Other))`, `Box(Mode)` and `Tag(.A)`. Each reads a value that needs the type whole: 16, 24, 4 and 7. And a `#modify` block given `Box(Last)`, which refuses it unless it reads 32 through `Last`'s field.
+  - `a_run_describes_an_instances_arguments`: four `#run`s, each the first to reach a type declared after it, through `Box(Late)`, `Box(Box(Other))`, `Box(Mode)` and the second argument of `Pair(u8, Kind)`. Each reads a value that needs the type whole: 16, 24, 4 and 9. A fifth, through `Tag(.A)`, reads 7: checking `.A` works out `Level`'s values before the walk, so it only checks the description, and the walk of a constant's type is tested by `Tag(.A)` in the next test. And a `#modify` block given `Box(Last)`, which refuses it unless it reads 32 through `Last`'s field.
   - `a_run_doesnt_describe_an_instance_with_a_broken_argument`: a struct with an unknown field type, an enum with an unknown value, an enum constant's type with one, and a `*Bad` whose `Bad` contains itself, described by a `#run` in a body through an alias (fact 6). Each gives its own mistake alone.
   - One more program in `describing_a_struct_being_laid_out_is_a_circle`: `S`'s count describes `Box(S)`, `1:1: 'S' is defined in terms of itself`.
 - [ ] **Step 2: Run each alone.** Expected: the first two crash the test program, and the third fails.
