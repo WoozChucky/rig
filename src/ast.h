@@ -744,9 +744,10 @@ struct Ast_Assign : Ast {
                             // operand that doesn't convert, a generic operator that makes no
                             // instance, an operator whose result isn't of x's type), or at the
                             // declaration that would have served it (given up on, refused, its
-                            // types unknown, in a circle) (check_expr.cpp's
-                            // choose_assign_operator). It has no code, so a #run that reaches
-                            // it doesn't run (spec 7.8)
+                            // types unknown, in a circle), or at what lost the one that might
+                            // have, a #load that failed, say (Ast_File.lost_a_file)
+                            // (check_expr.cpp's choose_assign_operator). It has no code, so a
+                            // #run that reaches it doesn't run (spec 7.8)
 };
 
 // return;  return e;  return a, b;  one value per result of the procedure.

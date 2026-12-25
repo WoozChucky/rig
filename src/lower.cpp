@@ -4848,9 +4848,10 @@ static void lower_statement_body(Lowering *l, Ast *s, Ast_Proc *source) {
             // x op= e is x = x op e, x read once (a built-in operator takes
             // only numbers, pointers and flags: never an aggregate). One the
             // checker decided with neither call (Ast_Assign.unserved: a
-            // declared operator that would have served it failed, or its
-            // use's mistake was said) never gets here: the program has an
-            // error, and the #run walk stops at it (check_run.cpp).
+            // declared operator that would have served it failed or may be
+            // missing, or its use's mistake was said) never gets here: the
+            // program has an error, and the #run walk stops at it
+            // (check_run.cpp).
             RIG_ASSERT(!assign->unserved);
             Ir_Instr *load = emit(l, IR_LOAD, t);
             load->a = slot;

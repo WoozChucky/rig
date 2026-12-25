@@ -399,8 +399,9 @@ static bool walk_node(Reach *r, Ast *node) {
         }
         // One the checker decided with neither call (Ast_Assign.unserved),
         // unlike a built-in one, has no code: its mistake was said in the
-        // use itself (at the op= or its operand e) or at the declaration
-        // that would have served it (spec 7.13).
+        // use itself (at the op= or its operand e), at the declaration that
+        // would have served it (spec 7.13), or at what lost the one that
+        // might have (Checker.lost_a_file).
         if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;
