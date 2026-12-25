@@ -6453,7 +6453,9 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
 // them (declares_in_column_1). `from` when none begins there. -1 when one of
 // them doesn't end before another line in column 1, but one that starts with a
 // '{' or a '}', whatever is open there: so a file of declarations never closed
-// is read in time linear in its size.
+// is read in time linear in its size. -1 too when the '}' one would end at
+// begins an indented line: it may be a block's in it whose '{' is missing,
+// where the parser reads on (block_without_brace).
 static s64 after_pasted(Parser *p, s64 from) {
     s64 i = from;
     for (;;) {
@@ -6493,6 +6495,7 @@ static s64 after_pasted(Parser *p, s64 from) {
 // The '}' that closes the declaration beginning at token `start`, `open`
 // braces of which are open before token `from`, when it surely is that one's:
 // no line in column 1 comes before it but one that starts with a brace, and it
+            if (ended && begins_line(p, i) && t->pos.col > 1) return -1;
 // is in the column `start`'s line begins at. -1 otherwise.
 static s64 closed_from(Parser *p, s64 start, s64 from, s64 open) {
     for (s64 i = from;; i++) {

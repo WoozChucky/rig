@@ -7933,6 +7933,23 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
               "6:77: unknown identifier 'nope'\n");
     static const char *const DECLARATIONS[] = {
         "enum N { A, B };",       "union N { int a; float b; };",         "typedef struct { int a; } N;",
+    // One with a '{' missing in it ends further on than its first '}' that
+    // leaves none open, so the body ends at it, and it's read once.
+    CHECK_STR(check_source(&a,
+                           "f :: (n: int) {\n    g(n);\n\ng :: (n: int) {\n    if n > 2\n        f(n);\n    }\n"
+                           "    b: int = \"real\";\n}\nmain :: () { f(1); g(2); }\n"),
+              "4:1: expected '}', found identifier 'g'\n6:9: expected '{', found identifier 'f'\n"
+              "8:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // The procedure it was pasted into has a syntax error: it needs no return
+    // and never runs while compiling, and a generic one makes no instance.
+    static const char *const BROKEN[] = {
+        "f :: () -> int {\n    x := 1;\nh :: () { }\n    x = 2;\n}\nmain :: () { f(); }\n",
+        "f :: () -> int {\n    x := 0;\nh :: () { }\n    return 1 / x;\n}\nN :: #run f();\nmain :: () { }\n",
+        "f :: ($n: int) -> int {\n    m := n;\nh :: () { }\n    x: string = n;\n    return 1;\n}\nmain :: () { f(3); }\n",
+    };
+    for (s64 i = 0; i < (s64)(sizeof BROKEN / sizeof BROKEN[0]); i++) {
+        CHECK_STR(check_source(&a, BROKEN[i]), "3:1: expected '}', found identifier 'h'\n");
+    }
         "typedef int N;",         "typedef struct N { int a; } N;",       "static const int N = 3;",
         "const char *N;",         "int N[3];",                            "int a, N;",
         "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
