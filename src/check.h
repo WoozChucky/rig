@@ -492,7 +492,10 @@ bool check_layout(Checker *c, Type *t);
 // as known. When it isn't known, the mistake that hides it is said, so what
 // needs the size says nothing. An enum's, in the type after its keyword, is
 // looked for here, and said, if it wasn't yet, as an enum has its Type
-// before that's looked at (declare_top_level). Only where compile-time
+// before that's looked at (declare_top_level): one over an alias has int's
+// size, alignment and sign until then, or until a type that holds it by
+// value is resolved, so while checking, ask here before reading them of one
+// that may only have been named behind a pointer. Only where compile-time
 // code a field's type needs never ran, as in a check that runs none, is
 // there no mistake, and nothing said: a #run in a count or in an instance's
 // argument, or a generic struct's #modify block.

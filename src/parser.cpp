@@ -5428,7 +5428,7 @@ static Ast *parse_struct(Parser *p, Token *name) {
 //
 // An enum's members, after IDENT '::' (the caller read them, and saw 'enum'
 // or 'enum_flags'), spec 3.18. A name after the keyword is the integer
-// type's: only a name, as only a built-in integer type can be one, though
+// type's: only a name, a built-in integer type's or an alias's, though
 // which names are is the checker's to say; anything else there but the '{'
 // (enum *u8 {) is "expected '{'". Each member is a name, alone or with '::'
 // and its value, and ends with its ';', the last too: an Ast_Const at its

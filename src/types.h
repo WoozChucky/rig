@@ -103,7 +103,9 @@ struct Type {
     Type *procs;         // the procedure types this type anchors (type_proc_of), linked through
                          // next_proc: each signature made once
     Type *next_proc;
-    Type *underlying;     // TYPE_ENUM: its integer type, whose size, alignment and sign it has
+    Type *underlying;     // TYPE_ENUM: its integer type, whose size, alignment and sign it has; written
+                          // as an alias, int until the checker looks it up (check.h's
+                          // check_size_known)
     bool is_flags;        // TYPE_ENUM: enum_flags
     Ast_Enum *enum_decl;  // TYPE_ENUM: its declaration, its members' names and values
     bool is_union;        // TYPE_STRUCT: a union, every field at offset 0 (spec 3.19)

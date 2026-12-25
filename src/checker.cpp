@@ -10,12 +10,15 @@ static bool written_as_top_level_type(Checker *c, Ast *value);
 static Ast *find_qualified(Checker *c, Ast_Type *written);
 static Type *resolve_struct(Checker *c, Ast_Struct *s);
 static bool resolve_enum(Checker *c, Ast_Enum *e);
+static void check_enum_type(Checker *c, Ast_Enum *e);
 
 Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Position end) {
     // An array's size is its element's times its count, so a struct's
     // layout is needed first: a literal's element type, from a view's
-    // ([]S), may name a struct whose turn hasn't come (check_layout).
+    // ([]S), may name a struct whose turn hasn't come (check_layout), or an
+    // enum whose integer type isn't known yet.
     if (element->kind == TYPE_STRUCT && !check_layout(c, element)) return nullptr;
+    if (element->kind == TYPE_ENUM) check_enum_type(c, element->enum_decl);
     // Dividing, so the check can't overflow itself: count * size could.
     bool too_big = count > (u64)INT64_MAX || (element->size && (s64)count > TYPE_MAX_SIZE / element->size);
     if (too_big) {
@@ -273,8 +276,8 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 
 // A written type. A name is a built-in type, or a struct's, whose layout is
 // worked out here if it isn't yet (resolve_struct), or an enum's, whose
-// Type has its size from the start (declare_top_level), its members' values
-// worked out only where they're needed (resolve_enum). Any other name
+// integer type is worked out here too (check_enum_type), but its members'
+// values only where they're needed (resolve_enum). Any other name
 // declared where the type is written isn't a type ("'foo' is not a type",
 // a module's as written, "'J.count' is not a type", name_as_written):
 // a constant's is taken back at the end of check(), or as a #run's exit()
@@ -307,12 +310,12 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // only names types while compiling; a *Type_Info describes one at run time".
 //
 // behind_pointer: the type is what a pointer points at, or a view's or a
-// resizable array's elements, which lie elsewhere: a struct named right
-// there needs only its Type, not its layout, which isn't worked out here.
-// An array's Type holds its size, so it needs its elements' layout, behind
-// a pointer too: *[2]Node lays Node out. (A struct's own fields never need
-// that while it's laid out: one holding a pointer or a view has its type
-// made later, lay_out.)
+// resizable array's elements, which lie elsewhere: a struct or an enum named
+// right there needs only its Type, not its layout or its integer type, which
+// isn't worked out here. An array's Type holds its size, so it needs its
+// elements' layout, behind a pointer too: *[2]Node lays Node out. (A
+// struct's own fields never need that while it's laid out: one holding a
+// pointer or a view has its type made later, lay_out.)
 static Type *resolve_type_name(Checker *c, Ast_Type *written, bool behind_pointer);
 
 static Type *resolve_written_inner(Checker *c, Ast_Type *written, bool behind_pointer) {
@@ -359,12 +362,16 @@ static Type *resolve_written_inner(Checker *c, Ast_Type *written, bool behind_po
     }
 }
 
-// resolve_written_inner, the type kept on the written type for an editor
-// (Ast_Type.resolved): not in its Ast.type, which a result's written type
-// holds for lowering (resolve_signature). A resolution that fails, its
-// mistake said, leaves what an earlier one found.
+// resolve_written_inner, the type kept on the written type (Ast_Type.resolved)
+// for an editor, and for check_enum_type, which keeps what a decider found:
+// not in its Ast.type, which a result's written type holds for lowering
+// (resolve_signature). A resolution that fails, its mistake said, leaves what
+// an earlier one found. An enum's integer type is worked out here, where a
+// struct's layout would be, whatever names the enum: its own name, a
+// module's, an alias or a type parameter.
 static Type *resolve_written(Checker *c, Ast_Type *written, bool behind_pointer) {
     Type *t = resolve_written_inner(c, written, behind_pointer);
+    if (t && t->kind == TYPE_ENUM && !behind_pointer) check_enum_type(c, t->enum_decl);
     if (t) written->resolved = t;
     return t;
 }
@@ -1950,18 +1957,19 @@ static void resolve_global(Checker *c, Ast *decl) {
 }
 
 // Enums (spec 3.18). Each has its Type from the start (declare_top_level
-// makes it with the top level's names), its integer type's size, alignment
-// and sign already its own, so a struct holding one, or a pointer to one,
-// needs nothing more of it. Its members' values are worked out where first
-// needed, as a global's value is (resolve_global): by its own turn in
-// check()'s pass, or earlier, by Mode.FREE or a .FREE meeting it in a value
-// checked before then, or by the walk of a #run that describes the enum
-// (check_enum_values), its description holding them. A value that needs
-// its own enum, through another enum's or a #run's, finds it under way:
-// "'E' is defined in terms of itself", at the enum's name, once, and every
-// member of every enum in the circle is then unknown, so nothing more is
-// said about it or its uses. Its own body may name a member already worked
-// out as E.X, which needs nothing more of it (find_enum_member).
+// makes it with the top level's names), so a pointer can name it whatever
+// the order. Its integer type, whose size, alignment and sign it has, is
+// worked out where a struct's layout would be, where first needed
+// (check_enum_type), and its members' values where first needed, as a
+// global's value is (resolve_global): by its own turn in check()'s pass, or
+// earlier, by Mode.FREE or a .FREE meeting it in a value checked before
+// then, or by the walk of a #run that describes the enum
+// (check_enum_values), its description holding them. A value that needs its
+// own enum, through another enum's or a #run's, finds it under way: "'E' is
+// defined in terms of itself", at the enum's name, once, and every member
+// of every enum in the circle is then unknown, so nothing more is said
+// about it or its uses. Its own body may name a member already worked out
+// as E.X, which needs nothing more of it (find_enum_member).
 //
 // A member is found by its name in a table of the enum's own
 // (Ast_Enum.member_index), so a switch naming every member of a large
@@ -2014,24 +2022,50 @@ static Ast_Int *integer_literal(Arena *a, u64 value, Type *t, Position at) {
     return number;
 }
 
-// The type written after enum e's keyword, resolved for its own mistakes,
-// once: anything but an integer type is "an enum's type must be an integer
-// type, not 'float32'", at it, and the enum is then over int, as
-// declare_top_level made it, its size unknown from here on
-// (Type.size_unknown). Until then, and while it's resolved, its size is
-// int's, so nothing is silent for want of it before the mistake is said. It's
-// resolved as a pointer's target is (behind_pointer): a struct named there
-// isn't laid out, it's only named. The mistake is said before returning to
-// the scopes: it's the enum's own, so the chain of an instance that reads
-// the size (enter_instance) doesn't follow it. A decider (Checker.deciding)
-// knows only the names outside the top-level #ifs, so what it finds right is
-// looked at again by check(): a branch may import a second of the name.
+// An enum's integer type, into its Type: its size, alignment and sign are
+// that type's.
+static void set_enum_integer(Type *t, Type *integer) {
+    t->size = integer->size;
+    t->align = integer->align;
+    t->is_signed = integer->is_signed;
+    t->underlying = integer;
+}
+
+// The type written after enum e's keyword, resolved once, where e's integer
+// type is first needed: by a type that holds an e by value, as a struct's
+// layout is (resolve_written, check_array_type), a size asked for
+// (check_size_known), its members (check_enum_members), or its own turn in
+// check()'s pass. An alias is the type it names (spec 3.22), so an enum over
+// one is over int, as declare_top_level made it, only until then. Whatever
+// reads an enum's Type.size, align, is_signed or underlying must have come
+// through here, or it would read int's, and another the alias's type's.
+//
+// Anything but an integer type is "an enum's type must be an integer type,
+// not 'float32'", at it, and the enum stays over int, its size unknown from
+// here on (Type.size_unknown). Until then, and while it's resolved, its size
+// is int's, so nothing is silent for want of it before the mistake is said;
+// no alias of an integer type needs a size, so only a mistake reads that one.
+// It's resolved as a pointer's target is (behind_pointer): a struct named
+// there isn't laid out, it's only named. The mistake is said before returning
+// to the scopes: it's the enum's own, so the chain of an instance that reads
+// the size (enter_instance) doesn't follow it.
+//
+// A decider (Checker.deciding) knows only the names outside the top-level
+// #ifs, so what it finds right is looked at again by check(): a branch may
+// import a second of the name. Its answer stays the enum's all the same
+// (Ast_Type.resolved holds it), as a struct it laid out stays laid out: the
+// types and constants it made hold sizes it read.
 static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (!e->type_expr || e->type_checked) return;
     e->type_checked = true;
+    bool decided = e->type_expr->resolved != nullptr;
     Outer_Scopes scopes = leave_scopes(c);  // its name is the top level's
     Type *written = resolve_written(c, e->type_expr, true);
-    if (!written || written->kind != TYPE_INTEGER) e->declared->size_unknown = true;
+    if (!written || written->kind != TYPE_INTEGER) {
+        e->declared->size_unknown = true;
+    } else if (!decided) {
+        set_enum_integer(e->declared, written);
+    }
     if (written && written->kind != TYPE_INTEGER) {
         diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
                    STR_ARG(type_name(c->arena, written)));
@@ -2069,8 +2103,8 @@ bool check_size_known(Checker *c, Type *t) {
 // more. The type written after the keyword is checked first
 // (check_enum_type).
 static void check_enum_members(Checker *c, Ast_Enum *e) {
-    Type *integer = e->declared->underlying;
     check_enum_type(c, e);
+    Type *integer = e->declared->underlying;
     s32 width = (s32)integer->size * 8;
     u64 mask = width == 64 ? UINT64_MAX : ((u64)1 << width) - 1;
     u64 largest = integer->is_signed ? mask >> 1 : mask;  // the type's largest value
@@ -5788,10 +5822,7 @@ static void declare_enum_type(Checker *c, Ast_Enum *e, Type *integer) {
     Type *t = arena_new<Type>(c->arena);
     t->kind = TYPE_ENUM;
     t->name = e->name;
-    t->size = integer->size;
-    t->align = integer->align;
-    t->is_signed = integer->is_signed;
-    t->underlying = integer;
+    set_enum_integer(t, integer);
     t->is_flags = e->is_flags;
     t->enum_decl = e;
     t->arena = c->arena;
@@ -5996,11 +6027,12 @@ static Visibility meets_as(s32 scope, String name, Visibility v) {
 // layout, so a pointer can name it from anywhere; one a decider found in a
 // circle, or too big, is done, and keeps having none; a generic one never
 // has one, being no type (spec 3.23). Each enum gets its Type here too,
-// once, with its size from the start. A decider names the Types it makes
-// before load order is final (a file a taken branch loads may come before
-// files it read already), so with report each of them, and each struct
-// instance it made, is named again: its $2 is worked out in the final
-// order (name_scope). An operator (spec 7.13) declares no name: it joins
+// once, over int until check_enum_type finds its integer type, when that
+// isn't a built-in type's name. A decider names the Types it makes before
+// load order is final (a file a taken branch loads may come before files it
+// read already), so with report each of them, and each struct instance it
+// made, is named again: its $2 is worked out in the final order
+// (name_scope). An operator (spec 7.13) declares no name: it joins
 // c->operators, by its token, in order; a broken one's token is noted in
 // c->operators_broken. Then the broken entries' names.
 // With report, check()'s, the mistakes are said (a built-in type's name, a
@@ -6049,13 +6081,12 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
             }
         }
         if (decl->kind == AST_ENUM) {
-            // An enum's Type (spec 3.18), made once, as a struct's, with its
-            // integer type's size, alignment and sign from the start, so a
-            // struct holding one is laid out whatever their order. The type
-            // after the keyword can only be a built-in integer type, which
-            // type_from_name gives without resolving anything; any other
-            // name gives int here, and check_enum_type says what's wrong
-            // with it.
+            // An enum's Type (spec 3.18), made once, as a struct's, over the
+            // built-in integer type its name after the keyword is, which
+            // type_from_name gives without resolving anything. Any other
+            // name gives int here: check_enum_type finds the integer type
+            // it's an alias of, where it's first needed, or says what's
+            // wrong with it.
             Ast_Enum *e = (Ast_Enum *)decl;
             if (!e->declared) {
                 Type *integer = e->type_expr ? type_from_name(e->type_expr->name) : &type_int;

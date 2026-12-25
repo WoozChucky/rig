@@ -1,0 +1,54 @@
+// Enums over an alias of an integer type (issue #434, spec 3.18, 3.22) are
+// over that type, as `enum u8` is: in a struct laid out before the enum and
+// its alias are declared, in what a #run and a top-level #if read before
+// then, and in structs C reads and writes. enum_alias.c is that C, built by
+// the pinned clang: linked into the program (rig build's --link) and loaded
+// by the interpreted run (--c-library), so C's own compiler says where each
+// field is.
+#import "Basic";
+
+Packet :: struct { kind: Kind; look: Look; level: Level; kinds: [3]Kind; count: u16; next: *Kind; }
+
+rig_test_size :: () -> s64 #foreign libc;
+rig_test_make :: () -> Packet #foreign libc;
+rig_test_sum :: (p: *Packet) -> s32 #foreign libc;
+rig_test_next :: (kind: Kind, level: Level) -> Level #foreign libc;
+
+SIZE :: size_of(Packet);
+buffer: [SIZE]u8;
+
+// Steps through Kinds by a view and a pointer, in a #run whose turn comes
+// before the enum's: a step is one byte.
+walk :: (kinds: []Kind) -> int {
+    total := 0;
+    for *kind: kinds { total = total * 10 + cast(int) kind.*; }
+    return total * 10 + (cast(int) *kinds[1] - cast(int) *kinds[0]);
+}
+WALKED :: #run walk(Kind.[.TEXT, .IMAGE, .TEXT]);
+
+#if size_of(Level) == 2 { LEVEL_SIZE :: "two"; } else { LEVEL_SIZE :: "not two"; }
+
+Kind :: enum Byte { NONE; TEXT; IMAGE :: 200; }
+Look :: enum_flags Flag_Bits { VISIBLE; SOLID; GLOWING :: 128; }
+Level :: enum Short { LOW :: -300; HIGH :: 300; }
+
+Byte :: Octet;
+Octet :: u8;
+#if OS == .WINDOWS { Flag_Bits :: u8; } else { Flag_Bits :: Byte; }
+Short :: #type s16;
+
+main :: () {
+    print("{} {} {} {}\n", size_of(Kind), size_of(Look), size_of(Level), LEVEL_SIZE);
+    print("{} {} {}\n", SIZE == rig_test_size(), buffer.count, WALKED);
+    p := rig_test_make();
+    print("{} {} {} {} {}\n", p.kind, p.look, p.level, p.kinds, p.count);
+    p.kinds[1] = .IMAGE;
+    p.level = .HIGH;
+    p.look = ~p.look;
+    p.next = *p.kinds[1];
+    print("{} {}\n", rig_test_sum(*p), cast(int) p.look);
+    print("{} {}\n", rig_test_next(.IMAGE, .LOW), cast(int) rig_test_next(.TEXT, .LOW));
+    t := cast(*Type_Info_Enum) type_info(Level);
+    integer := cast(*Type_Info_Integer) t.underlying;
+    print("{} {} {} {}\n", t.size, integer.size, integer.signed, t.values);
+}
