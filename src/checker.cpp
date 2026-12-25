@@ -6133,13 +6133,14 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     // about them either: a name that's also declared whole may only look
     // twice declared because of the syntax error, and calls are better
     // checked against the whole declaration, wherever it is. One with no
-    // name could have declared anything, in the program's scope main
-    // included. One with a predeclared name, or Preload's in another scope,
-    // isn't declared either, silently: the name is the predeclared enum's,
-    // constant's or built-in's, or Preload's. A broken operator's (spec
-    // 7.13), whose first token is 'operator', loses no name: an operator
-    // declares none. Each goes where its visibility puts it, as a whole
-    // declaration would.
+    // name, or with one that may be a stray word before a block
+    // (Ast_Proc.might_declare), could have declared anything, in the
+    // program's scope main included. One with a predeclared name, or
+    // Preload's in another scope, isn't declared either, silently: the name
+    // is the predeclared enum's, constant's or built-in's, or Preload's. A
+    // broken operator's (spec 7.13), whose first token is 'operator', loses
+    // no name: an operator declares none. Each goes where its visibility
+    // puts it, as a whole declaration would.
     bool lost_a_name = false;
     for (s64 i = 0; i < declarations.count; i++) {
         if (declarations[i]->kind != AST_PROC) continue;
@@ -6147,10 +6148,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         if (!proc->is_broken || proc->op != TOKEN_EOF) continue;
         s32 file = proc->pos.file;
         s32 scope = check_scope_of(c, file);
-        if (!proc->name.count) {
-            if (scope == 0) lost_a_name = true;
-            continue;
-        }
+        if (scope == 0 && (!proc->name.count || proc->might_declare)) lost_a_name = true;
+        if (!proc->name.count) continue;
         if (table_get(&c->predeclared, proc->name)) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
         if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;

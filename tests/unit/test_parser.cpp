@@ -1121,6 +1121,17 @@ TEST(a_broken_global_keeps_its_name) {
     CHECK_STR(check_source(&a, "f -> int { return 1; }\nmain :: () { f(); }\n"), "1:3: expected '::', found '->'\n");
     CHECK_STR(check_source(&a, "g(1);\nmain :: () { g(2); }\n"),
               "1:2: expected '::', found '('\n2:14: unknown identifier 'g'\n");
+    CHECK_STR(check_source(&a, "U union { n: int; }\nmain :: () { u: U; }\n"), "1:3: expected '::', found 'union'\n");
+    CHECK_STR(check_source(&a, "E enum { X; }\nmain :: () { e: E; }\n"), "1:3: expected '::', found 'enum'\n");
+    CHECK_STR(check_source(&a, "F enum_flags { X; }\nmain :: () { e: F; }\n"),
+              "1:3: expected '::', found 'enum_flags'\n");
+    CHECK_STR(check_source(&a, "g.x(1);\nmain :: () { g(2); }\n"),
+              "1:2: expected '::', found '.'\n2:14: unknown identifier 'g'\n");
+    // What is passed over with such a name might hold main, which isn't said
+    // to be missing.
+    CHECK_STR(check_source(&a, "module {\n    main :: () { }\n}\n"), "1:8: expected '::', found '{'\n");
+    CHECK_STR(check_source(&a, "app -> void {\n    main :: () { }\n}\n"), "1:5: expected '::', found '->'\n");
+    CHECK_STR(check_source(&a, "app struct {\n    main :: () { }\n}\n"), "1:5: expected '::', found 'struct'\n");
     // Stray tokens before a declaration still leave no entry, nor does a name
     // in front of main (`export main ::`, a C or Go habit) or before a refused
     // character after it (`foo @bar ::`), or with several (`foo @@bar ::`):

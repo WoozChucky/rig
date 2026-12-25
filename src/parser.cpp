@@ -6227,7 +6227,10 @@ static bool variable_follows(Parser *p, s64 open) {
 //   {`, `greet -> int {`), before any '(' or '{', which would begin a
 //   signature or a body, or an 'operator', whose declaration the '::' after
 //   it is.
-static bool looks_declared(Parser *p, s64 start) {
+// With no '::' before a '{', a type's keyword or a '->', the name may be a
+// stray word before a block of declarations instead (`module {`):
+// `might_declare` says so.
+static bool looks_declared(Parser *p, s64 start, bool *might_declare) {
     // start isn't TOKEN_EOF (parse_into and parse_top_level_block stop
     // there), so a token follows it.
     Token_Kind after = p->tokens[start + 1].kind;
@@ -6237,15 +6240,17 @@ static bool looks_declared(Parser *p, s64 start) {
     case TOKEN_COLON_EQUAL:
     case TOKEN_EQUAL:
     case TOKEN_IDENT:
-    case TOKEN_LBRACE:
     case TOKEN_ERROR: return true;
+    case TOKEN_LBRACE: return *might_declare = true;
     case TOKEN_LPAREN: return parameters_follow(p, start + 1);
     default: {
         static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_STRUCT, TOKEN_UNION,
                                           TOKEN_ENUM,        TOKEN_ENUM_FLAGS, TOKEN_ARROW,
                                           TOKEN_LPAREN,      TOKEN_LBRACE,     TOKEN_OPERATOR};
         Token_Kind found = first_on_line(p, start, start + 1, ENDS, 9);
-        return found != TOKEN_EOF && found != TOKEN_LPAREN && found != TOKEN_LBRACE && found != TOKEN_OPERATOR;
+        if (found == TOKEN_COLON_COLON) return true;
+        return *might_declare = found != TOKEN_EOF && found != TOKEN_LPAREN && found != TOKEN_LBRACE &&
+                                found != TOKEN_OPERATOR;
     }
     }
 }
@@ -6277,7 +6282,7 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
         broken->op = operator_can_be_declared(op) ? op : TOKEN_OPERATOR;
     }
     bool named = first->kind == TOKEN_IDENT
-                     ? looks_declared(p, start)
+                     ? looks_declared(p, start, &broken->might_declare)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;
     if (named) broken->name = first->text;
     broken->is_guess = named && p->tokens[start + 1].kind == TOKEN_IDENT;

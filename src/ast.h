@@ -348,6 +348,8 @@ struct Ast_Proc : Ast {
     bool is_broken;             // the parser gave up on it
     bool is_guess;              // broken, its name one of those it begins with (`Box x :: struct`), so
                                 // it gives way to an import's (checker.cpp's declare_top_level)
+    bool might_declare;         // broken, its name maybe a stray word before a block of declarations
+                                // (`module {`), so one of any name, main too, may be lost with it
     bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,
                                 // or a declaration or a switch's case whose value is one (parser.cpp's
                                 // parse_body, recover_statement and recover_case_value); or a block of
