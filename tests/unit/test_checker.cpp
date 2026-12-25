@@ -12939,6 +12939,8 @@ TEST(a_size_a_mistake_hides_is_unknown) {
         {"S :: union { b: Gone; }", "1:17: unknown type 'Gone'\n"},
         {"S :: union #tagged { b: Gone; }", "1:25: unknown type 'Gone'\n"},
         {"S :: union #tagged Gone { b: int; }", "1:20: unknown type 'Gone'\n"},
+        {"S :: union #tagged float32 { b: int; }",
+         "1:20: a tagged union's tag must be an integer type, not 'float32'\n"},
         {"S :: struct { n: int; union { b: Gone; }; }", "1:34: unknown type 'Gone'\n"},
         {"Box :: struct (T: Type) { b: T; } B :: struct { x: Gone; } S :: Box(B);", "1:52: unknown type 'Gone'\n"},
         {"B :: struct { x: Gone; } H :: [3]B; S :: struct { n: int; h: H; }", "1:18: unknown type 'Gone'\n"},
@@ -12962,6 +12964,7 @@ TEST(a_size_a_mistake_hides_is_unknown) {
                                "    n := 10 / size_of(S) + 10 %% size_of([3]S);\n"
                                "    n /= size_of(Holds);\n"
                                "    p: *S; n = p - p;\n"
+                               "    q: *[3]S; n = q - q;\n"
                                "    if n == { case size_of(S); case Members.B; }\n"
                                "    yes(); no();\n"
                                "}\n",
@@ -13005,6 +13008,26 @@ TEST(a_size_says_what_its_enums_type_got_wrong) {
                            "main :: () { yes(); }\n",
                            SYSTEM_WINDOWS),
               "2:11: an enum's type must be an integer type, not '[8]u8'\n");
+    // A struct named there is only named, so one that holds the enum, being
+    // laid out when its size is read, doesn't contain itself.
+    CHECK_STR(check_source(&a,
+                           "H :: struct { e: E; }\n"
+                           "E :: enum H { A; }\n"
+                           "main :: () { }\n"),
+              "2:11: an enum's type must be an integer type, not 'H'\n");
+    // The mistake is the enum's own, not the instance's that reads its size.
+    CHECK_STR(check_source(&a,
+                           "f :: ($T: Type) -> int { return size_of(T); }\n"
+                           "N :: #run f(E);\n"
+                           "E :: enum float32 { A; }\n"
+                           "main :: () { }\n"),
+              "3:11: an enum's type must be an integer type, not 'float32'\n");
+    CHECK_STR(check_source(&a,
+                           "Box :: struct (T: Type) { n: [size_of(E)]T; }\n"
+                           "b: Box(int);\n"
+                           "E :: enum string { A; }\n"
+                           "main :: () { }\n"),
+              "3:11: an enum's type must be an integer type, not 'string'\n");
     arena_free(&a);
 }
 

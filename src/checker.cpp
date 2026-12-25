@@ -2020,18 +2020,20 @@ static Ast_Int *integer_literal(Arena *a, u64 value, Type *t, Position at) {
 // (Type.size_unknown). Until then, and while it's resolved, its size is
 // int's, so nothing is silent for want of it before the mistake is said. It's
 // resolved as a pointer's target is (behind_pointer): a struct named there
-// isn't laid out, it's only named.
+// isn't laid out, it's only named. The mistake is said before returning to
+// the scopes: it's the enum's own, so the chain of an instance that reads
+// the size (enter_instance) doesn't follow it.
 static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (!e->type_expr || e->type_checked) return;
     e->type_checked = true;
     Outer_Scopes scopes = leave_scopes(c);  // its name is the top level's
     Type *written = resolve_written(c, e->type_expr, true);
+    if (!written || written->kind != TYPE_INTEGER) e->declared->size_unknown = true;
+    if (written && written->kind != TYPE_INTEGER) {
+        diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
+                   STR_ARG(type_name(c->arena, written)));
+    }
     return_to_scopes(c, scopes);
-    if (written && written->kind == TYPE_INTEGER) return;
-    e->declared->size_unknown = true;
-    if (!written) return;
-    diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
-               STR_ARG(type_name(c->arena, written)));
 }
 
 bool check_size_known(Checker *c, Type *t) {
@@ -2447,7 +2449,7 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
 // union's, all at 0: its tag's type, then the members moved past it. With
 // no type written, the tag is the smallest unsigned type that holds every
 // member's number, 0 to n - 1: u8 up to 256 members, u16 up to 65536,
-// else u32. A written type is resolved as an enum's is (check_enum_members,
+// else u32. A written type is resolved as an enum's is (check_enum_type,
 // behind a pointer: a struct named there isn't laid out), and may be any
 // integer type, signed too, since a C library's tag is often an int;
 // anything else is "a tagged union's tag must be an integer type, not
