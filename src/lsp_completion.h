@@ -475,7 +475,8 @@ void lsp_members(Arena *a, const Lsp_Index *x, Lsp_Type type, Lsp_Expected_Kind 
 s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument);
 
 // The top-level procedure of file `file` of `x` whose range holds `offset`
-// (start <= offset < end), or -1: the procedure a `return .` returns from.
+// (start <= offset < end), the last begun when one was pasted into another's
+// body (spec 9.2), or -1: the procedure a `return .` returns from.
 s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset);
 
 // The procedure the call whose `(` is b's token `open` calls, `callee_last`

@@ -651,14 +651,22 @@ static void lsp_visible_walk(const Lsp_Index *x, s32 file, s64 offset, bool with
     out->count = 0;
     Lsp_Names v = {out, {}, only};
 
-    // The scopes holding the offset. A scope's parent is an earlier entry,
-    // and two that hold one offset nest, so from the last entry back they
-    // come innermost first.
-    Array<Lsp_Member> brought = {};
-    Array<s32> structs = {};
-    for (s64 i = x->scopes.count - 1; i >= 0; i--) {
+    // The scopes the offset is in: the innermost, the shortest that holds it,
+    // then each one's parent. Not all that hold it: a procedure pasted into a
+    // body that goes on after it (spec 9.2) is the top level's, and sees none
+    // of the body's names.
+    s32 innermost = -1;
+    for (s64 i = 0; i < x->scopes.count; i++) {
         const Lsp_Index_Scope *s = &x->scopes[i];
         if (s->file != file || offset < s->start || offset >= s->end) continue;
+        if (innermost < 0 || s->end - s->start < x->scopes[innermost].end - x->scopes[innermost].start) {
+            innermost = (s32)i;
+        }
+    }
+    Array<Lsp_Member> brought = {};
+    Array<s32> structs = {};
+    for (s32 i = innermost; i >= 0; i = x->scopes[i].parent) {
+        const Lsp_Index_Scope *s = &x->scopes[i];
         for (s64 k = 0; k < s->names.count; k++) {
             if (s->names[k].from <= offset) lsp_add_declaration(&v, x, s->names[k].declaration, LSP_TIER_SCOPE);
         }
@@ -1174,14 +1182,15 @@ s32 lsp_parameter_type(const Lsp_Index *x, s32 procedure, s32 argument) {
 }
 
 s32 lsp_procedure_at(const Lsp_Index *x, s32 file, s64 offset) {
+    s32 at = -1;
     for (s64 i = 0; i < x->declarations.count; i++) {
         const Lsp_Index_Declaration *d = &x->declarations[i];
         if (d->kind == LSP_DECL_PROCEDURE && d->visibility != LSP_VISIBILITY_NONE && d->file == file &&
-            d->start <= offset && offset < d->end) {
-            return (s32)i;
+            d->start <= offset && offset < d->end && (at < 0 || d->start > x->declarations[at].start)) {
+            at = (s32)i;
         }
     }
-    return -1;
+    return at;
 }
 
 s32 lsp_callee(Arena *a, const Lsp_Index *x, s32 file, Array<Lsp_Name> names, const Lsp_Edit *edits, s64 count,
