@@ -13230,6 +13230,33 @@ TEST(no_run_uses_a_size_not_known) {
               "9:6: #run failed: runtime error: division by zero\n"
               "    in known (test.rig:6:58)\n"
               "    in #run (test.rig:9:6)\n");
+    // So is where a pointer goes that converts through a using field: a
+    // value, an argument, a cast, a call's result and a comparison's side.
+    CHECK_STR(check_with_preload(&a,
+                                 "Base :: struct { n: int; }\n"
+                                 "Part :: struct { x: Gone; using b: Base; }\n"
+                                 "Whole :: struct { x: int; using b: Base; }\n"
+                                 "raw: [3]int = .[0, 5, 0];\n"
+                                 "part :: () -> *Part { return cast(*Part) *raw[0]; }\n"
+                                 "two :: () -> (*Part, int) { return part(), 1; }\n"
+                                 "read :: (b: *Base) -> int { return 1 / b.n; }\n"
+                                 "value :: () -> int { b: *Base = part(); return 1 / b.n; }\n"
+                                 "argument :: () -> int { return read(part()); }\n"
+                                 "casted :: () -> int { b := cast(*Base) part(); return 1 / b.n; }\n"
+                                 "result :: () -> int { b: *Base; n: int; b, n = two(); return 1 / b.n; }\n"
+                                 "compared :: () -> int { b := cast(*Base) *raw[1]; return 1 / cast(int) (b == part()); }\n"
+                                 "whole :: () -> int { b: *Base = cast(*Whole) *raw[0]; return 1 / (b.n - 5); }\n"
+                                 "a :: #run value();\n"
+                                 "b :: #run argument();\n"
+                                 "c :: #run casted();\n"
+                                 "d :: #run result();\n"
+                                 "e :: #run compared();\n"
+                                 "f :: #run whole();\n"
+                                 "main :: () { }\n"),
+              "2:21: unknown type 'Gone'\n"
+              "19:6: #run failed: runtime error: division by zero\n"
+              "    in whole (test.rig:13:64)\n"
+              "    in #run (test.rig:19:6)\n");
     arena_free(&a);
 }
 

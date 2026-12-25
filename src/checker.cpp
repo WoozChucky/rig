@@ -2904,7 +2904,8 @@ static void check_multi_var(Checker *c, Ast_Multi_Var *multi) {
 // the target as well. One that might convert if a using field's type were
 // known (might_hold_base) says nothing, and its target's type is cleared:
 // the walk of what a #run reaches stops there (check_run.cpp), so none
-// lowers a result not converted.
+// lowers a result not converted. It stops at a target marked
+// (Ast.might_convert) too, whose result would be moved by a guess.
 static void check_multi_assign(Checker *c, Ast_Assign *assign) {
     Array<Type *> targets = {};
     for (s64 i = 0; i < assign->targets.count; i++) array_add(&targets, check_target(c, assign->targets[i]));

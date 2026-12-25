@@ -22,15 +22,16 @@
 // lowering couldn't go on: a value, a parameter or a result with no type, a
 // compound assignment a declared operator should have served but didn't
 // (Ast_Assign.unserved), a pointer whose conversion waits for a using
-// field's unknown type (Ast.might_convert), a switch's case with no
-// constant to compare with, or a switch that failed, a body's #if whose
-// condition failed, a #run with no value, a procedure that is broken or
-// had errors, a foreign procedure whose library isn't there to call (its
-// declaration given up, its ';' missing or its string refused, or a name
-// that found no library), a struct still being laid out, a struct field
-// whose type is still unknown, an enum described with a member whose value
-// is unknown, a type whose size a mistake hides (Type.size_unknown), held,
-// described, in a size_of, or a field of it reached through a pointer.
+// field's unknown type, or goes by a guess of where the field is
+// (Ast.might_convert), a switch's case with no constant to compare with, or
+// a switch that failed, a body's #if whose condition failed, a #run with no
+// value, a procedure that is broken or had errors, a foreign procedure
+// whose library isn't there to call (its declaration given up, its ';'
+// missing or its string refused, or a name that found no library), a struct
+// still being laid out, a struct field whose type is still unknown, an enum
+// described with a member whose value is unknown, a type whose size a
+// mistake hides (Type.size_unknown), held, described, in a size_of, or a
+// field of it reached through a pointer.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -252,7 +253,8 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // error, said; and none may be a pointer whose conversion waits for an
 // unknown type (Ast.might_convert), nor a size_of whose type's size isn't
 // known (check_size_known), nor a field reached through a pointer to a
-// struct of such a size, whose place is a guess. Its type is reached, so a
+// struct of such a size, whose place is a guess, nor a pointer converted to
+// one to such a field (Ast.might_convert too). Its type is reached, so a
 // struct it is (p.*, p[i], a copy through two pointers) is laid out, as is
 // the struct a pointer it moves points at (p + 1): lowering needs their
 // sizes. A name reaches its declaration: a procedure, a global or a

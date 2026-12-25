@@ -1047,14 +1047,18 @@ static bool declares_using(Ast_Struct *s) {
 // The struct is laid out only when the conversion may go through its using
 // fields: one into a *void, or from a struct declaring none, needs nothing
 // of it, and laying it out in a body a #run reaches while the structs are
-// being laid out could close a circle that isn't there.
+// being laid out could close a circle that isn't there. A field's place is
+// decided by those before it, laid out by then even in a struct still under
+// way, so whether it's a guess is known here.
 bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value) {
     if (!from || !to || !type_is_pointer(from) || !type_is_pointer(to)) return true;
     Type *t = from->pointee;
     if (t->kind != TYPE_STRUCT || to->pointee->kind != TYPE_STRUCT || t == to->pointee) return true;
     if ((t->decl && !declares_using(t->decl)) || !check_layout(c, t)) return true;
     Array<s32> path = {}, other = {};
-    bool ambiguous = type_find_base(t, to->pointee, &path, &other) == 2;
+    s32 found = type_find_base(t, to->pointee, &path, &other);
+    bool ambiguous = found == 2;
+    if (found == 1 && t->size_unknown) value->might_convert = true;
     if (ambiguous) {
         String from_name, to_name;
         check_type_names(c, from, to, &from_name, &to_name);

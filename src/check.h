@@ -768,7 +768,9 @@ bool type_converts(Type *from, Type *to);
 // ("'*Twice' converts to '*Entity' two ways, through 'a' and through 'b';
 // take the address of the one meant", each path written from the struct);
 // true otherwise, whether it converts or not, and for any other pair of
-// types.
+// types. When it converts, but a mistake hides the size of from's struct
+// (Type.size_unknown), where the field is in it is a guess: `value` is
+// marked (Ast.might_convert), so no #run runs it.
 bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value);
 
 // Whether pointer `from`, which doesn't convert to pointer `to`, might if a
