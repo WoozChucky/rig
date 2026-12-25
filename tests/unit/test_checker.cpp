@@ -13205,6 +13205,31 @@ TEST(no_run_uses_a_size_not_known) {
               "15:6: #run failed: runtime error: division by zero\n"
               "    in fine (test.rig:9:37)\n"
               "    in #run (test.rig:15:6)\n");
+    // An enum's type is looked at when a #run holds one, before the enum's
+    // own turn.
+    CHECK_STR(check_with_preload(&a,
+                                 "f :: () -> int { e: E; return 1 / cast(int) e; }\n"
+                                 "a :: #run f();\n"
+                                 "E :: enum float32 { A; }\n"
+                                 "main :: () { }\n"),
+              "3:11: an enum's type must be an integer type, not 'float32'\n");
+    // Where a field is, behind a pointer too, is decided by the sizes of
+    // those before it. One of a struct with nothing missing is known.
+    CHECK_STR(check_with_preload(&a,
+                                 "Header :: struct { version: Verson; magic: u32; }\n"
+                                 "Known :: struct { version: u32; header: *Header; magic: u32; }\n"
+                                 "raw: [6]u32 = .[1, 0, 0, 0, 77, 0];\n"
+                                 "read :: () -> int { p := cast(*Header) *raw[3]; return 1 / cast(int) p.magic; }\n"
+                                 "write :: () -> int { p := cast(*Header) *raw[4]; p.magic = 0; return 1 / cast(int) raw[4]; }\n"
+                                 "known :: () -> int { p := cast(*Known) *raw[0]; return 1 / (cast(int) p.magic - 77); }\n"
+                                 "a :: #run read();\n"
+                                 "b :: #run write();\n"
+                                 "c :: #run known();\n"
+                                 "main :: () { }\n"),
+              "1:29: unknown type 'Verson'\n"
+              "9:6: #run failed: runtime error: division by zero\n"
+              "    in known (test.rig:6:58)\n"
+              "    in #run (test.rig:9:6)\n");
     arena_free(&a);
 }
 
