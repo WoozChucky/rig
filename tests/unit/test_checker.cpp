@@ -12604,8 +12604,24 @@ TEST(a_pointer_may_convert_through_a_using_of_unknown_type) {
               "14:15: a value of type '*P' doesn't convert to '*int' implicitly\n"
               "15:8: a value of type '*P2' doesn't convert to '*Base' implicitly\n"
               "16:31: a pointer's case can only be null, as in case null;\n");
-    // Nor to a struct whose fields aren't known yet, S's layout under way in
-    // the body its count runs, U's turn not come: nothing there is unknown.
+    // The same of an instance, by what it was given, and of an anonymous
+    // member's using field.
+    CHECK_STR(check_source(&a,
+                           "Gone :: struct { x int; }\n"
+                           "Base :: struct { id: int; }\n"
+                           "Box :: struct (T: Type) { using held: T; }\n"
+                           "Mid :: struct (T: Type) { t: T; using gone: Gone; }\n"
+                           "Anon :: struct { union { a: int; struct { using gone: Gone; }; }; }\n"
+                           "Far :: struct { struct { using gone: *Gone; }; }\n"
+                           "f :: (b: *Base) {}\n"
+                           "g :: (m: *Mid(int), b: *Box(Mid(int)), k: *Box(Base), n: *Anon) { f(m); f(b); f(k); f(n); }\n"
+                           "h :: (d: *Box(Far)) { f(d); }\n"
+                           "main :: () {}\n"),
+              "1:20: expected ':', found identifier 'int'\n"
+              "9:25: argument 1 of 'f' has type '*Box(Far)', which can't be converted to '*Base'\n");
+    // It can't from a struct whose fields aren't known yet, S's layout under
+    // way in the body its count runs, U's turn not come: nothing there is
+    // said to be unknown.
     CHECK_STR(check_source(&a,
                            "Base :: struct { id: int; }\n"
                            "S :: struct { a: [#run f()]int; using b: *Base; }\n"

@@ -1,0 +1,18 @@
+tests/errors/broken_type_uses.rig:7:7: error: expected ':', found identifier 'int'
+        x int;
+          ^
+tests/errors/broken_type_uses.rig:17:63: error: a value of type 'string' doesn't convert to 'int' implicitly
+    heal :: (using p: *Player, by: int) { hp += by; id = hp; hp = "full"; }
+                                                                  ^
+tests/errors/broken_type_uses.rig:20:10: error: expected '{', found integer literal
+        if s 1 == {
+             ^
+tests/errors/broken_type_uses.rig:23:20: error: 'Shape' has no member 'nope'
+            case Shape.nope;
+                       ^
+tests/errors/broken_type_uses.rig:30:12: error: a value of type 'string' doesn't convert to 'int' implicitly
+        p.hp = "none";
+               ^
+tests/errors/broken_type_uses.rig:32:5: error: 'heal' takes 2 arguments, but 1 was given
+        heal(*p);
+        ^

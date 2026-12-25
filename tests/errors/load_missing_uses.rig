@@ -1,0 +1,26 @@
+// What a file that can't be read may have declared (issue #411): an
+// operator on the program's types, a generic given a type, a struct whose
+// fields a `using` names. Only the #load is said, and each mistake no
+// declaration could have made right.
+#load "load/nope.rig";
+
+Vec2 :: struct { x: int; y: int; }
+Player :: struct { using base: Entity; hp: int; }
+
+area :: (v: Vec2) -> int { return v.x * v.y; }
+
+main :: () {
+    v: Vec2;
+    sum := v + v;
+    v *= 2;
+    same := v == -v;
+    list := make(int);
+    p: Player;
+    p.id = 1;
+    e: *Entity = *p;
+
+    n := area(v) + "a";
+    v.z = 1;
+    area(p.hp);
+    if !v { }
+}

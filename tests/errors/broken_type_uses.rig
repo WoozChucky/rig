@@ -1,0 +1,33 @@
+// What a type given up for a syntax error may have had says nothing more
+// (issues #382, #404, #408): the fields of it a `using` names, an alias of
+// it in an #if's condition, and the members a switch names when its value is
+// broken. Each mistake of its own is still said.
+Entity :: struct {
+    id: int;
+    x int;
+}
+Handle :: Entity;
+
+Player :: struct { using base: Entity; hp: int; }
+Shape :: union #tagged { player: Player; count: int; none: void; }
+
+#if size_of(Handle) == 8 { WIDE :: true; }
+
+move :: (using e: *Entity) { id = 1; }
+heal :: (using p: *Player, by: int) { hp += by; id = hp; hp = "full"; }
+
+show :: (s: Shape) {
+    if s 1 == {
+        case Shape.player;
+        case Shape.none;
+        case Shape.nope;
+    }
+}
+
+main :: () {
+    p: Player;
+    p.id = 1;
+    p.hp = "none";
+    move(*p);
+    heal(*p);
+}
