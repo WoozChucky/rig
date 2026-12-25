@@ -6565,22 +6565,31 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into);
 // The next declaration (read_top_level_declaration), then those pasted in
 // column 1 into its body or its type (p->pasted), the parser going on after
 // its '}'; or, when it's indented in an #if's branch, after the #if: in column
-// 1, they're none of the branch's, which may not be taken.
+// 1, they're none of the branch's, which may not be taken. p->pasted stays set
+// while they're read, so no other body or type sets some aside until then.
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 start = p->next;
+    bool held = p->pasted >= 0;  // those of a declaration before this one, or around it
     read_top_level_declaration(p, into);
-    if (p->pasted < 0 || (p->branches > 0 && line_column(p, start) > 1)) return;
+    if (p->pasted < 0 || held) return;
+    if (p->next < p->pasted_end) {
+        // What they were pasted into failed after them, and the recovery went
+        // back to them, where the body ends after all: the top level goes on
+        // there.
+        p->pasted = -1;
+        return;
+    }
+    if (p->branches > 0 && line_column(p, start) > 1) return;
     s64 next = p->next;
-    s64 pasted_end = p->pasted_end;
     p->next = p->pasted;
-    p->pasted = -1;
-    while (p->next < pasted_end) {
+    while (p->next < p->pasted_end) {
         // The '}' that closes the body or the type after an #if isn't one the
         // #if's branch lacks (parse_if_directive).
         p->resumed_at = p->next;
         read_top_level_declaration(p, into);
     }
     p->next = next;
+    p->pasted = -1;
 }
 
 // One top-level declaration, at the top level of a file (parse_into) or of

@@ -105,7 +105,7 @@
 
 ## Review Focus
 
-1. `p->pasted` holds the declarations of one body or type. `pasted_in_body` and `closed_type_end` say no while it is set. `parse_top_level_declaration` clears it before it reads them, and always goes on past them, so nothing is read twice.
+1. `p->pasted` holds the declarations of one body or type. `pasted_in_body` and `closed_type_end` say no while it is set. `parse_top_level_declaration` clears it once it has read them, or when the recovery went back to them, so nothing is read twice or lost.
 2. `after_pasted` must end where the parser ends each declaration. Look for a declaration that ends elsewhere: a `}` followed by more, or one with no `;`.
 3. The searches must stop at the next line in column 1, or at the line's end. A file of bodies never closed, each asking, is otherwise quadratic. So is adding a line's words through `add_declared`, which looks for each among those before it.
 4. `pasted_field` asks only when the type's first field isn't in column 1. A struct written unindented has fields that look like globals.
