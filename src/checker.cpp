@@ -2022,7 +2022,9 @@ static Ast_Int *integer_literal(Arena *a, u64 value, Type *t, Position at) {
 // resolved as a pointer's target is (behind_pointer): a struct named there
 // isn't laid out, it's only named. The mistake is said before returning to
 // the scopes: it's the enum's own, so the chain of an instance that reads
-// the size (enter_instance) doesn't follow it.
+// the size (enter_instance) doesn't follow it. A decider (Checker.deciding)
+// knows only the names outside the top-level #ifs, so what it finds right is
+// looked at again by check(): a branch may import a second of the name.
 static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (!e->type_expr || e->type_checked) return;
     e->type_checked = true;
@@ -2033,6 +2035,7 @@ static void check_enum_type(Checker *c, Ast_Enum *e) {
         diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
                    STR_ARG(type_name(c->arena, written)));
     }
+    if (c->deciding && !e->declared->size_unknown) e->type_checked = false;
     return_to_scopes(c, scopes);
 }
 

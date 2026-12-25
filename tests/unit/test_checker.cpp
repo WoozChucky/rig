@@ -20141,6 +20141,22 @@ TEST(import_ambiguity) {
     arena_free(&a);
 }
 
+TEST(import_ambiguity_after_an_if) {
+    // An enum's type a top-level #if's condition looked at, for the enum's
+    // size, is looked at again once the program is whole: the #if's branch
+    // may import another of its name.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "import_ambiguity_after_an_if");
+    write_scope_module(&a, dir, "m", "module.rig", "Word :: u8;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "Word :: u8;\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\nE :: enum Word { A; }\n#if size_of(E) == 8 { #import \"n\"; }\n"
+                           "main :: () { e: E = .A; }\n"),
+              "main.rig:2:11: 'Word' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+              "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
+    arena_free(&a);
+}
+
 TEST(file_only_import) {
     // An #import after #scope_file is its own file's alone: a.rig sees m's
     // pub, b.rig, another file of the program, doesn't.
