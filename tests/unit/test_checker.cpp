@@ -22649,3 +22649,38 @@ TEST(no_compile_time_code_modify_procedure_unknown) {
     CHECK_STR(check_with_preload(&a, text), "2:19: 'pick' refused T = int: never\n");
     arena_free(&a);
 }
+
+TEST(a_name_declared_twice_is_one_error) {
+    // What follows from a field or a member declared twice says nothing
+    // (issue #431): a literal may give a value for each written, the second's
+    // going nowhere; one for each kept; or go by name, the first's.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "S :: struct { a: int; b: string; a: string; c: int; }\n"
+                           "main :: () { s := S.{1, \"b\", \"a\", 2}; t := S.{1, \"b\", 2}; u := S.{c = 1, a = 2}; }\n"),
+              "1:34: 'a' is already declared at test.rig:1:15\n");
+    // A real mistake in one is still said.
+    CHECK_STR(check_source(&a,
+                           "S :: struct { a: int; b: string; a: string; c: int; }\n"
+                           "main :: () { s := S.{\"a\", \"b\", nope, \"c\"}; t := S.{\"a\"}; u := S.{1, \"b\", \"a\", 2, 3}; }\n"),
+              "1:34: 'a' is already declared at test.rig:1:15\n"
+              "2:22: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:32: unknown identifier 'nope'\n"
+              "2:38: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:52: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "2:63: 'S' has 4 fields, but this literal gives 5\n");
+    // In a generic struct, an anonymous member and a nested literal.
+    CHECK_STR(check_source(&a,
+                           "G :: struct (T: Type) { a: T; a: T; b: T; }\n"
+                           "O :: struct { g: G(int); struct { x: int; x: int; }; }\n"
+                           "main :: () { g := G(int).{1, 2, 3}; o := O.{.{1, 2, 3}, .{4, 5}}; }\n"),
+              "1:31: 'a' is already declared at test.rig:1:25\n"
+              "2:43: 'x' is already declared at test.rig:2:35\n");
+    // An enum's second is no value a #complete switch lacks.
+    CHECK_STR(check_source(&a,
+                           "E :: enum { A; B; A; C; }\n"
+                           "main :: () { e := E.A; if #complete e == { case .A; case .B; } }\n"),
+              "1:19: 'A' is already declared at test.rig:1:13\n"
+              "2:27: this switch is #complete, but 'E.C' has no case\n");
+    arena_free(&a);
+}

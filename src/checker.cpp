@@ -3857,6 +3857,9 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             Array<String> missing = {};
             for (s64 i = 0; i < e->members.count; i++) {
                 Ast_Const *member = e->members[i];
+                // The second of a name declared twice, said, which no case
+                // can name.
+                if (enum_member_index(c, e, member->name) != i) continue;
                 String key = case_key(t, member);
                 if (table_get(&seen, key)) continue;
                 table_put(&seen, key, member);
