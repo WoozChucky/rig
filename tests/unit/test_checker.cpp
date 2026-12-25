@@ -19898,6 +19898,28 @@ TEST(a_guessed_name_gives_way_to_an_imports) {
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\nmain :: () { b: Bag; c: Box; }\n"),
               "main.rig:2:25: unknown type 'Box'\na.rig:2:5: expected '::', found identifier 'x'\n"
               "a.rig:4:5: expected '::', found identifier 'y'\n");
+    // A module's guess gives way too, to another import's, and to one only
+    // another file of its scope imports; the file with no such import keeps
+    // it.
+    write_scope_module(&a, dir, "guess", "module.rig", "Table t :: struct { r: int; }\n");
+    write_scope_module(&a, dir, "other", "module.rig", "Table t :: 5;\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"guess\";\n#import \"m\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n"
+              "modules/guess/module.rig:1:7: expected '::', found identifier 't'\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"guess\";\n#import \"other\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "modules/guess/module.rig:1:7: expected '::', found identifier 't'\n"
+              "modules/other/module.rig:1:7: expected '::', found identifier 't'\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("#scope_file\n#import \"m\";\ng :: (x: Table) { y: bool = x.n; }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"b.rig\";\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:2:7: expected '::', found identifier 't'\n"
+              "b.rig:3:29: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("Table t :: 5;\n#scope_file\n#import \"m\";\ng :: (x: Table) { y: bool = x.n; }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"b.rig\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "b.rig:1:7: expected '::', found identifier 't'\n"
+              "b.rig:4:29: a value of type 'int' doesn't convert to 'bool' implicitly\n");
     arena_free(&a);
 }
 

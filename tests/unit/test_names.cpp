@@ -1168,6 +1168,43 @@ TEST(the_top_level_a_file_sees) {
     arena_free(&a);
 }
 
+TEST(a_guess_is_seen_when_no_import_has_its_name) {
+    // A name that is only a guess (Ast_Proc.is_guess) is listed only when a
+    // lookup finds it (check_visible_names): the program's Table gives way
+    // to m's, listed in its place, and m's Bag, a guess too, to nothing.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_guess_is_seen");
+    write_scope_module(&a, dir, "m", "module.rig", "Table :: struct { n: int; }\nBag b :: 5;\n");
+    const char *text = "#import \"m\";\nTable t :: 5;\nmain :: () {}\n";
+    String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
+    CHECK(os_write_file(path, str(text)));
+    Diagnostics d = {};
+    Load_Options options = {};
+    options.editor = true;
+    Ast_File *file = load_program(&a, &d, path, str(text), &options);
+    check(file, &a, &d);
+    s32 main_file = -1;
+    for (s32 i = 0; i < (s32)d.files.count; i++) {
+        if (string_eq(d.files[i].path, path)) main_file = i;
+    }
+    CHECK(main_file >= 0 && file->kept != nullptr);
+    Array<Ast *> out = {};
+    check_visible_names(file->kept, main_file, &out);
+    s32 tables = 0, bags = 0;
+    for (s64 i = 0; i < out.count; i++) {
+        String name = top_level_name(out[i]);
+        if (string_eq(name, str("Bag"))) bags++;
+        if (!string_eq(name, str("Table"))) continue;
+        tables++;
+        CHECK(out[i]->kind == AST_STRUCT);
+    }
+    CHECK(tables == 1 && bags == 1);
+    array_free(&out);
+    check_kept_free(file);
+    diag_free(&d);
+    arena_free(&a);
+}
+
 TEST(a_modules_instance_argument_read_as_a_call_links_its_names) {
     // J.size(2), a module's call the parser read as Ring's argument
     // (check_generic.cpp's instance_as_call): its message spans the call,

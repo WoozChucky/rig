@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan. The review of the tasks then changed four conditions: Decisions 2, 3, 4 and 8 say what they are now, and the tasks' code is as first planned.
+**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan. The review of the tasks then changed five conditions: Decisions 2, 3, 4, 8 and 10 say what they are now, and the tasks' code is as first planned.
 
 ## Global Constraints
 
@@ -94,7 +94,8 @@
 1. **The block is read, not skipped.** It is what the programmer wrote and meant. It serves a `{` forgotten at the end of a header, a mistake anyone makes, on `if`, `while`, `for` and `push_context`, with or without C's or Go's statement before the condition.
 2. **The next line must look like a block.** `block_without_brace` says no when:
    - the statement doesn't begin its line, or the next line isn't right of it: nothing says whose the lines are;
-   - a `(` or a `[` is left open: the header may go on there;
+   - a `(`, a `[` or a literal's `{` is left open: the header may go on there;
+   - a `}` that nothing on the header's line opens is on it: it is the block's own;
    - the next line starts with `case`, or the header ends with `==` or its value follows a `#complete`: a switch, read by other code;
    - the next line starts with a `{`: a block of its own, after a header whose `}` is on its line;
    - the next line isn't a statement (`starts_a_statement`, or `line_is_a_statement` with no `{` before its `;` but a literal's: the header goes on in `while g(n) and` then `g(2) { n += 1; }`).
@@ -118,7 +119,7 @@
    | `print("x");` | none: it is a call |
    | `x = 5;` | `x`, as on main |
 
-10. **A kept name that is only a guess gives way to an import's.** `Table t = 5;` is C's way to declare `t`. With `Table` from a module, the module's `Table` stays, and its uses are still checked. `Ast_Proc.is_guess` says so. This is one line in `declare_top_level`.
+10. **A kept name that is only a guess gives way to an import's.** `Table t = 5;` is C's way to declare `t`. With `Table` from a module, the module's `Table` stays, and its uses are still checked. `Ast_Proc.is_guess` says so, and `check_top_level_name` asks it: a guess is the answer only when no import of the use's file has the name, whichever scope or file the guess is in.
 11. **#425 is fixed in `token_end`, not in the lexer.** Completion relies on the comment's text as it is.
 12. **#389 is left out.** See Limits.
 
@@ -129,7 +130,7 @@
 - **The rest of a type passed over isn't checked** (#403), nor are the type's uses, as it is broken. Main read some of its fields as globals.
 - **A kept name hides its uses.** `zz x :: 5;` says nothing about an unknown `zz` elsewhere until the declaration is fixed. `export greet ::` keeps `export`.
 - **One line:** `if x := n; x > 0 return;` gives what it gave: two or three errors.
-- **A header that goes on after the line it failed on, or with a `(` left open,** has its block skipped, as on main. One that failed on its last line has it read.
+- **A header that goes on after the line it failed on, or with a `(` or a literal's `{` left open,** has its block skipped, as on main. One that failed on its last line has it read.
 - **A type with two declarations**, one in column 1 and another anywhere, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
 - **A second `{` really forgotten in the same chain** shows after the first is fixed.
 
@@ -138,7 +139,7 @@
 1. The end of the file, and code that relied on the next token being the block's `{`. Fuzzing crashed the prototype twice: in `block_without_brace` with `TOKEN_EOF` next, and in `declare_header_names`, which ran on into the block and past the end. It also declared names of the block's as the header's. The tests hold all three. Look for a third such place: every use of `header_error` and `skip_to_header_brace`.
 2. `p->block_at` is set only by `skip_to_header_brace` and cleared by the `parse_block` that reads the block. `reach_header_brace` compares it with `p->next`. No path may leave it set.
 3. `parse_block_rest` with `left`: a `}` that begins a line left of the statement isn't consumed.
-4. `header_brace`'s last lines. In a body, a line that ends with a `;` still ends the statement (`NO_BRACE`). `if m; f( {` is `NO_BRACE` too, through `braces`.
+4. `header_brace`'s last lines. In a body, a line that ends with a `;` still ends the statement (`NO_BRACE`). `if m; f( {` is `NO_BRACE` too, through `passed` and `braces`; with no `;` before it, an open `{` is `BRACE_MISSING`, as on main.
 5. `closed_type_end` scans on from the declaration, to the next line in column 1 at most, whatever is open there. It must stay so, or a file of broken types is quadratic: the prototype went on past such a line inside braces, and `column_1_ifs_in_30000_structs_never_closed` took minutes.
 6. `only_names_before` and `main`: a test of today (`export main ::`) says that a program with that line has no other error.
 7. `parse_if`'s `unbraced`: the arm that says nothing is still marked `broken`, so the checker says nothing of its condition.

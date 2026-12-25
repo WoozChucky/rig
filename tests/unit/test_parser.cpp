@@ -4341,6 +4341,13 @@ TEST(if_missing_brace_is_one_mistake) {
          "4:5: expected '{', found identifier 'X'\n", "(broken)\n(proc main (params) (block))\n", true},
         {"#if A\n    X :: 1;\n} {\n    X :: 2;\n}\nmain :: () {}\n", "2:5: expected '{', found identifier 'X'\n",
          "(broken)\n(proc main (params) (block))\n", true},
+        // Its header's line may leave a literal's '{' open, after a ';' too.
+        {"#if A; f(.{\n    1 })\n    g :: () {}\n}\nmain :: () {}\n", "1:6: expected '{', found ';'\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if x := f(.{\n    1 })\n    g :: () {}\n}\nmain :: () {}\n", "1:7: expected '{', found ':='\n",
+         "(broken)\n(proc main (params) (block))\n", true},
+        {"#if A == B C.{\n    1 }\n    g :: () {}\n    h :: () {}\n}\nmain :: () {}\n",
+         "1:12: expected '{', found identifier 'C'\n", "(broken)\n(proc main (params) (block))\n", true},
         // The else parts after the '}' go with it: an `else #if`'s '{' is
         // the first on its line outside parentheses and brackets, and not a
         // literal's; without one, its branch is found by indentation, as an
@@ -8045,6 +8052,8 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if x := f(); x > 0\n        && m {\n        g();\n    }\n    y := 2;",
          "(block (error (declares x)) (var y _ (int 2)))",
          "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if n 2\n        gi);\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found integer literal\n"},
         // Nor one with the block's '{' before its first ';': the header goes on
         // there. A literal's '{' isn't one.
         {"while g(n) and\n          g(2) { n += 1; }\n    y := 2;", "(block (error) (var y _ (int 2)))",
@@ -8067,6 +8076,23 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if n 2 f(1;\n        g();\n    }\n    y := 2;",
          "(block (error) (var y _ (int 2)))",
          "2:10: expected '{', found integer literal\n"},
+        // One left open with no ';' before it is a literal's, which the lines
+        // after it end: they go with the header.
+        {"if x := f(V.{\n        1 }); x > 0 {\n        n = 2;\n    }\n    y := 2;",
+         "(block (error (declares x)) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if x := f(V.{\n        1 }); x > 0\n        n = 2;\n    }\n    y := 2;",
+         "(block (error (declares x)) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if n 2 V.{\n        1 }\n        f();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found integer literal\n"},
+        {"if n 2 V.{\n        g();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found integer literal\n"},
+        // A '}' on the header's line that nothing there opens is its block's,
+        // so the lines after it aren't read as one.
+        {"if n > 0 {\n        g(2);\n  if n > }\n        g(3);\n    }\n    y := 2;",
+         "(block (if (binary > (name n) (int 0)) (block (call g (int 2)) (error (name n)))) (var y _ (int 2)))",
+         "4:10: expected an expression, found '}'\n"},
         // In a group left open, the '{' that begins the next line is a
         // literal's after a '.': the header goes on there, to the block's '{'.
         {"if x := 1; g(S.\n    { 1 }) > 0 {\n        h();\n    }\n    y := 2;",
@@ -8605,6 +8631,9 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"if (n > 2)\n        g();\n    else if (n > 1) return;\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
          "3:9: expected '{', found identifier 'g'\n"},
+        {"if (n > 0)\n        g();\n    else if (n > 1) context.allocator = a;\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
         {"if (n > 2)\n        g();\n    else if (n > 1) return\n        h();\n    b := 3;",
          "(block (if (error) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
          "3:9: expected '{', found identifier 'g'\n4:21: expected '{', found 'return'\n"},
@@ -8702,6 +8731,9 @@ TEST(body_recovery_leaves_an_else_to_the_if_around_it) {
     };
     Case cases[] = {
         {"if m\n        if x {\n            g();\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (if (name x) (block (call g)))) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n"},
+        {"if m\n        if x { g(); }\n  else\n        h();\n    b := 3;",
          "(block (if (error) (block (if (name x) (block (call g)))) (if (error) (block (call h)))) (var b _ (int 3)))",
          "3:9: expected '{', found 'if'\n"},
         {"if m\n        g();\n    else if n\n        defer if x { g(); }\n    else {\n        h();\n    }\n    b := 3;",
@@ -9313,6 +9345,19 @@ TEST(body_recovery_ends_a_block_under_a_wrapped_header) {
         CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
         CHECK_STR(errors, cases[i].errors);
     }
+    // Nor does a block with no '{' end where the last line of its header
+    // begins, in a body a '}' is missing from: any line right of its
+    // statement is the block's.
+    CHECK_STR(parse_src(&a,
+                        "f :: () {\n"
+                        "    if n >\n"
+                        "            0 1\n"
+                        "            g();\n"
+                        "          h();\n"
+                        "    y := 3;\n",
+                        &errors),
+              "(proc f (params) (block (if (error) (block (call g) (call h))) (var y _ (int 3))))\n");
+    CHECK_STR(errors, "3:15: expected '{', found integer literal\n7:1: expected '}', found end of file\n");
     arena_free(&a);
 }
 

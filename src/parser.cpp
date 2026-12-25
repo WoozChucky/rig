@@ -1585,11 +1585,11 @@ static bool nested_after_c_header(Parser *p, s64 i) {
 // line and the statement begins it, the block on one line (`if n > 2 return
 // 1; }`, `if n == }`). NO_BRACE when a ';' that isn't passed over is on the
 // line, a body's line ends with one, or with a '{' open that is no block's
-// (`if m; f( {`), or a '}' none of them opens is on the line of a statement
-// that doesn't begin it: the statement ends on its line, a '}' there
-// closing the block it's in (`push_context c;`, `f :: () { push_context c;
-// }`). The top level has no statement (p->statement is -1), so a '}' there
-// is never one's block's.
+// after one passed over (`if m; f( {`), or a '}' none of them opens is on
+// the line of a statement that doesn't begin it: the statement ends on its
+// line, a '}' there closing the block it's in (`push_context c;`, `f :: ()
+// { push_context c; }`). The top level has no statement (p->statement is
+// -1), so a '}' there is never one's block's.
 //
 // Up to `inits` ';'s may be passed over: no condition is followed by one,
 // so a ';' outside them, when what follows starts no statement
@@ -1623,6 +1623,7 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
     if (begins_line(p, failed)) return BRACE_MISSING;
     s64 open = 0;         // the groups and braces open, opened from `failed` on
     s64 braces = 0;       // those of them that are braces
+    bool passed = false;  // a ';' was passed over
     bool ended = false;   // a ';' came that isn't passed over: a statement of the block, or the header's own end
     bool nested = false;  // in a statement after C's header, whose '{' the next one on the line is
     s64 i = failed;
@@ -1644,6 +1645,7 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
                 (p->statement >= 0 ||
                  (!is_top_level_directive(&p->tokens[i + 1]) && declaration_after_stray_tokens(p, i + 1) < 0))) {
                 inits--;
+                passed = true;
             } else {
                 ended = true;
             }
@@ -1673,7 +1675,8 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
     // Token i begins the next line.
     if (!ended && braces == 0 && p->tokens[i].kind == TOKEN_LBRACE) return i;
     if (p->statement >= 0 && open == 0 && p->tokens[i - 1].kind == TOKEN_SEMICOLON) ended = true;
-    return ended || braces > 0 ? NO_BRACE : BRACE_MISSING;
+    if (p->statement >= 0 && passed && braces > 0) ended = true;
+    return ended ? NO_BRACE : BRACE_MISSING;
 }
 
 // After a statement's header failed at the next token, its error said:
@@ -1697,24 +1700,29 @@ static bool ends_in_a_group_left_open(Parser *p, s64 i);
 // `from`, failed at when that begins a line, or else the first of the next
 // line, when that line is right of the statement, which begins its own, and
 // is a statement (`if n > 2` then `return 1;`). -1 when it isn't known to be
-// one, or not a block's: after a '(' or a '[' the header left open or a
-// value's '==', where the line may go on with the header, as one with a '{'
-// before its ';' does (`while g(n) and` then `g(2) { n += 1; }`); in a
-// switch, whose value follows a #complete, or whose 'case' begins the line;
-// and before a '{', a block of its own (`if n == }`).
+// one, or not a block's: after a '(', a '[' or a literal's '{' the header
+// left open or a value's '==', where the line may go on with the header, as
+// one with a '{' before its ';' does (`while g(n) and` then `g(2) { n += 1;
+// }`); in a switch, whose value follows a #complete, or whose 'case' begins
+// the line; after a '}' on the header's line that nothing in it opens, the
+// block's own (`if n > 2 return 1; }`); and before a '{', a block of its own
+// (`if n == }`).
 static s64 block_without_brace(Parser *p, s64 from) {
     if (p->statement < 0 || !begins_line(p, p->statement)) return -1;
     if (is_directive(&p->tokens[from - 1], "complete")) return -1;  // the header's keyword at least is before it
     s64 groups = 0;  // the header's still open
+    s64 braces = 0;  // and its braces
     s64 i = from;
     for (; p->tokens[i].kind != TOKEN_EOF && (i < p->next || !begins_line(p, i)); i++) {
         Token_Kind kind = p->tokens[i].kind;
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) groups++;
         if ((kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) && groups > 0) groups--;
+        if (kind == TOKEN_LBRACE) braces++;
+        if (kind == TOKEN_RBRACE && --braces < 0) return -1;
     }
     Token_Kind first = p->tokens[i].kind;
     if (first == TOKEN_EOF || first == TOKEN_CASE || first == TOKEN_LBRACE || first == TOKEN_SEMICOLON) return -1;
-    bool block = groups == 0 && p->tokens[i].pos.col > p->tokens[p->statement].pos.col &&
+    bool block = groups == 0 && braces == 0 && p->tokens[i].pos.col > p->tokens[p->statement].pos.col &&
                  p->tokens[i - 1].kind != TOKEN_EQUAL_EQUAL &&
                  (starts_a_statement(p, i) || (line_is_a_statement(p, i) && ends_on_its_line(p, i)));
     return block ? i : -1;
@@ -3273,20 +3281,21 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // is the end itself (starts_declaration).
 //
 // A block whose '{' is missing (parse_block) has `left`, its statement's
-// column, 0 for any other: its '}' begins a line there or right of it, and
+// column, 0 for any other, which stands for its '{' line's too, wherever the
+// header's last line begins: its '}' begins a line there or right of it, and
 // one left of it closes the block around. An if's takes an else there from
 // what is in the block (p->unbraced_if); any other's statement takes none, so
 // the one around it is still the innermost.
 static Ast_Block *parse_block_rest(Parser *p, Token *open, s32 left = 0) {
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
-    s32 indent = brace_indent(p);
+    s32 indent = left > 0 ? left : brace_indent(p);
     s32 unbraced_if = p->unbraced_if;
     if (left == 0) {
         p->unbraced_if = 0;
     } else if (p->tokens[after_defers(p, p->statement)].kind == TOKEN_IF) {
         p->unbraced_if = left;
     }
-    parse_statements(p, block, false, indent, close_column(p, indent), 0, left);
+    parse_statements(p, block, false, indent, left > 0 ? left : close_column(p, indent), 0, left);
     p->unbraced_if = unbraced_if;
     // A block never closed ends at the token the top level resumes at,
     // which is the top level's, and one whose '}' is missing before an else
@@ -3819,11 +3828,11 @@ static void add_declared(Parser *p, Ast_Error *error, Token *name) {
 // x, `defer a, b := f();` a and b, and `x y := 2;` y: whatever the mistake
 // was, their uses then say nothing more. But no name in a for's header,
 // from the 'for' to the '{' of its loop's body: its iterator is the loop's
-// (`for i: 0..n` then `g(i);` then `}`, its '{' forgotten), and so is a
-// name written wrongly where it goes (`for v, i: a;`). Nor a field's name
-// (`a.b := 1;`), which declares nothing; nor a name in the block of a
-// header whose '{' is missing before token `missing` (-1 for none), which
-// statement_end takes as open there: what the block declares is its own.
+// (`for i: 0..n g(i);`, its braces forgotten), and so is a name written
+// wrongly where it goes (`for v, i: a;`). Nor a field's name (`a.b := 1;`),
+// which declares nothing; nor a name in the block of a header whose '{' is
+// missing before token `missing` (-1 for none), which statement_end takes as
+// open there: what the block declares is its own.
 static void declare_names(Parser *p, Ast_Error *error, s64 start, s64 end, s64 missing) {
     Open_Count open = {};
     bool header = false;  // in a for's header
