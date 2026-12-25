@@ -1,0 +1,12 @@
+tests/errors/broken_type_size.rig:6:11: error: expected ':', found identifier 'u32'
+        magic u32;
+              ^
+tests/errors/broken_type_size.rig:15:21: error: a foreign procedure can't take 'Nothing', a struct of size 0, which C has no way to pass
+    send_nothing :: (n: Nothing) #foreign libc;
+                        ^
+tests/errors/broken_type_size.rig:32:20: error: a value of type 'int' doesn't convert to 'string' implicitly
+        name: string = size_of(Packets);
+                       ^
+tests/errors/broken_type_size.rig:33:15: error: division by zero
+        none := 1 / size_of(Nothing);
+                  ^

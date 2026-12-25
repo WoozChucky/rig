@@ -1,0 +1,34 @@
+// A struct with a field given up for a syntax error may have any size
+// (issue #423), and so has what holds one. What needs that size says
+// nothing: C's rule against empty structs, a division, a count, an #if's
+// condition, a #run. Each mistake of its own is still said.
+Header :: struct {
+    magic u32;
+}
+
+Packet :: struct { header: Header; }
+Packets :: struct { all: [4]Packet; }
+Nothing :: struct {}
+
+send :: (p: Packet) #foreign libc;
+send_all :: (p: Packets) #foreign libc;
+send_nothing :: (n: Nothing) #foreign libc;
+
+SIZE :: size_of(Packet);
+buffer: [SIZE]u8;
+
+#if size_of(Packets) > 64 {
+    BIG :: true;
+} else {
+    SMALL :: true;
+}
+
+per_page :: () -> int { return 4096 / size_of(Packet); }
+PAGE :: #run per_page();
+
+main :: () {
+    count := buffer.count / size_of(Packet);
+    if BIG { count = PAGE; }
+    name: string = size_of(Packets);
+    none := 1 / size_of(Nothing);
+}
