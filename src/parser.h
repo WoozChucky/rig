@@ -612,24 +612,25 @@
 // for's named iterator, a broken statement's guessed names; the implicit
 // it and it_index span the 'for', having no text of their own. A statement
 // the parser gave up on (Ast_Error), and the declaration standing for it,
-// span the tokens skipped; a block never closed, or whose '}' was
-// forgotten, ends with its last statement, and a load or a library whose
-// ';' is missing ends at its string.
+// span the tokens skipped, to the end of the file when the last is a block
+// comment never closed; a block never closed, or whose '}' was forgotten,
+// ends with its last statement, and a load or a library whose ';' is missing
+// ends at its string.
 //
 // Errors read "expected ';', found '}'". After one outside a body (a body's
 // is below), the parser keeps what it can of the declaration, its name, as a
 // broken entry (Ast_Proc.is_broken; the name only where the tokens still look
 // like a declaration of it, as in `greet () {`, `greet := () {`, `counter :
-// int = 1 2;` or C's `counter int = 0;`), skips to the next declaration (an
-// identifier at the start of a line, followed by '::', outside the braces of
-// the body it gave up in, or a procedure's, `name :: (`, in column 1; a
-// global variable's name in column 1, followed by ':' or ':=', outside any
-// braces or parameter list; or a #load, a #run, an #if or a #scope_ directive
-// starting a line outside any braces) and goes on. Stray tokens in front of a
-// declaration's name (`*greet :: () {}`) are reported and skipped, and the
-// declaration after them is parsed whole; so is a declaration later on the
-// line of a global that failed (`counter : int = 1 2; f :: () {}`), the
-// global keeping its name.
+// int = 1 2;`, C's `counter int = 0;` or `Box x :: struct {`), skips to the
+// next declaration (an identifier at the start of a line, followed by '::',
+// outside the braces of the body it gave up in, or a procedure's, `name ::
+// (`, in column 1; a global variable's name in column 1, followed by ':' or
+// ':=', outside any braces or parameter list; or a #load, a #run, an #if or
+// a #scope_ directive starting a line outside any braces) and goes on.
+// Stray tokens in front of a declaration's name (`*greet :: () {}`) are
+// reported and skipped, and the declaration after them is parsed whole; so
+// is a declaration later on the line of a global that failed (`counter :
+// int = 1 2; f :: () {}`), the global keeping its name.
 //
 // A body never closed ends at the end of the file or at a procedure's, a
 // struct's or a library's declaration in column 1 (`name :: (`, `Name ::
@@ -641,7 +642,9 @@
 // 5;`) is a local constant, as an indented one is, a procedure type's alias
 // (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
 // too, and at any #run or #if in column 1 (an #if whose struct has its '}'
-// after it is among the fields instead). The body is then taken to end
+// after it is among the fields instead); with its '}' after the
+// declaration there all the same, the rest of the struct is passed over
+// after that declaration. The body is then taken to end
 // before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a
 // #run or an #if) right before that point, at its own level: "expected '}'"
 // is reported at the first of them, and the top level resumes there, so
@@ -741,12 +744,15 @@
 // an else follows it. An else with
 // neither an 'if' nor a '{' after it is an arm whose 'if' was forgotten,
 // and an if whose '{' a 'case' follows a switch whose '==' was ("expected
-// '=='"). A header whose '{' is missing is given up with the lines right
-// of it and a '}' at its column, a switch's cases too, as its block; on
-// the header's own line, a '}' is its block's when the statement begins
-// the line; an if's elses go with it. An else where a statement starts in an
-// if's or an #if's block, followed by a '{', an 'if' or an '#if' or ending
-// its line with a '{', ends the blocks up to that of the if it can be the
+// '=='"). A header whose '{' is missing takes the lines right of it and a
+// '}' at its column as its block, read as any when the next line is a
+// statement and the header a statement's of its own line, but not a body's
+// #if's or a switch's, nor one with a '(' left open. Otherwise it's given
+// up with those lines, a switch's cases too; on the header's own line, a
+// '}' is its block's when the statement begins the line; an if's elses go
+// with it. An else where a statement starts in an if's or an #if's block,
+// followed by a '{', an 'if' or an '#if' or ending its line with a '{',
+// ends the blocks up to that of the if it can be the
 // else of, "expected '}'", their '}' forgotten, when the '}'s after it are
 // too few to close them (for one that is a case's own statement, to close
 // the if's block around the switch and those around that: a switch takes no

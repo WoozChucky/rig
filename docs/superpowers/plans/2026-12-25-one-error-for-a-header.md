@@ -95,7 +95,8 @@
 2. **The next line must look like a block.** `block_without_brace` says no when:
    - the statement doesn't begin its line, or the next line isn't right of it: nothing says whose the lines are;
    - a `(` or a `[` is left open: the header may go on there;
-   - the next line starts with `case`, or the header ends with `==`: a switch, read by other code;
+   - the next line starts with `case`, or the header ends with `==` or its value follows a `#complete`: a switch, read by other code;
+   - the next line starts with a `{`: a block of its own, after a header whose `}` is on its line;
    - the next line isn't a statement (`starts_a_statement`, `line_is_a_statement`).
 
    Then the header is given up with the lines right of it, as on main.
@@ -200,6 +201,7 @@
 ```cpp
 static s64 block_without_brace(Parser *p, s64 from) {
     if (p->statement < 0 || !begins_line(p, p->statement)) return -1;
+    if (is_directive(&p->tokens[from - 1], "complete")) return -1;  // the header's keyword at least is before it
     s64 groups = 0;  // the header's still open
     s64 i = from;
     for (; p->tokens[i].kind != TOKEN_EOF && (i < p->next || !begins_line(p, i)); i++) {
@@ -207,9 +209,9 @@ static s64 block_without_brace(Parser *p, s64 from) {
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) groups++;
         if ((kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) && groups > 0) groups--;
     }
-    if (p->tokens[i].kind == TOKEN_EOF) return -1;
+    Token_Kind first = p->tokens[i].kind;
+    if (first == TOKEN_EOF || first == TOKEN_CASE || first == TOKEN_LBRACE || first == TOKEN_SEMICOLON) return -1;
     bool block = groups == 0 && p->tokens[i].pos.col > p->tokens[p->statement].pos.col &&
-                 p->tokens[i].kind != TOKEN_CASE && p->tokens[i].kind != TOKEN_SEMICOLON &&
                  p->tokens[i - 1].kind != TOKEN_EQUAL_EQUAL &&
                  (starts_a_statement(p, i) || line_is_a_statement(p, i));
     return block ? i : -1;
@@ -218,7 +220,7 @@ static s64 block_without_brace(Parser *p, s64 from) {
 
   `skip_to_header_brace` asks `block_without_brace` when `brace == BRACE_MISSING`, before it gives the statement up, and with an answer sets `p->block_at = brace = block`. `line_is_a_statement` is defined further down, so it needs a declaration before `block_without_brace`. `Parser.block_at` is a new field, -1 with none, set in `parse_into` too. `reach_header_brace` returns true when `p->next == p->block_at`.
 
-  `declare_header_names` looks for the header's first `;` or `{` and relied on finding one. Both its loops now stop at `p->next`, where the block begins.
+  `declare_header_names` looks for the header's first `;` or `{` and relied on finding one. Both its loops now stop at `p->next`, where the block begins. So do the names `recover_for_header` reads after the header's first (`for i: n` then `g(n);`, `for v,` then `a, b = f();`), which the prototype took from the block.
 - [ ] **Step 5: Read it.** `parse_block`:
 
 ```cpp
@@ -412,7 +414,7 @@ static bool comment_never_closed(Token *t) {
 
 2. After "any `#run` in column 1 ends a struct's fields or an enum's members, which can't hold one.", add:
 
-   > When a type's `}` follows the declaration in column 1 that ended it after all, in the column of the line the type begins on and with no other line in column 1 between them, the declaration is read and the rest of the type passed over.
+   > When a type's `}` follows the declaration in column 1 that ended it after all, in the column of the line the type begins on and with no other line in column 1 between them but a brace's, the declaration is read and the rest of the type passed over.
 
 3. After "any other line at or left of it ends it, its block's `}` forgotten too.", add:
 

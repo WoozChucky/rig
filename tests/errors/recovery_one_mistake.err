@@ -1,0 +1,30 @@
+tests/errors/recovery_one_mistake.rig:8:10: error: 'if' takes only a condition; declare 'x' before it
+        if x := next(); x > 0
+             ^
+tests/errors/recovery_one_mistake.rig:10:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            b: int = "checked";
+                     ^
+tests/errors/recovery_one_mistake.rig:12:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            c: int = "checked";
+                     ^
+tests/errors/recovery_one_mistake.rig:17:9: error: expected '{', found identifier 'e'
+            e: int = "checked";
+            ^
+tests/errors/recovery_one_mistake.rig:17:18: error: a value of type 'string' doesn't convert to 'int' implicitly
+            e: int = "checked";
+                     ^
+tests/errors/recovery_one_mistake.rig:19:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        f: int = "checked";
+                 ^
+tests/errors/recovery_one_mistake.rig:24:1: error: expected '}', found identifier 'pasted'
+    pasted :: () -> int {
+    ^
+tests/errors/recovery_one_mistake.rig:25:12: error: a value of type 'string' doesn't convert to 'int' implicitly
+        return "checked";
+               ^
+tests/errors/recovery_one_mistake.rig:30:5: error: expected '::', found identifier 'x'
+    Box x :: struct { n: int; }
+        ^
+tests/errors/recovery_one_mistake.rig:34:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        g: int = "checked";
+                 ^
