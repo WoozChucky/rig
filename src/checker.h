@@ -1247,7 +1247,8 @@
 //   members are read in a switch"), each at the type, checked where the
 //   field's type is made (checker.cpp's lay_out, make_late_field); a
 //   refused one is an ordinary field. One whose type is unknown, an error
-//   said or a declaration given up on or missing, stays a using field: it
+//   said or a declaration given up on or missing, stays a using field when a
+//   name, an instance or one pointer to either is written, not [2]Gone: it
 //   may have a field of any name, so a member found nowhere past it says
 //   nothing (check_find_member's -2), and be any struct, so a pointer that
 //   may convert through it says nothing either (might_hold_base). A tagged
@@ -1958,9 +1959,10 @@
 //   chosen for x and e, a #symmetric one swapped too, its result of x's
 //   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
 //   x's type. With neither, the built-in operator says what it says. One
-//   decided with neither call, its operator's mistake said or its
-//   declaration failed, is unserved (Ast_Assign.unserved): it has no code,
-//   and a #run that reaches it doesn't run (check_run.cpp).
+//   decided with neither call, its operator's mistake said, or its
+//   declaration failed or maybe one the program lacks, is unserved
+//   (Ast_Assign.unserved): it has no code, and a #run that reaches it
+//   doesn't run (check_run.cpp).
 // - A generic operator, its parameters' types declaring $T or $N, as in
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing

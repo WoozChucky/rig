@@ -50,7 +50,7 @@
 ## Decisions
 
 1. **All five issues are in.** Four ask one question. #382 is smaller: the switch has no type, so no member can be of the wrong kind.
-2. **An unknown `using` keeps `is_using`, with a null type.** Member lookup, `using` parameters and pointer conversion read that one state. A second flag was not needed.
+2. **An unknown `using` keeps `is_using`, with a null type.** Member lookup, `using` parameters and pointer conversion read that one state. A second flag was not needed. Only a name, an instance or one pointer to either does: `using a: [2]Gone` can't take a `using`, whatever `Gone` is, so it becomes an ordinary field.
 3. **What is found still wins.** A field at any depth, a global or a procedure found by a name is what the name means, even past an unknown `using`. So calls of known procedures in a `using` body stay checked. The other choice, giving every such name no type, would silence most of a body.
 4. **`-2` from `check_find_member`** means "not found, but an unknown `using` was on the way". Only the callers that say "not found" tell it from 0. A literal's field name (`B.{x = 1}`) isn't one of them: a literal can't name a field reached through `using`, so that error stays.
 5. **An unknown name in a `using` body sets `lost_a_local`**, which already means "a name declared nowhere may exist". In a default value it is still reported (fact 8).
@@ -65,6 +65,7 @@
 - **A struct's size leaves out a field of unknown type.** `B :: struct { x int; }`, `S :: struct { b: B; }`: `10 / size_of(S)` is `division by zero`, `#if size_of(S) > 0` takes the wrong branch, and a foreign procedure that takes an `S` is refused as of size 0. This is another question ("how big?"), it is so on main, and it needs its own issue.
 - **A declaration given up on with no name** (`Box x :: struct { ... }`) hides only a missing `main`, as on main. Uses of `Box` are `unknown type 'Box'`.
 - **A guess can be wrong when the name exists elsewhere.** With `using a1: A; using c1: C;`, `A` broken, `b.x` is `C`'s `x`, even if `A` has one too. An error about its type may then follow.
+- **An alias hides what is written behind it.** `W :: [2]Gone;`, `using a: W;`: `W` has no type, and only its name is written, so `a` counts as unknown, though no `Gone` could make it a struct.
 - **A broken operator beside a whole one of the same token:** a use takes the whole one, and may say what is wrong with that.
 - **Real errors now hidden until the first mistake is fixed:** a misspelt name in the body of a procedure with a `using` parameter of unknown type; a misspelt field of a struct with such a `using`; an operator nobody declared, on a struct or an enum, while a file is missing; any unknown name while a comment isn't closed.
 - **`lost_a_file` still hides unknown names in every scope**, so a file missing in a module that is imported by name also hides a typo in the program, as on main.

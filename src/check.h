@@ -459,8 +459,10 @@ s64 check_default_places(Checker *c, Ast_Proc *proc, const bool *settled);
 // (one holding a pointer or a view, checker.cpp's lay_out) is made here if
 // it isn't yet, as a literal or a field access in a global's value or an
 // array's count, checked in the pass before every layout is done, needs it
-// before resolve_late_fields gets to it. Anything else's already is.
-void check_late_field(Checker *c, Type *t, s32 index);
+// before resolve_late_fields gets to it. Anything else's already is. False
+// when it can't be made yet, t's layout still under way in a body one of
+// its counts runs: its type is null then, but no error.
+bool check_late_field(Checker *c, Type *t, s32 index);
 
 // The parts c->unsized_c_parts holds whose layouts are known now, and with
 // `finish`, every one, each laid out first (check_layout): those of size 0,
@@ -712,8 +714,10 @@ Type *check_operand(Checker *c, Ast *e);
 // copy's, and a literal without its type is reported, as check_default_type
 // reports it. A pointer whose struct holds to's two ways through using
 // fields (spec 3.21) is reported here (check_base_conversion), its type
-// cleared, and counted as converting too. True also when either type is
-// unknown (null): the error was reported already.
+// cleared, and counted as converting too. So is one that might convert if a
+// using field's type were known (might_hold_base), its type cleared too, but
+// with nothing reported here: that type's own error was. True also when
+// either type is unknown (null): the error was reported already.
 bool check_convert(Checker *c, Ast *e, Type *to);
 
 // "a value of type 'A' doesn't convert to 'B' implicitly", at the value.
@@ -1131,11 +1135,12 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 // member's name, a .NAME, a literal's field names. Every branch of an #if,
 // along an else-#if chain too, is walked. With a using parameter no unknown
 // identifier is said, a field of T's maybe; nor after a #load or a
-// top-level #if's condition failed (Checker.lost_a_file). Run once, in
-// check()'s pass over the bodies in the generic's turn, or earlier for the
-// first of its instances' bodies checked (Ast_Proc.body_resolve says it's
-// done): a mistake sets the generic's had_errors, so it makes no instance
-// after, and the bodies of those made before aren't checked.
+// top-level #if's condition failed, or when a block comment is never closed
+// (Checker.lost_a_file). Run once, in check()'s pass over the bodies in the
+// generic's turn, or earlier for the first of its instances' bodies checked
+// (Ast_Proc.body_resolve says it's done): a mistake sets the generic's
+// had_errors, so it makes no instance after, and the bodies of those made
+// before aren't checked.
 void check_generic_names(Checker *c, Ast_Proc *generic);
 
 // In editor mode (Ast_File.editor), in check() after every instance's

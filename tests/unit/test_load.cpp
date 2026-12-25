@@ -1495,8 +1495,9 @@ static Ast_File *load_main_importing(Arena *a, Diagnostics *d, String dir, const
 TEST(load_failure_loses_a_scopes_file) {
     // The scope that lacks declarations of its own says so too
     // (Ast_Scope.lost_a_file): the program's, or a module's, whose #load
-    // failed, or was no #load the loader could follow, or whose #if's
-    // condition failed or was given up, or whose block comment is never
+    // failed, or was no #load the loader could follow, or was skipped with a
+    // broken statement or header, or whose #if's condition failed, was given
+    // up or has a branch never closed, or whose block comment is never
     // closed; each of two that name one unreadable file. A failed #import,
     // or one the parser lost, leaves its scope whole, the module's names
     // being its own.
@@ -1520,6 +1521,10 @@ TEST(load_failure_loses_a_scopes_file) {
         {"#import \"Whole\";\n#load;\n", true, false},
         {"#import \"Whole\";\nf :: () { #load \"gone.rig\"; }\n", true, false},
         {"#import \"Whole\";\n#if x :: 1 { y :: 2; }\n", true, false},
+        {"#import \"Whole\";\n#if true {\n    A :: 1;\nelse {\n    B :: 2;\n}\n", true, false},
+        {"#import \"Whole\";\nf :: () { if x y #load \"a.rig\"; { } }\n", true, false},
+        {"#import \"Whole\";\nf :: () { x = = #load \"a.rig\"; }\n", true, false},
+        {"#import \"Whole\";\nf :: () { x = = #import \"Nope\"; }\n", false, false},
         {"#import \"Whole\";\n#import \"Nope\";\n", false, false},
         {"#import \"Whole\";\n#load \"gone.rig\";\n", true, false},
         {"#import \"Whole\";\n#if nope { x :: 1; }\n", true, false},

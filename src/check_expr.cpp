@@ -1211,12 +1211,12 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // unknown either: it's said to be a type, as a struct's name is
 // (report_type_as_value), or, being called, "'s64' isn't a procedure, so
 // it can't be called". Any other name is nothing to report when a #load
-// or a top-level #if's condition failed: the missing file, or the branches
-// never decided, may declare it (Checker.lost_a_file); nor after a failed
-// #if in the body, or a broken statement that may have been one: a branch
-// may declare it (Checker.lost_a_local), as may a using parameter whose
-// type is unknown, though not in a default value, which can't name its
-// fields (spec 7.2).
+// or a top-level #if's condition failed, or a block comment is never
+// closed: the missing file, the branches never decided or the comment may
+// declare it (Checker.lost_a_file); nor after a failed #if in the body, or
+// a broken statement that may have been one: a branch may declare it
+// (Checker.lost_a_local), as may a using parameter whose type is unknown,
+// though not in a default value, which can't name its fields (spec 7.2).
 // A decider, which knows only the base, says first whether a top-level #if's
 // branch declares it (check_in_a_branch); not for a built-in type's name,
 // which means the built-in type, whatever a branch declares.
@@ -2551,12 +2551,14 @@ static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 co
 // Whether what the program lacks (Checker.lost_a_file) may declare an
 // operator for one of a use's `count` operands: for a type of the program's
 // own files, only what they lack themselves (lost_declarations), as no
-// module sees their names; for a module's type, anything.
+// module sees their names; for a module's type, or the predeclared
+// Operating_System, which every module sees, anything.
 static bool lost_operand_operator(Checker *c, Ast **operands, s64 count) {
     for (s64 i = 0; c->lost_a_file && i < count; i++) {
         Type *t = operands[i]->type;
         if (!type_takes_operators(t)) continue;
         Ast *decl = t->kind == TYPE_ENUM ? (Ast *)t->enum_decl : (Ast *)t->decl;
+        if (decl == (Ast *)c->file->operating_system) return true;
         if (check_scope_of(c, decl->pos.file) != 0 || lost_declarations(c, 0)) return true;
     }
     return false;
@@ -2954,7 +2956,8 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
 // only 64-bit integers cast to pointers), a pointer to a struct holding the
 // other's two ways is said at it (check_base_conversion), and two pointers
 // that don't convert "mismatched types '*int' and '*u8' for '=='; cast one
-// of them".
+// of them". Null too, with nothing reported, for two that might convert if a
+// using field's type were known (might_hold_base).
 static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *right, const char *op) {
     if (left == &type_null && right == &type_null) {
         report_null_without_a_type(c, b->left);
@@ -4615,7 +4618,8 @@ static Using_Reach using_reach(Checker *c, Type *t, String name) {
 // the walk looks into it is then known (using_reach), and returned. It
 // isn't searched (its step's type left null, and REACH_NONE) when the
 // field's type is unknown (an error, a circle, a declaration given up on or
-// missing), which may hold any name (*lost), nor when field_walk_needed
+// missing), which may hold any name (*lost), or can't be made yet, its
+// struct still under way, which is no error; nor when field_walk_needed
 // says so, nor when its declaration can't hold the name: a name found
 // nowhere, a global or a procedure a using body names, reaches every
 // depth, and would lay out every struct the walk reaches. The struct
@@ -4625,10 +4629,10 @@ static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String n
     if (w->list[at].outer >= 0) {
         Type *outer = w->list[w->list[at].outer].type;
         s32 index = w->list[at].field;
-        check_late_field(c, outer, index);
+        bool made = check_late_field(c, outer, index);
         Type_Field *field = &outer->fields[index];
         held = nullptr;
-        if (field->is_using && !field->type) *lost = true;
+        if (made && field->is_using && !field->type) *lost = true;
         if (field->is_using && field->type) held = type_is_pointer(field->type) ? field->type->pointee : field->type;
         if (held && !field_walk_needed(w, held, w->list[at].depth)) held = nullptr;
     }
