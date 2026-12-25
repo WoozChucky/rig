@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built and tested against main at 89e2b0eb. It isn't in the repository. The code below is its code.
+**Prototype:** the whole change, tests and spec included, was built and tested against main at 89e2b0eb. It isn't in the repository. The code below is its code. It applies to 75aa601a (#437), this branch's base, as it is, and both suites pass with it there (Windows, debug), as each task's tests do with that task's code and those before it.
 
 ## Global Constraints
 
@@ -20,7 +20,7 @@
 - A build never succeeds after a mistake: a name is only ever kept silently after an error was said.
 - Comments are full sentences, wrapped like their neighbours.
 
-## Facts (main at 89e2b0eb)
+## Facts (main at 89e2b0eb; 1 to 5 and 7 hold at 75aa601a)
 
 1. **All three reproduce.** Errors in all, uses included:
 
@@ -38,7 +38,7 @@
 2. **Main says one error for a run of C declarations, not one each.** The skipping passes over the second and the third, so their names are lost with no error of theirs. To keep them the recovery must resume at each, and each then says its own error. That is right: each is a mistake to fix.
 3. **A constant, a global, an `#import` and a `#run g();` in column 1 in a closed body are no new problem.** The first two are valid locals, the third is one error already, and so is the last. Only when they're next to a declaration a body can't hold are they taken with it.
 4. **The `}`s to come aren't enough to tell a closed body.** A `}` too many further on hides a missing one. What tells is where the `}` that would close it is: with no other line in column 1 before it but a brace's, and in the column of the line the procedure begins on. That is the rule types have since #403.
-5. **Names declared twice elsewhere.** Parameters, results, locals, operators, a union's and a tagged union's members, a generic struct's parameters and a second `using` of a name give no false second error on main. A literal in order does, of a struct, a generic struct or an anonymous member; and so does an enum's member declared twice, `if #complete` saying that it has no case. A literal by name goes to the first field of that name, whose type is known, so what it says is sure.
+5. **Names declared twice elsewhere.** Parameters, results, locals, operators, a union's and a tagged union's members, a generic struct's parameters and a second `using` of a name give no false second error on main. Nor does a literal of a generic struct with a field declared twice: a use after the mistake makes no instance, so nothing is said of it, a real mistake neither (`check_generic_fields`, `src/check_generic.cpp`). A literal in order does, of a struct or an anonymous member; and so does an enum's member declared twice, `if #complete` saying that it has no case. A literal by name goes to the first field of that name, whose type is known, so what it says is sure.
 6. **Compared with main**, on programs with a mistake of these kinds put in and real errors planted in most:
 
    | One mistake | Programs | False errors past the first, main | Prototype | Real errors only the prototype shows | Only main shows |
@@ -57,7 +57,7 @@
    - **With two:** 32 of 19,993 programs lose 47 real errors (0.16%), and 102 give more false errors, mostly the second mistake's own, which main hid.
    - **What is left** for pastes is mostly in files whose bodies' `}` is indented as their statements are, where nothing tells that the `}` is the body's. In the repository's bodies the 405 are names the test's own text used that those files don't have.
    - None made the compiler crash or hang. In a sample of 1,500, and the same 1,500 cut short at a random byte, no `rig build` tried (300) succeeded and no range in the names index was wrong.
-7. **Every `.rig` file in the repository** gives the same output with `rig check`. With the untrusted `rig lsp-check` five files, all with syntax errors, have the same errors and one more name in their index, such as the `int` of `counter int = 0;`: a guess.
+7. **Every `.rig` file in the repository** gives the same output with `rig check`. With the untrusted `rig lsp-check` five files, all with syntax errors, have the same errors and an index that differs: four have one more name, such as the `int` of `counter int = 0;`, a guess; and in `recovery_one_mistake.rig` the range of `Table`, a type with a procedure pasted into it, now ends at its `}`, not where the procedure begins. Compare with a compiler whose `modules` are the same directory: messages and the index hold its path.
 8. **Time**, `rig check` in seconds, release build, median of 3:
 
    | 10,000 of | Main | Prototype |
@@ -203,7 +203,7 @@ TEST(a_name_declared_twice_is_one_error) {
 ### Task 2: A declaration written as in C (#427)
 
 **Files:**
-- Modify: `src/parser.cpp`, `src/parser.h`, `src/ast.h`, `src/checker.cpp`, `src/check.h`, `src/check_generic.cpp`
+- Modify: `src/parser.cpp`, `src/checker.cpp`, `src/check.h`, `src/check_generic.cpp`
 - Test: `tests/unit/test_parser.cpp`, `tests/unit/test_checker.cpp`
 
 - [ ] **Step 1: Write the tests.** In `tests/unit/test_parser.cpp`, before `a_declaration_in_column_1_inside_a_type`, with the helper it needs:
@@ -291,7 +291,7 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
 | `int d[3];` | `(block (error (declares int) (declares d)))` | `2:9: expected ';', found identifier 'd'` |
 
   Two dumps of today change: in `a_broken_global_keeps_its_name`, `counter int = 0; y: int = 3;` gives `(broken counter)\n(broken int)\n(var y int (int 3))\n`; in `body_recovery_gives_up_a_header_missing_its_keyword`, `(block (error (declares foo)))` becomes `(block (error (declares foo) (declares bar)))`.
-- [ ] **Step 2: Run them:** `bin/unit-tests a_declaration_written`, `a_pointer_declared` and `body_recovery`. Expected on main's code: all three fail, the first with `unknown type 'Box'` and `unknown identifier 'counter'` among its errors.
+- [ ] **Step 2: Run them:** `bin/unit-tests a_declaration_written`, `a_pointer_declared`, `body_recovery` and `a_broken_global`. Expected on main's code: all four fail, the first with `unknown type 'Box'` and `unknown identifier 'counter'` among its errors.
 - [ ] **Step 3: The words of a declaration**, before `looks_declared`, `after_words` and `starts_foreign_declaration` also declared at the top with the other recovery functions:
 
 ```cpp
@@ -453,10 +453,10 @@ static void check_statement(Checker *c, Ast *statement) {
 ### Task 3: A declaration in column 1 inside a body or a type (#428)
 
 **Files:**
-- Modify: `src/parser.cpp`, `src/parser.h`
+- Modify: `src/parser.cpp`
 - Test: `tests/unit/test_parser.cpp`
 
-- [ ] **Step 1: Write the tests:**
+- [ ] **Step 1: Write the tests**, the first right before `a_declaration_in_column_1_inside_a_type`, after Task 2's `count_lines`:
 
 ```cpp
 TEST(a_declaration_in_column_1_inside_a_body) {
@@ -546,7 +546,7 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     s64 pasted_end;
 ```
 
-- [ ] **Step 4: Find them, and the `}`**, after `only_names_before`:
+- [ ] **Step 4: Find them, and the `}`**, after `only_names_before`, in the place of today's `closed_type_end`; `pasted_in_body` and `closed_type_end` are also declared at the top with the other recovery functions, as Steps 5 and 6 use them before it:
 
 ```cpp
 // The token after the declarations in column 1 that begin at token `from`,
@@ -682,7 +682,7 @@ static s64 closed_type_end(Parser *p, s64 start) {
         p->resume = -1;
 ```
 
-  And:
+  And `parse_top_level_declaration` becomes:
 
 ```cpp
 // The next declaration (read_top_level_declaration), then those pasted in
@@ -733,7 +733,7 @@ static bool pasted_field(Parser *p, Ast_Struct *s, s64 start) {
 
 **Files:**
 - Create: `tests/errors/recovery_c_and_pasted.rig`, `tests/errors/recovery_c_and_pasted.err`
-- Modify: `docs/rig-spec.md`, and the comments that describe recovery: the head of `src/parser.cpp`, `parse_block_rest`, `skip_to_next_declaration`, `looks_declared`, `recover_statement`, `resume_after_stray_tokens`, `src/parser.h`'s account of it, `Ast_Proc.is_guess` in `src/ast.h`
+- Modify: `docs/rig-spec.md`, and the comments that describe recovery: the head of `src/parser.cpp`, `parse_block_rest`, `skip_to_next_declaration`, `looks_declared`, `recover_statement`, `resume_after_stray_tokens`, `read_top_level_declaration`'s at a struct never closed, `src/parser.h`'s account of it, `Ast_Proc.is_guess` in `src/ast.h`
 
 - [ ] **Step 1: Write the test.** `recovery_c_and_pasted.rig`:
 
@@ -823,8 +823,8 @@ tests/errors/recovery_c_and_pasted.rig:37:14: error: a value of type 'string' do
 ```
 
   Main gives 18 errors, and only two of the four `"checked"`.
-- [ ] **Step 2: The spec's text**, below.
-- [ ] **Step 3: Run both suites:** `bin/unit-tests` and `bin/run-tests`, debug and release. Expected: no failure.
+- [ ] **Step 2: The spec's text**, below, and the comments listed above.
+- [ ] **Step 3: Run both suites:** `bin/unit-tests` and `bin/run-tests`, debug and release, on Windows and Linux. Expected: no failure.
 - [ ] **Step 4: Compare with main:** every `.rig` file in the repository gives the same `rig check` output.
 
 ## The spec's text (9.2)
