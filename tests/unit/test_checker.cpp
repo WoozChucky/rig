@@ -13175,6 +13175,134 @@ TEST(a_size_over_an_alias_is_known) {
     arena_free(&a);
 }
 
+TEST(an_enum_over_an_alias_is_over_its_type) {
+    // The name after enum may be an alias of an integer type, and the enum
+    // is then over that type, as its members' range, a cast to it and its
+    // sizes say (issue #434): never over int.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Byte :: u8;\n"
+                           "E :: enum Byte { A; B :: 300; C :: 255; D; }\n"
+                           "Look :: enum_flags Bits { A :: 128; B; }\n"
+                           "Bits :: Later;\n"
+                           "Later :: u8;\n"
+                           "Low :: enum Tiny { A :: -128; B :: -129; }\n"
+                           "Tiny :: #type s8;\n"
+                           "K :: cast(E) 256;\n"
+                           "main :: () { n := 1 / (size_of([2]Low) - 2); }\n"),
+              "2:26: 300 doesn't fit in 'u8'\n"
+              "2:41: 256 doesn't fit in 'u8'\n"
+              "3:37: 256 doesn't fit in 'u8'\n"
+              "6:36: -129 doesn't fit in 's8'\n"
+              "8:6: 256 doesn't fit in 'E'\n"
+              "9:21: division by zero\n");
+    arena_free(&a);
+}
+
+TEST(an_enums_alias_is_known_before_its_size_is_read) {
+    // Whatever reads the enum's size first, before the enum's own turn and
+    // the alias's, reads the alias's type's: each N is 0.
+    static const char *const uses[] = {
+        "N :: size_of(E) - 1;",
+        "N :: size_of([3]E) - 3;",
+        "S :: struct { a: u8; e: E; b: u8; } N :: size_of(S) - 3;",
+        "S :: struct { h: H; b: u8; } H :: [2]Mine; Mine :: E; N :: size_of(S) - 3;",
+        "S :: union #tagged { e: E; none: void; } N :: size_of(S) - 2;",
+        "Box :: struct (T: Type) { v: T; b: u8; } N :: size_of(Box(E)) - 2;",
+        "N :: cast(int) cast,trunc(E) 300 - 44;",
+        "N :: cast(int) ~F.A - 254;",
+        "f :: (p: *E) -> int { q := p + 1; return cast(int) q - cast(int) p; } N :: #run f(null) - 1;",
+        "f :: (p: *E) -> int { a := E.[p.*]; return size_of([1]E) + a.count; }\n"
+        "g :: () -> int { e: E; return f(*e); } N :: #run g() - 2;",
+        "f :: (p: *$T) -> int { a: [2]T; return size_of([2]T); }\n"
+        "g :: (p: *E) -> int { return f(p); } N :: #run g(null) - 2;",
+        // An array only a view names, []E's literal and ..E's arguments,
+        // which name E as behind a pointer.
+        "f :: (v: []E) -> int { return v.count; }\n"
+        "g :: () -> int { p: *E; if p != null { return f(.[p.*]); } return 1; } N :: #run g() + size_of([1]E) - 2;",
+        "f :: (v: ..E) -> int { return v.count; }\n"
+        "g :: () -> int { p: *E; if p != null { return f(p.*); } return 1; } N :: #run g() + size_of([1]E) - 2;",
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof uses / sizeof *uses); i++) {
+        CHECK_STR(check_with_preload(&a, string_cstr(&a, string_printf(&a,
+                                                                       "main :: () { n := 1 / N; }\n"
+                                                                       "%s\n"
+                                                                       "E :: enum Byte { A; B; }\n"
+                                                                       "F :: enum_flags Byte { A; B; }\n"
+                                                                       "Byte :: Octet;\n"
+                                                                       "Octet :: u8;\n",
+                                                                       uses[i]))),
+                  "1:21: division by zero\n");
+    }
+    arena_free(&a);
+}
+
+TEST(a_top_level_if_reads_an_enum_over_an_alias) {
+    // The decider and the checker have one answer for the enum's integer
+    // type. An alias a top-level #if declares can't decide another (spec
+    // 4.9), wherever the enum's size or range would have: K, folded at an
+    // int's width, would be 300 in a program where E is a u8's.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "S :: struct { e: E; h: H; }\n"
+                           "H :: [3]E;\n"
+                           "E :: enum Byte { A; B; }\n"
+                           "Byte :: u8;\n"
+                           "K :: cast(int) cast,trunc(E) 300;\n"
+                           "#if size_of(S) == 4 && size_of(E) == 1 && K == 44 { yes :: () {} }\n"
+                           "main :: () { yes(); n := 1 / (size_of(S) - 4); }\n",
+                           SYSTEM_WINDOWS),
+              "7:28: division by zero\n");
+    static const char *const conditions[] = {
+        "#if size_of(E) == 8", "#if xs.count == 3", "K :: cast(int) cast,trunc(E) 300; #if K == 300",
+        "#if E.B == .B", "S :: struct { e: E; } #if size_of(S) == 8",
+    };
+    for (s64 i = 0; i < (s64)(sizeof conditions / sizeof *conditions); i++) {
+        CHECK_STR(check_loaded(&a,
+                               string_cstr(&a, string_printf(&a,
+                                                             "E :: enum Word { A; B; }\n"
+                                                             "xs: [3]E;\n"
+                                                             "%s { Word :: u8; }\n"
+                                                             "main :: () { }\n",
+                                                             conditions[i])),
+                               SYSTEM_WINDOWS),
+                  "1:11: 'Word' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    }
+    // One that only points at the enum needs nothing of it.
+    CHECK_STR(check_loaded(&a,
+                           "E :: enum Word { A; B; }\n"
+                           "P :: struct { p: *E; v: []E; }\n"
+                           "#if size_of(P) == 24 && size_of(*E) == 8 { Word :: u8; }\n"
+                           "main :: () { n := 1 / (size_of([2]E) - 2); }\n",
+                           SYSTEM_WINDOWS),
+              "4:21: division by zero\n");
+    arena_free(&a);
+}
+
+TEST(an_enums_type_in_a_circle) {
+    // An alias that needs the enum it's the type of ends in an error,
+    // whichever is reached first.
+    static const char *const circles[][2] = {
+        {"Bytes :: [size_of(E)]u8; E :: enum Bytes { A; }", "1:1: 'Bytes' is defined in terms of itself\n"},
+        {"E :: enum Bytes { A; } Bytes :: [size_of(E)]u8;",
+         "1:11: an enum's type must be an integer type, not '[8]u8'\n"},
+        {"Two :: [2]E; E :: enum Two { A; }", "1:1: 'Two' is defined in terms of itself\n"},
+        {"S :: struct { e: E; } E :: enum S { A; }", "1:33: an enum's type must be an integer type, not 'S'\n"},
+        {"A :: B; B :: A; E :: enum B { X; }", "1:1: 'A' is defined in terms of itself\n"},
+        {"E :: enum E { A; } F :: enum G { A; } G :: enum F { A; }",
+         "1:11: an enum's type must be an integer type, not 'E'\n"
+         "1:30: an enum's type must be an integer type, not 'G'\n"
+         "1:49: an enum's type must be an integer type, not 'F'\n"},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof circles / sizeof *circles); i++) {
+        CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", circles[i][0]))),
+                  circles[i][1]);
+    }
+    arena_free(&a);
+}
+
 TEST(an_if_reaches_an_instance_with_no_type) {
     // The instance has no type once the #if's condition finds the circle, or
     // that it's too big, so there's nothing of it to name when the program
@@ -20248,6 +20376,24 @@ TEST(scopes_hide_and_show) {
     arena_free(&a);
 }
 
+TEST(an_enum_keeps_the_type_a_condition_read) {
+    // m's Byte, which the first #if read, is hidden by the program's own
+    // when the program is checked. The enum stays over the one read: S was
+    // laid out with it.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "an_enum_keeps_the_type_a_condition_read");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n"
+                           "E :: enum Byte { A; }\n"
+                           "S :: struct { e: E; }\n"
+                           "#if size_of(S) == 1 { Byte :: u16; }\n"
+                           "main :: () { n := 1 / (size_of(E) - size_of(S)); n = 1 / (size_of(Byte) - 2); }\n"),
+              "main.rig:5:21: division by zero\n"
+              "main.rig:5:56: division by zero\n");
+    arena_free(&a);
+}
+
 TEST(program_name_precedes_import) {
     // Replaces #230's rule: the program's own min and hash are no error
     // beside Basic's. The program's call of min is its own; Basic's
@@ -20356,7 +20502,7 @@ TEST(import_ambiguity_after_an_if) {
     write_scope_module(&a, dir, "m", "module.rig", "Word :: u8;\n");
     write_scope_module(&a, dir, "n", "module.rig", "Word :: u8;\n");
     CHECK_STR(check_scoped(&a, dir,
-                           "#import \"m\";\nE :: enum Word { A; }\n#if size_of(E) == 8 { #import \"n\"; }\n"
+                           "#import \"m\";\nE :: enum Word { A; }\n#if size_of(E) == 1 { #import \"n\"; }\n"
                            "main :: () { e: E = .A; }\n"),
               "main.rig:2:11: 'Word' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
               "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");

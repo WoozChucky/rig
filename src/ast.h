@@ -705,13 +705,13 @@ struct Ast_Struct : Ast {
 struct Ast_Enum : Ast {
     String name;
     Visibility visibility;       // the #scope_* before it in its file (spec 2.14)
-    Ast_Type *type_expr;         // the integer type's name after the keyword, or null: int
+    Ast_Type *type_expr;         // the integer type's name after the keyword, or an alias's; null: int
     bool is_flags;               // enum_flags
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
                                  // the checker gives it an Ast_Int of its number
     Ast_Resolve resolve;         // its members' values (checker.cpp's resolve_enum)
-    bool type_checked;           // type_expr is being checked, or its mistakes are said (checker.cpp's
-                                 // check_enum_type)
+    bool type_checked;           // type_expr is being checked, or was: its mistakes are said, and
+                                 // declared is over it (checker.cpp's check_enum_type)
     Type *declared;              // its TYPE_ENUM, made with the top level's names
     Table<s32> member_index;     // each member's index, by its name: made at the first lookup
                                  // (checker.cpp's enum_member_index), freed with the checker

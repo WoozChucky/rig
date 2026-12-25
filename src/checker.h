@@ -1046,10 +1046,11 @@
 //   VISIBLE; SOLID; }` declare a type each, at the top level, usable
 //   anywhere, before its declaration too: its own (two declarations are two
 //   types), over an integer type, int when none is written, whose size,
-//   alignment and sign it has (declare_top_level makes it so). That type
-//   is a built-in integer type's name, or else "an enum's type must be an
-//   integer type, not 'float32'" (an unknown name: "unknown type 'Nope'"),
-//   and the enum is then over int.
+//   alignment and sign it has (checker.cpp's check_enum_type). That type is
+//   a built-in integer type's name or an alias's of one, whose own type it
+//   then is, or else "an enum's type must be an integer type, not
+//   'float32'" (an unknown name: "unknown type 'Nope'"), and the enum is
+//   then over int.
 // - Its members are constants of the integer type, worked out where first
 //   needed, as a global's value (checker.cpp's resolve_enum): a value
 //   written must be known while compiling and fit ("300 doesn't fit in

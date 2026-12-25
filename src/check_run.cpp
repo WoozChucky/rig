@@ -558,10 +558,10 @@ static bool walk_enum(Reach *r, Type *t) {
 // isn't looked behind: holding one needs no more than its address (code
 // that moves it reaches its target where it does, walk_expression). Nor is
 // an enum's members' values (spec 3.18): holding one needs only its integer
-// type, which it has from its declaration, and lowering and baking read no
-// more; a member the code names worked its enum's values out when it was
-// checked (find_enum_member), or, named with its enum inside its own enum's
-// body, was worked out already, and a description needs them
+// type, worked out here if it wasn't yet (check_size_known), and lowering
+// and baking read no more; a member the code names worked its enum's values
+// out when it was checked (find_enum_member), or, named with its enum inside
+// its own enum's body, was worked out already, and a description needs them
 // (walk_described). So a member's #run may hold a value of its own enum.
 // False when a struct has no layout (a circle, too big, too deep), or is
 // still being laid out (a circle through this #run, check_finished_layout),
@@ -642,8 +642,10 @@ static bool walk_described(Reach *r, Type *t) {
         if (t->is_tagged) reach_described(r, t->tag_type);
         return reach_arguments(r, t);
     case TYPE_ENUM:
+        if (!walk_enum(r, t)) return false;
+        // Over its own integer type now, if that's an alias's (check_enum_type).
         reach_described(r, t->underlying);
-        return walk_enum(r, t);
+        return true;
     default: return true;  // an integer, a float, a bool, a string or void: nothing more
     }
 }
