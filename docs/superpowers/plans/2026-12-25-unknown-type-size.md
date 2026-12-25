@@ -4,13 +4,13 @@
 
 **Goal:** A struct with a field of a broken type no longer has a size that leaves the field out. Nothing that size decided is reported: C's rule against empty structs, a division by zero, a name of the branch a `#if` didn't take. The first mistake is, and so is every real error elsewhere, but for what Limits says.
 
-**Architecture:** One fact on the type, `Type.size_unknown`: a mistake, already said, hides part of what decides its size. The layout sets it, and an array copies its element's. The few places that read a size while checking ask for it. `size_of` such a type is an untyped integer with no value, which `has_failed_run` answers for as it does for a `#run` that failed. So every constant, count, `#if`, case and argument made from it is silent by the code that is there today.
+**Architecture:** One fact on the type, `Type.size_unknown`: a mistake, already said, hides part of what decides its size. The layout sets it, and for an enum the check of its integer type, each where the mistake is said; an array's is its element's. The few places that read a size while checking ask for it. `size_of` such a type is an untyped integer with no value, which `has_failed_run` answers for as it does for a `#run` that failed. So every constant, count, `#if`, case and argument made from it is silent by the code that is there today.
 
 **Tech Stack:** C++ (`src/types.*`, `src/checker.cpp`, `src/check_expr.cpp`, `src/check_run.cpp`), the unit tests, `tests/errors`.
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built against main at aae1d11f and gave the results below. It isn't in the repository. The code and the tests in this plan are the prototype's, copied.
+**Prototype:** the whole change, tests and spec included, was built against main at aae1d11f and gave the results below. It isn't in the repository. The code and the tests in this plan are the prototype's, copied, but for an enum's size, where the check before implementation found it wrong (Fact 11): **where the two differ, the plan is right.** The corrected code was built too, each task's tests run before and after its code, and both suites passed with it on Windows, debug. The numbers of facts 7 to 9 are the prototype's.
 
 ## Global Constraints
 
@@ -63,6 +63,14 @@
 10. **Two bugs of main's in the same lines:**
     - `x: u8 = 1 << #run bad();`, with `bad` failing, adds `a value of type 'int' doesn't convert to 'u8' implicitly`. An untrusted `rig lsp-check`, which runs nothing, says so of a valid program: `y: u8 = 1 << #run f();`. `1 << size_of(S)` would do the same here, so it is fixed here (Task 1).
     - The alias's of fact 7, left alone.
+11. **An alias of an integer type is no mistake after `enum`.** `Byte :: u8; E :: enum Byte { A; }` builds on main, with `E` over `int`: `declare_top_level` looks the name up only among the built-in types (`type_from_name`), and `check_enum_members` finds an integer type and says nothing. The prototype took any name that isn't a built-in integer type for a mistake from the start, so a size was unknown with no error. Four programs showed it:
+    - `size_of(E)` of that `E`, valid: `rig check` passed, and `rig build` stopped at an assertion in `lower.cpp` ("not a value").
+    - `V :: #run f();`, where `f` has an `E`: it didn't run, and nothing was said.
+    - `p: *[0]E; n := p - p;`: main's `it has no size` was lost, and the program passed.
+    - `Bytes :: [size_of(E)]u8; E :: enum Bytes { A; }`: no error at all, for main's `an enum's type must be an integer type, not '[8]u8'`.
+
+    So an enum's size is unknown only from where its mistake is said (Decision 6). 11,600 generated programs of enums, aliases, tags, arrays, instances and circles, with sizes in counts, `#if`s and `#run`s, then gave no crash that isn't Fact 12's, none that passes where main gives an error, and none of the 417 that main builds refused but as Limits says.
+12. **Main crashes on `Box :: struct (T: Type) { v: T; }`, `S :: struct { b: Box(S); }` and a top-level `#if size_of(S) > 0 { }`**: the condition finds the circle, the instance then has no type, and `declare_top_level` names it all the same (`name_scope` of null). Asking for an enum's type where its size is read finds circles through it while the `#if`s are decided (`S :: struct { b: Box(E); } H :: [3]S; E :: enum H { A; }`), so programs that gave errors on main would crash. The line that prevents it is here (Task 2, Step 5).
 
 ## Decisions
 
@@ -71,7 +79,7 @@
 3. **`size_of` it is still an untyped integer**, only `is_constant` is false. So `s: string = size_of(S)` and `size_of(S) / 0` are still errors. `N :: size_of(S)` has no type, as any constant whose value failed.
 4. **`has_failed_run` answers for it, and keeps its name.** What it means, "no value, and the reason is said", is right. The name is short of it, but a new one touches some 40 lines that this change has no business in. Its comment says it.
 5. **`type_is_empty(t)` replaces `t->size == 0`** where a message says "size 0": C's rule and a subtraction of pointers. An empty struct that is really empty is refused as before, inside a struct of unknown size too.
-6. **An enum's mistake is said where its size is read** (`check_size_known`, `check_enum_type`). Without it, `E :: enum Gone { A; }` with `#if size_of(E) > 0 { yes :: () {} }` compiled with no error at all: the condition was silent, a silent condition hides every unknown name (spec 4.9), and `Gone` was one. The prototype did that at first.
+6. **An enum's mistake is said where its size is read** (`check_size_known`, `check_enum_type`), and only that makes the size unknown. Without it, `E :: enum Gone { A; }` with `#if size_of(E) > 0 { yes :: () {} }` compiled with no error at all: the condition was silent, a silent condition hides every unknown name (spec 4.9), and `Gone` was one. The prototype did that at first. `declare_top_level` doesn't set `size_unknown`: until `check_enum_type` has run, and while it runs, the size is `int`'s, as on main. So whatever is wrong with this errs on the side of main's errors, not of silence. An array has no flag of its own, which a later look at its element's enum would leave out of date: `check_size_known` and `type_is_empty` look through arrays.
 7. **A `#run` that reaches such a type by value doesn't run**, as one that reaches a mistake doesn't: `walk_struct`, `walk_type`, `walk_enum` and `walk_expression` say no. One that only has a pointer to it runs.
 8. **Left alone, and why:**
 
@@ -87,6 +95,7 @@
 ## Limits
 
 - **An `#if` on an unknown size hides the unknown names it might have declared**: at the top level, those of the whole program, and in a body, those after it. This is 4.9's rule for a condition with an error, and why it's there holds: the branch might have declared them. It is all of the real errors lost in fact 7: 153 of 55,195, 378 of 36,359 and 598 of 54,975. They show once the size is known. Hiding only the names the branches do declare would serve every failed `#if`, not only this one, and is a change of its own.
+- **An enum's type a top-level `#if` declares** (`#if true { Word :: u32; } E :: enum Word { A; }`) can't decide another by `size_of(E)`, or by the size of what holds an `E`: `'Word' is declared in a top-level #if, so it can't decide another top-level #if`. That's spec 4.9's rule for a name reached through types, and what a struct's field of such a type says already; main lets the enum's by, taking it for an `int`.
 - **A second mistake of the same expression waits.** `C :: size_of(S) * f();` doesn't say that `f()` isn't known while compiling, nor `x: u8 = 300 + size_of(S);` that it doesn't fit. So it is with a failed `#run`.
 - **A `#run` that doesn't run says none of its own failures.** Main ran it over the wrong layout.
 - **`while size_of(S) > 0 { }` at the end of a procedure** isn't known to go on forever, so `'f' must return a value on every path` is added. On main the same line gives it or not by whatever the wrong size was. Taking an unknown condition for a `true` one would hide it for `while i < size_of(S)`, a far likelier loop. The generated programs don't have this one.
@@ -94,9 +103,9 @@
 
 ## Review Focus
 
-1. **No build with no error.** `size_unknown` may be read silently only when its mistake is said, or surely will be whatever else goes wrong. Everything but an enum's is said by the layout that sets it. Look for another type whose size is guessed before its mistake is said, above all while the top-level `#if`s are decided, where silence hides unknown names. `a_size_says_what_its_enums_type_got_wrong` holds what was found.
+1. **No build with no error.** `size_unknown` may be read silently only when its mistake is said, or surely will be whatever else goes wrong. A struct's is said by the layout that sets it, an enum's by `check_enum_type`. Look for another type whose size is guessed before its mistake is said, above all while the top-level `#if`s are decided, where silence hides unknown names. `a_size_says_what_its_enums_type_got_wrong` and `a_size_over_an_alias_is_known` hold what was found.
 2. **`check_enum_type` leaves the scopes it's called from.** It may be called from a body that has a local of the same name as the enum's type.
-3. **A type kept from deciding to checking.** A top-level `#if`'s types are laid out once and kept, so `size_unknown` must be right the first time. An array's copy is taken when the array is made, always after its element's layout.
+3. **A type kept from deciding to checking.** A top-level `#if`'s types are laid out once and kept, so `size_unknown` must be right the first time. An array has none: its element's is asked for each time, so when the array was made doesn't matter.
 4. **C's classifier asserts a size over 0.** Main's error about size 0 kept it from being reached; now `walk_type` does. A `#run` with an `S` in a `#c_call` or a foreign signature, as a value, a field, a global, a result, or in `type_info`, was tried in 57 programs.
 5. `Type`'s initializers in `types.cpp` are by position: the new field is last.
 
@@ -247,6 +256,55 @@ TEST(a_size_says_what_its_enums_type_got_wrong) {
                            "E :: enum Local { A; }\n"
                            "main :: () { }\n"),
               "3:11: unknown type 'Local'\n");
+    // Its size is int's until then, in the count of the array it names too.
+    CHECK_STR(check_loaded(&a,
+                           "Bytes :: [size_of(E)]u8;\n"
+                           "E :: enum Bytes { A; }\n"
+                           "#if size_of(E) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:11: an enum's type must be an integer type, not '[8]u8'\n");
+    arena_free(&a);
+}
+
+TEST(a_size_over_an_alias_is_known) {
+    // An alias of an integer type is no mistake after enum, so nothing is
+    // silent for want of the enum's size: the #run has a value, 3, and an
+    // array of none is of size 0.
+    Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a,
+                                 "Byte :: u8;\n"
+                                 "E :: enum Byte { A; B; }\n"
+                                 "S :: struct { e: [2]E; }\n"
+                                 "f :: () -> int { s: S; s.e[0] = .B; return size_of(S) / size_of(E) + cast(int) s.e[0]; }\n"
+                                 "N :: #run f();\n"
+                                 "main :: () { n := 1 / (N - 3); p: *[0]E; n = p - p; }\n"),
+              "6:21: division by zero\n"
+              "6:48: can't subtract pointers to '[0]E': it has no size\n");
+    arena_free(&a);
+}
+
+TEST(an_if_reaches_an_instance_in_a_circle) {
+    // The instance has no type once the #if's condition finds the circle,
+    // so there's nothing of it to name when the program is checked.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "Box :: struct (T: Type) { v: T; }\n"
+                           "S :: struct { b: Box(S); }\n"
+                           "#if size_of(S) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:1: 'S' contains itself; it can hold a pointer to itself, *S\n"
+              "    in 'Box' with T = S, used at test.rig:2:18\n");
+    CHECK_STR(check_loaded(&a,
+                           "Box :: struct (T: Type) { v: T; }\n"
+                           "S :: struct { b: Box(E); }\n"
+                           "H :: [3]S;\n"
+                           "E :: enum H { A; }\n"
+                           "#if size_of(S) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "2:1: 'S' is defined in terms of itself\n");
     arena_free(&a);
 }
 
@@ -338,22 +396,32 @@ TEST(no_run_uses_a_size_not_known) {
 TEST(a_shift_by_a_failed_run
 ```
 
-- [ ] **Step 2: Run them:** `bin/unit-tests size_`. Expected: `5 passed, 4 failed`. `a_size_says_what_its_enums_type_got_wrong` passes on main, and must still pass at the end: it holds Decision 6. In `no_run_uses_a_size_not_known`, for one, main adds `4:30: division by zero`, `6:51: can't subtract pointers to 'S': it has no size` and three `#run failed: runtime error: division by zero`, at 11:6, 13:6 and 14:6.
+- [ ] **Step 2: Run them:** `bin/unit-tests size_`. Expected: `6 passed, 4 failed`. `a_size_says_what_its_enums_type_got_wrong` and `a_size_over_an_alias_is_known` pass on main, and must still pass at the end: they hold Decision 6. `bin/unit-tests an_if_reaches`, on its own: the program crashes (Fact 12). In `no_run_uses_a_size_not_known`, for one, main adds `4:30: division by zero`, `6:51: can't subtract pointers to 'S': it has no size` and three `#run failed: runtime error: division by zero`, at 11:6, 13:6 and 14:6.
 - [ ] **Step 3: The type.** `types.h`, the last field of `Type`, and beside `type_align`:
 
 ```cpp
-    bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM, TYPE_ARRAY: a mistake, said, hides part of what
-                          // decides its size, as a field with no type does (spec 9.2), so size,
-                          // align and the fields' offsets are a guess. What reads a size while
-                          // checking asks this first
+    bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM: a mistake, said, hides part of what decides its
+                          // size, as a field with no type does (spec 9.2), so size, align and the
+                          // fields' offsets are a guess, and an array's of it too. Set only where
+                          // the mistake is said. What reads a size while checking asks first
+                          // (check.h's check_size_known)
 };
 
 // Whether t is of size 0, an empty struct or an array of none, and is known
-// to be: false when its size isn't known (Type.size_unknown).
+// to be: false when its size, or its elements', isn't known
+// (Type.size_unknown).
 bool type_is_empty(Type *t);
 ```
 
-  `types.cpp`: `return t->size == 0 && !t->size_unknown;`, `t->size_unknown = element->size_unknown;` in `type_array_of`, and a last `false` in the three initializers (`BUILT_IN`, `type_string`, `float_name`).
+  `types.cpp`, after `type_align`, and a last `false` in the three initializers (`BUILT_IN`, `type_string`, `float_name`):
+
+```cpp
+bool type_is_empty(Type *t) {
+    if (t->size) return false;
+    while (t->kind == TYPE_ARRAY) t = t->element;
+    return !t->size_unknown;
+}
+```
 
 - [ ] **Step 4: The layout**, `checker.cpp`:
   - `late_layout` returns whether the size is known: `true` for what has a size of its own, and for an array:
@@ -397,40 +465,47 @@ bool type_is_empty(Type *t);
 // The type written after enum e's keyword, resolved for its own mistakes,
 // once: anything but an integer type is "an enum's type must be an integer
 // type, not 'float32'", at it, and the enum is then over int, as
-// declare_top_level made it, its size unknown. It's resolved as a pointer's
-// target is (behind_pointer): a struct named there isn't laid out, it's
-// only named.
+// declare_top_level made it, its size unknown from here on
+// (Type.size_unknown). Until then, and while it's resolved, its size is
+// int's, so nothing is silent for want of it before the mistake is said. It's
+// resolved as a pointer's target is (behind_pointer): a struct named there
+// isn't laid out, it's only named.
 static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (!e->type_expr || e->type_checked) return;
     e->type_checked = true;
     Outer_Scopes scopes = leave_scopes(c);  // its name is the top level's
     Type *written = resolve_written(c, e->type_expr, true);
     return_to_scopes(c, scopes);
-    if (!written || written->kind == TYPE_INTEGER) return;
+    if (written && written->kind == TYPE_INTEGER) return;
+    e->declared->size_unknown = true;
+    if (!written) return;
     diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
                STR_ARG(type_name(c->arena, written)));
 }
 
 bool check_size_known(Checker *c, Type *t) {
-    if (!t->size_unknown) return true;
     while (t->kind == TYPE_ARRAY) t = t->element;
     if (t->kind == TYPE_ENUM) check_enum_type(c, t->enum_decl);
-    return false;
+    return !t->size_unknown;
 }
 
-// Whether t's size is known (Type.size_unknown). When it isn't, the mistake
-// that hides it is said by then, so what needs the size says nothing: an
-// enum's, in the type after its keyword, is said here if it wasn't yet, as
-// an enum has its Type before that's looked at (declare_top_level).
+// Whether t's size, an array's elements' too, is known (Type.size_unknown).
+// When it isn't, the mistake that hides it is said by then, so what needs
+// the size says nothing: an enum's, in the type after its keyword, is
+// looked for here, and said, if it wasn't yet, as an enum has its Type
+// before that's looked at (declare_top_level).
 bool check_size_known(Checker *c, Type *t);
 ```
 
-  `declare_top_level`:
+  `declare_top_level` keeps its code for an enum, and only its comment changes: `check_enum_type` says what's wrong with the name now. Its loop over the instances a decider made passes over one with no type (Fact 12):
 
 ```cpp
-                bool known = integer && integer->kind == TYPE_INTEGER;
-                declare_enum_type(c, e, known ? integer : &type_int);
-                e->declared->size_unknown = !known;
+    // The struct instances a decider made, in the order it made them, so
+    // each one's arguments are named again before it: named again too. One
+    // the decider found in a circle has no type to name.
+    for (s64 i = 0; report && i < c->file->struct_instances.count; i++) {
+        Ast_Instance *inst = c->file->struct_instances[i];
+        if (!inst->structure->declared) continue;
 ```
 
 - [ ] **Step 6: What reads a size.** `check_expr.cpp`: a subtraction of pointers asks `type_is_empty(left->pointee)`, and `check_size_of` ends:
@@ -451,11 +526,11 @@ bool check_size_known(Checker *c, Type *t);
     // walk_enum
     if (!check_enum_values(r->c, t) || t->size_unknown) return false;
     // walk_type
-    if (t->kind != TYPE_STRUCT) return !t->size_unknown;
+    if (t->kind != TYPE_STRUCT) return check_size_known(r->c, t);
 ```
 
 - [ ] **Step 7: The comments** of each function changed say what is new, in a sentence: `refuse_empty_c_part`, `late_layout`, `empty_held_by`, `lay_out`, `lay_out_tag`, `check_enum_members`, `declare_top_level`'s enum, `check_size_of`, `has_failed_run` (`check.h`), the four walks, `Ast_Size_Of` (`ast.h`), and `size_of`'s rule in `checker.h`.
-- [ ] **Step 8: Run the tests of Step 2 again.** Expected: `9 passed, 0 failed`. Then all of `bin/unit-tests`: `2256 passed, 0 failed, 1 skipped`. Commit: `A type with a part missing has no known size`.
+- [ ] **Step 8: Run the tests of Step 2 again.** Expected: `10 passed, 0 failed`, and `1 passed` for `an_if_reaches`. Then all of `bin/unit-tests`: `2258 passed, 0 failed, 1 skipped`. Commit: `A type with a part missing has no known size`.
 
 ### Task 3: A whole program, the spec and the comparison
 
@@ -524,12 +599,12 @@ tests/errors/broken_type_size.rig:33:15: error: division by zero
 
   > A type's size is unknown when a mistake hides part of it: a struct's or a union's with a field of unknown type or one declared twice, an enum's or a tagged union's when what is written for its integer type isn't one, and that of whatever holds such a type by value. `size_of` it is then an integer of unknown value, and nothing more is reported for want of that value: a constant or a count made from it says nothing, a top-level `#if` on it is one whose condition has an error, a `#run` that needs it doesn't run, and a procedure that passes such a type to C isn't said to pass one of size 0 (section 7.6).
 
-- [ ] **Step 4: Both full suites** on Windows, debug and release, and on Linux, debug. Expected on Windows: `2256 passed, 0 failed, 1 skipped` and `3903 passed, 0 failed, 5 skipped`. On Linux: `2240 passed, 0 failed` and `3874 passed, 0 failed, 6 skipped`.
+- [ ] **Step 4: Both full suites** on Windows, debug and release, and on Linux, debug. Expected on Windows: `2258 passed, 0 failed, 1 skipped` and `3903 passed, 0 failed, 5 skipped`. On Linux: `2242 passed, 0 failed` and `3874 passed, 0 failed, 6 skipped`.
 - [ ] **Step 5: Compare with main** over every tracked `.rig` file, with `rig check` and an untrusted `rig lsp-check`: no file differs. Run the suite once in main's copy too, or give it the other's `.build/tests/cache`: two programs of `tests/projects/locked` load a file from there. Commit: `Spec and a test for a size a mistake hides`.
 
 ## Release note
 
-> A struct with a field of a broken or unknown type no longer adds errors where its size is used, such as a division by zero, a struct "of size 0" passed to C or the names of an `#if`'s other branch.
+> A struct with a field of a broken or unknown type no longer adds errors where its size is used, such as a division by zero, a struct "of size 0" passed to C or the names of an `#if`'s other branch. A generic struct's instance in a circle that a top-level `#if` reaches no longer crashes the compiler.
 
 Label: `bug`.
 
@@ -538,3 +613,4 @@ Label: `bug`.
 1. **No open choices.** The one fact on the type (Decision 1) stands.
 2. **The untyped shift by a `#run` that didn't run** (Task 1) stays in this change: `1 << size_of(S)` needs it, and it takes a false error off a valid program in the editor.
 3. **Found on main and filed apart:** an alias of a constant gives an error at every use as a type (#430), and a field declared twice makes a literal of the struct an error too (#431).
+4. **Found on main, left alone and not filed yet:** an enum over an alias of an integer type is over `int` (Fact 11), where spec 3.18 and 3.22 make it the alias's type: `size_of(E)` of an `enum Byte` is 8, and a member may be 300. Mending it changes what valid programs do, so it isn't this change's.
