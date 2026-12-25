@@ -7830,6 +7830,34 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     CHECK_STR(check_source(&a,
                            "E :: enum {\n    X;\nf :: () { }\n    g :: () { }\n}\nmain :: () { f(); g(); }\n"),
               "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "E :: enum_flags {\n    X;\nf :: () { }\n    Y :: 4;\n}\nmain :: () { f(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(check_source(&a,
+                           "E :: enum {\n    X;\nf :: () { }\n    T :: struct { q: int = \"e\"; }\n}\n"
+                           "main :: () { f(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n"
+              "4:26: expected ';', found '='\n");
+    // A constant or an #if in the declaration's own body is its own; a line in
+    // column 1 there ends the search all the same.
+    dump = parse_src(&a,
+                     "S :: struct {\n    a: int;\nf :: () {\n    N :: 5;\n    #if A { x := 1; }\n}\n    b: int;\n}\n"
+                     "h :: () { }\n",
+                     &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(dump,
+              "(broken S)\n(proc f (params) (block (const N (int 5)) (#if (name A) (block (var x _ (int 1))))))\n"
+              "(proc h (params) (block))\n");
+    parse_src(&a, "S :: struct {\n    a: int;\nf :: () {\ng();\n}\n    b: int;\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n7:1: expected identifier, found '}'\n");
+    // Nor is the rest of a #modify block passed over: the body or the fields
+    // after its '}' would be left.
+    parse_src(&a, "f :: (x: $T) #modify {\n    a := 1;\ng :: () { }\n    return true;\n} {\n    q := 1;\n}\n",
+              &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'g'\n4:5: expected identifier, found 'return'\n");
+    parse_src(&a, "S :: struct(T: Type) #modify {\n    a := 1;\ng :: () { }\n    return true;\n} {\n    y: int;\n}\n",
+              &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'g'\n4:5: expected identifier, found 'return'\n");
     // One that is broken itself may run on past the type's '}': the parser
     // doesn't go back to it.
     dump = parse_src(&a, "S :: struct {\n    a: int;\nh :: () -> (\n    b: int;\n}\n+ 2;\nk :: () { }\n", &errors);
@@ -7897,6 +7925,9 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if n > 0 {\n    } else\n        g();\n    }\n    y := 2;",
          "(block (if (binary > (name n) (int 0)) (block) (if (error) (block (call g)))) (var y _ (int 2)))",
          "4:9: expected '{', found identifier 'g'\n"},
+        // An #if's else, whose '}' doesn't close the body either.
+        {"#if A {\n    } else\n        g();\n    }\n    y := 2;", "(block (error (might_declare)) (var y _ (int 2)))",
+         "4:9: expected '{', found identifier 'g'\n"},
         // After a statement written before the condition too (issue #381).
         {"if x := f(); x > 0\n        g(x);\n    }\n    y := 2;",
          "(block (if (error (declares x)) (block (call g (name x)))) (var y _ (int 2)))",
@@ -7936,6 +7967,9 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"defer if n > 2\n        g(); else\n        h();\n    }\n    y := 2;",
          "(block (defer (if (error) (block (call g)) (if (error) (block (call h))))) (var y _ (int 2)))",
          "3:9: expected '{', found identifier 'g'\n"},
+        {"defer if n > 2\n        g();\n      else {\n        h();\n      }\n    }\n    y := 2;",
+         "(block (defer (if (error) (block (call g) (error)))) (var y _ (int 2)))",
+         "3:9: expected '{', found identifier 'g'\n4:7: expected an expression, found 'else'\n"},
         {"while n > 2\n        g();\n     else {\n        h();\n    }\n    y := 2;",
          "(block (while (error) (block (call g) (error))) (var y _ (int 2)))",
          "3:9: expected '{', found identifier 'g'\n4:6: expected an expression, found 'else'\n"},
@@ -8002,6 +8036,10 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if x := 1; g(S.\n    { 1 }) > 0 {\n        h();\n    }\n    y := 2;",
          "(block (if (error (declares x)) (block (call h))) (var y _ (int 2)))",
          "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        // So it does when the header failed in that group.
+        {"if f(1 2, S.\n    { 1 }) > 0 {\n        h();\n    }\n    y := 2;",
+         "(block (if (error) (block (call h))) (var y _ (int 2)))",
+         "2:12: expected ')', found integer literal\n"},
         // One whose group that line doesn't close is the block's.
         {"if x := 1; g(S.\n    {\n        h();\n    }\n    y := 2;",
          "(block (if (error (declares x)) (block (call h))) (var y _ (int 2)))",
@@ -8502,6 +8540,9 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"if n >\n        g();\n    else if n\n        h();\n    else\n        g();\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
          "3:12: expected '{', found ';'\n"},
+        {"if (n > 0)\n        g(1, 2);\n    else if (n > 1)\n        g(1,\n          2);\n    b := 3;",
+         "(block (error) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
         // An arm with a mistake of its own still says it, but not a third whose
         // '{' is missing too.
         {"if n > 2\n        g();\n    } else n > 1 {\n        h();\n    }\n    b := 3;",
@@ -8578,6 +8619,67 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"defer if n ==\n    case 1;\n        g();\n    }\n    b := 3;",
          "(block (error (name n)) (var b _ (int 3)))",
          "3:5: expected an expression, found 'case'\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        String errors;
+        CHECK_STR(body_dump(&a, cases[i].body, &errors), cases[i].dump);
+        CHECK_STR(errors, cases[i].errors);
+    }
+    arena_free(&a);
+}
+
+TEST(body_recovery_leaves_an_else_to_the_if_around_it) {
+    // An else that begins a line at or left of an if whose '{' is missing is
+    // that if's: no if, switch or #if in its block takes it. But an if in
+    // braces there does, whatever its column, and one in a while's block, which
+    // takes no else.
+    Arena a = arena_make();
+    struct Case {
+        const char *body;
+        const char *dump;
+        const char *errors;
+    };
+    Case cases[] = {
+        {"if m\n        if x {\n            g();\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (if (name x) (block (call g)))) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n"},
+        {"if m\n        g();\n    else if n\n        defer if x { g(); }\n    else {\n        h();\n    }\n    b := 3;",
+         "(block (if (error) (block (call g)) (if (error) (block (defer (if (name x) (block (call g))))) "
+         "(block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
+        {"if m\n        #if A { g(); }\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (#if (name A) (block (call g)))) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found directive\n"},
+        {"if m\n        if n == {\n        case 1; g();\n        }\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (switch (name n) (case (int 1) (block (call g))))) (if (error) (block (call h)))) "
+         "(var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n"},
+        // The inner one with no '{' either, and with its own else.
+        {"if m\n        if x\n            g();\n        else\n            h();\n    else\n        k();\n    b := 3;",
+         "(block (if (error) (block (if (error) (block (call g)) (if (error) (block (call h))))) "
+         "(if (error) (block (call k)))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n4:13: expected '{', found identifier 'g'\n"},
+        // Given up.
+        {"if m\n        if n 2;\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (error)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n3:14: expected '{', found integer literal\n"},
+        // In a while's block, in the if's or not.
+        {"if m\n        while n > 3\n            if x { g(); }\n    else\n        h();\n    b := 3;",
+         "(block (if (error) (block (while (error) (block (if (name x) (block (call g)))))) "
+         "(if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'while'\n4:13: expected '{', found 'if'\n"},
+        {"while m\n        if x { g(); }\n    else { h(); }\n    b := 3;",
+         "(block (while (error) (block (if (name x) (block (call g)) (block (call h))))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n"},
+        // In braces, a block's and a switch's.
+        {"if m\n        while x {\n    if n { g(); }\n    else { h(); }\n        }\n    b := 3;",
+         "(block (if (error) (block (while (name x) (block (if (name n) (block (call g)) (block (call h))))))) "
+         "(var b _ (int 3)))",
+         "3:9: expected '{', found 'while'\n"},
+        {"if m\n        if n == {\n        case 1;\n    if x { g(); }\n    else { h(); }\n        }\n    b := 3;",
+         "(block (if (error) (block (switch (name n) (case (int 1) (block (if (name x) (block (call g)) "
+         "(block (call h)))))))) (var b _ (int 3)))",
+         "3:9: expected '{', found 'if'\n"},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         String errors;
@@ -10115,6 +10217,27 @@ TEST(column_1_ifs_in_30000_structs_never_closed) {
     // Each struct's '}' missing, and each '}' too many.
     CHECK_EQ(list->diag.error_count, 2 * STRUCTS);
     CHECK_EQ(file->ifs.count, STRUCTS);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(headers_missing_their_brace_on_30000_split_literals_lines) {
+    // The search for a header's '{' goes on past a line that a literal split
+    // after its '.' ends (header_brace), but not past the header's ';': the
+    // lines after it aren't read again for each statement on them, which took
+    // time that grew with the square of the lines' count, as in the tests
+    // above.
+    const s64 LINES = 30000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(LINES * 32 + 64), 1);
+    char *at = text;
+    at += test_sprintf(at, "f :: () {\n");
+    for (s64 i = 0; i < LINES; i++) at += test_sprintf(at, "if a b (S.\n{ 1 }); ");
+    test_sprintf(at, "\n}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK(list->diag.error_count >= LINES);
+    CHECK_EQ(file->procs.count, 1);
     token_list_free(list);
     arena_free(&a);
 }
