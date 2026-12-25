@@ -7732,6 +7732,29 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
     arena_free(&a);
 }
 
+TEST(a_declaration_in_column_1_inside_a_type) {
+    // A declaration pasted in column 1 between a type's fields ends the type,
+    // "expected '}'", and is read; the rest of the type, up to its '}' at the
+    // column its line begins at, is passed over, silently (issue #403). A
+    // second one there, or a '}' elsewhere, leaves it to the top level.
+    Arena a = arena_make();
+    String errors;
+    String dump = parse_src(&a, "S :: struct {\n    a: int;\nf :: () { g(); }\n    b: int;\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block (call g)))\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "#if A {\n    E :: enum {\n        X;\n#run g();\n        Y;\n    }\n    h :: () { }\n}\n", &errors);
+    CHECK_STR(errors, "4:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(#if (name A) (block (broken E) (run (call g)) (proc h (params) (block))))\n");
+    // Its '}' missing: the next one is the branch's.
+    dump = parse_src(&a, "#if A {\nS :: struct {\n    a: int;\nf :: () { }\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(dump, "(#if (name A) (block (broken S) (proc f (params) (block))))\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "S :: struct {\nf :: () { }\nh :: () { }\n}\n", &errors);
+    CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n4:1: expected identifier, found '}'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(proc h (params) (block))\n(broken)\n");
+    arena_free(&a);
+}
+
 TEST(top_level_if_with_a_broken_condition_and_its_brace) {
     // The '{' of a top-level #if's branch begins the next line even with a
     // '(' left open in the condition, and no operator's declaration has a

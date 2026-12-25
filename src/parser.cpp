@@ -188,6 +188,11 @@ struct Parser {
     // only the top level has close; null until asked for
     // (closes_before_declaration).
     s32 *closes_before;
+    // The '}' of the type the next declaration, in column 1, was written in,
+    // when the type ended there (closed_type_end): the rest of the type, up
+    // to that '}', is passed over after that declaration
+    // (parse_top_level_declaration). -1 for none.
+    s64 type_end;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -6266,6 +6271,41 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
     return broken;
 }
 
+// After a struct, a union or an enum whose line begins at column `col` was
+// ended before the next token, a declaration in column 1, as one never
+// closed is: the '}' that closes it after all (`Box :: struct {`, a
+// procedure pasted in column 1, then `n: int;` and `}`, issue #403), so what
+// is between them is known to be the type's. -1 when the type lacks its '}':
+// the '}'s to come are too few for it and the #ifs' branches around it
+// (closes_to_come), another line in column 1 comes first, or the '}' found
+// doesn't begin a line in that column. A line that starts with a '{' or a
+// '}' doesn't count, as the declaration's own may. The search ends at any
+// other line in column 1, whatever is open there, so a file of types never
+// closed is read in time linear in its size.
+static s64 closed_type_end(Parser *p, s32 col) {
+    if (closes_to_come(p) < p->branches + 1) return -1;
+    s64 depth = 0;
+    for (s64 i = p->next + 1;; i++) {
+        Token *t = &p->tokens[i];
+        bool brace = t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE;
+        if (t->kind == TOKEN_EOF || (t->pos.col == 1 && !brace)) return -1;
+        if (t->kind == TOKEN_LBRACE) depth++;
+        if (t->kind == TOKEN_RBRACE && --depth < 0) return begins_line(p, i) && t->pos.col == col ? i : -1;
+    }
+}
+
+static void read_top_level_declaration(Parser *p, Array<Ast *> *into);
+
+// The next declaration (read_top_level_declaration) and, when it was
+// written inside a type (p->type_end), the rest of that type, silently: its
+// error was said at the declaration.
+static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
+    s64 type_end = p->type_end;
+    p->type_end = -1;
+    read_top_level_declaration(p, into);
+    if (p->next <= type_end) resume_after_stray_tokens(p, p->next, type_end + 1);
+}
+
 // One top-level declaration, at the top level of a file (parse_into) or of
 // a top-level #if's branch (parse_top_level_block), and the recovery when
 // it fails, the same in both: what it yields is appended to `into`, in
@@ -6284,7 +6324,7 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
 // that set its own would need the loader's decision to know where it holds.
 static void take_visibility(Parser *p, Ast *decl);
 
-static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
+static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     p->unclosed = 0;
     Token *t = peek(p);
     if (is_scope_directive(t)) {
@@ -6323,10 +6363,12 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         // A struct never closed said where the top level goes on
         // (parse_members), inside its braces, so after start; the
         // declaration it was in is broken, as is one whose #modify block
-        // was never closed (parse_generic_modify).
+        // was never closed (parse_generic_modify). Closed further on, the
+        // rest of it is passed over (closed_type_end).
         RIG_ASSERT(p->resume > start);
         decl = broken_entry(p, start);
         p->next = p->resume;
+        p->type_end = closed_type_end(p, line_column(p, start));
         p->resumed_at = p->resume;
         p->resume = -1;
     } else if (!decl) {
@@ -6643,7 +6685,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, false, nullptr, false, false,
                 VISIBILITY_EXPORT, 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, -1, false, 0, 0, 0, false, 0, -1, 0,
-                false, -1, 0, 0, 0, nullptr, nullptr};
+                false, -1, 0, 0, 0, nullptr, nullptr, -1};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now
