@@ -6,11 +6,11 @@
 
 **Architecture:** `check_enum_type`, which #432 added to say what's wrong with the type after `enum`, also stores the integer type it finds in the enum's `Type`. It runs wherever a struct's layout would be worked out: when a type that holds the enum by value is resolved. Until then nothing may read the enum's size.
 
-**Tech Stack:** C++ (`src/checker.cpp`; comments only in `ast.h`, `checker.h`, `check_run.cpp`, `parser.cpp`), the unit tests, one program in `tests/run` with a C object.
+**Tech Stack:** C++ (`src/checker.cpp`; two lines' order in `check_run.cpp`; comments only in `ast.h`, `checker.h`, `parser.cpp`), the unit tests, one program in `tests/run` with a C object.
 
 **Spec:** `docs/rig-spec.md` 3.18, 3.22, 4.9.
 
-**Prototype:** the whole change, tests and spec included, was built against main at f434b1c2 and gave the results below. It isn't in the repository. The code here is the prototype's, copied.
+**Prototype:** the whole change, tests and spec included, was built against main at f434b1c2 and gave the results below. It isn't in the repository. The code here is the prototype's, copied, but for `walk_described`'s order (Task 1, Step 3), added since. With both on main at 89e2b0eb, built on Windows in debug, all the unit tests pass, and the `run-tests` whose names contain `enum` or `type_info`.
 
 ## Global Constraints
 
@@ -21,9 +21,11 @@
 
 ## Facts (main at f434b1c2)
 
+Main is now at 89e2b0eb. #435, the one change since, touches `src/check_run.cpp` (a `#run` describes a generic struct's arguments), a comment in `src/lower.cpp`, the spec and the unit tests, and no `.rig` file. No fact changes with it.
+
 1. **The issue reproduces.** `declare_top_level` looks the name up only among the built-in types (`type_from_name`) and takes `int` for any other. `check_enum_type` resolves the name later, and stores nothing when it is an integer type.
 2. **An early read can't be taken back.** A struct's layout, a folded constant (`cast,trunc(E) 300`) and an array's `Type`, made once and shared, all keep the size they were made with. So the integer type must be known before the first read, not corrected later.
-3. **What must be ready early already is, for structs.** A struct is laid out where a written type names it by value (`resolve_written`) or an array of it is made (`check_array_type`). An enum's size is read at the same places and later ones, and at two of its own: its members (`check_enum_members`) and a size asked for (`check_size_known`, from #432). Lowering, the C ABI, LLVM, the interpreter and the debug information run only once `check()` is done.
+3. **What must be ready early already is, for structs.** A struct is laid out where a written type names it by value (`resolve_written`) or an array of it is made (`check_array_type`). An enum's size is read at the same places and later ones, and at two of its own: its members (`check_enum_members`) and a size asked for (`check_size_known`, from #432). LLVM and the debug information run only once `check()` is done. Lowering, the C ABI and the interpreter also run in the middle of it, for a `#run` or a `#modify` block, but only after `check_run.cpp`'s walk of what the code reaches: `walk_type` asks for the size of every type it holds, a moved pointer's target too, and `walk_described` for the members of every enum it describes, so each is settled by then.
 4. **The grammar takes a name alone**: `enum M.Byte {` is `expected '{', found '.'`. The grammar stays. A named import's type goes there through an alias, `Byte :: M.Byte;`, and a plain import's by its name.
 5. **No predeclared alias of an integer type exists, and no tracked `.rig` file has an enum over an alias.** So no module, example or test changes its layout. `rig bindings` writes built-in names.
 6. **No other place has this mistake.** A union's `#tagged Tag` resolves its tag, and Rig has no bit fields. 17 uses of a type's name (casts, literals, C varargs, `$N: Byte`, generic arguments, `#modify`, `type_info`, a string literal for a `*Byte`, and others) gave the same with an alias as with the type, but for the name and columns in messages. The one exception is `Meta :: Type`, which has an error of its own: `Type` can't be aliased.
@@ -71,7 +73,7 @@
 ## Review Focus
 
 1. **A size read as `int`'s first and as the alias's type's later.** Whatever reads `size`, `align`, `is_signed` or `underlying` of an enum's `Type` while checking must come after `check_enum_type`. Look for a way to hold a value of an enum that was only named behind a pointer: `f(.[p.*])` with `f :: (v: []E)`, and `..E`, are the ones found (`check_array_type`).
-2. **The order in `check_enum_members`**: `underlying` is read after `check_enum_type`.
+2. **The order in `check_enum_members` and `walk_described`**: `underlying` is read after `check_enum_type`. In `walk_described` the old order did no harm, as an integer type described reaches nothing more and lowering reads `underlying` again later, but it broke the rule of point 1.
 3. **`decided`** (Decision 4) is read before `resolve_written`, which sets `resolved`.
 4. **Layout changes of valid programs** are only those of enums over an alias.
 
@@ -80,7 +82,7 @@
 ### Task 1: The enum's integer type is the alias's
 
 **Files:**
-- Modify: `src/checker.cpp`; comments in `src/ast.h`, `src/checker.h`, `src/check_run.cpp`, `src/parser.cpp`
+- Modify: `src/checker.cpp`, `src/check_run.cpp`; comments in `src/ast.h`, `src/checker.h`, `src/parser.cpp`
 - Test: `tests/unit/test_checker.cpp`
 
 - [ ] **Step 1: Write the tests.** Four go before `an_if_reaches_an_instance_with_no_type`:
@@ -240,7 +242,7 @@ TEST(an_enum_keeps_the_type_a_condition_read) {
   In `import_ambiguity_after_an_if`, the condition `size_of(E) == 8` becomes `size_of(E) == 1`: its `E` is over an alias of `u8`.
 
 - [ ] **Step 2: Run them:** `bin/unit-tests enum`. Expected: `25 passed, 5 failed`, the five new ones. Main says nothing of the 300 in a `u8`, finds no `division by zero`, gives `unknown identifier 'yes'` where the condition on the sizes should hold, and of the circles differs on `Two` only. `bin/unit-tests import_ambiguity_after`: `0 passed, 1 failed`.
-- [ ] **Step 3: `src/checker.cpp`.** Declare `static void check_enum_type(Checker *c, Ast_Enum *e);` with the forward declarations at the top. Replace `check_enum_type` and its comment:
+- [ ] **Step 3: `src/checker.cpp` and `src/check_run.cpp`.** Declare `static void check_enum_type(Checker *c, Ast_Enum *e);` with the forward declarations at the top. Replace `check_enum_type` and its comment:
 
 ```cpp
 // An enum's integer type, into its Type: its size, alignment and sign are
@@ -310,8 +312,18 @@ static void check_enum_type(Checker *c, Ast_Enum *e) {
     if (t && t->kind == TYPE_ENUM && !behind_pointer) check_enum_type(c, t->enum_decl);
 ```
 
+  In `src/check_run.cpp`, `walk_described`'s `TYPE_ENUM` case, which reads `underlying` before `walk_enum` settles it, becomes:
+
+```cpp
+    case TYPE_ENUM:
+        if (!walk_enum(r, t)) return false;
+        // Over its own integer type now, if that's an alias's (check_enum_type).
+        reach_described(r, t->underlying);
+        return true;
+```
+
 - [ ] **Step 4: The comments** that say an enum has its size from the start: `check_array_type`, `resolve_written_inner` (its first paragraph and `behind_pointer`'s), `resolve_written`, the section "Enums (spec 3.18)" and `declare_top_level`'s enum in `checker.cpp`; `Ast_Enum.type_expr` and `type_checked` in `ast.h`; the enums' rule in `checker.h`; `walk_type` in `check_run.cpp`; the enum's grammar in `parser.cpp` ("a built-in integer type's or an alias's").
-- [ ] **Step 5: Run `bin/unit-tests enum` again.** Expected: `30 passed, 0 failed`. Then all of `bin/unit-tests`: `2268 passed, 0 failed, 1 skipped` on Windows. Commit: `An enum over an alias is over its type`.
+- [ ] **Step 5: Run `bin/unit-tests enum` again.** Expected: `30 passed, 0 failed`. Then all of `bin/unit-tests`: `2270 passed, 0 failed, 1 skipped` on Windows. Commit: `An enum over an alias is over its type`.
 
 ### Task 2: A whole program, with C, and the spec
 
@@ -429,7 +441,7 @@ HIGH -299
   > one of the integer types of section 3.2 or an alias of one (section 3.22), which is the same as writing the type itself: with `Byte :: u8;`, `enum Byte` is `enum u8`. It is a name alone, so a named import's type goes there through an alias, `Byte :: M.Byte;`. Without a name it is `int`.
 
   In 4.9, "What a condition may use", "the structs whose sizes they take" becomes "the structs and enums whose sizes they take".
-- [ ] **Step 4: Both full suites**, on Windows in debug and release and on Linux in debug. Expected on Windows: `2268 passed, 0 failed, 1 skipped` and `3909 passed, 0 failed, 5 skipped`. On Linux: `2252 passed, 0 failed` and `3880 passed, 0 failed, 6 skipped`.
+- [ ] **Step 4: Both full suites**, on Windows in debug and release and on Linux in debug. Expected on Windows: `2270 passed, 0 failed, 1 skipped` and `3909 passed, 0 failed, 5 skipped`. On Linux: `2254 passed, 0 failed` and `3880 passed, 0 failed, 6 skipped`.
 - [ ] **Step 5: Compare with main** over every tracked `.rig` file, with `rig check` and an untrusted `rig lsp-check`: no file differs. Compare trees without a `.build`: two programs of `tests/projects/locked` load a file the suite leaves there. Commit: `A test with C and the spec for an enum over an alias`.
 
 ## Release note
@@ -441,5 +453,5 @@ Label: `bug`.
 ## Settled
 
 1. **No open choices.**
-2. **The numbers of tests** above are for main at f434b1c2. Main has since gained 2 unit tests (#435), so each unit total is 2 higher.
+2. **The numbers of tests** above are for main at 89e2b0eb: the prototype's, and the 2 unit tests #435 added.
 3. **Found on main and filed apart:** a top-level `#if` can change the meaning of a name its condition read (#436). It is the second of the Limits.
