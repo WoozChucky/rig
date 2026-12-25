@@ -7842,6 +7842,19 @@ TEST(a_declaration_in_column_1_inside_a_body) {
         CHECK(starts_with(dump, "(proc f (params) (block (call g) (call k)))\n"));
         CHECK(contains(dump, "(proc m "));
     }
+    // It ends at its own '}', and a block after that is the body's.
+    dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    { g(); }\n    g();\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g) (block (call g)) (call g)))\n(proc h (params) (block))\n");
+    // Right after a statement left unfinished, whose error is the only one.
+    dump = parse_src(&a, "f :: () {\n    x := 1;\n    x = 3\nh :: () { }\n    x = 2;\n}\n", &errors);
+    CHECK_STR(errors, "4:1: expected ';', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (var x _ (int 1)) (error) (assign = (name x) (int 2))))\n"
+                    "(proc h (params) (block))\n");
+    dump = parse_src(&a, "f :: () {\n    x := 1;\n    if x\nh :: () { }\n    x = 2;\n}\n", &errors);
+    CHECK_STR(errors, "4:1: expected '{', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (var x _ (int 1)) (error) (assign = (name x) (int 2))))\n"
+                    "(proc h (params) (block))\n");
     // Two bodies, or two types, of one indented branch: the first's are held
     // until the #if's end, so the second ends at its own, and its '}' is one
     // too many, which gives the #if up.
@@ -7900,6 +7913,18 @@ TEST(a_declaration_in_column_1_inside_a_body) {
                       "5:10: expected '::', found '('\n");
     CHECK_STR(dump, "(proc f (params) (block (error (might_declare))))\n(proc g (params) (block))\n(broken)\n"
                     "(proc m (params) (block))\n");
+    // Those of a later body or type are then its own again.
+    dump = parse_src(&a,
+                     "f :: () {\n    #if A {\n        k();\ng :: () { }\n        k();\n    } else foo { }\n}\n"
+                     "f2 :: () {\n    k();\nh :: () { }\n    k();\n}\n"
+                     "S :: struct {\n    a: int;\ni :: () { }\n    b: int;\n}\n",
+                     &errors);
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'g'\n6:12: expected '{', found identifier 'foo'\n"
+                      "5:10: expected '::', found '('\n10:1: expected '}', found identifier 'h'\n"
+                      "15:1: expected '}', found identifier 'i'\n");
+    CHECK_STR(dump, "(proc f (params) (block (error (might_declare))))\n(proc g (params) (block))\n(broken)\n"
+                    "(proc f2 (params) (block (call k) (call k)))\n(proc h (params) (block))\n(broken S)\n"
+                    "(proc i (params) (block))\n");
     // When a pasted one's own body ends at the next, that is read next, with
     // nothing declared after them too.
     CHECK_STR(check_source(&a,
@@ -7908,6 +7933,23 @@ TEST(a_declaration_in_column_1_inside_a_body) {
               "4:1: expected '}', found identifier 'g'\n4:16: expected an expression, found '.'\n"
               "5:1: expected '}', found identifier 'h'\n"
               "5:20: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // One with a '{' missing in it ends further on than its first '}' that
+    // leaves none open, so the body ends at it, and it's read once.
+    CHECK_STR(check_source(&a,
+                           "f :: (n: int) {\n    g(n);\n\ng :: (n: int) {\n    if n > 2\n        f(n);\n    }\n"
+                           "    b: int = \"real\";\n}\nmain :: () { f(1); g(2); }\n"),
+              "4:1: expected '}', found identifier 'g'\n6:9: expected '{', found identifier 'f'\n"
+              "8:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // The procedure it was pasted into has a syntax error: it needs no return
+    // and never runs while compiling, and a generic one makes no instance.
+    static const char *const BROKEN[] = {
+        "f :: () -> int {\n    x := 1;\nh :: () { }\n    x = 2;\n}\nmain :: () { f(); }\n",
+        "f :: () -> int {\n    x := 0;\nh :: () { }\n    return 1 / x;\n}\nN :: #run f();\nmain :: () { }\n",
+        "f :: ($n: int) -> int {\n    m := n;\nh :: () { }\n    x: string = n;\n    return 1;\n}\nmain :: () { f(3); }\n",
+    };
+    for (s64 i = 0; i < (s64)(sizeof BROKEN / sizeof BROKEN[0]); i++) {
+        CHECK_STR(check_source(&a, BROKEN[i]), "3:1: expected '}', found identifier 'h'\n");
+    }
     // Both bodies are checked, and what is declared there is declared.
     CHECK_STR(check_source(&a,
                            "f :: () {\n    x := 1;\nh :: () { q: int = \"h\"; }\n    y: string = x;\n}\n"
@@ -7933,23 +7975,6 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
               "6:77: unknown identifier 'nope'\n");
     static const char *const DECLARATIONS[] = {
         "enum N { A, B };",       "union N { int a; float b; };",         "typedef struct { int a; } N;",
-    // One with a '{' missing in it ends further on than its first '}' that
-    // leaves none open, so the body ends at it, and it's read once.
-    CHECK_STR(check_source(&a,
-                           "f :: (n: int) {\n    g(n);\n\ng :: (n: int) {\n    if n > 2\n        f(n);\n    }\n"
-                           "    b: int = \"real\";\n}\nmain :: () { f(1); g(2); }\n"),
-              "4:1: expected '}', found identifier 'g'\n6:9: expected '{', found identifier 'f'\n"
-              "8:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
-    // The procedure it was pasted into has a syntax error: it needs no return
-    // and never runs while compiling, and a generic one makes no instance.
-    static const char *const BROKEN[] = {
-        "f :: () -> int {\n    x := 1;\nh :: () { }\n    x = 2;\n}\nmain :: () { f(); }\n",
-        "f :: () -> int {\n    x := 0;\nh :: () { }\n    return 1 / x;\n}\nN :: #run f();\nmain :: () { }\n",
-        "f :: ($n: int) -> int {\n    m := n;\nh :: () { }\n    x: string = n;\n    return 1;\n}\nmain :: () { f(3); }\n",
-    };
-    for (s64 i = 0; i < (s64)(sizeof BROKEN / sizeof BROKEN[0]); i++) {
-        CHECK_STR(check_source(&a, BROKEN[i]), "3:1: expected '}', found identifier 'h'\n");
-    }
         "typedef int N;",         "typedef struct N { int a; } N;",       "static const int N = 3;",
         "const char *N;",         "int N[3];",                            "int a, N;",
         "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
@@ -8010,6 +8035,8 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(proc h (params) (block))\n");
     dump = parse_src(&a, "S :: struct {\n    union {\nf :: () { }\n        a: int;\n    };\n    b: int;\n}\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
+    dump = parse_src(&a, "S :: struct {\n    union { a: int; };\nf :: () { }\n    b: int;\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
     dump = parse_src(&a, "S :: struct {\nf :: () { }\n    a: int;\nh :: () { }\n}\n", &errors);
     CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
     // So does a declaration no type holds, indented or on the first one's line:
@@ -8020,6 +8047,12 @@ TEST(a_declaration_in_column_1_inside_a_type) {
                            "main :: () { f(); g(); }\n"),
               "3:1: expected '}', found identifier 'f'\n"
               "5:24: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "7:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    union {\nf :: () { }\n        a: int;\n    };\n"
+                           "    g :: () { x: int = \"a\"; }\n}\nmain :: () { f(); g(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n5:5: expected identifier, found '}'\n"
+              "6:24: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "7:1: expected identifier, found '}'\n");
     CHECK_STR(check_source(&a,
                            "S :: struct {\n    a: int;\nf :: () { } g :: () { }\n    T :: struct { n: int; }\n"
@@ -8042,9 +8075,15 @@ TEST(a_declaration_in_column_1_inside_a_type) {
                            "S :: struct {\n    a: int;\ny: int = 1;\n    b: int;\n}\nmain :: () { y = \"e\"; }\n"),
               "3:8: expected ';', found '='\n"
               "6:18: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\ny := 1;\n    b: int;\n}\nmain :: () { y = \"e\"; }\n"),
+              "3:3: expected ':', found ':='\n"
+              "6:18: a value of type 'string' doesn't convert to 'int' implicitly\n");
     // The '}' missing before it.
     CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\nN :: 4;\nmain :: () { n := N; }\n"),
               "4:3: expected ':', found '::'\n");
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\ny := 4;\nmain :: () { n := y; }\n"),
+              "4:3: expected ':', found ':='\n");
     // An anonymous member's '}' isn't the type's.
     CHECK_STR(check_source(&a,
                            "S :: struct {\n    struct {\n        c: int;\nN :: 4;\n    };\nmain :: () { n := N; }\n"),
@@ -8075,15 +8114,9 @@ TEST(a_declaration_in_column_1_inside_a_type) {
                            "main :: () { f(); }\n"),
               "3:1: expected '}', found identifier 'f'\n");
     CHECK_STR(check_source(&a,
-    CHECK_STR(check_source(&a,
-                           "S :: struct {\n    a: int;\ny := 1;\n    b: int;\n}\nmain :: () { y = \"e\"; }\n"),
-              "3:3: expected ':', found ':='\n"
-              "6:18: a value of type 'string' doesn't convert to 'int' implicitly\n");
                            "E :: enum {\n    X;\nf :: () { }\n    g :: () { }\n}\nmain :: () { f(); g(); }\n"),
               "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
     CHECK_STR(check_source(&a,
-    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\ny := 4;\nmain :: () { n := y; }\n"),
-              "4:3: expected ':', found ':='\n");
                            "E :: enum_flags {\n    X;\nf :: () { }\n    Y :: 4;\n}\nmain :: () { f(); }\n"),
               "3:1: expected '}', found identifier 'f'\n");
     CHECK_STR(check_source(&a,
