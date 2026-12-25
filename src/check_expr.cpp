@@ -913,6 +913,13 @@ static void convert_member(Checker *c, Ast *e, Type *to) {
     e->is_constant = true;
 }
 
+// Whether e is the constant 0 untyped, which a flags type takes as its empty
+// set (spec 3.18). An integer with no value (has_failed_run) isn't known to
+// be.
+static bool is_untyped_zero(Ast *e) {
+    return e->type == &type_untyped_int && e->is_constant && e->constant == 0;
+}
+
 bool check_convert(Checker *c, Ast *e, Type *to) {
     Type *from = e->type;
     if (!from || !to) return true;
@@ -975,9 +982,9 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
         }
         // The untyped 0 is a flags type's empty set (spec 3.18), since a
         // condition must be a bool: (f & .VISIBLE) != 0. No other number
-        // converts to an enum.
+        // converts to an enum, nor does one with no value (has_failed_run).
         if (to->kind == TYPE_ENUM) {
-            if (from != &type_untyped_int || e->constant != 0 || !to->is_flags) return false;
+            if (!is_untyped_zero(e) || !to->is_flags) return false;
             e->type = to;
             return true;
         }
@@ -2610,12 +2617,6 @@ static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count
     return *call || said || broken_operator_might_serve(c, op, operands, count);
 }
 
-// Whether e is the constant 0 untyped, which a flags type's built-in
-// operators take as its empty set (spec 3.18).
-static bool is_untyped_zero(Ast *e) {
-    return e->type == &type_untyped_int && e->constant == 0;
-}
-
 bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     Ast *target = assign->targets[0], *value = assign->value;
     if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
@@ -3713,9 +3714,9 @@ static Type *check_binary(Checker *c, Ast_Binary *b) {
     if (!left || !right) return nullptr;
     if (left == &type_untyped_member || right == &type_untyped_member) {
         Ast *other = left == &type_untyped_member ? b->right : b->left;
-        bool constant = type_is_untyped(other->type) && other->is_constant;
-        bool untyped = type_is_untyped(other->type) || other->type == &type_null;
-        if (left == right || (bitwise && constant) || (equality && untyped)) {
+        bool number = type_is_untyped(other->type);
+        bool untyped = number || other->type == &type_null;
+        if (left == right || (bitwise && number) || (equality && untyped)) {
             if (bitwise) return &type_untyped_member;
             check_default_type(c, left == &type_untyped_member ? b->left : b->right);
             return nullptr;

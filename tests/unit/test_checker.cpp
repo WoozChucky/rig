@@ -13126,6 +13126,30 @@ TEST(a_size_not_known_is_still_an_integer) {
     arena_free(&a);
 }
 
+TEST(a_size_not_known_is_no_empty_set) {
+    // Only a 0 is a flags type's empty set. A size is a number like any
+    // other, one not known too, so beside a flags value it's an error.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Look :: enum_flags u8 { A; B; }\n"
+                           "S :: struct { b: Gone; n: int; }\n"
+                           "main :: () {\n"
+                           "    l: Look = size_of(S);\n"
+                           "    l |= size_of(S);\n"
+                           "    l = l | size_of(S);\n"
+                           "    l = .A | size_of(S);\n"
+                           "    if l == size_of(S) { }\n"
+                           "    l = .A | 0;\n"
+                           "}\n"),
+              "2:18: unknown type 'Gone'\n"
+              "4:15: a value of type 'int' doesn't convert to 'Look' implicitly\n"
+              "5:10: a value of type 'int' doesn't convert to 'Look' implicitly\n"
+              "6:11: mismatched types 'Look' and 'int' for '|'; cast one of them\n"
+              "7:12: mismatched types 'Look' and 'int' for '|'; cast one of them\n"
+              "8:10: mismatched types 'Look' and 'int' for '=='; cast one of them\n");
+    arena_free(&a);
+}
+
 TEST(no_run_uses_a_size_not_known) {
     // A #run that needs the size, or holds or describes a value of it,
     // doesn't run: it has no value, and what needs that says nothing more.
@@ -22017,6 +22041,14 @@ TEST(no_compile_time_code_shift) {
                        "x: u8 = 1 << #run f();\n"
                        "main :: () { y: u8 = 1 << #run f(); n := 1; z: u8 = 1 << n; }\n";
     const char *errors = "3:53: a value of type 'int' doesn't convert to 'u8' implicitly\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), errors);
+    CHECK_STR(check_with_preload(&a, text), errors);
+    // Nor is it a flags type's empty set, which only a 0 is.
+    text = "f :: () -> int { return 3; }\n"
+           "Look :: enum_flags u8 { A; B; }\n"
+           "main :: () { l: Look = 1 << #run f(); l |= 1 << #run f(); }\n";
+    errors = "3:24: a value of type 'int' doesn't convert to 'Look' implicitly\n"
+             "3:44: a value of type 'int' doesn't convert to 'Look' implicitly\n";
     CHECK_STR(check_without_compile_time_code(&a, text), errors);
     CHECK_STR(check_with_preload(&a, text), errors);
     arena_free(&a);
