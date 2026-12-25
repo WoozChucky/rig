@@ -576,6 +576,29 @@ static bool walk_type(Reach *r, Type *t) {
     return walk_struct(r, t, reach_type);
 }
 
+// The arguments of struct t, when it's a generic struct's instance, whose
+// description holds an Any of each (lower.cpp's describe_parameters): a
+// type's is a *Type_Info that points at the type's own description, a
+// constant's is of the constant's type. No field need hold any of them.
+// False when a type argument has no type any more (Ast_Alias.aliased): a
+// struct in it was found in a circle, or too big, said.
+static bool reach_arguments(Reach *r, Type *t) {
+    Ast_Instance *inst = t->decl ? t->decl->instance : nullptr;
+    if (!inst || inst->structure != t->decl) return true;  // an anonymous member's struct has none
+    for (s64 i = 0; i < inst->bindings.count; i++) {
+        Ast *bound = inst->bindings[i];
+        if (bound->kind == AST_ALIAS) {
+            Type *aliased = ((Ast_Alias *)bound)->aliased;
+            if (!aliased) return false;
+            reach_described(r, aliased);
+            reach_described(r, type_pointer_to(r->c->file->type_info_type));
+        } else {
+            reach_described(r, bound->type);
+        }
+    }
+    return true;
+}
+
 // A type described (spec 3.16): its description holds its size and
 // alignment, a struct's its members' names, types and offsets, and points
 // at the descriptions of the types it's made of, which lowering makes too
@@ -591,13 +614,14 @@ static bool walk_type(Reach *r, Type *t) {
 // since its description holds them, and its integer type is described
 // too. A tagged union (spec 3.20) has its tag type described, and its
 // members walked as a struct's fields are (a void member's type, void,
-// needing nothing more). Each type is walked once, so a struct that
+// needing nothing more). A generic struct's instance has its arguments
+// described (reach_arguments). Each type is walked once, so a struct that
 // points at itself ends.
 // False when a struct has no layout, or is still being laid out
 // (describing *S in one of S's counts is a circle, as reaching S by value
-// is), or a field has no type, or an enum's member has no value, or a
-// mistake hides the struct's or the enum's size (Type.size_unknown):
-// errors, said.
+// is), or a field or an instance's argument has no type, or an enum's
+// member has no value, or a mistake hides the struct's or the enum's size
+// (Type.size_unknown): errors, said.
 static bool walk_described(Reach *r, Type *t) {
     switch (t->kind) {
     case TYPE_POINTER: reach_described(r, t->pointee); return true;
@@ -615,7 +639,7 @@ static bool walk_described(Reach *r, Type *t) {
         if (!walk_struct(r, t, reach_described)) return false;
         // Laid out now, a tagged union has its tag type (lay_out_tag).
         if (t->is_tagged) reach_described(r, t->tag_type);
-        return true;
+        return reach_arguments(r, t);
     case TYPE_ENUM:
         reach_described(r, t->underlying);
         return walk_enum(r, t);
