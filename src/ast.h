@@ -710,8 +710,8 @@ struct Ast_Enum : Ast {
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
                                  // the checker gives it an Ast_Int of its number
     Ast_Resolve resolve;         // its members' values (checker.cpp's resolve_enum)
-    bool type_checked;           // type_expr is being checked, or was: its mistakes are said, and
-                                 // declared is over it (checker.cpp's check_enum_type)
+    bool type_checked;           // type_expr is being checked, or was: declared is over it, or its
+                                 // mistake is said (checker.cpp's check_enum_type)
     Type *declared;              // its TYPE_ENUM, made with the top level's names
     Table<s32> member_index;     // each member's index, by its name: made at the first lookup
                                  // (checker.cpp's enum_member_index), freed with the checker
