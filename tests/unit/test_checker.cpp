@@ -12542,6 +12542,14 @@ TEST(a_using_field_of_unknown_type_may_have_any_name) {
               "9:35: '.q' needs a struct or a pointer to one, not 'int'\n"
               "10:13: 'K' has no field 'x'\n"
               "11:13: 'B' has no field 'x'\n");
+    // One another using field beside it reaches is that one's, of its type.
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "K :: struct { k: int; }\n"
+                           "B :: struct { using a1: A; using k1: K; }\n"
+                           "main :: () { b: B; b.k = \"k\"; b.x = 1; }\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "4:26: a value of type 'string' doesn't convert to 'int' implicitly\n");
     // An instance's too.
     CHECK_STR(check_source(&a,
                            "A :: struct { a int; }\n"
@@ -21218,7 +21226,9 @@ TEST(what_a_scope_lacks_is_its_own) {
     // a generic's, so its type is no mistake.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "what_a_scope_lacks_is_its_own");
-    write_scope_module(&a, dir, "a", "module.rig", "MV :: struct { x: int; }\nknown :: () {}\n#load \"gone\";\n#scope_module\nhid :: () {}\n");
+    write_scope_module(&a, dir, "a", "module.rig",
+                       "MV :: struct { x: int; }\nknown :: () {}\n#load \"gone\";\n"
+                       "#scope_module\nhid :: () {}\n");
     write_scope_module(&a, dir, "b", "module.rig", "BV :: struct { x: int; }\n");
     const char *gone = "modules/a/module.rig:3:7: 'DIR/modules/a/gone' isn't a .rig file\n";
     CHECK_STR(check_scoped(&a, dir,

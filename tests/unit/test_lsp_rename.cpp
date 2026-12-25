@@ -719,7 +719,8 @@ TEST(lsp_rename_findings_dependent) {
     lsp_index_free(x);
 
     // fast called with a Car, then a Bike, links Mode's FAST alone, and
-    // getid's id, a using parameter's field, Car's.
+    // getid's id, a using parameter's field, Car's, never the global's of its
+    // name.
     if (!rename_program(&a, "dependent_names",
                         "Mode :: enum { FAST; SLOW; }\n"
                         "Gear :: enum { FAST; LOW; }\n"
@@ -733,7 +734,8 @@ TEST(lsp_rename_findings_dependent) {
                         "    id := getid(c) + getid(b);\n"
                         "    f := fast(c) || fast(b);\n"
                         "    n := id + 1;\n"
-                        "}\n",
+                        "}\n"
+                        "id := 5;\n",
                         &x, &texts)) {
         array_free(&hits);
         arena_free(&a);
@@ -744,6 +746,8 @@ TEST(lsp_rename_findings_dependent) {
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 2, 16), &hits),
               "DEPENDENT main.rig:5:42");
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 4, 18), &hits),
+              "DEPENDENT main.rig:6:40");
+    CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 14, 1), &hits),
               "DEPENDENT main.rig:6:40");
     // main's local id, whose region getid's id is outside.
     CHECK_STR(rename_findings_text(&a, x, texts, rename_declaration(x, texts, "main.rig", 10, 5), &hits), "");
