@@ -15,7 +15,7 @@
 
 **Spec:** `docs/rig-spec.md` 9.2, with 3.21, 4.9, 6.14 and 7.13.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 6e46a967. It isn't in the repository.
+**Prototype:** the whole change, tests and spec included, was built against main at 6e46a967. It isn't in the repository. Task 4's `lost_own_file` isn't in it: the check of this plan against the code added it, built and tested on top of the prototype.
 
 ## Global Constraints
 
@@ -54,7 +54,7 @@
 3. **What is found still wins.** A field at any depth, a global or a procedure found by a name is what the name means, even past an unknown `using`. So calls of known procedures in a `using` body stay checked. The other choice, giving every such name no type, would silence most of a body.
 4. **`-2` from `check_find_member`** means "not found, but an unknown `using` was on the way". Only the callers that say "not found" tell it from 0. A literal's field name (`B.{x = 1}`) isn't one of them: a literal can't name a field reached through `using`, so that error stays.
 5. **An unknown name in a `using` body sets `lost_a_local`**, which already means "a name declared nowhere may exist". In a default value it is still reported (fact 8).
-6. **The scope keeps its own `lost_a_file`** (`Ast_Scope.lost_a_file`). It is set for a `#load`, an `#if` and a comment, not for an `#import`. An operator on a type of the program's files is forgiven only when the program's scope lacks something. On a module's type, it is forgiven when anything is missing.
+6. **The scope keeps its own `lost_a_file`** (`Ast_Scope.lost_a_file`). It is set for a `#load`, an `#if` and a comment, not for an `#import`, whether the loader or the parser lost it: `#import;`, or an `#import` in a body, leaves `v + v` an error, as on main. An operator on a type of the program's files is forgiven only when the program's scope lacks something. On a module's type, it is forgiven when anything is missing.
 7. **Only an operator a program may declare is forgiven** (`operator_can_be_declared`). `!v`, `v && v`, `v[0]`, `for v`, `n + "a"` and `p + p` are still reported.
 8. **A call of a name nothing declares may be a generic's**, so a type among its arguments is checked as a type. This covers a missing file, two imports' name (main's `ambiguous` test, now replaced) and a plain typo: `mak(int)` says `unknown identifier 'mak'` once. A wrong argument is still said.
 9. **An unclosed comment counts as a missing file.** That is what it is: the rest of the file isn't there. See Settled.
@@ -165,7 +165,7 @@ main :: () { a: W3; b: W; b.x = 1; }
 ### Task 3: A using of unknown type (#404, and #411's third case)
 
 **Files:**
-- Modify: `src/checker.cpp`, `src/check_expr.cpp`, `src/check.h`, `src/checker.h`, `src/types.h`
+- Modify: `src/checker.cpp`, `src/check_expr.cpp`, `src/check.h`, `src/types.h`
 - Test: `tests/unit/test_checker.cpp`
 
 - [ ] **Step 1: Write the tests**, before `literals_name_a_structs_own_fields`.
@@ -391,6 +391,12 @@ modules/a/module.rig:3:7: 'DIR/modules/a/gone' isn't a .rig file
 | Main file | Program's | Module's |
 |---|---|---|
 | `#import "Whole";` | false | false |
+| the same, `#import;` | false | false |
+| the same, `J :: #import;` | false | false |
+| the same, `f :: () { #import "Nope"; }` | false | false |
+| the same, `#load;` | true | false |
+| the same, `f :: () { #load "gone.rig"; }` | true | false |
+| the same, `#if x :: 1 { y :: 2; }` | true | false |
 | the same, `#import "Nope";` | false | false |
 | the same, `#load "gone.rig";` | true | false |
 | the same, `#if nope { x :: 1; }` | true | false |
@@ -399,7 +405,7 @@ modules/a/module.rig:3:7: 'DIR/modules/a/gone' isn't a .rig file
 | `#import "Lacks";` and a `#load` of the same missing file | true | true |
 
 - [ ] **Step 2: Run them:** `bin/unit-tests what_a_missing`. Expected on main's code: it fails, with `7:12: '+' needs numbers, not 'V'` first. `what_a_scope_lacks_is_its_own` fails too; the third needs `Ast_Scope.lost_a_file` to build.
-- [ ] **Step 3: The state.** `bool lost_a_file` at the end of `Ast_Scope`, and in `ast.cpp`:
+- [ ] **Step 3: The state.** `bool lost_a_file` at the end of `Ast_Scope` (`new_scope`'s initializer in `load.cpp` gives it too), and in `ast.cpp`:
 
 ```cpp
 void ast_lose_file(Ast_File *file, s32 f) {
@@ -408,7 +414,24 @@ void ast_lose_file(Ast_File *file, s32 f) {
 }
 ```
 
-  In `load.cpp`, `lose_load(tree, load, holder)` sets only the tree's flag for an `#import`, and calls `ast_lose_file` for a `#load`. It replaces the four assignments in `follow_load`, and is also called where a file already known to be unreadable is named again (`file < 0`). A failed `#if` condition calls `ast_lose_file(tree, holder)`. `parse_into`, where it set the flag from `p.lost_a_file`, calls it with its last token's file.
+  In `load.cpp`, `lose_load(tree, load, holder)` sets only the tree's flag for an `#import`, and calls `ast_lose_file` for a `#load`. It replaces the four assignments in `follow_load`, and is also called where a file already known to be unreadable is named again (`file < 0`). A failed `#if` condition calls `ast_lose_file(tree, holder)`.
+
+  The parser's `p->lost_a_file` doesn't tell a `#load` from an `#import`, so `Parser` gets `bool lost_own_file` after it: the file's own scope lacks it. A helper after `is_load_or_import` sets them:
+
+```cpp
+static void note_lost_load(Parser *p, Token *t) {
+    if (!is_load_or_import(t)) return;
+    p->lost_a_file = true;
+    if (is_directive(t, "load")) p->lost_own_file = true;
+}
+```
+
+  It replaces the five `if (is_load_or_import(...)) p->lost_a_file = true;` (`error_misplaced_load`, `skip_to_header_brace`, `statement_end`, `skip_to_next_declaration`, `resume_after_stray_tokens`) and `parse_load`'s assignment. The two for an `#if` (`parse_top_level_declaration`, `parse_top_level_block`) set both. `parse_statements` keeps and restores both. The end of `parse_into` becomes:
+
+```cpp
+    if (p.lost_a_file) file->lost_a_file = true;
+    if (p.lost_own_file) ast_lose_file(file, p.tokens[p.tokens.count - 1].pos.file);
+```
 - [ ] **Step 4: Who asks it.** `lost_declarations(c, scope)` in `checker.cpp`: `c->lost_a_file && (!c->file->scopes.count || c->file->scopes[scope].lost_a_file)`. `report_not_public` returns when nothing hides the name and the module lost declarations. In `check_expr.cpp`:
 
 ```cpp
@@ -439,7 +462,7 @@ static bool callee_undeclared(Ast *callee) {
 ### Task 5: A comment never closed (#409)
 
 **Files:**
-- Modify: `src/parser.cpp`, `src/ast.h`, `src/checker.cpp` (comments in the last two)
+- Modify: `src/parser.cpp`, `src/ast.h`, `src/check.h`, `src/checker.cpp` (comments in the last three)
 - Test: `tests/unit/test_checker.cpp`, `tests/unit/test_load.cpp`
 
 - [ ] **Step 1: Write the test** `an_unclosed_comment_may_hold_declarations`, through `check_loaded` (`src()` accepts no lexer error). `S :: struct {`, `    a int;`, `}`, `/* x`, `main :: () { }`: `2:7: expected ':', found identifier 'int'` and `4:1: unterminated block comment`. And:
@@ -463,7 +486,8 @@ helper :: () { }
 
 ```cpp
     s64 last = p.tokens.count - 1;  // its TOKEN_EOF
-    if (p.lost_a_file || ends_in_comment(&p, last)) ast_lose_file(file, p.tokens[last].pos.file);
+    if (p.lost_a_file) file->lost_a_file = true;
+    if (p.lost_own_file || ends_in_comment(&p, last)) ast_lose_file(file, p.tokens[last].pos.file);
 ```
 
 - [ ] **Step 4: Run** `bin/unit-tests comment` and `bin/unit-tests load_failure`. Expected: all pass. Commit: `An unclosed comment may hold any declaration`.
