@@ -130,11 +130,14 @@ struct Type {
                           // any depth (a field, a member, an array's elements, whatever their
                           // count), which C has no struct like (spec 7.6); null when none. Set by
                           // its layout (checker.cpp's lay_out)
-    bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM: a mistake, said, hides part of what decides its
-                          // size, as a field with no type does (spec 9.2), so size, align and the
+    bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM: a mistake hides part of what decides its size,
+                          // as a field with no type does (spec 9.2), so size, align and the
                           // fields' offsets are a guess, and an array's of it too. Set only where
-                          // the mistake is said. What reads a size while checking asks first
-                          // (check.h's check_size_known)
+                          // the mistake is said, but for a late field's array that is too big,
+                          // said once the field's type is made (checker.cpp's late_layout). What
+                          // needs a size for a message or a constant asks first (check.h's
+                          // check_size_known), but for "is too big" (check_array_type,
+                          // resolve_struct)
 };
 
 // The largest size a type may have, 2^40 bytes (a terabyte): an array over

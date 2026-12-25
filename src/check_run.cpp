@@ -29,7 +29,8 @@
 // declaration given up, its ';' missing or its string refused, or a name
 // that found no library), a struct still being laid out, a struct field
 // whose type is still unknown, an enum described with a member whose value
-// is unknown.
+// is unknown, a type whose size a mistake hides (Type.size_unknown), held,
+// described or in a size_of.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -584,8 +585,9 @@ static bool walk_type(Reach *r, Type *t) {
 // points at itself ends.
 // False when a struct has no layout, or is still being laid out
 // (describing *S in one of S's counts is a circle, as reaching S by value
-// is), or a field has no type, or an enum's member has no value: errors,
-// said.
+// is), or a field has no type, or an enum's member has no value, or a
+// mistake hides the struct's or the enum's size (Type.size_unknown):
+// errors, said.
 static bool walk_described(Reach *r, Type *t) {
     switch (t->kind) {
     case TYPE_POINTER: reach_described(r, t->pointee); return true;

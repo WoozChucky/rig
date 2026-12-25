@@ -100,6 +100,7 @@
 - **A `#run` that doesn't run says none of its own failures.** Main ran it over the wrong layout.
 - **`while size_of(S) > 0 { }` at the end of a procedure** isn't known to go on forever, so `'f' must return a value on every path` is added. On main the same line gives it or not by whatever the wrong size was. Taking an unknown condition for a `true` one would hide it for `while i < size_of(S)`, a far likelier loop. The generated programs don't have this one.
 - **A count of 0 of an unknown type**, `[0]S`, is said to be unknown too, though it is 0 bytes.
+- **An enum's type counts in the levels of what holds the enum** (`MAX_DEPTH`, 1000), as it's resolved where the size is first read, not in the enum's own turn. So a valid program with 600 structs each holding the next, the last an enum over an alias 500 aliases deep, is now `nested too deeply`. Starting the levels again there would weaken what keeps the stack from running out.
 
 ## Review Focus
 
