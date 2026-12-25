@@ -5179,7 +5179,8 @@ static void describe_parameters(Lowering *l, u8 *bytes, Array<Ir_Reloc> *relocs,
         Ir_Global value = {};  // only its bytes and relocations
         if (bound->kind == AST_ALIAS) {
             Type *aliased = ((Ast_Alias *)bound)->aliased;
-            RIG_ASSERT(aliased);  // an instance with a type left unknown is an error, which stops lowering
+            RIG_ASSERT(aliased);  // an instance with a type left unknown is an error, which stops
+                                  // lowering and a #run
             value_type = type_pointer_to(l->type_info_type);
             value.bytes = {(u8 *)arena_alloc(l->arena, 8, 1), 8};  // zeroed: the address
             array_add(&value.relocs, Ir_Reloc{0, type_info_global(l, aliased), false});

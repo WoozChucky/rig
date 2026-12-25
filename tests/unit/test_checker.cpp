@@ -8558,6 +8558,96 @@ TEST(a_run_doesnt_describe_an_enum_with_an_unknown_member) {
     arena_free(&a);
 }
 
+TEST(a_run_describes_an_instances_arguments) {
+    // Issue #433: a generic struct's instance's description holds its
+    // arguments, which none of its fields need hold. So a #run that
+    // describes one lays out a type it's given, Late, and makes Late's
+    // field and Later behind it, and works out an enum's values (ENUM), all
+    // declared after it. It does so for every argument, not the first alone
+    // (SECOND), and an instance given to another is described with its own
+    // (NESTED). So does a #modify block given one (MODIFY), which refuses it
+    // unless it reads Fourth's size through Last's field. A constant's enum
+    // has its values already, worked out when .A was checked: CONSTANT only
+    // checks that its description is right.
+    Arena a = arena_make();
+    Ast_File *tree = nullptr;
+    CHECK_STR(check_with_preload(&a,
+                                 "TYPE :: #run pointee_size(argument(type_info(Box(Late))));\n"
+                                 "NESTED :: #run pointee_size(argument(argument(type_info(Box(Box(Other))))));\n"
+                                 "ENUM :: #run second(argument(type_info(Box(Mode))));\n"
+                                 "SECOND :: #run second(argument(type_info(Pair(u8, Kind)), 1));\n"
+                                 "CONSTANT :: #run second(parameter(type_info(Tag(.A))).type);\n"
+                                 "MODIFY :: size_of(Check(Box(Last)));\n"
+                                 "parameter :: (t: *Type_Info, i: int = 0) -> Any {\n"
+                                 "    return (cast(*Type_Info_Struct) t).parameters[i];\n"
+                                 "}\n"
+                                 "argument :: (t: *Type_Info, i: int = 0) -> *Type_Info {\n"
+                                 "    return (cast(**Type_Info) parameter(t, i).value_pointer).*;\n"
+                                 "}\n"
+                                 "pointee_size :: (t: *Type_Info) -> int {\n"
+                                 "    s := cast(*Type_Info_Struct) t;\n"
+                                 "    return (cast(*Type_Info_Pointer) s.members[0].type).pointer_to.size;\n"
+                                 "}\n"
+                                 "second :: (t: *Type_Info) -> s64 { return (cast(*Type_Info_Enum) t).values[1]; }\n"
+                                 "Box :: struct (T: Type) { v: u8; }\n"
+                                 "Pair :: struct (T: Type, U: Type) { v: u8; }\n"
+                                 "Tag :: struct (M: Level) { v: u8; }\n"
+                                 "Check :: struct (T: Type) #modify {\n"
+                                 "    return pointee_size(argument(type_info(T))) == 32;\n"
+                                 "} { v: u16; }\n"
+                                 "Late :: struct { next: *Later; }\n"
+                                 "Later :: struct { a: u8; b: int; }\n"
+                                 "Other :: struct { next: *Third; }\n"
+                                 "Third :: struct { a: int; b: int; c: int; }\n"
+                                 "Last :: struct { next: *Fourth; }\n"
+                                 "Fourth :: struct { a: int; b: int; c: int; d: int; }\n"
+                                 "Mode :: enum u16 { FIRST :: 3; SECOND; }\n"
+                                 "Kind :: enum { A; B :: 9; }\n"
+                                 "Level :: enum { A; B :: 7; }\n"
+                                 "main :: () { }\n",
+                                 &tree),
+              "");
+    const char *names[] = {"TYPE", "NESTED", "ENUM", "SECOND", "CONSTANT", "MODIFY"};
+    s64 values[] = {16, 24, 4, 9, 7, 2};
+    for (s64 i = 0; i < 6; i++) {
+        Ast *k = top_level_named(tree, names[i]);
+        CHECK_EQ(k->kind, AST_CONST);
+        CHECK(k->is_constant);
+        CHECK_EQ(k->constant, values[i]);
+    }
+    arena_free(&a);
+}
+
+TEST(a_run_doesnt_describe_an_instance_with_a_broken_argument) {
+    // Issue #433: an argument whose description would need a type or a value
+    // a mistake left out stops the #run, as a field would, and only the
+    // mistake is said. So does one whose type is lost once every struct is
+    // laid out, *Bad of a Bad that contains itself, declared after B, whose
+    // description a body's #run would need.
+    struct Case {
+        const char *source, *expected;
+    } cases[] = {
+        {"Item :: struct { next: Gone; }\nBox :: struct (T: Type) { v: u8; }\n"
+         "X :: #run f(type_info(Box(Item)));\n",
+         "1:24: unknown type 'Gone'\n"},
+        {"Item :: enum { A :: nope; }\nBox :: struct (T: Type) { v: u8; }\n"
+         "X :: #run f(type_info(Box(Item)));\n",
+         "1:21: unknown identifier 'nope'\n"},
+        {"Mode :: enum { A; B :: nope; }\nTag :: struct (M: Mode) { v: u8; }\n"
+         "X :: #run f(type_info(Tag(.A)));\n",
+         "1:24: unknown identifier 'nope'\n"},
+        {"B :: Box(*Bad);\nBad :: struct { b: Bad; }\nBox :: struct (T: Type) { v: u8; }\n"
+         "g :: () { x := #run f(type_info(B)); }\n",
+         "2:1: 'Bad' contains itself; it can hold a pointer to itself, *Bad\n"},
+    };
+    for (Case &k : cases) {
+        Arena a = arena_make();
+        String text = string_printf(&a, "%sf :: (t: *Type_Info) -> int { return 1; }\nmain :: () { }\n", k.source);
+        CHECK_STR(check_with_preload(&a, string_cstr(&a, text)), k.expected);
+        arena_free(&a);
+    }
+}
+
 TEST(each_path_of_a_description_lays_out_what_it_reaches) {
     // Each #run here is the first to describe the structs it reaches, all
     // declared after it, so only its own walk lays them out: an Any of a
@@ -8631,8 +8721,16 @@ TEST(each_path_of_a_description_lays_out_what_it_reaches) {
 TEST(describing_a_struct_being_laid_out_is_a_circle) {
     // Describing *S describes S, which needs S's layout: in one of S's own
     // counts that's a circle, said at the struct, as reaching S by value is,
-    // whether type_info describes it or a conversion to Any does.
+    // whether type_info describes it or a conversion to Any does. So is
+    // describing an instance given S, which holds S's description.
     Arena a = arena_make();
+    CHECK_STR(check_with_preload(&a, "S :: struct { a: [#run one(type_info(Box(S)))]u8; }\n"
+                                     "one :: (t: *Type_Info) -> int { return 1; }\n"
+                                     "Box :: struct (T: Type) { v: u8; }\n"
+                                     "main :: () { }\n"),
+              "1:1: 'S' is defined in terms of itself\n");
+    arena_free(&a);
+    a = arena_make();
     CHECK_STR(check_with_preload(&a, "S :: struct { a: [#run one(type_info(*S))]u8; }\n"
                                      "one :: (t: *Type_Info) -> int { return 1; }\n"
                                      "main :: () { }\n"),
@@ -18295,6 +18393,13 @@ TEST(modify_struct_given_a_type_under_way) {
     CHECK_STR(check_with_preload(&a, joined(&a, MODIFY_STRUCTS, describing, node)),
               "4:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
     CHECK_STR(check_with_preload(&a, joined(&a, MODIFY_STRUCTS, describing, joined(&a, "g: Wrap(Node);\n", node))),
+              "5:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
+    // So is one given an instance that only names Node (issue #433), whose
+    // description holds Node's.
+    CHECK_STR(check_with_preload(&a, joined(&a, MODIFY_STRUCTS, describing,
+                                            "Tag :: struct (T: Type) { v: u8; }\n"
+                                            "Node :: struct { v: int; w: Wrap(Tag(Node)); }\n"
+                                            "main :: () { n: Node; }\n")),
               "5:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
     // Box(Wrap(int)) makes Wrap(int), laid out for the block that describes
     // it, and its field asks for Box(Wrap(int)), whose block is running: a
