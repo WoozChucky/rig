@@ -231,7 +231,9 @@ struct Ast_Type : Ast {
                                 // (resolve_qualified_name, find_qualified, and check_generic_shadows for a
                                 // generic struct's own field's type); null when it names none
     Type *resolved;             // the type it resolved to, the last time the checker resolved it with no
-                                // mistake (checker.cpp's resolve_written); null until then
+                                // mistake (checker.cpp's resolve_written); null until then. An enum's integer
+                                // type's, once set, says a decider found it already, and the enum keeps that
+                                // one (check_enum_type)
 };
 
 struct Ast_Param : Ast {
