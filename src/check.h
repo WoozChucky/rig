@@ -488,8 +488,9 @@ bool check_c_sizes(Checker *c, bool finish);
 bool check_layout(Checker *c, Type *t);
 
 // Whether t's size, an array's elements' too, is known (Type.size_unknown).
-// When it isn't, the mistake that hides it is said by then, so what needs
-// the size says nothing. An enum's, in the type after its keyword, is
+// A struct must be laid out by then (check_layout): one that isn't counts
+// as known. When it isn't known, the mistake that hides it is said, so what
+// needs the size says nothing. An enum's, in the type after its keyword, is
 // looked for here, and said, if it wasn't yet, as an enum has its Type
 // before that's looked at (declare_top_level). Only where compile-time
 // code a field's type needs never ran, as in a check that runs none, is

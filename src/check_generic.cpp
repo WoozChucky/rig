@@ -1373,10 +1373,10 @@ static String baked_text(Checker *c, Ast_Param *param) {
 // an enum's value folded (Ast.is_constant), a string's its constant data
 // (constant_data), or it's "argument 1 of 'fill' must be known while
 // compiling, for '$N: int'", at it, `param_text` naming the parameter as
-// written ("$N: int" for a procedure's, "N: int" for a struct's); unless a
-// #run in it failed, which was said, and has no value (has_failed_run), as
-// an array's count says nothing more then (checker.cpp's
-// check_array_count).
+// written ("$N: int" for a procedure's, "N: int" for a struct's); unless it
+// needs a #run or a size with no value, whose mistake was said
+// (has_failed_run), as an array's count says nothing more then
+// (checker.cpp's check_array_count).
 static bool bake_constant(Checker *c, Ast *arg, Generic_Binding *b, s64 index, String who, String param_text) {
     if (!arg->type) return false;
     s64 errors = c->diag->error_count;

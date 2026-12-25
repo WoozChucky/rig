@@ -522,8 +522,8 @@ static bool walk_node(Reach *r, Ast *node) {
 // A struct reached, held by value (walk_type) or described (walk_described):
 // laid out (check_finished_layout), and each field's type made
 // (check_late_field) and handed to `reach`. False when the struct has no
-// layout, or one that leaves something out (Type.size_unknown), or is still
-// being laid out, or a field has no type: errors, said.
+// layout, or one that's a guess (Type.size_unknown), or is still being laid
+// out, or a field has no type: errors, said.
 static bool walk_struct(Reach *r, Type *t, void (*reach)(Reach *r, Type *t)) {
     if (!check_finished_layout(r->c, t) || t->size_unknown) return false;
     for (s64 i = 0; i < t->fields.count; i++) {

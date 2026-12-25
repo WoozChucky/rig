@@ -312,9 +312,9 @@ String type_name_debug(Arena *a, Type *t);
 // t's alignment, in bytes: where in memory a value of type t may start.
 s32 type_align(Type *t);
 
-// Whether t is of size 0, an empty struct or an array of none, and is known
-// to be: false when its size, or its elements', isn't known
-// (Type.size_unknown).
+// Whether t is of size 0 (an empty struct, or an array of none or of empty
+// elements) and is known to be: false when its size, or its elements',
+// isn't known (Type.size_unknown). A struct must be laid out by then.
 bool type_is_empty(Type *t);
 
 // Whether t is a pointer type, *T (null's type isn't one: it converts to

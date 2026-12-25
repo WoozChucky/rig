@@ -33,8 +33,8 @@ Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Positi
 // - not an integer: "an array's count must be an integer, not 'float32'"
 //   (an untyped constant named by the type it would take);
 // - not known while compiling: "an array's count must be known while
-//   compiling" (a variable, a call), unless it needs a #run with no value,
-//   whose failure was said (has_failed_run);
+//   compiling" (a variable, a call), unless it needs a #run or a size with
+//   no value, whose mistake was said (has_failed_run);
 // - below 0: "an array's count can't be negative (-1)".
 // An untyped constant becomes an int, as one that meets no type does. In a
 // #c_call body it needs no context, as a local constant's value doesn't
@@ -1383,8 +1383,8 @@ static bool address_moves(Ast *value, Type *t) {
 // for now", where a body's `l : *Entity = W;` moves it to W's entity
 // field.
 //
-// A value that needs a #run with no value says nothing more: the #run's
-// failure, or the errors in what it reaches, were said (has_failed_run).
+// A value that needs a #run or a size with no value says nothing more: the
+// mistake that left it none was said (has_failed_run).
 // t is the type of the slot the value goes into, the global's or a
 // literal's field's or element's; null when it isn't known, after an
 // error in the literal.
@@ -1489,8 +1489,8 @@ static Ast *unknown_part(Ast *e) {
 // constant's own value or a value inside it, or at the first value inside
 // that isn't (unknown_part). A value converted to an Any is "a constant's
 // pointer can only be null or a string literal's address" instead, as it
-// is where check_constant_value meets it. Nothing when it needs a #run
-// with no value, whose failure was said (has_failed_run).
+// is where check_constant_value meets it. Nothing when it needs a #run or a
+// size with no value, whose mistake was said (has_failed_run).
 static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value) {
     if (has_failed_run(value)) return;
     Ast *part = unknown_part(value);
@@ -2364,8 +2364,8 @@ static Type *empty_held_by(Type *type) {
 // much it should take isn't known, so nor is s's size (Type.size_unknown),
 // nor that of anything holding an s by value; so with a field declared
 // twice, which isn't kept (below), and a late one's wrong count. The first
-// struct or union of size 0 a field holds, at any depth, is kept as
-// s's Type.empty_inside (empty_held_by), which C can't take (spec 7.6).
+// struct or union of size 0 a field holds, at any depth, is kept as s's
+// Type.empty_inside (empty_held_by), which C can't take (spec 7.6).
 //
 // An anonymous member is a field with no name, of a type of its own made
 // here (make_anonymous_type), whose fields are laid out first, as s's are;
@@ -3175,11 +3175,11 @@ static void check_if(Checker *c, Ast_If *branch) {
 // An #if's condition (spec 4.9): a bool known while compiling. False after
 // saying what's wrong: at condition->start, not a bool ("the condition of
 // '#if' must be a bool, not 'int'"), or not known while compiling ("...
-// must be known while compiling", unless it needs a #run with no value,
-// whose failure was said: has_failed_run); or the condition's own error,
-// which check_operand reports where it is (an unknown identifier at its
-// name). In a #c_call body it needs no context, as a local constant's value
-// doesn't (check_const).
+// must be known while compiling", unless it needs a #run or a size with no
+// value, whose mistake was said: has_failed_run); or the condition's own
+// error, which check_operand reports where it is (an unknown identifier at
+// its name). In a #c_call body it needs no context, as a local constant's
+// value doesn't (check_const).
 static bool check_if_condition(Checker *c, Ast *condition) {
     bool outer_contextless = c->contextless;
     c->contextless = false;
@@ -3669,13 +3669,13 @@ static String case_key(Type *t, Ast *value) {
 // needs an enum type, not '*Shape'; write if p.* == {"
 // (report_member_on_pointer). Any other value is "a case's value must be
 // known while compiling". Neither the pointer's message nor that one is
-// said of a value that needs a #run with no value (has_failed_run), which
-// might have been known; report_member_on_pointer's is, as its value's
-// type is known. Never evaluated at run time. A case with no constant (a
-// constant's or an enum member's whose declaration had an error, said
-// there, or one of those messages) leaves lowering nothing to compare
-// with, so a #run that reaches the switch doesn't run (check_run.cpp's
-// walk, issue #350).
+// said of a value that needs a #run or a size with no value
+// (has_failed_run), which might have been known; report_member_on_pointer's
+// is, as its value's type is known. Never evaluated at run time. A case
+// with no constant (a constant's or an enum member's whose declaration had
+// an error, said there, or one of those messages) leaves lowering nothing
+// to compare with, so a #run that reaches the switch doesn't run
+// (check_run.cpp's walk, issue #350).
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so
@@ -6176,8 +6176,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     array_free(&named);
     // The struct instances a decider made, in the order it made them, so
     // each one's arguments are named again before it: named again too. One
-    // whose layout the decider found wrong (a circle, too big:
-    // resolve_struct) has no type to name.
+    // whose layout the decider found wrong has no type (resolve_struct).
     for (s64 i = 0; report && i < c->file->struct_instances.count; i++) {
         Ast_Instance *inst = c->file->struct_instances[i];
         if (!inst->structure->declared) continue;

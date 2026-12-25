@@ -13159,6 +13159,13 @@ TEST(a_size_not_known_is_still_an_integer) {
               "10:16: a value of type 'int' doesn't convert to 'string' implicitly\n"
               "11:45: this value already has a case at test.rig:11:37\n"
               "12:8: the condition of 'if' must be a bool, not 'int'\n");
+    // A size_of whose type is unknown has its own mistake, and hides none
+    // beside it.
+    CHECK_STR(check_source(&a,
+                           "f :: (n: int) -> int { return n; }\n"
+                           "main :: () { a: [f(size_of(Gone))]int; }\n"),
+              "2:18: an array's count must be known while compiling\n"
+              "2:28: unknown type 'Gone'\n");
     arena_free(&a);
 }
 
