@@ -12476,6 +12476,31 @@ TEST(using_takes_a_struct_or_a_pointer_to_one) {
     arena_free(&a);
 }
 
+TEST(an_alias_of_a_broken_declaration_is_a_type) {
+    // The name of a declaration given up on may be a type's, a generic
+    // struct's too, so an alias of one, or of an alias of one, isn't said to
+    // be no type (issue #408), in a top-level #if's condition, which is
+    // decided before the check, or anywhere. A constant that is a number is.
+    Arena a = arena_make();
+    CHECK_STR(check_loaded(&a,
+                           "V :: struct { x int; }\n"
+                           "L :: struct (T: Type) { x int; }\n"
+                           "W :: V;\n"
+                           "W2 :: *W;\n"
+                           "W3 :: L(int);\n"
+                           "N :: 5;\n"
+                           "S :: struct { a: W; b: W2; c: W3; d: N; }\n"
+                           "#if size_of(W) == 8 { E1 :: 1; }\n"
+                           "#if size_of(W2) == 8 { E2 :: 1; }\n"
+                           "#if size_of(W3) == 8 { E3 :: 1; }\n"
+                           "main :: () { a: W3; b: W; b.x = 1; }\n",
+                           SYSTEM_WINDOWS),
+              "1:17: expected ':', found identifier 'int'\n"
+              "2:27: expected ':', found identifier 'int'\n"
+              "7:38: 'N' is not a type\n");
+    arena_free(&a);
+}
+
 TEST(literals_name_a_structs_own_fields) {
     // By name or in order, a literal gives the struct's own fields, the
     // using one taking its struct; a name reached through it is refused,

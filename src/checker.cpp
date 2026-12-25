@@ -908,6 +908,12 @@ static bool written_as_top_level_type(Checker *c, Ast *value) {
     return !field;
 }
 
+// Whether `decl` is a declaration the parser gave up on (parser.h), which
+// may have been of any kind, a type's too.
+static bool is_broken_entry(Ast *decl) {
+    return decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken;
+}
+
 // Whether `value`, a constant's, may be an instance (spec 3.23) if it's a
 // call of a name, past any '*': it is when the callee, looked up at the
 // top level, is a generic struct's name, or none's (an unknown identifier,
@@ -916,7 +922,8 @@ static bool written_as_top_level_type(Checker *c, Ast *value) {
 // one its file sees; a local constant's is found in its scope when the
 // constant is checked, whose own check has said any mistake of its call. A
 // call of anything else is a value, never an alias; any other value is no
-// call, so this says nothing of it.
+// call, so this says nothing of it. A broken declaration's name may have
+// been a generic struct's.
 static bool may_call_instance(Checker *c, Ast *value) {
     while (value->kind == AST_UNARY) value = ((Ast_Unary *)value)->operand;
     if (value->kind != AST_CALL) return true;
@@ -926,7 +933,7 @@ static bool may_call_instance(Checker *c, Ast *value) {
     bool field;
     Ast *found = named_at_top_level(c, callee, &field);
     if (field) return false;
-    return !found || (found->kind == AST_STRUCT && ((Ast_Struct *)found)->is_generic);
+    return !found || is_broken_entry(found) || (found->kind == AST_STRUCT && ((Ast_Struct *)found)->is_generic);
 }
 
 // Whether the top-level constant `constant` may be an alias (spec 3.22),
@@ -934,7 +941,8 @@ static bool may_call_instance(Checker *c, Ast *value) {
 // type written as a value, a call of a generic struct or of none, its
 // instance (spec 3.23, may_call_instance), or a name that is a struct's,
 // an enum's, a built-in type's, none's (an unknown identifier, said when
-// the constant is worked out), or a constant's that is an alias, is under
+// the constant is worked out), a broken declaration's (is_broken_entry),
+// which may have been a type's, or a constant's that is an alias, is under
 // way (a circle, which working it out says), had its own mistake said, or
 // may be an alias in turn; a module's name, J.x (spec 2.14), is looked up
 // so among J's module's public names. A name of a variable, a procedure or
@@ -956,7 +964,7 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
         if (value->kind == AST_TYPE_VALUE || value->kind == AST_CALL) return true;
         bool field;
         Ast *found = named_at_top_level(c, value, &field);
-        if (!found || found->kind == AST_STRUCT || found->kind == AST_ENUM) return true;
+        if (!found || found->kind == AST_STRUCT || found->kind == AST_ENUM || is_broken_entry(found)) return true;
         if (found->kind != AST_CONST) return false;
         constant = (Ast_Const *)found;
     }
