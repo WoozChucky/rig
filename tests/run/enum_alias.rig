@@ -17,8 +17,8 @@ rig_test_next :: (kind: Kind, level: Level) -> Level #foreign libc;
 SIZE :: size_of(Packet);
 buffer: [SIZE]u8;
 
-// Reached through a view and a pointer alone, by a #run whose turn comes
-// before the enum's.
+// Steps through Kinds by a view and a pointer, in a #run whose turn comes
+// before the enum's: a step is one byte.
 walk :: (kinds: []Kind) -> int {
     total := 0;
     for *kind: kinds { total = total * 10 + cast(int) kind.*; }
