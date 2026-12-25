@@ -7274,6 +7274,8 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"int i, j;", "(block (error (declares int) (declares i) (declares j)))",
          "2:9: expected ';', found identifier 'i'\n"},
         {"int d[3];", "(block (error (declares int) (declares d)))", "2:9: expected ';', found identifier 'd'\n"},
+        // But a product that fails after its operands declares none.
+        {"x * y = 5 5;", "(block (error))", "2:15: expected ';', found integer literal\n"},
         {"defer a, b := f();", "(block (error (declares a) (declares b)))",
          "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
         {"#if A == {\n        n := 1;\n    }", "(block (error (might_declare)))", "2:11: expected '{', found '=='\n"},
@@ -7935,7 +7937,7 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
         "const char *N;",         "int N[3];",                            "int a, N;",
         "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
         "func N(a int) int {\n}", "fn N(a: int) -> int { return a; }",    "N (a: int) -> int { return a; }",
-        "N (a: int) :: enum {\n}", "class N {\n}",
+        "N (a: int) :: enum {\n}", "class N {\n}",                         "N (a: int) { }",
     };
     for (s64 i = 0; i < (s64)(sizeof DECLARATIONS / sizeof DECLARATIONS[0]); i++) {
         // Alone, and right after another mistake of the kind.
@@ -7947,11 +7949,20 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
             CHECK(contains(errors, ": unknown identifier 'nope'\n"));
         }
     }
-    // A stray call or a product declares nothing.
+    // Right where the declaration before it stopped, its ';' forgotten.
+    CHECK_STR(check_source(&a, "x :: 5\nint N = 3;\nmain :: () { y := N; }\n"),
+              "2:1: expected ';', found identifier 'int'\n2:5: expected '::', found identifier 'N'\n");
+    // A stray call or a product declares nothing, nor does what follows a C
+    // declaration's words, but for a typedef's.
     CHECK_STR(check_source(&a, "g(1);\nmain :: () { g(1); }\n"),
               "1:2: expected '::', found '('\n2:14: unknown identifier 'g'\n");
     CHECK_STR(check_source(&a, "g * 2;\nmain :: () { g(1); }\n"),
               "1:3: expected '::', found '*'\n2:14: unknown identifier 'g'\n");
+    CHECK_STR(check_source(&a, "int x = nope;\nmain :: () { nope(); }\n"),
+              "1:5: expected '::', found identifier 'x'\n2:14: unknown identifier 'nope'\n");
+    // A built-in type's name is none it declares.
+    CHECK_STR(check_source(&a, "int counter = 5;\nmain :: () { counter = 1; int = 3; }\n"),
+              "1:5: expected '::', found identifier 'counter'\n2:27: 'int' is a type, not a value\n");
     arena_free(&a);
 }
 
@@ -8017,6 +8028,22 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     // The '}' missing before it.
     CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\nN :: 4;\nmain :: () { n := N; }\n"),
               "4:3: expected ':', found '::'\n");
+    // An anonymous member's '}' isn't the type's.
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    struct {\n        c: int;\nN :: 4;\n    };\nmain :: () { n := N; }\n"),
+              "4:3: expected ':', found '::'\n5:5: expected identifier, found '}'\n");
+    // But not one in a type written unindented, before any field, indented, or
+    // with another further on.
+    CHECK_STR(check_source(&a, "S :: struct {\na: int;\nb: int = 1;\nc: int;\n}\nmain :: () { s: S; b = 1; }\n"),
+              "3:8: expected ';', found '='\n6:20: unknown identifier 'b'\n");
+    CHECK_STR(check_source(&a, "S :: struct {\nN :: 4;\n    b: int;\n}\nmain :: () { n := N; }\n"),
+              "2:3: expected ':', found '::'\n5:19: unknown identifier 'N'\n");
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n    n: int = 4;\nmain :: () { n = 1; }\n"),
+              "3:12: expected ';', found '='\n4:14: unknown identifier 'n'\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nN :: 4;\n    b: int;\nM :: 5;\n    c: int;\n}\n"
+                           "main :: () { n := N; m := M; }\n"),
+              "3:3: expected ':', found '::'\n8:19: unknown identifier 'N'\n8:27: unknown identifier 'M'\n");
     dump = parse_src(&a, "S :: struct {\nf :: () { }\n    #if A {\n        g :: () { }\n    }\n}\n", &errors);
     CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n6:1: expected identifier, found '}'\n");
     CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(#if (name A) (block (proc g (params) (block))))\n(broken)\n");
@@ -10477,6 +10504,47 @@ TEST(a_top_level_list_of_100000_names) {
     CHECK_EQ(list->diag.error_count, 1);
     CHECK_EQ(file->procs.count, NAMES - 1);
     CHECK_EQ(file->globals.count, 1);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_statement_of_100000_words) {
+    // Each word of a declaration written as in C is declared as it comes
+    // (recover_statement), not looked for among those before it, which took
+    // time that grew with the square of the words' count, as in the tests
+    // above.
+    const s64 WORDS = 100000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(WORDS * 32 + 64), 1);
+    char *at = text;
+    at += test_sprintf(at, "f :: () {\n   ");
+    for (s64 i = 0; i < WORDS; i++) at += test_sprintf(at, " a%lld", (long long)i);
+    test_sprintf(at, ";\n}\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 1);
+    CHECK_EQ(file->procs.count, 1);
+    CHECK_EQ(file->procs[0]->body->statements.count, 1);
+    CHECK_EQ(file->procs[0]->body->statements[0]->kind, AST_ERROR);
+    CHECK_EQ(((Ast_Error *)file->procs[0]->body->statements[0])->declares.count, WORDS);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(two_words_on_each_of_30000_lines) {
+    // The words of a declaration written as in C end with their line
+    // (after_words), so the lines after it aren't read again at each, which
+    // took time that grew with the square of the lines' count, as in the tests
+    // above.
+    const s64 LINES = 30000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(LINES * 32 + 64), 1);
+    char *at = text;
+    for (s64 i = 0; i < LINES; i++) at += test_sprintf(at, "a%lld b\n", (long long)i);
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 1);
+    CHECK_EQ(file->procs.count, 2);
     token_list_free(list);
     arena_free(&a);
 }
