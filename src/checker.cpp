@@ -6026,11 +6026,12 @@ static Visibility meets_as(s32 scope, String name, Visibility v) {
 // layout, so a pointer can name it from anywhere; one a decider found in a
 // circle, or too big, is done, and keeps having none; a generic one never
 // has one, being no type (spec 3.23). Each enum gets its Type here too,
-// once, with its size from the start. A decider names the Types it makes
-// before load order is final (a file a taken branch loads may come before
-// files it read already), so with report each of them, and each struct
-// instance it made, is named again: its $2 is worked out in the final
-// order (name_scope). An operator (spec 7.13) declares no name: it joins
+// once, over int until check_enum_type finds its integer type, when that
+// isn't a built-in type's name. A decider names the Types it makes before
+// load order is final (a file a taken branch loads may come before files it
+// read already), so with report each of them, and each struct instance it
+// made, is named again: its $2 is worked out in the final order
+// (name_scope). An operator (spec 7.13) declares no name: it joins
 // c->operators, by its token, in order; a broken one's token is noted in
 // c->operators_broken. Then the broken entries' names.
 // With report, check()'s, the mistakes are said (a built-in type's name, a
