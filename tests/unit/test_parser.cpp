@@ -7875,6 +7875,34 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         // nothing of it is read.
         {"while f(1\n        g();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
          "3:9: expected ')', found identifier 'g'\n"},
+        // Nor when the line begins with a 'case' or a '{', a block of its own,
+        // comes after an '==', or is no statement.
+        {"if n\n        case 1; g();\n        case 2; h();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "3:9: expected '{', found 'case'\n"},
+        {"if n == }\n        { g(); }\n    y := 2;",
+         "(block (error (name n)) (var y _ (int 2)))",
+         "2:13: expected an expression, found '}'\n"},
+        {"if n 1 ==\n        g();\n    }\n    y := 2;", "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found integer literal\n"},
+        {"if x := f(); x > 0\n        && m {\n        g();\n    }\n    y := 2;",
+         "(block (error (declares x)) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        // A '{' left open on the header's line is no block's; a literal closed
+        // there leaves none open, and a ';' in a group ends nothing.
+        {"if m; f( {\n        g();\n    }\n    y := 2;",
+         "(block (error) (error) (var y _ (int 2)))",
+         "2:9: expected '{', found ';'\n2:14: expected an expression, found '{'\n"},
+        {"if x := V.{1}; m\n        g();\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call g))) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if n 2 f(1;\n        g();\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found integer literal\n"},
+        // In a group left open, the '{' that begins the next line is a
+        // literal's after a '.': the header goes on there, to the block's '{'.
+        {"if x := 1; g(S.\n    { 1 }) > 0 {\n        h();\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (call h))) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n"},
         // A line that ends with a ';' ended the statement.
         {"if n > 2 g(1);\n    y := 2;", "(block (error) (var y _ (int 2)))",
          "2:14: expected '{', found identifier 'g'\n"},

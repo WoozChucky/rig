@@ -1559,14 +1559,16 @@ static bool nested_after_c_header(Parser *p, s64 i) {
 // too), after the header failed at the next token, its error said: the
 // first '{' from there on the same line, outside the parentheses, brackets
 // and literals' braces opened from there (a '{' right after a '.' begins a
-// literal), and outside those opened before it that a ')' or a ']' later
-// on the line closes (group_closes_later_on_line: `if f(() { return; }, )
-// {` has the last), before any ';' outside them (but `inits` of them,
-// below); or the '{' that begins the next line, when neither a ';' nor a
-// brace left open ends the search before it: a '(' or a '[' left open is
-// the header's own mistake (`#if x := f(1` then `{`, issue #414), as no
-// expression has a '{' that begins a line in one. `body` asks for a header
-// of a body's that isn't an #if's, for which two rules below differ.
+// literal), and outside those opened before it that a ')' or a ']' later on
+// the line closes (group_closes_later_on_line: `if f(() { return; }, ) {`
+// has the last), before any ';' outside them (but `inits` of them, below);
+// or the '{' that begins the next line, when neither a ';' nor a brace left
+// open ends the search before it: a '(' or a '[' left open is the header's
+// own mistake (`#if x := f(1` then `{`, issue #414). Only a literal's '{',
+// after its '.', begins a line in one, and when that line closes it, it's
+// searched as the header's (`if n 1 g(S.` then `{ 1 }) > 0 {`). `body` asks
+// for a header of a body's that isn't an #if's, for which two rules below
+// differ.
 // Without one, BRACE_MISSING when the line ends first, or the token the
 // header failed at begins a line: the lines after the header are what its
 // block, its '{' forgotten, holds (`if n > 2` then `return 1;` then `}`),
@@ -1615,7 +1617,10 @@ static s64 header_brace(Parser *p, s64 inits = 0, bool body = false) {
     bool ended = false;   // a ';' came that isn't passed over: a statement of the block, or the header's own end
     bool nested = false;  // in a statement after C's header, whose '{' the next one on the line is
     s64 i = failed;
-    for (; i == failed || !begins_line(p, i); i++) {
+    for (;; i++) {
+        // A literal's '{', in a group the line closes, goes on with the header.
+        bool literal = open > 0 && p->tokens[i].kind == TOKEN_LBRACE && p->tokens[i - 1].kind == TOKEN_DOT;
+        if (i > failed && begins_line(p, i) && !(literal && group_closes_later_on_line(p, i))) break;
         if (body && open == 0 && nested_after_c_header(p, i)) nested = true;
         switch (p->tokens[i].kind) {
         case TOKEN_EOF: return ended ? NO_BRACE : BRACE_MISSING;
