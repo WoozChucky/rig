@@ -19881,6 +19881,63 @@ TEST(module_import_reaches_its_scope) {
     arena_free(&a);
 }
 
+TEST(a_guessed_name_gives_way_to_an_imports) {
+    // Each name in front of the one declared is only a guess (issue #424),
+    // `Table t = 5;`'s first too, C's way: with m's Table imported, Table is
+    // m's, its uses checked. A name no import has is kept, a #scope_file one
+    // for its own file alone.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_guessed_name_gives_way");
+    write_scope_module(&a, dir, "m", "module.rig", "Table :: struct { n: int; }\n");
+    const char *errors = "main.rig:2:7: expected '::', found identifier 't'\n"
+                         "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n";
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nTable t = 5;\nmain :: () { x: Table; y: bool = x.n; }\n"), errors);
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"), errors);
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #scope_file\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              errors);
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
+                        str("#scope_file\nBox x :: 5;\n#scope_export\nBag y :: 5;\nf :: (b: Box) {}\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\nmain :: () { b: Bag; c: Box; }\n"),
+              "main.rig:2:25: unknown type 'Box'\na.rig:2:5: expected '::', found identifier 'x'\n"
+              "a.rig:4:5: expected '::', found identifier 'y'\n");
+    // A module's guess gives way too, to another import's, and to one only
+    // another file of its scope imports; the file with no such import keeps
+    // it.
+    write_scope_module(&a, dir, "guess", "module.rig", "Table t :: struct { r: int; }\n");
+    write_scope_module(&a, dir, "other", "module.rig", "Table t :: 5;\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"guess\";\n#import \"m\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n"
+              "modules/guess/module.rig:1:7: expected '::', found identifier 't'\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"guess\";\n#import \"other\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "modules/guess/module.rig:1:7: expected '::', found identifier 't'\n"
+              "modules/other/module.rig:1:7: expected '::', found identifier 't'\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("#scope_file\n#import \"m\";\ng :: (x: Table) { y: bool = x.n; }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"b.rig\";\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "main.rig:2:7: expected '::', found identifier 't'\n"
+              "b.rig:3:29: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/b.rig", STR_ARG(dir)),
+                        str("Table t :: 5;\n#scope_file\n#import \"m\";\ng :: (x: Table) { y: bool = x.n; }\n")));
+    CHECK_STR(check_scoped(&a, dir, "#load \"b.rig\";\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              "b.rig:1:7: expected '::', found identifier 't'\n"
+              "b.rig:4:29: a value of type 'int' doesn't convert to 'bool' implicitly\n");
+    arena_free(&a);
+}
+
+TEST(a_broken_entry_in_a_module_may_not_be_main) {
+    // A name that may be a stray word before a block may hide the program's
+    // main (Ast_Proc.might_declare), but not from a module, whose main is
+    // none: the program's is still missing.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_broken_entry_in_a_module");
+    write_scope_module(&a, dir, "m", "module.rig", "box {\n}\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nf :: () { }\n"),
+              "main.rig:1:1: a procedure called 'main' is needed\nmodules/m/module.rig:1:5: expected '::', found '{'\n");
+    arena_free(&a);
+}
+
 TEST(scope_clashes) {
     // A file's #scope_file name and another file's public name of one scope
     // share one set, said at the later in load order; two files' #scope_file

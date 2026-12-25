@@ -319,7 +319,9 @@ Ast *check_lookup(Checker *c, String name, Position at, Using_Name *through);
 // predeclared name; the #scope_file names of at's file, then its scope's
 // own names, public and #scope_module; the public names of the scopes the
 // file's file-only #imports and its scope's #imports import, together;
-// then Preload's public names. Null when none has it, and when two of
+// then Preload's public names. A broken declaration's name that is only a
+// guess (Ast_Proc.is_guess) is the answer only when none of those imports
+// has another declaration of it. Null when none has it, and when two of
 // those imports have different declarations of it: that's said at `at`,
 // once ("'Color' is both raylib's (at PATH:L:C) and paint's (at PATH:L:C);
 // import one by name, as in R :: #import "raylib";", the first two in
@@ -339,8 +341,9 @@ Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet = fal
 // scope's #imports import; and Preload's public names. A name a nearer of
 // those declares hides the farther ones' (a scope's own f, an import's f),
 // as it does for a lookup, but two imports' of one name are both there, a
-// lookup of it ambiguous. The predeclared names are left out: they have no
-// place in the program. In no order.
+// lookup of it ambiguous, and a guess is there only when a lookup finds it.
+// The predeclared names are left out: they have no place in the program. In
+// no order.
 void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out);
 
 // Frees what an editor's check kept in `file` (Ast_File.kept,

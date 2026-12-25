@@ -1,0 +1,38 @@
+// One mistake is one error, at the mistake, and what comes after it is
+// checked: a header's '{' forgotten, after a statement written before the
+// condition too (issue #381), a declaration pasted between a type's fields
+// (issue #403), and a name too many in front of a declaration (issue #424).
+next :: () -> int { return 1; }
+
+headers :: (n: int) {
+    if x := next(); x > 0
+        a: int = x;
+        b: int = "checked";
+    } else if n > 1 {
+        c: int = "checked";
+    } else {
+        d: int = x;
+    }
+    while n > 0
+        e: int = "checked";
+    }
+    f: int = "checked";
+}
+
+Table :: struct {
+    count: int;
+pasted :: () -> int {
+    return "checked";
+}
+    names: [4]string;
+}
+
+Box x :: struct { n: int; }
+
+uses :: (t: Table, b: Box) -> Box {
+    c: Box = b;
+    g: int = "checked";
+    return c;
+}
+
+main :: () { headers(pasted()); }

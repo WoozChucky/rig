@@ -835,20 +835,31 @@ static void say_ambiguous(Checker *c, String name, Position at, Ast *first, Ast 
                STR_ARG(c->diag->files[b.file].path), b.line, b.col, letter, STR_ARG(one));
 }
 
+// Whether top-level declaration `decl` is a broken one whose name is only
+// a guess (Ast_Proc.is_guess): it gives way to an import's, whichever scope
+// holds either (check_top_level_name).
+static bool is_guessed_entry(Ast *decl) {
+    return decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_guess;
+}
+
 Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
     // The predeclared names, which no scope can take.
     Ast **found = table_get(&c->predeclared, name);
     if (found) return *found;
-    // The file's own names, then its scope's.
+    // The file's own names, then its scope's. A guess is kept for when no
+    // import has the name.
+    Ast *guess = nullptr;
     s32 scope = check_scope_of(c, at.file);
     bool known_file = at.file >= 0 && at.file < c->file_names.count;
     if (known_file) {
         found = table_get(&c->file_names[at.file], name);
-        if (found) return *found;
+        if (found && !is_guessed_entry(*found)) return *found;
+        if (found) guess = *found;
     }
     if (scope < c->check_scopes.count) {
         found = table_get(&c->check_scopes[scope].names, name);
-        if (found) return *found;
+        if (found && !is_guessed_entry(*found)) return *found;
+        if (found && !guess) guess = *found;
     }
     // The imports' public names, the file's and its scope's together: the
     // first two different declarations in load order, a module imported
@@ -861,6 +872,10 @@ Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
         for (s64 i = 0; imports && i < imports->count; i++) {
             Ast *decl = public_name(c, (*imports)[i], name);
             if (!decl || decl == first || decl == second) continue;
+            if (is_guessed_entry(decl)) {
+                if (!guess) guess = decl;
+                continue;
+            }
             if (!first || ast_before(c->file, decl->pos, first->pos)) {
                 second = first;
                 first = decl;
@@ -874,6 +889,7 @@ Ast *check_top_level_name(Checker *c, String name, Position at, bool quiet) {
         return nullptr;
     }
     if (first) return first;
+    if (guess) return guess;
     // Preload's, which every scope sees.
     s32 preload = c->file->preload_scope;
     return preload != scope ? public_name(c, preload, name) : nullptr;
@@ -5953,7 +5969,8 @@ static Visibility meets_as(s32 scope, String name, Visibility v) {
 // With report, check()'s, the mistakes are said (a built-in type's name, a
 // predeclared name, a name already declared); without, a decider's, the same
 // one keeps a name, silently: check() says them once, later. Returns whether a
-// broken entry lost its name (check()'s main rule).
+// broken entry lost its name, or may hold other declarations
+// (Ast_Proc.might_declare): check()'s main rule.
 static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report) {
     declare_predeclared(c, c->file);
     // A scope for each of the tree's, and the program's alone in a tree no
@@ -6133,13 +6150,16 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     // about them either: a name that's also declared whole may only look
     // twice declared because of the syntax error, and calls are better
     // checked against the whole declaration, wherever it is. One with no
-    // name could have declared anything, in the program's scope main
-    // included. One with a predeclared name, or Preload's in another scope,
-    // isn't declared either, silently: the name is the predeclared enum's,
-    // constant's or built-in's, or Preload's. A broken operator's (spec
-    // 7.13), whose first token is 'operator', loses no name: an operator
-    // declares none. Each goes where its visibility puts it, as a whole
-    // declaration would.
+    // name, or with one that may be a stray word before a block
+    // (Ast_Proc.might_declare), could have declared anything, in the
+    // program's scope main included. One with a predeclared name, or
+    // Preload's in another scope, isn't declared either, silently: the name
+    // is the predeclared enum's, constant's or built-in's, or Preload's. A
+    // broken operator's (spec 7.13), whose first token is 'operator', loses
+    // no name: an operator declares none. Each goes where its visibility
+    // puts it, as a whole declaration would; one that may be a type's
+    // (`Table t = 5;`), a guess, hides no import's from there
+    // (check_top_level_name).
     bool lost_a_name = false;
     for (s64 i = 0; i < declarations.count; i++) {
         if (declarations[i]->kind != AST_PROC) continue;
@@ -6147,10 +6167,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         if (!proc->is_broken || proc->op != TOKEN_EOF) continue;
         s32 file = proc->pos.file;
         s32 scope = check_scope_of(c, file);
-        if (!proc->name.count) {
-            if (scope == 0) lost_a_name = true;
-            continue;
-        }
+        if (scope == 0 && (!proc->name.count || proc->might_declare)) lost_a_name = true;
+        if (!proc->name.count) continue;
         if (table_get(&c->predeclared, proc->name)) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
         if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;
@@ -6266,6 +6284,7 @@ void check_kept_free(Ast_File *file) {
 // tiers after it, farther, don't list it (`nearer`).
 struct Visible_Names {
     Checker *kept;
+    s32 file;            // the names listed are those it sees
     Table<bool> nearer;  // the names the tiers before this one declare
     Table<bool> here;    // the names this tier declares
     Array<Ast *> *out;
@@ -6273,12 +6292,17 @@ struct Visible_Names {
 
 // One table's declarations, `found`, into v's list: those of a name no
 // nearer tier declares, and, from a scope imported (`imported`, scope
-// `scope`), only the public ones (public_name).
+// `scope`), only the public ones (public_name). A guess (is_guessed_entry)
+// is one only when a lookup in file `v->file` finds it.
 static void add_visible(Visible_Names *v, Table<Ast *> *found, s32 scope, bool imported) {
     for (s64 i = 0; i < found->capacity; i++) {
         Table_Slot<Ast *> *slot = &found->slots[i];
         if (!slot->used || table_get(&v->nearer, slot->key)) continue;
         if (imported && !public_name(v->kept, scope, slot->key)) continue;
+        if (is_guessed_entry(slot->value) &&
+            check_top_level_name(v->kept, slot->key, {v->file, 1, 1}, true) != slot->value) {
+            continue;
+        }
         array_add(v->out, slot->value);
         table_put(&v->here, slot->key, true);
     }
@@ -6296,7 +6320,7 @@ void check_visible_names(Checker *kept, s32 file, Array<Ast *> *out) {
     // Tier by tier, as check_top_level_name looks: the file's #scope_file
     // names, its scope's own, its and its scope's imports' (together), and
     // Preload's.
-    Visible_Names v = {kept, {}, {}, out};
+    Visible_Names v = {kept, file, {}, {}, out};
     s32 scope = check_scope_of(kept, file);
     if (file >= 0 && file < kept->file_names.count) add_visible(&v, &kept->file_names[file], scope, false);
     end_tier(&v);
@@ -6806,14 +6830,15 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     // been then.
     check_c_sizes(&c, true);
 
-    // A broken main, a broken declaration whose name was lost, a file a
-    // #load failed to load, a top-level #if whose condition failed, or a
-    // block comment never closed (Ast_File.lost_a_file) has nothing to say
-    // about main: what it declares is unknown. A global called main is no
-    // procedure, so it's as if there were none. A build program (spec 7.9)
-    // needs none: it builds others, and is never an executable itself. main
-    // is the program scope's, whatever its visibility (spec 7.4): a module's
-    // main is an ordinary procedure.
+    // A broken main, a broken declaration whose name was lost or that may
+    // hold others (Ast_Proc.might_declare), a file a #load failed to load, a
+    // top-level #if whose condition failed, or a block comment never closed
+    // (Ast_File.lost_a_file) has nothing to say about main: what it declares
+    // is unknown. A global called main is no procedure, so it's as if there
+    // were none. A build program (spec 7.9) needs none: it builds others,
+    // and is never an executable itself. main is the program scope's,
+    // whatever its visibility (spec 7.4): a module's main is an ordinary
+    // procedure.
     // A program that imports a module named Compiler that isn't rig's, one
     // of its project's, whose own #compiler procedures were refused
     // (Checker.refused_compiler), meant to be a build program, and is told

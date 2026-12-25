@@ -1,0 +1,6 @@
+tests/errors/comment_never_closed.rig:6:14: error: a value of type 'string' doesn't convert to 'int' implicitly
+        n: int = "checked";
+                 ^
+tests/errors/comment_never_closed.rig:9:1: error: unterminated block comment
+    /* The end of this comment
+    ^

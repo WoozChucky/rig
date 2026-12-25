@@ -2034,22 +2034,23 @@
 // The checker also runs after syntax errors, so they and the type errors in
 // the rest of the program are reported together. A declaration the parser
 // gave up on is a broken entry (parser.h): its name is declared (unless
-// it's a predeclared name, which keeps meaning the predeclared one), with an
-// unknown type, and nothing is reported about it or about its uses (a call
-// to it may pass anything). Its body isn't checked: there is none. The
-// checker runs after a #load failed too (load.h), or one that named no
-// file, wasn't at the top level, or was passed over by the recovery after
-// another error, unreported (parser.h): the program then lacks a file,
-// whose declarations are unknown, so a name declared nowhere isn't reported
-// as unknown ("unknown identifier", "unknown type"), nor main as missing
-// (Ast_File.lost_a_file). The same after a top-level #if's condition
-// failed (spec 4.9): the program lacks what its branches might have
-// declared; or when a block comment is never closed, which holds the rest
-// of its file. A name J.x of a module that lacks declarations of its own
-// (Ast_Scope.lost_a_file) isn't said not to be public either, and an
-// operator it might have declared isn't said to be missing. A type given to
-// a call of a name that found no declaration, whether anything is missing or
-// not, is one, as a generic may take it.
+// it's a predeclared name, which keeps meaning the predeclared one, or only
+// a guess, Ast_Proc.is_guess, that an import declares too, which keeps
+// meaning the import's), with an unknown type, and nothing is reported about
+// it or about its uses (a call to it may pass anything). Its body isn't
+// checked: there is none. The checker runs after a #load failed too (load.h),
+// or one that named no file, wasn't at the top level, or was passed over by
+// the recovery after another error, unreported (parser.h): the program then
+// lacks a file, whose declarations are unknown, so a name declared nowhere
+// isn't reported as unknown ("unknown identifier", "unknown type"), nor main
+// as missing (Ast_File.lost_a_file). The same after a top-level #if's
+// condition failed (spec 4.9): the program lacks what its branches might have
+// declared; or when a block comment is never closed, which holds the rest of
+// its file. A name J.x of a module that lacks declarations of its own
+// (Ast_Scope.lost_a_file) isn't said not to be public either, and an operator
+// it might have declared isn't said to be missing. A type given to a call of
+// a name that found no declaration, whether anything is missing or not, is
+// one, as a generic may take it.
 
 #pragma once
 
