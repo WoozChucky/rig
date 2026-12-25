@@ -352,6 +352,11 @@ void check_kept_free(Ast_File *file);
 // program's, for a file past its end and in a tree no loader made.
 s32 check_scope_of(Checker *c, s32 file);
 
+// Whether scope `scope` lacks declarations of its own (Ast_Scope.
+// lost_a_file): a file its #load failed to load, or the branches of an #if
+// that failed. In a tree no loader made, whether the program does.
+bool lost_declarations(Checker *c, s32 scope);
+
 // Says "#compiler is only for the modules that ship with rig", at `at`, a
 // #compiler written outside rig's own modules (spec 7.9), and notes in
 // Checker.refused_compiler when its file is of a scope named Compiler, a
@@ -384,7 +389,9 @@ Ast *check_written_top_level(Checker *c, Ast_Type *written);
 // module, `module`'s, has no public x (check_module_name), followed by what
 // hides one it has: "; it's #scope_module, at PATH:L:C", "; it's
 // #scope_file, at PATH:L:C" (its first in load order) or "; it's a named
-// import, at PATH:L:C". Nothing for a failed import, said already.
+// import, at PATH:L:C". Nothing for a failed import, said already, nor for
+// a name nothing hides in a module that lacks declarations of its own,
+// which may be one of those (lost_declarations).
 void report_not_public(Checker *c, Ast_Load *module, String name, Position at);
 
 // "'J' is a module, not a value; name one of its declarations, as in
@@ -972,13 +979,13 @@ Ast_Call *use_operator(Checker *c, Token_Kind op, Token_Kind written, Ast **oper
 // needs a context it lacks is kept, said); and, nothing more said, when
 // none matches but one that can't be chosen would have served
 // (use_operator: refused, its operands' types unknown, or in a circle), or
-// a declaration of op= or op the parser gave up on might have
-// (Checker.operators_broken, spec 9.2); false, nothing said, when no
-// declaration matches and none would have, or the assignment
-// doesn't look for one: checker.cpp's check_assign then says what the
-// built-in says. When true with both calls null, check_assign marks the
-// assignment unserved (Ast_Assign.unserved): it has no code, and a #run
-// that reaches it doesn't run. checker.cpp, included before
+// a declaration of op= or op the parser gave up on, or one the program
+// lacks, might have (broken_operator_might_serve, spec 9.2); false,
+// nothing said, when no declaration matches and none would have, or the
+// assignment doesn't look for one: checker.cpp's check_assign then says
+// what the built-in says. When true with both calls null, check_assign
+// marks the assignment unserved (Ast_Assign.unserved): it has no code, and
+// a #run that reaches it doesn't run. checker.cpp, included before
 // check_expr.cpp, calls it.
 bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to);
 

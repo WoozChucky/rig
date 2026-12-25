@@ -1492,6 +1492,53 @@ static Ast_File *load_main_importing(Arena *a, Diagnostics *d, String dir, const
     return load_program(a, d, str(in_directory(a, dir, "main.rig")), str(text), &options);
 }
 
+TEST(load_failure_loses_a_scopes_file) {
+    // The scope that lacks declarations of its own says so too
+    // (Ast_Scope.lost_a_file): the program's, or a module's, whose #load
+    // failed, or was no #load the loader could follow, or whose #if's
+    // condition failed or was given up; each of two that name one unreadable
+    // file. A failed #import, or one the parser lost, leaves its scope whole,
+    // the module's names being its own.
+    Arena a = arena_make();
+    String dir = load_test_directory(&a, "load_failure_loses_a_scopes_file");
+    Module_Places places = test_places(&a, dir);
+    write_module(&a, places.places[0], "Whole", "whole :: () {}\n");
+    write_module(&a, places.places[0], "Lacks", "#load \"gone.rig\";\n");
+    write_module(&a, places.places[0], "Undecided", "#if nope { x :: 1; }\n");
+    struct Case {
+        const char *text;
+        bool lost;     // the program's scope
+        bool module;   // its first module's
+    };
+    Case cases[] = {
+        {"#import \"Whole\";\n", false, false},
+        {"#import \"Whole\";\n#import;\n", false, false},
+        {"#import \"Whole\";\nJ :: #import;\n", false, false},
+        {"#import \"Whole\";\nf :: () { #import \"Nope\"; }\n", false, false},
+        {"#import \"Whole\";\n#load;\n", true, false},
+        {"#import \"Whole\";\nf :: () { #load \"gone.rig\"; }\n", true, false},
+        {"#import \"Whole\";\n#if x :: 1 { y :: 2; }\n", true, false},
+        {"#import \"Whole\";\n#import \"Nope\";\n", false, false},
+        {"#import \"Whole\";\n#load \"gone.rig\";\n", true, false},
+        {"#import \"Whole\";\n#if nope { x :: 1; }\n", true, false},
+        {"#import \"Lacks\";\n", false, true},
+        {"#import \"Undecided\";\n", false, true},
+        {"#import \"Lacks\";\n#load \"first/Lacks/gone.rig\";\n", true, true},
+    };
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
+        Diagnostics d = {};
+        Ast_File *tree = load_main_importing(&a, &d, dir, cases[i].text, &places);
+        bool lost = tree->scopes[0].lost_a_file, module = tree->scopes[1].lost_a_file;
+        if (lost != cases[i].lost || module != cases[i].module) {
+            fprintf(stderr, "  case %lld: %s", (long long)i, cases[i].text);
+        }
+        CHECK_EQ(lost, cases[i].lost);
+        CHECK_EQ(module, cases[i].module);
+        diag_free(&d);
+    }
+    arena_free(&a);
+}
+
 TEST(import_finds_a_module_in_the_first_place_that_has_it) {
     // Alpha is in both places, and the first one's is read; Beta only in
     // the second. Each is named by its absolute path.

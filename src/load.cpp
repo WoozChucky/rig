@@ -983,7 +983,7 @@ static s32 add_file(Loading *l, String path, String text, File_Key key, const Po
 // is on the program's side, beside that library's Basic. The tree's scope
 // keeps whether it's a library's (Ast_Scope.library), for rig test.
 static s32 new_scope(Loading *l, String name, s64 library) {
-    Ast_Scope scope = {string_copy(l->a, name), {}, -1, library != IMPORTER_PROGRAM};
+    Ast_Scope scope = {string_copy(l->a, name), {}, -1, library != IMPORTER_PROGRAM, false};
     array_add(&l->tree->scopes, scope);
     array_add(&l->scope_library, library);
     return (s32)(l->tree->scopes.count - 1);
@@ -1149,6 +1149,17 @@ static String load_target(Loading *l, Ast_Load *load, s32 holder, String *why, s
     return loaded;
 }
 
+// Records that `load`, in file `holder`, failed (Ast_File.lost_a_file). The
+// file a #load names is its holder's scope's, but an #import's is another
+// module's, so the holder's scope lacks nothing of its own then.
+static void lose_load(Ast_File *tree, Ast_Load *load, s32 holder) {
+    if (load->is_import) {
+        tree->lost_a_file = true;
+    } else {
+        ast_lose_file(tree, holder);
+    }
+}
+
 // The load's file (an #import's module, a #load's path, the errors, a
 // text given in place of the file's (substitute_text), the Compiler
 // module): its index, read and added if new, or -1. Sets load->file, and
@@ -1167,7 +1178,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     String loaded = load_target(l, load, holder, &why, &library);
     if (!loaded.count) {
         diag_error(d, load->path_pos, STR_FMT, STR_ARG(why));
-        tree->lost_a_file = true;
+        lose_load(tree, load, holder);
         return -1;
     }
     File_Key key = file_key(&l->arena, l->directory, loaded);
@@ -1180,7 +1191,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     String module = load->is_import ? load->path : module_loaded(l, loaded, key, holder, &refused, &library);
     if (refused.count) {
         diag_error(d, load->path_pos, STR_FMT, STR_ARG(refused));
-        tree->lost_a_file = true;
+        lose_load(tree, load, holder);
         return -1;
     }
     // A file named before is the one it was then (-1 when it couldn't be
@@ -1197,7 +1208,10 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
     // not be there, and what's there isn't its text.
     if (s32 *known = table_get(seen_table(&l->seen, key), key.bytes)) {
         s32 file = *known;
-        if (file < 0) return -1;
+        if (file < 0) {
+            lose_load(tree, load, holder);  // this scope lacks it too
+            return -1;
+        }
         s32 has = tree->file_scope[file];
         bool own = file >= l->first_own && file < l->end_own;
         String other = {};
@@ -1210,7 +1224,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
             diag_error(d, load->path_pos, "'" STR_FMT "' is loaded by both " STR_FMT " and " STR_FMT
                                           "; a file belongs to one module",
                        STR_ARG(d->files[file].absolute_path), STR_ARG(scope_title(l, has)), STR_ARG(other));
-            tree->lost_a_file = true;
+            lose_load(tree, load, holder);
             return -1;
         }
         // The program's scope, imported, takes the module's name the first
@@ -1228,7 +1242,7 @@ static s32 follow_load(Loading *l, Ast_Load *load, s32 holder) {
         diag_error(d, load->path_pos, "cannot read '" STR_FMT "': " STR_FMT, STR_ARG(loaded),
                    STR_ARG(os_error_message(&l->arena)));
         table_put(seen_table(&l->seen, key), key.bytes, -1);
-        tree->lost_a_file = true;
+        lose_load(tree, load, holder);
         return -1;
     }
     // Added once, at the #import or #load that first named it: a module's
@@ -1395,7 +1409,7 @@ static void decide_in_load_order(Loading *l, Walk *walk, Ast_If_Directive *first
     Ast_File *tree = l->tree;
     if (!l->decider) l->decider = check_decider_new(tree, l->a, l->d);
     check_decide(l->decider, first);
-    if (first->failed) tree->lost_a_file = true;
+    if (first->failed) ast_lose_file(tree, holder);
     // With rig check --stdin-for, whether the branches left as they are
     // name its file: every branch of a failed chain, else every one but
     // the taken one. With not_taken_loads, the files they name.

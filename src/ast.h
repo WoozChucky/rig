@@ -1299,6 +1299,8 @@ struct Ast_Scope {
     bool library;        // its module.rig is a locked library's, its tree in the cache or its copy in the
                          // project's modules/ (load.cpp's module_find), so its files' #imports are that
                          // library's; false for the program's side's
+    bool lost_a_file;    // it lacks declarations of its own, for any of the reasons of Ast_File.lost_a_file
+                         // but an #import that failed, whose names are another scope's (ast_lose_file)
 };
 
 // A "'X' is not a type" said of constant X where a type is written: X, and
@@ -1565,6 +1567,11 @@ bool ast_is_build_program(Ast_File *file);
 // The scope file f is in (Ast_File.file_scope): 0, the program's, for a file
 // past its end and in a tree no loader made, which has no scopes.
 s32 ast_scope_of(Ast_File *file, s32 f);
+
+// Records that the program lacks what a #load in file f, or a branch of an
+// #if there, would have declared: Ast_File.lost_a_file, and its scope's
+// (Ast_Scope.lost_a_file), which a tree no loader made doesn't have.
+void ast_lose_file(Ast_File *file, s32 f);
 
 // Who top-level declaration `node` is visible to (spec 2.14, Visibility):
 // its #scope_*'s, a named import's for its name; VISIBILITY_EXPORT for a

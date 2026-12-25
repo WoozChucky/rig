@@ -12617,6 +12617,50 @@ TEST(a_pointer_may_convert_through_a_using_of_unknown_type) {
     arena_free(&a);
 }
 
+TEST(what_a_missing_file_may_declare) {
+    // After a #load failed (lost_a_file), what's missing may declare the
+    // operator, the generic or the using field's struct a use needs (issue
+    // #411), so none is said. It can't declare an operator on built-in types
+    // alone, nor !, nor a field of a struct whose fields are all known: those
+    // mistakes are said.
+    const char *text = "V :: struct { x: int; }\n"
+                       "E :: enum { A; B; }\n"
+                       "P :: struct { using b: Base; n: int; }\n"
+                       "one :: (n: int) {}\n"
+                       "main :: () {\n"
+                       "    v: V; e: E; p: P; n: int;\n"
+                       "    a := v + v; b := -v; v += 1; c := v == v; d := e + 1; f := v + .{1};\n"
+                       "    g := make(int); h := make(*V, n); i := x.make(V);\n"
+                       "    p.id = 1; q: *V = *p;\n"
+                       "    n + \"a\";\n"
+                       "    j := !v;\n"
+                       "    v.y = 1;\n"
+                       "    p.n = \"a\";\n"
+                       "    one(int);\n"
+                       "    v[0];\n"
+                       "}\n";
+    const char *real = "10:7: '+' needs numbers, not 'string'\n"
+                       "11:10: '!' needs a bool, not 'V'\n"
+                       "12:7: 'V' has no field 'y'\n"
+                       "13:11: a value of type 'string' doesn't convert to 'int' implicitly\n"
+                       "14:9: 'int' is a type, not a value\n"
+                       "15:6: '[]' needs an array, a view, a string or a pointer, not 'V'\n";
+    Arena a = arena_make();
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    file->lost_a_file = true;
+    check(file, &a, &list->diag);
+    CHECK_STR(messages(&a, &list->diag), real);
+    token_list_free(list);
+    // A callee nothing declares may be a generic in a whole program too: its
+    // own error is the one said.
+    CHECK_STR(check_source(&a, "V :: struct { x: int; }\nmain :: () { a := mak(int); b := mak(*V, 1 + \"a\"); }\n"),
+              "2:19: unknown identifier 'mak'\n"
+              "2:34: unknown identifier 'mak'\n"
+              "2:44: '+' needs numbers, not 'string'\n");
+    arena_free(&a);
+}
+
 TEST(an_alias_of_a_broken_declaration_is_a_type) {
     // The name of a declaration given up on may be a type's, a generic
     // struct's too, so an alias of one, or of an alias of one, isn't said to
@@ -20903,6 +20947,33 @@ TEST(library_through_a_named_import) {
                                                 "main.rig:3:18: 'greet' isn't a library; declare one with "
                                                 "#library, #system_library or, on macOS, #system_framework\n",
                                             said, said, said)));
+    arena_free(&a);
+}
+
+TEST(what_a_scope_lacks_is_its_own) {
+    // A missing #load is its own scope's (Ast_Scope.lost_a_file): the
+    // module's public names, and operators on the module's types, may be in
+    // it, but no module declares an operator on the program's own type, so a
+    // module that lacks a file, or is missing, leaves v + v an error. A
+    // module that lacks nothing says a name isn't public.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "what_a_scope_lacks_is_its_own");
+    write_scope_module(&a, dir, "a", "module.rig", "MV :: struct { x: int; }\nknown :: () {}\n#load \"gone\";\n");
+    write_scope_module(&a, dir, "b", "module.rig", "BV :: struct { x: int; }\n");
+    const char *gone = "modules/a/module.rig:3:7: 'DIR/modules/a/gone' isn't a .rig file\n";
+    CHECK_STR(check_scoped(&a, dir,
+                           "A :: #import \"a\";\nB :: #import \"b\";\nV :: struct { x: int; }\n"
+                           "main :: () {\n"
+                           "    A.lost(); w: A.Lost; A.known(1);\n"
+                           "    m: A.MV; n := m + m;\n"
+                           "    B.lost();\n"
+                           "    b: B.BV; c := b + b;\n"
+                           "    v: V; x := v + v;\n"
+                           "}\n"),
+              string_cstr(&a, string_printf(&a, "main.rig:5:26: 'A.known' takes 0 arguments, but 1 was given\n"
+                                                "main.rig:7:7: 'lost' isn't one of b's public names\n"
+                                                "main.rig:9:18: '+' needs numbers, not 'V'\n%s",
+                                            gone)));
     arena_free(&a);
 }
 

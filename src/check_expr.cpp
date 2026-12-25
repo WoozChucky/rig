@@ -1969,6 +1969,15 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic ? (Ast_Struct *)decl : nullptr;
 }
 
+// Whether `callee`, a call's, checked and of no type, is a name nothing
+// declares, or two imports do: J's in J.make too, J a named import maybe. A
+// built-in type's name is a type's.
+static bool callee_undeclared(Ast *callee) {
+    if (callee->kind == AST_MEMBER) callee = ((Ast_Member *)callee)->operand;
+    if (callee->kind != AST_NAME || ((Ast_Name *)callee)->decl) return false;
+    return ((Ast_Name *)callee)->module || !type_from_name(((Ast_Name *)callee)->name);
+}
+
 // A call: the callee (check_callee), then the arguments, whose own mistakes
 // are reported even when the callee is wrong, after its: in source order (a
 // spread argument's operand by check_spread_argument). A built-in's call is
@@ -2007,10 +2016,11 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
 // arguments itself, and finds the instance they make, which it then calls
 // (check_generic_call). A broken callee may have been a generic, whose $T:
 // Type parameter takes a type: an argument that names one is checked as a
-// type value (check_type_value), so it says nothing more. So may a name two
-// imports have, said already (check_said_ambiguous), which means neither,
-// nothing more being said of it (spec 2.14): Box(int), with two imports'
-// generic Box.
+// type value (check_type_value), so it says nothing more. So may a name
+// declared nowhere (callee_undeclared), a missing file's maybe, or a name
+// two imports have, said already (check_said_ambiguous), which means
+// neither, nothing more being said of it (spec 2.14): Box(int), with two
+// imports' generic Box.
 static Type *check_call(Checker *c, Ast_Call *call) {
     // A call of a generic struct is its instance (spec 3.23), a type, which
     // is no value here: "'Map(string, int)' is a type, not a value", at its
@@ -2029,7 +2039,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     bool known = check_callee(c, call);
     bool generic = known && call->proc && call->proc->is_generic;
     bool broken = known && call->proc && call->proc->is_broken;
-    bool ambiguous = !known && call->callee->kind == AST_NAME && check_said_ambiguous(c, call->callee->pos);
+    bool undeclared = !known && callee_undeclared(call->callee);
     if (generic) {
         if (!check_generic_call(c, call)) {
             call->proc = nullptr;
@@ -2040,7 +2050,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
             Ast *arg = call->args[i];
             if (arg->kind == AST_SPREAD) {
                 check_spread_argument(c, (Ast_Spread *)arg);
-            } else if ((broken || ambiguous) && expr_names_type(c, arg)) {
+            } else if ((broken || undeclared) && expr_names_type(c, arg)) {
                 check_type_value(c, arg);
             } else {
                 check_value(c, arg);
@@ -2538,12 +2548,28 @@ static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 co
            (op == TOKEN_BANG_EQUAL && declares_operator(c, TOKEN_EQUAL_EQUAL, count));
 }
 
+// Whether what the program lacks (Checker.lost_a_file) may declare an
+// operator for one of a use's `count` operands: for a type of the program's
+// own files, only what they lack themselves (lost_declarations), as no
+// module sees their names; for a module's type, anything.
+static bool lost_operand_operator(Checker *c, Ast **operands, s64 count) {
+    for (s64 i = 0; c->lost_a_file && i < count; i++) {
+        Type *t = operands[i]->type;
+        if (!type_takes_operators(t)) continue;
+        Ast *decl = t->kind == TYPE_ENUM ? (Ast *)t->enum_decl : (Ast *)t->decl;
+        if (check_scope_of(c, decl->pos.file) != 0 || lost_declarations(c, 0)) return true;
+    }
+    return false;
+}
+
 // Whether a use of `op` as written that no declared operator serves might
 // have called a declaration of op the parser gave up on
-// (Checker.operators_broken), or for !=, of ==: one of its operands is of
-// a type that takes operators. It then says nothing more (spec 9.2), as a
-// call of a broken procedure doesn't, its syntax error said.
+// (Checker.operators_broken), or for !=, of ==, or one the program lacks
+// (lost_operand_operator), when op can be declared: one of its operands is
+// of a type that takes operators. It then says nothing more (spec 9.2), as
+// a call of a broken procedure doesn't, its syntax error said.
 static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    if (operator_can_be_declared(op) && lost_operand_operator(c, operands, count)) return true;
     bool broken = c->operators_broken[op] || (op == TOKEN_BANG_EQUAL && c->operators_broken[TOKEN_EQUAL_EQUAL]);
     return broken && has_own_operand(operands, count);
 }

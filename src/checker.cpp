@@ -753,6 +753,10 @@ s32 check_scope_of(Checker *c, s32 file) {
     return ast_scope_of(c->file, file);
 }
 
+bool lost_declarations(Checker *c, s32 scope) {
+    return c->lost_a_file && (!c->file->scopes.count || c->file->scopes[scope].lost_a_file);
+}
+
 // Whether a declaration of scope `scope` with visibility `v` is one the
 // scopes that import it see (spec 2.14): one under #scope_export, or under
 // #scope_module in the program's scope, where it means #scope_export.
@@ -1140,6 +1144,7 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {
         }
         what = "#scope_file";
     }
+    if (!hidden && lost_declarations(c, scope)) return;  // what it lacks may declare it
     if (!hidden) {
         diag_error(c->diag, at, "'" STR_FMT "' isn't one of " STR_FMT "'s public names", STR_ARG(name),
                    STR_ARG(module->path));
