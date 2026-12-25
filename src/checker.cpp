@@ -3556,16 +3556,16 @@ static String case_key(Type *t, Ast *value) {
 // An untyped float isn't given its type first, so one too large for a
 // float32 gets only that message, naming 'float32', as an if's condition
 // does (check_condition). When x isn't switchable, the cases' values are
-// checked against nothing but their own types (check_value, so a .FREE
-// among them says nothing more), and the switch is `failed`, as one whose
-// x had an error. Whenever the switch has no type to go by (x's error, or
-// x not switchable, said; a #run's with no value, has_failed_run; or x
-// failed to parse, spec 9.2), it might have been meant on a tagged union,
-// whose cases each have an `it` (spec 3.20, 6.14), so each case declares a
-// guessed `it`, of no type, whose uses say nothing more. Not in a generic's
-// shadow (in_shadow), where a value of type T has no type but no error
-// either, and an `it` around the switch, a for's, is the one its cases
-// mean, as in every instance.
+// checked against nothing but their own types (check_unmatched_case, so a
+// .FREE among them says nothing more, nor Shape.circle), and the switch is
+// `failed`, as one whose x had an error. Whenever the switch has no type
+// to go by (x's error, or x not switchable, said; a #run's with no value,
+// has_failed_run; or x failed to parse, spec 9.2), it might have been
+// meant on a tagged union, whose cases each have an `it` (spec 3.20,
+// 6.14), so each case declares a guessed `it`, of no type, whose uses say
+// nothing more. Not in a generic's shadow (in_shadow), where a value of
+// type T has no type but no error either, and an `it` around the switch, a
+// for's, is the one its cases mean, as in every instance.
 //
 // Each case's value converts to x's type as an assignment's value does
 // (check_convert: .FREE takes the enum, an untyped constant the integer
@@ -3664,7 +3664,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         if (!value) {
             check_default_case(c, s, k);
         } else if (!t) {
-            check_value(c, value);
+            check_unmatched_case(c, value);
         } else {
             s64 errors = c->diag->error_count;
             // A switch on a pointer is on the pointer: a member's name on a

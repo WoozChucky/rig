@@ -788,6 +788,12 @@ const char *loop_variable_kind(Ast_Var *var);
 // no type.
 s32 tagged_member_named(Checker *c, Type *t, Ast *e);
 
+// Checks the value of a case in a switch with no type to go by (check_switch)
+// for its own mistakes alone, as check_value does, but a tagged union's
+// member, Shape.circle: whatever it holds it's right for a switch on a
+// Shape, so only a name Shape has no member of is said.
+void check_unmatched_case(Checker *c, Ast *value);
+
 // Where member `name` of struct t, laid out, is (spec 3.21): t's own
 // fields in order, an anonymous member's searched in its place, then the
 // fields of the structs its using fields hold or point at, depth by depth.

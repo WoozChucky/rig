@@ -347,6 +347,38 @@ TEST(a_broken_header_s_block_is_checked) {
     arena_free(&a);
 }
 
+TEST(a_switch_with_no_type_takes_any_member) {
+    // The cases of a switch whose value is unknown, or can't be switched on,
+    // are checked for their own mistakes alone (issue #382): Shape.rect is
+    // right for a Shape, whatever it holds, but Shape has no nope.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Rect :: struct { w: int; }\n"
+                           "Shape :: union #tagged { rect: Rect; count: int; none: void; }\n"
+                           "f :: (s: Shape) {\n"
+                           "    if s 1 == { case Shape.rect; case Shape.none; case Shape.nope; case 1 + \"a\"; }\n"
+                           "    if s. == { case Shape.count; n := it + 1; case .nope; }\n"
+                           "    if 1.5 == { case Shape.rect; case Rect; }\n"
+                           "    if nope == { case Shape.rect; it.w = 1; case missing; }\n"
+                           "}\n"
+                           "main :: () {}\n"),
+              "4:10: expected '{', found integer literal\n"
+              "4:62: 'Shape' has no member 'nope'\n"
+              "4:75: '+' needs numbers, not 'string'\n"
+              "5:11: expected a field's name, found '=='\n"
+              "6:8: a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'float32'\n"
+              "6:39: 'Rect' is a type, not a value\n"
+              "7:8: unknown identifier 'nope'\n"
+              "7:50: unknown identifier 'missing'\n");
+    // Anywhere else the member is still no value.
+    CHECK_STR(check_source(&a,
+                           "Shape :: union #tagged { count: int; }\n"
+                           "f :: (s: Shape) { if s == { case Shape.count; } n := Shape.count; }\n"
+                           "main :: () {}\n"),
+              "2:60: 'Shape.count' holds a 'int'; make one with Shape.{count = ...}\n");
+    arena_free(&a);
+}
+
 TEST(a_syntax_error_says_no_missing_return) {
     // The broken statement might have returned.
     Arena a = arena_make();

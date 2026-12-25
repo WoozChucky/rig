@@ -3194,6 +3194,16 @@ static bool names_a_member(Checker *c, Ast *e) {
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_tagged;
 }
 
+void check_unmatched_case(Checker *c, Ast *value) {
+    if (value->kind != AST_MEMBER || !names_a_member(c, value)) {
+        check_value(c, value);
+        return;
+    }
+    Ast *operand = ((Ast_Member *)value)->operand;
+    Ast_Struct *s = (Ast_Struct *)through_alias(lookup_name(c, (Ast_Name *)operand, nullptr));
+    if (s->declared) tagged_member_named(c, s->declared, value);
+}
+
 // Whether e, a T.NAME that names_a_member, names a member of tagged union
 // T that holds nothing, so it may be a value (Shape.empty). Nothing said:
 // a name T has no member of, or a T with no layout (said), is no such
