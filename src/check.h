@@ -474,7 +474,9 @@ bool check_late_field(Checker *c, Type *t, s32 index);
 // of them dropped from the list. False when one was refused. check()
 // finishes them, once every struct is laid out; a #run and a #modify
 // block, which may call C while the program is checked, ask first for
-// those they may meet, so that no such one reaches lowering (c_abi.h).
+// those they may meet, so that no such one reaches lowering (c_abi.h). One
+// whose size a mistake hides isn't refused, and is kept from it as c_abi.h
+// says.
 bool check_c_sizes(Checker *c, bool finish);
 
 // Makes sure struct t's layout is worked out before its fields are looked
