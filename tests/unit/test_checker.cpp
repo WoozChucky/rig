@@ -21169,6 +21169,20 @@ TEST(what_a_scope_lacks_is_its_own) {
                                                 "main.rig:11:7: 'hid' isn't one of a's public names; it's #scope_module, "
                                                 "at DIR/modules/a/module.rig:5:1\n%s",
                                             gone)));
+    // A module that imports the program back, n of m's module.rig, sees its
+    // names: what's missing in n may declare V's +, so v + v isn't said. A
+    // #scope_file type no module sees, O, says as ever that it has none.
+    dir = checker_test_directory(&a, "what_a_scope_lacks_is_its_own_imported");
+    CHECK(os_write_file(string_printf(&a, STR_FMT "/rig.lock", STR_ARG(dir)), str("rig.lock 1\n")));
+    write_scope_module(&a, dir, "n", "module.rig", "#import \"m\";\n#load \"gone\";\n");
+    os_make_directory(string_printf(&a, STR_FMT "/modules/m", STR_ARG(dir)));
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"n\";\nV :: struct { x: int; }\n"
+                           "main :: () { v: V; w := v + v; o: O; p := o + o; }\n"
+                           "#scope_file\nO :: struct { x: int; }\n",
+                           nullptr, "modules/m/module.rig"),
+              "modules/m/module.rig:3:45: '+' needs numbers, not 'O'\n"
+              "modules/n/module.rig:2:7: 'DIR/modules/n/gone' isn't a .rig file\n");
     arena_free(&a);
 }
 

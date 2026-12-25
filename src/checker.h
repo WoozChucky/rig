@@ -2046,9 +2046,10 @@
 // failed (spec 4.9): the program lacks what its branches might have
 // declared; or when a block comment is never closed, which holds the rest
 // of its file. A name J.x of a module that lacks declarations of its own
-// (Ast_Scope.lost_a_file) isn't said not to be public either, a type given
-// to a call of a name declared nowhere is one, as a generic may take it,
-// and an operator it might have declared isn't said to be missing.
+// (Ast_Scope.lost_a_file) isn't said not to be public either, and an
+// operator it might have declared isn't said to be missing. A type given to
+// a call of a name that found no declaration, whether anything is missing or
+// not, is one, as a generic may take it.
 
 #pragma once
 

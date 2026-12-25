@@ -1969,9 +1969,10 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic ? (Ast_Struct *)decl : nullptr;
 }
 
-// Whether `callee`, a call's, checked and of no type, is a name nothing
-// declares, or two imports do: J's in J.make too, J a named import maybe. A
-// built-in type's name is a type's.
+// Whether `callee`, a call's, checked and of no type, is a name that found
+// no declaration: none has it, two imports do, or it's a module's, J.make,
+// that isn't public. So is x.make when x is such a name, as x may be a named
+// import that's missing. A built-in type's name is a type's.
 static bool callee_undeclared(Ast *callee) {
     if (callee->kind == AST_MEMBER) callee = ((Ast_Member *)callee)->operand;
     if (callee->kind != AST_NAME || ((Ast_Name *)callee)->decl) return false;
@@ -2017,10 +2018,11 @@ static bool callee_undeclared(Ast *callee) {
 // (check_generic_call). A broken callee may have been a generic, whose $T:
 // Type parameter takes a type: an argument that names one is checked as a
 // type value (check_type_value), so it says nothing more. So may a name
-// declared nowhere (callee_undeclared), a missing file's maybe, or a name
-// two imports have, said already (check_said_ambiguous), which means
-// neither, nothing more being said of it (spec 2.14): Box(int), with two
-// imports' generic Box.
+// that found no declaration (callee_undeclared): one declared nowhere, a
+// missing file's maybe; one its module keeps to itself; or one two imports
+// have, said already (check_said_ambiguous), which means neither, nothing
+// more being said of it (spec 2.14): Box(int), with two imports' generic
+// Box.
 static Type *check_call(Checker *c, Ast_Call *call) {
     // A call of a generic struct is its instance (spec 3.23), a type, which
     // is no value here: "'Map(string, int)' is a type, not a value", at its
@@ -2551,8 +2553,10 @@ static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 co
 // Whether what the program lacks (Checker.lost_a_file) may declare an
 // operator for one of a use's `count` operands: for a type of the program's
 // own files, only what they lack themselves (lost_declarations), as no
-// module sees their names; for a module's type, or the predeclared
-// Operating_System, which every module sees, anything.
+// module sees their names, unless one imports the program's scope (spec
+// 2.14, Ast_Scope.imported_as), and then but for a #scope_file type's; for
+// a module's type, or the predeclared Operating_System, which every module
+// sees, anything.
 static bool lost_operand_operator(Checker *c, Ast **operands, s64 count) {
     for (s64 i = 0; c->lost_a_file && i < count; i++) {
         Type *t = operands[i]->type;
@@ -2560,6 +2564,7 @@ static bool lost_operand_operator(Checker *c, Ast **operands, s64 count) {
         Ast *decl = t->kind == TYPE_ENUM ? (Ast *)t->enum_decl : (Ast *)t->decl;
         if (decl == (Ast *)c->file->operating_system) return true;
         if (check_scope_of(c, decl->pos.file) != 0 || lost_declarations(c, 0)) return true;
+        if (c->file->scopes[0].imported_as.count && ast_visibility(decl) != VISIBILITY_FILE) return true;
     }
     return false;
 }
@@ -5179,6 +5184,8 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                            "', as in " STR_FMT ".{" STR_FMT " = ...}",
                            STR_ARG(name), STR_ARG(outer), STR_ARG(outer), STR_ARG(type), STR_ARG(outer));
             } else {
+                // One a using field of unknown type may have (-2) too: a
+                // literal couldn't name it either (spec 3.21).
                 diag_error(c->diag, at, "'" STR_FMT "' has no %s '" STR_FMT "'", STR_ARG(type_name(c->arena, t)),
                            members ? "member" : "field", STR_ARG(name));
             }

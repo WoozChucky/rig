@@ -824,7 +824,8 @@ void check_unmatched_case(Checker *c, Ast *value);
 // the name searches a struct still under way that holds it in an anonymous
 // member not in its fields yet: a circle, said (check_member_under_way);
 // -2 when it's found nowhere, but a using field on the way whose type is
-// unknown may have it, so a use of it says nothing.
+// unknown may have it: e.x then says nothing, but a literal's name is an
+// error all the same, as a literal can't name a field reached through using.
 // Makes the type of each pointer using field queued for a depth once the
 // walk reaches that depth; there it lays out the structs whose own fields
 // may hold the name, and the others whose using fields may reach it only
