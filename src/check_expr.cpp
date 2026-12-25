@@ -1009,7 +1009,7 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // lower_view_of): the view holds its address.
     bool converts = type_converts(from, to);
     if (!converts && might_hold_base(from, to)) {
-        e->type = nullptr;
+        e->might_convert = true;
         return true;
     }
     if (converts && from->kind == TYPE_ARRAY && to->kind == TYPE_VIEW && expr_is_place(e)) mark_address_taken(e);

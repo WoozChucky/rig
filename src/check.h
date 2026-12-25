@@ -714,10 +714,11 @@ Type *check_operand(Checker *c, Ast *e);
 // copy's, and a literal without its type is reported, as check_default_type
 // reports it. A pointer whose struct holds to's two ways through using
 // fields (spec 3.21) is reported here (check_base_conversion), its type
-// cleared, and counted as converting too. So is one that might convert if a
-// using field's type were known (might_hold_base), its type cleared too, but
-// with nothing reported here: that type's own error was. True also when
-// either type is unknown (null): the error was reported already.
+// cleared, and counted as converting too. One that might convert if a using
+// field's type were known (might_hold_base) counts as converting as well,
+// with nothing reported, that type's own error said, and keeps its type:
+// it's marked (Ast.might_convert), so no #run runs it. True also when either
+// type is unknown (null): the error was reported already.
 bool check_convert(Checker *c, Ast *e, Type *to);
 
 // "a value of type 'A' doesn't convert to 'B' implicitly", at the value.

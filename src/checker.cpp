@@ -1589,7 +1589,10 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
     }
     // It doesn't convert to the slot's type: reported. A string literal
     // reaches a pointer as its bytes' address, though its type stays string.
-    if (!type_converts(value->type, t) && !(type_is_pointer(t) && literal_address(value))) return false;
+    // A pointer that might convert (Ast.might_convert) wasn't reported.
+    if (!type_converts(value->type, t) && !(type_is_pointer(t) && literal_address(value)) && !value->might_convert) {
+        return false;
+    }
     if (type_is_pointer(t) || t == &type_null) {
         if (value->is_constant) return true;
         bool literal = literal_address(value);
@@ -3706,11 +3709,8 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             // {`, said before the name is checked as a value.
             bool checked = !report_member_on_pointer(c, value, t, nullptr, s) && check_value(c, value);
             if (checked && !check_convert(c, value, t)) report_no_conversion(c, value, t);
-            bool unsaid = checked && c->diag->error_count == errors;
-            bool fine = unsaid && value->type;
-            // One that may convert to t (might_hold_base) has no type now,
-            // but it's no null, whatever it is.
-            if (unsaid && type_is_pointer(t) && !value->is_constant) {
+            bool fine = value->type && c->diag->error_count == errors;
+            if (fine && type_is_pointer(t) && !value->is_constant) {
                 if (!has_failed_run(value)) {
                     ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
                 }
@@ -3990,10 +3990,11 @@ static bool reaches_end(Ast_Block *block) {
 // Into c->using_params, in order, the using parameters of proc (spec 3.21),
 // whose fields its body, or its default values, name directly: each whose
 // type is known and one using takes (check_signature cleared is_using
-// otherwise, and said why). One whose type is unknown may have a field of
-// any name, so none is said to be unknown there (Checker.lost_a_local).
-// Freed by return_to_scopes, or by check_defaults, which has no scopes of
-// its own to return to.
+// otherwise, and said why, unless the type is unknown but written as one
+// using never takes, [2]Gone, its own mistake said). One whose type is
+// unknown may have a field of any name, so none is said to be unknown there
+// (Checker.lost_a_local). Freed by return_to_scopes, or by check_defaults,
+// which has no scopes of its own to return to.
 static void add_using_params(Checker *c, Ast_Proc *proc) {
     for (s64 i = 0; i < proc->params.count; i++) {
         Ast_Param *param = proc->params[i];

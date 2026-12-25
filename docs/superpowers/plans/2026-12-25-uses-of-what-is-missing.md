@@ -44,7 +44,7 @@
 6. **An unclosed comment hides `main` only by accident.** The parser's broken entry with no name does it, and a broken struct right before the comment takes that entry's place (#409). Names behind the comment are always reported: 77 of 77 small programs got a list of `unknown identifier` and `unknown type`.
 7. **`may_be_alias` and `may_call_instance` follow a name to a struct or an enum**, and take a broken entry (an `Ast_Proc` with `is_broken`) for a procedure.
 8. **A default value can't name a parameter's field** (spec 7.2), so an unknown name there is wrong whatever the `using` parameter's type has.
-9. **`#run` never lowers an expression with no type**, so clearing `e->type` is the safe way to say nothing.
+9. **`#run` never lowers an expression with no type**, so clearing `e->type` is the safe way to say nothing. A pointer that might convert keeps its type, as what else is wrong with it must be said, and is marked instead (`Ast.might_convert`).
 10. **Two more errors follow from a broken struct**, found by the comparison: `U.{r = .{4}}`, `r` of a broken type, in a global is `a global's value must be known while compiling, for now`; and `a + .{1}`, `a` of one, is `this literal's type isn't known; ...`.
 
 ## Decisions
@@ -75,7 +75,7 @@
 1. `take_using_struct` sets `*lost` only for a field reached by the walk, after `check_late_field` had its turn. A late field refused by `using_takes` has `is_using` false, so it isn't unknown.
 2. `find_through_using` returns `-2` only with nothing found and nothing said. `check_find_using` never returns it.
 3. `might_hold_base` follows value `using` fields only, as `type_find_base` does. It runs only after a conversion has failed.
-4. `check_convert` returns true with `e->type` null: every caller must accept that, as they do for a value with an error.
+4. `check_convert` returns true for a pointer that might convert, which keeps its type and is marked `Ast.might_convert`: a `#run` that reaches one must not run, and whether it is known while compiling is still checked where a global's or a constant's value is.
 5. `lose_load` when a file already known to be unreadable is named again: that scope lacks it too.
 6. `shadow_unsure` relied on `is_using` being cleared for a type the shadow doesn't know. It now looks at the type.
 
@@ -322,7 +322,7 @@ bool might_hold_base(Type *from, Type *to) {
 }
 ```
 
-  Three callers, each after its conversion failed: `check_convert` clears `e->type` and returns true; `check_unify_pointers` returns null, asking both ways; `check_multi_assign` clears its target's type and goes on.
+  Three callers, each after its conversion failed: `check_convert` marks the value (`Ast.might_convert`, at which `walk_expression` stops a `#run`), leaves it its type and returns true, so a global's or a constant's value is still checked to be known; `check_unify_pointers` returns null, asking both ways; `check_multi_assign` clears its target's type and goes on.
 - [ ] **Step 6: The literal.** `check_field_value` ends with `if (!field_type && value->type && type_waits_for_one(value->type)) value->type = nullptr;`. In `check_binary`, before the two `builtin_operand` calls: `if ((!left || !right) && operator_can_be_declared(b->op)) return nullptr;`.
 - [ ] **Step 7: Run** the three filters again, and `bin/unit-tests generic`. Expected: all pass. Commit: `A using of unknown type may have any field`.
 

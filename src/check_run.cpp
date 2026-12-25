@@ -246,17 +246,18 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 }
 
 // An expression reached. Every one must have a type: one without had an
-// error, said. Its type is reached, so a struct it is (p.*, p[i], a copy
-// through two pointers) is laid out, as is the struct a pointer it moves
-// points at (p + 1): lowering needs their sizes. A name reaches its
-// declaration: a procedure, a global or a constant (a local variable or a
-// parameter is in the body being walked); a using parameter's field, the
-// chain of members it means (Ast_Name.through). A call of a procedure
-// reaches the procedure, a declared operator's use through the call made
-// for it (spec 7.13, push_operands), but never main, where the program
-// starts: "main is where the program starts; #run can't call it", at the
-// #run ("... #modify can't call it", at the #modify, in a #modify block). A
-// #run is walked through its value: one with none failed, or reached
+// error, said; and none may be a pointer whose conversion waits for an
+// unknown type (Ast.might_convert). Its type is reached, so a struct it is
+// (p.*, p[i], a copy through two pointers) is laid out, as is the struct a
+// pointer it moves points at (p + 1): lowering needs their sizes. A name
+// reaches its declaration: a procedure, a global or a constant (a local
+// variable or a parameter is in the body being walked); a using parameter's
+// field, the chain of members it means (Ast_Name.through). A call of a
+// procedure reaches the procedure, a declared operator's use through the
+// call made for it (spec 7.13, push_operands), but never main, where the
+// program starts: "main is where the program starts; #run can't call it",
+// at the #run ("... #modify can't call it", at the #modify, in a #modify
+// block). A #run is walked through its value: one with none failed, or reached
 // errors, said already, or, in a check that runs no compile-time code
 // (Ast_File.no_compile_time_code), never ran.
 // type_info(T) needs T's description, and a value converted to Any its
@@ -272,7 +273,7 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // then. A type_info(t) of a variable t reaches no description: which one is
 // known only when the block runs.
 static bool walk_expression(Reach *r, Ast *e) {
-    if (!e->type) return false;
+    if (!e->type || e->might_convert) return false;
     if (e->kind == AST_BINARY && e->is_constant && ((Ast_Binary *)e)->operand_type == &type_type) return true;
     if (e->type == &type_type) {
         Ast *decl = e->kind == AST_NAME ? ((Ast_Name *)e)->decl : nullptr;

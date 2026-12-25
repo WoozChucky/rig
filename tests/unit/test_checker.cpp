@@ -349,8 +349,9 @@ TEST(a_broken_header_s_block_is_checked) {
 
 TEST(a_switch_with_no_type_takes_any_member) {
     // The cases of a switch whose value is unknown, or can't be switched on,
-    // are checked for their own mistakes alone (issue #382): Shape.rect is
-    // right for a Shape, whatever it holds, but Shape has no nope.
+    // are checked for their own mistakes alone (issue #382): Shape.rect, or
+    // its alias's, Sh.rect, is right for a Shape, whatever it holds, but
+    // Shape has no nope.
     Arena a = arena_make();
     CHECK_STR(check_source(&a,
                            "Rect :: struct { w: int; }\n"
@@ -360,7 +361,9 @@ TEST(a_switch_with_no_type_takes_any_member) {
                            "    if s. == { case Shape.count; n := it + 1; case .nope; }\n"
                            "    if 1.5 == { case Shape.rect; case Rect; }\n"
                            "    if nope == { case Shape.rect; it.w = 1; case missing; }\n"
+                           "    if nope == { case Sh.rect; case Sh.nope; }\n"
                            "}\n"
+                           "Sh :: Shape;\n"
                            "main :: () {}\n"),
               "4:10: expected '{', found integer literal\n"
               "4:62: 'Shape' has no member 'nope'\n"
@@ -369,7 +372,9 @@ TEST(a_switch_with_no_type_takes_any_member) {
               "6:8: a switch needs an integer, an enum, a bool, a string, a pointer or a tagged union, not 'float32'\n"
               "6:39: 'Rect' is a type, not a value\n"
               "7:8: unknown identifier 'nope'\n"
-              "7:50: unknown identifier 'missing'\n");
+              "7:50: unknown identifier 'missing'\n"
+              "8:8: unknown identifier 'nope'\n"
+              "8:40: 'Shape' has no member 'nope'\n");
     // Anywhere else the member is still no value.
     CHECK_STR(check_source(&a,
                            "Shape :: union #tagged { count: int; }\n"
@@ -12734,6 +12739,36 @@ TEST(a_pointer_may_convert_through_a_using_of_unknown_type) {
                            "main :: () {}\n"),
               "1:20: expected ':', found identifier 'int'\n"
               "9:25: argument 1 of 'f' has type '*Box(Far)', which can't be converted to '*Base'\n");
+    // A global's or a constant's value is known while compiling, or not,
+    // whether it converts or not. No #run reads C3's, which isn't converted.
+    CHECK_STR(check_source(&a,
+                           "Gone :: struct { x int; }\n"
+                           "Base :: struct { id: int; }\n"
+                           "P :: struct { using gone: Gone; }\n"
+                           "Holder :: struct { b: *Base; n: int; }\n"
+                           "pp: *P; count: int;\n"
+                           "get :: () -> *P { return null; }\n"
+                           "TEXT :: cast(*P) \"x\".data;\n"
+                           "g1: *Base = get();\n"
+                           "g2: *Base = pp;\n"
+                           "g3: Holder = .{get(), 1};\n"
+                           "g4: [1]*Base = .[pp];\n"
+                           "g5: Holder = .{TEXT, count};\n"
+                           "g6: *Base = cast(*P) \"x\".data; g7: *Base = cast(*P) null; g8: *Base = Holder.{TEXT, 1}.b;\n"
+                           "C1 :: Holder.{get(), 1};\n"
+                           "C2 :: Holder.{cast(*P) pp, 1};\n"
+                           "C3 :: Holder.{TEXT, 1};\n"
+                           "take :: (h: Holder) -> int { return h.n; }\n"
+                           "main :: () { C3.n + \"a\"; x: [#run take(C3)]int; y: [7]int = x; }\n"),
+              "1:20: expected ':', found identifier 'int'\n"
+              "8:13: a global's value must be known while compiling, for now\n"
+              "9:13: a global's value must be known while compiling, for now\n"
+              "10:16: a global's value must be known while compiling, for now\n"
+              "11:18: a global's value must be known while compiling, for now\n"
+              "12:22: a global's value must be known while compiling, for now\n"
+              "14:15: the value of constant 'C1' isn't known while compiling\n"
+              "15:15: a constant's pointer can only be null or a string literal's address\n"
+              "18:19: '+' needs numbers, not 'string'\n");
     // It can't from a struct whose fields aren't known yet, S's layout under
     // way in the body its count runs, U's turn not come: nothing there is
     // said to be unknown.
@@ -12802,6 +12837,7 @@ TEST(what_a_missing_file_may_declare) {
                        "    one(int);\n"
                        "    v[0];\n"
                        "    k := v && v; l := v || true;\n"
+                       "    a = 2 * v; b = 1.5 - v; c = .{1} == v; d = 1 + e;\n"
                        "}\n";
     const char *real = "10:7: '+' needs numbers, not 'string'\n"
                        "11:10: '!' needs a bool, not 'V'\n"
@@ -20535,7 +20571,8 @@ TEST(named_import_tagged_unions) {
     // refused, the member written as the program wrote it; and a member
     // holding a value, and a literal naming a field reached through a
     // using field, are hinted at as the program can write them,
-    // J.Shape.{...} and J.Player.{...}.
+    // J.Shape.{...} and J.Player.{...}. In a switch with no type its member
+    // is right too, but a name it has no member of.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_tagged_unions");
     write_named_module(&a, dir);
@@ -20563,6 +20600,28 @@ TEST(named_import_tagged_unions) {
               "J.Player.{entity = ...}\n");
     CHECK_STR(check_scoped(&a, dir, "J :: #import \"m\";\nmain :: () { p := J.Shape.{empty = 1}; }\n"),
               "main.rig:2:28: 'J.Shape.empty' holds nothing; write J.Shape.empty\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "J :: #import \"m\";\n"
+                           "main :: () { if nope == { case J.Shape.circle; case J.Shape.nope; } }\n"),
+              "main.rig:2:17: unknown identifier 'nope'\n"
+              "main.rig:2:61: 'Shape' has no member 'nope'\n");
+    arena_free(&a);
+}
+
+TEST(named_import_using_of_unknown_type_may_have_any_name) {
+    // A module's struct given up for a syntax error, reached by name, is a
+    // using's unknown type as the program's own is (issue #404): a field, one
+    // pointer to it and a parameter say nothing of a name found nowhere.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "named_import_using_of_unknown_type_may_have_any_name");
+    write_scope_module(&a, dir, "m", "module.rig", "Gone :: struct { x int; }\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "M :: #import \"m\";\n"
+                           "P :: struct { using g: M.Gone; k: int; }\n"
+                           "Q :: struct { using g: *M.Gone; k: int; }\n"
+                           "f :: (using p: M.Gone) { y = 1; }\n"
+                           "main :: () { p: P; p.x = 1; q: Q; q.x = 1; }\n"),
+              "modules/m/module.rig:1:20: expected ':', found identifier 'int'\n");
     arena_free(&a);
 }
 
@@ -21146,7 +21205,8 @@ TEST(what_a_scope_lacks_is_its_own) {
     // module that lacks a file, or is missing, leaves v + v an error. It may
     // declare one on the predeclared Operating_System. A name the module has
     // and hides isn't in the missing file, and a module that lacks nothing
-    // says a name isn't public.
+    // says a name isn't public; a call of a name not found may have been
+    // a generic's, so its type is no mistake.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "what_a_scope_lacks_is_its_own");
     write_scope_module(&a, dir, "a", "module.rig", "MV :: struct { x: int; }\nknown :: () {}\n#load \"gone\";\n#scope_module\nhid :: () {}\n");
@@ -21155,15 +21215,15 @@ TEST(what_a_scope_lacks_is_its_own) {
     CHECK_STR(check_scoped(&a, dir,
                            "A :: #import \"a\";\nB :: #import \"b\";\nV :: struct { x: int; }\n"
                            "main :: () {\n"
-                           "    A.lost(); w: A.Lost; A.known(1);\n"
+                           "    A.lost(int); w: A.Lost; A.known(1);\n"
                            "    m: A.MV; n := m + m;\n"
-                           "    B.lost();\n"
+                           "    B.lost(int);\n"
                            "    b: B.BV; c := b + b;\n"
                            "    v: V; x := v + v;\n"
                            "    o := OS + 1;\n"
-                           "    A.hid();\n"
+                           "    A.hid(int);\n"
                            "}\n"),
-              string_cstr(&a, string_printf(&a, "main.rig:5:26: 'A.known' takes 0 arguments, but 1 was given\n"
+              string_cstr(&a, string_printf(&a, "main.rig:5:29: 'A.known' takes 0 arguments, but 1 was given\n"
                                                 "main.rig:7:7: 'lost' isn't one of b's public names\n"
                                                 "main.rig:9:18: '+' needs numbers, not 'V'\n"
                                                 "main.rig:11:7: 'hid' isn't one of a's public names; it's #scope_module, "
