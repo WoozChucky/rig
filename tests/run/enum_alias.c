@@ -22,9 +22,11 @@ RIG_TEST_EXPORT long long rig_test_size(void) { return sizeof(Packet); }
 
 RIG_TEST_EXPORT Packet rig_test_make(void) { return (Packet){200, 129, -300, {1, 0, 200}, 7, 0}; }
 
-// Every field, each at its own weight, so one read elsewhere shows.
+// Every field, each at its own weight, so one read elsewhere shows: next by
+// the Kind it points at.
 RIG_TEST_EXPORT int rig_test_sum(const Packet *p) {
-    return p->kind + p->look * 2 + p->level * 3 + p->kinds[0] * 5 + p->kinds[1] * 7 + p->kinds[2] * 11 + p->count * 13;
+    return p->kind + p->look * 2 + p->level * 3 + p->kinds[0] * 5 + p->kinds[1] * 7 + p->kinds[2] * 11 + p->count * 13 +
+           *p->next * 17;
 }
 
 RIG_TEST_EXPORT short rig_test_next(unsigned char kind, short level) { return kind == 200 ? 300 : level + 1; }

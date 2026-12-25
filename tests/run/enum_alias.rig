@@ -45,6 +45,7 @@ main :: () {
     p.kinds[1] = .IMAGE;
     p.level = .HIGH;
     p.look = ~p.look;
+    p.next = *p.kinds[1];
     print("{} {}\n", rig_test_sum(*p), cast(int) p.look);
     print("{} {}\n", rig_test_next(.IMAGE, .LOW), cast(int) rig_test_next(.TEXT, .LOW));
     t := cast(*Type_Info_Enum) type_info(Level);
