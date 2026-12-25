@@ -18394,6 +18394,13 @@ TEST(modify_struct_given_a_type_under_way) {
               "4:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
     CHECK_STR(check_with_preload(&a, joined(&a, MODIFY_STRUCTS, describing, joined(&a, "g: Wrap(Node);\n", node))),
               "5:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
+    // So is one given an instance that only names Node (issue #433), whose
+    // description holds Node's.
+    CHECK_STR(check_with_preload(&a, joined(&a, MODIFY_STRUCTS, describing,
+                                            "Tag :: struct (T: Type) { v: u8; }\n"
+                                            "Node :: struct { v: int; w: Wrap(Tag(Node)); }\n"
+                                            "main :: () { n: Node; }\n")),
+              "5:29: 'Wrap' can't be used in its own #modify, which decides its instances\n");
     // Box(Wrap(int)) makes Wrap(int), laid out for the block that describes
     // it, and its field asks for Box(Wrap(int)), whose block is running: a
     // use of Box in what its own block reaches, said once at the field with
