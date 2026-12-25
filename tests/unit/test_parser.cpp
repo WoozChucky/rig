@@ -7794,6 +7794,47 @@ TEST(top_level_if_with_a_broken_condition_and_its_brace) {
     Arena a = arena_make();
     String errors;
     String dump = parse_src(&a, "#if x := f(1\n{\n    f :: () { }\n}\nh :: () { }\n", &errors);
+    // So does a declaration no type holds, indented or on the first one's line:
+    // passed over, its errors would be hidden and its uses unknown. An enum's
+    // members have values.
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nf :: () { }\n\n    g :: () { q: int = \"e1\"; }\n    b: int;\n}\n"
+                           "main :: () { f(); g(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n"
+              "5:24: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "7:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nf :: () { } g :: () { }\n    T :: struct { n: int; }\n"
+                           "    N :: 5;\n    b: int;\n}\nmain :: () { f(); g(); t: T; t.n = N; }\n"),
+              "3:1: expected '}', found identifier 'f'\n7:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nf :: () { }\n    N :: 5;\n}\nmain :: () { x: int = N; }\n"),
+              "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nf :: () { } y: int = 3;\n    b: int;\n}\n"
+                           "main :: () { f(); y = 1; }\n"),
+              "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
+    dump = parse_src(&a, "S :: struct {\nf :: () { }\n    #if A {\n        g :: () { }\n    }\n}\n", &errors);
+    CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n6:1: expected identifier, found '}'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(#if (name A) (block (proc g (params) (block))))\n(broken)\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nf :: () { }\n"
+                           "    operator + :: (a: S, b: S) -> int { return \"e\"; }\n}\nmain :: () { f(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n"
+              "4:48: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "5:1: expected identifier, found '}'\n");
+    CHECK_STR(check_source(&a,
+                           "E :: enum {\n    X;\nf :: () { }\n    Y :: 5;\n    Z :: (1 << 2);\n}\n"
+                           "main :: () { f(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(check_source(&a,
+                           "E :: enum {\n    X;\nf :: () { }\n    g :: () { }\n}\nmain :: () { f(); g(); }\n"),
+              "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
+    // One that is broken itself may run on past the type's '}': the parser
+    // doesn't go back to it.
+    dump = parse_src(&a, "S :: struct {\n    a: int;\nh :: () -> (\n    b: int;\n}\n+ 2;\nk :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n4:6: expected ')', found ':'\n");
+    CHECK_STR(dump, "(broken S)\n(broken h)\n(proc k (params) (block))\n");
     CHECK_STR(errors, "1:7: expected '{', found ':='\n");
     CHECK_STR(dump, "(broken)\n(proc h (params) (block))\n");
     dump = parse_src(&a, "#if A operator {\n    f :: () { }\n}\nh :: () { }\n", &errors);

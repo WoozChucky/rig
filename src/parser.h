@@ -643,14 +643,14 @@
 // (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
 // too, and at any #run or #if in column 1 (an #if whose struct has its '}'
 // after it is among the fields instead); with its '}' after the
-// declaration there all the same, the rest of the struct is passed over
-// after that declaration. The body is then taken to end
-// before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a
-// #run or an #if) right before that point, at its own level: "expected '}'"
-// is reported at the first of them, and the top level resumes there, so
-// they're read as the globals, constants, loads, runs and #ifs they were
-// meant to be (an if's '}' forgotten, then globals). A #load among them, or
-// in the branch of an #if among them, isn't misplaced after all, so it
+// declaration there all the same, and no other declaration between them, the
+// rest of the struct is passed over after that declaration. The body is then
+// taken to end before the column-1 declarations (IDENT ':', ':=' or '::', a
+// #load, a #run or an #if) right before that point, at its own level:
+// "expected '}'" is reported at the first of them, and the top level resumes
+// there, so they're read as the globals, constants, loads, runs and #ifs they
+// were meant to be (an if's '}' forgotten, then globals). A #load among them,
+// or in the branch of an #if among them, isn't misplaced after all, so it
 // isn't reported. A struct is taken to end before the #loads in column 1
 // right before that point, the same way, but not before fields in column 1:
 // a field is written as a global is, so they stay its fields. Without them,

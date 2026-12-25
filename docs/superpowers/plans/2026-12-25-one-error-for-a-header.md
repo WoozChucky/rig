@@ -105,7 +105,7 @@
 5. **A body's `#if` is still given up whole.** Reading its block would check the other system's code. It now also stops at an `else` that begins its line, so `recover_statement` can pass the `else`'s own block. Before, an `else` with its `{` on the next line gave a second error.
 6. **A `{` that begins a line is the block's, even with a `(` left open (#414).** No expression has a `{` at the start of a line inside parentheses but a literal's, right after its `.`: the header's line goes on there. An open `{` still stops the search: a literal's or another statement's.
 7. **`operator {` isn't an operator's declaration (#414).** `operator_at` says so for every caller.
-8. **The rest of a type is passed over only when it surely is the type's (#403).** All must hold: the `}`s to come are enough; no other declaration or line in column 1 comes before the type's `}`, in a block of the declaration's either, but one that starts with a `{` or a `}`; that `}` is in the column of the line the type begins on. #403 says why a looser rule isn't safe. The declaration is read first, then the rest is passed over.
+8. **The rest of a type is passed over only when it surely is the type's (#403).** All must hold: the `}`s to come are enough; no other declaration or line in column 1 comes before the type's `}`, in a block of the declaration's either, but one that starts with a `{` or a `}`; that `}` is in the column of the line the type begins on; no other declaration, indented or on the declaration's line, comes before it (`IDENT ::` but for an enum's member with its value, an operator's, an `#if`), as its errors would be hidden and its uses unknown. #403 says why a looser rule isn't safe. The declaration is read first, then the rest is passed over.
 9. **Every name in front of the declared one is kept (#424), when there are only names.** Nobody can tell whether `Box x :: struct` meant `Box` or `x`, and a false `unknown type 'Box'` at every use is the fault to remove. What each text gives:
 
    | Text | Kept |
@@ -129,8 +129,8 @@
 - **The rest of a type passed over isn't checked** (#403), nor are the type's uses, as it is broken. Main read some of its fields as globals.
 - **A kept name hides its uses.** `zz x :: 5;` says nothing about an unknown `zz` elsewhere until the declaration is fixed. `export greet ::` keeps `export`.
 - **One line:** `if x := n; x > 0 return;` gives what it gave: two or three errors.
-- **A header wrapped over two lines, or with a `(` left open,** has its block skipped, as on main.
-- **A type with two declarations in column 1**, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
+- **A header that goes on after the line it failed on, or with a `(` left open,** has its block skipped, as on main. One that failed on its last line has it read.
+- **A type with two declarations**, one in column 1 and another anywhere, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
 - **A second `{` really forgotten in the same chain** shows after the first is fixed.
 
 ## Review Focus
@@ -414,7 +414,7 @@ static bool comment_never_closed(Token *t) {
 
 2. After "any `#run` in column 1 ends a struct's fields or an enum's members, which can't hold one.", add:
 
-   > When a type's `}` follows the declaration in column 1 that ended it after all, in the column of the line the type begins on and with no other line in column 1 between them but a brace's, the declaration is read and the rest of the type passed over.
+   > When a type's `}` follows the declaration in column 1 that ended it after all, in the column of the line the type begins on and with no other declaration between them, nor a line in column 1 but a brace's, the declaration is read and the rest of the type passed over.
 
 3. After "any other line at or left of it ends it, its block's `}` forgotten too.", add:
 

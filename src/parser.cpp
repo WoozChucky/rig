@@ -6309,18 +6309,22 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
     return i == resume;
 }
 
-// After a struct, a union, an enum or a #modify block, in a declaration
-// whose line begins at column `col`, was ended before the next token, a
+// After a struct, a union, an enum or a #modify block, in the declaration
+// that begins at token `start`, was ended before the next token, a
 // declaration in column 1, as one never closed is: the '}' that closes it
 // after all (`Box :: struct {`, a procedure pasted in column 1, then `n:
 // int;` and `}`, issue #403), so what is between them is known to be its.
 // -1 when it lacks its '}': the '}'s to come are too few for it and the
 // #ifs' branches around it (closes_to_come), another line in column 1 comes
-// first, or the '}' found doesn't begin a line in that column. A line that
-// starts with a '{' or a '}' doesn't count, as the declaration's own may.
+// first, or the '}' found doesn't begin a line in the column `start`'s line
+// begins at. A line that starts with a '{' or a '}' doesn't count, as the
+// declaration's own may. -1 too when a declaration that isn't a field or a
+// member is between them, wherever it is: IDENT '::', but for an enum's
+// member with its value, an operator's, or an #if, which may hold some.
+// Passed over, its errors would be hidden and its uses unknown.
 // The search ends at any other line in column 1, whatever is open there, so
 // a file of types never closed is read in time linear in its size.
-static s64 closed_type_end(Parser *p, s32 col) {
+static s64 closed_type_end(Parser *p, s64 start) {
     if (closes_to_come(p) < p->branches + 1) return -1;
     s64 depth = 0;
     for (s64 i = p->next + 1;; i++) {
@@ -6336,19 +6340,28 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into);
 
 // The next declaration (read_top_level_declaration) and, when it was
 // written inside a type or a #modify block (p->type_end), the rest of that,
-// silently: its error was said at the declaration.
+// silently: its error was said at the declaration. But what follows it on
+// its line, a global too, was pasted with it, and is read.
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 type_end = p->type_end;
     p->type_end = -1;
     read_top_level_declaration(p, into);
-    if (p->next <= type_end) resume_after_stray_tokens(p, p->next, type_end + 1);
+    if (p->next <= type_end && begins_line(p, p->next)) resume_after_stray_tokens(p, p->next, type_end + 1);
 }
 
+    s32 col = line_column(p, start);
+    Token_Kind type = p->tokens[start + 2].kind;  // after IDENT '::'; the type's '{' at least is before the next token
+    bool values = type == TOKEN_ENUM || type == TOKEN_ENUM_FLAGS;
 // One top-level declaration, at the top level of a file (parse_into) or of
 // a top-level #if's branch (parse_top_level_block), and the recovery when
 // it fails, the same in both: what it yields is appended to `into`, in
 // source order. That is the declaration; or, after an error, its broken
 // entry, the parser having skipped to the next declaration; or nothing,
+        if (depth == 0 && (is_directive(t, "if") || operator_at(p, i))) return -1;
+        if (depth == 0 && t->kind == TOKEN_IDENT && p->tokens[i + 1].kind == TOKEN_COLON_COLON) {
+            s64 value = i + 2 - p->next;
+            if (!values || procedure_follows(p, value) || type_declaration_follows(p, value)) return -1;
+        }
 // when only stray tokens came before a declaration later on the line, read
 // next; or, when those tokens began a global that failed, the global's
 // broken entry, or, when they were only names (only_names_before), one for
@@ -6407,7 +6420,7 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
         RIG_ASSERT(p->resume > start);
         decl = broken_entry(p, start);
         p->next = p->resume;
-        p->type_end = closed_type_end(p, line_column(p, start));
+        p->type_end = closed_type_end(p, start);
         p->resumed_at = p->resume;
         p->resume = -1;
     } else if (!decl) {
