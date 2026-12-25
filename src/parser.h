@@ -747,13 +747,14 @@
 // '=='"). A header whose '{' is missing takes the lines right of it and a
 // '}' at its column as its block, read as any when the next line is a
 // statement and the header a statement's of its own line, but not a body's
-// #if's or a switch's, nor one with a '(' left open. Otherwise it's given
-// up with those lines, a switch's cases too; on the header's own line, a
-// '}' is its block's when the statement begins the line; an if's elses go
-// with it. An else where a statement starts in an if's or an #if's block,
-// followed by a '{', an 'if' or an '#if' or ending its line with a '{',
-// ends the blocks up to that of the if it can be the
-// else of, "expected '}'", their '}' forgotten, when the '}'s after it are
+// #if's or a switch's, nor one with a '(' left open. An else right of an if
+// ends its block read so, unless it has braces and the block its '}' after
+// them. Otherwise the header is given up with those lines, a switch's cases
+// too; on the header's own line, a '}' is its block's when the statement
+// begins the line; an if's elses go with it. An else where a statement
+// starts in an if's or an #if's block, followed by a '{', an 'if' or an '#if'
+// or ending its line with a '{', ends the blocks up to that of the if it can
+// be the else of, "expected '}'", their '}' forgotten, when the '}'s after it are
 // too few to close them (for one that is a case's own statement, to close
 // the if's block around the switch and those around that: a switch takes no
 // else); with as few, so does one right after an if, an #if or a switch

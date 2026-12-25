@@ -1690,7 +1690,7 @@ static void note_missing_brace(Parser *p, s64 brace) {
 
 static bool line_is_a_statement(Parser *p, s64 i);
 static bool ends_on_its_line(Parser *p, s64 i);
-static bool assignment_or_call_at(Parser *p, s64 i);
+static bool ends_in_a_group_left_open(Parser *p, s64 i);
 
 // The first token of the block of a header whose '{' is missing
 // (BRACE_MISSING): the token the header, its expression begun at token
@@ -1895,11 +1895,12 @@ static bool else_lacks_close(Parser *p, s32 open) {
     return p->then_level > 0 && arm_follows_else(p) && too_few_closes_in_body(p, open);
 }
 
-// Whether the else at the next token ends the block of an if whose '{' is
-// missing (p->unbraced_if), as any line at or left of that if does
-// (parse_statements): it's that if's, and nothing in the block takes it.
-static bool else_of_an_unbraced_if(Parser *p) {
-    return p->unbraced_if > 0 && begins_line(p, p->next) && peek(p)->pos.col <= p->unbraced_if;
+// Whether the else at token i ends the block of an if whose '{' is missing
+// (p->unbraced_if), as any line at or left of that if does
+// (parse_statements): it's that if's, and nothing in the block takes it, nor
+// a statement given up there (statement_end).
+static bool else_of_an_unbraced_if(Parser *p, s64 i) {
+    return p->unbraced_if > 0 && begins_line(p, i) && p->tokens[i].pos.col <= p->unbraced_if;
 }
 
 // Whether the else at the next token, right after a block of the chain of an
@@ -1914,11 +1915,24 @@ static bool else_of_an_unbraced_if(Parser *p) {
 // are asked about last, so a program with nothing wrong seldom has them
 // counted.
 static bool else_of_an_outer_if(Parser *p, s64 first, Token *arm) {
-    if (else_of_an_unbraced_if(p)) return true;
+    if (else_of_an_unbraced_if(p, p->next)) return true;
     bool directive = is_directive(&p->tokens[first], "if");
     bool outer = directive ? peek(p, 1)->kind == TOKEN_IF : is_directive(peek(p, 1), "if");
     if (!outer) outer = peek(p)->pos.line != arm->pos.line && line_column(p, p->next) < line_column(p, first);
     return outer && else_lacks_close(p, p->then_level);
+}
+
+// Whether an arm's header, read up to the next token, lacks only its '{':
+// none follows (header_brace), and its block is next, on lines of its own or
+// a statement that begins on this one (`else if (n > 1) g();`, `else g(1,`
+// then `2);`). Anything else there is a mistake of its own (`else n > 1`, its
+// 'if' forgotten).
+static bool lacks_only_its_brace(Parser *p) {
+    Token_Kind kind = peek(p)->kind;
+    bool statement = kind == TOKEN_IDENT || kind == TOKEN_CONTEXT || starts_a_statement(p, p->next);
+    bool block = begins_line(p, p->next) ||
+                 (statement && (ends_on_its_line(p, p->next) || ends_in_a_group_left_open(p, p->next)));
+    return block && header_brace(p, 2, true) < 0;
 }
 
 // switch = 'if' ['#complete'] expression '==' '{' {case} '}'
@@ -2122,9 +2136,10 @@ static T *finish_arms(Parser *p, T *first) {
 // '=='", at the '{', unless the header said its error already, and the
 // switch read (parse_switch). Without its block's '{', the block is read
 // when its lines say where it is (block_without_brace), and the elses after
-// it as any, but one whose '{' is missing too says nothing more: a chain
-// written with no braces, as C allows, is one mistake. Otherwise the if is
-// given up (recover_statement, statement_end).
+// it as any, but one that lacks only its '{' too says nothing more
+// (lacks_only_its_brace): a chain written with no braces, as C allows, is
+// one mistake. Otherwise the if is given up (recover_statement,
+// statement_end).
 //
 // A chain has no limit to its length, unlike the nesting MAX_DEPTH limits:
 // a generated one (a state machine's states, a table written as code) can
@@ -2146,7 +2161,7 @@ static Ast *parse_if(Parser *p) {
         s64 from = p->next;
         Ast *condition = nullptr;
         if (lost) {
-            if (!unbraced || header_brace(p, 2, true) >= 0) error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
+            if (!unbraced || !lacks_only_its_brace(p)) error_expected_or_load(p, token_kind_name(TOKEN_LBRACE));
         } else {
             condition = parse_expression(p, 1);
         }
@@ -2156,11 +2171,7 @@ static Ast *parse_if(Parser *p) {
         bool broken = !condition;
         if (condition && peek(p)->kind != TOKEN_LBRACE &&
             !(peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
-            // Only its '{' is missing when its block is next, on lines of its
-            // own or on this one (`else if (n > 1) g();`).
-            bool block = begins_line(p, p->next) || assignment_or_call_at(p, p->next) ||
-                         (starts_a_statement(p, p->next) && ends_on_its_line(p, p->next));
-            if (!unbraced || !block || header_brace(p, 2, true) >= 0) error_header(p, from, "if");
+            if (!unbraced || !lacks_only_its_brace(p)) error_header(p, from, "if");
             broken = true;
         }
         if (broken) {
@@ -2185,8 +2196,8 @@ static Ast *parse_if(Parser *p) {
         if (lost_equals || (peek(p)->kind == TOKEN_EQUAL_EQUAL && peek(p, 1)->kind == TOKEN_LBRACE)) {
             Ast_Switch *s = parse_switch(p, keyword, complete, condition);
             if (!s) return nullptr;
-            if (peek(p)->kind == TOKEN_ELSE && !else_of_an_unbraced_if(p) && !else_lacks_close(p, p->then_level) &&
-                !reported_at(p, peek(p)->pos)) {
+            if (peek(p)->kind == TOKEN_ELSE && !else_of_an_unbraced_if(p, p->next) &&
+                !else_lacks_close(p, p->then_level) && !reported_at(p, peek(p)->pos)) {
                 diag_error(p->diag, peek(p)->pos, "a switch takes no else; its 'case;' runs when no case does");
                 return nullptr;
             }
@@ -3511,6 +3522,36 @@ static bool assignment_or_call_at(Parser *p, s64 i) {
     return (kind == TOKEN_IDENT || kind == TOKEN_CONTEXT) && ends_on_its_line(p, i);
 }
 
+// Whether the statement at token i ends on a line after its own only because
+// a group it opened, or a literal's braces, is open where a line ends (`g(1,`
+// then `2);`): its ';' comes with them all closed. Not when one is never
+// closed (`g(1,` then `h();`), nor with a block's '{' before the ';'. An
+// else, which no group holds, ends the search, so a chain of them is read in
+// time linear in its size.
+static bool ends_in_a_group_left_open(Parser *p, s64 i) {
+    s64 open = 0;
+    for (s64 j = i;; j++) {
+        if (j > i && open == 0 && begins_line(p, j)) return false;
+        switch (p->tokens[j].kind) {
+        case TOKEN_SEMICOLON: return open == 0;
+        case TOKEN_LBRACE:
+            if (p->tokens[j - 1].kind != TOKEN_DOT) return false;
+            open++;
+            break;
+        case TOKEN_LPAREN:
+        case TOKEN_LBRACKET: open++; break;
+        case TOKEN_RBRACE:
+        case TOKEN_RPAREN:
+        case TOKEN_RBRACKET:
+            if (--open < 0) return false;
+            break;
+        case TOKEN_ELSE:
+        case TOKEN_EOF: return false;
+        default: break;
+        }
+    }
+}
+
 // The '{' an else's header goes on to, over lines, from token i, which
 // begins one after its first (`} else if a ||` then `b {`): the next, with
 // no ';' and nothing that starts a statement before it. -1 for none, that
@@ -3543,6 +3584,9 @@ static bool ends_c_do(Parser *p, s64 i) {
 // closed ends there too, so the top level resumes at that declaration, as
 // it would without the statement's error: `x := V.{1,` with its '}'
 // forgotten doesn't swallow the procedures after it.
+//
+// Outside the braces it opened from `failed` on, an else of an if around it
+// whose '{' is missing (else_of_an_unbraced_if).
 //
 // At `failed` itself, when the token before it is a ';' outside its braces
 // and groups: the statement was read whole, its ';' too, before its error
@@ -3684,6 +3728,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             bool closer = t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET;
             bool outside = open.groups <= 0 && (open.braces <= 0 || only_literals_open(&open));
             if (t->kind == TOKEN_EOF || declaration_at(p, i) || (i == ran_into && outside)) break;
+            if (t->kind == TOKEN_ELSE && open.braces <= outer && else_of_an_unbraced_if(p, i)) break;
             if (i == failed && p->tokens[i - 1].kind == TOKEN_SEMICOLON && open.braces <= 0 && open.groups <= 0 &&
                 !unindented) {
                 break;
@@ -3882,7 +3927,8 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
     p->brace_missing_of = -1;
     // The elses after an if or an #if given up go with it, up to one that is
     // an if's around it (else_of_an_outer_if), and an else that is no if's
-    // goes with its arm and the elses after it: each up to the end of its
+    // goes with its arm and the elses after it, up to one that is an if's
+    // whose '{' is missing (else_of_an_unbraced_if): each up to the end of its
     // block, whose '{' header_brace finds, as that of a header whose keyword
     // was forgotten. With no such '{', it ends as any statement does.
     bool stray = p->tokens[start].kind == TOKEN_ELSE;
@@ -3891,7 +3937,8 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
     s64 keyword = after_defers(p, start);  // a deferred if's is its own
     bool is_if = p->tokens[keyword].kind == TOKEN_IF || is_directive(&p->tokens[keyword], "if");
     while (peek(p)->kind == TOKEN_ELSE &&
-           (stray || (is_if && !else_of_an_outer_if(p, keyword, &p->tokens[keyword])))) {
+           (stray ? p->next == start || !else_of_an_unbraced_if(p, p->next)
+                  : is_if && !else_of_an_outer_if(p, keyword, &p->tokens[keyword]))) {
         p->next = end + 1;
         s64 brace = header_brace(p);
         if (brace >= 0) p->keyword_missing_at = brace;
@@ -6372,11 +6419,13 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
 // first, or the '}' found doesn't begin a line in the column `start`'s line
 // begins at. A line that starts with a '{' or a '}' doesn't count, as the
 // declaration's own may. -1 too when a declaration that isn't a field or a
-// member is between them, wherever it is: IDENT '::', but for an enum's
-// member with its value, an operator's, or an #if, which may hold some.
-// Passed over, its errors would be hidden and its uses unknown. And -1 when
-// what was ended there is a generic's #modify block, whose '}' a '{'
-// follows: its body or its fields, never read, would be left.
+// member is between them, indented or on the declaration's line: IDENT '::',
+// but for an enum's member with its value, an operator's, or an #if, which
+// may hold some. Passed over, its errors would be hidden and its uses
+// unknown. One inside other braces doesn't count: they may be the pasted
+// declaration's own body, whose constants are its. And -1 when what was
+// ended there is a generic's #modify block, whose '}' a '{' follows: its
+// body or its fields, never read, would be left.
 // The search ends at any other line in column 1, whatever is open there, so
 // a file of types never closed is read in time linear in its size.
 static s64 closed_type_end(Parser *p, s64 start) {
