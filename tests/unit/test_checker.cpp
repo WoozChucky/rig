@@ -379,6 +379,35 @@ TEST(a_switch_with_no_type_takes_any_member) {
     arena_free(&a);
 }
 
+TEST(a_literal_beside_an_unknown_type_says_nothing_more) {
+    // A .{...} or a .NAME given to a field of unknown type, or beside an
+    // operand of one, might have met its type there: nothing is said of it,
+    // in a global's value either. A value wrong whatever the type is, still.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "R :: struct { w int; }\n"
+                           "U :: union #tagged { r: R; none: void; }\n"
+                           "g1: U = .{r = .{4}};\n"
+                           "g2: U = .{r = .A};\n"
+                           "g3: U = .{r = R.{4}};\n"
+                           "v: int;\n"
+                           "g4: U = .{r = v};\n"
+                           "main :: () {\n"
+                           "    r: R;\n"
+                           "    a := r + .{1};\n"
+                           "    b := .{1} - r;\n"
+                           "    u: U = .{r = nope};\n"
+                           "    c := .{1} && r;\n"
+                           "    d := 1 + .{1};\n"
+                           "}\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "7:15: a global's value must be known while compiling, for now\n"
+              "12:18: unknown identifier 'nope'\n"
+              "13:10: this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}\n"
+              "14:14: this literal's type isn't known; write it before the '.', as in Vec2.{1, 2}\n");
+    arena_free(&a);
+}
+
 TEST(a_syntax_error_says_no_missing_return) {
     // The broken statement might have returned.
     Arena a = arena_make();
@@ -12460,19 +12489,131 @@ TEST(using_takes_a_struct_or_a_pointer_to_one) {
               "9:14: 'using' needs a struct or a pointer to one, not '**Vec2'\n"
               "10:14: 'using' can't reach into a tagged union, 'Shape': its members are read in a switch\n"
               "11:14: 'using' can't reach into a tagged union, 'Shape': its members are read in a switch\n");
-    // A type that's an error is said once, not again by using, and the
-    // field isn't followed.
+    // A type that's an error is said once, not again by using, nor by a use
+    // of a field it may have (issue #404).
     CHECK_STR(check_source(&a,
                            "S :: struct { using a: Nope; using b: *Nope; }\n"
                            "main :: () { s: S; z := s.zz; }\n"),
               "1:24: unknown type 'Nope'\n"
-              "1:40: unknown type 'Nope'\n"
-              "2:27: 'S' has no field 'zz'\n");
+              "1:40: unknown type 'Nope'\n");
     Checked c = check_src(&a, source);
     Type *bad = struct_named(&c, "Bad");
     CHECK_EQ(bad->fields.count, 8);
     for (s64 i = 0; i < bad->fields.count; i++) CHECK_EQ(bad->fields[i].is_using, i >= 6);
     token_list_free(c.list);
+    arena_free(&a);
+}
+
+TEST(a_using_field_of_unknown_type_may_have_any_name) {
+    // A struct given up for a syntax error keeps its name, with no type
+    // (issue #404): a field reached through using may be one of its, so a
+    // name found nowhere says nothing, through a pointer, a chain and an
+    // anonymous member too. A name found is what it says, and a struct with
+    // no such field on the way, K, says as ever that it has none.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "B :: struct { using a1: A; b: int; }\n"
+                           "C :: struct { using b1: *B; c: int; }\n"
+                           "D :: struct { union { using c1: C; z: int; }; }\n"
+                           "K :: struct { k: int; }\n"
+                           "main :: () {\n"
+                           "    b: B; b.x = 1; b.b = \"b\";\n"
+                           "    c: C; c.x = c.y; c.c = \"c\";\n"
+                           "    d: D; d.x = 1; d.b = \"d\"; d.z.q = 1;\n"
+                           "    k: K; k.x = 1;\n"
+                           "    l := B.{x = 1};\n"
+                           "}\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "7:26: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "8:28: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "9:26: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "9:35: '.q' needs a struct or a pointer to one, not 'int'\n"
+              "10:13: 'K' has no field 'x'\n"
+              "11:13: 'B' has no field 'x'\n");
+    // An instance's too.
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "Box :: struct (T: Type) { using held: A; item: T; }\n"
+                           "Kept :: struct (T: Type) { using held: T; }\n"
+                           "K :: struct { k: int; }\n"
+                           "main :: () { b: Box(int); b.x = 1; b.item = \"b\"; k: Kept(K); k.x = 1; }\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "5:45: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "5:64: 'Kept(K)' has no field 'x'\n");
+    arena_free(&a);
+}
+
+TEST(a_using_parameter_of_unknown_type_may_have_any_name) {
+    // So may a using parameter, in its body (issue #404), and one whose
+    // struct holds such a using field, in a generic too. A top-level name is
+    // what it says, so a call of it is checked; a written type is no field;
+    // and a default value can't name a parameter's field, whatever its type
+    // has. Another procedure's names are unknown as ever.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "B :: struct { using a1: A; b: int; }\n"
+                           "one :: (n: int) {}\n"
+                           "f :: (using p: A) { x = 1; y(); one(\"a\"); t: Nope; }\n"
+                           "g :: (using p: *B) { x = 1; b = \"b\"; { z += x; } }\n"
+                           "h :: (using p: *B, v: $T) { x = 1; b = v; t: Nope; }\n"
+                           "i :: (using p: A, n: int = x) {}\n"
+                           "j :: (using p: B, n: int = x) {}\n"
+                           "k :: () { x = 1; }\n"
+                           "main :: () { b: B; h(*b, 1); }\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "4:37: argument 1 of 'one' has type 'string', which can't be converted to 'int'\n"
+              "4:46: unknown type 'Nope'\n"
+              "5:33: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "6:46: unknown type 'Nope'\n"
+              "7:28: unknown identifier 'x'\n"
+              "8:28: unknown identifier 'x'\n"
+              "9:11: unknown identifier 'x'\n");
+    arena_free(&a);
+}
+
+TEST(a_pointer_may_convert_through_a_using_of_unknown_type) {
+    // *P may be a *Base when a value using field on the way, Mid's, is of
+    // unknown type: nothing is said of the conversion. It can't be through a
+    // pointer (P2) or a field that isn't using (P3), nor to what no using
+    // field gives, a pointer to a number; and a case that isn't null is wrong
+    // whether it converts or not.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "Gone :: struct { x int; }\n"
+                           "Base :: struct { id: int; }\n"
+                           "Mid :: struct { using gone: Gone; }\n"
+                           "P :: struct { using mid: Mid; }\n"
+                           "P2 :: struct { using mid: *Mid; }\n"
+                           "P3 :: struct { mid: Mid; }\n"
+                           "f :: (b: *Base) {}\n"
+                           "two :: () -> (*P, *P2) { return null, null; }\n"
+                           "main :: () {\n"
+                           "    p: P; p2: P2; p3: P3;\n"
+                           "    f(*p); b: *Base = *p; same := *p == b;\n"
+                           "    f(*p2);\n"
+                           "    f(*p3);\n"
+                           "    n: *int = *p;\n"
+                           "    b, b = two();\n"
+                           "    if b == { case null; case *p; }\n"
+                           "}\n"),
+              "1:20: expected ':', found identifier 'int'\n"
+              "12:7: argument 1 of 'f' has type '*P2', which can't be converted to '*Base'\n"
+              "13:7: argument 1 of 'f' has type '*P3', which can't be converted to '*Base'\n"
+              "14:15: a value of type '*P' doesn't convert to '*int' implicitly\n"
+              "15:8: a value of type '*P2' doesn't convert to '*Base' implicitly\n"
+              "16:31: a pointer's case can only be null, as in case null;\n");
+    // Nor to a struct whose fields aren't known yet, S's layout under way in
+    // the body its count runs, U's turn not come: nothing there is unknown.
+    CHECK_STR(check_source(&a,
+                           "Base :: struct { id: int; }\n"
+                           "S :: struct { a: [#run f()]int; using b: *Base; }\n"
+                           "U :: struct { a: int; }\n"
+                           "f :: () -> int { s: *S; u: *U; b: *Base = s; b = u; return 1; }\n"
+                           "main :: () {}\n"),
+              "4:43: a value of type '*S' doesn't convert to '*Base' implicitly\n"
+              "4:50: a value of type '*U' doesn't convert to '*Base' implicitly\n");
     arena_free(&a);
 }
 

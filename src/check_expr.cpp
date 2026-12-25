@@ -1008,6 +1008,10 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // An array place seen as a view is seen where it is (lowering's
     // lower_view_of): the view holds its address.
     bool converts = type_converts(from, to);
+    if (!converts && might_hold_base(from, to)) {
+        e->type = nullptr;
+        return true;
+    }
     if (converts && from->kind == TYPE_ARRAY && to->kind == TYPE_VIEW && expr_is_place(e)) mark_address_taken(e);
     return converts;
 }
@@ -1048,6 +1052,37 @@ bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value) {
     array_free(&path);
     array_free(&other);
     return !ambiguous;
+}
+
+// Whether struct t holds, through value using fields, one of unknown type
+// (might_hold_base), an anonymous member's fields being its outer's. Each
+// struct is searched once (`seen`). One not laid out, or still under way (a
+// body a #run in one of its counts reaches), has no fields to go by: none.
+static bool holds_unknown_base(Type *t, Array<Type *> *seen) {
+    Ast_Struct *s = t->decl;
+    if (!s || s->resolve != RESOLVE_DONE || s->declared != t) return false;
+    for (s64 i = 0; i < seen->count; i++) {
+        if ((*seen)[i] == t) return false;
+    }
+    array_add(seen, t);
+    for (s64 i = 0; i < s->fields.count; i++) {
+        Ast_Field *field = s->fields[i];
+        if (field->index < 0) continue;
+        Type_Field *held = &t->fields[field->index];
+        if (!field->anonymous && (!held->is_using || holds_pointer_or_view(field->type_expr))) continue;
+        if (!held->type) return true;
+        if (held->type->kind == TYPE_STRUCT && holds_unknown_base(held->type, seen)) return true;
+    }
+    return false;
+}
+
+bool might_hold_base(Type *from, Type *to) {
+    if (!type_is_pointer(from) || !type_is_pointer(to)) return false;
+    if (from->pointee->kind != TYPE_STRUCT || to->pointee->kind != TYPE_STRUCT) return false;
+    Array<Type *> seen = {};
+    bool might = holds_unknown_base(from->pointee, &seen);
+    array_free(&seen);
+    return might;
 }
 
 bool type_converts(Type *from, Type *to) {
@@ -1179,7 +1214,9 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // or a top-level #if's condition failed: the missing file, or the branches
 // never decided, may declare it (Checker.lost_a_file); nor after a failed
 // #if in the body, or a broken statement that may have been one: a branch
-// may declare it (Checker.lost_a_local).
+// may declare it (Checker.lost_a_local), as may a using parameter whose
+// type is unknown, though not in a default value, which can't name its
+// fields (spec 7.2).
 // A decider, which knows only the base, says first whether a top-level #if's
 // branch declares it (check_in_a_branch); not for a built-in type's name,
 // which means the built-in type, whatever a branch declares.
@@ -1192,7 +1229,7 @@ static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
         // Two imports' declarations of it, said already: it means neither.
         if (check_said_ambiguous(c, name->pos)) return;
         if (c->deciding && check_in_a_branch(c, name->name, name->pos)) return;
-        if (!c->lost_a_file && !c->lost_a_local) {
+        if (!c->lost_a_file && (!c->lost_a_local || c->default_of)) {
             diag_error(c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(name->name));
         }
     } else if (called) {
@@ -2913,6 +2950,7 @@ static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *r
         if (!check_base_conversion(c, left, right, b->left)) return nullptr;
         if (type_converts(right, left)) return left;
         if (type_converts(left, right)) return right;
+        if (might_hold_base(left, right) || might_hold_base(right, left)) return nullptr;
         hint = "; cast one of them";
     }
     String left_name, right_name;
@@ -3632,6 +3670,9 @@ static Type *check_binary(Checker *c, Ast_Binary *b) {
             return b->call ? b->call->type : nullptr;
         }
     }
+    // Beside an operand of unknown type, said already, an operator declared
+    // for it might give a waiting operand its type, so that says nothing.
+    if ((!left || !right) && operator_can_be_declared(b->op)) return nullptr;
     left = builtin_operand(c, b->left, left, equality || bitwise);
     right = builtin_operand(c, b->right, right, equality || bitwise);
     if (!left || !right) return nullptr;
@@ -4547,12 +4588,13 @@ static Using_Reach using_reach(Checker *c, Type *t, String name) {
 // isn't yet (check_late_field), which says whether using takes it. How far
 // the walk looks into it is then known (using_reach), and returned. It
 // isn't searched (its step's type left null, and REACH_NONE) when the
-// field's type is unknown (an error, a circle), nor when field_walk_needed
+// field's type is unknown (an error, a circle, a declaration given up on or
+// missing), which may hold any name (*lost), nor when field_walk_needed
 // says so, nor when its declaration can't hold the name: a name found
 // nowhere, a global or a procedure a using body names, reaches every
 // depth, and would lay out every struct the walk reaches. The struct
 // itself isn't laid out here.
-static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String name) {
+static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String name, bool *lost) {
     Type *held = w->list[at].type;  // one the walk starts at
     if (w->list[at].outer >= 0) {
         Type *outer = w->list[w->list[at].outer].type;
@@ -4560,6 +4602,7 @@ static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String n
         check_late_field(c, outer, index);
         Type_Field *field = &outer->fields[index];
         held = nullptr;
+        if (field->is_using && !field->type) *lost = true;
         if (field->is_using && field->type) held = type_is_pointer(field->type) ? field->type->pointee : field->type;
         if (held && !field_walk_needed(w, held, w->list[at].depth)) held = nullptr;
     }
@@ -4618,7 +4661,9 @@ static void search_using_struct(Field_Walk *w, s64 at, String name, bool queue) 
 // returned, as e.y.x says nothing more when y's struct has none. So is a
 // depth without the name that searches a struct still under way holding
 // it in an anonymous member not in its fields yet, a circle, said
-// (check_member_under_way) as e.x's is. check_find_member starts it at one
+// (check_member_under_way) as e.x's is. A name found nowhere is -2 when a
+// using field met on the way has an unknown type (take_using_struct), which
+// may have it. check_find_member starts it at one
 // struct; a procedure's using parameters start it at each one's struct, in
 // parameter order.
 static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, Array<s32> *path, s32 *path_root,
@@ -4632,10 +4677,11 @@ static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, 
     // belongs to w.level[i].
     Array<Using_Reach> reach = {};
     bool said = false;  // a circle, or a layout found wrong
+    bool lost = false;  // a using field's type is unknown
     while (w.level.count && !w.found && !said) {
         reach.count = 0;
         for (s64 i = 0; i < w.level.count && !said; i++) {
-            array_add(&reach, take_using_struct(c, &w, w.level[i], name));
+            array_add(&reach, take_using_struct(c, &w, w.level[i], name, &lost));
             if (reach[i] != REACH_OWN) continue;
             said = !check_layout(c, w.list[w.level[i]].type);
             if (!said) search_using_struct(&w, w.level[i], name, false);
@@ -4654,6 +4700,7 @@ static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, 
         field_walk_next_depth(&w);
     }
     s32 found = said ? -1 : field_walk_paths(&w, path, path_root, other, other_root);
+    if (!found && lost) found = -2;
     array_free(&reach);
     field_walk_free(&w);
     return found;
@@ -4698,7 +4745,9 @@ s32 check_find_using(Checker *c, String name, Array<s32> *path, s32 *root, Array
     for (s64 i = 0; i < c->using_params.count; i++) array_add(&roots, using_struct(c->using_params[i]));
     s32 found = find_through_using(c, roots.data, (s32)roots.count, name, path, root, other, other_root);
     array_free(&roots);
-    return found;
+    if (found != -2) return found;
+    c->lost_a_local = true;
+    return 0;
 }
 
 // The member reaching field `index` of struct s from operand: named as the
@@ -5003,9 +5052,11 @@ static Type *check_member(Checker *c, Ast_Member *m) {
 
 // The value of field `field_type` given by `value`, in a literal: checked,
 // and converting to the field's type as an assignment's value would (an
-// untyped constant takes the type, .{...} the struct).
+// untyped constant takes the type, .{...} the struct). When that is unknown,
+// said already, a .{...} or a .FREE is given none, as check_stray_value does.
 static void check_field_value(Checker *c, Ast *value, Type *field_type) {
     if (check_value(c, value) && !check_convert(c, value, field_type)) report_no_conversion(c, value, field_type);
+    if (!field_type && value->type && type_waits_for_one(value->type)) value->type = nullptr;
 }
 
 // A literal's value that has no field to go to, after that was reported:
@@ -5079,9 +5130,9 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
         s32 field = -1;
         if (!path.count) {
             s32 reached = check_find_member(c, t, name, &through, &other);
-            if (reached < 0) {
+            if (reached == -1) {
                 // Said: a circle, or a layout found wrong.
-            } else if (reached) {
+            } else if (reached > 0) {
                 // Reached through a using field (spec 3.21), which the
                 // literal names instead: the first named field on the way.
                 // Only anonymous members come before it, so each field's

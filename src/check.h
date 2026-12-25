@@ -175,8 +175,10 @@ struct Checker {
                                  // unknown (checker.cpp's check_if_directive); or a statement that
                                  // failed to parse and might have declared any name, an #if's, one
                                  // whose keyword, an #if maybe, is missing, or a declaration with no
-                                 // name (Ast_Error.might_declare), the same; set aside with the
-                                 // scopes (leave_scopes)
+                                 // name (Ast_Error.might_declare), the same; or a using parameter, or
+                                 // a using field its struct holds, whose type is unknown, which may
+                                 // have a field of any name (add_using_params, check_find_using); set
+                                 // aside with the scopes (leave_scopes)
     Array<Lost_Name> lost_names;  // the locals lost so, each kept until its scope closes, innermost
                                   // last (checker.cpp's lose_a_local, pop_scope): a name found in a
                                   // scope outside one's may be hidden by it (shadow_unsure); set aside
@@ -742,6 +744,12 @@ bool type_converts(Type *from, Type *to);
 // types.
 bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value);
 
+// Whether pointer `from`, which doesn't convert to pointer `to`, might if a
+// type were known: from's struct holds, through value using fields as
+// type_find_base follows them, a using field of unknown type, which may be
+// to's struct or hold it. The caller then says nothing of the conversion.
+bool might_hold_base(Type *from, Type *to);
+
 // An untyped constant that meets no type becomes an int (x := 5;), or a
 // float32 (x := 0.5;), which it must fit. A literal that meets none,
 // .{...} or .[...], is "this literal's type isn't known; write it before the
@@ -802,7 +810,9 @@ void check_unmatched_case(Checker *c, Ast *value);
 // *other the second's (left empty otherwise); -1 when a struct it needs has
 // no layout (a circle, or another mistake, said), or when a depth without
 // the name searches a struct still under way that holds it in an anonymous
-// member not in its fields yet: a circle, said (check_member_under_way).
+// member not in its fields yet: a circle, said (check_member_under_way);
+// -2 when it's found nowhere, but a using field on the way whose type is
+// unknown may have it, so a use of it says nothing.
 // Makes the type of each pointer using field queued for a depth once the
 // walk reaches that depth; there it lays out the structs whose own fields
 // may hold the name, and the others whose using fields may reach it only
@@ -813,7 +823,9 @@ s32 check_find_member(Checker *c, Type *t, String name, Array<s32> *path, Array<
 // (Checker.using_params, spec 3.21): check_find_member's walk, started at
 // every using parameter's struct (a pointer parameter's pointee) together,
 // at depth 0, in parameter order, each laid out as the walk needs it.
-// Returns what check_find_member does; *path gets the first path's field
+// Returns what check_find_member does, but 0 for its -2: the name may be a
+// top-level one's, and when it's none's either it isn't said to be unknown
+// (Checker.lost_a_local, set here); *path gets the first path's field
 // indices from its parameter's struct down, and *root that parameter's
 // index in using_params, *other and *other_root the second's.
 s32 check_find_using(Checker *c, String name, Array<s32> *path, s32 *root, Array<s32> *other, s32 *other_root);

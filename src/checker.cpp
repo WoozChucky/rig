@@ -979,12 +979,11 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // inside found_in that still holds the use (Checker.lost_names), or any
 // after a statement that might have declared any; and for a value's name
 // (`value`) past the scopes, a field of a using parameter whose type
-// depends on T, which has none in the shadow, so using takes it nowhere
-// there: its copy's is_using is cleared (check_signature_params), the
-// generic's kept. That field hides the top level's of its name, and a field
-// the other using parameters reach no nearer. Such a name is then left
-// unknown there, said to no one: the shadow links nothing at it, and its
-// instances link it, dependent (names.h).
+// depends on T, which has none in the shadow, so its copy's is unknown
+// (check_signature_params). That field hides the top level's of its name,
+// and a field the other using parameters reach no nearer. Such a name is
+// then left unknown there, said to no one: the shadow links nothing at it,
+// and its instances link it, dependent (names.h).
 static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
     if (!in_shadow(c)) return false;
     Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
@@ -998,8 +997,8 @@ static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
     s64 own = 0;
     for (s64 i = 0; i < declared.count && own < proc->params.count; i++) {
         if (declared[i]->is_baked) continue;
-        if (declared[i]->is_using && !proc->params[own]->is_using) return true;
-        own++;
+        Ast_Param *copy = proc->params[own++];
+        if (declared[i]->is_using && !(copy->is_using && copy->type)) return true;
     }
     return false;
 }
@@ -2255,11 +2254,13 @@ static Type *make_anonymous_type(Type *outer, Ast_Struct *s) {
 // holds; anything else, a number, an enum, an array, a pointer to a
 // pointer, a view or a procedure type, "'using' needs a struct or a pointer
 // to one, not 'int'", each at `pos`: the type as written, or a '..'
-// parameter's '..', which made its view. A type that was an error (null)
-// was said already: false, nothing more. Refused, the field is an ordinary
-// one.
+// parameter's '..', which made its view. A type that is unknown (null: an
+// error, said, or a declaration given up on or missing) may be one, whose
+// fields may have any name: true, nothing said, and a name found nowhere
+// else says nothing more where the field is reached (find_through_using).
+// Refused, the field is an ordinary one.
 static bool using_takes(Checker *c, Position pos, Type *type) {
-    if (!type) return false;
+    if (!type) return true;
     Type *s = type_is_pointer(type) ? type->pointee : type;
     if (s->kind == TYPE_STRUCT && s->is_tagged) {
         diag_error(c->diag, pos,
@@ -2840,6 +2841,10 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
         Type *from = call_result_type(call, i), *to = targets[i];
         if (!check_base_conversion(c, from, to, assign->targets[i])) continue;
         if (!type_converts(from, to)) {
+            if (might_hold_base(from, to)) {
+                assign->targets[i]->type = nullptr;
+                continue;
+            }
             String from_name, to_name;
             check_type_names(c, from, to, &from_name, &to_name);
             ast_error(c->diag, assign->targets[i],
@@ -3680,8 +3685,11 @@ static void check_switch(Checker *c, Ast_Switch *s) {
             // {`, said before the name is checked as a value.
             bool checked = !report_member_on_pointer(c, value, t, nullptr, s) && check_value(c, value);
             if (checked && !check_convert(c, value, t)) report_no_conversion(c, value, t);
-            bool fine = value->type && c->diag->error_count == errors;
-            if (fine && type_is_pointer(t) && !value->is_constant) {
+            bool unsaid = checked && c->diag->error_count == errors;
+            bool fine = unsaid && value->type;
+            // One that may convert to t (might_hold_base) has no type now,
+            // but it's no null, whatever it is.
+            if (unsaid && type_is_pointer(t) && !value->is_constant) {
                 if (!has_failed_run(value)) {
                     ast_error(c->diag, value, "a pointer's case can only be null, as in case null;");
                 }
@@ -3961,13 +3969,19 @@ static bool reaches_end(Ast_Block *block) {
 // Into c->using_params, in order, the using parameters of proc (spec 3.21),
 // whose fields its body, or its default values, name directly: each whose
 // type is known and one using takes (check_signature cleared is_using
-// otherwise, and said why; an unknown type's error was said too). Freed by
-// return_to_scopes, or by check_defaults, which has no scopes of its own to
-// return to.
+// otherwise, and said why). One whose type is unknown may have a field of
+// any name, so none is said to be unknown there (Checker.lost_a_local).
+// Freed by return_to_scopes, or by check_defaults, which has no scopes of
+// its own to return to.
 static void add_using_params(Checker *c, Ast_Proc *proc) {
     for (s64 i = 0; i < proc->params.count; i++) {
         Ast_Param *param = proc->params[i];
-        if (param->is_using && param->type) array_add(&c->using_params, param);
+        if (!param->is_using) continue;
+        if (param->type) {
+            array_add(&c->using_params, param);
+        } else {
+            c->lost_a_local = true;
+        }
     }
 }
 
