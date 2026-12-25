@@ -3877,7 +3877,34 @@ static void check_switch(Checker *c, Ast_Switch *s) {
     table_free(&seen);
 }
 
+Ast *pointer_declared_as_in_c(Ast *statement) {
+    if (statement->kind == AST_ASSIGN) {
+        Ast_Assign *assign = (Ast_Assign *)statement;
+        if (assign->op != TOKEN_EQUAL || assign->targets.count != 1) return nullptr;
+        statement = assign->targets[0];
+    }
+    if (statement->kind != AST_BINARY || ((Ast_Binary *)statement)->op != TOKEN_STAR) return nullptr;
+    Ast *name = ((Ast_Binary *)statement)->right;
+    while (name->kind == AST_UNARY && ((Ast_Unary *)name)->op == TOKEN_STAR) name = ((Ast_Unary *)name)->operand;
+    return name->kind == AST_NAME ? name : nullptr;
+}
+
 static void check_statement(Checker *c, Ast *statement) {
+    // `Player *p = null;`: "'Player' is a type, not a value" at the type, and
+    // p is declared as a broken statement's name is (AST_ERROR, below).
+    if (Ast *name = pointer_declared_as_in_c(statement)) {
+        Ast *product = statement->kind == AST_ASSIGN ? ((Ast_Assign *)statement)->targets[0] : statement;
+        Ast *type = ((Ast_Binary *)product)->left;
+        if (expr_names_type(c, type)) {
+            check_expression(c, type);  // not check_value, which takes one in a #modify block
+            if (statement->kind == AST_ASSIGN) check_value(c, ((Ast_Assign *)statement)->value);
+            Ast_Var *guess = ast_new<Ast_Var>(c->arena, AST_VAR, name->pos);
+            guess->name = ((Ast_Name *)name)->name;
+            guess->is_guess = true;
+            if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
+            return;
+        }
+    }
     switch (statement->kind) {
     case AST_VAR: check_var(c, (Ast_Var *)statement); break;
     case AST_CONST: check_const(c, (Ast_Const *)statement); break;

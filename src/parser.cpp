@@ -1512,6 +1512,8 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
 static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 close, bool brace_missing);
 static Ast *recover_case_value(Parser *p, s64 start);
 static void end_never_closed(Parser *p);
+static s64 after_words(Parser *p, s64 start);
+static bool starts_foreign_declaration(Parser *p);
 static bool begins_line(Parser *p, s64 i);
 static s32 line_column(Parser *p, s64 i);
 static bool ends_in_comment(Parser *p, s64 i);
@@ -3943,12 +3945,18 @@ static Ast *recover_statement(Parser *p, s64 start, bool in_case, s32 close) {
         }
         error->might_declare = true;
     }
-    // Names, one or a list, and then a value or a type where the statement
-    // failed: a declaration with its ':=' or ':' forgotten (`count int =
-    // 5;`, `i 0;`, `ok true;`, `a, b f();`, `names [..]string;`).
+    // Words, as a declaration written C's way begins (after_words); or names,
+    // one or a list, and then a value or a type where the statement failed: a
+    // declaration with its ':=' or ':' forgotten (`i 0;`, `ok true;`, `a, b
+    // f();`, `names [..]string;`). The words are added as they come, not by
+    // add_declared, which would read a long list again for each.
+    s64 words = after_words(p, start);
+    for (s64 i = start; i < words && failed <= words; i++) {
+        if (p->tokens[i].kind == TOKEN_IDENT) array_add(&error->declares, guessed_var(p, &p->tokens[i]));
+    }
     s64 names = start;
     while (p->tokens[names].kind == TOKEN_IDENT && p->tokens[names + 1].kind == TOKEN_COMMA) names += 2;
-    if (p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
+    if (words < 0 && p->tokens[names].kind == TOKEN_IDENT && failed > names && lacks_colons(p, names + 1, failed)) {
         for (s64 i = start; i <= names; i += 2) add_declared(p, error, &p->tokens[i]);
     }
     declare_names(p, error, start, end, missing);
@@ -6057,7 +6065,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
     if (p->next > start &&
         (if_in_column_1(p) || starts_declaration(p) || closes_branch(p, depth) ||
          (outside && (in_column_1 || starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) ||
-         (outside && parens <= 0 && starts_global(p)))) {
+         (outside && parens <= 0 && (starts_global(p) || starts_foreign_declaration(p))))) {
         return;
     }
     bool in_if = is_directive(&p->tokens[start], "if");
@@ -6074,7 +6082,10 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
               (!in_if || closes_to_come(p) < p->branches + depth)))) {
             return;
         }
-        if (!first && starts_line && depth <= 0 && parens <= 0 && starts_global(p)) return;
+        if (!first && starts_line && depth <= 0 && parens <= 0 &&
+            (starts_global(p) || starts_foreign_declaration(p))) {
+            return;
+        }
         if (!first && depth <= 0 && (starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) return;
         if (!first && closes_branch(p, depth)) return;
         note_lost_load(p, t);
@@ -6253,6 +6264,59 @@ static bool variable_follows(Parser *p, s64 open) {
     return false;
 }
 
+// Where the words end that begin a declaration at token `start` as C, C++, Go
+// and Rust write one (issue #427), its name among them: two or more in a row
+// on a line, names or a type's keywords, with '*'s between them and more names
+// after a ',' (`struct Box {`, `const int *p =`, `type Box struct {`, `int a,
+// b;`, `fn f(`). -1 with none: two words in a row begin no expression, so only
+// a product, `a * b`, looks so too, and no statement or declaration is one.
+static s64 after_words(Parser *p, s64 start) {
+    s64 words = 0;
+    bool named = false;
+    s64 i = start;
+    for (; i == start || !begins_line(p, i); i++) {
+        Token_Kind kind = p->tokens[i].kind;
+        bool keyword = kind == TOKEN_STRUCT || kind == TOKEN_UNION || kind == TOKEN_ENUM || kind == TOKEN_ENUM_FLAGS;
+        if (kind == TOKEN_IDENT || keyword) {
+            words++;
+            named |= kind == TOKEN_IDENT;
+        } else if (i == start || (kind == TOKEN_COMMA ? words < 2 : kind != TOKEN_STAR)) {
+            break;
+        }
+    }
+    return named && words > 1 ? i : -1;
+}
+
+// Whether the '(' at token `open`, after a name, and its ')' on the same line
+// are followed by a '::', a '{' or a '->': a declaration with its parameters
+// before the '::' (`Box (T: Type) :: struct {`), or with none (`f (a: int)
+// {`).
+static bool parameters_on_line(Parser *p, s64 open) {
+    s64 depth = 0;
+    for (s64 i = open; i == open || !begins_line(p, i); i++) {
+        if (p->tokens[i].kind == TOKEN_EOF) return false;
+        if (p->tokens[i].kind == TOKEN_LPAREN) depth++;
+        if (p->tokens[i].kind != TOKEN_RPAREN || --depth > 0) continue;
+        Token_Kind after = p->tokens[i + 1].kind;
+        return after == TOKEN_COLON_COLON || after == TOKEN_LBRACE || after == TOKEN_ARROW;
+    }
+    return false;
+}
+
+// Whether the next token, in column 1, begins a declaration that isn't
+// written as Rig's (after_words, parameters_on_line), whose words are followed
+// by what only a declaration's are. The recovery resumes at one as at a global
+// (starts_global), so each says its own error and keeps its name.
+static bool starts_foreign_declaration(Parser *p) {
+    if (peek(p)->pos.col != 1) return false;
+    if (peek(p)->kind == TOKEN_IDENT && peek(p, 1)->kind == TOKEN_LPAREN) return parameters_on_line(p, p->next + 1);
+    s64 end = after_words(p, p->next);
+    if (end < 0) return false;
+    Token_Kind after = p->tokens[end].kind;
+    return after_a_name(after) || after == TOKEN_SEMICOLON || after == TOKEN_LBRACE || after == TOKEN_LPAREN ||
+           after == TOKEN_LBRACKET;
+}
+
 // Whether the declaration that failed at token `start`, an identifier,
 // looks like a declaration of that name, mistyped. That is the name
 // followed by:
@@ -6288,7 +6352,7 @@ static bool looks_declared(Parser *p, s64 start, bool *might_declare) {
     case TOKEN_IDENT:
     case TOKEN_ERROR: return true;
     case TOKEN_LBRACE: return *might_declare = true;
-    case TOKEN_LPAREN: return parameters_follow(p, start + 1);
+    case TOKEN_LPAREN: return parameters_follow(p, start + 1) || parameters_on_line(p, start + 1);
     default: {
         static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_STRUCT, TOKEN_UNION,
                                           TOKEN_ENUM,        TOKEN_ENUM_FLAGS, TOKEN_ARROW,
@@ -6417,6 +6481,25 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // that set its own would need the loader's decision to know where it holds.
 static void take_visibility(Parser *p, Ast *decl);
 
+// Appends a broken entry for each name among the tokens from `from` to before
+// `to` to `into`, any of which may be the one a declaration given up on was
+// meant to declare: a guess (Ast_Proc.is_guess), with its own range. (Not
+// broken_entry's: looks_declared, not needed here, would read a long list to
+// its end for each name in it.)
+static void keep_names(Parser *p, s64 from, s64 to, Array<Ast *> *into) {
+    for (s64 i = from; i < to; i++) {
+        Token *name = &p->tokens[i];
+        if (name->kind != TOKEN_IDENT) continue;
+        Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
+        broken->is_broken = true;
+        broken->is_guess = true;
+        broken->name = name->text;
+        broken->span_end = token_end(name);
+        take_visibility(p, broken);
+        array_add(into, (Ast *)broken);
+    }
+}
+
 static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     p->unclosed = 0;
     Token *t = peek(p);
@@ -6497,19 +6580,7 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
             while (p->tokens[next_name].kind == TOKEN_ERROR) next_name++;
             resume_after_stray_tokens(p, start, resume);
             if (only_names_before(p, start, resume)) {
-                // Not broken_entry's: looks_declared, not needed here, would
-                // read a long list to its end for each name in it.
-                for (s64 i = start; i < resume; i++) {
-                    Token *name = &p->tokens[i];
-                    if (name->kind != TOKEN_IDENT) continue;
-                    Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
-                    broken->is_broken = true;
-                    broken->is_guess = true;
-                    broken->name = name->text;
-                    broken->span_end = token_end(name);
-                    take_visibility(p, broken);
-                    array_add(into, (Ast *)broken);
-                }
+                keep_names(p, start, resume, into);
             } else if (p->tokens[start].kind == TOKEN_IDENT &&
                        (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
                         ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
@@ -6518,6 +6589,7 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
                 Ast *broken = ended(p, broken_entry(p, start));
                 take_visibility(p, broken);
                 array_add(into, broken);
+                keep_names(p, start + 1, after_words(p, start), into);
             }
             return;
         }
@@ -6565,6 +6637,17 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     ended(p, decl);
     take_visibility(p, decl);
     array_add(into, decl);
+    if (decl->kind != AST_PROC || !((Ast_Proc *)decl)->is_broken) return;
+    // Written as in C (after_words), any of its words may be the name meant,
+    // as when only names come before a '::' (above); and a typedef's is the
+    // last before its ';' (`typedef struct { ... } Box;`).
+    s64 words = after_words(p, start);
+    keep_names(p, start + 1, words, into);
+    s64 last = p->next - 2;
+    if (words >= 0 && last > words && string_eq(p->tokens[start].text, str("typedef")) &&
+        p->tokens[last + 1].kind == TOKEN_SEMICOLON) {
+        keep_names(p, last, last + 1, into);
+    }
 }
 
 // Gives top-level declaration `decl` the visibility in force (spec 2.14,

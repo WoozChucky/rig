@@ -22684,3 +22684,26 @@ TEST(a_name_declared_twice_is_one_error) {
               "2:27: this switch is #complete, but 'E.C' has no case\n");
     arena_free(&a);
 }
+
+TEST(a_pointer_declared_as_in_c_is_one_error) {
+    // `P *p = e;` is read as a product: P, a type, is the mistake, and p is
+    // declared (issue #427). A product of values is as before.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "P :: struct { x: int; }\n"
+                           "main :: () { P *p = null; p.x = 1; int **n; n = 2; p = \"a\" + 1; }\n"),
+              "2:14: 'P' is a type, not a value\n2:36: 'int' is a type, not a value\n"
+              "2:60: '+' needs numbers, not 'string'\n");
+    CHECK_STR(check_source(&a, "main :: () { a := 1; a * b; a * c = 2; b = 1; }\n"),
+              "1:26: unknown identifier 'b'\n1:33: unknown identifier 'c'\n1:40: unknown identifier 'b'\n");
+    CHECK_STR(check_source(&a,
+                           "P :: struct { x: int; }\n"
+                           "f :: (t: $T) { P *p = null; p.x = 1; }\nmain :: () { f(1); }\n"),
+              "2:19: unknown identifier 'p'\n");
+    // In a #modify block, where a type is a value.
+    CHECK_STR(check_source(&a,
+                           "f :: (a: $T) -> T #modify { int *p = null; return p == null; } { return a; }\n"
+                           "main :: () { x := f(1); }\n"),
+              "1:29: 'int' is a type, not a value\n");
+    arena_free(&a);
+}

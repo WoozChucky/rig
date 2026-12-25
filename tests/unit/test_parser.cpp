@@ -1093,7 +1093,7 @@ TEST(a_broken_global_keeps_its_name) {
     CHECK_STR(dump, "(broken start)\n(proc f (params) (block))\n");
     dump = parse_src(&a, "counter int = 0; y: int = 3;\n", &errors);
     CHECK_STR(errors, "1:9: expected '::', found identifier 'int'\n");
-    CHECK_STR(dump, "(broken counter)\n(var y int (int 3))\n");
+    CHECK_STR(dump, "(broken counter)\n(broken int)\n(var y int (int 3))\n");
     // A character the lexer refused after the name (`counter @ 0; f ::
     // ...`) is a C-style global's mistake too, when the declaration resumed
     // at comes later; the lexer reported it, so the parser says nothing.
@@ -7264,7 +7264,16 @@ TEST(body_recovery_declares_what_a_broken_statement_would) {
         {"defer x := 1;", "(block (error (declares x)))",
          "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
         {"x y := 2;", "(block (error (declares x) (declares y)))", "2:7: expected ';', found identifier 'y'\n"},
-        {"count int = 5;", "(block (error (declares count)))", "2:11: expected ';', found identifier 'int'\n"},
+        {"count int = 5;", "(block (error (declares count) (declares int)))",
+         "2:11: expected ';', found identifier 'int'\n"},
+        // Written as in C, any of its words may be the name (issue #427).
+        {"int count = 5;", "(block (error (declares int) (declares count)))",
+         "2:9: expected ';', found identifier 'count'\n"},
+        {"const char *s;", "(block (error (declares const) (declares char) (declares s)))",
+         "2:11: expected ';', found identifier 'char'\n"},
+        {"int i, j;", "(block (error (declares int) (declares i) (declares j)))",
+         "2:9: expected ';', found identifier 'i'\n"},
+        {"int d[3];", "(block (error (declares int) (declares d)))", "2:9: expected ';', found identifier 'd'\n"},
         {"defer a, b := f();", "(block (error (declares a) (declares b)))",
          "2:11: a deferred statement can't declare anything: its block ends when it runs\n"},
         {"#if A == {\n        n := 1;\n    }", "(block (error (might_declare)))", "2:11: expected '{', found '=='\n"},
@@ -7780,6 +7789,50 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
               "2:19: unexpected character '''\n"
               "2:21: unexpected character '''\n"
               "2:9: 'for' goes over a range or a sequence, as in for i: 0..9\n");
+    arena_free(&a);
+}
+
+static s64 count_lines(String s) {
+    s64 lines = 0;
+    for (s64 i = 0; i < s.count; i++) lines += s.data[i] == '\n';
+    return lines;
+}
+
+TEST(a_declaration_written_as_in_c_keeps_its_name) {
+    // Each is one error, and its uses say nothing (issue #427).
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "struct Box { n: int; }\nint counter = 5;\nvoid f(int a) { }\n"
+                           "Pair (T: Type) :: struct { a: T; }\nLIMIT :: 3;\n"
+                           "main :: () { b: Box; b.n = 1; counter = 2; f(1); p: Pair(int); p.a = LIMIT; nope(); }\n"),
+              "1:1: expected identifier, found 'struct'\n"
+              "2:5: expected '::', found identifier 'counter'\n"
+              "3:6: expected '::', found identifier 'f'\n"
+              "4:6: expected '::', found '('\n"
+              "6:77: unknown identifier 'nope'\n");
+    static const char *const DECLARATIONS[] = {
+        "enum N { A, B };",       "union N { int a; float b; };",         "typedef struct { int a; } N;",
+        "typedef int N;",         "typedef struct N { int a; } N;",       "static const int N = 3;",
+        "const char *N;",         "int N[3];",                            "int a, N;",
+        "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
+        "func N(a int) int {\n}", "fn N(a: int) -> int { return a; }",    "N (a: int) -> int { return a; }",
+        "N (a: int) :: enum {\n}", "class N {\n}",
+    };
+    for (s64 i = 0; i < (s64)(sizeof DECLARATIONS / sizeof DECLARATIONS[0]); i++) {
+        // Alone, and right after another mistake of the kind.
+        for (s64 twice = 0; twice < 2; twice++) {
+            String source = string_printf(&a, "%s%s\nmain :: () { N(1); x := N; y: N; nope(); }\n",
+                                          twice ? "int first = 1;\n" : "", DECLARATIONS[i]);
+            String errors = check_source(&a, (const char *)source.data);
+            CHECK_EQ(count_lines(errors), 2 + twice);
+            CHECK(contains(errors, ": unknown identifier 'nope'\n"));
+        }
+    }
+    // A stray call or a product declares nothing.
+    CHECK_STR(check_source(&a, "g(1);\nmain :: () { g(1); }\n"),
+              "1:2: expected '::', found '('\n2:14: unknown identifier 'g'\n");
+    CHECK_STR(check_source(&a, "g * 2;\nmain :: () { g(1); }\n"),
+              "1:3: expected '::', found '*'\n2:14: unknown identifier 'g'\n");
     arena_free(&a);
 }
 
@@ -9030,7 +9083,7 @@ TEST(body_recovery_gives_up_a_header_missing_its_keyword) {
          "3:14: expected an expression, found '{'\n"},
         // Nor a broken call, the ';' after it said to be too many.
         {"g(); if m {\n        foo bar\n    };\n    y := 3;",
-         "(block (call g) (if (name m) (block (error (declares foo)))) (error) (var y _ (int 3)))",
+         "(block (call g) (if (name m) (block (error (declares foo) (declares bar)))) (error) (var y _ (int 3)))",
          "3:13: expected ';', found identifier 'bar'\n4:6: expected an expression, found ';'\n"},
         // A lost header after another statement of such a block keeps its own.
         {"g(); if m {\n        h();\n         m {\n        }\n    }\n    y := 3;",

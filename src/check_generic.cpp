@@ -3216,7 +3216,7 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         Ast_Assign *assign = (Ast_Assign *)statement;
         for (s64 i = 0; i < assign->targets.count; i++) names_expression(w, assign->targets[i]);
         names_expression(w, assign->value);
-        return;
+        break;
     }
     case AST_RETURN: {
         Ast_Return *ret = (Ast_Return *)statement;
@@ -3319,8 +3319,10 @@ static void names_statement(Name_Walk *w, Ast *statement) {
         if (error->might_declare) w->any_field = true;
         return;
     }
-    default: names_expression(w, statement); return;  // an expression, a #run's too
+    default: names_expression(w, statement); break;  // an expression, a #run's too
     }
+    // `T *p = null;` or `T *p;`, C's way: p is said to be unknown there alone.
+    if (Ast *name = pointer_declared_as_in_c(statement)) array_add(&w->names, ((Ast_Name *)name)->name);
 }
 
 void check_generic_names(Checker *c, Ast_Proc *generic) {

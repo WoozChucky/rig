@@ -913,6 +913,11 @@ bool check_both_numbers(Checker *c, Type *left, Type *right, Position at, const 
 // either is one.
 Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const char *op_name);
 
+// The name p of a statement that reads `X *p = e;` or `X *p;`, or with more
+// '*'s, or null: a product, which no statement is, so when X is a type, p was
+// declared as in C (issue #427).
+Ast *pointer_declared_as_in_c(Ast *statement);
+
 // Whether e denotes a type (spec 5.20): an Ast_Type_Value, a name whose
 // lookup finds a struct, an enum, an instance's type parameter (an
 // Ast_Alias, spec 7.11) or a type alias's (spec 3.22, `V :: Vec2;`), or
