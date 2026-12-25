@@ -4543,12 +4543,12 @@ TEST(if_missing_brace_is_one_mistake) {
          "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n(proc main (params) (block))\n", false},
         {"S :: struct {\n    x: int;\n#if A { y: int; } z: int;\n}\nmain :: () {}\n",
          "3:1: #if can't be among a struct's fields, for now\n", "(broken S)\n(proc main (params) (block))\n", false},
-        // One that ended a body isn't checked: the '}' after the lines after
+        // One pasted into a body isn't checked: the '}' after the lines after
         // it is the body's, and the #if is kept.
         {"f :: () {\n    x := 1;\n#if A {\n    g :: () {}\n}\n    y := x;\n}\nmain :: () {}\n",
-         "3:1: expected '}', found directive\n7:1: expected identifier, found '}'\n",
-         "(proc f (params) (block (var x _ (int 1))))\n(#if (name A) (block (proc g (params) (block))))\n(var y _ (name "
-         "x))\n(broken)\n(proc main (params) (block))\n",
+         "3:1: expected '}', found directive\n",
+         "(proc f (params) (block (var x _ (int 1)) (var y _ (name x))))\n(#if (name A) (block (proc g (params) "
+         "(block))))\n(proc main (params) (block))\n",
          false},
         // Nor is one the skipping after a declaration's error resumed at
         // inside braces the declaration left open, where it failed, after
@@ -7798,6 +7798,67 @@ static s64 count_lines(String s) {
     return lines;
 }
 
+TEST(a_declaration_in_column_1_inside_a_body) {
+    // One pasted in column 1 into a body that is closed after all ends no
+    // block: "expected '}'" at it, once, and it's read after the procedure,
+    // whose statements after it are its own (issue #428).
+    Arena a = arena_make();
+    String errors;
+    String dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    k();\n}\nm :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g) (call k)))\n(proc h (params) (block))\n"
+                    "(proc m (params) (block))\n");
+    // Inside blocks, with globals and constants in front of it and behind it,
+    // which are the top level's then, braces on lines of their own, and in an
+    // #if's branch, whose it is only when that isn't indented.
+    dump = parse_src(&a,
+                     "f :: ()\n{\n    if x\n    {\n        g();\nN :: 4;\ny := 1;\nh :: ()\n{\n}\nz := 2;\n"
+                     "        k();\n    }\n    else { g(); }\n}\n",
+                     &errors);
+    CHECK_STR(errors, "6:1: expected '}', found identifier 'N'\n");
+    CHECK_STR(dump, "(proc f (params) (block (if (name x) (block (call g) (call k)) (block (call g)))))\n"
+                    "(const N (int 4))\n(var y _ (int 1))\n(proc h (params) (block))\n(var z _ (int 2))\n");
+    dump = parse_src(&a, "#if A {\n    f :: () {\nh :: () { }\n        k();\n    }\n}\nm :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(#if (name A) (block (proc f (params) (block (call k)))))\n(proc h (params) (block))\n"
+                    "(proc m (params) (block))\n");
+    dump = parse_src(&a, "#if A {\nf :: () {\nh :: () { }\n    k();\n}\n}\nm :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(#if (name A) (block (proc f (params) (block (call k))) (proc h (params) (block))))\n"
+                    "(proc m (params) (block))\n");
+    // Anything only the top level has.
+    static const char *const PASTED[] = {
+        "S :: struct { n: int; }", "operator + :: (a: S, b: S) -> S { return a; }", "#run { g(); }", "#scope_file",
+        "#if A { h :: () { } }", "#if A {\n    h :: () { }\n} else {\n    h :: () { }\n}", "L :: #library \"l\";",
+        "h :: (t: $T) #modify { return true; } { }",
+    };
+    for (s64 i = 0; i < (s64)(sizeof PASTED / sizeof PASTED[0]); i++) {
+        String source = string_printf(&a, "f :: () {\n    g();\n%s\n    k();\n}\nm :: () { }\n", PASTED[i]);
+        dump = parse_src(&a, (const char *)source.data, &errors);
+        CHECK(starts_with(errors, "3:1: expected '}', found "));
+        CHECK_EQ(count_lines(errors), 1);
+        CHECK(starts_with(dump, "(proc f (params) (block (call g) (call k)))\n"));
+        CHECK(contains(dump, "(proc m "));
+    }
+    // A body with a '}' missing, or whose '}' is no longer surely its own, as
+    // when another line in column 1 comes before it, ends there.
+    dump = parse_src(&a, "f :: () {\n    if x {\n        g();\nh :: () { }\n    k();\n}\n", &errors);
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'h'\n5:6: expected '::', found '('\n");
+    dump = parse_src(&a, "f :: () {\n    g();\n\nh :: () { }\nm :: () {\n    k();\n}\n", &errors);
+    CHECK_STR(errors, "4:1: expected '}', found identifier 'h'\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g)))\n(proc h (params) (block))\n"
+                    "(proc m (params) (block (call k)))\n");
+    // Both bodies are checked, and what is declared there is declared.
+    CHECK_STR(check_source(&a,
+                           "f :: () {\n    x := 1;\nh :: () { q: int = \"h\"; }\n    y: string = x;\n}\n"
+                           "main :: () { f(); h(); nope(); }\n"),
+              "3:1: expected '}', found identifier 'h'\n"
+              "3:20: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "4:17: a value of type 'int' doesn't convert to 'string' implicitly\n"
+              "6:24: unknown identifier 'nope'\n");
+    arena_free(&a);
+}
+
 TEST(a_declaration_written_as_in_c_keeps_its_name) {
     // Each is one error, and its uses say nothing (issue #427).
     Arena a = arena_make();
@@ -7839,8 +7900,9 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
 TEST(a_declaration_in_column_1_inside_a_type) {
     // A declaration pasted in column 1 between a type's fields ends the type,
     // "expected '}'", and is read; the rest of the type, up to its '}' at the
-    // column its line begins at, is passed over, silently (issue #403). A
-    // second one there, or a '}' elsewhere, leaves it to the top level.
+    // column its line begins at, is passed over, silently (issue #403).
+    // Those pasted right after it are read too (issue #428); one further on,
+    // or a '}' elsewhere, leaves it to the top level.
     Arena a = arena_make();
     String errors;
     String dump = parse_src(&a, "S :: struct {\n    a: int;\nf :: () { g(); }\n    b: int;\n}\nh :: () { }\n", &errors);
@@ -7852,14 +7914,18 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     CHECK_STR(dump, "(broken S)\n(proc f (params) (block (call g)))\n(proc h (params) (block))\n");
     dump = parse_src(&a, "#if A {\n    E :: enum {\n        X;\n#run g();\n        Y;\n    }\n    h :: () { }\n}\n", &errors);
     CHECK_STR(errors, "4:1: expected '}', found directive\n");
-    CHECK_STR(dump, "(#if (name A) (block (broken E) (run (call g)) (proc h (params) (block))))\n");
+    CHECK_STR(dump, "(#if (name A) (block (broken E) (proc h (params) (block))))\n(run (call g))\n");
     // Its '}' missing: the next one is the branch's.
     dump = parse_src(&a, "#if A {\nS :: struct {\n    a: int;\nf :: () { }\n}\nh :: () { }\n", &errors);
     CHECK_STR(errors, "4:1: expected '}', found identifier 'f'\n");
     CHECK_STR(dump, "(#if (name A) (block (broken S) (proc f (params) (block))))\n(proc h (params) (block))\n");
     dump = parse_src(&a, "S :: struct {\nf :: () { }\nh :: () { }\n}\n", &errors);
-    CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n4:1: expected identifier, found '}'\n");
-    CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(proc h (params) (block))\n(broken)\n");
+    CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "S :: struct {\n    union {\nf :: () { }\n        a: int;\n    };\n    b: int;\n}\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
+    dump = parse_src(&a, "S :: struct {\nf :: () { }\n    a: int;\nh :: () { }\n}\n", &errors);
+    CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
     // So does a declaration no type holds, indented or on the first one's line:
     // passed over, its errors would be hidden and its uses unknown. An enum's
     // members have values.
@@ -7879,7 +7945,20 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     CHECK_STR(check_source(&a,
                            "S :: struct {\n    a: int;\nf :: () { } y: int = 3;\n    b: int;\n}\n"
                            "main :: () { f(); y = 1; }\n"),
-              "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
+              "3:1: expected '}', found identifier 'f'\n");
+    // A constant or a global there is no field, and the top level's.
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\nN :: 4;\n    b: int;\n}\n"
+                           "main :: () { n := N; s: S; s.b = \"b\"; q: int = \"e\"; }\n"),
+              "3:3: expected ':', found '::'\n"
+              "6:48: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\ny: int = 1;\n    b: int;\n}\nmain :: () { y = \"e\"; }\n"),
+              "3:8: expected ';', found '='\n"
+              "6:18: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    // The '}' missing before it.
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\nN :: 4;\nmain :: () { n := N; }\n"),
+              "4:3: expected ':', found '::'\n");
     dump = parse_src(&a, "S :: struct {\nf :: () { }\n    #if A {\n        g :: () { }\n    }\n}\n", &errors);
     CHECK_STR(errors, "2:1: expected '}', found identifier 'f'\n6:1: expected identifier, found '}'\n");
     CHECK_STR(dump, "(broken S)\n(proc f (params) (block))\n(#if (name A) (block (proc g (params) (block))))\n(broken)\n");
