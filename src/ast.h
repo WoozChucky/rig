@@ -352,8 +352,9 @@ struct Ast_Proc : Ast {
                                 // but Preload's __runtime_error, each call of which is a panic
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
-    bool is_guess;              // broken, its name one of those written there (`Box x :: struct`), so
-                                // it gives way to an import's (checker.cpp's check_top_level_name)
+    bool is_guess;              // broken, its name one of those written there (`Box x :: struct`,
+                                // `struct Box {`), so it gives way to an import's (checker.cpp's
+                                // check_top_level_name)
     bool might_declare;         // broken, its name maybe a stray word before a block of declarations
                                 // (`module {`), so one of any name, main too, may be lost with it
     bool syntax_error;          // a statement of its body failed to parse, its error said: an Ast_Error,

@@ -491,6 +491,7 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     static const char *const PASTED[] = {
         "S :: struct { n: int; }", "operator + :: (a: S, b: S) -> S { return a; }", "#run { g(); }", "#scope_file",
         "#if A { h :: () { } }", "#if A {\n    h :: () { }\n} else {\n    h :: () { }\n}", "L :: #library \"l\";",
+        "h :: (t: $T) #modify { return true; } { }",
     };
     for (s64 i = 0; i < (s64)(sizeof PASTED / sizeof PASTED[0]); i++) {
         String source = string_printf(&a, "f :: () {\n    g();\n%s\n    k();\n}\nm :: () { }\n", PASTED[i]);
@@ -566,8 +567,10 @@ static s64 after_pasted(Parser *p, s64 from) {
         bool declares = p->tokens[start].pos.col == 1 && (braced || declares_in_column_1(p));
         p->next = next;
         if (!declares) return start;
-        // An #if goes on after a '}' when a '{' or an else follows it.
+        // An #if goes on after a '}' when a '{' or an else follows it, and a
+        // generic after its #modify block's.
         bool is_if = is_directive(&p->tokens[start], "if");
+        bool modify = false;
         s64 depth = 0;
         s64 groups = 0;
         for (bool ended = is_scope_directive(&p->tokens[i]); !ended; i++) {
@@ -579,9 +582,12 @@ static s64 after_pasted(Parser *p, s64 from) {
             if (t->kind == TOKEN_LBRACE) depth++;
             if (t->kind == TOKEN_RBRACE && --depth < 0) return -1;
             if (depth > 0 || groups > 0) continue;
+            modify |= is_directive(t, "modify");
+            if (t->kind == TOKEN_SEMICOLON) ended = true;
+            if (t->kind != TOKEN_RBRACE || !braced) continue;
             Token_Kind after = p->tokens[i + 1].kind;
-            bool goes_on = is_if && (after == TOKEN_LBRACE || after == TOKEN_ELSE);
-            ended = t->kind == TOKEN_SEMICOLON || (braced && t->kind == TOKEN_RBRACE && !goes_on);
+            ended = !modify && !(is_if && (after == TOKEN_LBRACE || after == TOKEN_ELSE));
+            modify = false;
         }
         if (is_scope_directive(&p->tokens[start])) i++;
     }

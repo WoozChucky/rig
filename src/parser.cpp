@@ -21,7 +21,10 @@
 // else parts with it. When only stray tokens came before a declaration on the
 // same line (`*greet :: () {}`), it resumes at that declaration instead,
 // without an entry, unless they were only names, which each keep one (`Box x
-// :: struct {`, only_names_before).
+// :: struct {`, only_names_before). A declaration written as in C, C++, Go or
+// Rust keeps each of its words so (after_words), and declarations pasted in
+// column 1 into a body or a type that is closed after all are read on their
+// own (pasted_in_body, closed_type_end).
 
 #include "parser.h"
 
@@ -3230,7 +3233,9 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 // so they're dropped from the block. Without such a run, it's reported at
 // the end itself, where the top level resumes. A local that wasn't
 // indented, followed by any other statement, starts no run, so only the
-// declarations next to the end are taken.
+// declarations next to the end are taken. But when the body is closed after
+// all, they were pasted into it: the same is said, and the block goes on
+// after them (pasted_in_body).
 //
 // The block ends there, with no '}' read, and is kept with the statements
 // before it, as is every block it's in, each ending there too, up to the
@@ -3850,7 +3855,8 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 //   statement would have declared (declare_names); the names it starts
 //   with when a value or a type follows them, a declaration whose ':=' or
 //   ':' was forgotten (lacks_colons: `count int = 5;`, declared C's way, as
-//   the top level keeps such a name, looks_declared, or `ok true;`); the
+//   the top level keeps such a name, looks_declared, or `ok true;`); each
+//   word of one written C's way (after_words: `const int n = 5;`); the
 //   names of a list one is missing from before a ':=' or a ':'; and
 //   might_declare when a name is missing so (`a, , c := f();`, `:= 5;`),
 //   or it starts with #if, whose branches might have declared anything, or
@@ -6063,7 +6069,8 @@ static bool load_resumes_here(Parser *p) {
 // body) and a parameter list over two lines (`n: s32` starting the second)
 // look like one too. A call's or a value's parentheses left open don't count
 // (see count_open): `counter : int = f(1` or `puts("a"` in a body, then a
-// global, keeps the global.
+// global, keeps the global. A declaration written as in C, in column 1, is
+// taken where a global is (starts_foreign_declaration).
 //
 // A #load passed over (inside a body given up, or later on a line) isn't
 // reported: the error before it is the one mistake. But the file it names
@@ -6197,7 +6204,7 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
 // the declaration declaration_after_stray_tokens found, the '}' of a type
 // given up at an #if among its fields (braced_next), or the token after the
 // '}' of a type that a declaration in column 1 was written in
-// (parse_top_level_declaration). A #load among them isn't reported, as one
+// (read_top_level_declaration). A #load among them isn't reported, as one
 // skip_to_next_declaration passes over isn't, but the file it names isn't
 // loaded either, so the program lacks it (p->lost_a_file), whether token
 // `resume` shares the line or not.
@@ -6355,7 +6362,8 @@ static bool starts_foreign_declaration(Parser *p) {
 // - '{', the '::' and what follows it forgotten (`Box {`);
 // - a character the lexer refused (perhaps a mistyped '::' too);
 // - '(' with no '::' (`greet () {`, a C habit), when the parentheses are
-//   a signature's, as parameters_follow says, not a call's;
+//   a signature's, as parameters_follow says, not a call's, or a '::', a '{'
+//   or a '->' follows them (`Box (T: Type) :: struct {`, parameters_on_line);
 // - other tokens and then '::' on the same line (`greet * :: () {`), or
 //   what only follows one there, a type's keyword or a '->' (`Box struct
 //   {`, `greet -> int {`), before any '(' or '{', which would begin a

@@ -1,0 +1,38 @@
+// Declarations written as in C, declarations pasted in column 1 into a body
+// and a type that are closed after all, and a field declared twice: one error
+// each, at the mistake, while what comes after is checked (spec 9.2).
+struct Box { n: int; }
+int counter = 5;
+int twice(int a) { return a; }
+Pair (T: Type) :: struct { a: T; b: T; }
+
+Point :: struct { x: int; y: int; x: int; }
+
+Table :: struct {
+    count: int;
+LIMIT :: 4;
+    names: [4]string;
+}
+
+update :: (b: Box) {
+    if counter > LIMIT {
+        const int step = 2;
+        Point *p = null;
+pasted :: () -> int {
+    return "checked";
+}
+        p.x = step;
+        a: int = "checked";
+    }
+    c: int = "checked";
+}
+
+main :: () {
+    b: Box;
+    b.n = twice(counter);
+    update(b);
+    q: Pair(int);
+    q.a = pasted();
+    r := Point.{1, 2, 3};
+    d: int = "checked";
+}

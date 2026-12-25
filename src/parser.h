@@ -621,8 +621,9 @@
 // is below), the parser keeps what it can of the declaration, its name, as a
 // broken entry (Ast_Proc.is_broken; the name only where the tokens still look
 // like a declaration of it, as in `greet () {`, `greet := () {`, `counter :
-// int = 1 2;`, C's `counter int = 0;` or `Box x :: struct {`), skips to the
-// next declaration (an identifier at the start of a line, followed by '::',
+// int = 1 2;`, C's `counter int = 0;` or `struct Box {`, or `Box x ::
+// struct {`), skips to the next declaration (one written as in C, or an
+// identifier at the start of a line, followed by '::',
 // outside the braces of the body it gave up in, or a procedure's, `name ::
 // (`, in column 1; a global variable's name in column 1, followed by ':' or
 // ':=', outside any braces or parameter list; or a #load, a #run, an #if or
@@ -642,9 +643,11 @@
 // 5;`) is a local constant, as an indented one is, a procedure type's alias
 // (`Cb :: (n: int) -> int;`) too. A struct's braces never closed end there
 // too, and at any #run or #if in column 1 (an #if whose struct has its '}'
-// after it is among the fields instead); with its '}' after the declaration
-// there all the same, and no other declaration between them, the rest of the
-// struct is passed over after that declaration. The body is then taken to end
+// after it is among the fields instead); with its '}' after the declarations
+// pasted there all the same, and no other between them, the rest of the
+// struct is passed over after them. A body with its '}' after them, and no
+// other line in column 1 before it, goes on after them, and they're read at
+// the top level after it. A body never closed is taken to end
 // before the column-1 declarations (IDENT ':', ':=' or '::', a #load, a #run
 // or an #if) right before that point, at its own level: "expected '}'" is
 // reported at the first of them, and the top level resumes there, so they're
