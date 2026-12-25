@@ -4,13 +4,13 @@
 
 **Goal:** Each of these is one error, at the mistake: a statement's `{` forgotten, after a statement written before the condition too; a declaration pasted in column 1 between a type's fields; a top-level `#if` with a `(` left open or a stray `operator`; a name too many in front of a declaration. What follows is still parsed and checked. A block comment never closed has its true range in the syntax tree.
 
-**Architecture:** The main change is to read the block of a header whose `{` is missing, where main skips it. `header_brace` already knows the `{` is missing. `block_without_brace` says where the block begins, and `parse_block` reads it with no `{`. It ends at its `}` or at a line at or left of the statement. So nothing in the block is lost, and the `else`s after it are read as any. The other issues are small: two conditions relaxed (#414), one question asked where a type ends early (#403), more broken entries (#424), and the end of one token (#425).
+**Architecture:** The main change is to read the block of a header whose `{` is missing, where main skips it. `header_brace` already knows the `{` is missing. `block_without_brace` says where the block begins, and `parse_block` reads it with no `{`. It ends at its `}` or at a line at or left of the statement. So nothing in the block is lost, and the `else`s after it are read as any. An `if` with no braces at all that an `else` follows is still skipped. The other issues are small: two conditions relaxed (#414), one question asked where a type ends early (#403), more broken entries (#424), and the end of one token (#425).
 
 **Tech Stack:** C++ (`src/parser.cpp`, one line in `src/checker.cpp`), the unit tests, `tests/errors`.
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan. The review of the tasks then changed five conditions: Decisions 2, 3, 4, 8 and 10 say what they are now, and the tasks' code is as first planned.
+**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan. The reviews then changed Decisions 2, 3, 4, 8 and 10, which say what the rules are now. The tasks' code and tests are as first planned: Task 1's Step 6 for the `else`s, and the dumps of `if`s with no braces at all, are gone.
 
 ## Global Constraints
 
@@ -98,11 +98,12 @@
    - a `}` that nothing on the header's line opens is on it: it is the block's own;
    - the next line starts with `case`, or the header ends with `==` or its value follows a `#complete`: a switch, read by other code;
    - the next line starts with a `{`: a block of its own, after a header whose `}` is on its line;
+   - an `else` with no `}` before it comes in the block, or an `else` ends a block with no `}`: C's `if` with no braces (Decision 4);
    - the next line isn't a statement (`starts_a_statement`, or `line_is_a_statement` with no `{` before its `;` but a literal's: the header goes on in `while g(n) and` then `g(2) { n += 1; }`).
 
    Then the header is given up with the lines right of it, as on main.
-3. **Such a block ends at a line at or left of the statement.** Its `}` was forgotten with its `{`, and that is one mistake. A `}` left of the statement closes the block around, so it isn't taken. An `if`'s block ends at an `else` right of the `if` too, but not at one with braces and a `}` for the block after them: that one is itself the mistake, and said.
-4. **A chain says once that its `{`s are missing.** C's `if (n > 0)`, `g();`, `else`, `h();` lacks two. That is one habit, and one error on main. `parse_if` remembers that an arm had none, and an arm after it with none either says nothing, its block on lines of its own or on its line (`else if (n > 1) g();`), where its statement may go on to the next in a group it opened. An arm with another mistake says it (`else n > 1`, its `if` forgotten). A `{` missing in a later arm alone is still said.
+3. **Such a block ends at a line at or left of the statement.** Its `}` was forgotten with its `{`, and that is one mistake. A `}` left of the statement closes the block around, so it isn't taken. A block with neither brace is a level with no `}` to come, as a `defer`'s is (`p->defers`): counted as one that has it, it made an `else` further on look like a `}` forgotten.
+4. **C's `if` with no braces is given up whole when an `else` follows, as on main.** `if (n > 0)`, `g();`, `else`, `h();` lacks two `{`s. That is one habit, and one error on main. Reading each arm's block was tried: `parse_if` had to remember that an arm had no `{`, tell an arm that lacks only that from one with a mistake of its own, and keep whatever is in the block from taking the `else`. That took some 100 lines, and an `else` or a declaration further on still got a second, false error: `expected '}'`, in 84 of 5,948 generated programs with the braces of one `if` or loop removed, and 6 lost an error main shows. Without that code 6 have a second one and none lost any. With its `}`s, each arm's missing `{` is a mistake of its own, and said.
 5. **A body's `#if` is still given up whole.** Reading its block would check the other system's code. It now also stops at an `else` that begins its line, so `recover_statement` can pass the `else`'s own block. Before, an `else` with its `{` on the next line gave a second error.
 6. **A `{` that begins a line is the block's, even with a `(` left open (#414).** No expression has a `{` at the start of a line inside parentheses but a literal's, right after its `.`: the header's line goes on there. An open `{` still stops the search: a literal's or another statement's.
 7. **`operator {` isn't an operator's declaration (#414).** `operator_at` says so for every caller.
@@ -132,7 +133,7 @@
 - **One line:** `if x := n; x > 0 return;` gives what it gave: two or three errors.
 - **A header that goes on after the line it failed on, or with a `(` or a literal's `{` left open,** has its block skipped, as on main. One that failed on its last line has it read.
 - **A type with two declarations**, one in column 1 and another anywhere, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
-- **A second `{` really forgotten in the same chain** shows after the first is fixed.
+- **An `if` with no braces at all that an `else` follows** has its blocks skipped, as on main. With a statement before its condition too (`if x := f(); x > 0`, `g(x);`, `else`, `h();`) main read them, among its false errors, and showed real errors there.
 
 ## Review Focus
 
@@ -142,7 +143,7 @@
 4. `header_brace`'s last lines. In a body, a line that ends with a `;` still ends the statement (`NO_BRACE`). `if m; f( {` is `NO_BRACE` too, through `passed` and `braces`; with no `;` before it, an open `{` is `BRACE_MISSING`, as on main.
 5. `closed_type_end` scans on from the declaration, to the next line in column 1 at most, whatever is open there. It must stay so, or a file of broken types is quadratic: the prototype went on past such a line inside braces, and `column_1_ifs_in_30000_structs_never_closed` took minutes.
 6. `only_names_before` and `main`: a test of today (`export main ::`) says that a program with that line has no other error.
-7. `parse_if`'s `unbraced`: the arm that says nothing is still marked `broken`, so the checker says nothing of its condition.
+7. `p->block_closed` goes with `p->block_at`: whether the block has its `}`.
 
 ---
 
@@ -419,7 +420,7 @@ static bool comment_never_closed(Token *t) {
 
 3. After "any other line at or left of it ends it, its block's `}` forgotten too.", add:
 
-   > The block is read and checked as any, and so are the `else`s after it, when the header is not a switch's or a body's `#if`'s, begins its line and leaves no parenthesis or bracket open, and the next line is a statement; so `if x := f(); x > 0` then `g(x);` and a `}` is one error, as is a chain of `else`s written with no braces at all. Otherwise it is given up with the header.
+   > The block is read and checked as any, and so are the `else`s after it, when the header is not a switch's or a body's `#if`'s and leaves no parenthesis, bracket or literal's brace open, its statement begins its line, and the next line is a statement (`if x := f(); x > 0` then `g(x);` and a `}`). Otherwise it is given up with the header, as is an `if` written with no braces at all that an `else` follows, C's, with its `else`s: one error.
 
 ## Release note
 
@@ -427,7 +428,7 @@ A forgotten `{` after an `if`, a `while` or a `for` is one error, and the block 
 
 ## Settled
 
-1. **A chain with no braces at all gives one error, not one for each arm.** `if (n > 0)`, `g();`, `else`, `h();` lacks two `{`s, from one habit. It is one error on main too. The cost: a `{` missing from a later arm of the same chain is said only once the first is fixed.
+1. **A chain with no braces at all gives one error, not one for each arm.** `if (n > 0)`, `g();`, `else`, `h();` lacks two `{`s, from one habit. It is one error on main too. The cost: errors in its blocks show only once it has its braces, as on main.
 2. **`Box x :: struct` keeps both names.** Whichever was meant, its uses give no false error. The cost: with `zz x :: 5;`, a real unknown `zz` elsewhere is said only once the declaration is fixed.
 3. **#389 is left out and stays open.** Its example has two mistakes and gives two errors, and the rule tried for it didn't change that.
 4. **Found on main and filed apart:** a declaration written as in C loses its name (#427), and a declaration in column 1 inside a closed body, or a constant in a closed struct, gives several errors (#428).

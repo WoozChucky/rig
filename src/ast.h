@@ -294,12 +294,12 @@ struct Ast_Library;
 // started with, where the tokens look like a declaration of it (`greet :`,
 // `greet () {`, `greet :=`, `#greet ::`: parser.cpp's broken_entry), or one
 // of several names written there, each with an entry (`Box x :: struct {`:
-// only_names_before), and empty otherwise. A syntax error in a body
-// gives up only its statement (an Ast_Error, or a declaration whose value
-// is one), or a switch case's value, and the procedure is kept whole,
-// marked syntax_error: its signature and the rest of its body are checked,
-// but it never runs while compiling. A body never closed keeps its procedure, marked the same way,
-// its body ending where the top level resumes.
+// only_names_before), and empty otherwise. A syntax error in a body gives up
+// only its statement (an Ast_Error, or a declaration whose value is one), or
+// a switch case's value, and the procedure is kept whole, marked
+// syntax_error: its signature and the rest of its body are checked, but it
+// never runs while compiling. A body never closed keeps its procedure, marked
+// the same way, its body ending where the top level resumes.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
