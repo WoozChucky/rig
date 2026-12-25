@@ -97,7 +97,6 @@
    - a `(`, a `[` or a literal's `{` is left open: the header may go on there;
    - a `}` that nothing on the header's line opens is on it: it is the block's own;
    - the next line starts with `case`, or the header ends with `==` or its value follows a `#complete`: a switch, read by other code;
-   - the next line starts with a `{`: a block of its own, after a header whose `}` is on its line;
    - an `else` with no `}` before it comes in the block, or an `else` ends a block with no `}`: C's `if` with no braces (Decision 4);
    - the next line isn't a statement (`starts_a_statement`, or `line_is_a_statement` with no `{` before its `;` but a literal's: the header goes on in `while g(n) and` then `g(2) { n += 1; }`).
 

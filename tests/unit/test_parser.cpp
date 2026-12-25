@@ -7945,6 +7945,10 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if n > 0 {\n    } else\n        g();\n    }\n    y := 2;",
          "(block (if (binary > (name n) (int 0)) (block) (if (error) (block (call g)))) (var y _ (int 2)))",
          "4:9: expected '{', found identifier 'g'\n"},
+        // A '}' too many in the header.
+        {"if n } == 2 {\n        g();\n    }\n    y := 2;",
+         "(block (if (error) (block (call g))) (var y _ (int 2)))",
+         "2:10: expected '{', found '}'\n"},
         // An #if's else, whose '}' doesn't close the body either.
         {"#if A {\n    } else\n        g();\n    }\n    y := 2;", "(block (error (might_declare)) (var y _ (int 2)))",
          "4:9: expected '{', found identifier 'g'\n"},
@@ -7976,6 +7980,17 @@ TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
         {"if n > 2\n        g();\n    }\n    else if m\n    {\n        h();\n    }\n    else\n    {\n    }\n    y := 2;",
          "(block (if (error) (block (call g)) (if (name m) (block (call h)) (block))) (var y _ (int 2)))",
          "3:9: expected '{', found identifier 'g'\n"},
+        // Its '}' is one to come, so the else shows that the inner if's is
+        // forgotten.
+        {"if x := f(); x > 0\n        while m {\n            if n > 2 {\n                g();\n        }\n"
+         "    } else {\n        h();\n    }\n    y := 2;",
+         "(block (if (error (declares x)) (block (while (name m) (block (if (binary > (name n) (int 2)) (block (call "
+         "g)))))) (block (call h))) (var y _ (int 2)))",
+         "2:10: 'if' takes only a condition; declare 'x' before it\n7:7: expected '}', found 'else'\n"},
+        // Not after a literal's '{' left open, whose lines may go on with it.
+        {"if n S.{ 1\n    { g(); }\n    }\n    y := 2;",
+         "(block (error) (var y _ (int 2)))",
+         "2:10: expected '{', found identifier 'S'\n"},
         // An else of an if in the block is its own, also left of that if; any
         // other there with a '}' before it is itself the mistake.
         {"if n > 2\n            if m { g(); }\n        else { h(); }\n    y := 2;",
@@ -9865,6 +9880,9 @@ TEST(ranges_of_broken_headers_and_loads) {
     // before its '{' is an empty error there.
     Arena a = arena_make();
     CHECK_STR(ranges_dump(&a, "#import \"Basic\""), "1:1-1:16 #import \"Basic\"\n");
+    // Each name in front of the one declared spans itself (issue #424).
+    CHECK_STR(ranges_dump(&a, "Box Bag x :: 5;"),
+              "1:1-1:4 Box\n1:5-1:8 Bag\n1:9-1:16 x :: 5;\n1:14-1:15 5\n");
     String dump = ranges_dump(&a, "f :: () {\n    while { }\n}\n");
     CHECK_EQ(lines_equal(dump, "2:11-2:11 "), 1);
     arena_free(&a);

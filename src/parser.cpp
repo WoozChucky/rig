@@ -1714,8 +1714,8 @@ static bool block_has_its_lines(Parser *p, s64 i) {
 // one with a '{' before its ';' does (`while g(n) and` then `g(2) { n += 1;
 // }`); in a switch, whose value follows a #complete, or whose 'case' begins
 // the line; after a '}' on the header's line that nothing in it opens, the
-// block's own (`if n > 2 return 1; }`); before a '{', a block of its own
-// (`if n == }`); and in C's if with no braces (block_has_its_lines).
+// block's own (`if n > 2 return 1; }`), unless a '{' follows it there (`if n
+// } == 2 {`); and in C's if with no braces (block_has_its_lines).
 static s64 block_without_brace(Parser *p, s64 from) {
     if (p->statement < 0 || !begins_line(p, p->statement)) return -1;
     if (is_directive(&p->tokens[from - 1], "complete")) return -1;  // the header's keyword at least is before it
@@ -1727,10 +1727,10 @@ static s64 block_without_brace(Parser *p, s64 from) {
         if (kind == TOKEN_LPAREN || kind == TOKEN_LBRACKET) groups++;
         if ((kind == TOKEN_RPAREN || kind == TOKEN_RBRACKET) && groups > 0) groups--;
         if (kind == TOKEN_LBRACE) braces++;
-        if (kind == TOKEN_RBRACE && --braces < 0) return -1;
+        if (kind == TOKEN_RBRACE) braces--;
     }
     Token_Kind first = p->tokens[i].kind;
-    if (first == TOKEN_EOF || first == TOKEN_CASE || first == TOKEN_LBRACE || first == TOKEN_SEMICOLON) return -1;
+    if (first == TOKEN_EOF || first == TOKEN_CASE || first == TOKEN_SEMICOLON) return -1;
     bool block = groups == 0 && braces == 0 && p->tokens[i].pos.col > p->tokens[p->statement].pos.col &&
                  p->tokens[i - 1].kind != TOKEN_EQUAL_EQUAL &&
                  (starts_a_statement(p, i) || (line_is_a_statement(p, i) && ends_on_its_line(p, i)));
@@ -3264,13 +3264,13 @@ static void report_misplaced_loads(Parser *p, Array<Token *> *loads) {
 static Ast_Block *parse_block_rest(Parser *p, Token *open, s32 left = 0) {
     Ast_Block *block = ast_new<Ast_Block>(p->arena, AST_BLOCK, open->pos);
     s32 indent = left > 0 ? left : brace_indent(p);
-    parse_statements(p, block, false, indent, left > 0 ? left : close_column(p, indent), 0, left);
+    parse_statements(p, block, false, indent, close_column(p, indent), 0, left);
     // A block never closed ends at the token the top level resumes at,
     // which is the top level's, and one whose '}' is missing before an else
     // at the else: no '}' is read, and its range ends with its last
     // statement.
     block->end = peek(p)->pos;
-    bool outer = left > 0 && begins_line(p, p->next) && peek(p)->pos.col < left;
+    bool outer = peek(p)->pos.col < left;
     if (p->resume < 0 && peek(p)->kind == TOKEN_RBRACE && !outer) advance(p);
     finish(p, block);
     return block;
@@ -6355,12 +6355,12 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
 // what is between them is known to be its. -1 when it lacks its '}': the '}'s
 // to come are too few for it and the #ifs' branches around it
 // (closes_to_come), another line in column 1 comes first, or the '}' found
-// doesn't begin a line in the column `start`'s line begins at. A line that
-// starts with a '{' or a '}' doesn't count, as the declaration's own may. -1
-// too when a declaration that isn't a field or a member is between them,
-// indented or on the declaration's line: IDENT '::', but for an enum's member
-// with its value, an operator's, or an #if, which may hold some. Passed over,
-// its errors would be hidden and its uses unknown. One inside other braces
+// isn't in the column `start`'s line begins at. A line that starts with a '{'
+// or a '}' doesn't count, as the declaration's own may. -1 too when a
+// declaration that isn't a field or a member is between them, indented or on
+// the declaration's line: IDENT '::', but for an enum's member with its
+// value, an operator's, or an #if, which may hold some. Passed over, its
+// errors would be hidden and its uses unknown. One inside other braces
 // doesn't count: they may be the pasted declaration's own body, whose
 // constants are its. The search ends at any other line in column 1, whatever
 // is open there, so a file of types never closed is read in time linear in
@@ -6381,9 +6381,7 @@ static s64 closed_type_end(Parser *p, s64 start) {
             if (!values || procedure_follows(p, value) || type_declaration_follows(p, value)) return -1;
         }
         if (t->kind == TOKEN_LBRACE) depth++;
-        if (t->kind == TOKEN_RBRACE && --depth < 0) {
-            return begins_line(p, i) && t->pos.col == col ? i : -1;
-        }
+        if (t->kind == TOKEN_RBRACE && --depth < 0) return t->pos.col == col ? i : -1;
     }
 }
 

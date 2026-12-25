@@ -19893,6 +19893,9 @@ TEST(a_guessed_name_gives_way_to_an_imports) {
                          "main.rig:3:34: a value of type 'int' doesn't convert to 'bool' implicitly\n";
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nTable t = 5;\nmain :: () { x: Table; y: bool = x.n; }\n"), errors);
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"), errors);
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\"; #scope_file\nTable t :: 5;\nmain :: () { x: Table; y: bool = x.n; }\n"),
+              errors);
     CHECK(os_write_file(string_printf(&a, STR_FMT "/a.rig", STR_ARG(dir)),
                         str("#scope_file\nBox x :: 5;\n#scope_export\nBag y :: 5;\nf :: (b: Box) {}\n")));
     CHECK_STR(check_scoped(&a, dir, "#load \"a.rig\";\nmain :: () { b: Bag; c: Box; }\n"),
