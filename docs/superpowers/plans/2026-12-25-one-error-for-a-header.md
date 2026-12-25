@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository.
+**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan.
 
 ## Global Constraints
 
@@ -82,7 +82,12 @@
    | `Box struct {` | 0.065 | 0.055 |
    | `Box x :: struct {` (2,000 of them) | 0.411 | 0.022 |
 
-   Each was timed at half the count too. Nothing is quadratic in the prototype. The first `#if` and the last line are on main.
+   Each was timed at half the count too. The first `#if` and the last line are on main. None of these forms is quadratic in the prototype, but two others were, now corrected (debug build):
+
+   | Input | Main | Prototype | As planned here |
+   |---|---|---|---|
+   | the unit test `column_1_ifs_in_30000_structs_never_closed` | 0.35 s | minutes | under 1 s |
+   | `a0, a1, ... := 5;`, 5,000 names and 10,000 | 0.02 s, 0.03 s | 0.61 s, 2.40 s | 0.02 s, 0.03 s |
 
 ## Decisions
 
@@ -99,7 +104,7 @@
 5. **A body's `#if` is still given up whole.** Reading its block would check the other system's code. It now also stops at an `else` that begins its line, so `recover_statement` can pass the `else`'s own block. Before, an `else` with its `{` on the next line gave a second error.
 6. **A `{` that begins a line is the block's, even with a `(` left open (#414).** No expression has a `{` at the start of a line inside parentheses, in any style. An open `{` still stops the search: a literal's or another statement's.
 7. **`operator {` isn't an operator's declaration (#414).** `operator_at` says so for every caller.
-8. **The rest of a type is passed over only when it surely is the type's (#403).** All must hold: the `}`s to come are enough; no other declaration or line in column 1 comes before the type's `}`; that `}` is in the column of the line the type begins on. #403 says why a looser rule isn't safe. The declaration is read first, then the rest is passed over.
+8. **The rest of a type is passed over only when it surely is the type's (#403).** All must hold: the `}`s to come are enough; no other declaration or line in column 1 comes before the type's `}`, in a block of the declaration's either, but one that starts with a `{` or a `}`; that `}` is in the column of the line the type begins on. #403 says why a looser rule isn't safe. The declaration is read first, then the rest is passed over.
 9. **Every name in front of the declared one is kept (#424), when there are only names.** Nobody can tell whether `Box x :: struct` meant `Box` or `x`, and a false `unknown type 'Box'` at every use is the fault to remove. What each text gives:
 
    | Text | Kept |
@@ -124,7 +129,7 @@
 - **A kept name hides its uses.** `zz x :: 5;` says nothing about an unknown `zz` elsewhere until the declaration is fixed. `export greet ::` keeps `export`.
 - **One line:** `if x := n; x > 0 return;` gives what it gave: two or three errors.
 - **A header wrapped over two lines, or with a `(` left open,** has its block skipped, as on main.
-- **A type with two declarations in column 1**, or one before a line of its own in column 1, gives a second error at its `}`, as on main.
+- **A type with two declarations in column 1**, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
 - **A second `{` really forgotten in the same chain** shows after the first is fixed.
 
 ## Review Focus
@@ -133,7 +138,7 @@
 2. `p->block_at` is set only by `skip_to_header_brace` and cleared by the `parse_block` that reads the block. `reach_header_brace` compares it with `p->next`. No path may leave it set.
 3. `parse_block_rest` with `left`: a `}` that begins a line left of the statement isn't consumed.
 4. `header_brace`'s last lines. In a body, a line that ends with a `;` still ends the statement (`NO_BRACE`). `if m; f( {` is `NO_BRACE` too, through `braces`.
-5. `closed_type_end` scans on from the declaration, to the next line in column 1 at most. It must stay so, or a file of broken types is quadratic.
+5. `closed_type_end` scans on from the declaration, to the next line in column 1 at most, whatever is open there. It must stay so, or a file of broken types is quadratic: the prototype went on past such a line inside braces, and `column_1_ifs_in_30000_structs_never_closed` took minutes.
 6. `only_names_before` and `main`: a test of today (`export main ::`) says that a program with that line has no other error.
 7. `parse_if`'s `unbraced`: the arm that says nothing is still marked `broken`, so the checker says nothing of its condition.
 
@@ -211,7 +216,7 @@ static s64 block_without_brace(Parser *p, s64 from) {
 }
 ```
 
-  `skip_to_header_brace` asks `block_without_brace` when `brace == BRACE_MISSING`, before it gives the statement up, and with an answer sets `p->block_at = brace = block`. `Parser.block_at` is a new field, -1 with none, set in `parse_into` too. `reach_header_brace` returns true when `p->next == p->block_at`.
+  `skip_to_header_brace` asks `block_without_brace` when `brace == BRACE_MISSING`, before it gives the statement up, and with an answer sets `p->block_at = brace = block`. `line_is_a_statement` is defined further down, so it needs a declaration before `block_without_brace`. `Parser.block_at` is a new field, -1 with none, set in `parse_into` too. `reach_header_brace` returns true when `p->next == p->block_at`.
 
   `declare_header_names` looks for the header's first `;` or `{` and relied on finding one. Both its loops now stop at `p->next`, where the block begins.
 - [ ] **Step 5: Read it.** `parse_block`:
@@ -288,16 +293,16 @@ static s64 closed_type_end(Parser *p, s32 col) {
     s64 depth = 0;
     for (s64 i = p->next + 1;; i++) {
         Token *t = &p->tokens[i];
-        if (t->kind == TOKEN_EOF || declaration_at(p, i)) return -1;
         bool brace = t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE;
-        if (depth == 0 && begins_line(p, i) && t->pos.col == 1 && !brace) return -1;
+        if (t->kind == TOKEN_EOF || (t->pos.col == 1 && !brace)) return -1;
         if (t->kind == TOKEN_LBRACE) depth++;
         if (t->kind == TOKEN_RBRACE && --depth < 0) return begins_line(p, i) && t->pos.col == col ? i : -1;
     }
 }
 ```
 
-- [ ] **Step 4: Use it.** `parse_top_level_declaration` becomes `read_top_level_declaration`. Where that one resumes at `p->resume`, after `p->next = p->resume;`, it sets `p->type_end = closed_type_end(p, line_column(p, start));`, a new field, -1 for none. A new `parse_top_level_declaration` around it passes over the rest:
+  A declaration only the top level has is in column 1 (`declaration_at`), so the test of the column finds it too. The test must hold at any `depth` (Review Focus 5).
+- [ ] **Step 4: Use it.** `parse_top_level_declaration` becomes `read_top_level_declaration`. Where that one resumes at `p->resume`, after `p->next = p->resume;`, it sets `p->type_end = closed_type_end(p, line_column(p, start));`, a new field, -1 for none, in `parse_into` too. A new `parse_top_level_declaration` around it passes over the rest:
 
 ```cpp
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
@@ -308,7 +313,7 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 }
 ```
 
-- [ ] **Step 5: Build and run** `bin/unit-tests pars`. Expected: 0 failed.
+- [ ] **Step 5: Build and run** `bin/unit-tests pars`. Expected: 0 failed, in a few seconds. `bin/unit-tests column_1_ifs_in_30000` alone takes under a second.
 - [ ] **Step 6: Commit:** "Pass over a type closed after a declaration (#403)" (50 characters).
 
 ### Task 4: A name too many (#424)
@@ -341,7 +346,7 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
 }
 ```
 
-  When it says yes, each name gets a `broken_entry` with that name, `is_guess`, its own range and the visibility in force, in place of the one entry of today.
+  When it says yes, each name gets a broken entry with that name, `is_guess`, its own range and the visibility in force, in place of the one entry of today. The entry is made there (`ast_new<Ast_Proc>`, `is_broken`), not by `broken_entry`: `looks_declared` would read to the end of the line for each name before a `,`, which is quadratic in a long list.
 - [ ] **Step 5: An import's name comes first.** In `declare_top_level`, before a broken entry is put:
 
 ```cpp
