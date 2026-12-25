@@ -20394,6 +20394,23 @@ TEST(an_enum_keeps_the_type_a_condition_read) {
     arena_free(&a);
 }
 
+TEST(an_enum_over_a_named_imports_type) {
+    // The name after `enum` is a name alone, so a named import's type goes
+    // there through an alias of it, and the enum has that type's size.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "an_enum_over_a_named_imports_type");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "M :: #import \"m\";\n"
+                           "E :: enum Byte { A; }\n"
+                           "Byte :: M.Byte;\n"
+                           "main :: () { n := 1 / (size_of(E) - 1); }\n"),
+              "main.rig:4:21: division by zero\n");
+    CHECK_STR(check_scoped(&a, dir, "M :: #import \"m\";\nE :: enum M.Byte { A; }\nmain :: () { }\n"),
+              "main.rig:2:12: expected '{', found '.'\n");
+    arena_free(&a);
+}
+
 TEST(program_name_precedes_import) {
     // Replaces #230's rule: the program's own min and hash are no error
     // beside Basic's. The program's call of min is its own; Basic's
