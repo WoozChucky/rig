@@ -47,13 +47,17 @@ struct Parser {
                                 // branches around the body (body_blocks, reach_in_body)
     s32 anonymous;              // the anonymous members' braces open around the next token
                                 // (parse_members, spec 3.19)
-    // After a body or a struct's braces found never closed: the token where
-    // the top level resumes (parse_block_rest, parse_members), or -1.
+    // After a body or a struct's braces found never closed, or a constant or
+    // a global in column 1 among a struct's indented fields (pasted_field):
+    // the token where the top level resumes (parse_block_rest,
+    // parse_members), or -1.
     s64 resume;
     // The token the top level last resumed at after one (p->resume), or
     // after the skipping past a declaration's error, when it may still be
-    // in that declaration (parse_top_level_declaration), or -1: an #if
-    // there isn't checked for a '}' too many (parse_if_directive).
+    // in that declaration (read_top_level_declaration), or began one of the
+    // declarations pasted into a body or a type at (p->pasted,
+    // parse_top_level_declaration), or -1: an #if there isn't checked for a
+    // '}' too many (parse_if_directive).
     s64 resumed_at;
     s64 declaration;  // the token the top-level declaration being read began at
     // Whether a #load named no file the parser could keep, so the program
@@ -2633,7 +2637,8 @@ static bool else_after_missing_close(Parser *p) {
 // struct's fields or an enum's members whose '}' is missing, nor one the
 // skipping after a declaration's error resumed at where the declaration
 // failed, inside braces it left open, or after the declaration ran over
-// lines (p->resumed_at), as the '}' its lines lead to may be theirs. When
+// lines, nor one pasted into a body or a type closed further on
+// (p->resumed_at), as the '}' its lines lead to may be theirs. When
 // lines right of the #if's column follow the chain up to a '}' beginning a
 // line at that column, and the '}'s after that one, after lines still those
 // branches', close the branches around the #if, it's said at the '}' too
@@ -2655,9 +2660,10 @@ static Ast *parse_if_directive(Parser *p, bool top_level) {
     // column may be unindented, as C's #ifdef is written, and then the '}'
     // the indented lines after it lead to is the branch's around it. Nor
     // is one in column 1 that ended a body, a struct's fields or an enum's
-    // members whose '}' is missing, or one the skipping after a
-    // declaration's error resumed at while it may still be in that
-    // declaration (p->resumed_at): the '}' its lines lead to may be theirs.
+    // members whose '}' is missing, one the skipping after a declaration's
+    // error resumed at while it may still be in that declaration, or one
+    // pasted into a body or a type closed further on (p->resumed_at): the
+    // '}' its lines lead to may be theirs.
     s32 column = top_level ? line_column(p, first_at) : 0;
     bool check_closed = top_level && column > p->branch_column && first_at != p->resumed_at;
     Ast_If_Directive *first = nullptr;
@@ -6489,6 +6495,7 @@ static s64 after_pasted(Parser *p, s64 from) {
             if (t->kind != TOKEN_RBRACE || !braced) continue;
             Token_Kind after = p->tokens[i + 1].kind;
             ended = !modify && !(is_if && (after == TOKEN_LBRACE || after == TOKEN_ELSE));
+            if (ended && begins_line(p, i) && t->pos.col > 1) return -1;
             modify = false;
         }
         if (is_scope_directive(&p->tokens[start])) i++;
@@ -6498,7 +6505,6 @@ static s64 after_pasted(Parser *p, s64 from) {
 // The '}' that closes the declaration beginning at token `start`, `open`
 // braces of which are open before token `from`, when it surely is that one's:
 // no line in column 1 comes before it but one that starts with a brace, and it
-            if (ended && begins_line(p, i) && t->pos.col > 1) return -1;
 // is in the column `start`'s line begins at. -1 otherwise.
 static s64 closed_from(Parser *p, s64 start, s64 from, s64 open) {
     for (s64 i = from;; i++) {
@@ -6609,7 +6615,9 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // when only stray tokens came before a declaration later on the line, read
 // next; or, when those tokens began a global that failed, the global's
 // broken entry, or, when they were only names (only_names_before), one for
-// each, the declaration later on the line read next.
+// each, the declaration later on the line read next. A broken entry of one
+// written as in C (after_words) is followed by one for each of its other
+// words, and a typedef's by one for the name before its ';' (keep_names).
 //
 // What it yields takes the visibility the file's last #scope_ directive set
 // (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
