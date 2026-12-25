@@ -19901,6 +19901,18 @@ TEST(a_guessed_name_gives_way_to_an_imports) {
     arena_free(&a);
 }
 
+TEST(a_broken_entry_in_a_module_may_not_be_main) {
+    // A name that may be a stray word before a block may hide the program's
+    // main (Ast_Proc.might_declare), but not from a module, whose main is
+    // none: the program's is still missing.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_broken_entry_in_a_module");
+    write_scope_module(&a, dir, "m", "module.rig", "box {\n}\n");
+    CHECK_STR(check_scoped(&a, dir, "#import \"m\";\nf :: () { }\n"),
+              "main.rig:1:1: a procedure called 'main' is needed\nmodules/m/module.rig:1:5: expected '::', found '{'\n");
+    arena_free(&a);
+}
+
 TEST(scope_clashes) {
     // A file's #scope_file name and another file's public name of one scope
     // share one set, said at the later in load order; two files' #scope_file

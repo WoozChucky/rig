@@ -10,7 +10,7 @@
 
 **Spec:** `docs/rig-spec.md` 9.2.
 
-**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan.
+**Prototype:** the whole change, tests and spec included, was built against main at 0dfcc777. It isn't in the repository. The check of this plan found two walks in it that were quadratic, `closed_type_end` (Task 3) and the entries of a list's names (Task 4). The code below has both corrected: where it and the prototype differ, follow the plan. The review of the tasks then changed four conditions: Decisions 2, 3, 4 and 8 say what they are now, and the tasks' code is as first planned.
 
 ## Global Constraints
 
@@ -97,11 +97,11 @@
    - a `(` or a `[` is left open: the header may go on there;
    - the next line starts with `case`, or the header ends with `==` or its value follows a `#complete`: a switch, read by other code;
    - the next line starts with a `{`: a block of its own, after a header whose `}` is on its line;
-   - the next line isn't a statement (`starts_a_statement`, `line_is_a_statement`).
+   - the next line isn't a statement (`starts_a_statement`, or `line_is_a_statement` with no `{` before its `;` but a literal's: the header goes on in `while g(n) and` then `g(2) { n += 1; }`).
 
    Then the header is given up with the lines right of it, as on main.
-3. **Such a block ends at a line at or left of the statement.** Its `}` was forgotten with its `{`, and that is one mistake. A `}` left of the statement closes the block around, so it isn't taken.
-4. **A chain says once that its `{`s are missing.** C's `if (n > 0)`, `g();`, `else`, `h();` lacks two. That is one habit, and one error on main. `parse_if` remembers that an arm had none, and an arm after it with none either says nothing. A `{` missing in a later arm alone is still said.
+3. **Such a block ends at a line at or left of the statement.** Its `}` was forgotten with its `{`, and that is one mistake. A `}` left of the statement closes the block around, so it isn't taken. An `if`'s block ends at an `else` right of the `if` too, but not at one with braces and a `}` for the block after them: that one is itself the mistake, and said.
+4. **A chain says once that its `{`s are missing.** C's `if (n > 0)`, `g();`, `else`, `h();` lacks two. That is one habit, and one error on main. `parse_if` remembers that an arm had none, and an arm after it with none either says nothing, its block on lines of its own or on its line (`else if (n > 1) g();`). A `{` missing in a later arm alone is still said.
 5. **A body's `#if` is still given up whole.** Reading its block would check the other system's code. It now also stops at an `else` that begins its line, so `recover_statement` can pass the `else`'s own block. Before, an `else` with its `{` on the next line gave a second error.
 6. **A `{` that begins a line is the block's, even with a `(` left open (#414).** No expression has a `{` at the start of a line inside parentheses but a literal's, right after its `.`: the header's line goes on there. An open `{` still stops the search: a literal's or another statement's.
 7. **`operator {` isn't an operator's declaration (#414).** `operator_at` says so for every caller.
@@ -236,7 +236,7 @@ static s64 block_without_brace(Parser *p, s64 from) {
 ```
 
   In `parse_block_rest` a `}` that begins a line left of `left` isn't consumed.
-- [ ] **Step 6: The elses.** In `parse_if`, `bool unbraced = false;` beside `lost`. After an arm's condition, `unbraced |= p->next == p->block_at;`. With it set, the two errors for a missing `{` are said only when more than the `{` is wrong: for a lost `if`, `if (!unbraced || header_brace(p) >= 0)`, and otherwise `if (!unbraced || !begins_line(p, p->next)) error_header(p, from, "if");`. In `statement_end`, before the test for a `}`:
+- [ ] **Step 6: The elses.** In `parse_if`, `bool unbraced = false;` beside `lost`. After an arm's condition, `unbraced |= p->next == p->block_at;`. With it set, the two errors for a missing `{` are said only when more than the `{` is wrong: for a lost `if`, `if (!unbraced || header_brace(p, 2, true) >= 0)`, and otherwise `error_header(p, from, "if");` unless the arm's block is next, on lines of its own or on this one. In `statement_end`, before the test for a `}`:
 
 ```cpp
             } else if (missing && unindented && line && t->kind == TOKEN_ELSE) {
