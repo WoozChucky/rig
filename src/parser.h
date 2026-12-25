@@ -710,8 +710,9 @@
 // statement lists the names a ':', ':=' or '::' followed outside its
 // braces, parentheses and brackets, but not a field's (`a.b := 1;`) nor one
 // in a for's header, and the names before a value, a cast or an array's
-// type a ':=' or ':' was forgotten before (`count int = 5;`), or the names
-// of a list one is missing from (Ast_Error.declares); one starting with
+// type a ':=' or ':' was forgotten before (`i 0;`), each word of one written
+// as in C (`count int = 5;`, `const int n = 5;`), or the names of a list one
+// is missing from (Ast_Error.declares); one starting with
 // #if, a header whose keyword, an #if maybe, is missing (`OS == .WINDOWS
 // {`, but not a for's, `0..n {`, a switch's or a push_context's), or one
 // whose declaration's name is (`:= 5;`, `a, , c := f();`), might have

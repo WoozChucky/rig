@@ -559,10 +559,10 @@ struct Ast_Var : Ast {
     bool is_case_member;    // a tagged union's switch's it (spec 3.20): the member in the union itself,
                             // read-only (is_iterator) when the switched expression is no place
     bool is_guess;          // a name only guessed: one a statement that failed to parse declares
-                            // (parser.cpp's recover_statement), or the it each case of a switch
-                            // with no type to go by declares (checker.cpp's check_switch): a
-                            // declaration of the name in its block, before or after it, wins
-                            // silently (checker.cpp's declare)
+                            // (parser.cpp's recover_statement), the it each case of a switch with
+                            // no type to go by declares (checker.cpp's check_switch), or the p of
+                            // `P *p = null;`, C's way (check_statement there): a declaration of
+                            // the name in its block, before or after it, wins silently (declare)
     Ast_Resolve resolve;    // a global's: how far the checker has got with it
     s32 levels;             // the deepest levels of its type and value (MAX_DEPTH): a global
                             // or a constant they need starts a level below
@@ -1278,10 +1278,11 @@ struct Ast_Error : Ast {
                                  // innermost when several; null for none. Never checked nor walked:
                                  // the statement's one error is said already
     Array<Ast_Var *> declares;   // a statement that isn't a declaration's shape: the names among its
-                                 // tokens that it would have declared (`defer x := 1;` x, `count int
-                                 // = 5;` count), each an Ast_Var with no type, a guess, declared
-                                 // where the statement is; a header's, in its block, and in an
-                                 // if's else parts after it
+                                 // tokens that it would have declared (`defer x := 1;` x, `i 0;` i),
+                                 // or each of one written as in C (`count int = 5;` count and int),
+                                 // each an Ast_Var with no type, a guess, declared where the
+                                 // statement is; a header's, in its block, and in an if's else parts
+                                 // after it
     bool might_declare;          // it starts with #if, or its keyword, an #if maybe (but not a for's,
                                  // a switch's or a push_context's), is missing (`OS == .WINDOWS {`),
                                  // whose branches might have declared any name; or a declaration's

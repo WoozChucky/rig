@@ -3854,14 +3854,13 @@ static bool lacks_colons(Parser *p, s64 i, s64 failed) {
 // - anything else: the error itself, an Ast_Error with the names the
 //   statement would have declared (declare_names); the names it starts
 //   with when a value or a type follows them, a declaration whose ':=' or
-//   ':' was forgotten (lacks_colons: `count int = 5;`, declared C's way, as
-//   the top level keeps such a name, looks_declared, or `ok true;`); each
-//   word of one written C's way (after_words: `const int n = 5;`); the
-//   names of a list one is missing from before a ':=' or a ':'; and
-//   might_declare when a name is missing so (`a, , c := f();`, `:= 5;`),
-//   or it starts with #if, whose branches might have declared anything, or
-//   is a header whose keyword, an #if maybe (p->directive_missing), was
-//   forgotten.
+//   ':' was forgotten (lacks_colons: `i 0;`, `ok true;`); each word of one
+//   written C's way, as the top level keeps them (after_words: `count int =
+//   5;`, `const int n = 5;`); the names of a list one is missing from before
+//   a ':=' or a ':'; and might_declare when a name is missing so (`a, , c :=
+//   f();`, `:= 5;`), or it starts with #if, whose branches might have declared
+//   anything, or is a header whose keyword, an #if maybe
+//   (p->directive_missing), was forgotten.
 // A name declared so has no type but the one written, and a value with no
 // type is accepted silently by every use, as after any error, so nothing
 // the broken statement caused is reported. The expression read before the
@@ -5230,7 +5229,9 @@ static bool pasted_field(Parser *p, Ast_Struct *s, s64 start) {
 // a load not in column 1 or an #if that's among them follows it, or the '}'
 // closes. Fields in column 1 aren't read again as globals, as a body's
 // would be: a field is written as a global is, so nothing tells a forgotten
-// '}' before a global from a field that wasn't indented.
+// '}' before a global from a field that wasn't indented. But a constant, or
+// a global with a value, is no field, and in column 1 after indented fields
+// it's the top level's, which resumes at it (pasted_field).
 //
 // 'union' or 'struct' where a field's name goes starts an anonymous
 // member: an Ast_Field with no name, at the keyword, whose `anonymous` is
@@ -6414,7 +6415,8 @@ static bool looks_declared(Parser *p, s64 start, bool *might_declare) {
 // that operator the declaration might have served say nothing more
 // (checker.cpp's declare_top_level); TOKEN_OPERATOR otherwise.
 // A name followed by another may be a type's (`Table t = 5;`, C's way), so
-// it's only a guess (Ast_Proc.is_guess).
+// it's only a guess (Ast_Proc.is_guess); so is one kept only for what follows
+// its parameters (`Box (T: Type) :: struct {`, parameters_on_line).
 static Ast_Proc *broken_entry(Parser *p, s64 start) {
     Token *first = &p->tokens[start];
     Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, first->pos);
@@ -6427,7 +6429,8 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
                      ? looks_declared(p, start, &broken->might_declare)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;
     if (named) broken->name = first->text;
-    broken->is_guess = named && p->tokens[start + 1].kind == TOKEN_IDENT;
+    Token_Kind after = p->tokens[start + 1].kind;
+    broken->is_guess = named && (after == TOKEN_IDENT || (after == TOKEN_LPAREN && !parameters_follow(p, start + 1)));
     return broken;
 }
 

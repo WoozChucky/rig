@@ -1217,7 +1217,8 @@ static bool is_broken_value(Ast *value) {
 // parse declares (spec 9.2), a variable, a constant or several variables
 // whose value is the error (Ast_Error), or a name among those the error
 // lists (Ast_Error.declares); or the `it` each case of a switch with no
-// type to go by declares (check_switch).
+// type to go by declares (check_switch), or the p of `P *p = null;`, C's way
+// (check_statement).
 static bool is_guess(Ast *decl) {
     if (decl->kind == AST_VAR) return ((Ast_Var *)decl)->is_guess;
     return decl->kind == AST_CONST && is_broken_value(((Ast_Const *)decl)->value);
@@ -1237,10 +1238,11 @@ static bool visible(Checker *c, String name, Position at) {
 // Declares `name` in the innermost block, from here to its end. The same
 // block may not declare a name twice; an inner block may declare one an
 // outer block (or the program) already did, hiding it. A name only guessed
-// (is_guess), a broken statement's or a switch's `it`, is never said to be
-// declared twice: one the block declared already is left to that
-// declaration, and one declared after it takes its place, so the statement
-// says one message, its own error, and nothing is wrong once it's fixed.
+// (is_guess), a broken statement's, a pointer's declared as in C or a
+// switch's `it`, is never said to be declared twice: one the block declared
+// already is left to that declaration, and one declared after it takes its
+// place, so the statement says one message, its own error, and nothing is
+// wrong once it's fixed.
 // In editor mode a declaration the block takes is kept, with its scope's
 // owner (Ast_File.kept_declarations, push_scope), and a guess one takes the
 // place of is no longer kept: the block no longer holds it.
@@ -3889,19 +3891,30 @@ Ast *pointer_declared_as_in_c(Ast *statement) {
     return name->kind == AST_NAME ? name : nullptr;
 }
 
+// Declares `guess`, a name a statement not written as a declaration would
+// have declared, but not over one visible there already, nor a built-in
+// type's, which `int count = 5;` holds too and which is never the one meant.
+static void declare_guess(Checker *c, Ast_Var *guess) {
+    if (!type_from_name(guess->name) && !visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
+}
+
 static void check_statement(Checker *c, Ast *statement) {
     // `Player *p = null;`: "'Player' is a type, not a value" at the type, and
-    // p is declared as a broken statement's name is (AST_ERROR, below).
+    // p is declared as a broken statement's name is (AST_ERROR, below). When
+    // Player's own declaration failed, whatever it was, the product is checked
+    // as any is, which says that p is unknown, and p is declared after it.
     if (Ast *name = pointer_declared_as_in_c(statement)) {
         Ast *product = statement->kind == AST_ASSIGN ? ((Ast_Assign *)statement)->targets[0] : statement;
         Ast *type = ((Ast_Binary *)product)->left;
-        if (expr_names_type(c, type)) {
-            check_expression(c, type);  // not check_value, which takes one in a #modify block
+        bool is_type = expr_names_type(c, type);
+        Ast *decl = is_type ? nullptr : check_named_decl(c, type);
+        if (is_type || (decl && is_broken_entry(decl))) {
+            check_expression(c, is_type ? type : product);  // not check_value, which takes a type in a #modify block
             if (statement->kind == AST_ASSIGN) check_value(c, ((Ast_Assign *)statement)->value);
             Ast_Var *guess = ast_new<Ast_Var>(c->arena, AST_VAR, name->pos);
             guess->name = ((Ast_Name *)name)->name;
             guess->is_guess = true;
-            if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
+            declare_guess(c, guess);
             return;
         }
     }
@@ -3940,10 +3953,7 @@ static void check_statement(Checker *c, Ast *statement) {
         // (Ast_Error.might_declare), any name may have been declared, as
         // after an #if whose condition failed (check_if_directive).
         Ast_Error *error = (Ast_Error *)statement;
-        for (s64 i = 0; i < error->declares.count; i++) {
-            Ast_Var *guess = error->declares[i];
-            if (!visible(c, guess->name, guess->pos)) declare(c, guess->name, guess);
-        }
+        for (s64 i = 0; i < error->declares.count; i++) declare_guess(c, error->declares[i]);
         if (error->might_declare) lose_a_local(c, {});
         break;
     }
@@ -6259,7 +6269,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     // no name: an operator declares none. Each goes where its visibility
     // puts it, as a whole declaration would; one that may be a type's
     // (`Table t = 5;`), a guess, hides no import's from there
-    // (check_top_level_name).
+    // (check_top_level_name), and a guess of a built-in type's name (`int
+    // count = 5;`) is never the one meant, so it isn't declared.
     bool lost_a_name = false;
     for (s64 i = 0; i < declarations.count; i++) {
         if (declarations[i]->kind != AST_PROC) continue;
@@ -6269,7 +6280,7 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         s32 scope = check_scope_of(c, file);
         if (scope == 0 && (!proc->name.count || proc->might_declare)) lost_a_name = true;
         if (!proc->name.count) continue;
-        if (table_get(&c->predeclared, proc->name)) continue;
+        if (table_get(&c->predeclared, proc->name) || (proc->is_guess && type_from_name(proc->name))) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
         if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;
         put_top_level(c, proc, proc->name, scope, proc->visibility);
