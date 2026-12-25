@@ -63,7 +63,7 @@
    - "More" with one mistake is the real errors now shown. Two of the 715 also have a new syntax error: a stray `}` in a condition (`else if m && } n < 3`), and a `for` in the place of a `case`.
    - With two mistakes, 65 of the 30,000 have more syntax errors than on main. Of 40 of them read, about 30 only show the second mistake, which main hid. The others add errors that main too gives for that second mistake alone.
    - 25,000 generated programs cut short at a random place gave no crash. `--names` accepted the ranges of the 5,000 of them it was asked about.
-   - The final code, with more of these issues' mistakes among the inputs: of 40,000 generated programs with one mistake, 3,488 show fewer errors, 1,141 more and 289 (0.7%) lose a real one; of 24,000 with two, 3,757, 1,223 and 351 (1.5%). All 427 losses in 68,000 inputs with one mistake were classified: Limits has them, but for 2 that also lack another brace and 1 in a program whose `}`s are indented as its statements.
+   - The final code, with more of these issues' mistakes among the inputs: of 40,000 generated programs with one mistake, 3,488 show fewer errors, 1,141 more and 289 (0.7%) lose a real one; of 24,000 with two, 3,757, 1,223 and 351 (1.5%). All 427 losses in 68,000 inputs with one mistake were classified: Limits has them, but for 1 that also lacks another brace.
 
 7. **Every `.rig` file in the repository** gives the same output with `rig check` and with the untrusted `rig lsp-check`, but for `tests/errors/body_recovery_braces.rig`: the same errors, and more names and scopes in its index, as blocks main skipped are read.
 8. **Time**, `rig check` in seconds, release build, median of 3:
@@ -134,7 +134,7 @@
 - **A header that goes on after the line it failed on, or with a `(` or a literal's `{` left open,** has its block skipped, as on main. One that failed on its last line has it read.
 - **A type with two declarations**, one in column 1 and another anywhere, or one before a line of its own in column 1 (a statement of the pasted procedure's, not indented), gives a second error at its `}`, as on main.
 - **An `if` with no braces at all that an `else` follows** has its blocks skipped, as on main. With a statement before its condition too (`if x := f(); x > 0`, `g(x);`, `else`, `h();`) main read them, among its false errors, and showed real errors there.
-- **A `}` indented as the block's statements are** (Whitesmiths' or Ratliff's style): after a header with neither brace, the `}` of the block around is at the header's column and is taken for its own. An `else` or a declaration after it is then a second error. Main gave one there, or two when the header has a `;`.
+- **A `}` indented as the block's statements are** (Whitesmiths' or Ratliff's style): after a header with neither brace, the `}` of the block around is at the header's column and is taken for its own. An `else` or a declaration after it is then a second error, or the body lacks its `}`, which hides real errors (2 of 68,000). Main took it so too, with one error before an `else`, but not after a header with a `;`, where it gave two.
 
 ## Review Focus
 
