@@ -67,7 +67,7 @@ Main is now at 89e2b0eb. #435, the one change since, touches `src/check_run.cpp`
 
 ## Limits
 
-- **An alias that a top-level `#if` declares can't decide another**, when the condition needs the enum's size, range or members: `'Word' is declared in a top-level #if, so it can't decide another top-level #if`. It is spec 4.9's rule, and what a struct's field of that type gives. When the alias is in a file that a later branch loads, the message is `unknown type 'Word'`, as for a field. Main accepted these programs, with an `int`.
+- **An alias that a top-level `#if` declares can't decide another**, when the condition needs the enum's size, range or members: `'Word' is declared in a top-level #if, so it can't decide another top-level #if`. It is spec 4.9's rule, and what a struct's field of that type gives. When the alias is in a file that a later branch loads, the message is `unknown type 'Word'`, as for a field. Main at 89e2b0eb refuses these programs already.
 - **A condition may settle an enum by a plain import's `Byte` that its own branch then hides with the program's `Byte`.** The enum keeps the import's, as a struct's field does today. By spec 4.9 that condition should be an error. That is main's bug, for structs and constants alike, and isn't fixed here.
 
 ## Review Focus
