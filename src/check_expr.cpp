@@ -2873,12 +2873,13 @@ static u64 fold_float(Token_Kind op, f64 left, f64 right, Type *t) {
 // << and >> (spec 6.4). The result has the left operand's type: no
 // promotion, and the right operand, the amount, may be any integer type.
 // An untyped left operand stays untyped when the amount is a constant too
-// (the whole shift is then a constant), and is an int otherwise. The amount
-// is masked to the left operand's width (an untyped one's is 64), at run
-// time and here alike: x << 33 on an s32 shifts by 1.
+// (the whole shift is then a constant), or one with no value
+// (has_failed_run), and is an int otherwise. The amount is masked to the
+// left operand's width (an untyped one's is 64), at run time and here
+// alike: x << 33 on an s32 shifts by 1.
 static Type *check_shift(Checker *c, Ast_Binary *b, Type *left) {
     Type *t = left;
-    if (type_is_untyped(left) && !b->right->is_constant) {
+    if (type_is_untyped(left) && !b->right->is_constant && !has_failed_run(b->right)) {
         check_convert(c, b->left, &type_int);
         t = &type_int;
     }

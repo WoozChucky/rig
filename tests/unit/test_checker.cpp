@@ -12919,6 +12919,19 @@ TEST(an_alias_of_a_broken_declaration_is_a_type) {
     arena_free(&a);
 }
 
+TEST(a_shift_by_a_failed_run_takes_the_type_it_meets) {
+    // 1 << n of a constant n takes the type it meets. A #run that failed is
+    // a constant all the same, only its value isn't known.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "bad :: () -> int { x: int = \"s\"; return x; }\n"
+                           "x: u8 = 1 << #run bad();\n"
+                           "main :: () { n := 1; y: u8 = 1 << n; }\n"),
+              "1:29: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "3:30: a value of type 'int' doesn't convert to 'u8' implicitly\n");
+    arena_free(&a);
+}
+
 TEST(literals_name_a_structs_own_fields) {
     // By name or in order, a literal gives the struct's own fields, the
     // using one taking its struct; a name reached through it is refused,
@@ -21754,6 +21767,20 @@ TEST(no_compile_time_code_constant_run) {
     Ast_Run *run = (Ast_Run *)n->value;
     CHECK(run->is_constant);
     CHECK(run->value != nullptr);
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_shift) {
+    // 1 << #run f() is a constant of the type it meets, an amount that never
+    // ran too: a valid program has no error. A variable's amount is no
+    // constant, so the 1 is an int.
+    Arena a = arena_make();
+    const char *text = "f :: () -> int { return 5; }\n"
+                       "x: u8 = 1 << #run f();\n"
+                       "main :: () { y: u8 = 1 << #run f(); n := 1; z: u8 = 1 << n; }\n";
+    const char *errors = "3:53: a value of type 'int' doesn't convert to 'u8' implicitly\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), errors);
+    CHECK_STR(check_with_preload(&a, text), errors);
     arena_free(&a);
 }
 
