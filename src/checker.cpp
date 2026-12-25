@@ -111,9 +111,10 @@ static void report_variadic_refused(Checker *c, Type *view, Position dots, const
                why);
 }
 
-// Whether struct t's layout is worked out, so its size is known: false
-// while it's under way or its turn hasn't come, and for one whose layout
-// failed (said), which has no size to know.
+// Whether struct t's layout is worked out, so its size is there to read,
+// though a mistake may hide part of it (check_size_known): false while it's
+// under way or its turn hasn't come, and for one whose layout failed
+// (said), which has no size.
 static bool layout_known(Type *t) {
     Ast_Struct *s = t->decl;
     return !s || (s->resolve == RESOLVE_DONE && s->declared == t);
@@ -2230,8 +2231,10 @@ static bool holds_pointer_or_view(Ast_Type *written) {
 // its element's alignment. Nothing behind a pointer, in a view or in a
 // resizable array is looked at, so no struct is laid out here. An array's
 // count is checked (array_count), and kept for the type; one that's wrong,
-// or makes the array too big, takes no room (the type, made later, says
-// it's too big): false, the size not known.
+// said, takes no room: false, the size not known. One that makes the array
+// too big takes none either, but true, as nothing is said yet: the type,
+// made later, says it's too big, or, when what the array holds has a
+// mistake, only that, which an #if on a size not known would hide.
 static bool late_layout(Checker *c, Ast_Type *written, s64 *size, s32 *align) {
     if (written->kind != AST_TYPE_ARRAY) {
         RIG_ASSERT(written->kind == AST_TYPE_POINTER || written->kind == AST_TYPE_VIEW ||
@@ -2248,7 +2251,7 @@ static bool late_layout(Checker *c, Ast_Type *written, s64 *size, s32 *align) {
     // Dividing, as check_array_type does, so the check can't overflow.
     if (!counted || (*size && count > (u64)(TYPE_MAX_SIZE / *size))) {
         *size = 0;
-        return false;
+        return counted;
     }
     *size *= (s64)count;
     return true;
@@ -6173,7 +6176,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     array_free(&named);
     // The struct instances a decider made, in the order it made them, so
     // each one's arguments are named again before it: named again too. One
-    // the decider found in a circle has no type to name.
+    // whose layout the decider found wrong (a circle, too big:
+    // resolve_struct) has no type to name.
     for (s64 i = 0; report && i < c->file->struct_instances.count; i++) {
         Ast_Instance *inst = c->file->struct_instances[i];
         if (!inst->structure->declared) continue;

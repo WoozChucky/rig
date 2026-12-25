@@ -12929,7 +12929,6 @@ TEST(a_size_a_mistake_hides_is_unknown) {
         {"S :: struct { b: void; }", "1:18: 'void' is only a pointer's target, as in *void\n"},
         {"S :: struct { b: [nope]int; }", "1:19: unknown identifier 'nope'\n"},
         {"S :: struct { b: [nope]*int; }", "1:19: unknown identifier 'nope'\n"},
-        {"S :: struct { b: [2][1 << 39]*u8; }", "1:21: '[549755813888]*u8' is too big\n"},
         {"S :: struct { b: B; } B :: struct { b: B; }",
          "1:23: 'B' contains itself; it can hold a pointer to itself, *B\n"},
         {"S :: struct { b: E; } E :: enum Gone { A; }", "1:33: unknown type 'Gone'\n"},
@@ -12941,6 +12940,7 @@ TEST(a_size_a_mistake_hides_is_unknown) {
         {"S :: union #tagged Gone { b: int; }", "1:20: unknown type 'Gone'\n"},
         {"S :: union #tagged float32 { b: int; }",
          "1:20: a tagged union's tag must be an integer type, not 'float32'\n"},
+        {"S :: union #tagged u8 { b: Gone; }", "1:28: unknown type 'Gone'\n"},
         {"S :: struct { n: int; union { b: Gone; }; }", "1:34: unknown type 'Gone'\n"},
         {"Box :: struct (T: Type) { b: T; } B :: struct { x: Gone; } S :: Box(B);", "1:52: unknown type 'Gone'\n"},
         {"B :: struct { x: Gone; } H :: [3]B; S :: struct { n: int; h: H; }", "1:18: unknown type 'Gone'\n"},
@@ -13031,6 +13031,34 @@ TEST(a_size_says_what_its_enums_type_got_wrong) {
     arena_free(&a);
 }
 
+TEST(a_late_fields_array_too_big_hides_no_mistake) {
+    // A late field's array that is only too big takes no room, and the size
+    // is known, or an #if on it would hide the names in the array's type:
+    // the type is then never made, so nothing says that it's too big, and
+    // the program would have no error at all.
+    static const char *const programs[][2] = {
+        {"S :: struct { b: [1 << 39]*Gone; }", "1:28: unknown type 'Gone'\n"},
+        {"S :: struct { b: [1 << 39]*[nope]int; }", "1:29: unknown identifier 'nope'\n"},
+        {"S :: struct { b: [2][1 << 39]*Gone; }", "1:31: unknown type 'Gone'\n"},
+        {"S :: struct { b: [1 << 39](x: Gone) -> int; }", "1:31: unknown type 'Gone'\n"},
+        {"B :: struct { b: [1 << 39][]Gone; } S :: struct { b: B; }", "1:29: unknown type 'Gone'\n"},
+        {"S :: struct { b: [2][1 << 39]*u8; }", "1:21: '[549755813888]*u8' is too big\n"},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof programs / sizeof *programs); i++) {
+        CHECK_STR(check_loaded(&a,
+                               string_cstr(&a, string_printf(&a,
+                               "%s\n"
+                               "N :: size_of(S);\n"
+                               "#if N > 0 { yes :: () {} }\n"
+                               "main :: () { }\n",
+                               programs[i][0])),
+                               SYSTEM_WINDOWS),
+                  programs[i][1]);
+    }
+    arena_free(&a);
+}
+
 TEST(a_size_over_an_alias_is_known) {
     // An alias of an integer type is no mistake after enum, so nothing is
     // silent for want of the enum's size: the #run has a value, 3, and an
@@ -13048,9 +13076,10 @@ TEST(a_size_over_an_alias_is_known) {
     arena_free(&a);
 }
 
-TEST(an_if_reaches_an_instance_in_a_circle) {
-    // The instance has no type once the #if's condition finds the circle,
-    // so there's nothing of it to name when the program is checked.
+TEST(an_if_reaches_an_instance_with_no_type) {
+    // The instance has no type once the #if's condition finds the circle, or
+    // that it's too big, so there's nothing of it to name when the program
+    // is checked.
     Arena a = arena_make();
     CHECK_STR(check_loaded(&a,
                            "Box :: struct (T: Type) { v: T; }\n"
@@ -13069,6 +13098,12 @@ TEST(an_if_reaches_an_instance_in_a_circle) {
                            "main :: () { yes(); }\n",
                            SYSTEM_WINDOWS),
               "2:1: 'S' is defined in terms of itself\n");
+    CHECK_STR(check_loaded(&a,
+                           "Box :: struct (T: Type) { v: [1 << 37]T; w: [1 << 37]T; }\n"
+                           "#if size_of(Box(int)) > 0 { yes :: () {} }\n"
+                           "main :: () { yes(); }\n",
+                           SYSTEM_WINDOWS),
+              "1:1: 'Box(int)' is too big\n");
     arena_free(&a);
 }
 
@@ -22146,6 +22181,21 @@ TEST(no_compile_time_code_shift) {
              "3:44: a value of type 'int' doesn't convert to 'Look' implicitly\n";
     CHECK_STR(check_without_compile_time_code(&a, text), errors);
     CHECK_STR(check_with_preload(&a, text), errors);
+    arena_free(&a);
+}
+
+TEST(no_compile_time_code_size) {
+    // A struct whose field's count is a #run's that never ran has a size not
+    // known, so nothing needs it to be more than 0: a valid program has no
+    // error.
+    Arena a = arena_make();
+    const char *text = "count :: () -> int { return 3; }\n"
+                       "S :: struct { b: [#run count()]int; }\n"
+                       "x := 10 / size_of(S);\n"
+                       "send :: (s: S) #foreign libc;\n"
+                       "main :: () { p: *S; n := p - p; }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
     arena_free(&a);
 }
 

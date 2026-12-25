@@ -488,12 +488,12 @@ bool check_c_sizes(Checker *c, bool finish);
 bool check_layout(Checker *c, Type *t);
 
 // Whether t's size, an array's elements' too, is known (Type.size_unknown).
-// When it isn't, the mistake that hides it is said by then, or surely will
-// be, so what needs the size says nothing. An enum's, in the type after its
-// keyword, is looked for here, and said, if it wasn't yet, as an enum has
-// its Type before that's looked at (declare_top_level). A late field's
-// array that is too big is said once the field's type is made
-// (resolve_late_fields).
+// When it isn't, the mistake that hides it is said by then, so what needs
+// the size says nothing. An enum's, in the type after its keyword, is
+// looked for here, and said, if it wasn't yet, as an enum has its Type
+// before that's looked at (declare_top_level). Only where a #run in a
+// field's count never ran (has_failed_run), as in a check that runs no
+// compile-time code, is there no mistake, and nothing said.
 bool check_size_known(Checker *c, Type *t);
 
 // check_layout, for the code a #run reaches (check_run.cpp's walk), which

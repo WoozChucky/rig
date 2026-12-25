@@ -100,12 +100,13 @@
 - **`l: Look = size_of(S)` where `S` holds nothing but the broken field** is an error, though main took its wrong size, 0, for the empty set. It stays one once the field is right, unless the size is then really 0.
 - **A `#run` that doesn't run says none of its own failures.** Main ran it over the wrong layout.
 - **`while size_of(S) > 0 { }` at the end of a procedure** isn't known to go on forever, so `'f' must return a value on every path` is added. On main the same line gives it or not by whatever the wrong size was. Taking an unknown condition for a `true` one would hide it for `while i < size_of(S)`, a far likelier loop. The generated programs don't have this one.
+- **A late field's array that is only too big** (`[2][1 << 39]*u8`) takes no room, as on main, and the size counts as known, so what it decides is still said (`division by zero`, a name of the `#if`'s other branch). Nothing has said that it's too big when the size is first read, and nothing ever will when what the array holds has a mistake (`[1 << 39]*Gone`): an unknown size would then hide that one behind an `#if`, and the program would have no error.
 - **A count of 0 of an unknown type**, `[0]S`, is said to be unknown too, though it is 0 bytes.
 - **An enum's type counts in the levels of what holds the enum** (`MAX_DEPTH`, 1000), as it's resolved where the size is first read, not in the enum's own turn. So a valid program with 600 structs each holding the next, the last an enum over an alias 500 aliases deep, is now `nested too deeply`. Starting the levels again there would weaken what keeps the stack from running out.
 
 ## Review Focus
 
-1. **No build with no error.** `size_unknown` may be read silently only when its mistake is said, or surely will be whatever else goes wrong. A struct's is said by the layout that sets it, an enum's by `check_enum_type`. Look for another type whose size is guessed before its mistake is said, above all while the top-level `#if`s are decided, where silence hides unknown names. `a_size_says_what_its_enums_type_got_wrong` and `a_size_over_an_alias_is_known` hold what was found.
+1. **No build with no error.** `size_unknown` may be read silently only when its mistake is said, not when it's only to be: another mistake may keep it from being said. A struct's is said by the layout that sets it, an enum's by `check_enum_type`. Look for another type whose size is guessed before its mistake is said, above all while the top-level `#if`s are decided, where silence hides unknown names. `a_size_says_what_its_enums_type_got_wrong`, `a_size_over_an_alias_is_known` and `a_late_fields_array_too_big_hides_no_mistake` hold what was found.
 2. **`check_enum_type` leaves the scopes it's called from.** It may be called from a body that has a local of the same name as the enum's type.
 3. **A type kept from deciding to checking.** A top-level `#if`'s types are laid out once and kept, so `size_unknown` must be right the first time. An array has none: its element's is asked for each time, so when the array was made doesn't matter.
 4. **C's classifier asserts a size over 0.** Main's error about size 0 kept it from being reached; now `walk_type` does. A `#run` with an `S` in a `#c_call` or a foreign signature, as a value, a field, a global, a result, or in `type_info`, was tried in 57 programs.
@@ -190,7 +191,6 @@ TEST(a_size_a_mistake_hides_is_unknown) {
         {"S :: struct { b: void; }", "1:18: 'void' is only a pointer's target, as in *void\n"},
         {"S :: struct { b: [nope]int; }", "1:19: unknown identifier 'nope'\n"},
         {"S :: struct { b: [nope]*int; }", "1:19: unknown identifier 'nope'\n"},
-        {"S :: struct { b: [2][1 << 39]*u8; }", "1:21: '[549755813888]*u8' is too big\n"},
         {"S :: struct { b: B; } B :: struct { b: B; }",
          "1:23: 'B' contains itself; it can hold a pointer to itself, *B\n"},
         {"S :: struct { b: E; } E :: enum Gone { A; }", "1:33: unknown type 'Gone'\n"},
@@ -426,7 +426,7 @@ bool type_is_empty(Type *t) {
 ```
 
 - [ ] **Step 4: The layout**, `checker.cpp`:
-  - `late_layout` returns whether the size is known: `true` for what has a size of its own, and for an array:
+  - `late_layout` returns whether the size is known: `true` for what has a size of its own, and for an array whose counts are right, one too big included (Limits):
 
 ```cpp
     u64 count = 0;
@@ -435,7 +435,7 @@ bool type_is_empty(Type *t) {
     // Dividing, as check_array_type does, so the check can't overflow.
     if (!counted || (*size && count > (u64)(TYPE_MAX_SIZE / *size))) {
         *size = 0;
-        return false;
+        return counted;
     }
     *size *= (s64)count;
     return true;
