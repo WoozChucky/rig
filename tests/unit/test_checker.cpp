@@ -12547,6 +12547,17 @@ TEST(a_using_field_of_unknown_type_may_have_any_name) {
               "1:17: expected ':', found identifier 'int'\n"
               "5:45: a value of type 'string' doesn't convert to 'int' implicitly\n"
               "5:64: 'Kept(K)' has no field 'x'\n");
+    // One pointer to a broken type, an instance of one, or a pointer to that
+    // may have any field too.
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "L :: struct (T: Type) { a int; }\n"
+                           "S1 :: struct { using a: *A; }\n"
+                           "S2 :: struct { using a: L(int); }\n"
+                           "S3 :: struct { using a: *L(int); }\n"
+                           "main :: () { s1: S1; s1.x = 1; s2: S2; s2.x = 1; s3: S3; s3.x = 1; }\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "2:27: expected ':', found identifier 'int'\n");
     // A type using never takes, whatever Gone is, may not: an array, a view,
     // a procedure type, a pointer to a pointer or void.
     CHECK_STR(check_source(&a,
@@ -12605,6 +12616,16 @@ TEST(a_using_field_of_unknown_type_may_have_any_name) {
                            "f :: () -> int { s: *S; s.x = 1; return 1; }\n"
                            "main :: () {}\n"),
               "1:20: expected ':', found identifier 'int'\n");
+    // A field whose type the walk itself makes there, and using doesn't
+    // take, is an ordinary one: it holds no name.
+    CHECK_STR(check_source(&a,
+                           "Gone :: struct { x int; }\n"
+                           "P :: struct { using a: **Gone; }\n"
+                           "U :: struct { a: [#run f()]int; }\n"
+                           "f :: () -> int { p: P; p.x = 1; return 1; }\n"
+                           "main :: () {}\n"),
+              "1:20: expected ':', found identifier 'int'\n"
+              "4:26: 'P' has no field 'x'\n");
     arena_free(&a);
 }
 
@@ -12634,6 +12655,17 @@ TEST(a_using_parameter_of_unknown_type_may_have_any_name) {
               "7:28: unknown identifier 'x'\n"
               "8:28: unknown identifier 'x'\n"
               "9:11: unknown identifier 'x'\n");
+    // So may one pointer to a broken type, an instance of one, or a pointer
+    // to that.
+    CHECK_STR(check_source(&a,
+                           "A :: struct { a int; }\n"
+                           "L :: struct (T: Type) { a int; }\n"
+                           "f :: (using p: *A) { x = 1; }\n"
+                           "g :: (using p: L(int)) { x = 1; }\n"
+                           "h :: (using p: *L(int)) { x = 1; }\n"
+                           "main :: () {}\n"),
+              "1:17: expected ':', found identifier 'int'\n"
+              "2:27: expected ':', found identifier 'int'\n");
     // One whose type using never takes has no fields to name, whatever A is.
     CHECK_STR(check_source(&a,
                            "A :: struct { a int; }\n"
@@ -12713,6 +12745,38 @@ TEST(a_pointer_may_convert_through_a_using_of_unknown_type) {
                            "main :: () {}\n"),
               "4:43: a value of type '*S' doesn't convert to '*Base' implicitly\n"
               "4:50: a value of type '*U' doesn't convert to '*Base' implicitly\n");
+    // Nor through a field refused for its name, which its struct doesn't
+    // hold.
+    CHECK_STR(check_source(&a,
+                           "Gone :: struct { x int; }\n"
+                           "Base :: struct { id: int; }\n"
+                           "P :: struct { a: int; using a: Gone; }\n"
+                           "f :: (b: *Base) {}\n"
+                           "main :: () { p: *P; f(p); }\n"),
+              "1:20: expected ':', found identifier 'int'\n"
+              "3:29: 'a' is already declared at test.rig:3:15\n"
+              "5:23: argument 1 of 'f' has type '*P', which can't be converted to '*Base'\n");
+    // A #run doesn't run a body with a pointer not converted, assigned, given
+    // to a call or one of several results: the count it gives is unknown, so
+    // y's array says nothing.
+    const char *bodies[] = {
+        "f :: () -> int { p: *P; b: *Base; b = p; return 2; }\n",
+        "f :: () -> int { p: *P; return take(p); }\n",
+        "f :: () -> int { b: *Base; n: int; b, n = two(); return n; }\n",
+    };
+    for (const char *body : bodies) {
+        CHECK_STR(check_source(&a, string_cstr(&a, string_printf(&a,
+                                                                 "Gone :: struct { x int; }\n"
+                                                                 "Base :: struct { id: int; }\n"
+                                                                 "Mid :: struct { using gone: Gone; k: int; }\n"
+                                                                 "P :: struct { using mid: Mid; n: int; }\n"
+                                                                 "take :: (b: *Base) -> int { return 2; }\n"
+                                                                 "two :: () -> (*P, int) { return null, 2; }\n"
+                                                                 "%s"
+                                                                 "main :: () { x: [#run f()]int; y: [7]int = x; }\n",
+                                                                 body))),
+                  "1:20: expected ':', found identifier 'int'\n");
+    }
     arena_free(&a);
 }
 

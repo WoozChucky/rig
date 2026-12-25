@@ -1,0 +1,6 @@
+tests/errors/broken_type_alias.rig:6:7: error: expected ':', found identifier 'int'
+        x int;
+          ^
+tests/errors/broken_type_alias.rig:16:8: error: 'Count' is not a type
+        c: Count;
+           ^

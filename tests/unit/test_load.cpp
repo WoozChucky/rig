@@ -1496,11 +1496,12 @@ TEST(load_failure_loses_a_scopes_file) {
     // The scope that lacks declarations of its own says so too
     // (Ast_Scope.lost_a_file): the program's, or a module's, whose #load
     // failed, or was no #load the loader could follow, or was skipped with a
-    // broken statement or header, or whose #if's condition failed, was given
-    // up or has a branch never closed, or whose block comment is never
-    // closed; each of two that name one unreadable file. A failed #import,
-    // or one the parser lost, leaves its scope whole, the module's names
-    // being its own.
+    // broken statement, header or declaration, or stray tokens, or whose
+    // #if's condition failed, was given up or has a branch never closed, or
+    // whose block comment is never closed; each of two that name one
+    // unreadable file, but only the later of two that load one file. A
+    // failed #import, or one the parser lost, leaves its scope whole, the
+    // module's names being its own.
     Arena a = arena_make();
     String dir = load_test_directory(&a, "load_failure_loses_a_scopes_file");
     Module_Places places = test_places(&a, dir);
@@ -1508,6 +1509,8 @@ TEST(load_failure_loses_a_scopes_file) {
     write_module(&a, places.places[0], "Lacks", "#load \"gone.rig\";\n");
     write_module(&a, places.places[0], "Undecided", "#if nope { x :: 1; }\n");
     write_module(&a, places.places[0], "Comment", "x :: 1;\n/* y :: 1;\n");
+    write_module(&a, places.places[0], "Shares", "#load \"shared.rig\";\n");
+    write_source(&a, dir, "first/Shares/shared.rig", "shared :: 1;\n");
     struct Case {
         const char *text;
         bool lost;     // the program's scope
@@ -1524,6 +1527,9 @@ TEST(load_failure_loses_a_scopes_file) {
         {"#import \"Whole\";\n#if true {\n    A :: 1;\nelse {\n    B :: 2;\n}\n", true, false},
         {"#import \"Whole\";\nf :: () { if x y #load \"a.rig\"; { } }\n", true, false},
         {"#import \"Whole\";\nf :: () { x = = #load \"a.rig\"; }\n", true, false},
+        {"#import \"Whole\";\nx y #load \"gone.rig\";\n", true, false},
+        {"#import \"Whole\";\nf :: () { }\n} ) #load \"gone.rig\"; x :: 1;\n", true, false},
+        {"#import \"Whole\";\n#load;\nf :: () {\nA :: 5;\nB :: 6;\ng :: () { }\n", true, false},
         {"#import \"Whole\";\nf :: () { x = = #import \"Nope\"; }\n", false, false},
         {"#import \"Whole\";\n#import \"Nope\";\n", false, false},
         {"#import \"Whole\";\n#load \"gone.rig\";\n", true, false},
@@ -1533,6 +1539,7 @@ TEST(load_failure_loses_a_scopes_file) {
         {"#import \"Undecided\";\n", false, true},
         {"#import \"Comment\";\n", false, true},
         {"#import \"Lacks\";\n#load \"first/Lacks/gone.rig\";\n", true, true},
+        {"#import \"Shares\";\n#load \"first/Shares/shared.rig\";\n", false, true},
     };
     for (s64 i = 0; i < (s64)(sizeof cases / sizeof cases[0]); i++) {
         Diagnostics d = {};
@@ -4239,7 +4246,7 @@ TEST(module_find_for_a_library) {
                         str("#load \"modules/utf8/module.rig\";\nmain :: () {}\n"), &options);
     CHECK_STR(messages(&a, &d), "1:7: 'utf8' is json's dependency, not this program's; rig get https://x/utf8@v1 to "
                                 "use it directly\n");
-    CHECK(tree->lost_a_file);
+    CHECK(tree->lost_a_file && tree->scopes[0].lost_a_file);
     CHECK_EQ(d.files.count, 1);
     diag_free(&d);
     arena_free(&a);
