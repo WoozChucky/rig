@@ -1125,12 +1125,13 @@ static bool after_a_name(Token_Kind after) {
 
 // Whether token `i` is the keyword 'operator' starting an operator's
 // declaration (spec 7.13), `operator + :: (`: followed by anything but what
-// follows a name (after_a_name). The recovery takes one wherever it takes
-// a procedure's declaration, IDENT '::' '(' ..., as the place a declaration
-// starts.
+// follows a name (after_a_name), or a '{', which no operator is (`#if A
+// operator {`). The recovery takes one wherever it takes a procedure's
+// declaration, IDENT '::' '(' ..., as the place a declaration starts.
 static bool operator_at(Parser *p, s64 i) {
     if (i >= p->tokens.count || p->tokens[i].kind != TOKEN_OPERATOR) return false;
-    return !after_a_name(p->tokens[i + 1].kind);  // a token follows: the last is TOKEN_EOF
+    Token_Kind after = p->tokens[i + 1].kind;  // a token follows: the last is TOKEN_EOF
+    return !after_a_name(after) && after != TOKEN_LBRACE;
 }
 
 // "'operator' is a keyword; it starts an operator's declaration, as in

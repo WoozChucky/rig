@@ -7732,6 +7732,21 @@ TEST(body_recovery_reads_the_block_after_an_init_statement) {
     arena_free(&a);
 }
 
+TEST(top_level_if_with_a_broken_condition_and_its_brace) {
+    // The '{' of a top-level #if's branch begins the next line even with a
+    // '(' left open in the condition, and no operator's declaration has a
+    // '{' after 'operator' (issue #414): the #if is given up whole.
+    Arena a = arena_make();
+    String errors;
+    String dump = parse_src(&a, "#if x := f(1\n{\n    f :: () { }\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "1:7: expected '{', found ':='\n");
+    CHECK_STR(dump, "(broken)\n(proc h (params) (block))\n");
+    dump = parse_src(&a, "#if A operator {\n    f :: () { }\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "1:7: expected '{', found 'operator'\n");
+    CHECK_STR(dump, "(broken)\n(proc h (params) (block))\n");
+    arena_free(&a);
+}
+
 TEST(body_recovery_finds_the_block_of_a_header_missing_its_brace) {
     // A header whose '{' is missing, nothing after it on its line, takes the
     // lines right of it as its block, up to a '}' at its column, so that '}'
