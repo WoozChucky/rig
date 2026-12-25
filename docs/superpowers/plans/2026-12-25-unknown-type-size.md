@@ -616,4 +616,4 @@ Label: `bug`.
 1. **No open choices.** The one fact on the type (Decision 1) stands.
 2. **The untyped shift by a `#run` that didn't run** (Task 1) stays in this change: `1 << size_of(S)` needs it, and it takes a false error off a valid program in the editor.
 3. **Found on main and filed apart:** an alias of a constant gives an error at every use as a type (#430), and a field declared twice makes a literal of the struct an error too (#431).
-4. **Found on main, left alone and not filed yet:** an enum over an alias of an integer type is over `int` (Fact 11), where spec 3.18 and 3.22 make it the alias's type: `size_of(E)` of an `enum Byte` is 8, and a member may be 300. Mending it changes what valid programs do, so it isn't this change's.
+4. **Found on main, left alone and filed as #434:** an enum over an alias of an integer type is over `int` (Fact 11), where spec 3.18 and 3.22 make it the alias's type: `size_of(E)` of an `enum Byte` is 8, and a member may be 300. Mending it changes what valid programs do, so it isn't this change's.
