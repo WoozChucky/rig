@@ -1144,6 +1144,8 @@ TEST(a_broken_global_keeps_its_name) {
     CHECK_STR(dump, "(proc main (params) (block))\n");
     CHECK_STR(check_source(&a, "export main :: () { export(); }\n"),
               "1:8: expected '::', found identifier 'main'\n1:21: unknown identifier 'export'\n");
+    // Several names in front of it are a list, or a mistake nobody can tell.
+    CHECK_STR(check_source(&a, "a, b, main :: () { a(); }\n"), "1:2: expected '::', found ','\n");
     list = toks("IDENT:foo + IDENT:bar :: ( ) { }");
     list->tokens[1].kind = TOKEN_ERROR;
     file = parse(list->tokens, &a, &list->diag);
@@ -7768,6 +7770,10 @@ TEST(a_declaration_in_column_1_inside_a_type) {
     String dump = parse_src(&a, "S :: struct {\n    a: int;\nf :: () { g(); }\n    b: int;\n}\nh :: () { }\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
     CHECK_STR(dump, "(broken S)\n(proc f (params) (block (call g)))\n(proc h (params) (block))\n");
+    // The declaration's braces on lines of their own don't end the search.
+    dump = parse_src(&a, "S :: struct {\n    a: int;\nf :: ()\n{\n    g();\n}\n    b: int;\n}\nh :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'f'\n");
+    CHECK_STR(dump, "(broken S)\n(proc f (params) (block (call g)))\n(proc h (params) (block))\n");
     dump = parse_src(&a, "#if A {\n    E :: enum {\n        X;\n#run g();\n        Y;\n    }\n    h :: () { }\n}\n", &errors);
     CHECK_STR(errors, "4:1: expected '}', found directive\n");
     CHECK_STR(dump, "(#if (name A) (block (broken E) (run (call g)) (proc h (params) (block))))\n");
@@ -8399,6 +8405,21 @@ TEST(body_recovery_gives_up_an_ifs_elses) {
         {"if n >\n        g();\n    else if n\n        h();\n    else\n        g();\n    b := 3;",
          "(block (error) (var b _ (int 3)))",
          "3:12: expected '{', found ';'\n"},
+        // An arm with a mistake of its own still says it, but not a third whose
+        // '{' is missing too.
+        {"if n > 2\n        g();\n    } else n > 1 {\n        h();\n    }\n    b := 3;",
+         "(block (if (error) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n4:12: expected '{', found identifier 'n'\n"},
+        {"if n > 2\n        g();\n    } else if n 1 {\n        h();\n    }\n    b := 3;",
+         "(block (if (error) (block (call g)) (if (error) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n4:17: expected '{', found integer literal\n"},
+        {"if n > 2\n        g();\n    } else if x := f(); x > 1 {\n        h();\n    }\n    b := 3;",
+         "(block (if (error) (block (call g)) (if (error (declares x)) (block (call h)))) (var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n4:17: 'if' takes only a condition; declare 'x' before it\n"},
+        {"if n > 2\n        g();\n    } else if m {\n        h();\n    } else\n        g();\n    }\n    b := 3;",
+         "(block (if (error) (block (call g)) (if (name m) (block (call h)) (if (error) (block (call g))))) "
+         "(var b _ (int 3)))",
+         "3:9: expected '{', found identifier 'g'\n"},
         // An #if's, its '{' forgotten.
         {"#if A 1\n        g();\n    else\n        h();\n    b := 3;",
          "(block (error (might_declare)) (var b _ (int 3)))",
@@ -9972,6 +9993,26 @@ TEST(column_1_ifs_in_30000_structs_never_closed) {
     // Each struct's '}' missing, and each '}' too many.
     CHECK_EQ(list->diag.error_count, 2 * STRUCTS);
     CHECK_EQ(file->ifs.count, STRUCTS);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(a_top_level_list_of_100000_names) {
+    // Each name in front of the last keeps an entry (only_names_before), made
+    // without reading the rest of the list again (looks_declared), which took
+    // time that grew with the square of the names' count, as in the tests
+    // above.
+    const s64 NAMES = 100000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(NAMES * 32 + 64), 1);
+    char *at = text;
+    for (s64 i = 0; i < NAMES; i++) at += test_sprintf(at, "%sa%lld", i ? ", " : "", (long long)i);
+    test_sprintf(at, " := 5;\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK_EQ(list->diag.error_count, 1);
+    CHECK_EQ(file->procs.count, NAMES - 1);
+    CHECK_EQ(file->globals.count, 1);
     token_list_free(list);
     arena_free(&a);
 }
