@@ -1,0 +1,10 @@
+// A block comment never closed is one error, though it holds the rest of the
+// file, on more lines than one: its place in the syntax tree ends where the
+// file does (issue #425), which this suite checks of every program
+// (bin/unit-tests --names).
+main :: () {
+    n: int = "checked";
+}
+
+/* The end of this comment
+is missing.

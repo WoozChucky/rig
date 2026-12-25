@@ -9361,6 +9361,22 @@ TEST(a_broken_statement_has_its_range) {
     arena_free(&a);
 }
 
+TEST(a_comment_never_closed_ends_a_range_at_the_end_of_the_file) {
+    // What is passed over with a block comment never closed ends where the
+    // file does, though the comment runs over lines (issue #425).
+    Arena a = arena_make();
+    const char *text = "f :: () {\n    x := 1 + /* y\n}";
+    Diagnostics d = {};
+    s32 file = diag_add_file(&d, str("test.rig"), str(text));
+    Array<Token> tokens = lex(&d, file, &a);
+    String dump = tree_ranges(&a, text, parse(tokens, &a, &d));
+    array_free(&tokens);
+    diag_free(&d);
+    CHECK_EQ(lines_equal(dump, "2:5-3:2 x := 1 + /* y\\n}"), 2);
+    CHECK_EQ(lines_equal(dump, "1:1-3:2 f :: () {\\n    x := 1 + /* y\\n}"), 1);
+    arena_free(&a);
+}
+
 TEST(ranges_of_parentheses_arms_and_assignments) {
     // A value in parentheses spans them, balanced; an if's arm holds the
     // arms after it, each to the chain's end; an assignment starts at its

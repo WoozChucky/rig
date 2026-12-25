@@ -396,10 +396,18 @@ static void keep_partial(Parser *p, Ast *e) {
 // a field, a member) and those made of tokens read already are ended where
 // they're made.
 
+// Whether token t is a block comment never closed, a TOKEN_ERROR from its
+// "/*" to the end of the file.
+static bool comment_never_closed(Token *t) {
+    return t->kind == TOKEN_ERROR && t->text.count >= 2 && t->text.data[0] == '/' && t->text.data[1] == '*';
+}
+
 // Just past token t: its column and its text's bytes, and the '#' a
-// directive's text leaves out (lexer.h). No token spans lines: a string
-// ends at its line (spec 2.10).
+// directive's text leaves out (lexer.h). No token spans lines, a string
+// ending at its line (spec 2.10), but a block comment never closed: it ends
+// where the file does, at the token after it, TOKEN_EOF (issue #425).
 static Position token_end(Token *t) {
+    if (comment_never_closed(t)) return t[1].pos;
     s32 width = (s32)t->text.count + (t->kind == TOKEN_DIRECTIVE ? 1 : 0);
     return {t->pos.file, t->pos.line, t->pos.col + width};
 }
@@ -3983,10 +3991,7 @@ static void withdraw_since(Diagnostics *d, s64 first) {
 // (give_back_closes), so one missing after it is a mistake of its own, and
 // said.
 static bool ends_in_comment(Parser *p, s64 i) {
-    if (p->tokens[i].kind != TOKEN_EOF || i == 0) return false;
-    Token *last = &p->tokens[i - 1];
-    return last->kind == TOKEN_ERROR && last->text.count >= 2 && last->text.data[0] == '/' &&
-           last->text.data[1] == '*';
+    return p->tokens[i].kind == TOKEN_EOF && i > 0 && comment_never_closed(&p->tokens[i - 1]);
 }
 
 // Whether the next token is such an end of the file, where no "expected
