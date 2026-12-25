@@ -5327,7 +5327,10 @@ static bool parse_members(Parser *p, Ast_Struct *s) {
         }
         s64 start = p->next;
         advance(p);
-        if (!expect(p, TOKEN_COLON)) return peek(p)->kind == TOKEN_COLON_COLON && pasted_field(p, s, start);
+        if (!expect(p, TOKEN_COLON)) {
+            Token_Kind after = peek(p)->kind;
+            return (after == TOKEN_COLON_COLON || after == TOKEN_COLON_EQUAL) && pasted_field(p, s, start);
+        }
         Ast_Field *field = ast_new<Ast_Field>(p->arena, AST_FIELD, field_name->pos);
         field->start = first->pos;
         field->name = field_name->text;

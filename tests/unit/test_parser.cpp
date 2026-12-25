@@ -8075,9 +8075,15 @@ TEST(a_declaration_in_column_1_inside_a_type) {
                            "main :: () { f(); }\n"),
               "3:1: expected '}', found identifier 'f'\n");
     CHECK_STR(check_source(&a,
+    CHECK_STR(check_source(&a,
+                           "S :: struct {\n    a: int;\ny := 1;\n    b: int;\n}\nmain :: () { y = \"e\"; }\n"),
+              "3:3: expected ':', found ':='\n"
+              "6:18: a value of type 'string' doesn't convert to 'int' implicitly\n");
                            "E :: enum {\n    X;\nf :: () { }\n    g :: () { }\n}\nmain :: () { f(); g(); }\n"),
               "3:1: expected '}', found identifier 'f'\n5:1: expected identifier, found '}'\n");
     CHECK_STR(check_source(&a,
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\ny := 4;\nmain :: () { n := y; }\n"),
+              "4:3: expected ':', found ':='\n");
                            "E :: enum_flags {\n    X;\nf :: () { }\n    Y :: 4;\n}\nmain :: () { f(); }\n"),
               "3:1: expected '}', found identifier 'f'\n");
     CHECK_STR(check_source(&a,
