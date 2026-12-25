@@ -1008,6 +1008,10 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // An array place seen as a view is seen where it is (lowering's
     // lower_view_of): the view holds its address.
     bool converts = type_converts(from, to);
+    if (!converts && might_hold_base(from, to)) {
+        e->might_convert = true;
+        return true;
+    }
     if (converts && from->kind == TYPE_ARRAY && to->kind == TYPE_VIEW && expr_is_place(e)) mark_address_taken(e);
     return converts;
 }
@@ -1048,6 +1052,37 @@ bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value) {
     array_free(&path);
     array_free(&other);
     return !ambiguous;
+}
+
+// Whether struct t holds, through value using fields, one of unknown type
+// (might_hold_base), an anonymous member's fields being its outer's. Each
+// struct is searched once (`seen`). One not laid out, or still under way (a
+// body a #run in one of its counts reaches), has no fields to go by: none.
+static bool holds_unknown_base(Type *t, Array<Type *> *seen) {
+    Ast_Struct *s = t->decl;
+    if (!s || s->resolve != RESOLVE_DONE || s->declared != t) return false;
+    for (s64 i = 0; i < seen->count; i++) {
+        if ((*seen)[i] == t) return false;
+    }
+    array_add(seen, t);
+    for (s64 i = 0; i < s->fields.count; i++) {
+        Ast_Field *field = s->fields[i];
+        if (field->index < 0) continue;
+        Type_Field *held = &t->fields[field->index];
+        if (!field->anonymous && (!held->is_using || holds_pointer_or_view(field->type_expr))) continue;
+        if (!held->type) return true;
+        if (held->type->kind == TYPE_STRUCT && holds_unknown_base(held->type, seen)) return true;
+    }
+    return false;
+}
+
+bool might_hold_base(Type *from, Type *to) {
+    if (!type_is_pointer(from) || !type_is_pointer(to)) return false;
+    if (from->pointee->kind != TYPE_STRUCT || to->pointee->kind != TYPE_STRUCT) return false;
+    Array<Type *> seen = {};
+    bool might = holds_unknown_base(from->pointee, &seen);
+    array_free(&seen);
+    return might;
 }
 
 bool type_converts(Type *from, Type *to) {
@@ -1176,10 +1211,12 @@ static void report_type_as_value(Checker *c, Ast_Name *name) {
 // unknown either: it's said to be a type, as a struct's name is
 // (report_type_as_value), or, being called, "'s64' isn't a procedure, so
 // it can't be called". Any other name is nothing to report when a #load
-// or a top-level #if's condition failed: the missing file, or the branches
-// never decided, may declare it (Checker.lost_a_file); nor after a failed
-// #if in the body, or a broken statement that may have been one: a branch
-// may declare it (Checker.lost_a_local).
+// or a top-level #if's condition failed, or a block comment is never
+// closed: the missing file, the branches never decided or the comment may
+// declare it (Checker.lost_a_file); nor after a failed #if in the body, or
+// a broken statement that may have been one: a branch may declare it
+// (Checker.lost_a_local), as may a using parameter whose type is unknown,
+// though not in a default value, which can't name its fields (spec 7.2).
 // A decider, which knows only the base, says first whether a top-level #if's
 // branch declares it (check_in_a_branch); not for a built-in type's name,
 // which means the built-in type, whatever a branch declares.
@@ -1192,7 +1229,7 @@ static void report_undeclared(Checker *c, Ast_Name *name, bool called) {
         // Two imports' declarations of it, said already: it means neither.
         if (check_said_ambiguous(c, name->pos)) return;
         if (c->deciding && check_in_a_branch(c, name->name, name->pos)) return;
-        if (!c->lost_a_file && !c->lost_a_local) {
+        if (!c->lost_a_file && (!c->lost_a_local || c->default_of)) {
             diag_error(c->diag, name->pos, "unknown identifier '" STR_FMT "'", STR_ARG(name->name));
         }
     } else if (called) {
@@ -1932,6 +1969,16 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_generic ? (Ast_Struct *)decl : nullptr;
 }
 
+// Whether `callee`, a call's, checked and of no type, is a name that found
+// no declaration: none has it, two imports do, or it's a module's, J.make,
+// that isn't public. So is x.make when x is such a name, as x may be a named
+// import that's missing. A built-in type's name is a type's.
+static bool callee_undeclared(Ast *callee) {
+    if (callee->kind == AST_MEMBER) callee = ((Ast_Member *)callee)->operand;
+    if (callee->kind != AST_NAME || ((Ast_Name *)callee)->decl) return false;
+    return ((Ast_Name *)callee)->module || !type_from_name(((Ast_Name *)callee)->name);
+}
+
 // A call: the callee (check_callee), then the arguments, whose own mistakes
 // are reported even when the callee is wrong, after its: in source order (a
 // spread argument's operand by check_spread_argument). A built-in's call is
@@ -1970,10 +2017,12 @@ static Ast_Struct *generic_struct_called(Checker *c, Ast *e) {
 // arguments itself, and finds the instance they make, which it then calls
 // (check_generic_call). A broken callee may have been a generic, whose $T:
 // Type parameter takes a type: an argument that names one is checked as a
-// type value (check_type_value), so it says nothing more. So may a name two
-// imports have, said already (check_said_ambiguous), which means neither,
-// nothing more being said of it (spec 2.14): Box(int), with two imports'
-// generic Box.
+// type value (check_type_value), so it says nothing more. So may a name
+// that found no declaration (callee_undeclared): one declared nowhere, a
+// missing file's maybe; one its module keeps to itself; or one two imports
+// have, said already (check_said_ambiguous), which means neither, nothing
+// more being said of it (spec 2.14): Box(int), with two imports' generic
+// Box.
 static Type *check_call(Checker *c, Ast_Call *call) {
     // A call of a generic struct is its instance (spec 3.23), a type, which
     // is no value here: "'Map(string, int)' is a type, not a value", at its
@@ -1992,7 +2041,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
     bool known = check_callee(c, call);
     bool generic = known && call->proc && call->proc->is_generic;
     bool broken = known && call->proc && call->proc->is_broken;
-    bool ambiguous = !known && call->callee->kind == AST_NAME && check_said_ambiguous(c, call->callee->pos);
+    bool undeclared = !known && callee_undeclared(call->callee);
     if (generic) {
         if (!check_generic_call(c, call)) {
             call->proc = nullptr;
@@ -2003,7 +2052,7 @@ static Type *check_call(Checker *c, Ast_Call *call) {
             Ast *arg = call->args[i];
             if (arg->kind == AST_SPREAD) {
                 check_spread_argument(c, (Ast_Spread *)arg);
-            } else if ((broken || ambiguous) && expr_names_type(c, arg)) {
+            } else if ((broken || undeclared) && expr_names_type(c, arg)) {
                 check_type_value(c, arg);
             } else {
                 check_value(c, arg);
@@ -2501,12 +2550,33 @@ static bool looks_for_operator(Checker *c, Token_Kind op, Ast **operands, s64 co
            (op == TOKEN_BANG_EQUAL && declares_operator(c, TOKEN_EQUAL_EQUAL, count));
 }
 
+// Whether what the program lacks (Checker.lost_a_file) may declare an
+// operator for one of a use's `count` operands: for a type of the program's
+// own files, only what they lack themselves (lost_declarations), as no
+// module sees their names, unless one imports the program's scope (spec
+// 2.14, Ast_Scope.imported_as), and then but for a #scope_file type's; for
+// a module's type, or the predeclared Operating_System, which every module
+// sees, anything.
+static bool lost_operand_operator(Checker *c, Ast **operands, s64 count) {
+    for (s64 i = 0; c->lost_a_file && i < count; i++) {
+        Type *t = operands[i]->type;
+        if (!type_takes_operators(t)) continue;
+        Ast *decl = t->kind == TYPE_ENUM ? (Ast *)t->enum_decl : (Ast *)t->decl;
+        if (decl == (Ast *)c->file->operating_system) return true;
+        if (check_scope_of(c, decl->pos.file) != 0 || lost_declarations(c, 0)) return true;
+        if (c->file->scopes[0].imported_as.count && ast_visibility(decl) != VISIBILITY_FILE) return true;
+    }
+    return false;
+}
+
 // Whether a use of `op` as written that no declared operator serves might
 // have called a declaration of op the parser gave up on
-// (Checker.operators_broken), or for !=, of ==: one of its operands is of
-// a type that takes operators. It then says nothing more (spec 9.2), as a
-// call of a broken procedure doesn't, its syntax error said.
+// (Checker.operators_broken), or for !=, of ==, or one the program lacks
+// (lost_operand_operator), when op can be declared: one of its operands is
+// of a type that takes operators. It then says nothing more (spec 9.2), as
+// a call of a broken procedure doesn't, its syntax error said.
 static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operands, s64 count) {
+    if (operator_can_be_declared(op) && lost_operand_operator(c, operands, count)) return true;
     bool broken = c->operators_broken[op] || (op == TOKEN_BANG_EQUAL && c->operators_broken[TOKEN_EQUAL_EQUAL]);
     return broken && has_own_operand(operands, count);
 }
@@ -2519,11 +2589,11 @@ static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operand
 // use is decided here, *call null after a mistake, said: an ambiguity, an
 // operand that doesn't convert, or, while a top-level #if's condition is
 // decided, any use that looks for one (looks_for_operator), which would run
-// code; and, *call null, nothing more said, when none matches but one that
-// can't be chosen would have served (use_operator), or a broken declaration
-// might have (broken_operator_might_serve). False, nothing said, when none
-// matches, or the use doesn't look: the built-in operator then says what it
-// says.
+// code; and, *call null, nothing more said, when none matches, or the use
+// doesn't look, but one that can't be chosen would have served
+// (use_operator), or a broken declaration, or one the program lacks, might
+// have (broken_operator_might_serve). False, nothing said, when none would:
+// the built-in operator then says what it says.
 static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count, Position at, Ast_Call **call,
                             bool *negated) {
     if (!looks_for_operator(c, op, operands, count)) return broken_operator_might_serve(c, op, operands, count);
@@ -2551,9 +2621,9 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
     // The operands as written, x and e, which make the search as a binary
     // use's do: one of them typed, of a type of the program's own, and op=
-    // or op declared with two parameters. With neither matching, a broken
-    // declaration of op= or op that might have says nothing more
-    // (broken_operator_might_serve).
+    // or op declared with two parameters. With neither matching, nothing
+    // more is said when a broken declaration of op= or op, or one the
+    // program lacks, might have (broken_operator_might_serve).
     Token_Kind op = compound_operator(assign->op);
     Ast *operands[2] = {target, value};
     bool broken = broken_operator_might_serve(c, assign->op, operands, 2) ||
@@ -2891,7 +2961,8 @@ Type *check_unify_numbers(Checker *c, Ast *left, Ast *right, Position at, const 
 // only 64-bit integers cast to pointers), a pointer to a struct holding the
 // other's two ways is said at it (check_base_conversion), and two pointers
 // that don't convert "mismatched types '*int' and '*u8' for '=='; cast one
-// of them".
+// of them". Null too, with nothing reported, for two that might convert if a
+// using field's type were known (might_hold_base).
 static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *right, const char *op) {
     if (left == &type_null && right == &type_null) {
         report_null_without_a_type(c, b->left);
@@ -2913,6 +2984,7 @@ static Type *check_unify_pointers(Checker *c, Ast_Binary *b, Type *left, Type *r
         if (!check_base_conversion(c, left, right, b->left)) return nullptr;
         if (type_converts(right, left)) return left;
         if (type_converts(left, right)) return right;
+        if (might_hold_base(left, right) || might_hold_base(right, left)) return nullptr;
         hint = "; cast one of them";
     }
     String left_name, right_name;
@@ -3192,6 +3264,16 @@ static bool names_a_member(Checker *c, Ast *e) {
     if (operand->kind != AST_NAME || ast_in_parentheses(operand)) return false;
     Ast *decl = through_alias(lookup_name(c, (Ast_Name *)operand, nullptr));
     return decl && decl->kind == AST_STRUCT && ((Ast_Struct *)decl)->is_tagged;
+}
+
+void check_unmatched_case(Checker *c, Ast *value) {
+    if (value->kind != AST_MEMBER || !names_a_member(c, value)) {
+        check_value(c, value);
+        return;
+    }
+    Ast *operand = ((Ast_Member *)value)->operand;
+    Ast_Struct *s = (Ast_Struct *)through_alias(lookup_name(c, (Ast_Name *)operand, nullptr));
+    if (s->declared) tagged_member_named(c, s->declared, value);
 }
 
 // Whether e, a T.NAME that names_a_member, names a member of tagged union
@@ -3622,6 +3704,9 @@ static Type *check_binary(Checker *c, Ast_Binary *b) {
             return b->call ? b->call->type : nullptr;
         }
     }
+    // Beside an operand of unknown type, said already, an operator declared
+    // for it might give a waiting operand its type, so that says nothing.
+    if ((!left || !right) && operator_can_be_declared(b->op)) return nullptr;
     left = builtin_operand(c, b->left, left, equality || bitwise);
     right = builtin_operand(c, b->right, right, equality || bitwise);
     if (!left || !right) return nullptr;
@@ -4537,19 +4622,22 @@ static Using_Reach using_reach(Checker *c, Type *t, String name) {
 // isn't yet (check_late_field), which says whether using takes it. How far
 // the walk looks into it is then known (using_reach), and returned. It
 // isn't searched (its step's type left null, and REACH_NONE) when the
-// field's type is unknown (an error, a circle), nor when field_walk_needed
+// field's type is unknown (an error, a circle, a declaration given up on or
+// missing), which may hold any name (*lost), or can't be made yet, its
+// struct still under way, which is no error; nor when field_walk_needed
 // says so, nor when its declaration can't hold the name: a name found
 // nowhere, a global or a procedure a using body names, reaches every
 // depth, and would lay out every struct the walk reaches. The struct
 // itself isn't laid out here.
-static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String name) {
+static Using_Reach take_using_struct(Checker *c, Field_Walk *w, s64 at, String name, bool *lost) {
     Type *held = w->list[at].type;  // one the walk starts at
     if (w->list[at].outer >= 0) {
         Type *outer = w->list[w->list[at].outer].type;
         s32 index = w->list[at].field;
-        check_late_field(c, outer, index);
+        bool made = check_late_field(c, outer, index);
         Type_Field *field = &outer->fields[index];
         held = nullptr;
+        if (made && field->is_using && !field->type) *lost = true;
         if (field->is_using && field->type) held = type_is_pointer(field->type) ? field->type->pointee : field->type;
         if (held && !field_walk_needed(w, held, w->list[at].depth)) held = nullptr;
     }
@@ -4608,9 +4696,10 @@ static void search_using_struct(Field_Walk *w, s64 at, String name, bool queue) 
 // returned, as e.y.x says nothing more when y's struct has none. So is a
 // depth without the name that searches a struct still under way holding
 // it in an anonymous member not in its fields yet, a circle, said
-// (check_member_under_way) as e.x's is. check_find_member starts it at one
-// struct; a procedure's using parameters start it at each one's struct, in
-// parameter order.
+// (check_member_under_way) as e.x's is. A name found nowhere is -2 when a
+// using field met on the way has an unknown type (take_using_struct), which
+// may have it. check_find_member starts it at one struct; a procedure's
+// using parameters start it at each one's struct, in parameter order.
 static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, Array<s32> *path, s32 *path_root,
                               Array<s32> *other, s32 *other_root) {
     path->count = 0;
@@ -4622,10 +4711,11 @@ static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, 
     // belongs to w.level[i].
     Array<Using_Reach> reach = {};
     bool said = false;  // a circle, or a layout found wrong
+    bool lost = false;  // a using field's type is unknown
     while (w.level.count && !w.found && !said) {
         reach.count = 0;
         for (s64 i = 0; i < w.level.count && !said; i++) {
-            array_add(&reach, take_using_struct(c, &w, w.level[i], name));
+            array_add(&reach, take_using_struct(c, &w, w.level[i], name, &lost));
             if (reach[i] != REACH_OWN) continue;
             said = !check_layout(c, w.list[w.level[i]].type);
             if (!said) search_using_struct(&w, w.level[i], name, false);
@@ -4644,6 +4734,7 @@ static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, 
         field_walk_next_depth(&w);
     }
     s32 found = said ? -1 : field_walk_paths(&w, path, path_root, other, other_root);
+    if (!found && lost) found = -2;
     array_free(&reach);
     field_walk_free(&w);
     return found;
@@ -4688,7 +4779,9 @@ s32 check_find_using(Checker *c, String name, Array<s32> *path, s32 *root, Array
     for (s64 i = 0; i < c->using_params.count; i++) array_add(&roots, using_struct(c->using_params[i]));
     s32 found = find_through_using(c, roots.data, (s32)roots.count, name, path, root, other, other_root);
     array_free(&roots);
-    return found;
+    if (found != -2) return found;
+    c->lost_a_local = true;
+    return 0;
 }
 
 // The member reaching field `index` of struct s from operand: named as the
@@ -4993,9 +5086,11 @@ static Type *check_member(Checker *c, Ast_Member *m) {
 
 // The value of field `field_type` given by `value`, in a literal: checked,
 // and converting to the field's type as an assignment's value would (an
-// untyped constant takes the type, .{...} the struct).
+// untyped constant takes the type, .{...} the struct). When that is unknown,
+// said already, a .{...} or a .FREE is given none, as check_stray_value does.
 static void check_field_value(Checker *c, Ast *value, Type *field_type) {
     if (check_value(c, value) && !check_convert(c, value, field_type)) report_no_conversion(c, value, field_type);
+    if (!field_type && value->type && type_waits_for_one(value->type)) value->type = nullptr;
 }
 
 // A literal's value that has no field to go to, after that was reported:
@@ -5069,9 +5164,9 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
         s32 field = -1;
         if (!path.count) {
             s32 reached = check_find_member(c, t, name, &through, &other);
-            if (reached < 0) {
+            if (reached == -1) {
                 // Said: a circle, or a layout found wrong.
-            } else if (reached) {
+            } else if (reached > 0) {
                 // Reached through a using field (spec 3.21), which the
                 // literal names instead: the first named field on the way.
                 // Only anonymous members come before it, so each field's
@@ -5088,6 +5183,8 @@ static void place_named_values(Checker *c, Ast_Literal *literal, Type *t) {
                            "', as in " STR_FMT ".{" STR_FMT " = ...}",
                            STR_ARG(name), STR_ARG(outer), STR_ARG(outer), STR_ARG(type), STR_ARG(outer));
             } else {
+                // One a using field of unknown type may have (-2) too: a
+                // literal couldn't name it either (spec 3.21).
                 diag_error(c->diag, at, "'" STR_FMT "' has no %s '" STR_FMT "'", STR_ARG(type_name(c->arena, t)),
                            members ? "member" : "field", STR_ARG(name));
             }

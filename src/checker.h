@@ -892,11 +892,11 @@
 //   counts (spec 2.14): another scope's #scope_module name, or another
 //   file's #scope_file one, is no name of the file's, and is unknown. A
 //   name in a file not read yet is unknown, as one declared nowhere is
-//   (unless a load or a condition has failed). A #run
-//   reached from a condition, one whose operand is a constant too, is "a
-//   top-level #if's condition can't run code while compiling, for now", at
-//   the #run, which then has no value (has_failed_run). A condition in a body
-//   has neither limit.
+//   (unless a load or a condition has failed, or a block comment is never
+//   closed). A #run reached from a condition, one whose operand is a
+//   constant too, is "a top-level #if's condition can't run code while
+//   compiling, for now", at the #run, which then has no value
+//   (has_failed_run). A condition in a body has neither limit.
 // - What the decider works out on the way (a constant's value, a struct's
 //   layout and Type, a signature) stays on the nodes, its messages said: the
 //   check after it finds them done. A condition with an error takes neither
@@ -1246,9 +1246,14 @@
 //   a tagged union ("'using' can't reach into a tagged union, 'Shape': its
 //   members are read in a switch"), each at the type, checked where the
 //   field's type is made (checker.cpp's lay_out, make_late_field); a
-//   refused one is an ordinary field. A tagged union's member, an
-//   anonymous member, a statement and a top-level declaration take no
-//   'using' (the parser's messages).
+//   refused one is an ordinary field. One whose type is unknown, an error
+//   said or a declaration given up on or missing, stays a using field when a
+//   name, an instance or one pointer to either is written, not [2]Gone: it
+//   may have a field of any name, so a member found nowhere past it says
+//   nothing (check_find_member's -2), and be any struct, so a pointer that
+//   may convert through it says nothing either (might_hold_base). A tagged
+//   union's member, an anonymous member, a statement and a top-level
+//   declaration take no 'using' (the parser's messages).
 // - e.x looks for x depth by depth (check_find_member): e's own fields
 //   and its anonymous members', then the fields of the structs its using
 //   fields hold or point at, and so on; the first depth that has it
@@ -1864,7 +1869,9 @@
 //   (Checker.operators_broken), and a use of that operator nothing declared
 //   matches, an operand's type one that takes operators, has no type and
 //   says nothing more (spec 9.2), as a call of a broken procedure doesn't:
-//   for != a broken == too, for op= a broken op too.
+//   for != a broken == too, for op= a broken op too. So does a use of any
+//   operator a program may declare when what the program lacks
+//   (Ast_File.lost_a_file) might have declared it for an operand's type.
 // - Its own rules follow its signature's check, in resolve_signature, for a
 //   declaration, never an instance (check_operator_declaration), each mistake
 //   said once: the count of its parameters (2 for a binary operator, 1 for ~,
@@ -1952,9 +1959,10 @@
 //   chosen for x and e, a #symmetric one swapped too, its result of x's
 //   type exactly (Ast_Assign.derived). An ambiguity in either names op= and
 //   x's type. With neither, the built-in operator says what it says. One
-//   decided with neither call, its operator's mistake said or its
-//   declaration failed, is unserved (Ast_Assign.unserved): it has no code,
-//   and a #run that reaches it doesn't run (check_run.cpp).
+//   decided with neither call, its operator's mistake said, or its
+//   declaration failed or maybe one the program lacks, is unserved
+//   (Ast_Assign.unserved): it has no code, and a #run that reaches it
+//   doesn't run (check_run.cpp).
 // - A generic operator, its parameters' types declaring $T or $N, as in
 //   operator + :: (a: Vec($N), b: Vec(N)) -> Vec(N), is a candidate as any
 //   other, matched by its patterns, quietly, making nothing
@@ -2036,7 +2044,12 @@
 // as unknown ("unknown identifier", "unknown type"), nor main as missing
 // (Ast_File.lost_a_file). The same after a top-level #if's condition
 // failed (spec 4.9): the program lacks what its branches might have
-// declared.
+// declared; or when a block comment is never closed, which holds the rest
+// of its file. A name J.x of a module that lacks declarations of its own
+// (Ast_Scope.lost_a_file) isn't said not to be public either, and an
+// operator it might have declared isn't said to be missing. A type given to
+// a call of a name that found no declaration, whether anything is missing or
+// not, is one, as a generic may take it.
 
 #pragma once
 

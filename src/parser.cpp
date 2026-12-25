@@ -61,6 +61,10 @@ struct Parser {
     // or kept with a branch ended at an else, its '}' forgotten, whose
     // declarations might be another branch's (parse_top_level_block).
     bool lost_a_file;
+    // Whether what it lacks is the file's own scope's (Ast_Scope.
+    // lost_a_file): a #load's file or an #if's branches, but not an
+    // #import's, whose names are its module's.
+    bool lost_own_file;
     // While a statement in a body's run of column-1 declarations is read
     // (parse_block_rest): that run's loads not reported yet, to which the
     // misplaced loads in the statement's blocks are added rather than
@@ -270,6 +274,14 @@ static bool is_load_or_import(Token *t) {
     return is_directive(t, "load") || is_directive(t, "import");
 }
 
+// Records that the program lacks the file that `t` names, if it's a #load
+// or an #import: one the parser doesn't keep.
+static void note_lost_load(Parser *p, Token *t) {
+    if (!is_load_or_import(t)) return;
+    p->lost_a_file = true;
+    if (is_directive(t, "load")) p->lost_own_file = true;
+}
+
 // Whether token t is #library, #system_library or #system_framework (spec
 // 7.6), which declare a C library after a name at the top level
 // (parse_library).
@@ -325,7 +337,7 @@ static bool is_top_level_directive(Token *t) {
 // names none.
 static void error_misplaced_load(Parser *p, Token *directive) {
     diag_error(p->diag, directive->pos, "#" STR_FMT " can only be at the top level", STR_ARG(directive->text));
-    if (is_load_or_import(directive)) p->lost_a_file = true;
+    note_lost_load(p, directive);
 }
 
 static bool load_resumes_here(Parser *p);
@@ -1661,9 +1673,7 @@ static bool skip_to_header_brace(Parser *p, s64 from) {
         note_missing_brace(p);
         return false;
     }
-    for (s64 k = p->next; k < brace; k++) {
-        if (is_load_or_import(&p->tokens[k])) p->lost_a_file = true;
-    }
+    for (s64 k = p->next; k < brace; k++) note_lost_load(p, &p->tokens[k]);
     p->next = brace;
     p->recovered++;
     return true;
@@ -3606,9 +3616,7 @@ static s64 statement_end(Parser *p, s64 start, s64 failed, bool in_case, s32 clo
             break;
         }
     }
-    for (s64 k = start; k < i; k++) {
-        if (is_load_or_import(&p->tokens[k])) p->lost_a_file = true;
-    }
+    for (s64 k = start; k < i; k++) note_lost_load(p, &p->tokens[k]);
     return i;
 }
 
@@ -3899,10 +3907,12 @@ static void withdraw_since(Diagnostics *d, s64 first) {
 // Whether token i is the end of the file right after a block comment never
 // closed, which the lexer refused from its "/*" and said so: it runs to the
 // end of the file, and any '}' after it with it, so none is said to be
-// missing because of it (at_end_in_comment, too_few_closes). Any other token
-// the lexer refused holds no '}' that counts: a string never closed ends at
-// its line, and the '}'s it ran over are given back (give_back_closes), so
-// one missing after it is a mistake of its own, and said.
+// missing because of it (at_end_in_comment, too_few_closes); nor are the
+// declarations it may hold, which the program lacks (parse_into). Any other
+// token the lexer refused holds no '}' that counts: a string never closed
+// ends at its line, and the '}'s it ran over are given back
+// (give_back_closes), so one missing after it is a mistake of its own, and
+// said.
 static bool ends_in_comment(Parser *p, s64 i) {
     if (p->tokens[i].kind != TOKEN_EOF || i == 0) return false;
     Token *last = &p->tokens[i - 1];
@@ -3951,11 +3961,12 @@ static void end_never_closed(Parser *p) {
 // (0 for none), each said below. `close` is the column its '}' goes in
 // (close_column; 0 when not known), for a statement that fails.
 static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 indent, s32 close, s32 column) {
-    s64 run = -1;                  // where the run of column-1 declarations up to here starts, or -1
-    s64 run_statements = 0;        // the block's statements before the run
-    s64 run_said = 0;              // the messages said before the run
-    bool run_lost_a_file = false;  // p->lost_a_file before the run
-    Array<Token *> loads = {};     // the run's loads, not reported yet
+    s64 run = -1;                    // where the run of column-1 declarations up to here starts, or -1
+    s64 run_statements = 0;          // the block's statements before the run
+    s64 run_said = 0;                // the messages said before the run
+    bool run_lost_a_file = false;    // p->lost_a_file before the run
+    bool run_lost_own_file = false;  // and p->lost_own_file
+    Array<Token *> loads = {};       // the run's loads, not reported yet
     while (peek(p)->kind != TOKEN_RBRACE) {
         if (in_case && (peek(p)->kind == TOKEN_CASE || is_directive(peek(p), "through"))) break;
         if (peek(p)->kind == TOKEN_EOF || starts_declaration(p)) {
@@ -3970,6 +3981,7 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
                 block->statements.count = run_statements;
                 withdraw_since(p->diag, run_said);
                 p->lost_a_file = run_lost_a_file;
+                p->lost_own_file = run_lost_own_file;
             }
             end_never_closed(p);
             return;
@@ -4033,6 +4045,7 @@ static void parse_statements(Parser *p, Ast_Block *block, bool in_case, s32 inde
             run_statements = block->statements.count;
             run_said = p->diag->messages.count;
             run_lost_a_file = p->lost_a_file;
+            run_lost_own_file = p->lost_own_file;
         }
         if (is_load_or_import(peek(p))) {
             array_add(&loads, skip_misplaced_load(p));
@@ -5390,7 +5403,7 @@ static Ast *parse_load(Parser *p, Token *alias) {
     bool is_import = is_directive(directive, "import");
     Token *path = peek(p);
     if (path->kind != TOKEN_STRING) {
-        p->lost_a_file = true;
+        note_lost_load(p, directive);
         // A TOKEN_ERROR (a string never closed, say) was reported by the
         // lexer already, as error_expected says.
         if (path->kind != TOKEN_ERROR) {
@@ -5940,7 +5953,7 @@ static void skip_to_next_declaration(Parser *p, s64 start) {
         if (!first && starts_line && depth <= 0 && parens <= 0 && starts_global(p)) return;
         if (!first && depth <= 0 && (starts_load(p) || starts_run(p) || starts_if(p) || starts_scope(p))) return;
         if (!first && closes_branch(p, depth)) return;
-        if (is_load_or_import(t)) p->lost_a_file = true;
+        note_lost_load(p, t);
         count_open(p, p->next, &depth, &parens);
         advance(p);
     }
@@ -6028,9 +6041,7 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
 // the file it names isn't loaded either, so the program lacks it
 // (p->lost_a_file), whether token `resume` shares the line or not.
 static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume) {
-    for (s64 i = from; i < resume; i++) {
-        if (is_load_or_import(&p->tokens[i])) p->lost_a_file = true;
-    }
+    for (s64 i = from; i < resume; i++) note_lost_load(p, &p->tokens[i]);
     p->next = resume;
 }
 
@@ -6305,7 +6316,7 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
         // skipped to the end of its chain (p->if_end, parse_if_directive),
         // where the '}' its indentation says closes it and its else parts
         // end; the #if's lost_a_file covers any #load in it.
-        if (is_directive(&p->tokens[start], "if")) p->lost_a_file = true;
+        if (is_directive(&p->tokens[start], "if")) p->lost_a_file = p->lost_own_file = true;
         if (if_end >= 0) {
             p->next = if_end;
         } else {
@@ -6424,7 +6435,7 @@ static Ast_Block *parse_top_level_block(Parser *p, s32 column) {
         }
         if (else_after_missing_close(p)) {
             if (!reported_at(p, t->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
-            p->lost_a_file = true;
+            p->lost_a_file = p->lost_own_file = true;
             unclosed++;
             break;
         }
@@ -6560,9 +6571,9 @@ static void give_back_closes(Parser *p) {
 
 void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
-    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, nullptr, false, false, VISIBILITY_EXPORT,
-                0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, 0, 0, false, 0, -1, 0, false, -1, 0, 0, 0,
-                nullptr, nullptr};
+    Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, false, nullptr, false, false,
+                VISIBILITY_EXPORT, 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, 0, 0, 0, false, 0, -1, 0,
+                false, -1, 0, 0, 0, nullptr, nullptr};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now
@@ -6573,8 +6584,11 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     // A #load with no string, where only the top level can have one, or
     // passed over by the recovery names no file the loader could follow, so
     // the program lacks the one it was meant to, as after a #load the loader
-    // can't follow (Ast_File.lost_a_file).
+    // can't follow (Ast_File.lost_a_file). A block comment never closed holds
+    // the rest of its file, so the program lacks what that declares too.
+    s64 last = p.tokens.count - 1;  // its TOKEN_EOF
     if (p.lost_a_file) file->lost_a_file = true;
+    if (p.lost_own_file || ends_in_comment(&p, last)) ast_lose_file(file, p.tokens[last].pos.file);
 }
 
 Ast_File *parse(Array<Token> tokens, Arena *a, Diagnostics *d) {

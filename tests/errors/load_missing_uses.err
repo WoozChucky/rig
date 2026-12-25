@@ -1,0 +1,15 @@
+tests/errors/load_missing_uses.rig:5:7: error: cannot read 'tests/errors/load/nope.rig': @NO_SUCH_FILE@
+    #load "load/nope.rig";
+          ^
+tests/errors/load_missing_uses.rig:22:18: error: '+' needs numbers, not 'string'
+        n := area(v) + "a";
+                     ^
+tests/errors/load_missing_uses.rig:23:7: error: 'Vec2' has no field 'z'
+        v.z = 1;
+          ^
+tests/errors/load_missing_uses.rig:24:10: error: argument 1 of 'area' has type 'int', which can't be converted to 'Vec2'
+        area(p.hp);
+             ^
+tests/errors/load_missing_uses.rig:25:8: error: '!' needs a bool, not 'Vec2'
+        if !v { }
+           ^

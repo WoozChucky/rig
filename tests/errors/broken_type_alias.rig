@@ -1,0 +1,17 @@
+// An alias of a type given up for a syntax error may be a type (issue #408):
+// a top-level #if's condition that measures it says nothing more. An alias
+// of a number is still no type.
+Entity :: struct {
+    id: int;
+    x int;
+}
+Handle :: Entity;
+Count :: 5;
+
+#if size_of(Handle) == 8 { WIDE :: true; }
+
+main :: () {
+    h: Handle;
+    h.id = 1;
+    c: Count;
+}

@@ -1634,6 +1634,11 @@ s32 ast_scope_of(Ast_File *file, s32 f) {
     return file->file_scope[f];
 }
 
+void ast_lose_file(Ast_File *file, s32 f) {
+    file->lost_a_file = true;
+    if (file->scopes.count) file->scopes[ast_scope_of(file, f)].lost_a_file = true;
+}
+
 // The name top-level declaration `node` makes public in its scope (spec
 // 2.14): its name when it's of a kind that has one and is declared under
 // #scope_export; empty for any other, an operator and a broken entry

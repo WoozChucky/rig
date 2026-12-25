@@ -62,9 +62,10 @@ struct Type_Field {
     String name;
     Type *type;     // null when the field's type was an error (reported)
     s64 offset;     // in bytes, from the start of the struct
-    bool is_using;  // a using field (spec 3.21) whose type is a struct or a pointer to one; false
-                    // once refused. A late field's is true until its type is made (type null),
-                    // then checked (checker.cpp's make_late_field)
+    bool is_using;  // a using field (spec 3.21) whose type is a struct or a pointer to one, or is
+                    // unknown (type null), so it may be; false once refused. A late field's is true
+                    // until its type is made (type null too), then checked (checker.cpp's
+                    // make_late_field)
 };
 
 struct Type {

@@ -21,13 +21,15 @@
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
 // compound assignment a declared operator should have served but didn't
-// (Ast_Assign.unserved), a switch's case with no constant to compare with,
-// or a switch that failed, a body's #if whose condition failed, a #run
-// with no value, a procedure that is broken or had errors, a foreign
-// procedure whose library isn't there to call (its declaration given up,
-// its ';' missing or its string refused, or a name that found no
-// library), a struct still being laid out, a struct field whose type is
-// still unknown, an enum described with a member whose value is unknown.
+// (Ast_Assign.unserved), a pointer whose conversion waits for a using
+// field's unknown type (Ast.might_convert), a switch's case with no
+// constant to compare with, or a switch that failed, a body's #if whose
+// condition failed, a #run with no value, a procedure that is broken or
+// had errors, a foreign procedure whose library isn't there to call (its
+// declaration given up, its ';' missing or its string refused, or a name
+// that found no library), a struct still being laid out, a struct field
+// whose type is still unknown, an enum described with a member whose value
+// is unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -246,17 +248,18 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 }
 
 // An expression reached. Every one must have a type: one without had an
-// error, said. Its type is reached, so a struct it is (p.*, p[i], a copy
-// through two pointers) is laid out, as is the struct a pointer it moves
-// points at (p + 1): lowering needs their sizes. A name reaches its
-// declaration: a procedure, a global or a constant (a local variable or a
-// parameter is in the body being walked); a using parameter's field, the
-// chain of members it means (Ast_Name.through). A call of a procedure
-// reaches the procedure, a declared operator's use through the call made
-// for it (spec 7.13, push_operands), but never main, where the program
-// starts: "main is where the program starts; #run can't call it", at the
-// #run ("... #modify can't call it", at the #modify, in a #modify block). A
-// #run is walked through its value: one with none failed, or reached
+// error, said; and none may be a pointer whose conversion waits for an
+// unknown type (Ast.might_convert). Its type is reached, so a struct it is
+// (p.*, p[i], a copy through two pointers) is laid out, as is the struct a
+// pointer it moves points at (p + 1): lowering needs their sizes. A name
+// reaches its declaration: a procedure, a global or a constant (a local
+// variable or a parameter is in the body being walked); a using parameter's
+// field, the chain of members it means (Ast_Name.through). A call of a
+// procedure reaches the procedure, a declared operator's use through the
+// call made for it (spec 7.13, push_operands), but never main, where the
+// program starts: "main is where the program starts; #run can't call it",
+// at the #run ("... #modify can't call it", at the #modify, in a #modify
+// block). A #run is walked through its value: one with none failed, or reached
 // errors, said already, or, in a check that runs no compile-time code
 // (Ast_File.no_compile_time_code), never ran.
 // type_info(T) needs T's description, and a value converted to Any its
@@ -272,7 +275,7 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // then. A type_info(t) of a variable t reaches no description: which one is
 // known only when the block runs.
 static bool walk_expression(Reach *r, Ast *e) {
-    if (!e->type) return false;
+    if (!e->type || e->might_convert) return false;
     if (e->kind == AST_BINARY && e->is_constant && ((Ast_Binary *)e)->operand_type == &type_type) return true;
     if (e->type == &type_type) {
         Ast *decl = e->kind == AST_NAME ? ((Ast_Name *)e)->decl : nullptr;
@@ -399,8 +402,9 @@ static bool walk_node(Reach *r, Ast *node) {
         }
         // One the checker decided with neither call (Ast_Assign.unserved),
         // unlike a built-in one, has no code: its mistake was said in the
-        // use itself (at the op= or its operand e) or at the declaration
-        // that would have served it (spec 7.13).
+        // use itself (at the op= or its operand e), at the declaration that
+        // would have served it (spec 7.13), or at what lost the one that
+        // might have (Checker.lost_a_file).
         if (assign->unserved) return false;
         // p += n and p -= n move a pointer, as p + n does (walk_expression).
         Type *to = assign->targets[0]->type;

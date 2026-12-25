@@ -286,11 +286,12 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // use before the declaration and one after it get the same answer
 // (withdraw_repeated_not_a_type). A name declared nowhere is
 // "unknown type 'foo'", unless a #load or a top-level #if's condition
-// failed: the missing file, or the branches never decided, may declare it
-// (Checker.lost_a_file). A decider says instead, of a name a top-level
-// #if's branch declares, "'foo' is declared in a top-level #if, so it can't
-// decide another top-level #if" (check_in_a_branch). A broken entry's name
-// may have been anything, so nothing is said about it. A struct found
+// failed, or a block comment is never closed: the missing file, the
+// branches never decided or the comment may declare it
+// (Checker.lost_a_file). A decider says instead, of a name a top-level #if's
+// branch declares, "'foo' is declared in a top-level #if, so it can't decide
+// another top-level #if" (check_in_a_branch). A broken entry's name may
+// have been anything, so nothing is said about it. A struct found
 // to contain itself has no type: its uses say nothing more. A generic
 // struct's name alone is no type (spec 3.23): "'Map' is generic; write its
 // arguments, as in Map(K, V)". An instance of one, Map(string, int), is
@@ -753,6 +754,10 @@ s32 check_scope_of(Checker *c, s32 file) {
     return ast_scope_of(c->file, file);
 }
 
+bool lost_declarations(Checker *c, s32 scope) {
+    return c->lost_a_file && (!c->file->scopes.count || c->file->scopes[scope].lost_a_file);
+}
+
 // Whether a declaration of scope `scope` with visibility `v` is one the
 // scopes that import it see (spec 2.14): one under #scope_export, or under
 // #scope_module in the program's scope, where it means #scope_export.
@@ -908,6 +913,12 @@ static bool written_as_top_level_type(Checker *c, Ast *value) {
     return !field;
 }
 
+// Whether `decl` is a declaration the parser gave up on (parser.h), which
+// may have been of any kind, a type's too.
+static bool is_broken_entry(Ast *decl) {
+    return decl->kind == AST_PROC && ((Ast_Proc *)decl)->is_broken;
+}
+
 // Whether `value`, a constant's, may be an instance (spec 3.23) if it's a
 // call of a name, past any '*': it is when the callee, looked up at the
 // top level, is a generic struct's name, or none's (an unknown identifier,
@@ -916,7 +927,8 @@ static bool written_as_top_level_type(Checker *c, Ast *value) {
 // one its file sees; a local constant's is found in its scope when the
 // constant is checked, whose own check has said any mistake of its call. A
 // call of anything else is a value, never an alias; any other value is no
-// call, so this says nothing of it.
+// call, so this says nothing of it. A broken declaration's name may have
+// been a generic struct's.
 static bool may_call_instance(Checker *c, Ast *value) {
     while (value->kind == AST_UNARY) value = ((Ast_Unary *)value)->operand;
     if (value->kind != AST_CALL) return true;
@@ -926,7 +938,7 @@ static bool may_call_instance(Checker *c, Ast *value) {
     bool field;
     Ast *found = named_at_top_level(c, callee, &field);
     if (field) return false;
-    return !found || (found->kind == AST_STRUCT && ((Ast_Struct *)found)->is_generic);
+    return !found || is_broken_entry(found) || (found->kind == AST_STRUCT && ((Ast_Struct *)found)->is_generic);
 }
 
 // Whether the top-level constant `constant` may be an alias (spec 3.22),
@@ -934,7 +946,8 @@ static bool may_call_instance(Checker *c, Ast *value) {
 // type written as a value, a call of a generic struct or of none, its
 // instance (spec 3.23, may_call_instance), or a name that is a struct's,
 // an enum's, a built-in type's, none's (an unknown identifier, said when
-// the constant is worked out), or a constant's that is an alias, is under
+// the constant is worked out), a broken declaration's (is_broken_entry),
+// which may have been a type's, or a constant's that is an alias, is under
 // way (a circle, which working it out says), had its own mistake said, or
 // may be an alias in turn; a module's name, J.x (spec 2.14), is looked up
 // so among J's module's public names. A name of a variable, a procedure or
@@ -956,7 +969,7 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
         if (value->kind == AST_TYPE_VALUE || value->kind == AST_CALL) return true;
         bool field;
         Ast *found = named_at_top_level(c, value, &field);
-        if (!found || found->kind == AST_STRUCT || found->kind == AST_ENUM) return true;
+        if (!found || found->kind == AST_STRUCT || found->kind == AST_ENUM || is_broken_entry(found)) return true;
         if (found->kind != AST_CONST) return false;
         constant = (Ast_Const *)found;
     }
@@ -971,12 +984,11 @@ static bool may_be_alias(Checker *c, Ast_Const *constant) {
 // inside found_in that still holds the use (Checker.lost_names), or any
 // after a statement that might have declared any; and for a value's name
 // (`value`) past the scopes, a field of a using parameter whose type
-// depends on T, which has none in the shadow, so using takes it nowhere
-// there: its copy's is_using is cleared (check_signature_params), the
-// generic's kept. That field hides the top level's of its name, and a field
-// the other using parameters reach no nearer. Such a name is then left
-// unknown there, said to no one: the shadow links nothing at it, and its
-// instances link it, dependent (names.h).
+// depends on T, which has none in the shadow, so its copy's is unknown
+// (check_signature_params). That field hides the top level's of its name,
+// and a field the other using parameters reach no nearer. Such a name is
+// then left unknown there, said to no one: the shadow links nothing at it,
+// and its instances link it, dependent (names.h).
 static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
     if (!in_shadow(c)) return false;
     Ast_Proc *proc = c->default_of ? c->default_of : c->proc;
@@ -990,8 +1002,8 @@ static bool shadow_unsure(Checker *c, String name, bool value, s64 found_in) {
     s64 own = 0;
     for (s64 i = 0; i < declared.count && own < proc->params.count; i++) {
         if (declared[i]->is_baked) continue;
-        if (declared[i]->is_using && !proc->params[own]->is_using) return true;
-        own++;
+        Ast_Param *copy = proc->params[own++];
+        if (declared[i]->is_using && !(copy->is_using && copy->type)) return true;
     }
     return false;
 }
@@ -1133,6 +1145,7 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {
         }
         what = "#scope_file";
     }
+    if (!hidden && lost_declarations(c, scope)) return;  // what it lacks may declare it
     if (!hidden) {
         diag_error(c->diag, at, "'" STR_FMT "' isn't one of " STR_FMT "'s public names", STR_ARG(name),
                    STR_ARG(module->path));
@@ -1576,7 +1589,10 @@ static bool check_constant_value(Checker *c, Ast_Const *constant, Ast *value, Ty
     }
     // It doesn't convert to the slot's type: reported. A string literal
     // reaches a pointer as its bytes' address, though its type stays string.
-    if (!type_converts(value->type, t) && !(type_is_pointer(t) && literal_address(value))) return false;
+    // A pointer that might convert (Ast.might_convert) wasn't reported.
+    if (!type_converts(value->type, t) && !(type_is_pointer(t) && literal_address(value)) && !value->might_convert) {
+        return false;
+    }
     if (type_is_pointer(t) || t == &type_null) {
         if (value->is_constant) return true;
         bool literal = literal_address(value);
@@ -2246,12 +2262,21 @@ static Type *make_anonymous_type(Type *outer, Ast_Struct *s) {
 // fields would be reached outside the switch that knows which member it
 // holds; anything else, a number, an enum, an array, a pointer to a
 // pointer, a view or a procedure type, "'using' needs a struct or a pointer
-// to one, not 'int'", each at `pos`: the type as written, or a '..'
-// parameter's '..', which made its view. A type that was an error (null)
-// was said already: false, nothing more. Refused, the field is an ordinary
+// to one, not 'int'", each at `pos`: the type as `written`, or a '..'
+// parameter's '..', which made its view. A type that is unknown (null: an
+// error, said, or a declaration given up on or missing) may be one when a
+// name or an instance, or one pointer to either, is written. Its fields may
+// then have any name: true, nothing said, and a name found nowhere else says
+// nothing more where the field is reached (find_through_using). Written as
+// anything else, [2]Gone, or as a built-in type, void, it can't be one,
+// whatever Gone is: false, nothing said. Refused, the field is an ordinary
 // one.
-static bool using_takes(Checker *c, Position pos, Type *type) {
-    if (!type) return false;
+static bool using_takes(Checker *c, Ast_Type *written, Position pos, Type *type) {
+    if (!type) {
+        if (written->kind == AST_TYPE_POINTER) written = written->pointee;
+        if (written->kind == AST_TYPE_NAME) return written->qualifier.count || !type_from_name(written->name);
+        return written->kind == AST_TYPE_INSTANCE;
+    }
     Type *s = type_is_pointer(type) ? type->pointee : type;
     if (s->kind == TYPE_STRUCT && s->is_tagged) {
         diag_error(c->diag, pos,
@@ -2363,7 +2388,8 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
         // checked once it's made: a value one's here, a late one's by
         // make_late_field, which may still clear is_using.
         s64 offset = s->is_union || s->is_tagged ? 0 : align_up(end, field_align);
-        bool is_using = field->is_using && (field->is_late || using_takes(c, field->type_expr->pos, type));
+        bool is_using = field->is_using;
+        if (is_using && !field->is_late) is_using = using_takes(c, field->type_expr, field->type_expr->pos, type);
         field->index = (s32)t->fields.count;
         array_add(&t->fields, Type_Field{field->name, type, offset, is_using});
         field->type = type;
@@ -2571,7 +2597,7 @@ static void make_late_field(Checker *c, Ast_Struct *s, s64 i) {
     field->type = type;
     // A using field's type is checked now it's made (lay_out took it as
     // it was written); refused, the field is an ordinary one.
-    bool is_using = field->is_using && using_takes(c, field->type_expr->pos, type);
+    bool is_using = field->is_using && using_takes(c, field->type_expr, field->type_expr->pos, type);
     // A field whose name was declared before it isn't in the type (lay_out).
     Type *t = s->declared;
     if (t && field->index >= 0) {
@@ -2643,12 +2669,15 @@ bool check_member_under_way(Checker *c, Type *t, String name) {
     return true;
 }
 
-void check_late_field(Checker *c, Type *t, s32 index) {
+bool check_late_field(Checker *c, Type *t, s32 index) {
     Ast_Struct *s = t->decl;
-    if (!s || s->resolve != RESOLVE_DONE || s->declared != t) return;
+    if (!s || s->declared != t) return true;
     for (s64 i = 0; i < s->fields.count; i++) {
-        if (s->fields[i]->is_late && s->fields[i]->index == index) make_late_field(c, s, i);
+        if (!s->fields[i]->is_late || s->fields[i]->index != index) continue;
+        if (s->resolve != RESOLVE_DONE) return false;
+        make_late_field(c, s, i);
     }
+    return true;
 }
 
 static Type *made_again(Type *t);
@@ -2823,7 +2852,10 @@ static void check_multi_var(Checker *c, Ast_Multi_Var *multi) {
 // a value assigned to it would ("a value of type 'int' doesn't convert to
 // 'u8' implicitly", at the target), a *Player result into a *Entity target
 // too (spec 3.21), or said to convert two ways (check_base_conversion), at
-// the target as well.
+// the target as well. One that might convert if a using field's type were
+// known (might_hold_base) says nothing, and its target's type is cleared:
+// the walk of what a #run reaches stops there (check_run.cpp), so none
+// lowers a result not converted.
 static void check_multi_assign(Checker *c, Ast_Assign *assign) {
     Array<Type *> targets = {};
     for (s64 i = 0; i < assign->targets.count; i++) array_add(&targets, check_target(c, assign->targets[i]));
@@ -2832,6 +2864,10 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
         Type *from = call_result_type(call, i), *to = targets[i];
         if (!check_base_conversion(c, from, to, assign->targets[i])) continue;
         if (!type_converts(from, to)) {
+            if (might_hold_base(from, to)) {
+                assign->targets[i]->type = nullptr;
+                continue;
+            }
             String from_name, to_name;
             check_type_names(c, from, to, &from_name, &to_name);
             ast_error(c->diag, assign->targets[i],
@@ -2861,8 +2897,9 @@ static void check_multi_assign(Checker *c, Ast_Assign *assign) {
 // the built-in takes stay built in. With neither matching, the built-in
 // operator says what it says. One decided there with neither call is
 // unserved (Ast_Assign.unserved): a mistake was said in the use itself (at
-// the op= or its operand e) or at the declaration that would have served
-// it, so it has no code, and a #run that reaches it doesn't run (spec 7.8).
+// the op= or its operand e), at the declaration that would have served it,
+// or at what lost the one that might have (Checker.lost_a_file), so it has
+// no code, and a #run that reaches it doesn't run (spec 7.8).
 static void check_assign(Checker *c, Ast_Assign *assign) {
     if (assign->targets.count > 1) {
         check_multi_assign(c, assign);
@@ -3556,16 +3593,16 @@ static String case_key(Type *t, Ast *value) {
 // An untyped float isn't given its type first, so one too large for a
 // float32 gets only that message, naming 'float32', as an if's condition
 // does (check_condition). When x isn't switchable, the cases' values are
-// checked against nothing but their own types (check_value, so a .FREE
-// among them says nothing more), and the switch is `failed`, as one whose
-// x had an error. Whenever the switch has no type to go by (x's error, or
-// x not switchable, said; a #run's with no value, has_failed_run; or x
-// failed to parse, spec 9.2), it might have been meant on a tagged union,
-// whose cases each have an `it` (spec 3.20, 6.14), so each case declares a
-// guessed `it`, of no type, whose uses say nothing more. Not in a generic's
-// shadow (in_shadow), where a value of type T has no type but no error
-// either, and an `it` around the switch, a for's, is the one its cases
-// mean, as in every instance.
+// checked against nothing but their own types (check_unmatched_case, so a
+// .FREE among them says nothing more, nor Shape.circle), and the switch is
+// `failed`, as one whose x had an error. Whenever the switch has no type
+// to go by (x's error, or x not switchable, said; a #run's with no value,
+// has_failed_run; or x failed to parse, spec 9.2), it might have been
+// meant on a tagged union, whose cases each have an `it` (spec 3.20,
+// 6.14), so each case declares a guessed `it`, of no type, whose uses say
+// nothing more. Not in a generic's shadow (in_shadow), where a value of
+// type T has no type but no error either, and an `it` around the switch, a
+// for's, is the one its cases mean, as in every instance.
 //
 // Each case's value converts to x's type as an assignment's value does
 // (check_convert: .FREE takes the enum, an untyped constant the integer
@@ -3664,7 +3701,7 @@ static void check_switch(Checker *c, Ast_Switch *s) {
         if (!value) {
             check_default_case(c, s, k);
         } else if (!t) {
-            check_value(c, value);
+            check_unmatched_case(c, value);
         } else {
             s64 errors = c->diag->error_count;
             // A switch on a pointer is on the pointer: a member's name on a
@@ -3953,13 +3990,20 @@ static bool reaches_end(Ast_Block *block) {
 // Into c->using_params, in order, the using parameters of proc (spec 3.21),
 // whose fields its body, or its default values, name directly: each whose
 // type is known and one using takes (check_signature cleared is_using
-// otherwise, and said why; an unknown type's error was said too). Freed by
-// return_to_scopes, or by check_defaults, which has no scopes of its own to
-// return to.
+// otherwise, and said why, unless the type is unknown but written as one
+// using never takes, [2]Gone, its own mistake said). One whose type is
+// unknown may have a field of any name, so none is said to be unknown there
+// (Checker.lost_a_local). Freed by return_to_scopes, or by check_defaults,
+// which has no scopes of its own to return to.
 static void add_using_params(Checker *c, Ast_Proc *proc) {
     for (s64 i = 0; i < proc->params.count; i++) {
         Ast_Param *param = proc->params[i];
-        if (param->is_using && param->type) array_add(&c->using_params, param);
+        if (!param->is_using) continue;
+        if (param->type) {
+            array_add(&c->using_params, param);
+        } else {
+            c->lost_a_local = true;
+        }
     }
 }
 
@@ -4200,8 +4244,9 @@ static String shown_string(Arena *a, String name) {
 // is said of a name already said: one two imports both make public
 // (check_said_ambiguous), a declaration the parser gave up on (a broken
 // entry, `x :: #library;`, which keeps its name), or none at all once a
-// file couldn't be read, which may have declared it, or a top-level #if's
-// condition failed, whose undecided branches may (Checker.lost_a_file).
+// file couldn't be read, which may have declared it, a top-level #if's
+// condition failed, whose undecided branches may, or a block comment is
+// never closed, which may hold it (Checker.lost_a_file).
 // A decider, which knows only the base, finds no library a top-level #if's
 // branch declares, as `#if OS == .WINDOWS { gl :: ... } else { gl :: ... }`
 // does: a condition that reaches the signature uses that name, which is
@@ -4624,11 +4669,17 @@ static void check_signature_params(Checker *c, Ast_Proc *proc, s32 base) {
         if (!param->is_variadic) {
             param->type = resolve_type(c, param->type_expr);
             if (c_side) check_c_part(c, param->type, param->type_expr->pos, who, false);
-            if (param->is_using) param->is_using = using_takes(c, param->type_expr->pos, param->type);
+            if (param->is_using) {
+                param->is_using = using_takes(c, param->type_expr, param->type_expr->pos, param->type);
+            }
             continue;
         }
         param->type = resolve_variadic(c, param->type_expr);
-        if (param->is_using) param->is_using = using_takes(c, param->dots, param->type);
+        // T is what's written, but the parameter is a view of T: never one
+        // using takes, T unknown or not.
+        if (param->is_using) {
+            param->is_using = param->type && using_takes(c, param->type_expr, param->dots, param->type);
+        }
         if (!param->type) continue;  // T's own mistake, reported
         if (proc->is_foreign) {
             report_variadic_refused(c, param->type, param->dots, who,
@@ -6756,12 +6807,13 @@ bool check(Ast_File *file, Arena *a, Diagnostics *d, Compile_Time *world) {
     check_c_sizes(&c, true);
 
     // A broken main, a broken declaration whose name was lost, a file a
-    // #load failed to load, or a top-level #if whose condition failed
-    // (Ast_File.lost_a_file) has nothing to say about main: what it declares
-    // is unknown. A global called main is no procedure, so it's as if there
-    // were none. A build program (spec 7.9) needs none: it builds others, and
-    // is never an executable itself. main is the program scope's, whatever
-    // its visibility (spec 7.4): a module's main is an ordinary procedure.
+    // #load failed to load, a top-level #if whose condition failed, or a
+    // block comment never closed (Ast_File.lost_a_file) has nothing to say
+    // about main: what it declares is unknown. A global called main is no
+    // procedure, so it's as if there were none. A build program (spec 7.9)
+    // needs none: it builds others, and is never an executable itself. main
+    // is the program scope's, whatever its visibility (spec 7.4): a module's
+    // main is an ordinary procedure.
     // A program that imports a module named Compiler that isn't rig's, one
     // of its project's, whose own #compiler procedures were refused
     // (Checker.refused_compiler), meant to be a build program, and is told

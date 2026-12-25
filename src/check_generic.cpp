@@ -848,7 +848,7 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
         }
         param->type = t;
     }
-    if (param->is_using) using_takes(c, written->pos, t);
+    if (param->is_using) using_takes(c, written, written->pos, t);
 }
 
 void check_generic_signature(Checker *c, Ast_Proc *generic) {
@@ -3080,7 +3080,8 @@ static String walked_name(Ast *name, Position *at) {
 // A name used as a value or called: "unknown identifier 'x'" when it's
 // declared nowhere, as check_expr.cpp's report_undeclared says it; never
 // when a using parameter's fields may hold it, or when a #load or a
-// top-level #if's condition failed (Checker.lost_a_file), as there.
+// top-level #if's condition failed, or a block comment is never closed
+// (Checker.lost_a_file), as there.
 static void names_value(Name_Walk *w, Ast *name) {
     Position at;
     String text = walked_name(name, &at);

@@ -138,6 +138,9 @@ struct Ast {
                        // mean something else
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
+    bool might_convert;  // set by check_convert: a pointer that converts only if a using field's
+                         // unknown type is, or holds, the right one (might_hold_base); it keeps its
+                         // type, and a #run that reaches it doesn't run (check_run.cpp's walk)
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
                        // set for data (a string, a struct, an array: Ast_Const.is_data)
     u64 constant;      // that value's bits: an integer's sign-extended to 64 bits when its
@@ -744,9 +747,10 @@ struct Ast_Assign : Ast {
                             // operand that doesn't convert, a generic operator that makes no
                             // instance, an operator whose result isn't of x's type), or at the
                             // declaration that would have served it (given up on, refused, its
-                            // types unknown, in a circle) (check_expr.cpp's
-                            // choose_assign_operator). It has no code, so a #run that reaches
-                            // it doesn't run (spec 7.8)
+                            // types unknown, in a circle), or at what lost the one that might
+                            // have, a #load that failed, say (Ast_File.lost_a_file)
+                            // (check_expr.cpp's choose_assign_operator). It has no code, so a
+                            // #run that reaches it doesn't run (spec 7.8)
 };
 
 // return;  return e;  return a, b;  one value per result of the procedure.
@@ -1299,6 +1303,8 @@ struct Ast_Scope {
     bool library;        // its module.rig is a locked library's, its tree in the cache or its copy in the
                          // project's modules/ (load.cpp's module_find), so its files' #imports are that
                          // library's; false for the program's side's
+    bool lost_a_file;    // it lacks declarations of its own, for any of the reasons of Ast_File.lost_a_file
+                         // but an #import that failed, whose names are another scope's (ast_lose_file)
 };
 
 // A "'X' is not a type" said of constant X where a type is written: X, and
@@ -1364,9 +1370,10 @@ struct Checker;
 // over by the recovery after another error (parser.h): the program lacks
 // that file, so what it declares is unknown, as it is for a broken entry
 // whose name was lost, and the checker doesn't report a name as unknown,
-// or main as missing, because of it (checker.h). The loader sets it too
-// when a top-level #if's condition had an error (load.h, spec 4.9), and
-// the parser when it gave a top-level #if up for a syntax error
+// or main as missing, because of it (checker.h). The parser sets it too
+// when a block comment is never closed, which holds the rest of its file,
+// the loader when a top-level #if's condition had an error (load.h, spec
+// 4.9), and the parser when it gave a top-level #if up for a syntax error
 // (parse_top_level_declaration), or kept one with a branch ended at an
 // else, its '}' forgotten (parse_top_level_block): the program lacks what
 // its branches might have declared.
@@ -1565,6 +1572,12 @@ bool ast_is_build_program(Ast_File *file);
 // The scope file f is in (Ast_File.file_scope): 0, the program's, for a file
 // past its end and in a tree no loader made, which has no scopes.
 s32 ast_scope_of(Ast_File *file, s32 f);
+
+// Records that the program lacks what a #load in file f, a branch of an #if
+// there, or its text after a block comment never closed, would have
+// declared: Ast_File.lost_a_file, and its scope's (Ast_Scope.lost_a_file),
+// which a tree no loader made doesn't have.
+void ast_lose_file(Ast_File *file, s32 f);
 
 // Who top-level declaration `node` is visible to (spec 2.14, Visibility):
 // its #scope_*'s, a named import's for its name; VISIBILITY_EXPORT for a
