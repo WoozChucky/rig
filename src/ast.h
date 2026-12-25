@@ -289,10 +289,12 @@ struct Ast_Library;
 // as (Ast_Run.proc), or the one a generic's #modify { ... } is
 // (Ast_Modify.proc). When the parser gave up on a declaration (a syntax
 // error), it is still kept, as a broken entry: is_broken is set and only
-// name and pos mean anything, so the checker knows the name is declared. Its
-// name is the one the declaration started with, where the tokens look like a
-// declaration of it (`greet :`, `greet () {`, `greet :=`, `#greet ::`:
-// parser.cpp's broken_entry), and empty otherwise. A syntax error in a body
+// name, op, visibility, is_guess, might_declare and pos mean anything, so the
+// checker knows the name is declared. Its name is the one the declaration
+// started with, where the tokens look like a declaration of it (`greet :`,
+// `greet () {`, `greet :=`, `#greet ::`: parser.cpp's broken_entry), or one
+// of several names written there, each with an entry (`Box x :: struct {`:
+// only_names_before), and empty otherwise. A syntax error in a body
 // gives up only its statement (an Ast_Error, or a declaration whose value
 // is one), or a switch case's value, and the procedure is kept whole,
 // marked syntax_error: its signature and the rest of its body are checked,
@@ -346,7 +348,7 @@ struct Ast_Proc : Ast {
                                 // but Preload's __runtime_error, each call of which is a panic
     Position compiler_pos;      // where that #compiler is written
     bool is_broken;             // the parser gave up on it
-    bool is_guess;              // broken, its name one of those it begins with (`Box x :: struct`), so
+    bool is_guess;              // broken, its name one of those written there (`Box x :: struct`), so
                                 // it gives way to an import's (checker.cpp's declare_top_level)
     bool might_declare;         // broken, its name maybe a stray word before a block of declarations
                                 // (`module {`), so one of any name, main too, may be lost with it

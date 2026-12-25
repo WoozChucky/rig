@@ -410,7 +410,7 @@ static bool comment_never_closed(Token *t) {
 
 1. After "nothing more is reported about it or its uses, so one mistake gives one message.", add:
 
-   > So does each name in front of the one declared, when there are only names there (`Box x :: struct {`, `a, b := 5;`), as any may be the one meant, but not one in front of `main`; such a name, or the first of `counter int = 0;`, gives way to an import's.
+   > So does each name in front of the one declared, when there are only names there (`Box x :: struct {`, `a, b := 5;`), as any may be the one meant, but not a single name in front of `main`; such a name, or the first of `counter int = 0;`, gives way to an import's.
 
 2. After "any `#run` in column 1 ends a struct's fields or an enum's members, which can't hold one.", add:
 

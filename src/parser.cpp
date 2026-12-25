@@ -188,9 +188,9 @@ struct Parser {
     // only the top level has close; null until asked for
     // (closes_before_declaration).
     s32 *closes_before;
-    // The '}' of the type the next declaration, in column 1, was written in,
-    // when the type ended there (closed_type_end): the rest of the type, up
-    // to that '}', is passed over after that declaration
+    // The '}' of the type, or the #modify block, the next declaration, in
+    // column 1, was written in, when that ended there (closed_type_end): the
+    // rest of it, up to that '}', is passed over after that declaration
     // (parse_top_level_declaration). -1 for none.
     s64 type_end;
 };
@@ -6120,11 +6120,13 @@ static s64 declaration_after_stray_tokens(Parser *p, s64 start) {
 }
 
 // Moves on to token `resume`, passing over the tokens from index `from` on:
-// the declaration declaration_after_stray_tokens found, or the '}' of a type
-// given up at an #if among its fields (braced_next). A #load among them
-// isn't reported, as one skip_to_next_declaration passes over isn't, but
-// the file it names isn't loaded either, so the program lacks it
-// (p->lost_a_file), whether token `resume` shares the line or not.
+// the declaration declaration_after_stray_tokens found, the '}' of a type
+// given up at an #if among its fields (braced_next), or the token after the
+// '}' of a type or a #modify block that a declaration in column 1 was
+// written in (parse_top_level_declaration). A #load among them isn't
+// reported, as one skip_to_next_declaration passes over isn't, but the file
+// it names isn't loaded either, so the program lacks it (p->lost_a_file),
+// whether token `resume` shares the line or not.
 static void resume_after_stray_tokens(Parser *p, s64 from, s64 resume) {
     for (s64 i = from; i < resume; i++) note_lost_load(p, &p->tokens[i]);
     p->next = resume;
@@ -6297,8 +6299,8 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
 // Whether the tokens from `start` to the name declared at token `resume` are
 // only names, one or more, or a list (issue #424): `Box x :: struct {` and
 // `f x :: ()`, where the first is the one meant as often as the second, or
-// `a, b := 5;`, which only a body declares so. But not the one in front of a
-// main, which is what was meant (`export main :: () {`).
+// `a, b := 5;`, which only a body declares so. But not a single one in front
+// of a main, which is what was meant (`export main :: () {`).
 static bool only_names_before(Parser *p, s64 start, s64 resume) {
     if (p->tokens[resume].kind != TOKEN_IDENT) return false;
     if (resume == start + 1 && string_eq(p->tokens[resume].text, str("main"))) return false;
@@ -6307,17 +6309,17 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
     return i == resume;
 }
 
-// After a struct, a union or an enum whose line begins at column `col` was
-// ended before the next token, a declaration in column 1, as one never
-// closed is: the '}' that closes it after all (`Box :: struct {`, a
-// procedure pasted in column 1, then `n: int;` and `}`, issue #403), so what
-// is between them is known to be the type's. -1 when the type lacks its '}':
-// the '}'s to come are too few for it and the #ifs' branches around it
-// (closes_to_come), another line in column 1 comes first, or the '}' found
-// doesn't begin a line in that column. A line that starts with a '{' or a
-// '}' doesn't count, as the declaration's own may. The search ends at any
-// other line in column 1, whatever is open there, so a file of types never
-// closed is read in time linear in its size.
+// After a struct, a union, an enum or a #modify block, in a declaration
+// whose line begins at column `col`, was ended before the next token, a
+// declaration in column 1, as one never closed is: the '}' that closes it
+// after all (`Box :: struct {`, a procedure pasted in column 1, then `n:
+// int;` and `}`, issue #403), so what is between them is known to be its.
+// -1 when it lacks its '}': the '}'s to come are too few for it and the
+// #ifs' branches around it (closes_to_come), another line in column 1 comes
+// first, or the '}' found doesn't begin a line in that column. A line that
+// starts with a '{' or a '}' doesn't count, as the declaration's own may.
+// The search ends at any other line in column 1, whatever is open there, so
+// a file of types never closed is read in time linear in its size.
 static s64 closed_type_end(Parser *p, s32 col) {
     if (closes_to_come(p) < p->branches + 1) return -1;
     s64 depth = 0;
@@ -6333,8 +6335,8 @@ static s64 closed_type_end(Parser *p, s32 col) {
 static void read_top_level_declaration(Parser *p, Array<Ast *> *into);
 
 // The next declaration (read_top_level_declaration) and, when it was
-// written inside a type (p->type_end), the rest of that type, silently: its
-// error was said at the declaration.
+// written inside a type or a #modify block (p->type_end), the rest of that,
+// silently: its error was said at the declaration.
 static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
     s64 type_end = p->type_end;
     p->type_end = -1;
@@ -6349,7 +6351,8 @@ static void parse_top_level_declaration(Parser *p, Array<Ast *> *into) {
 // entry, the parser having skipped to the next declaration; or nothing,
 // when only stray tokens came before a declaration later on the line, read
 // next; or, when those tokens began a global that failed, the global's
-// broken entry, the declaration later on its line read next.
+// broken entry, or, when they were only names (only_names_before), one for
+// each, the declaration later on the line read next.
 //
 // What it yields takes the visibility the file's last #scope_ directive set
 // (take_visibility). A #scope_ directive itself (spec 2.14) yields nothing:
@@ -6410,22 +6413,22 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
     } else if (!decl) {
         s64 resume = if_given_up ? -1 : declaration_after_stray_tokens(p, start);
         if (resume >= 0) {
-            // The tokens before it were stray, not a declaration, so
-            // they leave no entry; unless they began a global's
-            // declaration, which failed before the next one on the line
-            // (`counter : int = 1 2; f :: () {}`, `counter int = 0; y:
-            // int = 3;`, `counter = 0; f :: ...`): that keeps its name, as
-            // any failed global does (looks_declared). A name followed by
-            // stray tokens and then the '::' resumed at (`foo + f :: () {}`)
-            // keeps none: that '::' is f's. A failed global stopped before
-            // resume, as the search passes over a name it read; a #run's
-            // or an #if's expression may have read the name resumed at
-            // (`#run main :: () {}`), and the recovery goes back to it: an
-            // #if's only when no branch's '{' follows it (`#if N :: 5;`),
-            // or when the declaration takes a block, its '{' its own (`#if
-            // h :: () -> int { return 3; }`, parse_if_directive), and it
-            // wasn't given up up to its branch's '}' (`#if N :: 5` then
-            // indented lines and a '}', p->if_end).
+            // The tokens before it were stray, not a declaration, so they
+            // leave no entry; unless they were only names (below), or began a
+            // global's declaration, which failed before the next one on the
+            // line (`counter : int = 1 2; f :: () {}`, `counter int = 0; y:
+            // int = 3;`, `counter = 0; f :: ...`): that keeps its name, as any
+            // failed global does (looks_declared). A name followed by stray
+            // tokens and then the '::' resumed at (`foo + f :: () {}`) keeps
+            // none: that '::' is f's. A failed global stopped before resume,
+            // as the search passes over a name it read; a #run's or an #if's
+            // expression may have read the name resumed at (`#run main :: ()
+            // {}`), and the recovery goes back to it: an #if's only when no
+            // branch's '{' follows it (`#if N :: 5;`), or when the declaration
+            // takes a block, its '{' its own (`#if h :: () -> int { return 3;
+            // }`, parse_if_directive), and it wasn't given up up to its
+            // branch's '}' (`#if N :: 5` then indented lines and a '}',
+            // p->if_end).
             // Either way resume > start, so the caller moves on.
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
