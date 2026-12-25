@@ -139,8 +139,10 @@ struct Ast {
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
     bool might_convert;  // set by check_convert: a pointer that converts only if a using field's
-                         // unknown type is, or holds, the right one (might_hold_base); it keeps its
-                         // type, and a #run that reaches it doesn't run (check_run.cpp's walk)
+                         // unknown type is, or holds, the right one (might_hold_base); and by
+                         // check_base_conversion: one that converts, but by a guess, as a mistake
+                         // hides where the field is. It keeps its type, and a #run that reaches it
+                         // doesn't run (check_run.cpp's walk)
     bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
                        // set for data (a string, a struct, an array: Ast_Const.is_data)
     u64 constant;      // that value's bits: an integer's sign-extended to 64 bits when its
@@ -708,6 +710,8 @@ struct Ast_Enum : Ast {
     Array<Ast_Const *> members;  // in order, at their names; an implicit one's value is null until
                                  // the checker gives it an Ast_Int of its number
     Ast_Resolve resolve;         // its members' values (checker.cpp's resolve_enum)
+    bool type_checked;           // type_expr is being checked, or its mistakes are said (checker.cpp's
+                                 // check_enum_type)
     Type *declared;              // its TYPE_ENUM, made with the top level's names
     Table<s32> member_index;     // each member's index, by its name: made at the first lookup
                                  // (checker.cpp's enum_member_index), freed with the checker
@@ -787,8 +791,9 @@ struct Ast_Deref : Ast {
     Ast *operand;
 };
 
-// size_of(T): T's size in bytes, an untyped integer constant. pos is the
-// name size_of.
+// size_of(T): T's size in bytes, an untyped integer constant, but one with
+// no value when a mistake hides T's size (Type.size_unknown): is_constant
+// is then false. pos is the name size_of.
 struct Ast_Size_Of : Ast {
     Ast_Type *type_expr;
 };

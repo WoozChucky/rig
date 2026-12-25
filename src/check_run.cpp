@@ -22,14 +22,16 @@
 // lowering couldn't go on: a value, a parameter or a result with no type, a
 // compound assignment a declared operator should have served but didn't
 // (Ast_Assign.unserved), a pointer whose conversion waits for a using
-// field's unknown type (Ast.might_convert), a switch's case with no
-// constant to compare with, or a switch that failed, a body's #if whose
-// condition failed, a #run with no value, a procedure that is broken or
-// had errors, a foreign procedure whose library isn't there to call (its
-// declaration given up, its ';' missing or its string refused, or a name
-// that found no library), a struct still being laid out, a struct field
-// whose type is still unknown, an enum described with a member whose value
-// is unknown.
+// field's unknown type, or goes by a guess of where the field is
+// (Ast.might_convert), a switch's case with no constant to compare with, or
+// a switch that failed, a body's #if whose condition failed, a #run with no
+// value, a procedure that is broken or had errors, a foreign procedure
+// whose library isn't there to call (its declaration given up, its ';'
+// missing or its string refused, or a name that found no library), a struct
+// still being laid out, a struct field whose type is still unknown, an enum
+// described with a member whose value is unknown, a type whose size a
+// mistake hides (Type.size_unknown), held, described, in a size_of, or a
+// field of it reached through a pointer.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block
@@ -249,19 +251,23 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 
 // An expression reached. Every one must have a type: one without had an
 // error, said; and none may be a pointer whose conversion waits for an
-// unknown type (Ast.might_convert). Its type is reached, so a struct it is
-// (p.*, p[i], a copy through two pointers) is laid out, as is the struct a
-// pointer it moves points at (p + 1): lowering needs their sizes. A name
-// reaches its declaration: a procedure, a global or a constant (a local
-// variable or a parameter is in the body being walked); a using parameter's
-// field, the chain of members it means (Ast_Name.through). A call of a
-// procedure reaches the procedure, a declared operator's use through the
-// call made for it (spec 7.13, push_operands), but never main, where the
-// program starts: "main is where the program starts; #run can't call it",
-// at the #run ("... #modify can't call it", at the #modify, in a #modify
-// block). A #run is walked through its value: one with none failed, or reached
-// errors, said already, or, in a check that runs no compile-time code
-// (Ast_File.no_compile_time_code), never ran.
+// unknown type (Ast.might_convert), nor a size_of whose type's size isn't
+// known (check_size_known), nor a field reached through a pointer to a
+// struct of such a size, whose place is a guess, nor a pointer converted to
+// one to such a field (Ast.might_convert too). Its type is reached, so a
+// struct it is (p.*, p[i], a copy through two pointers) is laid out, as is
+// the struct a pointer it moves points at (p + 1): lowering needs their
+// sizes. A name reaches its declaration: a procedure, a global or a
+// constant (a local variable or a parameter is in the body being walked);
+// a using parameter's field, the chain of members it means
+// (Ast_Name.through). A call of a procedure reaches the procedure, a
+// declared operator's use through the call made for it (spec 7.13,
+// push_operands), but never main, where the program starts: "main is where
+// the program starts; #run can't call it", at the #run ("... #modify can't
+// call it", at the #modify, in a #modify block). A #run is walked through
+// its value: one with none failed, or reached errors, said already, or, in
+// a check that runs no compile-time code (Ast_File.no_compile_time_code),
+// never ran.
 // type_info(T) needs T's description, and a value converted to Any its
 // type's (Ast.to_any): lowering the #run's code writes those descriptions
 // (lower.cpp's describe_type), from every type they reach, so what they
@@ -275,8 +281,14 @@ static bool walk_proc(Reach *r, Ast_Proc *proc) {
 // then. A type_info(t) of a variable t reaches no description: which one is
 // known only when the block runs.
 static bool walk_expression(Reach *r, Ast *e) {
-    if (!e->type || e->might_convert) return false;
+    if (!e->type || e->might_convert || (e->kind == AST_SIZE_OF && !e->is_constant)) return false;
     if (e->kind == AST_BINARY && e->is_constant && ((Ast_Binary *)e)->operand_type == &type_type) return true;
+    if (e->kind == AST_MEMBER) {
+        // The flag alone is asked, the struct's layout not made: it was, when
+        // the field was found.
+        Type *t = ((Ast_Member *)e)->operand->type;
+        if (t && type_is_pointer(t) && t->pointee->size_unknown) return false;
+    }
     if (e->type == &type_type) {
         Ast *decl = e->kind == AST_NAME ? ((Ast_Name *)e)->decl : nullptr;
         bool variable = decl && decl->kind == AST_VAR;
@@ -510,9 +522,10 @@ static bool walk_node(Reach *r, Ast *node) {
 // A struct reached, held by value (walk_type) or described (walk_described):
 // laid out (check_finished_layout), and each field's type made
 // (check_late_field) and handed to `reach`. False when the struct has no
-// layout, or is still being laid out, or a field has no type: errors, said.
+// layout, or one that's a guess (Type.size_unknown), or is still being laid
+// out, or a field has no type: errors, said.
 static bool walk_struct(Reach *r, Type *t, void (*reach)(Reach *r, Type *t)) {
-    if (!check_finished_layout(r->c, t)) return false;
+    if (!check_finished_layout(r->c, t) || t->size_unknown) return false;
     for (s64 i = 0; i < t->fields.count; i++) {
         check_late_field(r->c, t, (s32)i);
         if (!t->fields[i].type) return false;
@@ -524,9 +537,10 @@ static bool walk_struct(Reach *r, Type *t, void (*reach)(Reach *r, Type *t)) {
 // An enum described (walk_described): its members' values worked out
 // (check_enum_values), which lowering writes into its description. False
 // when they need the #run itself (a circle), or a member has none (a
-// mistake in its value, or a circle met before): errors, said.
+// mistake in its value, or a circle met before), or its integer type is a
+// guess (Type.size_unknown): errors, said.
 static bool walk_enum(Reach *r, Type *t) {
-    if (!check_enum_values(r->c, t)) return false;
+    if (!check_enum_values(r->c, t) || t->size_unknown) return false;
     Ast_Enum *e = t->enum_decl;
     for (s64 i = 0; i < e->members.count; i++) {
         if (!e->members[i]->is_constant) return false;
@@ -550,14 +564,15 @@ static bool walk_enum(Reach *r, Type *t) {
 // (walk_described). So a member's #run may hold a value of its own enum.
 // False when a struct has no layout (a circle, too big, too deep), or is
 // still being laid out (a circle through this #run, check_finished_layout),
-// or a field has no type: errors, said.
+// or a field has no type, or an enum's integer type is a guess
+// (check_size_known): errors, said.
 static bool walk_type(Reach *r, Type *t) {
     if (t->kind == TYPE_ARRAY || t->kind == TYPE_VIEW || t->kind == TYPE_RESIZABLE) {
         reach_type(r, t->element);
         if (t->kind == TYPE_RESIZABLE) reach_type(r, r->c->file->resizable_array_type);
         return true;
     }
-    if (t->kind != TYPE_STRUCT) return true;
+    if (t->kind != TYPE_STRUCT) return check_size_known(r->c, t);
     return walk_struct(r, t, reach_type);
 }
 
@@ -580,8 +595,9 @@ static bool walk_type(Reach *r, Type *t) {
 // points at itself ends.
 // False when a struct has no layout, or is still being laid out
 // (describing *S in one of S's counts is a circle, as reaching S by value
-// is), or a field has no type, or an enum's member has no value: errors,
-// said.
+// is), or a field has no type, or an enum's member has no value, or a
+// mistake hides the struct's or the enum's size (Type.size_unknown):
+// errors, said.
 static bool walk_described(Reach *r, Type *t) {
     switch (t->kind) {
     case TYPE_POINTER: reach_described(r, t->pointee); return true;
@@ -800,6 +816,7 @@ void check_top_level_run(Checker *c, Ast_Run *run) {
 bool has_failed_run(Ast *e) {
     switch (e->kind) {
     case AST_RUN: return ((Ast_Run *)e)->checked && !((Ast_Run *)e)->value;
+    case AST_SIZE_OF: return e->type && !e->is_constant;
     case AST_UNARY: return has_failed_run(((Ast_Unary *)e)->operand);
     case AST_SPREAD: return has_failed_run(((Ast_Spread *)e)->operand);
     case AST_BINARY: return has_failed_run(((Ast_Binary *)e)->left) || has_failed_run(((Ast_Binary *)e)->right);

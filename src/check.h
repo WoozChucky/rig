@@ -474,7 +474,9 @@ bool check_late_field(Checker *c, Type *t, s32 index);
 // of them dropped from the list. False when one was refused. check()
 // finishes them, once every struct is laid out; a #run and a #modify
 // block, which may call C while the program is checked, ask first for
-// those they may meet, so that no such one reaches lowering (c_abi.h).
+// those they may meet, so that no such one reaches lowering (c_abi.h). One
+// whose size a mistake hides isn't refused, and is kept from it as c_abi.h
+// says.
 bool check_c_sizes(Checker *c, bool finish);
 
 // Makes sure struct t's layout is worked out before its fields are looked
@@ -484,6 +486,17 @@ bool check_c_sizes(Checker *c, bool finish);
 // too small: reported) or not worked out yet (nested too deeply:
 // reported).
 bool check_layout(Checker *c, Type *t);
+
+// Whether t's size, an array's elements' too, is known (Type.size_unknown).
+// A struct must be laid out by then (check_layout): one that isn't counts
+// as known. When it isn't known, the mistake that hides it is said, so what
+// needs the size says nothing. An enum's, in the type after its keyword, is
+// looked for here, and said, if it wasn't yet, as an enum has its Type
+// before that's looked at (declare_top_level). Only where compile-time
+// code a field's type needs never ran, as in a check that runs none, is
+// there no mistake, and nothing said: a #run in a count or in an instance's
+// argument, or a generic struct's #modify block.
+bool check_size_known(Checker *c, Type *t);
 
 // check_layout, for the code a #run reaches (check_run.cpp's walk), which
 // needs every struct whole: one whose layout is still under way, a #run in
@@ -757,7 +770,9 @@ bool type_converts(Type *from, Type *to);
 // ("'*Twice' converts to '*Entity' two ways, through 'a' and through 'b';
 // take the address of the one meant", each path written from the struct);
 // true otherwise, whether it converts or not, and for any other pair of
-// types.
+// types. When it converts, but a mistake hides the size of from's struct
+// (Type.size_unknown), where the field is in it is a guess: `value` is
+// marked (Ast.might_convert), so no #run runs it.
 bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value);
 
 // Whether pointer `from`, which doesn't convert to pointer `to`, might if a
@@ -1014,7 +1029,8 @@ void check_top_level_run(Checker *c, Ast_Run *run);
 // has no value: its failure (or its reached errors) was said already, or,
 // in a generic's shadow (Checker.shadowing) or in a check that runs no
 // compile-time code (Ast_File.no_compile_time_code), it never ran; so a
-// value needing it says nothing more.
+// value needing it says nothing more. Or a size_of whose type's size a
+// mistake hides (check_size_known).
 bool has_failed_run(Ast *e);
 
 // What a #modify block reaches (spec 7.12), walked as a block #run's is

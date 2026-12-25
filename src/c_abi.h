@@ -45,7 +45,10 @@
 // C parts (checker.cpp's check_c_part, spec 7.6), since C has no empty
 // struct (an extension of size 0, passed as nothing, on Linux, and 4
 // bytes, an i32, in clang's C for Windows, the plan's Fact 9), so what
-// holds one is laid out differently there.
+// holds one is laid out differently there. Nor is one whose size a mistake
+// hides (Type.size_unknown), which may be 0 here and isn't refused: no #run
+// that holds one runs (check_run.cpp's walk_struct), and a program with an
+// error isn't lowered.
 //
 // A piece's IR type is i64 or f64 on SysV, one per eightbyte, where clang
 // writes i24, i40 or <2 x float>: the IR has no such types, and the

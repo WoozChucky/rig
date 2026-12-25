@@ -33,8 +33,8 @@ Type *check_array_type(Checker *c, Type *element, u64 count, Position at, Positi
 // - not an integer: "an array's count must be an integer, not 'float32'"
 //   (an untyped constant named by the type it would take);
 // - not known while compiling: "an array's count must be known while
-//   compiling" (a variable, a call), unless it needs a #run with no value,
-//   whose failure was said (has_failed_run);
+//   compiling" (a variable, a call), unless it needs a #run or a size with
+//   no value, whose mistake was said (has_failed_run);
 // - below 0: "an array's count can't be negative (-1)".
 // An untyped constant becomes an int, as one that meets no type does. In a
 // #c_call body it needs no context, as a local constant's value doesn't
@@ -111,9 +111,10 @@ static void report_variadic_refused(Checker *c, Type *view, Position dots, const
                why);
 }
 
-// Whether struct t's layout is worked out, so its size is known: false
-// while it's under way or its turn hasn't come, and for one whose layout
-// failed (said), which has no size to know.
+// Whether struct t's layout is worked out, so its size is there to read,
+// though a mistake may hide part of it (check_size_known): false while it's
+// under way or its turn hasn't come, and for one whose layout failed
+// (said), which has no size.
 static bool layout_known(Type *t) {
     Ast_Struct *s = t->decl;
     return !s || (s->resolve == RESOLVE_DONE && s->declared == t);
@@ -132,11 +133,12 @@ static bool layout_known(Type *t) {
 // where clang gives the empty one 4 bytes: "a foreign procedure can't take
 // 'Holds': it holds 'Empty', a struct of size 0, which C has no way to
 // pass", or "... it holds an anonymous union of size 0, ..." for an
-// anonymous member, which has no name. True when t is refused.
+// anonymous member, which has no name. One whose size isn't known isn't of
+// size 0 (type_is_empty). True when t is refused.
 static bool refuse_empty_c_part(Checker *c, Type *t, Position at, const char *who, bool result) {
     const char *verb = result ? "return" : "take";
     const char *pass = result ? "return" : "pass";
-    if (t->size == 0) {
+    if (type_is_empty(t)) {
         diag_error(c->diag, at, "%s can't %s '" STR_FMT "', a %s of size 0, which C has no way to %s", who, verb,
                    STR_ARG(type_name(c->arena, t)), t->is_union ? "union" : "struct", pass);
         return true;
@@ -1381,8 +1383,8 @@ static bool address_moves(Ast *value, Type *t) {
 // for now", where a body's `l : *Entity = W;` moves it to W's entity
 // field.
 //
-// A value that needs a #run with no value says nothing more: the #run's
-// failure, or the errors in what it reaches, were said (has_failed_run).
+// A value that needs a #run or a size with no value says nothing more: the
+// mistake that left it none was said (has_failed_run).
 // t is the type of the slot the value goes into, the global's or a
 // literal's field's or element's; null when it isn't known, after an
 // error in the literal.
@@ -1487,8 +1489,8 @@ static Ast *unknown_part(Ast *e) {
 // constant's own value or a value inside it, or at the first value inside
 // that isn't (unknown_part). A value converted to an Any is "a constant's
 // pointer can only be null or a string literal's address" instead, as it
-// is where check_constant_value meets it. Nothing when it needs a #run
-// with no value, whose failure was said (has_failed_run).
+// is where check_constant_value meets it. Nothing when it needs a #run or a
+// size with no value, whose mistake was said (has_failed_run).
 static void report_unknown_constant(Checker *c, Ast_Const *constant, Ast *value) {
     if (has_failed_run(value)) return;
     Ast *part = unknown_part(value);
@@ -2012,6 +2014,38 @@ static Ast_Int *integer_literal(Arena *a, u64 value, Type *t, Position at) {
     return number;
 }
 
+// The type written after enum e's keyword, resolved for its own mistakes,
+// once: anything but an integer type is "an enum's type must be an integer
+// type, not 'float32'", at it, and the enum is then over int, as
+// declare_top_level made it, its size unknown from here on
+// (Type.size_unknown). Until then, and while it's resolved, its size is
+// int's, so nothing is silent for want of it before the mistake is said. It's
+// resolved as a pointer's target is (behind_pointer): a struct named there
+// isn't laid out, it's only named. The mistake is said before returning to
+// the scopes: it's the enum's own, so the chain of an instance that reads
+// the size (enter_instance) doesn't follow it. A decider (Checker.deciding)
+// knows only the names outside the top-level #ifs, so what it finds right is
+// looked at again by check(): a branch may import a second of the name.
+static void check_enum_type(Checker *c, Ast_Enum *e) {
+    if (!e->type_expr || e->type_checked) return;
+    e->type_checked = true;
+    Outer_Scopes scopes = leave_scopes(c);  // its name is the top level's
+    Type *written = resolve_written(c, e->type_expr, true);
+    if (!written || written->kind != TYPE_INTEGER) e->declared->size_unknown = true;
+    if (written && written->kind != TYPE_INTEGER) {
+        diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
+                   STR_ARG(type_name(c->arena, written)));
+    }
+    if (c->deciding && !e->declared->size_unknown) e->type_checked = false;
+    return_to_scopes(c, scopes);
+}
+
+bool check_size_known(Checker *c, Type *t) {
+    while (t->kind == TYPE_ARRAY) t = t->element;
+    if (t->kind == TYPE_ENUM) check_enum_type(c, t->enum_decl);
+    return !t->size_unknown;
+}
+
 // The members of enum e, in order, each a constant of its integer type
 // (Type.underlying) once known, in a scope of the enum's own that each joins
 // after its value is checked (declare: "'A' is already declared at
@@ -2032,20 +2066,11 @@ static Ast_Int *integer_literal(Arena *a, u64 value, Type *t, Position at) {
 //   gives OS one, so whatever reaches a constant's value finds one.
 // A member whose value had a mistake is unknown (no type), and so is a
 // member without a value after it whose number depends on it; neither says
-// more. The type written after the keyword is resolved first, for its own
-// mistakes: anything but an integer type is "an enum's type must be an
-// integer type, not 'float32'", at it, and the enum is then over int, as
-// declare_top_level made it. It's resolved as a pointer's target is
-// (behind_pointer): a struct named there isn't laid out, it's only named.
+// more. The type written after the keyword is checked first
+// (check_enum_type).
 static void check_enum_members(Checker *c, Ast_Enum *e) {
     Type *integer = e->declared->underlying;
-    if (e->type_expr) {
-        Type *written = resolve_written(c, e->type_expr, true);
-        if (written && written->kind != TYPE_INTEGER) {
-            diag_error(c->diag, e->type_expr->pos, "an enum's type must be an integer type, not '" STR_FMT "'",
-                       STR_ARG(type_name(c->arena, written)));
-        }
-    }
+    check_enum_type(c, e);
     s32 width = (s32)integer->size * 8;
     u64 mask = width == 64 ? UINT64_MAX : ((u64)1 << width) - 1;
     u64 largest = integer->is_signed ? mask >> 1 : mask;  // the type's largest value
@@ -2206,9 +2231,11 @@ static bool holds_pointer_or_view(Ast_Type *written) {
 // its element's alignment. Nothing behind a pointer, in a view or in a
 // resizable array is looked at, so no struct is laid out here. An array's
 // count is checked (array_count), and kept for the type; one that's wrong,
-// or makes the array too big, takes no room (the type, made later, says
-// it's too big).
-static void late_layout(Checker *c, Ast_Type *written, s64 *size, s32 *align) {
+// said, takes no room: false, the size not known. One that makes the array
+// too big takes none either, but true, as nothing is said yet: the type,
+// made later, says it's too big, or, when what the array holds has a
+// mistake, only that, which an #if on a size not known would hide.
+static bool late_layout(Checker *c, Ast_Type *written, s64 *size, s32 *align) {
     if (written->kind != AST_TYPE_ARRAY) {
         RIG_ASSERT(written->kind == AST_TYPE_POINTER || written->kind == AST_TYPE_VIEW ||
                    written->kind == AST_TYPE_RESIZABLE || written->kind == AST_TYPE_PROC);
@@ -2216,17 +2243,18 @@ static void late_layout(Checker *c, Ast_Type *written, s64 *size, s32 *align) {
                 : written->kind == AST_TYPE_RESIZABLE ? RESIZABLE_SIZE
                                                       : 8;
         *align = 8;
-        return;
+        return true;
     }
     u64 count = 0;
     bool counted = array_count(c, written, &count);
-    late_layout(c, written->element, size, align);
+    if (!late_layout(c, written->element, size, align)) counted = false;
     // Dividing, as check_array_type does, so the check can't overflow.
     if (!counted || (*size && count > (u64)(TYPE_MAX_SIZE / *size))) {
         *size = 0;
-        return;
+        return counted;
     }
     *size *= (s64)count;
+    return true;
 }
 
 // The levels of field's type that its struct's layout reaches (MAX_DEPTH):
@@ -2313,11 +2341,12 @@ static bool using_takes(Checker *c, Ast_Type *written, Position pos, Type *type)
 // has no type yet (null here), and holds none. A [0]T of any other T holds
 // none: it takes no room, aligned as a T, as C's zero-length array does on
 // both systems. Kept in each struct's Type as it's laid out, from its
-// fields' (laid out before it), so a deep nest is never walked again.
+// fields' (laid out before it), so a deep nest is never walked again. One
+// whose size isn't known isn't of size 0 (type_is_empty).
 static Type *empty_held_by(Type *type) {
     while (type && type->kind == TYPE_ARRAY) type = type->element;
     if (!type || type->kind != TYPE_STRUCT) return nullptr;
-    return type->size == 0 ? type : type->empty_inside;
+    return type_is_empty(type) ? type : type->empty_inside;
 }
 
 // Struct s's fields, offsets, size and alignment, into its Type: each field
@@ -2331,9 +2360,12 @@ static Type *empty_held_by(Type *type) {
 // room, then moved past its tag by resolve_struct (lay_out_tag). A late
 // field (holds_pointer_or_view) is laid out from what's written, its type
 // made later; any other's type is worked out here. A field whose type was
-// an error is kept, so its uses say nothing more, but takes no room. The
-// first struct or union of size 0 a field holds, at any depth, is kept as
-// s's Type.empty_inside (empty_held_by), which C can't take (spec 7.6).
+// an error is kept, so its uses say nothing more, but takes no room. How
+// much it should take isn't known, so nor is s's size (Type.size_unknown),
+// nor that of anything holding an s by value; so with a field declared
+// twice, which isn't kept (below), and a late one's wrong count. The first
+// struct or union of size 0 a field holds, at any depth, is kept as s's
+// Type.empty_inside (empty_held_by), which C can't take (spec 7.6).
 //
 // An anonymous member is a field with no name, of a type of its own made
 // here (make_anonymous_type), whose fields are laid out first, as s's are;
@@ -2385,12 +2417,13 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
                 Position at = earlier->pos;
                 diag_error(c->diag, field->pos, "'" STR_FMT "' is already declared at " STR_FMT ":%d:%d",
                            STR_ARG(field->name), STR_ARG(c->diag->files[at.file].path), at.line, at.col);
+                t->size_unknown = true;
                 continue;
             }
             array_add(reachable, field);
             c->levels = base + layout_levels(field) + 1;
             if (field->is_late) {
-                late_layout(c, field->type_expr, &size, &field_align);
+                if (!late_layout(c, field->type_expr, &size, &field_align)) t->size_unknown = true;
             } else {
                 // A tagged union's member may be void, holding nothing:
                 // size 0, alignment 1 (spec 3.20).
@@ -2399,6 +2432,7 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
                 field_align = type ? type_align(type) : 1;
             }
         }
+        if (!field->is_late && (!type || !check_size_known(c, type))) t->size_unknown = true;
         // A tagged union's members are placed after its tag once all are
         // known (lay_out_tag), at 0 until then. A using field's type is
         // checked once it's made: a value one's here, a late one's by
@@ -2421,13 +2455,14 @@ static void lay_out(Checker *c, Ast_Struct *s, s32 base, Array<Ast_Field *> *rea
 // union's, all at 0: its tag's type, then the members moved past it. With
 // no type written, the tag is the smallest unsigned type that holds every
 // member's number, 0 to n - 1: u8 up to 256 members, u16 up to 65536,
-// else u32. A written type is resolved as an enum's is (check_enum_members,
+// else u32. A written type is resolved as an enum's is (check_enum_type,
 // behind a pointer: a struct named there isn't laid out), and may be any
 // integer type, signed too, since a C library's tag is often an int;
 // anything else is "a tagged union's tag must be an integer type, not
-// 'float32'", at it, and the tag is then the default. It must hold n - 1:
-// otherwise "a 'u8' tag can't count the 257 members of 'Big'", at it, and
-// false: the union has no type, as one too big has none (resolve_struct).
+// 'float32'", at it, and the tag is then the default, the union's size not
+// known (Type.size_unknown). It must hold n - 1: otherwise "a 'u8' tag
+// can't count the 257 members of 'Big'", at it, and false: the union has no
+// type, as one too big has none (resolve_struct).
 //
 // The tag is at 0; the members all at the tag's size rounded up to the
 // largest member's alignment (1 when every member is void); the union's
@@ -2440,6 +2475,7 @@ static bool lay_out_tag(Checker *c, Ast_Struct *s) {
     Type *tag = type_from_name(str(count <= 256 ? "u8" : count <= 65536 ? "u16" : "u32"));
     if (s->tag_expr) {
         Type *written = resolve_written(c, s->tag_expr, true);
+        t->size_unknown |= !written || written->kind != TYPE_INTEGER;
         if (written && written->kind != TYPE_INTEGER) {
             diag_error(c->diag, s->tag_expr->pos, "a tagged union's tag must be an integer type, not '" STR_FMT "'",
                        STR_ARG(type_name(c->arena, written)));
@@ -2871,7 +2907,8 @@ static void check_multi_var(Checker *c, Ast_Multi_Var *multi) {
 // the target as well. One that might convert if a using field's type were
 // known (might_hold_base) says nothing, and its target's type is cleared:
 // the walk of what a #run reaches stops there (check_run.cpp), so none
-// lowers a result not converted.
+// lowers a result not converted. It stops at a target marked
+// (Ast.might_convert) too, whose result would be moved by a guess.
 static void check_multi_assign(Checker *c, Ast_Assign *assign) {
     Array<Type *> targets = {};
     for (s64 i = 0; i < assign->targets.count; i++) array_add(&targets, check_target(c, assign->targets[i]));
@@ -3138,11 +3175,11 @@ static void check_if(Checker *c, Ast_If *branch) {
 // An #if's condition (spec 4.9): a bool known while compiling. False after
 // saying what's wrong: at condition->start, not a bool ("the condition of
 // '#if' must be a bool, not 'int'"), or not known while compiling ("...
-// must be known while compiling", unless it needs a #run with no value,
-// whose failure was said: has_failed_run); or the condition's own error,
-// which check_operand reports where it is (an unknown identifier at its
-// name). In a #c_call body it needs no context, as a local constant's value
-// doesn't (check_const).
+// must be known while compiling", unless it needs a #run or a size with no
+// value, whose mistake was said: has_failed_run); or the condition's own
+// error, which check_operand reports where it is (an unknown identifier at
+// its name). In a #c_call body it needs no context, as a local constant's
+// value doesn't (check_const).
 static bool check_if_condition(Checker *c, Ast *condition) {
     bool outer_contextless = c->contextless;
     c->contextless = false;
@@ -3632,13 +3669,13 @@ static String case_key(Type *t, Ast *value) {
 // needs an enum type, not '*Shape'; write if p.* == {"
 // (report_member_on_pointer). Any other value is "a case's value must be
 // known while compiling". Neither the pointer's message nor that one is
-// said of a value that needs a #run with no value (has_failed_run), which
-// might have been known; report_member_on_pointer's is, as its value's
-// type is known. Never evaluated at run time. A case with no constant (a
-// constant's or an enum member's whose declaration had an error, said
-// there, or one of those messages) leaves lowering nothing to compare
-// with, so a #run that reaches the switch doesn't run (check_run.cpp's
-// walk, issue #350).
+// said of a value that needs a #run or a size with no value
+// (has_failed_run), which might have been known; report_member_on_pointer's
+// is, as its value's type is known. Never evaluated at run time. A case
+// with no constant (a constant's or an enum member's whose declaration had
+// an error, said there, or one of those messages) leaves lowering nothing
+// to compare with, so a #run that reaches the switch doesn't run
+// (check_run.cpp's walk, issue #350).
 //
 // Once a value checked with no error, it's looked up in a table of the
 // values that did before it (case_key), each the first case to have it, so
@@ -6017,8 +6054,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
             // struct holding one is laid out whatever their order. The type
             // after the keyword can only be a built-in integer type, which
             // type_from_name gives without resolving anything; any other
-            // name gives int here, and resolve_enum says what's wrong with
-            // it.
+            // name gives int here, and check_enum_type says what's wrong
+            // with it.
             Ast_Enum *e = (Ast_Enum *)decl;
             if (!e->declared) {
                 Type *integer = e->type_expr ? type_from_name(e->type_expr->name) : &type_int;
@@ -6138,9 +6175,11 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
     }
     array_free(&named);
     // The struct instances a decider made, in the order it made them, so
-    // each one's arguments are named again before it: named again too.
+    // each one's arguments are named again before it: named again too. One
+    // whose layout the decider found wrong has no type (resolve_struct).
     for (s64 i = 0; report && i < c->file->struct_instances.count; i++) {
         Ast_Instance *inst = c->file->struct_instances[i];
+        if (!inst->structure->declared) continue;
         name_scope(c, inst->structure->declared, inst->structure);
         name_struct_instance(c, inst);
     }

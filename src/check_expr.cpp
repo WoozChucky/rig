@@ -436,7 +436,9 @@ bool is_literal_string(Ast *e) {
 }
 
 // As is_literal_string, no cast is: only a #run, or a struct's field or an
-// array's element (or a cast of one to its own type) on the way to it.
+// array's element (or a cast of one to its own type) on the way to it. Or
+// constant data's element at an index with no value, whose strings are
+// literals whichever it is.
 bool might_be_literal_string(Ast *e) {
     if (e->type != &type_string || e->kind == AST_CAST) return false;
     for (;;) {
@@ -452,7 +454,12 @@ bool might_be_literal_string(Ast *e) {
         case AST_INDEX: {
             Ast_Index *ix = (Ast_Index *)e;
             Type *array = ix->operand->type;
-            if (!array || array->kind != TYPE_ARRAY || !ix->index->is_constant) return false;
+            if (!array || array->kind != TYPE_ARRAY) return false;
+            if (!ix->index->is_constant) {
+                Ast *ignored;
+                if (!has_failed_run(ix->index)) return false;
+                if (constant_data(ix->operand, &ignored)) return true;
+            }
             e = ix->operand;
             break;
         }
@@ -913,6 +920,13 @@ static void convert_member(Checker *c, Ast *e, Type *to) {
     e->is_constant = true;
 }
 
+// Whether e is the constant 0 untyped, which a flags type takes as its empty
+// set (spec 3.18). An integer with no value (has_failed_run) isn't known to
+// be.
+static bool is_untyped_zero(Ast *e) {
+    return e->type == &type_untyped_int && e->is_constant && e->constant == 0;
+}
+
 bool check_convert(Checker *c, Ast *e, Type *to) {
     Type *from = e->type;
     if (!from || !to) return true;
@@ -975,9 +989,9 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
         }
         // The untyped 0 is a flags type's empty set (spec 3.18), since a
         // condition must be a bool: (f & .VISIBLE) != 0. No other number
-        // converts to an enum.
+        // converts to an enum, nor does one with no value (has_failed_run).
         if (to->kind == TYPE_ENUM) {
-            if (from != &type_untyped_int || e->constant != 0 || !to->is_flags) return false;
+            if (!is_untyped_zero(e) || !to->is_flags) return false;
             e->type = to;
             return true;
         }
@@ -996,7 +1010,8 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // constant, or a string field or element of one. Any other string's
     // bytes may go on past its count, so it doesn't (type_converts). One a
     // #run with no value would have held (might_be_literal_string) might
-    // have been a literal: it says nothing.
+    // have been a literal: it says nothing, nor does one at an index with no
+    // value.
     if ((is_literal_string(e) || might_be_literal_string(e)) && is_c_string(to)) return true;
     // A *S whose struct S holds the struct `to` points at two ways through
     // using fields (spec 3.21) is said here, and the value's type cleared,
@@ -1032,14 +1047,18 @@ static bool declares_using(Ast_Struct *s) {
 // The struct is laid out only when the conversion may go through its using
 // fields: one into a *void, or from a struct declaring none, needs nothing
 // of it, and laying it out in a body a #run reaches while the structs are
-// being laid out could close a circle that isn't there.
+// being laid out could close a circle that isn't there. A field's place is
+// decided by those before it, laid out by then even in a struct still under
+// way, so whether it's a guess is known here.
 bool check_base_conversion(Checker *c, Type *from, Type *to, Ast *value) {
     if (!from || !to || !type_is_pointer(from) || !type_is_pointer(to)) return true;
     Type *t = from->pointee;
     if (t->kind != TYPE_STRUCT || to->pointee->kind != TYPE_STRUCT || t == to->pointee) return true;
     if ((t->decl && !declares_using(t->decl)) || !check_layout(c, t)) return true;
     Array<s32> path = {}, other = {};
-    bool ambiguous = type_find_base(t, to->pointee, &path, &other) == 2;
+    s32 found = type_find_base(t, to->pointee, &path, &other);
+    bool ambiguous = found == 2;
+    if (found == 1 && t->size_unknown) value->might_convert = true;
     if (ambiguous) {
         String from_name, to_name;
         check_type_names(c, from, to, &from_name, &to_name);
@@ -2610,12 +2629,6 @@ static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count
     return *call || said || broken_operator_might_serve(c, op, operands, count);
 }
 
-// Whether e is the constant 0 untyped, which a flags type's built-in
-// operators take as its empty set (spec 3.18).
-static bool is_untyped_zero(Ast *e) {
-    return e->type == &type_untyped_int && e->constant == 0;
-}
-
 bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     Ast *target = assign->targets[0], *value = assign->value;
     if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
@@ -2873,12 +2886,13 @@ static u64 fold_float(Token_Kind op, f64 left, f64 right, Type *t) {
 // << and >> (spec 6.4). The result has the left operand's type: no
 // promotion, and the right operand, the amount, may be any integer type.
 // An untyped left operand stays untyped when the amount is a constant too
-// (the whole shift is then a constant), and is an int otherwise. The amount
-// is masked to the left operand's width (an untyped one's is 64), at run
-// time and here alike: x << 33 on an s32 shifts by 1.
+// (the whole shift is then a constant), or one with no value
+// (has_failed_run), and is an int otherwise. The amount is masked to the
+// left operand's width (an untyped one's is 64), at run time and here
+// alike: x << 33 on an s32 shifts by 1.
 static Type *check_shift(Checker *c, Ast_Binary *b, Type *left) {
     Type *t = left;
-    if (type_is_untyped(left) && !b->right->is_constant) {
+    if (type_is_untyped(left) && !b->right->is_constant && !has_failed_run(b->right)) {
         check_convert(c, b->left, &type_int);
         t = &type_int;
     }
@@ -3048,7 +3062,7 @@ static Type *check_pointer_arithmetic(Checker *c, Ast_Binary *b, Type *left, Typ
         // The size is the struct's layout's, which may not have had its
         // turn yet (check_layout); one found wrong has been said.
         if (left->pointee->kind == TYPE_STRUCT && !check_layout(c, left->pointee)) return nullptr;
-        if (left->pointee->size == 0) {
+        if (type_is_empty(left->pointee)) {
             diag_error(c->diag, b->pos, "can't subtract pointers to '" STR_FMT "': it has no size",
                        STR_ARG(type_name(c->arena, left->pointee)));
             return nullptr;
@@ -3712,9 +3726,9 @@ static Type *check_binary(Checker *c, Ast_Binary *b) {
     if (!left || !right) return nullptr;
     if (left == &type_untyped_member || right == &type_untyped_member) {
         Ast *other = left == &type_untyped_member ? b->right : b->left;
-        bool constant = type_is_untyped(other->type) && other->is_constant;
-        bool untyped = type_is_untyped(other->type) || other->type == &type_null;
-        if (left == right || (bitwise && constant) || (equality && untyped)) {
+        bool number = type_is_untyped(other->type);
+        bool untyped = number || other->type == &type_null;
+        if (left == right || (bitwise && number) || (equality && untyped)) {
             if (bitwise) return &type_untyped_member;
             check_default_type(c, left == &type_untyped_member ? b->left : b->right);
             return nullptr;
@@ -4379,7 +4393,10 @@ static Type *check_index(Checker *c, Ast_Index *ix) {
 
 // size_of(T): T's size in bytes (types.h has them), an untyped integer
 // constant, so it takes the type it meets: malloc(10 * size_of(int)) passes
-// the u64 80. void has no size, being nothing.
+// the u64 80. void has no size, being nothing. A size a mistake hides
+// (check_size_known) is an integer all the same, but no constant, and what
+// needs its value says nothing more (has_failed_run), as for a #run's that
+// failed.
 static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
     Type *t = resolve_type_or_void(c, size_of->type_expr);
     if (!t) return nullptr;
@@ -4387,8 +4404,8 @@ static Type *check_size_of(Checker *c, Ast_Size_Of *size_of) {
         diag_error(c->diag, size_of->type_expr->pos, "'void' has no size");
         return nullptr;
     }
-    size_of->is_constant = true;
-    size_of->constant = (u64)t->size;
+    size_of->is_constant = check_size_known(c, t);
+    if (size_of->is_constant) size_of->constant = (u64)t->size;
     return &type_untyped_int;
 }
 

@@ -340,7 +340,9 @@
 //   null casts to a pointer and stays a constant; no other pointer cast is
 //   one.
 // - size_of(T) is T's size in bytes, an untyped integer constant;
-//   size_of(void) is "'void' has no size".
+//   size_of(void) is "'void' has no size". The size of a type with a part
+//   missing, a field of a broken type, say, isn't known: it says nothing
+//   more, wherever it's needed (Type.size_unknown, spec 9.2).
 //
 // Structs (spec 6.5, Jai's).
 // - `Vec2 :: struct { x: float; y: float; }` declares a type, at the top
@@ -2152,10 +2154,12 @@ bool is_literal_string(Ast *e);
 
 // Whether string e, checked, would be constant data holding a string had a
 // #run in it a value (has_failed_run): the #run itself, or a string field
-// or element of it, at a constant index, as constant_data follows them.
-// Its failure was said, or it never ran (a generic's shadow, a check that
-// runs no compile-time code); it might have given a literal, so where a
-// string meets a *u8 or C's '...' it says nothing more.
+// or element of it, at a constant index, as constant_data follows them. Or
+// had an index a value: constant data's element at one with none, a
+// size_of's that a mistake hides too. The failure was said, or it never ran
+// (a generic's shadow, a check that runs no compile-time code); it might
+// have given a literal, so where a string meets a *u8 or C's '...' it says
+// nothing more.
 bool might_be_literal_string(Ast *e);
 
 // Whether e, checked, is constant data (spec 5.9), and in *value the node
