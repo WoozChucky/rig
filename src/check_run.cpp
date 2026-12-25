@@ -28,7 +28,8 @@
 // value, a procedure that is broken or had errors, a foreign procedure
 // whose library isn't there to call (its declaration given up, its ';'
 // missing or its string refused, or a name that found no library), a struct
-// still being laid out, a struct field whose type is still unknown, an enum
+// still being laid out, a struct field whose type is still unknown, an
+// instance described with an argument that has no type any more, an enum
 // described with a member whose value is unknown, a type whose size a
 // mistake hides (Type.size_unknown), held, described, in a size_of, or a
 // field of it reached through a pointer.
