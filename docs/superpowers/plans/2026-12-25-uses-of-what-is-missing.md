@@ -66,6 +66,8 @@
 - **A declaration given up on with no name** (`Box x :: struct { ... }`) hides only a missing `main`, as on main. Uses of `Box` are `unknown type 'Box'`.
 - **A guess can be wrong when the name exists elsewhere.** With `using a1: A; using c1: C;`, `A` broken, `b.x` is `C`'s `x`, even if `A` has one too. An error about its type may then follow.
 - **An alias hides what is written behind it.** `W :: [2]Gone;`, `using a: W;`: `W` has no type, and only its name is written, so `a` counts as unknown, though no `Gone` could make it a struct.
+- **A pointer that might convert is only looked at where one type meets another.** Given to a generic's pattern (`f :: (b: *Box($T))`) or to a declared operator (`v + *p`), it still says that it doesn't fit, as on main.
+- **A named import with no string** (`J :: #import;`) has no scope to be looked in: `J.make(int)` still says `'int' is a type, not a value`, as on main.
 - **A broken operator beside a whole one of the same token:** a use takes the whole one, and may say what is wrong with that.
 - **Real errors now hidden until the first mistake is fixed:** a misspelt name in the body of a procedure with a `using` parameter of unknown type; a misspelt field of a struct with such a `using`; an operator nobody declared, on a struct or an enum, while a file is missing; any unknown name while a comment isn't closed.
 - **`lost_a_file` still hides unknown names in every scope**, so a file missing in a module that is imported by name also hides a typo in the program, as on main.
@@ -496,15 +498,16 @@ helper :: () { }
 ### Task 6: The whole, end to end
 
 **Files:**
-- Create: `tests/errors/broken_type_uses.rig`, `tests/errors/load_missing_uses.rig`, and their `.err`
+- Create: `tests/errors/broken_type_uses.rig`, `tests/errors/broken_type_alias.rig`, `tests/errors/load_missing_uses.rig`, and their `.err`
 - Modify: `docs/rig-spec.md`, `src/checker.h`
 
-- [ ] **Step 1: Write the two programs**, each with real mistakes beside the broken or missing thing. A `.err` has the source line and the caret under each error, as its neighbours do. `@NO_SUCH_FILE@` stands for the system's own words.
-  - `broken_type_uses.rig` (#382, #404, #408): `Entity` with `x int;`, `Handle :: Entity;`, `Player` with `using base: Entity;`, a tagged union `Shape`, `#if size_of(Handle) == 8`, `using` parameters, `if s 1 == {`. Six errors: the two syntax errors, `'Shape' has no member 'nope'`, `hp = "full"` and `p.hp = "none"` (`a value of type 'string' doesn't convert to 'int' implicitly`), and `'heal' takes 2 arguments, but 1 was given`. Main says three more.
+- [ ] **Step 1: Write the three programs**, each with real mistakes beside the broken or missing thing. A `.err` has the source line and the caret under each error, as its neighbours do. `@NO_SUCH_FILE@` stands for the system's own words.
+  - `broken_type_uses.rig` (#382, #404): `Entity` with `x int;`, `Player` with `using base: Entity;`, a tagged union `Shape`, `using` parameters, `if s 1 == {`. Six errors: the two syntax errors, `'Shape' has no member 'nope'`, `hp = "full"` and `p.hp = "none"` (`a value of type 'string' doesn't convert to 'int' implicitly`), and `'heal' takes 2 arguments, but 1 was given`. Main says four more.
+  - `broken_type_alias.rig` (#408): `Entity` again, `Handle :: Entity;`, `Count :: 5;`, `#if size_of(Handle) == 8`, `c: Count;`. Two errors: the syntax error and `'Count' is not a type`. Main says one more. It is a program of its own because an `#if` that fails loses a file, as this one does, and then no unknown name is said in the whole program.
   - `load_missing_uses.rig` (#411): `#load "load/nope.rig";`, then `v + v`, `v *= 2`, `v == -v`, `make(int)`, `p.id` and `e: *Entity = *p`, which say nothing, and four mistakes that do: `area(v) + "a"`, `v.z`, `area(p.hp)`, `!v`. Main says five more.
 
   #409 gets no program here: the runner's `names` test of one refuses a comment never closed that runs over more than one line, on main too, as its node's range is on no line of the file. The unit test goes through the loader.
-- [ ] **Step 2: Run them:** `bin/run-tests --only _uses`. Expected: all pass, and with main's `rig` the two fail.
+- [ ] **Step 2: Run them:** `bin/run-tests --only _uses` and `--only broken_type`. Expected: all pass, and with main's `rig` the three fail.
 - [ ] **Step 3: The spec**, 9.2's first text paragraph after the example. Its last sentence ends "..., and one with a branch that ended at an `else`, its `}` forgotten (below)." It goes on:
 
   > ; so is a block comment never closed, as it holds the rest of its file. While something is missing so, a call to a name declared nowhere may have been a generic's, so it may be given a type, and an operator that no declaration matches isn't reported when the missing part might have declared it for one of its operands' types (section 7.13): for a type of the program's own files, only a part those files lack themselves, as a module can't name it. A `using` field or parameter whose type is unknown, its declaration given up on or missing (section 3.21), might have a field of any name and be any struct: a field, or in the procedure's body a name, found nowhere else isn't reported, nor is a pointer that might convert through it.

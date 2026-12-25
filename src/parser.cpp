@@ -3907,10 +3907,12 @@ static void withdraw_since(Diagnostics *d, s64 first) {
 // Whether token i is the end of the file right after a block comment never
 // closed, which the lexer refused from its "/*" and said so: it runs to the
 // end of the file, and any '}' after it with it, so none is said to be
-// missing because of it (at_end_in_comment, too_few_closes). Any other token
-// the lexer refused holds no '}' that counts: a string never closed ends at
-// its line, and the '}'s it ran over are given back (give_back_closes), so
-// one missing after it is a mistake of its own, and said.
+// missing because of it (at_end_in_comment, too_few_closes); nor are the
+// declarations it may hold, which the program lacks (parse_into). Any other
+// token the lexer refused holds no '}' that counts: a string never closed
+// ends at its line, and the '}'s it ran over are given back
+// (give_back_closes), so one missing after it is a mistake of its own, and
+// said.
 static bool ends_in_comment(Parser *p, s64 i) {
     if (p->tokens[i].kind != TOKEN_EOF || i == 0) return false;
     Token *last = &p->tokens[i - 1];

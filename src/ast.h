@@ -138,11 +138,11 @@ struct Ast {
                        // mean something else
     Type *type;        // filled in by the checker; null until then, or after an error
     Ast_Any to_any;    // set by check_convert; the value keeps its own type
-    bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
-                       // set for data (a string, a struct, an array: Ast_Const.is_data)
     bool might_convert;  // set by check_convert: a pointer that converts only if a using field's
                          // unknown type is, or holds, the right one (might_hold_base); it keeps its
                          // type, and a #run that reaches it doesn't run (check_run.cpp's walk)
+    bool is_constant;  // the checker knows the value while compiling, one scalar (spec 5.9); never
+                       // set for data (a string, a struct, an array: Ast_Const.is_data)
     u64 constant;      // that value's bits: an integer's sign-extended to 64 bits when its
                        // type is signed or untyped, zero-extended when unsigned; a bool's
                        // 1 or 0; a float's, the bits of the double holding its value

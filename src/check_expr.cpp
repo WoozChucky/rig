@@ -2589,11 +2589,11 @@ static bool broken_operator_might_serve(Checker *c, Token_Kind op, Ast **operand
 // use is decided here, *call null after a mistake, said: an ambiguity, an
 // operand that doesn't convert, or, while a top-level #if's condition is
 // decided, any use that looks for one (looks_for_operator), which would run
-// code; and, *call null, nothing more said, when none matches but one that
-// can't be chosen would have served (use_operator), or a broken declaration
-// might have (broken_operator_might_serve). False, nothing said, when none
-// matches, or the use doesn't look: the built-in operator then says what it
-// says.
+// code; and, *call null, nothing more said, when none matches, or the use
+// doesn't look, but one that can't be chosen would have served
+// (use_operator), or a broken declaration, or one the program lacks, might
+// have (broken_operator_might_serve). False, nothing said, when none would:
+// the built-in operator then says what it says.
 static bool choose_operator(Checker *c, Token_Kind op, Ast **operands, s64 count, Position at, Ast_Call **call,
                             bool *negated) {
     if (!looks_for_operator(c, op, operands, count)) return broken_operator_might_serve(c, op, operands, count);
@@ -2621,9 +2621,9 @@ bool choose_assign_operator(Checker *c, Ast_Assign *assign, Type *to) {
     if (builtin_operator_takes(assign->op, to, value->type, is_untyped_zero(value))) return false;
     // The operands as written, x and e, which make the search as a binary
     // use's do: one of them typed, of a type of the program's own, and op=
-    // or op declared with two parameters. With neither matching, a broken
-    // declaration of op= or op that might have says nothing more
-    // (broken_operator_might_serve).
+    // or op declared with two parameters. With neither matching, nothing
+    // more is said when a broken declaration of op= or op, or one the
+    // program lacks, might have (broken_operator_might_serve).
     Token_Kind op = compound_operator(assign->op);
     Ast *operands[2] = {target, value};
     bool broken = broken_operator_might_serve(c, assign->op, operands, 2) ||
@@ -4698,9 +4698,8 @@ static void search_using_struct(Field_Walk *w, s64 at, String name, bool queue) 
 // it in an anonymous member not in its fields yet, a circle, said
 // (check_member_under_way) as e.x's is. A name found nowhere is -2 when a
 // using field met on the way has an unknown type (take_using_struct), which
-// may have it. check_find_member starts it at one
-// struct; a procedure's using parameters start it at each one's struct, in
-// parameter order.
+// may have it. check_find_member starts it at one struct; a procedure's
+// using parameters start it at each one's struct, in parameter order.
 static s32 find_through_using(Checker *c, Type **roots, s32 count, String name, Array<s32> *path, s32 *path_root,
                               Array<s32> *other, s32 *other_root) {
     path->count = 0;

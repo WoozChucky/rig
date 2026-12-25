@@ -655,7 +655,9 @@
 // of the file right after a block comment never closed, which the lexer
 // reported: it runs to the end of the file, the '}' with it (a string
 // never closed ends at its line, and the '}'s it ran over are given back
-// when the file lacks them, below). The body ends there, and so does every
+// when the file lacks them, below). It may hold declarations too, so the
+// program counts as lacking a file (Ast_File.lost_a_file), wherever the
+// comment is. The body ends there, and so does every
 // block and switch of it still open, each kept with what was read before
 // that point, the column-1 declarations dropped: the procedure is kept, a
 // top-level #run { } too, so its other statements are checked, and its

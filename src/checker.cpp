@@ -287,11 +287,11 @@ static Type *resolve_proc_type(Checker *c, Ast_Type *written) {
 // (withdraw_repeated_not_a_type). A name declared nowhere is
 // "unknown type 'foo'", unless a #load or a top-level #if's condition
 // failed, or a block comment is never closed: the missing file, the
-// branches never decided or the comment may declare it (Checker.
-// lost_a_file). A decider says instead, of a name a top-level #if's branch
-// declares, "'foo' is declared in a top-level #if, so it can't decide
-// another top-level #if" (check_in_a_branch). A broken entry's name
-// may have been anything, so nothing is said about it. A struct found
+// branches never decided or the comment may declare it
+// (Checker.lost_a_file). A decider says instead, of a name a top-level #if's
+// branch declares, "'foo' is declared in a top-level #if, so it can't decide
+// another top-level #if" (check_in_a_branch). A broken entry's name may
+// have been anything, so nothing is said about it. A struct found
 // to contain itself has no type: its uses say nothing more. A generic
 // struct's name alone is no type (spec 3.23): "'Map' is generic; write its
 // arguments, as in Map(K, V)". An instance of one, Map(string, int), is
