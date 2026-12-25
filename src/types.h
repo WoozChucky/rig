@@ -133,8 +133,9 @@ struct Type {
     bool size_unknown;    // TYPE_STRUCT, TYPE_ENUM: a mistake hides part of what decides its size,
                           // as a field with no type does (spec 9.2), so size, align and the
                           // fields' offsets are a guess, and an array's of it too. Set only where
-                          // the mistake is said, or where a #run in a field's count never ran
-                          // (check.h's has_failed_run), which says nothing of a valid program. What
+                          // the mistake is said, or where compile-time code a field's type needs
+                          // never ran (a #run in a count or in an instance's argument, a generic
+                          // struct's #modify block), which says nothing of a valid program. What
                           // needs a size for a message or a constant asks first (check.h's
                           // check_size_known), but for "is too big" (check_array_type,
                           // resolve_struct)

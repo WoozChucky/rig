@@ -12929,6 +12929,7 @@ TEST(a_size_a_mistake_hides_is_unknown) {
         {"S :: struct { b: void; }", "1:18: 'void' is only a pointer's target, as in *void\n"},
         {"S :: struct { b: [nope]int; }", "1:19: unknown identifier 'nope'\n"},
         {"S :: struct { b: [nope]*int; }", "1:19: unknown identifier 'nope'\n"},
+        {"S :: struct { b: [2][nope]*int; }", "1:22: unknown identifier 'nope'\n"},
         {"S :: struct { b: B; } B :: struct { b: B; }",
          "1:23: 'B' contains itself; it can hold a pointer to itself, *B\n"},
         {"S :: struct { b: E; } E :: enum Gone { A; }", "1:33: unknown type 'Gone'\n"},
@@ -13266,11 +13267,12 @@ TEST(no_run_uses_a_size_not_known) {
               "    in known (test.rig:6:58)\n"
               "    in #run (test.rig:9:6)\n");
     // So is where a pointer goes that converts through a using field: a
-    // value, an argument, a cast, a call's result and a comparison's side.
+    // value, an argument, a cast, a call's result and a comparison's side. A
+    // cast to a struct it doesn't hold moves nothing.
     CHECK_STR(check_with_preload(&a,
                                  "Base :: struct { n: int; }\n"
                                  "Part :: struct { x: Gone; using b: Base; }\n"
-                                 "Whole :: struct { x: int; using b: Base; }\n"
+                                 "Whole :: struct { x: int; using b: Base; } Other :: struct { n: int; }\n"
                                  "raw: [3]int = .[0, 5, 0];\n"
                                  "part :: () -> *Part { return cast(*Part) *raw[0]; }\n"
                                  "two :: () -> (*Part, int) { return part(), 1; }\n"
@@ -13281,17 +13283,22 @@ TEST(no_run_uses_a_size_not_known) {
                                  "result :: () -> int { b: *Base; n: int; b, n = two(); return 1 / b.n; }\n"
                                  "compared :: () -> int { b := cast(*Base) *raw[1]; return 1 / cast(int) (b == part()); }\n"
                                  "whole :: () -> int { b: *Base = cast(*Whole) *raw[0]; return 1 / (b.n - 5); }\n"
+                                 "other :: () -> int { o := cast(*Other) cast(*Part) *raw[1]; return 1 / (o.n - 5); }\n"
                                  "a :: #run value();\n"
                                  "b :: #run argument();\n"
                                  "c :: #run casted();\n"
                                  "d :: #run result();\n"
                                  "e :: #run compared();\n"
                                  "f :: #run whole();\n"
+                                 "g :: #run other();\n"
                                  "main :: () { }\n"),
               "2:21: unknown type 'Gone'\n"
-              "19:6: #run failed: runtime error: division by zero\n"
+              "20:6: #run failed: runtime error: division by zero\n"
               "    in whole (test.rig:13:64)\n"
-              "    in #run (test.rig:19:6)\n");
+              "    in #run (test.rig:20:6)\n"
+              "21:6: #run failed: runtime error: division by zero\n"
+              "    in other (test.rig:14:70)\n"
+              "    in #run (test.rig:21:6)\n");
     arena_free(&a);
 }
 
@@ -22194,6 +22201,17 @@ TEST(no_compile_time_code_size) {
                        "x := 10 / size_of(S);\n"
                        "send :: (s: S) #foreign libc;\n"
                        "main :: () { p: *S; n := p - p; }\n";
+    CHECK_STR(check_without_compile_time_code(&a, text), "");
+    CHECK_STR(check_with_preload(&a, text), "");
+    // So has one holding a generic struct's use that has no instance, its
+    // #modify block or its argument's #run never run.
+    text = "count :: () -> int { return 3; }\n"
+           "Box :: struct (T: Type) #modify { return true; } { v: T; }\n"
+           "Buf :: struct (N: int) { v: [N]int; }\n"
+           "S :: struct { b: Box(int); }\n"
+           "R :: struct { b: Buf(#run count()); }\n"
+           "x := 10 / size_of(S) + 10 / size_of(R);\n"
+           "main :: () { }\n";
     CHECK_STR(check_without_compile_time_code(&a, text), "");
     CHECK_STR(check_with_preload(&a, text), "");
     arena_free(&a);

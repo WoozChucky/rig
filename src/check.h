@@ -491,9 +491,10 @@ bool check_layout(Checker *c, Type *t);
 // When it isn't, the mistake that hides it is said by then, so what needs
 // the size says nothing. An enum's, in the type after its keyword, is
 // looked for here, and said, if it wasn't yet, as an enum has its Type
-// before that's looked at (declare_top_level). Only where a #run in a
-// field's count never ran (has_failed_run), as in a check that runs no
-// compile-time code, is there no mistake, and nothing said.
+// before that's looked at (declare_top_level). Only where compile-time
+// code a field's type needs never ran, as in a check that runs none, is
+// there no mistake, and nothing said: a #run in a count or in an instance's
+// argument, or a generic struct's #modify block.
 bool check_size_known(Checker *c, Type *t);
 
 // check_layout, for the code a #run reaches (check_run.cpp's walk), which
