@@ -21,13 +21,15 @@
 // too, behind pointers as well (walk_described). And it fails where
 // lowering couldn't go on: a value, a parameter or a result with no type, a
 // compound assignment a declared operator should have served but didn't
-// (Ast_Assign.unserved), a switch's case with no constant to compare with,
-// or a switch that failed, a body's #if whose condition failed, a #run
-// with no value, a procedure that is broken or had errors, a foreign
-// procedure whose library isn't there to call (its declaration given up,
-// its ';' missing or its string refused, or a name that found no
-// library), a struct still being laid out, a struct field whose type is
-// still unknown, an enum described with a member whose value is unknown.
+// (Ast_Assign.unserved), a pointer whose conversion waits for a using
+// field's unknown type (Ast.might_convert), a switch's case with no
+// constant to compare with, or a switch that failed, a body's #if whose
+// condition failed, a #run with no value, a procedure that is broken or
+// had errors, a foreign procedure whose library isn't there to call (its
+// declaration given up, its ';' missing or its string refused, or a name
+// that found no library), a struct still being laid out, a struct field
+// whose type is still unknown, an enum described with a member whose value
+// is unknown.
 //
 // A #modify block (spec 7.12) runs while compiling too: what it reaches is
 // walked as a block #run's is (reach_modify), once, by its check. A block

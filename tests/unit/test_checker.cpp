@@ -20611,7 +20611,9 @@ TEST(named_import_tagged_unions) {
 TEST(named_import_using_of_unknown_type_may_have_any_name) {
     // A module's struct given up for a syntax error, reached by name, is a
     // using's unknown type as the program's own is (issue #404): a field, one
-    // pointer to it and a parameter say nothing of a name found nowhere.
+    // pointer to it and a parameter say nothing of a name found nowhere. So
+    // is a name the module lacks, a built-in type's too: M.int isn't int, as
+    // a using's type or as what a call names, whose arguments aren't matched.
     Arena a = arena_make();
     String dir = checker_test_directory(&a, "named_import_using_of_unknown_type_may_have_any_name");
     write_scope_module(&a, dir, "m", "module.rig", "Gone :: struct { x int; }\n");
@@ -20622,6 +20624,13 @@ TEST(named_import_using_of_unknown_type_may_have_any_name) {
                            "f :: (using p: M.Gone) { y = 1; }\n"
                            "main :: () { p: P; p.x = 1; q: Q; q.x = 1; }\n"),
               "modules/m/module.rig:1:20: expected ':', found identifier 'int'\n");
+    write_scope_module(&a, dir, "n", "module.rig", "k :: 1;\n");
+    CHECK_STR(check_scoped(&a, dir,
+                           "N :: #import \"n\";\n"
+                           "P :: struct { using g: N.int; k: int; }\n"
+                           "main :: () { N.int(bool); p: P; p.x = 1; }\n"),
+              "main.rig:2:26: 'int' isn't one of n's public names\n"
+              "main.rig:3:16: 'int' isn't one of n's public names\n");
     arena_free(&a);
 }
 
