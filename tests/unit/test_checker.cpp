@@ -13150,6 +13150,33 @@ TEST(a_size_not_known_is_no_empty_set) {
     arena_free(&a);
 }
 
+TEST(a_string_at_an_index_not_known_might_be_a_literal) {
+    // A constant array's string is a literal at any index, so one at an
+    // index with no value converts to a *u8. A variable array's never does,
+    // nor does a constant's at an index known only when the program runs.
+    Arena a = arena_make();
+    CHECK_STR(check_source(&a,
+                           "puts :: (s: *u8) -> s32 #foreign libc;\n"
+                           "S :: struct { b: Gone; n: int; }\n"
+                           "Kind :: struct { name: string; }\n"
+                           "KINDS :: string.[\"none\", \"eight\", \"sixteen\"];\n"
+                           "NAMED :: Kind.[.{\"none\"}, .{\"eight\"}];\n"
+                           "g: *u8 = KINDS[size_of(S) / 8];\n"
+                           "main :: () {\n"
+                           "    puts(KINDS[size_of(S) / 8]);\n"
+                           "    puts(NAMED[size_of(S) / 16].name);\n"
+                           "    p := cast(*u8) KINDS[size_of(S) / 8];\n"
+                           "    v: [3]string;\n"
+                           "    p = v[size_of(S) / 8];\n"
+                           "    i := 1;\n"
+                           "    p = KINDS[i];\n"
+                           "}\n"),
+              "2:18: unknown type 'Gone'\n"
+              "12:9: a value of type 'string' doesn't convert to '*u8' implicitly; its .data may not end with a zero\n"
+              "14:9: a value of type 'string' doesn't convert to '*u8' implicitly; its .data may not end with a zero\n");
+    arena_free(&a);
+}
+
 TEST(no_run_uses_a_size_not_known) {
     // A #run that needs the size, or holds or describes a value of it,
     // doesn't run: it has no value, and what needs that says nothing more.

@@ -436,7 +436,9 @@ bool is_literal_string(Ast *e) {
 }
 
 // As is_literal_string, no cast is: only a #run, or a struct's field or an
-// array's element (or a cast of one to its own type) on the way to it.
+// array's element (or a cast of one to its own type) on the way to it. Or
+// constant data's element at an index with no value, whose strings are
+// literals whichever it is.
 bool might_be_literal_string(Ast *e) {
     if (e->type != &type_string || e->kind == AST_CAST) return false;
     for (;;) {
@@ -452,7 +454,12 @@ bool might_be_literal_string(Ast *e) {
         case AST_INDEX: {
             Ast_Index *ix = (Ast_Index *)e;
             Type *array = ix->operand->type;
-            if (!array || array->kind != TYPE_ARRAY || !ix->index->is_constant) return false;
+            if (!array || array->kind != TYPE_ARRAY) return false;
+            if (!ix->index->is_constant) {
+                Ast *ignored;
+                if (!has_failed_run(ix->index)) return false;
+                if (constant_data(ix->operand, &ignored)) return true;
+            }
             e = ix->operand;
             break;
         }
@@ -1003,7 +1010,8 @@ bool check_convert(Checker *c, Ast *e, Type *to) {
     // constant, or a string field or element of one. Any other string's
     // bytes may go on past its count, so it doesn't (type_converts). One a
     // #run with no value would have held (might_be_literal_string) might
-    // have been a literal: it says nothing.
+    // have been a literal: it says nothing, nor does one at an index with no
+    // value.
     if ((is_literal_string(e) || might_be_literal_string(e)) && is_c_string(to)) return true;
     // A *S whose struct S holds the struct `to` points at two ways through
     // using fields (spec 3.21) is said here, and the value's type cleared,
