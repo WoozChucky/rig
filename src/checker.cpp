@@ -6154,6 +6154,8 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
         if (table_get(&c->predeclared, proc->name)) continue;
         if (preload >= 0 && scope != preload && public_name(c, preload, proc->name)) continue;
         if (declared_in_scope(c, scope, file, proc->name, meets_as(scope, proc->name, proc->visibility))) continue;
+        // A name that may be a type's (`Table t = 5;`) hides no import's.
+        if (proc->is_guess && check_top_level_name(c, proc->name, proc->pos, true)) continue;
         put_top_level(c, proc, proc->name, scope, proc->visibility);
     }
     return lost_a_name;

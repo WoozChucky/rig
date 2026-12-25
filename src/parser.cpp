@@ -6213,12 +6213,15 @@ static bool variable_follows(Parser *p, s64 open) {
 // - another name: a global declared C's way, its type after its name
 //   (`counter int = 0;`). Two names in a row never begin an expression, so
 //   a stray call outside any body can't look like this;
+// - '{', the '::' and what follows it forgotten (`Box {`);
 // - a character the lexer refused (perhaps a mistyped '::' too);
 // - '(' with no '::' (`greet () {`, a C habit), when the parentheses are
 //   a signature's, as parameters_follow says, not a call's;
-// - stray tokens and then '::' on the same line (`greet * :: () {`),
-//   before any '(' or '{', which would begin a signature or a body, or an
-//   'operator', whose declaration the '::' after it is.
+// - other tokens and then '::' on the same line (`greet * :: () {`), or
+//   what only follows one there, a type's keyword or a '->' (`Box struct
+//   {`, `greet -> int {`), before any '(' or '{', which would begin a
+//   signature or a body, or an 'operator', whose declaration the '::' after
+//   it is.
 static bool looks_declared(Parser *p, s64 start) {
     // start isn't TOKEN_EOF (parse_into and parse_top_level_block stop
     // there), so a token follows it.
@@ -6229,13 +6232,15 @@ static bool looks_declared(Parser *p, s64 start) {
     case TOKEN_COLON_EQUAL:
     case TOKEN_EQUAL:
     case TOKEN_IDENT:
+    case TOKEN_LBRACE:
     case TOKEN_ERROR: return true;
     case TOKEN_LPAREN: return parameters_follow(p, start + 1);
     default: {
-        // A '::' later, before anything that begins a signature, a body or
-        // an operator's declaration.
-        static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_LPAREN, TOKEN_LBRACE, TOKEN_OPERATOR};
-        return first_on_line(p, start, start + 1, ENDS, 4) == TOKEN_COLON_COLON;
+        static const Token_Kind ENDS[] = {TOKEN_COLON_COLON, TOKEN_STRUCT, TOKEN_UNION,
+                                          TOKEN_ENUM,        TOKEN_ENUM_FLAGS, TOKEN_ARROW,
+                                          TOKEN_LPAREN,      TOKEN_LBRACE,     TOKEN_OPERATOR};
+        Token_Kind found = first_on_line(p, start, start + 1, ENDS, 9);
+        return found != TOKEN_EOF && found != TOKEN_LPAREN && found != TOKEN_LBRACE && found != TOKEN_OPERATOR;
     }
     }
 }
@@ -6256,6 +6261,8 @@ static bool looks_declared(Parser *p, s64 start) {
 // after 'operator' when that is one that can be declared, so the uses of
 // that operator the declaration might have served say nothing more
 // (checker.cpp's declare_top_level); TOKEN_OPERATOR otherwise.
+// A name followed by another may be a type's (`Table t = 5;`, C's way), so
+// it's only a guess (Ast_Proc.is_guess).
 static Ast_Proc *broken_entry(Parser *p, s64 start) {
     Token *first = &p->tokens[start];
     Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, first->pos);
@@ -6268,7 +6275,21 @@ static Ast_Proc *broken_entry(Parser *p, s64 start) {
                      ? looks_declared(p, start)
                      : first->kind == TOKEN_DIRECTIVE && p->tokens[start + 1].kind == TOKEN_COLON_COLON;
     if (named) broken->name = first->text;
+    broken->is_guess = named && p->tokens[start + 1].kind == TOKEN_IDENT;
     return broken;
+}
+
+// Whether the tokens from `start` to the name declared at token `resume` are
+// only names, one or more, or a list (issue #424): `Box x :: struct {` and
+// `f x :: ()`, where the first is the one meant as often as the second, or
+// `a, b := 5;`, which only a body declares so. But not the one in front of a
+// main, which is what was meant (`export main :: () {`).
+static bool only_names_before(Parser *p, s64 start, s64 resume) {
+    if (p->tokens[resume].kind != TOKEN_IDENT) return false;
+    if (resume == start + 1 && string_eq(p->tokens[resume].text, str("main"))) return false;
+    s64 i = start;
+    while (i < resume && p->tokens[i].kind == TOKEN_IDENT) i += p->tokens[i + 1].kind == TOKEN_COMMA ? 2 : 1;
+    return i == resume;
 }
 
 // After a struct, a union or an enum whose line begins at column `col` was
@@ -6393,17 +6414,33 @@ static void read_top_level_declaration(Parser *p, Array<Ast *> *into) {
             // Either way resume > start, so the caller moves on.
             RIG_ASSERT(p->next <= resume || p->tokens[start].kind != TOKEN_IDENT);
             Token_Kind after = p->tokens[start + 1].kind;
-            // A name right in front of the declaration resumed at, or with
-            // only characters the lexer refused between them, is stray
+            // Only names before the one declared (only_names_before): each
+            // keeps an entry, as any of them may be the one meant. Any
+            // other name right in front of the declaration resumed at, or
+            // with only characters the lexer refused between them, is stray
             // (`export main :: ...`, `foo @bar :: ...`, a C or Go habit),
             // not a C-style global: it keeps no entry, so its uses are
             // still unknown.
             s64 next_name = start + 1;
             while (p->tokens[next_name].kind == TOKEN_ERROR) next_name++;
             resume_after_stray_tokens(p, start, resume);
-            if (p->tokens[start].kind == TOKEN_IDENT &&
-                (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
-                 ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
+            if (only_names_before(p, start, resume)) {
+                // Not broken_entry's: looks_declared, not needed here, would
+                // read a long list to its end for each name in it.
+                for (s64 i = start; i < resume; i++) {
+                    Token *name = &p->tokens[i];
+                    if (name->kind != TOKEN_IDENT) continue;
+                    Ast_Proc *broken = ast_new<Ast_Proc>(p->arena, AST_PROC, name->pos);
+                    broken->is_broken = true;
+                    broken->is_guess = true;
+                    broken->name = name->text;
+                    broken->span_end = token_end(name);
+                    take_visibility(p, broken);
+                    array_add(into, (Ast *)broken);
+                }
+            } else if (p->tokens[start].kind == TOKEN_IDENT &&
+                       (after == TOKEN_COLON || after == TOKEN_COLON_EQUAL || after == TOKEN_EQUAL ||
+                        ((after == TOKEN_IDENT || after == TOKEN_ERROR) && resume != next_name))) {
                 // With what was skipped of it, up to the declaration
                 // resumed at.
                 Ast *broken = ended(p, broken_entry(p, start));

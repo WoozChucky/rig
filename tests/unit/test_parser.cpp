@@ -1106,8 +1106,23 @@ TEST(a_broken_global_keeps_its_name) {
     check(file, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 0);
     token_list_free(list);
-    // Stray tokens before a declaration still leave no entry, a stray name
-    // too (`export main ::`, a C or Go habit), with or without a refused
+    // Names alone in front of the one declared each keep an entry (issue
+    // #424): any of them may be the one meant.
+    CHECK_STR(check_source(&a,
+                           "Box x :: struct { n: int; }\nf y :: (b: Box) { }\na, b, c := 5;\n"
+                           "main :: () { v: Box; f(v); a = b; }\n"),
+              "1:5: expected '::', found identifier 'x'\n2:3: expected '::', found identifier 'y'\n"
+              "3:2: expected '::', found ','\n");
+    // So does a name with the '::' or more after it forgotten, before a
+    // type's keyword, a '->' or a '{', but not one that begins a call.
+    CHECK_STR(check_source(&a, "Box struct { n: int; }\nmain :: () { v: Box; }\n"),
+              "1:5: expected '::', found 'struct'\n");
+    CHECK_STR(check_source(&a, "Box { n: int; }\nmain :: () { v: Box; }\n"), "1:5: expected '::', found '{'\n");
+    CHECK_STR(check_source(&a, "f -> int { return 1; }\nmain :: () { f(); }\n"), "1:3: expected '::', found '->'\n");
+    CHECK_STR(check_source(&a, "g(1);\nmain :: () { g(2); }\n"),
+              "1:2: expected '::', found '('\n2:14: unknown identifier 'g'\n");
+    // Stray tokens before a declaration still leave no entry, nor does a name
+    // in front of main (`export main ::`, a C or Go habit) or before a refused
     // character after it (`foo @bar ::`), or with several (`foo @@bar ::`):
     // its unknown uses are still reported.
     dump = parse_src(&a, "*greet :: () { }\n", &errors);
