@@ -101,6 +101,7 @@
 - On Linux, constants or initialised data just under 2 GiB (less than the code's own size) may still be past reach. The linker then says so and it's this error, but for C's call table (Fact 7), whose distance it doesn't check.
 - In an optimised program a frame's error may be at a variable the optimiser removed: LLVM says the frame's size, not what is left in it. For the program's own size only the globals LLVM still has count, and are where the error may be.
 - `expected.macos.err` and the number for macOS come from documentation. No Mac ran them.
+- On Linux and macOS, when a program's variables are more than half of the limit and a path in the linker's output holds `out of range: `, any error of the linker's is taken for this one. The build fails all the same.
 - A Windows image refused once it's linked leaves its object file and the PDB the linker wrote, a few hundred KB, as a later build overwrites them.
 
 ## Review Focus

@@ -2783,7 +2783,8 @@ static void take_diagnostic(LLVMDiagnosticInfoRef info, void *data) {
     String text = take_message(e->b->arena, LLVMGetDiagInfoDescription(info));
     const char *in = " in function '";
     const char *at = strstr(string_cstr(e->b->arena, text), "stack frame size (");
-    const char *name = at ? strstr(at, in) : nullptr;
+    const char *name = nullptr;
+    while (at && (at = strstr(at, in))) name = at++;  // the last: FILE may hold the words too
     if (name) {
         name += strlen(in);
         String function = {(const u8 *)name, (s64)strlen(name) - 1};  // its closing quote left out

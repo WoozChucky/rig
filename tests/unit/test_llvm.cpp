@@ -408,16 +408,18 @@ TEST(llvm_refuses_a_frame_too_big) {
 }
 
 TEST(llvm_names_the_function_whose_frame_is_too_big) {
-    // A function the optimiser made under a name of its own, as one renamed
-    // stands for here, is no procedure's: the error says that name, and has
-    // no place.
+    // LLVM's text says it last, after the source file's path, which may hold
+    // the same words. A function the optimiser made under a name of its own,
+    // as one renamed stands for here, is no procedure's: the error says that
+    // name, and has no place.
     Arena a = arena_make();
     os_make_directory(str(".build"));
     String object = str(".build/llvm-frame-named.o");
     for (int renamed = 0; renamed < 2; renamed++) {
         Backend b = {};
         String error = {}, said = {};
-        Ir_Module *m = lower_source(&a, "apply :: () { x: [3000000000]u8 = ---; x[0] = 1; } main :: () { apply(); }");
+        Ir_Module *m = lower_file(&a, "stack frame size ( in function 'q'/x.rig",
+                                  "apply :: () { x: [3000000000]u8 = ---; x[0] = 1; } main :: () { apply(); }", true);
         CHECK(backend_build(&b, m, target_host(), false, &a, &error));
         const char *name = renamed ? "apply.specialized.1" : "apply";
         LLVMSetValueName2(LLVMGetNamedFunction(b.module, "apply"), name, strlen(name));
