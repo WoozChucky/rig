@@ -110,13 +110,15 @@ s32 lsp_field_owner(const Lsp_Index *x, s32 field) {
 }
 
 s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset) {
+    s32 at = -1;
     for (s64 i = 0; i < x->declarations.count; i++) {
         const Lsp_Index_Declaration *d = &x->declarations[i];
-        if (d->visibility != LSP_VISIBILITY_NONE && d->file == file && d->start <= offset && offset < d->end) {
-            return (s32)i;
+        if (d->visibility != LSP_VISIBILITY_NONE && d->file == file && d->start <= offset && offset < d->end &&
+            (at < 0 || d->start > x->declarations[at].start)) {
+            at = (s32)i;
         }
     }
-    return -1;
+    return at;
 }
 
 Lsp_Region lsp_rename_region(const Lsp_Index *x, s32 d) {

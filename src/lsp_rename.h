@@ -258,8 +258,9 @@ void lsp_rename_findings(Arena *a, const Lsp_Index *x, s32 d, String name, bool 
 bool lsp_rename_settles(const Lsp_Index *x, s32 file, const Lsp_Rename_Hit *hit);
 
 // The top-level declaration of file `file` of `x` whose whole range holds
-// `offset` (start <= offset < end), or -1: the generic a use is in, as a
-// refusal names it.
+// `offset` (start <= offset < end), the last begun when a procedure was
+// pasted into another's body (spec 9.2), or -1: the generic a use is in, as
+// a refusal names it.
 s32 lsp_top_level_at(const Lsp_Index *x, s32 file, s64 offset);
 
 // The struct or union of `x` whose members hold field `field` (an anonymous

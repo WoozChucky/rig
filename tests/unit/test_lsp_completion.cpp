@@ -1037,6 +1037,9 @@ TEST(lsp_visible_names_pasted) {
         // The procedure a place is in, whose result a return's `.X` takes.
         CHECK_EQ(lsp_procedure_at(x, 0, 50), 2);
         CHECK_EQ(lsp_procedure_at(x, 0, 65), 0);
+        // And the declaration a refused rename names (lsp_rename.h).
+        CHECK_EQ(lsp_top_level_at(x, 0, 50), 2);
+        CHECK_EQ(lsp_top_level_at(x, 0, 65), 0);
         array_free(&names);
         lsp_index_free(x);
     }
