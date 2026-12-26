@@ -20482,6 +20482,13 @@ TEST(a_name_a_condition_read_that_changed_is_the_one_error) {
                            "#if size_of(Byte) == 1 { Byte :: u16; }\nmain :: () { }\n"),
               "main.rig:3:13: 'X' is not a type\n"
               "main.rig:4:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n");
+    // So does the error of another name declared twice, which check() says
+    // before it looks the names up again.
+    CHECK_STR(check_scoped(&a, dir,
+                           "#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\nA :: 1;\nA :: 2;\n"
+                           "main :: () { }\n"),
+              "main.rig:2:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"
+              "main.rig:4:1: 'A' is already declared at DIR/main.rig:3:1\n");
     arena_free(&a);
 }
 
