@@ -1,0 +1,12 @@
+filled.rig:4:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+    table: Table = .{count = 1};
+    ^
+constant.rig:3:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+    TABLE :: Table.{count = 1};
+    ^
+zeroed.rig:2:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+    table: [5000000000]u8;
+    ^
+many.rig:3:1: error: the program and its variables take more than 4294967296 bytes, the most its code can reach
+    two: [1900000000]u8;
+    ^

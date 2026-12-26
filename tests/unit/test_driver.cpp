@@ -1829,3 +1829,41 @@ TEST(rig_test_usage) {
     CHECK(status == 2 && usage_calls == 0);
     arena_free(&a);
 }
+
+TEST(a_linked_program_that_outgrew_its_system) {
+    // What only the linked program tells (spec 9.4). A Windows program's
+    // header says its size in memory, a C object's variables included:
+    // 0x77000000 bytes is the most Windows starts. Elsewhere the linker
+    // says what can't be reached, and it's taken for the program's own
+    // variables only when they're most of it.
+    Arena a = arena_make();
+    String dir = driver_test_directory(&a, "outgrown");
+    u8 image[0x200] = {'M', 'Z'};
+    image[0x3c] = 0x80;
+    memcpy(image + 0x80, "PE", 2);
+    const u32 sizes[] = {0x10000, 0x77000000, 0x77001000, 0xfffff000};
+    Ir_Module m = {};
+    for (s64 i = 0; i < 4; i++) {
+        memcpy(image + 0x80 + 80, &sizes[i], 4);
+        driver_test_write(&a, dir, "p.exe", String{image, sizeof image});
+        String path = string_printf(&a, STR_FMT "/p.exe", STR_ARG(dir));
+        CHECK_EQ(windows_image_size(path), sizes[i]);
+        CHECK_EQ(outgrown(&a, &m, TARGET_WINDOWS_X64, path, true, {}), i >= 2);
+        CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, path, true, {}));
+    }
+    driver_test_write(&a, dir, "short.exe", str("MZ"));
+    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/short.exe", STR_ARG(dir))), 0);
+    CHECK_EQ(windows_image_size(string_printf(&a, STR_FMT "/none.exe", STR_ARG(dir))), 0);
+
+    String unreached = str("ld.lld: error: a.o:(function main): relocation R_X86_64_PC32 out of range: 2147526838");
+    Ir_Global g = {};
+    g.size = 1000;
+    array_add(&m.globals, g);
+    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
+    m.globals[0].size = 2000000000;
+    CHECK(outgrown(&a, &m, TARGET_LINUX_X64, {}, false, unreached));
+    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: undefined symbol: gone")));
+    CHECK(!outgrown(&a, &m, TARGET_LINUX_X64, {}, false, str("ld.lld: error: cannot open out of range/a.o: none")));
+    array_free(&m.globals);
+    arena_free(&a);
+}

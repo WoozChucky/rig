@@ -2684,6 +2684,22 @@ void llvm_say_too_big(Ir_Module *m, Target t, Arena *a, String *error, Diagnosti
     if (d && largest && total > target_memory_limit(t) / 2) diag_error(d, largest->pos, STR_FMT, STR_ARG(*error));
 }
 
+// The bytes of the module's variables and constants that count against
+// target_memory_limit: on Windows all of them, elsewhere those with a place
+// in the file, whose zeroed variables come after everything else (see
+// target_memory_limit).
+static s64 data_size(Backend *b) {
+    LLVMTargetDataRef layout = LLVMGetModuleDataLayout(b->module);
+    s64 size = 0;
+    for (LLVMValueRef g = LLVMGetFirstGlobal(b->module); g; g = LLVMGetNextGlobal(g)) {
+        LLVMValueRef first = LLVMGetInitializer(g);
+        bool zeroed = first && LLVMIsNull(first) && !LLVMIsGlobalConstant(g);
+        if (!first || (zeroed && b->target != TARGET_WINDOWS_X64)) continue;
+        size += (s64)LLVMABISizeOfType(layout, LLVMGlobalGetValueType(g));
+    }
+    return size;
+}
+
 // What LLVM says while it writes the object goes here (take_diagnostic).
 struct Emission {
     Backend *b;
@@ -2801,6 +2817,10 @@ bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena 
         start = os_nanoseconds();
         ok = run_passes(&b, a, error);
         taken.optimising = os_nanoseconds() - start;
+    }
+    if (ok && data_size(&b) > target_memory_limit(t)) {
+        llvm_say_too_big(m, t, a, error, d);
+        ok = false;
     }
     if (ok) {
         start = os_nanoseconds();

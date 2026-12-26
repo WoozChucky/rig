@@ -1,0 +1,21 @@
+// A program whose variables and constants are more than the system loads,
+// or than its code can reach (spec 9.4), is an error at the largest of
+// them, and leaves no executable. How many bytes that is depends on the
+// system, so each has its own expected errors.
+#import "Compiler";
+
+#run {
+    // Known before the object is written, which would be 5 GB.
+    build("filled", "filled.rig");
+    build("constant", "constant.rig");
+    // Known by its size on Windows; on Linux and macOS a zeroed variable
+    // may be past what code reaches, and only the linker knows that code
+    // needs `after`.
+    build("zeroed", "zeroed.rig");
+    build("many", "many.rig");
+    build("fine", "fine.rig");
+}
+
+build :: (name: string, file: string) {
+    add_build_file(create_workspace(name), file);
+}

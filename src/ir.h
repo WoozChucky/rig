@@ -459,7 +459,8 @@ struct Ir_Global {
     Type *rig_type;         // a Rig global's type, for a debugger; null for what the compiler
                             // makes (str.N, string.N, array.N, const.N, type_info.N), which the
                             // source doesn't name
-    Position pos;           // a Rig global's declaration: its name
+    Position pos;           // a Rig global's declaration: its name; a constant's, a #run's or an array
+                            // literal's (const.N, array.N), where that is; line 0: none
     String source_name;     // a Rig global's name in the source, which a debugger shows ("count"),
                             // `name` being its symbol (m.count, count$2: spec 10.7); empty for what
                             // the compiler makes

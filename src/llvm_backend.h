@@ -106,12 +106,17 @@ struct Llvm_Times {
 // lowered for another target than t, as llvm_ir_text says. When `times`
 // is given, it gets the time each part took, a part that wasn't reached 0.
 //
-// False too, and no object is left, when a procedure's frame is larger than
-// FRAME_MAX_SIZE (spec 9.4): "'main' needs more than 2147483520 bytes of
-// stack for its variables, the most a procedure can have", at the largest
-// of them, or at the procedure's name when most of the frame is that of
-// procedures inlined into it. It's reported to `d` too, one for each such
-// procedure and followed by an instance's chain, when `d` is given and the
-// procedure is known.
+// False too for a program that couldn't run (spec 9.4):
+// - When the variables and constants still there once it's optimised, those
+//   that count on t, take more than target_memory_limit (llvm_say_too_big).
+//   Nothing is written then.
+// - When a procedure's frame is larger than FRAME_MAX_SIZE: "'main' needs
+//   more than 2147483520 bytes of stack for its variables, the most a
+//   procedure can have", at the largest of them, or at the procedure's name
+//   when most of the frame is that of procedures inlined into it. It's said
+//   for each such procedure, *error holding the last, and the object is
+//   removed.
+// Each is reported to `d` too, when it's given and the place is known, the
+// second followed by an instance's chain.
 bool llvm_emit_object(Ir_Module *m, Target t, String path, bool optimize, Arena *a, String *error,
                       Llvm_Times *times = nullptr, Diagnostics *d = nullptr);

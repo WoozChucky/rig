@@ -1,0 +1,6 @@
+// Its first value isn't all zeros, so the whole of it would be in the file.
+Table :: struct { count: int; bytes: [5000000000]u8; }
+
+table: Table = .{count = 1};
+
+main :: () { table.bytes[0] = 1; }

@@ -182,6 +182,54 @@ TEST(llvm_emit_object_gives_its_parts_times) {
     arena_free(&a);
 }
 
+TEST(llvm_refuses_a_program_too_big_for_its_system) {
+    // A program whose variables take more than the system loads, or than its
+    // code reaches, can't run (spec 9.4): said before a byte is written,
+    // `table` with a first value that isn't all zeros being 5 GB of the
+    // file. Elsewhere than on Windows a zeroed variable takes no part in it:
+    // the linker says when one can't be reached. What the optimiser removes
+    // counts nowhere.
+    static const struct {
+        const char *source;
+        bool optimize;
+        s64 windows, linux_x64, macos;  // the limit the message says; 0: it's written
+    } cases[] = {
+        {"T :: struct { n: int; b: [5000000000]u8; } table: T = .{n = 1}; main :: () { table.n = 2; }", false,
+         1996488704, 2147483648, 4294967296},
+        {"T :: struct { n: int; b: [5000000000]u8; } K :: T.{n = 1}; main :: () { i := 1; b := K.b[i]; }", false,
+         1996488704, 2147483648, 4294967296},
+        {"table: [1996488705]u8; main :: () { table[0] = 2; }", false, 1996488704, 0, 0},
+        {"a: [1000000000]u8; b: [1000000000]u8; main :: () { a[0] = 2; }", false, 1996488704, 0, 0},
+        {"table: [1996488704]u8; main :: () { table[0] = 2; }", false, 0, 0, 0},
+        {"table: [5000000000]u8; main :: () { table[0] = 2; }", true, 0, 0, 0},
+    };
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    const char *path = ".build/llvm-too-big.o";
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (!target_is_built((Target)t)) continue;
+            s64 limit = t == TARGET_WINDOWS_X64 ? cases[i].windows
+                        : t == TARGET_LINUX_X64 ? cases[i].linux_x64
+                                                : cases[i].macos;
+            remove(path);
+            String error = {};
+            Ir_Module *m = lower_source(&a, cases[i].source, (Target)t);
+            CHECK_EQ(llvm_emit_object(m, (Target)t, str(path), cases[i].optimize, &a, &error), limit == 0);
+            CHECK_EQ(os_file_exists(str(path)), limit == 0);
+            String expected = {};
+            if (limit) {
+                expected = string_printf(&a, "the program and its variables take more than %lld bytes, the most %s",
+                                         (long long)limit,
+                                         t == TARGET_WINDOWS_X64 ? "Windows runs" : "its code can reach");
+            }
+            CHECK_STR(error, string_cstr(&a, expected));
+        }
+    }
+    remove(path);
+    arena_free(&a);
+}
+
 TEST(llvm_refuses_a_frame_too_big) {
     // A frame of 2 GiB, but for 128 bytes, or more, in which LLVM's code is
     // wrong (spec 9.4), on every system, and no object is left: a
@@ -1147,9 +1195,10 @@ TEST(llvm_byte_global_layouts) {
 TEST(llvm_big_global_holds_no_zeros) {
     // A global's zeros are never in the compiler's memory: a terabyte with no
     // value is a zeroinitializer (the program's .bss), lowered from the
-    // source and built into an object for both targets; a value's bytes
-    // stop at its last field given, and a long tail of zeros after them is
-    // a zeroinitializer of its own; a short tail is written out with them.
+    // source and built into an object, but on Windows, where no program that
+    // large runs (spec 9.4); a value's bytes stop at its last field given,
+    // and a long tail of zeros after them is a zeroinitializer of its own; a
+    // short tail is written out with them.
     Arena a = arena_make();
     Ir_Module *m = lower_source(&a,
                                 "big : [1099511627776]u8;\n"
@@ -1175,9 +1224,10 @@ TEST(llvm_big_global_holds_no_zeros) {
         CHECK(contains(text, "@short_tail = internal global [16 x i8] "
                              "c\"\\01\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\\00\", align 8"));
         String error = {};
-        bool ok = llvm_emit_object(m, (Target)t, str(paths[t]), false, &a, &error);
-        CHECK(ok);
-        if (!ok) fprintf(stderr, "  " STR_FMT "\n", STR_ARG(error));
+        bool runs = t != TARGET_WINDOWS_X64;
+        CHECK_EQ(llvm_emit_object(m, (Target)t, str(paths[t]), false, &a, &error), runs);
+        CHECK_STR(error, runs ? "" : "the program and its variables take more than 1996488704 bytes, the most "
+                                     "Windows runs");
     }
     arena_free(&a);
 }

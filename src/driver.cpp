@@ -977,6 +977,40 @@ static bool make_executable_directory(String executable) {
     return !directory.count || os_file_kind(directory) == FILE_KIND_DIRECTORY || os_make_directories(directory);
 }
 
+// The size in memory of the Windows program in the file `path`, its PE
+// header's SizeOfImage; 0 when it isn't one.
+static s64 windows_image_size(String path) {
+    s64 size = 0;
+    os_read_file_parts(path, [](void *context, String part) {
+        // The headers are in the first part: MS-DOS's, whose bytes 0x3c on
+        // say where the PE header is, "PE\0\0", and 80 bytes into that
+        // the size.
+        u32 at = 0, image = 0;
+        if (part.count >= 0x40 && memcmp(part.data, "MZ", 2) == 0) memcpy(&at, part.data + 0x3c, 4);
+        if (at && (s64)at + 84 <= part.count) memcpy(&image, part.data + at + 80, 4);
+        *(s64 *)context = image;
+        return false;
+    }, &size);
+    return size;
+}
+
+// Whether the program, linked or not, takes more memory than its target
+// lets one (target_memory_limit), which llvm_emit_object finds only when
+// the program's own variables alone do:
+// - A Windows program lld-link wrote says what it takes, its code and any C
+//   objects' variables included.
+// - On Linux and macOS the linker fails with "relocation R_X86_64_PC32 out
+//   of range: 2147526838 is not in ..." when code can't reach a variable,
+//   one after gigabytes of zeroed ones. It says so for a C object's too, so
+//   only when most of the reach is the program's own data is it taken for
+//   the program's.
+static bool outgrown(Arena *a, Ir_Module *m, Target t, String executable, bool linked, String error) {
+    if (linked) return t == TARGET_WINDOWS_X64 && windows_image_size(executable) > target_memory_limit(t);
+    s64 size = 0;
+    for (s64 i = 0; i < m->globals.count; i++) size += m->globals[i].size;
+    return size > target_memory_limit(t) / 2 && strstr(string_cstr(a, error), "out of range: ");
+}
+
 // c's checked and run program, lowered (compilation_lower) with
 // bounds_checks, written by LLVM, optimised with `optimize` (spec 10.2), to
 // the object file `object` in the directory `objects`, made if it isn't
@@ -987,8 +1021,8 @@ static bool make_executable_directory(String executable) {
 // objects/imports; the dynamic ones it ships are then copied next to the
 // executable (copy_libraries). Returns the exit code. Lowering's errors are
 // printed as diagnostics, and nothing is written; those of a program that
-// takes more memory than it can (llvm_emit_object) are too, and leave no
-// executable. The rest are said as "rig: error: ...", a copy that
+// takes more memory than it can (llvm_emit_object, outgrown) are too, and
+// leave no executable. The rest are said as "rig: error: ...", a copy that
 // failed with `workspace` before it, empty for rig build's program,
 // "workspace 'NAME': " for a workspace's, as a build program's workspaces
 // may each copy libraries. c->times gets LLVM's parts' times (Llvm_Times)
@@ -1053,6 +1087,14 @@ static int emit_and_link(Compilation *c, bool bounds_checks, bool optimize, Stri
     s64 start = os_nanoseconds();
     bool linked = link_executable(a, target, object_files, libraries, objects, executable, &error);
     array_free(&object_files);
+    if (outgrown(a, module, target, executable, linked, error)) {
+        c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
+        if (linked) os_remove_tree(executable);
+        llvm_say_too_big(module, target, a, &error, &c->d);
+        if (c->d.error_count == errors) fprintf(stderr, "rig: error: " STR_FMT "\n", STR_ARG(error));
+        compilation_print(c);
+        return 1;
+    }
     if (!linked) {
         c->times.phases[PHASE_LINKING] += os_nanoseconds() - start;
         // The linker's own output, or what's missing, then rig's verdict.
