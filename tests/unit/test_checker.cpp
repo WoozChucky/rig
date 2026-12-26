@@ -21100,6 +21100,11 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
         {"#if N == 3 && Nope { }", "", "2:5", "main.rig:2:15: unknown identifier 'Nope'\n"},
         {"#if N == 3 { }\n#if M { }", "", "2:5", "main.rig:3:5: the condition of '#if' must be a bool, not 'int'\n"},
         {"S :: struct { a: Nope; }\n#if N && size_of(S) == 1 { }", "main.rig:2:18: unknown type 'Nope'\n", "3:5", ""},
+        // One said at a declaration's name is of no value in it.
+        {"S :: struct { a: [N]u8; b: S; }\n#if size_of(S) == 1 { }",
+         "main.rig:2:1: 'S' contains itself; it can hold a pointer to itself, *S\n", "2:19", ""},
+        {"S :: struct { k: *[C + N]S; }\nC :: cast(int) (S.{}.k == null);\n#if S.{}.k == null { }",
+         "main.rig:2:15: 'k' is defined in terms of itself\n", "2:24", ""},
         {"#import \"own\";\n#if N { }", "", "3:5",
          "modules/own/module.rig:2:5: the condition of '#if' must be a bool, not 'int'\n"},
     };

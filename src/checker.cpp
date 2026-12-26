@@ -3287,7 +3287,8 @@ static bool check_if_condition(Checker *c, Ast *condition) {
 }
 
 // The node at a position (Ast.pos), looked for in a tree, in the nodes whose
-// range holds it.
+// range holds it. No declaration, which is at its name: what's said there,
+// "'S' contains itself", is of no value written in it.
 struct Node_At {
     Checker *c;
     Position at;
@@ -3298,7 +3299,10 @@ static void find_node_at(Ast *node, void *data) {
     Node_At *place = (Node_At *)data;
     if (!within(place->c, place->at, node->start, node->span_end)) return;
     Position at = node->pos;
-    if (at.file == place->at.file && at.line == place->at.line && at.col == place->at.col) place->found = node;
+    Ast_Kind k = node->kind;
+    bool declares = k == AST_PROC || k == AST_PARAM || k == AST_VAR || k == AST_CONST || k == AST_STRUCT ||
+                    k == AST_FIELD || k == AST_ENUM;
+    if (!declares && at.line == place->at.line && at.col == place->at.col) place->found = node;
     ast_each_child(node, find_node_at, data);
 }
 
