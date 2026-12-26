@@ -146,10 +146,10 @@
 // body nor a default value, or one no scope of the checker held: in an
 // #if's branch not taken (or, in a generic, one its shadow couldn't
 // decide), in a broken generic's code (it has no shadow), or a broken
-// statement's guess of a name its scope declared already or that a later
-// declaration took the place of. No scope inside a branch the shadow
-// couldn't decide is kept either, not even a for's. (A procedure type's
-// parameters keep no names: Ast_Type.params.)
+// statement's guess of a built-in type's name (`int count = 5;`), of one
+// visible there already, or that a later declaration took the place of. No
+// scope inside a branch the shadow couldn't decide is kept either, not even a
+// for's. (A procedure type's parameters keep no names: Ast_Type.params.)
 //
 // The dump (names_dump), for a test to compare: the declarations,
 // references, strings and unchecked branches written in one file, sorted

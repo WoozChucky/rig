@@ -996,50 +996,54 @@ TEST(lsp_visible_names_pasted) {
     // A procedure pasted in column 1 into a body that goes on after it (spec
     // 9.2): its scope [40, 60) is inside the body's, [10, 90), but the top
     // level's, so none of the body's names is visible there. The one checked
-    // first comes first: h when a #run called it.
+    // first comes first: h when a #run called it. So do its declarations, as
+    // a generic's do.
     Arena a = arena_make();
+    static const char *const F = "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,90],"
+                                 "\"visibility\":\"export\",\"display\":\"f :: ()\"},"
+                                 "{\"name\":\"total\",\"kind\":\"local\",\"file\":0,\"at\":11,\"range\":[11,20],"
+                                 "\"scope\":%d,\"display\":\"total: int\"}";
+    static const char *const H = "{\"name\":\"h\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,60],"
+                                 "\"visibility\":\"export\",\"display\":\"h :: ()\"},"
+                                 "{\"name\":\"y\",\"kind\":\"local\",\"file\":0,\"at\":41,\"range\":[41,45],"
+                                 "\"scope\":%d,\"display\":\"y: int\"}";
     static const char *const SCOPES[] = {
         "{\"file\":0,\"range\":[10,90],\"parent\":-1,\"names\":[[1,20]]},"
         "{\"file\":0,\"range\":[40,60],\"parent\":-1,\"names\":[[3,45]]},"
         "{\"file\":0,\"range\":[70,80],\"parent\":0,\"names\":[]}",
-        "{\"file\":0,\"range\":[40,60],\"parent\":-1,\"names\":[[3,45]]},"
-        "{\"file\":0,\"range\":[10,90],\"parent\":-1,\"names\":[[1,20]]},"
+        "{\"file\":0,\"range\":[40,60],\"parent\":-1,\"names\":[[1,45]]},"
+        "{\"file\":0,\"range\":[10,90],\"parent\":-1,\"names\":[[3,20]]},"
         "{\"file\":0,\"range\":[70,80],\"parent\":1,\"names\":[]}",
     };
-    for (s64 i = 0; i < 2; i++) {
+    for (s32 i = 0; i < 2; i++) {
+        s32 f = i == 0 ? 0 : 2;  // f's declaration, total's after it
+        s32 h = 2 - f;           // h's, y's after it
+        String declarations[] = {string_printf(&a, F, f / 2), string_printf(&a, H, h / 2)};
         String text = string_printf(
             &a,
             "{\"files\":[{\"path\":\"/p/a.rig\",\"hash\":\"0000000000000001\",\"project\":true,\"module\":0}],"
             "\"modules\":[{\"name\":\"\",\"file\":-1,\"imports\":[]}],"
-            "\"declarations\":["
-            "{\"name\":\"f\",\"kind\":\"procedure\",\"file\":0,\"at\":0,\"range\":[0,90],"
-            "\"visibility\":\"export\",\"display\":\"f :: ()\"},"
-            "{\"name\":\"total\",\"kind\":\"local\",\"file\":0,\"at\":11,\"range\":[11,20],\"scope\":%d,"
-            "\"display\":\"total: int\"},"
-            "{\"name\":\"h\",\"kind\":\"procedure\",\"file\":0,\"at\":30,\"range\":[30,60],"
-            "\"visibility\":\"export\",\"display\":\"h :: ()\"},"
-            "{\"name\":\"y\",\"kind\":\"local\",\"file\":0,\"at\":41,\"range\":[41,45],\"scope\":%d,"
-            "\"display\":\"y: int\"}],\"scopes\":[%s]}",
-            i == 0 ? 0 : 1, i == 0 ? 1 : 0, SCOPES[i]);
+            "\"declarations\":[" STR_FMT "," STR_FMT "],\"scopes\":[%s]}",
+            STR_ARG(declarations[i]), STR_ARG(declarations[1 - i]), SCOPES[i]);
         Lsp_Index *x = nav_read(&a, text);
         if (!x) continue;
         Array<Lsp_Name> names = {};
         lsp_visible_names(x, 0, 50, false, &names);
-        check_name(names, "y", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 3);
+        check_name(names, "y", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, h + 1);
         CHECK_EQ(comp_find(names, "total"), -1);
-        check_name(names, "f", LSP_TIER_TOP, LSP_NAME_DECLARATION, 0);
+        check_name(names, "f", LSP_TIER_TOP, LSP_NAME_DECLARATION, f);
         // The body's own, after it, in a block too.
         lsp_visible_names(x, 0, 65, false, &names);
-        check_name(names, "total", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 1);
+        check_name(names, "total", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, f + 1);
         CHECK_EQ(comp_find(names, "y"), -1);
         lsp_visible_names(x, 0, 75, false, &names);
-        check_name(names, "total", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, 1);
+        check_name(names, "total", LSP_TIER_SCOPE, LSP_NAME_DECLARATION, f + 1);
         // The procedure a place is in, whose result a return's `.X` takes.
-        CHECK_EQ(lsp_procedure_at(x, 0, 50), 2);
-        CHECK_EQ(lsp_procedure_at(x, 0, 65), 0);
+        CHECK_EQ(lsp_procedure_at(x, 0, 50), h);
+        CHECK_EQ(lsp_procedure_at(x, 0, 65), f);
         // And the declaration a refused rename names (lsp_rename.h).
-        CHECK_EQ(lsp_top_level_at(x, 0, 50), 2);
-        CHECK_EQ(lsp_top_level_at(x, 0, 65), 0);
+        CHECK_EQ(lsp_top_level_at(x, 0, 50), h);
+        CHECK_EQ(lsp_top_level_at(x, 0, 65), f);
         array_free(&names);
         lsp_index_free(x);
     }

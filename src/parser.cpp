@@ -215,6 +215,9 @@ struct Parser {
     // (parse_top_level_declaration). And whether they're being read.
     Array<Pasted> pasted;
     bool reading_pasted;
+    // How far the last search for the end of such declarations got: every one
+    // before this token was found to end (after_pasted).
+    s64 scanned;
 };
 
 // A limit of the compiler (spec 6.1): an expression nests at most MAX_DEPTH
@@ -6468,49 +6471,66 @@ static bool only_names_before(Parser *p, s64 start, s64 resume) {
     return i == resume;
 }
 
+// The token after the declaration beginning at token `start`, one after_pasted
+// passes over: its ';' or, one only the top level has or an #if (`braced`), its
+// last '}'. -1 when another line in column 1 but one that starts with a '{' or
+// a '}' comes first, whatever is open there: so a file of declarations never
+// closed is read in time linear in its size. -1 too when the parser may read on
+// past a '}' in it: one with a '(' or a '[' open that began after its '{',
+// whose own '{' is missing (`g(.1, 2});`, statement_end), or the last one, on a
+// later line than `start` and not in column 1, which may be a literal's so (`v
+// := V.1, 2};`) or a block's whose '{' is missing (block_without_brace). `open`
+// is an empty list to use.
+static s64 after_declaration(Parser *p, s64 start, bool braced, Array<s64> *open) {
+    if (is_scope_directive(&p->tokens[start])) return start + 1;
+    // An #if goes on after a '}' when an else follows it, and a generic after
+    // its #modify block's.
+    bool is_if = is_directive(&p->tokens[start], "if");
+    bool modify = false;
+    for (s64 i = start;; i++) {
+        Token *t = &p->tokens[i];
+        bool close = t->kind == TOKEN_RBRACE;
+        if (t->kind == TOKEN_EOF || (i > start && t->pos.col == 1 && t->kind != TOKEN_LBRACE && !close)) return -1;
+        // The '{', '(' or '[' open last.
+        s64 last = open->count ? (*open)[open->count - 1] : -1;
+        bool in_braces = last >= 0 && p->tokens[last].kind == TOKEN_LBRACE;
+        if (t->kind == TOKEN_LBRACE || t->kind == TOKEN_LPAREN || t->kind == TOKEN_LBRACKET) array_add(open, i);
+        if ((t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET) && last >= 0 && !in_braces) array_pop(open);
+        if (close && !in_braces) return -1;
+        if (close) array_pop(open);
+        if (open->count) continue;
+        modify |= is_directive(t, "modify");
+        if (t->kind == TOKEN_SEMICOLON) return i + 1;
+        if (!close || !braced) continue;
+        if (!modify && !(is_if && p->tokens[i + 1].kind == TOKEN_ELSE)) {
+            return t->pos.col > 1 && t->pos.line != p->tokens[start].pos.line ? -1 : i + 1;
+        }
+        modify = false;
+    }
+}
+
 // The token after the declarations in column 1 that begin at token `from`,
 // one right after another, as they were pasted: those only the top level has
 // (declaration_at), and the globals, constants, loads, runs and #ifs among
-// them (declares_in_column_1). `from` when none begins there. -1 when one of
-// them doesn't end before another line in column 1, but one that starts with a
-// '{' or a '}', whatever is open there: so a file of declarations never closed
-// is read in time linear in its size. -1 too when the '}' one would end at
-// begins an indented line: it may be a block's in it whose '{' is missing,
-// where the parser reads on (block_without_brace).
+// them (declares_in_column_1). `from` when none begins there. -1 when it isn't
+// known where one of them ends (after_declaration), which is where the search
+// got to (p->scanned); the token returned otherwise.
 static s64 after_pasted(Parser *p, s64 from) {
+    Array<s64> open = {};
     s64 i = from;
-    for (;;) {
-        s64 start = i;
-        bool braced = declaration_at(p, start);  // it may end with its '}'
+    while (i >= 0) {
+        bool braced = declaration_at(p, i) || is_directive(&p->tokens[i], "if");  // it may end with its '}'
         s64 next = p->next;
-        p->next = start;
-        bool declares = p->tokens[start].pos.col == 1 && (braced || declares_in_column_1(p));
+        p->next = i;
+        bool declares = p->tokens[i].pos.col == 1 && (braced || declares_in_column_1(p));
         p->next = next;
-        if (!declares) return start;
-        // An #if goes on after a '}' when an else follows it, and a generic
-        // after its #modify block's.
-        bool is_if = is_directive(&p->tokens[start], "if");
-        bool modify = false;
-        s64 depth = 0;
-        s64 groups = 0;
-        for (bool ended = is_scope_directive(&p->tokens[i]); !ended; i++) {
-            Token *t = &p->tokens[i];
-            bool brace = t->kind == TOKEN_LBRACE || t->kind == TOKEN_RBRACE;
-            if (t->kind == TOKEN_EOF || (i > start && t->pos.col == 1 && !brace)) return -1;
-            if (t->kind == TOKEN_LPAREN || t->kind == TOKEN_LBRACKET) groups++;
-            if (t->kind == TOKEN_RPAREN || t->kind == TOKEN_RBRACKET) groups--;
-            if (t->kind == TOKEN_LBRACE) depth++;
-            if (t->kind == TOKEN_RBRACE && --depth < 0) return -1;
-            if (depth > 0 || groups > 0) continue;
-            modify |= is_directive(t, "modify");
-            if (t->kind == TOKEN_SEMICOLON) ended = true;
-            if (t->kind != TOKEN_RBRACE || !braced) continue;
-            ended = !modify && !(is_if && p->tokens[i + 1].kind == TOKEN_ELSE);
-            if (ended && begins_line(p, i) && t->pos.col > 1) return -1;
-            modify = false;
-        }
-        if (is_scope_directive(&p->tokens[start])) i++;
+        p->scanned = i;
+        if (!declares) break;
+        open.count = 0;
+        i = after_declaration(p, i, braced, &open);
     }
+    array_free(&open);
+    return i;
 }
 
 // The '}' that closes the declaration beginning at token `start`, `open`
@@ -6539,10 +6559,13 @@ static bool went_back(Parser *p) {
 // '}'" is said at the first, as when the '}' is missing, and they're passed
 // over, for the top level to read after the declaration the body is in
 // (p->pasted); the body goes on after them. But not in one of those itself, nor
-// when they were set aside already (went_back): the body ends there.
+// before where the last search got to (p->scanned): they were set aside
+// already, and the recovery went back to them, or they weren't, and a body
+// among them ran on past its '}'. The body ends there then, and a run of many
+// such bodies is searched once.
 static bool pasted_in_body(Parser *p) {
     s32 open = p->blocks - p->defers;
-    if (p->reading_pasted || went_back(p) || closes_to_come(p) < open) return false;
+    if (p->reading_pasted || p->next < p->scanned || closes_to_come(p) < open) return false;
     s64 after = after_pasted(p, p->next);
     if (after <= p->next || closed_from(p, p->declaration, after, open - p->branches) < 0) return false;
     if (!reported_at(p, peek(p)->pos)) error_expected(p, token_kind_name(TOKEN_RBRACE));
@@ -7046,7 +7069,7 @@ void parse_into(Ast_File *file, Array<Token> tokens, Arena *a, Diagnostics *d) {
     RIG_ASSERT(tokens.count > 0 && tokens[tokens.count - 1].kind == TOKEN_EOF);
     Parser p = {tokens, 0, a, d, 0, 0, {}, 0, 0, 0, 0, 0, 0, -1, -1, 0, false, false, nullptr, false, false,
                 VISIBILITY_EXPORT, 0, -1, nullptr, -1, nullptr, -1, -1, -1, -1, -1, false, -1, false, 0, 0, 0, false, 0,
-                -1, 0, false, -1, 0, 0, 0, nullptr, nullptr, {}, false};
+                -1, 0, false, -1, 0, 0, 0, nullptr, nullptr, {}, false, 0};
     s64 first = d->messages.count;
     Array<Ast *> declarations = {};
     if (first > 0) give_back_closes(&p);  // the lexer's errors are in d by now

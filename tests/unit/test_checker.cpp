@@ -22715,6 +22715,8 @@ TEST(a_type_declared_as_in_c_in_a_body_is_one_error) {
                            "main :: () {\n    struct P { int a; };\n    p: P;\n    q: *P;\n    r := P.{1};\n"
                            "    p.a = 1;\n    n: int;\n    m: n;\n}\n"),
               "2:5: expected an expression, found 'struct'\n8:8: 'n' is not a type\n");
+    CHECK_STR(check_source(&a, "main :: () {\n    n: int = ;\n    m: n;\n}\n"),
+              "2:14: expected an expression, found ';'\n3:8: 'n' is not a type\n");
     CHECK_STR(check_source(&a, "main :: () { typedef int Num; y: Num; y = 1; z := cast(Num) 2; }\n"),
               "1:22: expected ';', found identifier 'int'\n");
     CHECK_STR(check_source(&a, "main :: () { enum E { A, B }; e: E; f: [2]E; }\n"),
@@ -22737,10 +22739,12 @@ TEST(a_pointer_declared_as_in_c_is_one_error) {
     // it or, one visible there, before it.
     CHECK_STR(check_source(&a,
                            "P :: struct { x: int; }\n"
-                           "main :: () { P *p = nope; p := 1; q: string = p; P *P = null; r: P; }\n"),
+                           "main :: () { P *p = nope; p := 1; q: string = p; "
+                           "if p > 0 { P *p = null; r: string = p; } }\n"),
               "2:14: 'P' is a type, not a value\n2:21: unknown identifier 'nope'\n"
               "2:47: a value of type 'int' doesn't convert to 'string' implicitly\n"
-              "2:50: 'P' is a type, not a value\n");
+              "2:61: 'P' is a type, not a value\n"
+              "2:86: a value of type 'int' doesn't convert to 'string' implicitly\n");
     // But not a compound assignment's, nor one of several targets.
     CHECK_STR(check_source(&a, "P :: struct { x: int; }\nmain :: () { P *p += 1; p = 1; }\n"),
               "2:14: 'P' is a type, not a value\n2:17: unknown identifier 'p'\n2:25: unknown identifier 'p'\n");

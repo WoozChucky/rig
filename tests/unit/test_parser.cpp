@@ -3686,16 +3686,15 @@ TEST(parse_if_directive_in_column_1_in_a_type) {
          "4:1: expected '}', found directive\n5:5: expected identifier, found '}'\n"
          "6:13: expected identifier, found '}'\n",
          "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n(proc f (params) (block))\n(broken)\n"},
-        // Nor is one after any other declaration only the top level has.
+        // One in the type's column after any other declaration only the top
+        // level has is the type's, the #if and that one pasted into it.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\nT :: struct { a: int; }\n}\n",
-         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
-         "(broken S)\n(#if (name A) (block (var y int)))\n(struct T (a int))\n(broken)\n"},
+         "3:1: expected '}', found directive\n",
+         "(broken S)\n(#if (name A) (block (var y int)))\n(struct T (a int))\n"},
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n#run { }\n}\n",
-         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
-         "(broken S)\n(#if (name A) (block (var y int)))\n(run (block))\n(broken)\n"},
+         "3:1: expected '}', found directive\n", "(broken S)\n(#if (name A) (block (var y int)))\n(run (block))\n"},
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n#scope_export\n}\n",
-         "3:1: expected '}', found directive\n5:1: expected identifier, found '}'\n",
-         "(broken S)\n(#if (name A) (block (var y int)))\n(broken)\n"},
+         "3:1: expected '}', found directive\n", "(broken S)\n(#if (name A) (block (var y int)))\n"},
         // But one inside braces opened after the #if doesn't say the '}' is
         // missing, an anonymous member's too.
         {"S :: struct {\n    x: int;\n#if A { y: int; }\n    union {\n        z: int;\nf :: () { }\n    };\n}\n",
@@ -7829,19 +7828,41 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     CHECK_STR(dump, "(#if (name A) (block (proc f (params) (block (call k))) (proc h (params) (block))))\n"
                     "(proc m (params) (block))\n");
     // Anything only the top level has.
-    static const char *const PASTED[] = {
-        "S :: struct { n: int; }", "operator + :: (a: S, b: S) -> S { return a; }", "#run { g(); }", "#scope_file",
-        "#if A { h :: () { } }", "#if A {\n    h :: () { }\n} else {\n    h :: () { }\n}", "L :: #library \"l\";",
-        "h :: (t: $T) #modify { return true; } { }",
+    struct {
+        const char *source;
+        const char *dump;
+    } pasted[] = {
+        {"S :: struct { n: int; }", "(struct S (n int))"},
+        {"operator + :: (a: S, b: S) -> S { return a; }",
+         "(proc operator+ (params (a S) (b S)) (returns S) (block (return (name a))))"},
+        {"#run { g(); }", "(run (block (call g)))"},
+        {"#if A { h :: () { } }", "(#if (name A) (block (proc h (params) (block))))"},
+        {"#if A {\n    h :: () { }\n} else {\n    h :: () { }\n}",
+         "(#if (name A) (block (proc h (params) (block))) (block (proc h (params) (block))))"},
+        {"L :: #library \"l\";", "(library L \"l\")"},
+        {"h :: (t: $T) #modify { return true; } { }",
+         "(proc h (params (t $T)) (modify (block (return (bool true)))) (block))"},
+        // And what goes with it, next to it.
+        {"#import \"n\";\nh :: () { }", "(import \"n\")\n(proc h (params) (block))"},
+        {"h :: () { }\n#import \"n\";", "(proc h (params) (block))\n(import \"n\")"},
+        {"#load \"n.rig\";\nh :: () { }", "(load \"n.rig\")\n(proc h (params) (block))"},
+        {"h :: () { }\n#load \"n.rig\";", "(proc h (params) (block))\n(load \"n.rig\")"},
+        {"h :: () { }\n#run g();", "(proc h (params) (block))\n(run (call g))"},
+        {"#if A { x: int; }\nh :: () { }", "(#if (name A) (block (var x int)))\n(proc h (params) (block))"},
+        {"h :: () { }\n#if A { x: int; }", "(proc h (params) (block))\n(#if (name A) (block (var x int)))"},
     };
-    for (s64 i = 0; i < (s64)(sizeof PASTED / sizeof PASTED[0]); i++) {
-        String source = string_printf(&a, "f :: () {\n    g();\n%s\n    k();\n}\nm :: () { }\n", PASTED[i]);
+    for (s64 i = 0; i < (s64)(sizeof pasted / sizeof pasted[0]); i++) {
+        String source = string_printf(&a, "f :: () {\n    g();\n%s\n    k();\n}\nm :: () { }\n", pasted[i].source);
         dump = parse_src(&a, (const char *)source.data, &errors);
         CHECK(starts_with(errors, "3:1: expected '}', found "));
         CHECK_EQ(count_lines(errors), 1);
-        CHECK(starts_with(dump, "(proc f (params) (block (call g) (call k)))\n"));
-        CHECK(contains(dump, "(proc m "));
+        CHECK_STR(dump, (const char *)string_printf(&a, "(proc f (params) (block (call g) (call k)))\n%s\n"
+                                                        "(proc m (params) (block))\n", pasted[i].dump).data);
     }
+    // A #scope_ directive is that of what comes after the body, not of it.
+    dump = parse_src(&a, "f :: () {\n    g();\n#scope_file\n    k();\n}\nm :: () { }\n", &errors);
+    CHECK_STR(errors, "3:1: expected '}', found directive\n");
+    CHECK_STR(dump, "(proc f (params) (block (call g) (call k)))\n(scope_file (proc m (params) (block)))\n");
     // It ends at its own '}', and a block after that is the body's.
     dump = parse_src(&a, "f :: () {\n    g();\nh :: () { }\n    { g(); }\n    g();\n}\n", &errors);
     CHECK_STR(errors, "3:1: expected '}', found identifier 'h'\n");
@@ -7940,21 +7961,41 @@ TEST(a_declaration_in_column_1_inside_a_body) {
     // When a pasted one's own body ends at the next, that is read next, with
     // nothing declared after them too.
     CHECK_STR(check_source(&a,
-                           "main :: () { f(1); g(); h(); }\nf :: (n: int) {\n    x := n;\ng :: () { main(.1, 2}, 3);\n"
-                           "h :: () { q: int = \"h\"; }\n    x = 2;\n}\n"),
-              "4:1: expected '}', found identifier 'g'\n4:16: expected an expression, found '.'\n"
+                           "main :: () { f(1); g(); h(); }\nf :: (n: int) {\n    x := n;\n"
+                           "g :: () { if true { x = .1, 2}; }\nh :: () { q: int = \"h\"; }\n    x = 2;\n}\n"),
+              "4:1: expected '}', found identifier 'g'\n4:25: expected an expression, found '.'\n"
               "5:1: expected '}', found identifier 'h'\n"
               "5:20: a value of type 'string' doesn't convert to 'int' implicitly\n");
     // One read on past the body it's in ends at the next declaration, as one
     // never closed does, and that is read once.
     dump = parse_src(&a,
-                     "f :: () {\n    x();\ng :: () { if a { if a { m(.1, 2}, m(.1, 3}, 4)); }\n    x();\n}\n"
+                     "f :: () {\n    x();\ng :: () { if a { if a { x = .1, 2}; x = .1, 2}; }\n    x();\n}\n"
                      "k :: () { }\n}\n",
                      &errors);
-    CHECK_STR(errors, "3:1: expected '}', found identifier 'g'\n3:27: expected an expression, found '.'\n"
+    CHECK_STR(errors, "3:1: expected '}', found identifier 'g'\n3:29: expected an expression, found '.'\n"
+                      "3:41: expected an expression, found '.'\n"
                       "6:1: expected '}', found identifier 'k'\n7:1: expected identifier, found '}'\n");
     CHECK(contains(dump, "\n(proc k (params) (block))\n(broken)\n"));
     CHECK(!contains(dump, "(proc k (params) (block))\n(proc k "));
+    // One with a literal's '{' missing in it goes on past that literal's '}':
+    // the body ends at it, and nothing is said twice.
+    CHECK_STR(check_source(&a,
+                           "g :: (v: int) { }\nmain :: () {\n    a := 1;\nhelper :: () { if a > 1 { g(.1, 2}); }\n"
+                           "    nope(a);\n    b: int = \"x\";\n}\n"),
+              "4:1: expected '}', found identifier 'helper'\n4:19: unknown identifier 'a'\n"
+              "4:29: expected an expression, found '.'\n5:5: unknown identifier 'nope'\n"
+              "5:10: unknown identifier 'a'\n6:14: a value of type 'string' doesn't convert to 'int' implicitly\n");
+    CHECK_STR(check_source(&a,
+                           "g :: (v: V) { }\nV :: struct { a: int; b: int; }\nmain :: () {\n    a := 1;\n"
+                           "helper :: () {\n    g(V.1, 2});\n    q: int = \"x\";\n}\n    a = 2;\n}\n"),
+              "5:1: expected '}', found identifier 'helper'\n6:9: expected a field's name, found integer literal\n"
+              "7:14: a value of type 'string' doesn't convert to 'int' implicitly\n"
+              "9:7: expected '::', found '='\n");
+    CHECK_STR(check_source(&a,
+                           "g :: (v: V) { }\nV :: struct { a: int; b: int; }\nmain :: () {\n    a := 1;\n"
+                           "helper :: () {\n    v := V.1, 2};\n    g(v);\n}\n    a = 2;\n}\n"),
+              "5:1: expected '}', found identifier 'helper'\n6:12: expected a field's name, found integer literal\n"
+              "9:7: expected '::', found '='\n");
     // One with a '{' missing in it ends further on than its first '}' that
     // leaves none open, so the body ends at it, and it's read once.
     CHECK_STR(check_source(&a,
@@ -8002,7 +8043,7 @@ TEST(a_declaration_written_as_in_c_keeps_its_name) {
         "static int N(int a);",   "const char *N(void)\n{\n}",            "type N struct {\n    a int\n}",
         "func N(a int) int {\n}", "fn N(a: int) -> int { return a; }",    "N (a: int) -> int { return a; }",
         "N (a: int) :: enum {\n}", "class N {\n}",                         "N (a: int) { }",
-        "enum_flags N { A; B; }",
+        "enum_flags N { A; B; }",  "N (cb: (a: int), T: Type) :: struct { a: T; }",
     };
     for (s64 i = 0; i < (s64)(sizeof DECLARATIONS / sizeof DECLARATIONS[0]); i++) {
         // Alone, and right after another mistake of the kind.
@@ -8133,6 +8174,8 @@ TEST(a_declaration_in_column_1_inside_a_type) {
               "5:12: expected ';', found '='\n8:40: unknown identifier 'm'\n");
     CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\nb: int\n    c: int;\n}\nmain :: () { b = 1; }\n"),
               "4:5: expected ';', found identifier 'c'\n6:14: unknown identifier 'b'\n");
+    CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n\nint b = 4;\nmain :: () { b = 1; }\n"),
+              "4:5: expected ':', found identifier 'b'\n5:14: unknown identifier 'b'\n");
     CHECK_STR(check_source(&a, "S :: struct {\nN :: 4;\n    b: int;\n}\nmain :: () { n := N; }\n"),
               "2:3: expected ':', found '::'\n5:19: unknown identifier 'N'\n");
     CHECK_STR(check_source(&a, "S :: struct {\n    a: int;\n    n: int = 4;\nmain :: () { n = 1; }\n"),
@@ -10665,6 +10708,28 @@ TEST(two_words_on_each_of_30000_lines) {
     Ast_File *file = parse(list->tokens, &a, &list->diag);
     CHECK_EQ(list->diag.error_count, 1);
     CHECK_EQ(file->procs.count, 2);
+    token_list_free(list);
+    arena_free(&a);
+}
+
+TEST(bodies_read_past_their_brace_30000_times) {
+    // Each body here is read on past the '}' that seems its own, up to the
+    // next, as a literal's '{' is missing in it. Whether that one was pasted
+    // is asked there (pasted_in_body), but where they all end isn't searched
+    // for again each time (Parser.scanned), which took time that grew with the
+    // square of the bodies' count, as in the tests above.
+    const s64 BODIES = 30000;
+    Arena a = arena_make();
+    char *text = (char *)arena_alloc(&a, (u64)(BODIES * 64 + 64), 1);
+    char *at = text;
+    for (s64 i = 0; i < BODIES; i++) {
+        at += test_sprintf(at, "h%lld :: () { if a { x = .1, 2}; }\n", (long long)i);
+    }
+    test_sprintf(at, "  } }\nmain :: () { }\n");
+    Token_List *list = src(text);
+    Ast_File *file = parse(list->tokens, &a, &list->diag);
+    CHECK(list->diag.error_count >= BODIES);
+    CHECK_EQ(file->procs.count, BODIES + 2);  // and a broken entry, for the '}' too many
     token_list_free(list);
     arena_free(&a);
 }
