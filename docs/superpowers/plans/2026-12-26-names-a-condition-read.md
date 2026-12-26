@@ -40,7 +40,7 @@
    9,000 programs, none off the model, an untrusted `rig lsp-check` saying what `rig check` says in each. 558 builds were run, and their 4,590 values are the model's. 8,000 more programs (these and three written ones) were broken a token at a time: no crash, no failure without an error, `rig lsp-check` trusted and untrusted. In 9 of them an error of another mistake went (the fourth of the Limits), always beside a syntax error; no other error went that wasn't to.
 
 9. **Every tracked `.rig` file** (1,050: all but the two that loop on purpose) gives the same output as main at 7bd4465d with `rig check` and with an untrusted `rig lsp-check`, its index included. No file under `tests/errors` changes.
-10. **A bug of main's that stays.** A generic struct's field written with a built-in type, `v: [N]u8`, is looked up as a name too (`check_generic.cpp`, where the parameters a field uses are found), so two imports that have a `u8` give a false `'u8' is both ...`, and a branch's `u8` a false `'u8' is declared in a top-level #if`. That's issue #452; the fix is a condition there.
+10. **A bug of main's that stays.** A generic struct's field written with a built-in type, `v: [N]u8`, is looked up as a name too (`check_generic.cpp`, where the parameters a field uses are found), so two imports that have a `u8` give a false `'u8' is both ...`, and an import's `u8` that a branch declares too a false `'u8' is declared in a top-level #if`, when a condition uses the struct (a branch's `u8` alone gives none). That's issue #452; the fix is a condition there.
 11. **Time**, `rig check`, release builds at 7bd4465d, medians of 15 in seconds:
 
    | Input | Main | Prototype |
@@ -315,7 +315,7 @@ In `decide_if`, around the condition's check:
 ```cpp
         s64 before = c->diag->messages.count;
         Ast *now = check_top_level_name(c, read->name, read->at);
-        // ... the three tests that go on to the next name, as in Task 1
+        // ... Task 1's tests of a name that didn't change, of the import's own scope and of an alias
         if (read->message >= 0) array_add(&c->withdrawn_messages, read->message);
         if (now && is_broken_entry(now)) continue;
         if (table_get(&said, pointer_key(&meant))) {
