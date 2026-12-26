@@ -1223,6 +1223,7 @@ void report_not_public(Checker *c, Ast_Load *module, String name, Position at) {
         }
         what = "#scope_file";
     }
+    if (!hidden && c->deciding && check_in_a_branch(c, name, at, scope)) return;
     if (!hidden && lost_declarations(c, scope)) return;  // what it lacks may declare it
     if (!hidden) {
         diag_error(c->diag, at, "'" STR_FMT "' isn't one of " STR_FMT "'s public names", STR_ARG(name),
@@ -6589,7 +6590,7 @@ static bool seen_from(Checker *c, Ast *decl, Position at) {
     s32 scope = check_scope_of(c, file), at_scope = check_scope_of(c, at.file);
     Visibility v = ast_visibility(decl);
     if (scope == at_scope) return v != VISIBILITY_FILE;
-    if (!public_in(v, scope)) return false;
+    if (decl->kind == AST_LOAD || !public_in(v, scope)) return false;  // a named import isn't passed on
     if (scope == c->file->preload_scope) return true;
     for (s64 i = 0; i < c->file->loads.count; i++) {
         Ast_Load *load = c->file->loads[i];
@@ -6802,8 +6803,9 @@ static void say_in_a_branch(Checker *c, String name, Position at, Ast *joined, b
 // those written in a branch. Only those the use at `at` would see count
 // (seen_from), so one it doesn't see is passed over for the next: a name
 // only another scope, or another file's #scope_file, declares is no name of
-// at's, and is unknown there.
-bool check_in_a_branch(Checker *c, String name, Position at) {
+// at's, and is unknown there. Of a module's name, C.x, those that are among
+// the public names of its scope, `module`, count.
+bool check_in_a_branch(Checker *c, String name, Position at, s32 module) {
     index_branches(c);
     Branch_Names *n = &c->branch_names;
     bool found = false;
@@ -6811,8 +6813,11 @@ bool check_in_a_branch(Checker *c, String name, Position at) {
     for (s32 place = 0; place < BRANCH_NAME_PLACE_COUNT && !found; place++) {
         Branch_Declarations *same = table_get(&n->places[place], name);
         for (s32 i = same ? same->first : -1; i >= 0 && !found; i = n->declarations[i].next) {
-            found = seen_from(c, n->declarations[i].decl, at);
-            if (found && place != BRANCH_NAME_WRITTEN) joined = n->declarations[i].decl;
+            Ast *decl = n->declarations[i].decl;
+            found = module < 0 ? seen_from(c, decl, at)
+                               : check_scope_of(c, decl->pos.file) == module && decl->kind != AST_LOAD &&
+                                     public_in(ast_visibility(decl), module);
+            if (found && place != BRANCH_NAME_WRITTEN) joined = decl;
         }
     }
     if (found) say_in_a_branch(c, name, at, joined, false);

@@ -21135,6 +21135,45 @@ TEST(a_condition_says_one_error_of_a_name_that_changed) {
     arena_free(&a);
 }
 
+TEST(a_condition_and_a_named_import) {
+    // A named import's name is its own scope's, so one of a module a branch
+    // imports is unknown, as with the #import outside. What a module's own
+    // #ifs declare is a branch's when it's reached by name, as it is
+    // reached plainly (issue #444).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_and_a_named_import");
+    write_scope_module(&a, dir, "config", "module.rig",
+                       "#if false { GIVEN :: true; Byte :: u8; Box :: struct (T: Type) { v: T; } J :: #import \"m\"; "
+                       "}\n#scope_module\n#if true { HID :: true; }\nOWN :: true;\n");
+    write_scope_module(&a, dir, "sound", "module.rig", "C :: #import \"config\";\n");
+    write_scope_module(&a, dir, "loud", "module.rig", "#if true { C :: #import \"config\"; }\n");
+    const char *const programs[][2] = {
+        {"#if true { #import \"sound\"; }\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
+        {"#import \"sound\";\n#if C.OWN { }", "main.rig:2:5: unknown identifier 'C'\n"},
+        {"#import \"loud\";\n#if size_of(C.Byte) == 1 { }", "main.rig:2:13: unknown identifier 'C'\n"},
+        {"C :: #import \"config\";\n#if C.GIVEN { }",
+         "main.rig:2:7: 'GIVEN' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"C :: #import \"config\";\n#if size_of(C.Byte) == 1 { }",
+         "main.rig:2:15: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"C :: #import \"config\";\n#if size_of(C.Box(int)) == 8 { }",
+         "main.rig:2:15: 'Box' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        {"C :: #import \"config\";\n#if C.HID { }", "main.rig:2:7: 'HID' isn't one of config's public names\n"},
+        {"C :: #import \"config\";\n#if C.J { }", "main.rig:2:7: 'J' isn't one of config's public names\n"},
+        {"C :: #import \"config\";\n#if C.OWN { }",
+         "main.rig:2:7: 'OWN' isn't one of config's public names; it's #scope_module, at "
+         "DIR/modules/config/module.rig:4:1\n"},
+        {"C :: #import \"config\";\n#if C.NONE { }", "main.rig:2:7: 'NONE' isn't one of config's public names\n"},
+        // In a body it's what it is once the #ifs are decided.
+        {"C :: #import \"config\";\nf :: () { x := C.GIVEN; }",
+         "main.rig:2:18: 'GIVEN' isn't one of config's public names\n"},
+    };
+    for (s64 i = 0; i < (s64)(sizeof programs / sizeof *programs); i++) {
+        CHECK_STR(check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", programs[i][0]))),
+                  programs[i][1]);
+    }
+    arena_free(&a);
+}
+
 TEST(an_enum_over_a_named_imports_type) {
     // The name after `enum` is a name alone, so a named import's type goes
     // there through an alias of it, and the enum has that type's size.

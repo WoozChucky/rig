@@ -585,8 +585,9 @@ bool check_reached_body(Checker *c, Ast_Proc *proc, Position at);
 // stays unknown. The names are looked up in the decider's index
 // (Branch_Names). The callers, which report a name declared nowhere, ask
 // this first (but for a built-in type's name, which means the built-in
-// type).
-bool check_in_a_branch(Checker *c, String name, Position at);
+// type). With a module's scope, `module`, it's the name in C.x, a module's
+// name (spec 2.14), and only that module's public names count.
+bool check_in_a_branch(Checker *c, String name, Position at, s32 module = -1);
 
 // The members' values of enum type t (spec 3.18), worked out now if they
 // aren't yet (checker.cpp's resolve_enum): true once they are, each member
