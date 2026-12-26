@@ -1,0 +1,6 @@
+// sound's other file: its #if reads what module.rig's #import shows.
+#if size_of(Frame(Sample)) == 4 {
+    mixed :: () -> int { return size_of(Frame(Sample)); }
+} else {
+    mixed :: () -> int { return 0; }
+}

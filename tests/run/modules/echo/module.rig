@@ -1,0 +1,9 @@
+// echo, which only sound imports: settings by name.
+#import "Basic";
+S :: #import "settings";
+
+#if S.CHANNELS == 2 && size_of(S.Sample) == 2 {
+    echo :: () { print("echo: stereo\n"); }
+} else {
+    echo :: () { print("echo: mono\n"); }
+}

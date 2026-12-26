@@ -20634,6 +20634,218 @@ TEST(a_branch_declares_what_no_condition_read) {
     arena_free(&a);
 }
 
+// A program of modules/m, read outside every #if, and a module or a file a
+// branch reads, for the three tests below: modules/sound/module.rig,
+// part.rig beside it and x.rig, each empty when null, main.rig, and what
+// checking it says.
+struct Branch_Read_Case {
+    const char *sound;
+    const char *part;
+    const char *x;
+    const char *main;
+    const char *said;
+};
+
+static void check_branch_read_cases(Arena *a, String dir, const Branch_Read_Case *cases, s64 count) {
+    for (s64 i = 0; i < count; i++) {
+        const Branch_Read_Case &k = cases[i];
+        write_scope_module(a, dir, "sound", "module.rig", k.sound ? k.sound : "");
+        write_scope_module(a, dir, "sound", "part.rig", k.part ? k.part : "");
+        CHECK(os_write_file(string_printf(a, STR_FMT "/x.rig", STR_ARG(dir)), str(k.x ? k.x : "")));
+        CHECK_STR(check_scoped(a, dir, string_cstr(a, string_printf(a, "%s\nmain :: () { }\n", k.main))), k.said);
+    }
+}
+
+TEST(a_condition_in_what_a_branch_read_uses_what_was_read_outside) {
+    // A module only a branch imports, or a file only a branch loads, has
+    // #ifs of its own that read what its #imports show of a module read
+    // outside every #if (issue #442, spec 4.9). Each condition here is true
+    // only with m's names, and its branch's ZERO is what's divided by.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_in_what_a_branch_read");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "DEBUG :: true;\nByte :: u8;\nBox :: struct (T: Type) { v: T; w: T; }\n"
+                       "LEVEL :: size_of(Pair) + 1;\nPair :: struct { a: Byte; b: Box(Byte); }\n"
+                       "Mode :: enum Byte { A; B; }\n");
+    write_scope_module(&a, dir, "other", "module.rig", "#import \"m\";\n");
+    write_scope_module(&a, dir, "loud", "module.rig", "#import \"sound\";\n");
+    write_scope_module(&a, dir, "quiet", "module.rig", "#scope_module\nDEBUG :: 3;\n");
+    write_scope_module(&a, dir, "named", "module.rig", "DEBUG :: #import \"other\";\n");
+    write_scope_module(&a, dir, "types", "module.rig", "u8 :: 3;\nu16 :: 3;\n");
+#define PICKS " { ZERO :: 0; } else { ZERO :: 1; }\n"
+#define USES "f :: () { n := 1 / ZERO; }\n"
+    const char *reads = "#import \"m\";\n#if true { #import \"sound\"; }";
+    const char *in_sound = "modules/sound/module.rig:3:18: division by zero\n";
+    const Branch_Read_Case cases[] = {
+        {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr, reads, in_sound},
+        {"#import \"m\";\n#if size_of(Byte) == 1" PICKS USES, nullptr, nullptr, reads, in_sound},
+        {"#import \"m\";\n#if size_of(Box(Byte)) == 2" PICKS USES, nullptr, nullptr, reads, in_sound},
+        {"#import \"m\";\n#if LEVEL == 4 && Mode.B != .A" PICKS USES, nullptr, nullptr, reads, in_sound},
+        {"M :: #import \"m\";\n#if M.DEBUG && size_of(M.Box(M.Byte)) == 2" PICKS USES, nullptr, nullptr, reads,
+         in_sound},
+        {"#if DEBUG" PICKS "#import \"m\";\n" USES, nullptr, nullptr, reads, in_sound},
+        {"#scope_file\n#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr, reads,
+         "modules/sound/module.rig:4:18: division by zero\n"},
+        // The module's other file has the condition, or the #import.
+        {"#load \"part.rig\";\n#import \"m\";\n", "#if DEBUG" PICKS USES, nullptr, reads,
+         "modules/sound/part.rig:2:18: division by zero\n"},
+        {"#load \"part.rig\";\n#if DEBUG" PICKS USES, "#import \"m\";\n", nullptr, reads, in_sound},
+        // A DEBUG the condition's file doesn't see hides nothing: the other
+        // file's own, one a module only the branch reads keeps to itself, and
+        // that module's named import.
+        {"#load \"part.rig\";\n#import \"m\";\n#if DEBUG" PICKS USES, "#scope_file\nDEBUG :: 3;\n", nullptr, reads,
+         "modules/sound/module.rig:4:18: division by zero\n"},
+        {"#import \"quiet\";\n#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr, reads,
+         "modules/sound/module.rig:4:18: division by zero\n"},
+        {"#import \"named\";\n#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr, reads,
+         "modules/sound/module.rig:4:18: division by zero\n"},
+        // A module the branch's module imports, or a file the branch loads.
+        {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr, "#import \"m\";\n#if true { #import \"loud\"; }",
+         in_sound},
+        {nullptr, nullptr, "#import \"m\";\n#if DEBUG" PICKS USES, "#import \"other\";\n#if true { #load \"x.rig\"; }",
+         "x.rig:3:18: division by zero\n"},
+        // m is imported in the branch too, before the #import outside or after it.
+        {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr,
+         "#if true { #import \"m\"; #import \"sound\"; }\n#import \"m\";", in_sound},
+        {"#import \"m\";\n#if DEBUG" PICKS USES, nullptr, nullptr,
+         "#import \"m\";\n#if true { #import \"m\"; #import \"sound\"; }", in_sound},
+        // A built-in type's name is the type's all the same, whatever constant
+        // or named import has it.
+        {"#import \"types\";\ns8 :: #import \"types\";\n#if u8 != u16 && s8 != s16" PICKS USES, nullptr, nullptr,
+         "#import \"types\";\n#if true { #import \"sound\"; }", "modules/sound/module.rig:4:18: division by zero\n"},
+    };
+    check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
+#undef USES
+#undef PICKS
+    arena_free(&a);
+}
+
+TEST(a_condition_in_what_a_branch_read_uses_nothing_a_branch_gave) {
+    // What the branch itself read is no use to those #ifs: the module's own
+    // names, a module only the branch reads, plainly or by name, and what an
+    // #if gave m. Nor is what only an #import in a branch shows, or one that
+    // is another file's own, or what m keeps to itself. A name the module
+    // declares is its own, whatever m has: m's N is an int, no condition's
+    // type. Two imports' name is neither's. A name that a mistake made a
+    // guess of, or a module that isn't there, has its error already.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_condition_in_what_a_branch_gave");
+    write_scope_module(&a, dir, "m", "module.rig",
+                       "DEBUG :: true;\nN :: 3;\n#if true { GIVEN :: true; }\n#scope_module\nOWN :: true;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "N :: true;\n");
+    write_scope_module(&a, dir, "late", "module.rig", "LATE :: true;\nDEBUG :: true;\n");
+    write_scope_module(&a, dir, "wrong", "module.rig", "struct DEBUG { a: int; }\n");
+    write_scope_module(&a, dir, "o", "module.rig", "GIVEN :: true;\n");
+    write_scope_module(&a, dir, "other", "module.rig", "#import \"o\";\n");
+    const char *reads = "#import \"m\";\nK :: #import \"n\";\n#if true { #import \"sound\"; }";
+#define SAID(at, name, how)                                                                                  \
+    "modules/sound/module.rig:" at ": '" name "' is " how " in a top-level #if, so it can't decide another " \
+    "top-level #if\n"
+    const Branch_Read_Case cases[] = {
+        {"LEVEL :: 2;\n#if LEVEL > 1 { }\n", nullptr, nullptr, reads, SAID("2:5", "LEVEL", "imported by an #import")},
+        {"#import \"m\";\nD :: DEBUG;\n#if D { }\n", nullptr, nullptr, reads,
+         SAID("3:5", "D", "imported by an #import")},
+        {"#import \"m\";\nN :: true;\n#if N { }\n", nullptr, nullptr, reads,
+         SAID("3:5", "N", "imported by an #import")},
+        {"#import \"m\";\n#scope_file\nN :: true;\n#if N { }\n", nullptr, nullptr, reads,
+         SAID("4:5", "N", "imported by an #import")},
+        {"#import \"late\";\n#if LATE { }\n", nullptr, nullptr, reads, SAID("2:5", "LATE", "imported by an #import")},
+        {"L :: #import \"late\";\n#if L.LATE { }\n", nullptr, nullptr, reads,
+         SAID("2:5", "L", "imported by an #import")},
+        {"#import \"m\";\n#import \"late\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
+         SAID("3:5", "DEBUG", "imported by an #import")},
+        {"#import \"m\";\n#if GIVEN { }\n", nullptr, nullptr, reads, SAID("2:5", "GIVEN", "declared")},
+        {"#if true { M :: #import \"m\"; }\n#if M.DEBUG { }\n", nullptr, nullptr, reads,
+         SAID("2:5", "M", "imported by an #import")},
+        {"#if true { #import \"m\"; }\n#if DEBUG { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:5: unknown identifier 'DEBUG'\n"},
+        {"#load \"part.rig\";\n#if DEBUG { }\n", "#scope_file\n#import \"m\";\n", nullptr, reads,
+         "modules/sound/module.rig:2:5: unknown identifier 'DEBUG'\n"},
+        {"#load \"part.rig\";\n#if C.DEBUG { }\n", "#scope_file\nC :: #import \"m\";\n", nullptr, reads,
+         "modules/sound/module.rig:2:5: unknown identifier 'C'\n"},
+        {"#import \"m\";\n#if OWN { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:5: unknown identifier 'OWN'\n"},
+        {"M :: #import \"m\";\n#if M.OWN { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:7: 'OWN' isn't one of m's public names; it's #scope_module, at "
+         "DIR/modules/m/module.rig:5:1\n"},
+        {"#import \"n\";\n#import \"m\";\n#if N { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:3:5: 'N' is both m's (at DIR/modules/m/module.rig:2:1) and n's (at "
+         "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n"},
+        {"#import \"m\";\nstruct DEBUG { a: int; }\n#if DEBUG { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"},
+        // The guess gives way to the N declared after it, or before, not to m's.
+        {"#import \"m\";\nstruct N { a: int; }\nN :: true;\n#if N { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:1: expected identifier, found 'struct'\n"
+         SAID("4:5", "N", "imported by an #import")},
+        {"#import \"m\";\nN :: () { }\nstruct N { a: int; }\n#if N() { }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:3:1: expected identifier, found 'struct'\n"
+         SAID("4:5", "N", "imported by an #import")},
+        // So does one of the file's own, to the N of the module's other file.
+        {"#load \"part.rig\";\n#import \"m\";\n#if N { }\n#scope_file\nstruct N { a: int; }\n", "N :: true;\n", nullptr,
+         reads,
+         SAID("3:5", "N", "imported by an #import")
+         "modules/sound/module.rig:5:1: expected identifier, found 'struct'\n"},
+        {"#import \"m\";\n#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, reads,
+         "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
+        {"#import \"wrong\";\n#if DEBUG { }\n", nullptr, nullptr, "#import \"wrong\";\n#if true { #import \"sound\"; }",
+         "modules/wrong/module.rig:1:1: expected identifier, found 'struct'\n"},
+        // What an #if gave m, which main.rig imports, x.rig sees with it, so
+        // the message is that and not that o has the name too.
+        {nullptr, nullptr, "#import \"o\";\n#if GIVEN { }\n",
+         "#import \"m\";\n#import \"other\";\n#if true { #load \"x.rig\"; }",
+         "x.rig:2:5: 'GIVEN' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        // The conditions of the files read outside every #if see no more than
+        // they did: what x.rig imports is none of main's.
+        {nullptr, nullptr, "#import \"m\";\n#if DEBUG { }\n",
+         "O :: #import \"m\";\n#if true { #load \"x.rig\"; }\n#if DEBUG { }",
+         "main.rig:3:5: unknown identifier 'DEBUG'\n"},
+        {nullptr, nullptr, "C :: #import \"m\";\n#if C.DEBUG { }\n",
+         "O :: #import \"m\";\n#if true { #load \"x.rig\"; }\n#if C.DEBUG { }",
+         "main.rig:3:5: 'C' is loaded by a #load in a top-level #if, so it can't decide another top-level #if\n"},
+    };
+    check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
+#undef SAID
+    // The one message about a module that isn't there ends with the places
+    // looked in, which hang on where the tests run.
+    write_scope_module(&a, dir, "sound", "module.rig", "C :: #import \"nope\";\n#if C.DEBUG { }\n");
+    String said = check_scoped(&a, dir, string_cstr(&a, string_printf(&a, "%s\nmain :: () { }\n", reads)));
+    CHECK(starts_with(said, "modules/sound/module.rig:1:14: there's no module 'nope' (looked in "));
+    CHECK_EQ(count_of(said, "\n"), 1);
+    arena_free(&a);
+}
+
+TEST(a_name_a_branchs_file_read_keeps_its_meaning) {
+    // What such a condition read of m must mean the same at the end, as what
+    // any condition read (issue #436): one error, where it's read, when a
+    // branch of its own declares the name, or brings a second module or a
+    // file that has it, or a later branch of the program's does.
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_name_a_branchs_file_read");
+    write_scope_module(&a, dir, "m", "module.rig", "Byte :: u8;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "Byte :: u16;\n");
+    write_scope_module(&a, dir, "other", "module.rig", "#import \"m\";\n");
+    const char *reads = "#import \"m\";\n#if true { #import \"sound\"; }";
+    const char *imported = "modules/sound/module.rig:2:13: 'Byte' is imported by an #import in a top-level #if, so it "
+                           "can't decide another top-level #if\n";
+    const Branch_Read_Case cases[] = {
+        {"#import \"m\";\n#if size_of(Byte) == 1 { Byte :: u16; }\nX : u8 = 300;\n", nullptr, nullptr, reads,
+         imported},
+        {"#import \"m\";\n#if size_of(Byte) == 1 { #load \"part.rig\"; }\n", "Byte :: u16;\n", nullptr, reads,
+         imported},
+        {"#import \"m\";\n#if size_of(Byte) == 1 { #import \"n\"; }\n", nullptr, nullptr, reads,
+         "modules/sound/module.rig:2:13: 'Byte' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
+         "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n"},
+        {nullptr, nullptr, "#import \"m\";\n#if size_of(Byte) == 1 { }\n",
+         "#import \"other\";\n#if true { #load \"x.rig\"; }\n#if true { Byte :: u16; }",
+         "x.rig:2:13: 'Byte' is declared in a top-level #if, so it can't decide another top-level #if\n"},
+        // m's again, and one a branch not taken declares, change nothing.
+        {"#import \"m\";\n#if size_of(Byte) == 1 { #import \"m\"; } else { Byte :: u16; }\n", nullptr, nullptr, reads,
+         ""},
+    };
+    check_branch_read_cases(&a, dir, cases, (s64)(sizeof cases / sizeof *cases));
+    arena_free(&a);
+}
+
 TEST(an_enum_over_a_named_imports_type) {
     // The name after `enum` is a name alone, so a named import's type goes
     // there through an alias of it, and the enum has that type's size.
