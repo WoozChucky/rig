@@ -47,9 +47,9 @@ const char *target_triple(Target t);
 // default for arm64-apple-macosx).
 const char *target_cpu(Target t);
 
-// The most bytes a program for target t can take in memory, its code, its
-// variables and its constants together; more, and it's built but can't run
-// (spec 9.4):
+// How large a program for target t can be, in bytes (spec 9.4): on Windows
+// all it takes in memory, its code, its variables and its constants
+// together; elsewhere how far its code reaches, so it may take more:
 // - Windows starts no program whose image is larger than 0x77000000 bytes,
 //   a little under the 2 GiB its file format allows.
 // - On Linux, code reaches a variable, and the C library through a table
