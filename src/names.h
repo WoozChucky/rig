@@ -38,10 +38,11 @@
 // node or the constant's. The generics' own trees, never checked, are
 // walked first, so that's theirs, but for a declaration the checker makes
 // only in a body it checks (a tagged union's case's it, the guessed it of
-// a switch with no type to go by), which a generic's own body has none of:
-// that's the clone's that first reaches it, its shadow's, or an instance's
-// where the shadow made none. A top-level #if's branches not taken, never
-// checked either, declare theirs too, as an #if's in a body do.
+// a switch with no type to go by, the p of `P *p = null;`, C's way), which
+// a generic's own body has none of: that's the clone's that first reaches
+// it, its shadow's, or an instance's where the shadow made none. A
+// top-level #if's branches not taken, never checked either, declare theirs
+// too, as an #if's in a body do.
 // A declaration the checker made with no name of its own written at its
 // place, the implicit it and it_index of a for (at its 'for') and a
 // tagged union's case's it (at its 'case'), is one too, so what names it
@@ -197,9 +198,9 @@ enum Name_Flags : u8 { NAME_DEPENDENT = 1, NAME_IMPLICIT = 2 };
 // A declaration of the index.
 struct Name_Declaration {
     Ast *decl;      // the declaration's own node (a generic's, not a clone's, but for a tagged case's
-                    // it in a generic, or the guessed it of a switch with no type to go by: the
-                    // clone's that first reaches it, its shadow's or an instance's): its range is the
-                    // node's, start to span_end
+                    // it in a generic, the guessed it of a switch with no type to go by, or the p of
+                    // `P *p = null;`, C's way: the clone's that first reaches it, its shadow's or an
+                    // instance's): its range is the node's, start to span_end
     Position name;  // its name, as written (a $T's after the '$', a named import's at its alias)
     s32 length;     // the name's bytes
     Name_Kind kind;

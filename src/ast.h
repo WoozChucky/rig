@@ -304,7 +304,8 @@ struct Ast_Library;
 // a switch case's value, and the procedure is kept whole, marked
 // syntax_error: its signature and the rest of its body are checked, but it
 // never runs while compiling. A body never closed keeps its procedure, marked
-// the same way, its body ending where the top level resumes.
+// the same way, its body ending where the top level resumes; and so does one
+// a declaration in column 1 was pasted into, its body going on after it.
 //
 // Ast.type is the procedure's type, a TYPE_PROC, once its signature is
 // checked, variadic for one whose last parameter is a '..T' (spec 3.15):
@@ -362,7 +363,8 @@ struct Ast_Proc : Ast {
                                 // or a declaration or a switch's case whose value is one (parser.cpp's
                                 // parse_body, recover_statement and recover_case_value); or a block of
                                 // it was never closed, ending it where the top level resumes
-                                // (end_never_closed), which may leave no Ast_Error in it: it isn't said
+                                // (end_never_closed), or a declaration in column 1 was pasted into it
+                                // (pasted_in_body), which may leave no Ast_Error in it: it isn't said
                                 // to be missing a return, and it has errors (had_errors), so it never
                                 // runs while compiling, and a generic one makes no instance
                                 // (check_generic.cpp's check_instance)

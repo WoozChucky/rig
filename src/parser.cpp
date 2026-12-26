@@ -100,9 +100,10 @@ struct Parser {
     // starts public (parse_top_level_declaration).
     Visibility visibility;
     // How many statements of bodies and switches' case values failed and
-    // were recovered so far (recover_statement, recover_case_value), and
-    // blocks and switches found never closed (end_never_closed): a body
-    // read while it went up has a syntax error (parse_body,
+    // were recovered so far (recover_statement, recover_case_value),
+    // blocks and switches found never closed (end_never_closed), and
+    // declarations found pasted into a body (pasted_in_body): a body read
+    // while it went up has a syntax error (parse_body,
     // Ast_Proc.syntax_error).
     s64 recovered;
     // The first token of the statement of a body being read, or of a
@@ -4289,8 +4290,9 @@ static bool never_closed(Parser *p, s64 i) {
 // (parse_modify) or a top-level #run { }'s (parse_run). It knows its
 // procedure (Ast_Block.proc), and the procedure the levels it reaches
 // (Ast_Proc.body_levels) and whether a statement of it or a switch's case
-// value in it failed, which was given up and the body kept, or a block of
-// it was never closed, which ends it where the top level resumes
+// value in it failed, which was given up and the body kept, a block of it
+// was never closed, which ends it where the top level resumes, or a
+// declaration in column 1 was pasted into it, after which it goes on
 // (Ast_Proc.syntax_error): such a procedure never runs while compiling.
 // Its blocks are read knowing whether nothing in the file closes its '{'
 // (p->short_body, parse_statements). Null when the body isn't there, its
