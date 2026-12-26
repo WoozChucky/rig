@@ -571,7 +571,7 @@ static bool at_generic_type_name(void *data, Ast *name, Name_Place place) {
     }
     if (written->qualifier.count) {
         find_qualified(c, written);  // J.Value: its module's
-    } else {
+    } else if (!type_from_name(written->name)) {  // u8 is the type, whatever is declared as it (spec 3.1)
         find_name(c, written->name, written->pos);
     }
     s64 errors = c->diag->error_count;
