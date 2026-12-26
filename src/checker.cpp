@@ -5703,72 +5703,41 @@ static Declared_Twice declared_twice(Checker *c, Ast_Proc *earlier, Ast_Proc *la
     return TWICE_NOT;
 }
 
-// Operator proc's operands as a number, *key, the same for two declared
-// twice, whatever their order: the sum of each operand's hash. Its type is
-// hashed by its address: the one its parameter has, `checked`, or what its
-// name alone tells before that (operand_type_by_name). A generic's operand
-// has only its text (generic_operands_key). False when an operand's type
-// isn't told.
-static bool operands_key(Checker *c, Ast_Proc *proc, bool checked, u64 *key) {
-    *key = 0;
-    if (proc->is_generic) {
-        *key = generic_operands_key(c, proc);
-        return true;
-    }
-    for (s64 i = 0; i < proc->params.count; i++) {
-        Ast_Param *param = proc->params[i];
-        Type *t = checked ? param->type : operand_type_by_name(c, proc, param->type_expr);
-        if (!t) return false;
-        *key += hash_add(0, (u64)t);
-    }
-    return true;
-}
-
-// A declaration of an operator in the list of those that share its key
-// (operands_key), in order: the only ones it may be declared twice beside.
-// Each is known by its index in Checker.operators.
+// Where a declaration of an operator is among those whose operands have the
+// same types, whatever their order: the only ones it may be declared twice
+// beside. Each is known by its index in Checker.operators.
 struct Same_Operands {
-    u64 key;
-    s64 first;  // the list's first
-    s64 last;   // the list's last so far, in its first's
-    s64 next;   // the next in the list, or the declarations' count
+    s64 first;  // the first of them
+    s64 last;   // the last so far, in the first's
+    s64 next;   // the next of them, or the declarations' count
 };
 
-// Lists the declarations `declared` of an operator by their operands
-// (Same_Operands), `checked` as operands_key takes it, into *lists, and those
-// whose operands' types aren't told into *untold, each in a list of its own.
-// Before they're `checked`, the first of as many operands, generic or not
-// alike, goes with the untold too, its names not looked up, and so does one
-// of more than two, a mistake. A lookup may say a mistake itself, a name two
-// imports have: compared with the first, each of the others has all its names
-// looked up, but the first only those that some pair needs.
-static void list_same_operands(Checker *c, Array<Ast_Proc *> declared, bool checked, Array<Same_Operands> *lists,
-                               Array<s64> *untold) {
-    Table<s64> first_of = {};  // by a key, where it is in *lists, which is never moved
-    bool met[2][3] = {};       // whether one of as many operands came before, by whether it's generic
-    lists->count = untold->count = 0;
-    array_reserve(lists, declared.count);
+// Lists the declarations `declared` of an operator, their parameters checked,
+// by their operands' types into *lists. The key is the sum of a hash of each
+// type, so swapped operands have the same. The generic ones, compared as
+// written (generic_operands_alike), are all in one list, and one with an
+// operand whose type isn't known, which is declared twice beside none, is
+// alone.
+static void list_same_operands(Array<Ast_Proc *> declared, Array<Same_Operands> *lists) {
+    Table<s64> first_of = {};  // by the key, the first of a list
     for (s64 i = 0; i < declared.count; i++) {
-        array_add(lists, Same_Operands{0, i, i, declared.count});
-        Same_Operands *own = &(*lists)[i];
+        array_add(lists, Same_Operands{i, i, declared.count});
         Ast_Proc *proc = declared[i];
-        s64 operands = proc->params.count;
-        bool alone = !checked && (operands > 2 || !met[proc->is_generic][operands]);
-        if (operands <= 2) met[proc->is_generic][operands] = true;
-        if (alone || !operands_key(c, proc, checked, &own->key)) {
-            array_add(untold, i);
-            continue;
+        if (!operands_known(proc)) continue;
+        u64 sum = 0;
+        for (s64 k = 0; k < proc->params.count && !proc->is_generic; k++) {
+            sum += hash_add(0, (u64)proc->params[k]->type);
         }
-        String key = {(const u8 *)&own->key, (s64)sizeof own->key};
-        s64 *first = table_get(&first_of, key);
-        if (!first) {
+        String key = {(const u8 *)&sum, (s64)sizeof sum};
+        s64 *found = table_get(&first_of, key);
+        if (!found) {
             table_put(&first_of, key, i);
             continue;
         }
-        own->first = *first;
-        Same_Operands *head = &(*lists)[*first];
-        (*lists)[head->last].next = i;
-        head->last = i;
+        Same_Operands *first = &(*lists)[*found];
+        (*lists)[i].first = *found;
+        (*lists)[first->last].next = i;
+        first->last = i;
     }
     table_free(&first_of);
 }
@@ -5786,40 +5755,28 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
     // none: only those lay out their results' types.
     //
     // A library may declare an operator for each of thousands of types, so
-    // not every pair is looked at, only those whose operands are the same
-    // (list_same_operands): by name before the parameters' types are
-    // checked, where one whose name doesn't tell may be any other's, and by
-    // those types after. The first part is only for a use met before check()'s
-    // pass over the declarations ends: after it, all are checked.
-    Array<Same_Operands> lists = {};
-    Array<s64> untold = {};
+    // once the parameters' types are checked only the pairs whose operands
+    // have the same are looked at (list_same_operands). Until then every
+    // pair is, which only a use met before check()'s pass over the
+    // declarations ends needs, one in a global's value say.
     Array<bool> needed = {};
     bool all_checked = true;
     for (s64 i = 0; i < declared.count; i++) {
         array_add(&needed, false);
         all_checked = all_checked && declared[i]->resolve == RESOLVE_DONE;
     }
-    if (!all_checked) list_same_operands(c, declared, false, &lists, &untold);
-    // Each beside those before it, an untold one beside all of them, and each
-    // before the next: comparing two generic ones works out their structs'
-    // parameters' types, which may tell a later one's operands.
-    for (s64 i = 0, u = 0; i < lists.count; i++) {
-        bool alone = u < untold.count && untold[u] == i;
-        for (s64 k = 0; k < (alone ? i : u); k++) {
-            s64 j = alone ? k : untold[k];
-            if (may_be_declared_twice(c, declared[j], declared[i])) needed[i] = needed[j] = true;
+    for (s64 i = 0; i < declared.count && !all_checked; i++) {
+        for (s64 j = 0; j < i; j++) {
+            if (!may_be_declared_twice(c, declared[j], declared[i])) continue;
+            needed[i] = needed[j] = true;
         }
-        for (s64 j = lists[i].first; j < i; j = lists[j].next) {
-            if (may_be_declared_twice(c, declared[j], declared[i])) needed[i] = needed[j] = true;
-        }
-        if (alone) u++;
     }
     for (s64 i = 0; i < declared.count; i++) {
         if (needed[i]) check_operator_params(c, declared[i]);
         needed[i] = false;
     }
-    list_same_operands(c, declared, true, &lists, &untold);
-    array_free(&untold);
+    Array<Same_Operands> lists = {};
+    list_same_operands(declared, &lists);
     for (s64 i = 0; i < declared.count; i++) {
         for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             if (declared_twice(c, declared[j], declared[i]) == TWICE_NOT) continue;

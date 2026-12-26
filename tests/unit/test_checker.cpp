@@ -20461,12 +20461,9 @@ TEST(operators_declared_twice_among_many) {
     // twice: each is said once, at the later, naming the first, whatever its
     // operands' types are written as, and in the declarations' order. So it
     // is when a global's value uses the operator before the signatures are
-    // checked, when an operand's type may be told by its name alone, or not:
-    // a view, an array, or an instance, whose types are compared then too.
-    // Generic ones are compared as written, any '$' skipped, one in a string
-    // or a comment too. One on S8 and S6 is compared with each before it
-    // on the two: one the other way round isn't the same, the next is, and
-    // one that returns nothing has only that mistake said.
+    // checked. One on S8 and S6 is compared with each before it on the two:
+    // one the other way round isn't the same, the next is, and one that
+    // returns nothing has only that mistake said.
     Arena a = arena_make();
     for (s64 early = 0; early < 2; early++) {
         Array<u8> text = {};
@@ -20494,15 +20491,10 @@ TEST(operators_declared_twice_among_many) {
                             "operator + :: (a: S3) -> int { return 14; }\n"                                   // 97
                             "operator + :: (a: [2]S1, b: Nope) -> int { return 15; }\n"                       // 98
                             "operator + :: (a: Box($V), b: S2) -> int { return 16; }\n"                       // 99
-                            "Named :: struct (T: Type, S: string) { v: T; }\n"                                // 100
-                            "operator + :: (a: Named($T, \"$Named\"), b: S1) -> int { return 17; }\n"         // 101
-                            "operator + :: (a: Named($T, \"Named\"), b: S1) -> int { return 18; }\n"          // 102
-                            "operator + :: (a: [2 /* $( */]Box($T), b: S1) -> int { return 19; }\n"           // 103
-                            "operator + :: (a: [2 /* ( */]Box($T), b: S1) -> int { return 20; }\n"            // 104
-                            "operator + :: (a: S6, b: S8) -> int { return 21; }\n"                            // 105
-                            "operator + :: (a: S8, b: S6) -> int { return 22; }\n"                            // 106
-                            "operator + :: (a: S8, b: S6) -> int { return 23; }\n"                            // 107
-                            "operator + :: (a: S8, b: S6) { }\n"                                              // 108
+                            "operator + :: (a: S6, b: S8) -> int { return 21; }\n"                            // 100
+                            "operator + :: (a: S8, b: S6) -> int { return 22; }\n"                            // 101
+                            "operator + :: (a: S8, b: S6) -> int { return 23; }\n"                            // 102
+                            "operator + :: (a: S8, b: S6) { }\n"                                              // 103
                             "main :: () { }\n"));
         array_add(&text, (u8)0);
         String expected = string_printf(
@@ -20517,14 +20509,24 @@ TEST(operators_declared_twice_among_many) {
                 "97:1: operator + takes 2 parameters, its operands, not 1\n"
                 "98:29: unknown type 'Nope'\n"
                 "99:1: 'operator+(Box($V), S2)' is already declared at test.rig:92:1\n"
-                "102:1: 'operator+(Named($T, \"Named\"), S1)' is already declared at test.rig:101:1\n"
-                "104:1: 'operator+([2 /* ( */]Box($T), S1)' is already declared at test.rig:103:1\n"
-                "107:1: 'operator+(S8, S6)' is already declared at test.rig:106:1\n"
-                "108:1: operator + returns one value, not none\n",
+                "102:1: 'operator+(S8, S6)' is already declared at test.rig:101:1\n"
+                "103:1: operator + returns one value, not none\n",
             early ? "1:6: a global's value must be known while compiling, for now\n" : "");
         CHECK_STR(check_with_preload(&a, (const char *)text.data), string_cstr(&a, expected));
         array_free(&text);
     }
+
+    // Nor need all the signatures be unchecked then: g's parameter has them
+    // compared after the first's is checked, before the others' are.
+    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
+                                     "B :: struct { v: int; }\n"
+                                     "f :: (x: $T) -> int { a: A; b := a - a; return 2; }\n"
+                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
+                                     "g :: (x: [#run f(1)]int) { }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
+                                     "main :: () { }\n"),
+              "7:1: 'operator-(B, B)' is already declared at test.rig:6:1\n");
     arena_free(&a);
 }
 
@@ -21577,120 +21579,6 @@ TEST(import_ambiguity) {
     CHECK_STR(check_scoped(&a, dir, "#import \"m\";\n#load \"a.rig\";\n#import \"n\";\nmain :: () {}\n"),
               "a.rig:3:4: 'Color' is both m's (at DIR/modules/m/module.rig:1:1) and n's (at "
               "DIR/modules/n/module.rig:1:1); import one by name, as in M :: #import \"m\";\n");
-    arena_free(&a);
-}
-
-TEST(operators_compared_early_look_up_no_more) {
-    // A use met before the operators' signatures are checked compares them
-    // first, looking up their operands' names only as far as each pair
-    // needs: a name of two imports is said there, in the instance the use
-    // is in, or later with its own operator, in none. The first of as many
-    // operands has its second looked up only beside one that may match its
-    // first; one after it always, and so has a generic one's struct. One of
-    // three operands, a mistake, is beside none, and a pair's earlier is
-    // looked up first.
-    Arena a = arena_make();
-    String dir = checker_test_directory(&a, "operators_compared_early");
-    const char *module = "X :: struct { v: int; }\nBox :: struct (T: Type) { v: T; }\n";
-    write_scope_module(&a, dir, "m", "module.rig", module);
-    write_scope_module(&a, dir, "n", "module.rig", module);
-    const char *start = "#import \"m\";\n#import \"n\";\nA :: struct { v: int; }\nC :: struct { v: int; }\n"
-                        "Vec :: struct (T: Type) { v: T; }\nG :: #run f(1);\n"
-                        "f :: (x: $T) -> int { a: A; b := a - a; return 1; }\n"
-                        "main :: () { }\n";
-    const char *own = "operator - :: (a: A, b: A) -> int { return 1; }\n";
-    const char *vec = "operator - :: (a: Vec($T)) -> int { return 1; }\n";
-    const char *x = "operator - :: (a: C, b: X) -> int { return 1; }\n";
-    const char *box = "operator - :: (a: Box($T)) -> int { return 1; }\n";
-    const char *vec_a = "operator - :: (a: Vec($T), b: A) -> int { return 1; }\n";
-    const char *x_a = "operator - :: (a: C, b: X, c: A) -> int { return 1; }\n";
-    const char *array = "operator - :: (a: [2]A, b: A) -> int { return 1; }\n";
-    struct {
-        const char *first, *second, *third, *said;
-        s64 line, col;
-        bool in_f;  // whether it's said in f's chain
-    } cases[] = {
-        {x, own, "", "'X' is both", 9, 25, false},
-        {own, x, "", "'X' is both", 10, 25, true},
-        {own, box, "", "'Box' is both", 10, 19, false},
-        {vec, box, own, "'Box' is both", 10, 19, true},
-        {vec_a, x, own, "'X' is both", 10, 25, false},
-        {own, x_a, "", "'X' is both", 10, 25, false},
-        {x, own, array, "'X' is both", 9, 25, false},
-        {own, "operator - :: (a: X) -> int { return 1; }\n", "", "'X' is both", 10, 19, false},
-    };
-    for (auto &k : cases) {
-        String text = string_printf(&a, "%s%s%s%s", start, k.first, k.second, k.third);
-        String path = string_printf(&a, STR_FMT "/main.rig", STR_ARG(dir));
-        CHECK(os_write_file(path, text));
-        Diagnostics d = {};
-        check(load_program(&a, &d, path, text), &a, &d);
-        s64 said = k.second == x_a ? 2 : 1;  // one of three operands has its own mistake said after
-        CHECK_EQ(d.messages.count, said);
-        if (d.messages.count == said) {
-            Diagnostic *m = &d.messages[0];
-            CHECK_EQ(m->pos.line, k.line);
-            CHECK_EQ(m->pos.col, k.col);
-            CHECK(string_eq(string_slice(m->message, 0, str(k.said).count), str(k.said)));
-            CHECK_EQ(m->context.count > 0, k.in_f);
-        }
-        diag_free(&d);
-    }
-
-    // Two generic ones are alike whatever they name their parameters, after
-    // a first that isn't: both are checked there, before G's value runs, and
-    // it never does.
-    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
-                                     "Box :: struct (T: Type) { v: T; }\n"
-                                     "G :: #run f(1);\n"
-                                     "f :: (x: $T) -> int { a: A; b := a - a; return 1 / (b - 1); }\n"
-                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
-                                     "operator - :: (a: Box($T), b: A) -> int { return 1; }\n"
-                                     "operator - :: (a: []T(int), b: Box($T)) -> int { return 1; }\n"
-                                     "operator - :: (a: []U(int), b: Box($U)) -> int { return 1; }\n"
-                                     "main :: () { }\n"),
-              "7:21: 'T' isn't generic, so it takes no arguments\n"
-              "8:21: 'U' isn't generic, so it takes no arguments\n");
-
-    // One whose operand's name doesn't tell its type, J.Y, is compared with
-    // those before it too, told as theirs are.
-    write_scope_module(&a, dir, "m", "module.rig", "Y :: struct { v: int; }\n");
-    CHECK_STR(check_scoped(&a, dir,
-                           "#import \"m\";\nJ :: #import \"m\";\nA :: struct { v: int; }\nG :: #run f(1);\n"
-                           "f :: (x: $T) -> int { a: A; b := a - a; return 1; }\n"
-                           "operator - :: (a: A, b: A) -> int { return 1; }\n"
-                           "operator - :: (a: Y, b: A) -> int { return 1; }\n"
-                           "operator - :: (a: J.Y, b: A) -> int { return 1; }\n"
-                           "main :: () { }\n"),
-              "main.rig:8:1: 'operator-(Y, A)' is already declared at DIR/main.rig:7:1\n");
-
-    // So are those whose types aren't checked yet when some already are: g's
-    // parameter compares them after the first is checked, before B's.
-    CHECK_STR(check_with_preload(&a, "A :: struct { v: int; }\n"
-                                     "B :: struct { v: int; }\n"
-                                     "f :: (x: $T) -> int { a: A; b := a - a; return 2; }\n"
-                                     "operator - :: (a: A, b: A) -> int { return 1; }\n"
-                                     "g :: (x: [#run f(1)]int) { }\n"
-                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
-                                     "operator - :: (a: B, b: B) -> int { return 1; }\n"
-                                     "main :: () { }\n"),
-              "7:1: 'operator-(B, B)' is already declared at test.rig:6:1\n");
-
-    // Each is compared with those before it in the declarations' order, which
-    // may tell a later one: Gen's own parameter works K out, so the last but
-    // one isn't the first's type, and S, whose size reads G, isn't laid out.
-    write_scope_module(&a, dir, "m", "module.rig", "Color :: enum { R; G; }\n");
-    CHECK_STR(check_scoped(&a, dir,
-                           "J :: #import \"m\";\nA :: struct { v: int; }\nD :: enum { P; Q; }\n"
-                           "S :: struct { v: [G]int; }\nK :: J.Color;\nGen :: struct (T: Type, N: K) { v: T; }\n"
-                           "G :: #run f();\nf :: () -> int { a: A; return a - a; }\n"
-                           "operator - :: (a: K, b: S) -> int { return 1; }\n"
-                           "operator - :: (a: Gen($T, $N), b: A) -> int { return 1; }\n"
-                           "operator - :: (a: Gen($T, $N), b: D) -> int { return 1; }\n"
-                           "operator - :: (a: D, b: S) -> int { return 1; }\n"
-                           "operator - :: (a: A, b: A) -> int { return 1; }\n"
-                           "main :: () { }\n"),
-              "");
     arena_free(&a);
 }
 
