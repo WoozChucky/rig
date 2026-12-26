@@ -1,6 +1,6 @@
 // A signal sent to the whole process, as kill, an alarm and Ctrl+C send one,
 // comes to the thread the program works on, compiled, interpreted, and in a
-// #run (issue #418). Each procedure sends the program a SIGUSR1 it has
+// #run (issue #418). Each procedure sends the program a signal it has
 // blocked, so nothing here depends on how fast the machine is: the signal
 // waits until the program asks for it. The interpreter's program works on a
 // thread that isn't rig's main one, which once took the signal instead: the
@@ -13,12 +13,14 @@
     signal_taken :: () -> bool { return true; }
 } else {
     #if OS == .MACOS {
-        SIGUSR1 :: 30;
         SIG_BLOCK :: 1;
     } else {
-        SIGUSR1 :: 10;
         SIG_BLOCK :: 0;
     }
+
+    // SIGHUP, SIGINT (Ctrl+C) and SIGALRM. Not SIGTERM, which rig lsp-check
+    // keeps for itself.
+    SIGNALS :: s32.[1, 2, 14];
 
     // C's sigset_t is 128 bytes on Linux and 4 on macOS.
     Signal_Set :: struct { bits: [16]u64; }
@@ -35,34 +37,40 @@
     // compile time.
     abs :: (x: s32) -> s32 #foreign libc;
 
-    send_blocked_signal :: () {
+    send_blocked_signal :: (which: s32) {
         set : Signal_Set;
         sigemptyset(*set);
-        sigaddset(*set, SIGUSR1);
+        sigaddset(*set, which);
         pthread_sigmask(SIG_BLOCK, *set, null);
-        kill(getpid(), SIGUSR1);
+        kill(getpid(), which);
     }
 
     // sigsuspend waits as pause does, for a signal's handler to have run on
     // its thread, here with no signal blocked.
     wait_cut_short :: () -> bool {
-        signal(SIGUSR1, abs);
-        send_blocked_signal();
-        none : Signal_Set;
-        sigemptyset(*none);
-        return sigsuspend(*none) == -1;
+        for SIGNALS {
+            signal(it, abs);
+            send_blocked_signal(it);
+            none : Signal_Set;
+            sigemptyset(*none);
+            if sigsuspend(*none) != -1 { return false; }
+        }
+        return true;
     }
 
     // sigwait takes a blocked signal, whose handler, or default action, then
     // never runs.
     signal_taken :: () -> bool {
-        signal(SIGUSR1, null);  // the default action, which ends the process
-        send_blocked_signal();
-        set : Signal_Set;
-        sigemptyset(*set);
-        sigaddset(*set, SIGUSR1);
-        taken : s32;
-        return sigwait(*set, *taken) == 0 && taken == SIGUSR1;
+        for SIGNALS {
+            signal(it, null);  // the default action, which ends the process
+            send_blocked_signal(it);
+            set : Signal_Set;
+            sigemptyset(*set);
+            sigaddset(*set, it);
+            taken : s32;
+            if sigwait(*set, *taken) != 0 || taken != it { return false; }
+        }
+        return true;
     }
 }
 
