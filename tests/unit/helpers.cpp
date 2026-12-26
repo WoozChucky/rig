@@ -1,6 +1,7 @@
 // helpers.cpp: test helpers shared by the parser's, loader's, checker's,
-// IR's, LLVM backend's, linker's and interpreter's tests, and a pause for
-// the tests of threads (pause_for, at the end).
+// IR's, LLVM backend's, linker's and interpreter's tests, what a call
+// writes to stderr (said_on_stderr), and a pause for the tests of threads
+// (pause_for), both at the end.
 //
 // Two ways to get tokens. src() lexes real source text, the way rig build
 // does; milestone 2's tests use it, since the lexer is complete and source
@@ -16,6 +17,12 @@
 #include "test.h"
 
 #include "../../src/lsp_os.h"
+
+#ifdef _WIN32
+#include <io.h>  // _dup and _dup2, for said_on_stderr
+#else
+#include <unistd.h>  // dup and dup2, for said_on_stderr
+#endif
 
 struct Token_List {
     Arena arena;
@@ -545,6 +552,37 @@ static Process_Result run_module(Arena *a, Ir_Module *m, const char *name, Array
     CHECK(!result.timed_out);
     array_free(&argv);
     return result;
+}
+
+// What run() writes to stderr, read back from the file `path`, which stands
+// in for it while it runs, so none of it reaches bin/unit-tests' own
+// output. A failed CHECK in it would go there too, so it has none.
+template <typename Run>
+static String said_on_stderr(Arena *a, String path, Run run) {
+    fflush(stderr);
+#ifdef _WIN32
+    int saved = _dup(_fileno(stderr));
+    FILE *file = fopen(string_cstr(a, path), "wb");
+    CHECK(saved >= 0 && file);
+    _dup2(_fileno(file), _fileno(stderr));
+    run();
+    fflush(stderr);
+    _dup2(saved, _fileno(stderr));
+    _close(saved);
+#else
+    int saved = dup(fileno(stderr));
+    FILE *file = fopen(string_cstr(a, path), "wb");
+    CHECK(saved >= 0 && file);
+    dup2(fileno(file), fileno(stderr));
+    run();
+    fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+#endif
+    fclose(file);
+    String text = {};
+    CHECK(os_read_file(a, path, &text));
+    return text;
 }
 
 // Waits `milliseconds` on a lock nothing wakes (lsp_os.h's): a pause, the

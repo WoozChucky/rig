@@ -371,6 +371,42 @@ TEST(llvm_refuses_a_frame_too_big) {
     arena_free(&a);
 }
 
+TEST(llvm_says_what_it_doesnt_know_in_llvms_words) {
+    // Of what LLVM says while it writes the object, only a frame's size is
+    // Rig's to say. Any other error must fail the build, as LLVM's own
+    // result is a success after one, and any other warning is printed:
+    // here those of a call to a function marked never to be called.
+    Arena a = arena_make();
+    os_make_directory(str(".build"));
+    String object = str(".build/llvm-said.o");
+    for (int warning = 0; warning < 2; warning++) {
+        Backend b = {};
+        String error = {}, said = {};
+        Ir_Module *m = lower_source(&a, "gone :: () #foreign libc; main :: () { gone(); }");
+        CHECK(backend_build(&b, m, target_host(), false, &a, &error));
+        add_string_attribute(b.context, LLVMGetNamedFunction(b.module, "gone"),
+                             warning ? "dontcall-warn" : "dontcall-error", "never");
+        Diagnostics d = {};
+        Emission emission = {&b, m, &said, &d};
+        LLVMContextSetDiagnosticHandler(b.context, take_diagnostic, &emission);
+        bool failed = false;
+        String printed = said_on_stderr(&a, str(".build/llvm-said.txt"), [&]() {
+            char *message = nullptr;
+            failed = LLVMTargetMachineEmitToFile(b.machine, b.module, (char *)string_cstr(&a, object),
+                                                 LLVMObjectFile, &message);
+            if (message) LLVMDisposeMessage(message);
+        });
+        CHECK(!failed);
+        CHECK_STR(said, warning ? "" : "call to gone marked \"dontcall-error\": never");
+        CHECK_STR(printed, warning ? "warning: call to gone marked \"dontcall-warn\": never\n" : "");
+        CHECK_EQ(d.error_count, 0);
+        diag_free(&d);
+        backend_free(&b);
+    }
+    os_remove_tree(object);
+    arena_free(&a);
+}
+
 TEST(llvm_reports_a_module_that_doesnt_verify) {
     // An IR the lowering never makes: a procedure returning i32 whose ret
     // gives nothing. Both entry points refuse it with LLVM's reason. The

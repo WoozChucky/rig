@@ -12,9 +12,9 @@
 #include "test.h"
 
 #ifdef _WIN32
-#include <io.h>  // _chmod, for copy_libraries_onto_itself; _dup and _dup2, for test_line_said
+#include <io.h>  // _chmod, for copy_libraries_onto_itself
 #else
-#include <unistd.h>  // dup and dup2, for test_line_said; symlink and link, for written_clash_*
+#include <unistd.h>  // symlink and link, for written_clash_*
 #endif
 #include <sys/stat.h>  // chmod, _S_IREAD
 
@@ -1771,36 +1771,12 @@ static int test_line_status(const char **words, s64 count) {
 
 #define TEST_LINE_STATUS(...) ([]() { const char *words[] = {__VA_ARGS__}; return test_line_status(words, sizeof words / sizeof *words); }())
 
-// What test_line_status(words) writes to stderr, read back from a file that
-// stands in for it while it runs, so none of it reaches bin/unit-tests' own
-// output; its status in *status.
+// What test_line_status(words) writes to stderr (said_on_stderr); its status
+// in *status.
 static String test_line_said(Arena *a, const char **words, s64 count, int *status) {
     String dir = driver_test_directory(a, "rig_test_line");
     String path = string_printf(a, STR_FMT "/stderr.txt", STR_ARG(dir));
-    fflush(stderr);
-#ifdef _WIN32
-    int saved = _dup(_fileno(stderr));
-    FILE *file = fopen(string_cstr(a, path), "wb");
-    CHECK(saved >= 0 && file);
-    _dup2(_fileno(file), _fileno(stderr));
-    *status = test_line_status(words, count);
-    fflush(stderr);
-    _dup2(saved, _fileno(stderr));
-    _close(saved);
-#else
-    int saved = dup(fileno(stderr));
-    FILE *file = fopen(string_cstr(a, path), "wb");
-    CHECK(saved >= 0 && file);
-    dup2(fileno(file), fileno(stderr));
-    *status = test_line_status(words, count);
-    fflush(stderr);
-    dup2(saved, fileno(stderr));
-    close(saved);
-#endif
-    fclose(file);
-    String text = {};
-    CHECK(os_read_file(a, path, &text));
-    return text;
+    return said_on_stderr(a, path, [&]() { *status = test_line_status(words, count); });
 }
 
 TEST(rig_test_usage) {
