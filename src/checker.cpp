@@ -5718,7 +5718,7 @@ struct Same_Operands {
 // written (generic_operands_alike), are all in one list, and one with an
 // operand whose type isn't known, which is declared twice beside none, is
 // alone.
-static void list_same_operands(Array<Ast_Proc *> declared, Array<Same_Operands> *lists) {
+static void list_same_operands(Checker *c, Array<Ast_Proc *> declared, Array<Same_Operands> *lists) {
     Table<s64> first_of = {};  // by the key, the first of a list
     for (s64 i = 0; i < declared.count; i++) {
         array_add(lists, Same_Operands{i, i, declared.count});
@@ -5731,7 +5731,7 @@ static void list_same_operands(Array<Ast_Proc *> declared, Array<Same_Operands> 
         String key = {(const u8 *)&sum, (s64)sizeof sum};
         s64 *found = table_get(&first_of, key);
         if (!found) {
-            table_put(&first_of, key, i);
+            table_put(&first_of, string_copy(c->arena, key), i);
             continue;
         }
         Same_Operands *first = &(*lists)[*found];
@@ -5776,7 +5776,7 @@ void check_operator_duplicates(Checker *c, Token_Kind op) {
         needed[i] = false;
     }
     Array<Same_Operands> lists = {};
-    list_same_operands(declared, &lists);
+    list_same_operands(c, declared, &lists);
     for (s64 i = 0; i < declared.count; i++) {
         for (s64 j = lists[i].first; j < i; j = lists[j].next) {
             if (declared_twice(c, declared[j], declared[i]) == TWICE_NOT) continue;
