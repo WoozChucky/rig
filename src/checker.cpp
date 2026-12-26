@@ -6324,9 +6324,11 @@ static bool declare_top_level(Checker *c, Array<Ast *> declarations, bool report
 // The deciding mode (spec 4.9, checker.h's rules): a checker that decides
 // the top-level #ifs before anything else is checked, so it knows only what
 // can be known then: the base's declarations, outside every #if, in the
-// files read before the first decision. It has no compile-time world (its
-// #runs are refused, check_run) and no body of its own to check; what it
-// works out of the base on the way stays on the nodes for check().
+// files read before the first decision, and, for the conditions in the files
+// the branches read, what those files' #imports show of the base
+// (name_since_the_base). It has no compile-time world (its #runs are
+// refused, check_run) and no body of its own to check; what it works out of
+// the base on the way stays on the nodes for check().
 
 Checker *check_decider_new(Ast_File *file, Arena *a, Diagnostics *d) {
     Checker *c = (Checker *)heap_realloc(nullptr, sizeof(Checker));
