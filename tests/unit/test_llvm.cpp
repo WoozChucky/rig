@@ -240,6 +240,44 @@ TEST(llvm_refuses_a_program_too_big_for_its_system) {
     arena_free(&a);
 }
 
+TEST(llvm_says_a_program_too_big_where_it_can) {
+    // At the largest of the variables with a place that the program still
+    // has; but nowhere, only in the message, when they're less than half of
+    // the limit: a C library's are the rest (spec 9.4).
+    static const struct {
+        s64 size, removed;  // of the variable on line 2, and of one the optimiser removed, on line 1
+        const char *at;
+    } cases[] = {
+        {1000, 0, ""},
+        {1000, 2000000000, ""},
+        {900000000, 2000000000, ""},
+        {1500000000, 2000000000, "2:1"},
+        {2000000000, 0, "2:1"},
+    };
+    Arena a = arena_make();
+    for (s64 i = 0; i < (s64)(sizeof cases / sizeof *cases); i++) {
+        Ir_Module m = {};
+        Ir_Global removed = {};
+        removed.size = cases[i].removed;
+        removed.pos = {0, 1, 1};
+        removed.is_removed = true;
+        array_add(&m.globals, removed);
+        Ir_Global table = {};
+        table.size = cases[i].size;
+        table.pos = {0, 2, 1};
+        array_add(&m.globals, table);
+        Diagnostics d = {};
+        String error = {}, expected = {};
+        llvm_say_too_big(&m, TARGET_WINDOWS_X64, &a, &error, &d);
+        CHECK_STR(error, "the program and its variables take more than 1996488704 bytes, the most Windows runs");
+        if (*cases[i].at) expected = string_printf(&a, "%s: " STR_FMT "\n", cases[i].at, STR_ARG(error));
+        CHECK_STR(messages(&a, &d), string_cstr(&a, expected));
+        diag_free(&d);
+        array_free(&m.globals);
+    }
+    arena_free(&a);
+}
+
 TEST(llvm_sums_the_data_on_each_side_of_the_code) {
     // Elsewhere than on Windows a program's constants and its variables with
     // a first value don't count together (spec 9.4): Linux' linker puts the
