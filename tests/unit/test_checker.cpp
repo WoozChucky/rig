@@ -15766,6 +15766,18 @@ TEST(baked_parameter_mistakes) {
         {"e4 :: (a: *[#run size_of(T)]int, $T: Type) { }", "10:26: 'T' is used before '$T' declares it\n"},
         {"e5 :: (a: *[T.[1, 2].count]int, $T: Type) { }", "10:13: 'T' is used before '$T' declares it\n"},
         {"count :: ($N: int, a: N) { }", "10:23: 'N' is not a type\n"},
+        // A parameter whose own type is a mistake may have been meant as a
+        // type's or a constant's, so its uses say nothing more, nor does a
+        // type given for it. One before it is a mistake of its own.
+        {"main :: () { typo(int, 1, null, 2, 3); }\n"
+         "typo :: ($T: Typ, a: T, b: *[2]T, $U: T, c: U) -> T { return a; }\n",
+         "11:14: unknown type 'Typ'\n"},
+        {"main :: () { typo([]int, 1); }\ntypo :: ($T: *int, a: T(int)) -> [T]int { }\n",
+         "11:14: a '$' parameter is a type, '$T: Type', or a constant of a number, bool, enum or string type, "
+         "not '*int'\n"},
+        {"typo :: ($T: Typ, a: Nope, b: T) { nope; }",
+         "10:14: unknown type 'Typ'\n10:22: unknown type 'Nope'\n10:36: unknown identifier 'nope'\n"},
+        {"typo :: (a: T, $T: Typ) { }", "10:13: 'T' is not a type\n10:20: unknown type 'Typ'\n"},
         // A second $N is the one mistake, said once.
         {"count :: ($N: int, a: $N) { }",
          "10:23: 'N' is declared twice; '$' goes on its first use only, as in (a: $T, b: T)\n"},
@@ -16752,6 +16764,12 @@ TEST(generic_struct_declaration_mistakes) {
         {"S :: struct (T: Type) { a: Nope; }\n", "x: S(int); y: S(u8);", "1:28: unknown type 'Nope'\n"},
         {"S :: struct (T: Type) { a: *[]Nope; }\n", "x: S(int); y: S(u8);", "1:31: unknown type 'Nope'\n"},
         {"S :: struct (N: int) { a: N; }\n", "x: S(1); y: S(2);", "1:27: 'N' is not a type\n"},
+        // One whose own type is a mistake may have been meant as a type's.
+        {"S :: struct (T: Typ) { a: T; b: *[]T; c: T(int); }\n", "x: S(int); y: S(1);",
+         "1:17: unknown type 'Typ'\n"},
+        {"S :: struct (T: *int) { a: T; b: Nope; }\n", "x: S(int); y: S(1);",
+         "1:17: a struct's parameter is a type, 'T: Type', or a constant of a number, bool, enum or string type, "
+         "not '*int'\n1:34: unknown type 'Nope'\n"},
         {"S :: struct (T: Type) { a: void; }\n", "x: S(int); y: S(u8);",
          "1:28: 'void' is only a pointer's target, as in *void\n"},
         // An instance in a field's type is checked as one in a generic

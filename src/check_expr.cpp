@@ -1895,6 +1895,13 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
     return false;
 }
 
+// Whether parameter i of `generic`, a baked one that isn't a $T: Type, has no
+// type: its own is a mistake, or the parameter was refused before its type was
+// looked at, said when the signature was checked.
+static bool mistyped_parameter(Ast_Proc *generic, s64 i) {
+    return generic->had_errors && generic->params[i]->is_baked && !generic->params[i]->type;
+}
+
 // A call of a generic procedure (spec 7.11), call->proc the generic: its
 // arguments checked, each as check_call checks one, a spread refused where
 // check_call refuses one (refuse_spread), so it gives T nothing, then
@@ -1916,13 +1923,15 @@ static bool count_arguments(Checker *c, Ast_Call *call, String name, Ast_Proc *p
 //
 // A $T: Type parameter's argument (spec 7.11) is checked as a type value
 // (check_type_value) when it names a type, and as a value otherwise, which
-// check_instance refuses. Once the instance is known, the arguments of the
-// baked parameters, $T: Type and $N: int, are dropped from the call: the
-// instance has no parameter for them, and a type or a constant has no code
-// (in editor mode they're kept in Ast_Call.baked, for the names written in
-// them). Each such parameter is before any '..' one
-// (check_generic_signature), so argument i is parameter i's. The messages
-// about the arguments left count them as written (written_index).
+// check_instance refuses; so is that of one whose own type is a mistake,
+// $T: Typo, said there, as it may have been meant to be a type's. Once the
+// instance is known, the arguments of the baked parameters, $T: Type and $N:
+// int, are dropped from the call: the instance has no parameter for them,
+// and a type or a constant has no code (in editor mode they're kept in
+// Ast_Call.baked, for the names written in them). Each such parameter is
+// before any '..' one (check_generic_signature), so argument i is parameter
+// i's. The messages about the arguments left count them as written
+// (written_index).
 static bool check_generic_call(Checker *c, Ast_Call *call) {
     Ast_Proc *generic = call->proc;
     s64 n = generic->params.count, given = call->args.count;
@@ -1930,7 +1939,8 @@ static bool check_generic_call(Checker *c, Ast_Call *call) {
         Ast *arg = call->args[i];
         if (arg->kind == AST_SPREAD) {
             check_spread_argument(c, (Ast_Spread *)arg);
-        } else if (i < n && takes_a_type(generic->params[i]) && expr_names_type(c, arg)) {
+        } else if (i < n && (takes_a_type(generic->params[i]) || mistyped_parameter(generic, i)) &&
+                   expr_names_type(c, arg)) {
             check_type_value(c, arg);
         } else {
             check_value(c, arg);

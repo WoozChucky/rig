@@ -368,6 +368,22 @@ static bool is_constant_parameter(Array<Generic_Binding> declared, String name) 
     return false;
 }
 
+// Whether `name` is one of the parameters among `declared` whose own type is
+// a mistake (Generic_Binding.mistyped).
+static bool is_mistyped(Array<Generic_Binding> declared, String name) {
+    for (s64 i = 0; i < declared.count; i++) {
+        if (declared[i].mistyped && string_eq(declared[i].name, name)) return true;
+    }
+    return false;
+}
+
+// Marks the constant parameter `name` among `declared` so.
+static void mark_mistyped(Array<Generic_Binding> declared, String name) {
+    for (s64 i = 0; i < declared.count; i++) {
+        if (!declared[i].is_type && string_eq(declared[i].name, name)) declared[i].mistyped = true;
+    }
+}
+
 // What check_generic_type's action needs: the checker, and the type and
 // constant parameters the generic, a procedure or a struct, declares; and
 // what it found: whether it said a mistake of the generic's own, or met an
@@ -490,7 +506,9 @@ static bool at_generic_instance(Generic_Type_Check *check, Ast_Type *written) {
     Checker *c = check->c;
     s64 errors = c->diag->error_count;
     bool arguments = false;
-    if (is_constant_parameter(check->declared, parameter_name(written))) {
+    if (is_mistyped(check->declared, parameter_name(written))) {
+        check->said = true;
+    } else if (is_constant_parameter(check->declared, parameter_name(written))) {
         diag_error(c->diag, written->pos, "'" STR_FMT "' is not a type", STR_ARG(written->name));
     } else if (is_type_parameter(check->declared, parameter_name(written)) && !type_from_name(written->name)) {
         diag_error(c->diag, written->pos, "'" STR_FMT "' isn't generic, so it takes no arguments",
@@ -519,7 +537,8 @@ static bool at_generic_instance(Generic_Type_Check *check, Ast_Type *written) {
 // array's count is an expression, checked by writing its types into it, so
 // it's each instance's to check, its mistakes said once per instance, and
 // nothing in it is looked at here. A constant parameter's name is no type:
-// "'N' is not a type", as resolve_written says of a constant's.
+// "'N' is not a type", as resolve_written says of a constant's; but that of
+// one whose own type is a mistake, $T: Typo, says nothing more.
 //
 // A name that may be an alias is worked out first, as find_name works it
 // out: what that says is the alias's own mistake, or an instance's that its
@@ -547,6 +566,10 @@ static bool at_generic_type_name(void *data, Ast *name, Name_Place place) {
     if (name->kind != AST_TYPE_NAME) return true;
     Ast_Type *written = (Ast_Type *)name;
     if (is_type_parameter(check->declared, parameter_name(written))) return true;
+    if (is_mistyped(check->declared, parameter_name(written))) {
+        check->said = true;
+        return true;
+    }
     if (is_constant_parameter(check->declared, parameter_name(written))) {
         // A $N, a second $ of its name, is that mistake, said already
         // (check_signature_names).
@@ -828,6 +851,11 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
     Type *t = &type_type;
     if (!takes_a_type(param)) {
         if (used_before_its_dollar(c, generic, index, declared)) return;  // that mistake, said
+        if (is_mistyped(declared, parameter_name(written))) {
+            generic->had_errors = true;  // $U: T, T's own type a mistake: said there
+            mark_mistyped(declared, param->name);
+            return;
+        }
         bool named = written->kind == AST_TYPE_NAME && !is_type_parameter(declared, parameter_name(written)) &&
                      !is_constant_parameter(declared, parameter_name(written));
         t = named ? resolve_written(c, written, true) : nullptr;
@@ -837,9 +865,11 @@ static void check_baked_parameter(Checker *c, Ast_Proc *generic, s64 index, Arra
             // Checker.lost_a_file): with no type for its argument to
             // convert to, no call can make an instance.
             generic->had_errors = true;
+            mark_mistyped(declared, param->name);
             return;
         }
         if (!t || !constant_parameter_type(t)) {
+            mark_mistyped(declared, param->name);
             diag_error(c->diag, written->pos,
                        "a '$' parameter is a type, '$T: Type', or a constant of a number, bool, enum or string type, "
                        "not '" STR_FMT "'",
@@ -2351,8 +2381,8 @@ bool match_operator_patterns(Checker *c, Ast_Proc *generic, Ast **operands, s64 
 
 // The type and constant parameters generic struct `generic` declares, in
 // order, none bound yet: a constant one of the type its own check gave it
-// (check_generic_struct), null when that refused it. The caller frees the
-// Array.
+// (check_generic_struct), null when that refused it, which marks it
+// mistyped. The caller frees the Array.
 static Array<Generic_Binding> struct_parameters(Ast_Struct *generic) {
     Array<Generic_Binding> declared = {};
     for (s64 i = 0; i < generic->params.count; i++) {
@@ -2362,6 +2392,7 @@ static Array<Generic_Binding> struct_parameters(Ast_Struct *generic) {
         b.declared = param->pos;
         b.is_type = struct_takes_a_type(param);
         b.type = b.is_type ? nullptr : param->type;
+        b.mistyped = !b.is_type && !b.type;
         array_add(&declared, b);
     }
     return declared;

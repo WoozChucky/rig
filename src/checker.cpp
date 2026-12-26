@@ -478,7 +478,8 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
             return resolve_struct(c, bound->decl);
         }
         return bound;
-    } else if (decl->kind == AST_CONST && !decl->type && written_as_top_level_type(c, ((Ast_Const *)decl)->value) &&
+    } else if (decl->kind == AST_CONST && !decl->type && ((Ast_Const *)decl)->value &&
+               written_as_top_level_type(c, ((Ast_Const *)decl)->value) &&
                may_call_instance(c, ((Ast_Const *)decl)->value) &&
                (((Ast_Const *)decl)->resolve != RESOLVE_NOT_YET || may_be_alias(c, (Ast_Const *)decl))) {
         // A constant whose value is written as a type may be, but which has
@@ -492,7 +493,10 @@ static Type *resolve_declared_type(Checker *c, Ast_Type *written, Ast *decl, boo
         // procedure (may_call_instance), whether worked out yet or not: the
         // branch below says so, and records the note, which check()
         // withdraws at its end when the constant has no type and its own
-        // declaration said a mistake (withdraw_repeated_not_a_type).
+        // declaration said a mistake (withdraw_repeated_not_a_type). So
+        // says a $T: Typo's in its generic's shadow, a constant with no
+        // value (check_generic.cpp's check_shadow), whose messages are all
+        // withdrawn.
     } else if (decl->kind == AST_VAR && decl->type == &type_type && !c->modify) {
         // The same variable outside the block's own code: in a #run's
         // operand in the block (check_run.cpp's check_run sets Checker.modify
