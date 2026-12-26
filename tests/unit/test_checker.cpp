@@ -20747,6 +20747,33 @@ TEST(a_branch_declares_what_no_condition_read) {
     arena_free(&a);
 }
 
+TEST(a_generic_writes_a_built_in_type) {
+    // u8 written where a type goes is always the type, in a generic struct's
+    // field and a generic procedure's or operator's signature as anywhere
+    // else, whatever two imports, or an import and a branch, declare as u8
+    // (issue #452, spec 3.1).
+    Arena a = arena_make();
+    String dir = checker_test_directory(&a, "a_generic_writes_a_built_in_type");
+    write_scope_module(&a, dir, "m", "module.rig", "u8 :: 3;\n");
+    write_scope_module(&a, dir, "n", "module.rig", "u8 :: 4;\n");
+    const char *rows = "Box :: struct (T: Type) { v: T; }\n"
+                       "Row :: struct (N: int) { a: [N]u8; b: *u8; c: []u8; d: Box(u8); e: (u8) -> u8; }\n"
+                       "pick :: (a: $T, b: u8, c: []u8, d: Box(u8)) -> u8 { return b; }\n"
+                       "operator + :: (a: Box($T), b: u8) -> u8 { return b; }\n"
+                       "main :: () { r: Row(3); r.a[0] = pick(1, 2, .[], r.d); r.b = null; r.a[1] = r.d + r.a[0]; }\n";
+    CHECK_STR(check_scoped(&a, dir,
+                           string_cstr(&a, string_printf(&a, "#import \"m\";\n#import \"n\";\n%s", rows))),
+              "");
+    CHECK_STR(check_scoped(&a, dir,
+                           string_cstr(&a, string_printf(&a,
+                                                         "#import \"m\";\n#if true { u8 :: 4; }\n"
+                                                         "#if size_of(Row(3)) == 48 { ZERO :: 0; }\n%s"
+                                                         "f :: () { x := 1 / ZERO; }\n",
+                                                         rows))),
+              "main.rig:9:18: division by zero\n");
+    arena_free(&a);
+}
+
 // A program of modules/m, read outside every #if, and a module or a file a
 // branch reads, for the three tests below: modules/sound/module.rig,
 // part.rig beside it and x.rig, each empty when null, main.rig, and what
